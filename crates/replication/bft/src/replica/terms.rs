@@ -202,6 +202,13 @@ impl Terms {
             .map(|following| (following.registry, following.version))
     }
 
+    /// The peers, each with the committee and domain the terms believe for
+    /// it, in id order.
+    pub fn peers(&self) -> impl Iterator<Item = (ShardId, &Vouchers)> {
+        let committees = self.peers.committees.iter();
+        committees.map(|(shard, vouchers)| (*shard, vouchers))
+    }
+
     /// The committee and domain the terms believe for `shard`, if it is
     /// a peer.
     #[must_use]
@@ -763,6 +770,8 @@ mod tests {
             .with(Setting::Mix(NamespaceId::DEFAULT));
         terms.serial = 3;
         assert_eq!(terms.to_string(), "3: proven, peer s41, mix ns0", "amended");
+        let believed: Vec<_> = terms.peers().collect();
+        assert_eq!(believed, [(ShardId::new(41), &vouchers())]);
     }
 
     #[test]

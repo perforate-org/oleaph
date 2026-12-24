@@ -1,0 +1,188 @@
+//! Queries made up at random over graphs made up at random, answered as
+//! the model answers them.
+
+use std::collections::BTreeMap;
+
+use oleaph_gql::{Answer, Carried, Fragment, Named, Value};
+use proptest::collection::{btree_set, vec};
+use proptest::option;
+use proptest::prelude::*;
+
+use crate::graph::{Held, Link, Node, name};
+use crate::model::{Asked, Condition, Drawing, Leap, Mode, Order, Row, Shape, Spot, Wanted, Way};
+
+const NODE_LABELS: [&str; 2] = ["A", "B"];
+const EDGE_LABELS: [&str; 2] = ["R", "S"];
+
+fn drawings() -> impl Strategy<Value = Drawing> {
+    let label = prop::sample::select(NODE_LABELS.to_vec());
+    let spot = (btree_set(label, 0..=2), option::weighted(0.8, 0_i64..3));
+    let spots = vec(spot.prop_map(|(labels, x)| Spot { labels, x }), 1..=5);
+    spots.prop_flat_map(|spots| {
+        let ends = 0..spots.len();
+        let line = (
+            ends.clone(),
+            prop::sample::select(EDGE_LABELS.to_vec()),
+            ends,
+        );
+        vec(line, 0..=7).prop_map(move |lines| Drawing {
+            spots: spots.clone(),
+            lines,
+        })
+    })
+}
+
+fn leaps() -> impl Strategy<Value = Leap> {
+    let label = option::of(prop::sample::select(EDGE_LABELS.to_vec()));
+    let way = prop::sample::select(vec![Way::Out, Way::In, Way::Either]);
+    let times = option::weighted(0.3, (0_usize..=2, 0_usize..=1));
+    (label, way, times).prop_map(|(label, way, times)| Leap {
+        label,
+        way,
+        times: times.map(|(least, more)| (least, (least + more).max(1))),
+    })
+}
+
+/// Conditions of a pattern of `nodes` nodes.
+fn conditions(nodes: usize) -> impl Strategy<Value = Condition> {
+    let plain = prop_oneof![
+        (0..nodes).prop_map(Condition::IsNull),
+        (0..nodes, 0_i64..4).prop_map(|(node, most)| Condition::Less(node, most)),
+        (0..nodes, 0..nodes).prop_map(|(one, other)| Condition::Equal(one, other)),
+    ];
+    plain.prop_recursive(2, 6, 2, |part| {
+        prop_oneof![
+            part.clone().prop_map(|not| Condition::Not(Box::new(not))),
+            (part.clone(), part.clone())
+                .prop_map(|(one, other)| Condition::And(Box::new(one), Box::new(other))),
+            (part.clone(), part)
+                .prop_map(|(one, other)| Condition::Or(Box::new(one), Box::new(other))),
+        ]
+    })
+}
+
+fn wants() -> impl Strategy<Value = Wanted> {
+    let order = prop::sample::select(vec![Order::Up, Order::Down]);
+    prop_oneof![
+        2 => Just(Wanted::Matches),
+        1 => Just(Wanted::Distinct),
+        1 => (order.clone(), 0_usize..2, 0_usize..4)
+            .prop_map(|(order, skip, most)| Wanted::DistinctOrdered { order, skip, most }),
+        2 => (order, 0_usize..3, 0_usize..6)
+            .prop_map(|(order, skip, most)| Wanted::Ordered { order, skip, most }),
+        2 => Just(Wanted::Grouped),
+    ]
+}
+
+/// How many hops a pattern has, and whether it ends where it began.
+fn chains() -> impl Strategy<Value = (usize, Shape)> {
+    prop::sample::select(vec![
+        (0, Shape::Open),
+        (1, Shape::Open),
+        (2, Shape::Open),
+        (1, Shape::Closed),
+        (2, Shape::Closed),
+    ])
+}
+
+fn queries() -> impl Strategy<Value = Asked> {
+    chains().prop_flat_map(|(hops, shape)| {
+        let label = option::weighted(0.3, prop::sample::select(NODE_LABELS.to_vec()));
+        let mode = prop::sample::select(vec![Mode::Repeatable, Mode::Different]);
+        let pattern = (mode, vec(label, hops + 1), vec(leaps(), hops));
+        let nodes = if shape == Shape::Open { hops + 1 } else { hops };
+        let condition = option::of(conditions(nodes));
+        let rest = (condition, option::weighted(0.3, leaps()), wants());
+        (pattern, rest).prop_map(move |(pattern, rest)| Asked {
+            mode: pattern.0,
+            labels: pattern.1,
+            leaps: pattern.2,
+            shape,
+            condition: rest.0,
+            optional: rest.1,
+            wanted: rest.2,
+        })
+    })
+}
+
+/// `value`, a number or nothing.
+fn number(value: &Value) -> Option<i64> {
+    if *value == Value::Null {
+        return None;
+    }
+    let number = value
+        .as_i128()
+        .unwrap_or_else(|| panic!("a number: {value:?}"));
+    Some(i64::try_from(number).unwrap())
+}
+
+/// The rows of `answer` to `asked`, in order if it wants none.
+fn table(asked: &Asked, answer: &Answer) -> Vec<Row> {
+    let rows = answer.rows().iter();
+    let mut rows: Vec<Row> = rows.map(|row| row.iter().map(number).collect()).collect();
+    if !asked.is_ordered() {
+        rows.sort();
+    }
+    rows
+}
+
+/// Asks `asked` of `drawing`, one after another.
+fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
+    let nodes: Vec<_> = (0_i64..)
+        .zip(&drawing.spots)
+        .map(|(id, spot)| {
+            let x = spot.x.map(|x| ("x", Value::Int64(x)));
+            let id = ("id", Value::Int64(id));
+            Node {
+                labels: spot.labels.iter().copied().collect(),
+                properties: x.into_iter().chain([id]).collect(),
+            }
+        })
+        .collect();
+    let links = drawing.lines.iter();
+    let links: Vec<_> = links
+        .map(|(from, label, to)| Link {
+            from: *from,
+            label,
+            to: *to,
+        })
+        .collect();
+    let labels = NODE_LABELS.map(|label| Named::NodeLabel(name(label)));
+    let edges = EDGE_LABELS.map(|label| Named::EdgeLabel(name(label)));
+    let properties = ["id", "x"].map(|property| Named::Property(name(property)));
+    let names: Vec<_> = labels.into_iter().chain(edges).chain(properties).collect();
+    let held = Held::new(&names, &nodes, &links);
+    for asked in all {
+        let text = asked.to_string();
+        let answer = held.gql(&text, &BTreeMap::new());
+        let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+        let rows = table(asked, &answer);
+        let mut wanted = asked.answer(drawing);
+        if !asked.is_ordered() {
+            wanted.sort();
+        }
+        prop_assert_eq!(&rows, &wanted, "{}", &text);
+        let spread = held.spread(&text, &BTreeMap::new());
+        let spread = spread.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
+        prop_assert_eq!(table(asked, &spread), wanted, "{} on two shards", text);
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn made_up_queries_are_answered_as_the_model_answers_them(
+        drawing in drawings(),
+        asked in vec(queries(), 24),
+    ) {
+        check(&drawing, &asked)?;
+    }
+
+    #[test]
+    fn any_bytes_are_a_fragment_or_none(bytes in vec(any::<u8>(), 0..64)) {
+        let _fragment = Fragment::decode(&bytes);
+        let _carried = Carried::decode(&bytes);
+    }
+}

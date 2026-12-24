@@ -96,7 +96,7 @@ async fn ask(cluster: &Cluster, seed: u64) -> usize {
                     assert_eq!(answer.rows(), [wanted], "seed {seed}: {text}");
                     answered += 1;
                 }
-                Err(Unanswered::Broken(Broken::Client(_))) => {}
+                Err(Unanswered::Broken(Broken::Unread(_))) => {}
                 Err(error) => panic!("seed {seed}: {text}: {error}"),
             }
         }

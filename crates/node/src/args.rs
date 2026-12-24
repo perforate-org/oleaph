@@ -4,7 +4,7 @@
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>]
-//! oleaph rewind <archive> --charter <charter> --at <moment> --to <dir> [--archive-keys <file>]
+//! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
@@ -144,7 +144,9 @@
 //! `oleaph rewind` checks such an archive against the shard's `--charter`,
 //! writes the shard's state at the moment into the directory `--to` names,
 //! and prints the `restored` line that has a new charter start from it
-//! ([`charter`](crate::charter)).
+//! ([`charter`](crate::charter)). When the namespace lay in several shards by
+//! then, the state is that of them all; those whose committees no one member
+//! was in all of take the archives of several.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -213,16 +215,16 @@ pub enum Invocation {
 /// How a BFT shard is taken back to a moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewinding {
-    from: Place,
+    from: Vec<Place>,
     charter: PathBuf,
     at: Moment,
     to: PathBuf,
 }
 
 impl Rewinding {
-    /// The archive.
+    /// The archives: one at least.
     #[must_use]
-    pub const fn from(&self) -> &Place {
+    pub fn from(&self) -> &[Place] {
         &self.from
     }
 
@@ -908,7 +910,7 @@ fn databases(redis: Option<Redis>, numbered: Numbered) -> Result<Option<Redis>, 
 
 /// What `oleaph rewind` is to do.
 fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageError> {
-    let from = args.next().ok_or(UsageError::Missing("archive"))?;
+    let mut from = Vec::new();
     let (mut keys, mut charter, mut at, mut to) = (None, None, None, None);
     while let Some(option) = args.next() {
         let mut value = |of| args.next().ok_or(UsageError::Missing(of));
@@ -917,11 +919,16 @@ fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageErro
             "--charter" => charter = Some(value("--charter")?.into()),
             "--at" => at = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
             "--to" => to = Some(value("--to")?.into()),
+            _ if !option.starts_with("--") => from.push(option),
             _ => return Err(UsageError::Option(option)),
         }
     }
+    if from.is_empty() {
+        return Err(UsageError::Missing("archive"));
+    }
+    let place = |name| Place::of("archive", name, keys.as_deref().map(Path::new));
     Ok(Rewinding {
-        from: Place::of("archive", from, keys.as_deref().map(Path::new))?,
+        from: from.into_iter().map(place).collect::<Result<_, _>>()?,
         charter: charter.ok_or(UsageError::Missing("--charter"))?,
         at: at.ok_or(UsageError::Missing("--at"))?,
         to: to.ok_or(UsageError::Missing("--to"))?,

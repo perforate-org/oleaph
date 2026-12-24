@@ -7,7 +7,7 @@ use std::path::Path;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
 
-use super::archive::{archived, archived_until};
+use super::archive::{archived, archived_until, chartered, past, rewound};
 use super::{ANSWER_TIMEOUT, Console, SLOW_ROUNDS, ask_for};
 
 /// The access key the node takes, and its secret.
@@ -185,6 +185,59 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
 }
 
 #[test]
+fn a_backup_holds_the_large_objects() {
+    let (old, new, bare, backups) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (mut first, addr) = keeping(old.path(), &[]);
+    // Its body lies in chunks beside the shard.
+    let long = "typst ".repeat(4000);
+    let mut put = String::new();
+    assert!(
+        first.rounds_until("keep", |_| {
+            put = s3(&addr, ("PUT", "/notes/long.typ"), SECRET, &long);
+            put.starts_with("HTTP/1.1 200 ")
+        }),
+        "{put}"
+    );
+    let backup = backups.path().join("monday");
+    let named = backup.to_str().unwrap();
+    let written = first.ask(&format!("backup {named}"), 1);
+    assert!(written.starts_with("ok: "), "{written}");
+    assert!(written.ends_with(named), "nothing missing: {written}");
+    let removed = s3(&addr, ("DELETE", "/notes/long.typ"), SECRET, "");
+    assert!(removed.starts_with("HTTP/1.1 204 "), "{removed}");
+    assert!(first.quit().is_empty(), "nothing more");
+
+    let (mut second, again) = answering(new.path(), &["--restore", named]);
+    let mut got = String::new();
+    assert!(
+        second.rounds_until("keep", |_| {
+            got = s3(&again, ("GET", "/notes/long.typ"), SECRET, "");
+            got.starts_with("HTTP/1.1 200 ")
+        }),
+        "{got:.200}"
+    );
+    assert!(got.ends_with(&long), "{got:.200}");
+    assert!(second.quit().is_empty(), "nothing lost, nothing more");
+
+    // One written before backups held them says what it lacks.
+    std::fs::remove_dir_all(backup.join("chunks")).unwrap();
+    let args = ["--id", "1", "--listen", "127.0.0.1:0", "--restore", named];
+    let third = Console::start(&args, bare.path());
+    let lacking = third.read(1);
+    assert!(lacking.ends_with("which the backup lacks"), "{lacking}");
+    assert!(
+        !backup.join("chunks").exists(),
+        "the backup stays as it was"
+    );
+    assert!(third.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
     let (buckets, old, new) = (
         tempfile::tempdir().unwrap(),
@@ -236,4 +289,90 @@ fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
     );
     assert!(second.quit().is_empty(), "nothing lost, nothing more");
     assert!(kept.quit().is_empty(), "nothing more");
+}
+
+/// The node that keeps its keys in `dir`, seated by `charter`, started with
+/// `args` too, and where it answers the S3 requests of `namespace`.
+fn seated(
+    dir: &Path,
+    (listen, charter): &(String, String),
+    namespace: &str,
+    args: &[&str],
+) -> (Console, String) {
+    let keys = dir.join("s3.keys");
+    std::fs::write(&keys, format!("{KEY} {namespace} {SECRET}\n")).unwrap();
+    let own = ["--id", "1", "--listen", listen, "--bft", charter, "--found"];
+    let s3 = ["--s3", "127.0.0.1:0", "--s3-keys", keys.to_str().unwrap()];
+    let console = Console::start(&[&own[..], &s3, args].concat(), dir);
+    let answering = console.read(1);
+    let addr = answering.strip_prefix("answering S3 requests at http://");
+    let addr = addr.unwrap_or_else(|| panic!("nothing else to say: {answering:?}"));
+    (console, addr.to_owned())
+}
+
+#[test]
+fn a_bft_namespace_starts_again_with_its_large_objects() {
+    let (old, new, states) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let ledger = states.path().join("ledger");
+    let ledger = chartered(old.path(), &ledger, "shard 40\nnamespace 7 ledger\n");
+    let (mut first, addr) = seated(old.path(), &ledger, "ledger", &["--archive", archive]);
+    // Its body lies in chunks beside the shard.
+    let long = "typst ".repeat(4000);
+    let mut put = String::new();
+    for (path, body) in [("/notes", ""), ("/notes/long.typ", long.as_str())] {
+        assert!(
+            first.rounds_until("keep", |_| {
+                put = s3(&addr, ("PUT", path), SECRET, body);
+                put.starts_with("HTTP/1.1 200 ")
+            }),
+            "{path}: {put}"
+        );
+    }
+    let before = past(&mut first, archive, "");
+    let then = past(&mut first, archive, &before);
+    let removed = s3(&addr, ("DELETE", "/notes/long.typ"), SECRET, "");
+    assert!(removed.starts_with("HTTP/1.1 204 "), "{removed}");
+    let _until = past(&mut first, archive, &then);
+    assert!(first.quit().is_empty(), "nothing more");
+
+    let restored = rewound(archive, &ledger.1, &then, states.path());
+    assert!(!restored.contains("lacks"), "{restored}");
+    let lines = format!("shard 41\nnamespace 8 again\n{restored}");
+    let again = chartered(new.path(), &states.path().join("again"), &lines);
+    let (mut second, anew) = seated(new.path(), &again, "again", &[]);
+    let mut got = String::new();
+    assert!(
+        second.rounds_until("keep", |_| {
+            got = s3(&anew, ("GET", "/notes/long.typ"), SECRET, "");
+            got.starts_with("HTTP/1.1 200 ")
+        }),
+        "{got:.200}"
+    );
+    assert!(got.ends_with(&long), "{got:.200}");
+    assert!(second.quit().is_empty(), "nothing more");
+
+    // It keeps them itself from then on, and asks for them no more.
+    let beside = std::fs::read_dir(states.path()).unwrap();
+    let beside = beside.map(|entry| entry.unwrap().path());
+    let stashed: Vec<_> = beside
+        .filter(|path| path.extension().is_some_and(|end| end == "chunks"))
+        .collect();
+    assert_eq!(stashed.len(), 1, "{stashed:?}");
+    std::fs::remove_dir_all(&stashed[0]).unwrap();
+    let (mut third, moved) = seated(new.path(), &again, "again", &[]);
+    assert!(
+        third.rounds_until("keep", |_| {
+            got = s3(&moved, ("GET", "/notes/long.typ"), SECRET, "");
+            got.starts_with("HTTP/1.1 200 ")
+        }),
+        "{got:.200}"
+    );
+    assert!(got.ends_with(&long), "{got:.200}");
+    assert!(third.quit().is_empty(), "nothing missing, nothing more");
 }

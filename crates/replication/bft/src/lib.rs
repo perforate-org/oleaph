@@ -35,7 +35,6 @@
 //! certificate is a set of signatures that can move to a post-quantum
 //! algorithm as a whole.
 
-mod attest;
 mod checkpoint;
 mod committee;
 pub mod dag;
@@ -47,12 +46,12 @@ mod vertex;
 mod view;
 mod wire;
 
-pub use attest::Attesting;
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
     Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
     InvalidDomain, Reshaping, Signatures, Unfit, Vouchers,
 };
+pub use dag::Attesting;
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
@@ -65,7 +64,7 @@ pub use replica::{
 pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
-pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
+pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{Disallowed, Handler, Letter, Posted, Rules, Turn};
 pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};

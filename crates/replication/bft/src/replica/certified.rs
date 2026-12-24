@@ -63,12 +63,12 @@ use oleaph_storage::{
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
-use crate::attest::Certificate;
 use crate::checkpoint::Milestone;
 use crate::committee::{Conveyance, Vouchers};
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Page, Receipt};
+use crate::vertex::attest::Certificate;
 use crate::view::Time;
 
 mod tree;
@@ -198,7 +198,7 @@ fn span_labels(span: &Span) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
 
 /// The content of a moment's leaf.
 fn moment_content(moment: Deadline) -> Vec<u8> {
-    moment.millis().to_le_bytes().to_vec()
+    moment.micros().to_le_bytes().to_vec()
 }
 
 /// The content of a key's leaf.
@@ -590,8 +590,8 @@ impl Proof {
         // it shows that one alone.
         let marked = match leaves.as_slice() {
             [(_, content)] => {
-                let millis = (*content).try_into().map_err(|_| Unproved::Content)?;
-                Deadline::new(u64::from_le_bytes(millis))
+                let micros = (*content).try_into().map_err(|_| Unproved::Content)?;
+                Deadline::from_micros(u64::from_le_bytes(micros))
             }
             // Nothing between: the range must reach back to the start.
             [] if *from == Version::ZERO => Deadline::new(0),
@@ -1623,7 +1623,7 @@ mod tests {
             deadline,
             Stage::Decided {
                 outline: Some(outline),
-                decided: Decided::Committed(Stamp::new(Version::new(5), Deadline::new(1))),
+                decided: Decided::Committed(Stamp::new(Version::new(5), Deadline::from_micros(1))),
             },
         );
         let root = ledger.attested();

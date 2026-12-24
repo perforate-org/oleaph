@@ -13,7 +13,7 @@ use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Order;
 use crate::replica::certified::{Certified, Claim};
 use crate::replica::feeds::Feeds;
-use crate::replica::ledger::{Ledger, Settled};
+use crate::replica::ledger::{Ledger, Settled, reunite};
 use crate::replica::listing::Parted;
 use crate::replica::rules::apps::Turn;
 use crate::replica::rules::fixture::{
@@ -457,6 +457,18 @@ fn a_shard_made_by_a_split_still_tells_what_messages_came_to() {
     let reply = taken(&born, 2, letter.message());
     assert_eq!(carry(&mut here, &reply), Settled::Carried);
     assert_eq!(noted(&here).0, 1);
+}
+
+#[test]
+fn a_shard_made_of_several_still_tells_what_messages_came_to() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    tells(&mut here, 2, "shop 5 x");
+    let letter = letter(&here);
+    let message = sent(&here, 1, letter.id());
+    assert_eq!(carry(&mut there, &message), Settled::Carried);
+    let reunited = reunite([ledger(1), there]).unwrap();
+    let born = Ledger::born(reunited).unwrap();
+    let _told = taken(&born, 1, letter.message());
 }
 
 #[test]

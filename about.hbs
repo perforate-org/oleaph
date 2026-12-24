@@ -1,0 +1,12 @@
+This package links the work of others, under these licenses.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}, for
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+================================================================================
+
+{{{text}}}
+{{/each}}

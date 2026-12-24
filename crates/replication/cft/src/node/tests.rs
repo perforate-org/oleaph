@@ -112,6 +112,8 @@ struct Record {
     images: Arc<AtomicU64>,
     /// The commands its replica proposed, as it is told of them.
     proposed: Applied,
+    /// The terms it was told of.
+    entered: Arc<Mutex<Vec<Term>>>,
 }
 
 /// The number of the writes on the fast path a [`Record`] says its state
@@ -147,6 +149,7 @@ impl Record {
             restores: Arc::default(),
             images: Arc::default(),
             proposed: Applied::default(),
+            entered: Arc::default(),
         }
     }
 }
@@ -156,6 +159,10 @@ impl Machine for Record {
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
     type Imaging = Ready<Vec<Vec<u8>>>;
+
+    fn enter(&mut self, term: Term) {
+        self.entered.lock().unwrap().push(term);
+    }
 
     fn apply(&mut self, index: Index, command: &[u8]) {
         self.applied.lock().unwrap().push((index, command.to_vec()));
@@ -848,6 +855,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         machine: Record::default(),
         disk: Disk::Thread(None),
         applied: Index::ZERO,
+        entered: None,
         waiting: BTreeMap::new(),
         holding: BTreeMap::new(),
         reads: Reads::default(),
@@ -877,7 +885,7 @@ fn a_read_waits_until_the_leader_is_sure() {
     let mut core = founded(Config::new(node(1), Patience::new(1, 2), 1, 1), &[1]);
     let mut reads = Reads::<()>::default();
     let (early, early_ticket) = channel(&asleep());
-    reads.ask(&core, early);
+    reads.ask(&core, (None, early));
     assert_eq!(
         early_ticket.try_take(),
         Some(Outcome::Refused(NotLeader::Unknown)),
@@ -885,7 +893,7 @@ fn a_read_waits_until_the_leader_is_sure() {
     );
     let _elected = core.handle(Event::Tick(Time::from_millis(10)));
     let (answer, ticket) = channel(&asleep());
-    reads.ask(&core, answer);
+    reads.ask(&core, (None, answer));
     reads.retry(&core);
     assert!(
         ticket.try_take().is_none(),
@@ -898,6 +906,65 @@ fn a_read_waits_until_the_leader_is_sure() {
         Some(Outcome::Readable(Index::new(2))),
         "once it is"
     );
+}
+
+#[test]
+fn a_read_through_waits_for_what_was_proposed_before_it() {
+    let mut core = founded(Config::new(node(1), Patience::new(1, 2), 1, 1), &[1]);
+    let _elected = core.handle(Event::Tick(Time::from_millis(10)));
+    let _committed = core.handle(Event::Synced(WriteId::first()));
+    let mut reads = Reads::<()>::default();
+    let (_, step) = core.propose([b"a".to_vec()]).unwrap();
+    let written = step.into_parts().3.first().map(Write::id).unwrap();
+    let last = core.last().index();
+    let mut ask = |through| {
+        let (answer, ticket) = channel(&asleep());
+        reads.ask(&core, (through, answer));
+        ticket
+    };
+    let through = ask(Some((core.term(), last)));
+    let read = ask(None);
+    let earlier = ask(Some((Term::ZERO, last)));
+    let before = Some(Outcome::Readable(Index::new(2)));
+    assert_eq!(read.try_take(), before, "as of what committed");
+    assert_eq!(earlier.try_take(), before, "it is gone, or committed");
+    assert!(through.try_take().is_none(), "the command did not commit");
+    let _too = core.handle(Event::Synced(written));
+    reads.retry(&core);
+    assert_eq!(through.try_take(), Some(Outcome::Readable(last)));
+}
+
+#[test]
+fn a_leader_answers_a_read_through_once_it_applied_what_waited_for_its_core() {
+    let applied = Applied::default();
+    let (lone, _dir) = lone(10, Record::new(Arc::clone(&applied)));
+    let handle = lone.handle();
+    first_commit(&handle, b"a");
+    for round in 0_u8..50 {
+        drop(handle.propose(vec![round]));
+        let read = handle.read_through().settle();
+        assert!(matches!(read, Some(Outcome::Readable(_))), "{read:?}");
+        let last = applied.lock().unwrap().last().unwrap().1.clone();
+        assert_eq!(last, [round], "proposed before the read");
+    }
+    lone.stop().unwrap();
+}
+
+#[test]
+fn a_machine_learns_of_each_term_once_before_its_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        let machine = Record::default();
+        let entered = Arc::clone(&machine.entered);
+        let lone = lone_in(dir.path(), 10, machine);
+        first_commit(&lone.handle(), b"a");
+        first_commit(&lone.handle(), b"b");
+        lone.stop().unwrap();
+        told.push(entered.lock().unwrap().clone());
+    }
+    let terms = |last| (0..=last).map(Term::new).collect::<Vec<_>>();
+    assert_eq!(told, [terms(1), terms(2)], "again from its journal");
 }
 
 #[test]
@@ -1291,6 +1358,26 @@ fn a_sleeping_disk_wakes_once_its_period_is_up() {
     drop(jobs);
 }
 
+#[test]
+fn a_sleeping_disk_woken_for_no_reason_sleeps_on() {
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (slept, woke) = mpsc::channel();
+    let _sleeper = std::thread::spawn(move || {
+        queue.here();
+        std::thread::current().unpark();
+        let _told = slept.send(queue.sleeping(PATIENCE).map(|job| job.restarts()));
+    });
+    assert_eq!(
+        woke.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "its period is not up"
+    );
+    assert!(disk.pace(super::Syncs::EachWrite).is_ok());
+    assert_eq!(woke.recv_timeout(PATIENCE), Ok(Ok(false)), "for a job");
+    drop(disk);
+}
+
 /// Whether the job `wake` queues on a disk wakes its thread, which then
 /// takes it without sleeping on.
 fn wakes(wake: impl FnOnce(&mut Disk)) -> bool {
@@ -1337,21 +1424,21 @@ fn a_sleeping_disk_wakes_for_a_change_of_protection() {
 fn a_sleeping_disk_wakes_once_the_replica_lets_it_go() {
     let (jobs, queue) = disk::way();
     let (ready, named) = mpsc::channel();
-    let sleeper = std::thread::spawn(move || {
+    let (slept, woke) = mpsc::channel();
+    let _sleeper = std::thread::spawn(move || {
         queue.here();
         ready.send(()).unwrap();
-        let slept = queue.sleeping(PATIENCE).map(|job| job.restarts());
-        (slept, queue.wakes())
+        let period = PATIENCE.saturating_mul(10);
+        let woken = queue.sleeping(period).map(|job| job.restarts());
+        let _told = slept.send((woken, queue.wakes()));
     });
     named.recv_timeout(PATIENCE).unwrap();
     drop(Disk::Thread(Some(jobs)));
-    let (slept, wakes) = sleeper.join().unwrap();
     assert_eq!(
-        slept,
-        Err(mpsc::RecvTimeoutError::Disconnected),
-        "it learns the way is gone"
+        woke.recv_timeout(PATIENCE),
+        Ok((Err(mpsc::RecvTimeoutError::Disconnected), 1)),
+        "woken once to learn the way is gone, not sleeping it out"
     );
-    assert_eq!(wakes, 1, "woken to learn it, not sleeping it out");
 }
 
 #[test]
@@ -1687,6 +1774,33 @@ fn a_loose_disk_syncs_a_write_nobody_waits_for_once_its_period_is_up() {
 }
 
 #[test]
+fn a_loose_disk_owes_writes_nobody_waits_for_until_it_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (heard, synced) = mpsc::channel();
+    let _thread = std::thread::spawn(move || disk::sync(journal, queue, &Heard(Mutex::new(heard))));
+    let hour = super::Syncs::Every(Duration::from_secs(3600));
+    for before in [0, 1].map(Index::new) {
+        let entry = Entry::new(Term::new(1), Payload::Command(b"loose".to_vec()));
+        let write = Write::new(WriteId::first(), before, vec![entry]);
+        assert!(disk.pace(hour).is_ok());
+        assert!(disk.write(None, None, (Vec::new(), vec![write])).is_ok());
+        // Wakes the disk's thread to take the write, and waits for no sync.
+        assert!(disk.pace(hour).is_ok());
+        assert_eq!(
+            synced.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "an hour is not up"
+        );
+    }
+    drop(disk);
+    assert_eq!(synced.recv_timeout(PATIENCE), Ok(WriteId::first()));
+    assert!(synced.recv_timeout(PATIENCE).is_err(), "both at once");
+}
+
+#[test]
 fn a_keyed_replica_signs_its_journal_once_asked() {
     let dir = tempfile::tempdir().unwrap();
     let ring = oleaph_wal::Keyring::of(&oleaph_crypto::NodeSecret::from_seed([7; 32]));
@@ -1725,19 +1839,6 @@ fn a_keyed_replica_signs_its_journal_once_asked() {
         })
         .collect();
     assert_eq!(commands, [b"a".to_vec(), b"b".to_vec()], "both, checked");
-}
-
-#[test]
-fn a_read_waits_only_for_the_writes_answered_early_in_its_term() {
-    let mut reads = Reads::<()>::default();
-    assert_eq!(reads.floor(Term::new(1)), Index::ZERO, "none answered");
-    reads.appended(Term::new(1), Index::new(5));
-    assert_eq!(reads.floor(Term::new(1)), Index::new(5), "in its term");
-    assert_eq!(
-        reads.floor(Term::new(2)),
-        Index::ZERO,
-        "one answered in an earlier term may be gone from the log"
-    );
 }
 
 #[test]

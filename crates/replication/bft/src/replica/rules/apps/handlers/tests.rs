@@ -241,10 +241,7 @@ fn a_handler_no_member_could_run_for_an_hour_is_dropped() {
     let id = handler(&here).id();
     let sent: Vec<_> = here.kv().outbox().map(|(sent, _)| sent).collect();
     assert_eq!(sent, [id]);
-    assert_eq!(
-        here.errand(&committee()),
-        Some(Deadline::new(TRIES.saturating_add(1)))
-    );
+    assert_eq!(here.errand(&committee()), Some(Deadline::new(TRIES).next()));
     empty(&mut here, TRIES);
     assert_eq!(handlers(&here).len(), 1, "until just then");
     empty(&mut here, TRIES.saturating_add(1));

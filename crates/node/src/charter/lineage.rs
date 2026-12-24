@@ -206,6 +206,12 @@ impl Adoption {
     pub const fn shard(&self) -> ShardId {
         self.shard
     }
+
+    /// Has a node that keeps its replicas in `dir` keep it.
+    #[cfg(test)]
+    pub(crate) fn keep(self, dir: &Path) -> io::Result<()> {
+        Kept::Adopted(self).keep(dir)
+    }
 }
 
 /// A shard a split made, as the node keeps it to start its replica again.
@@ -260,6 +266,32 @@ impl Kept {
         fs::write(&partial, bytes)?;
         fs::rename(partial, kept)
     }
+}
+
+/// What the shard `shard` started from, as a node that keeps its replicas in
+/// `dir` keeps it.
+///
+/// That is who decides its first epoch, and what the split that made it handed
+/// on, unless the node adopted the shard. None for a shard of a charter.
+///
+/// # Errors
+///
+/// When what the node keeps does not read.
+pub fn origin(dir: &Path, shard: ShardId) -> io::Result<Option<(Vouchers, Option<Parted>)>> {
+    let read = |extension| match fs::read(path(dir, shard, extension)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    if let Some(bytes) = read(BORN)? {
+        let parted = born(&bytes)?.parted().clone();
+        let vouchers = parted.vouchers().cloned();
+        return Ok(vouchers.map(|vouchers| (vouchers, Some(parted))));
+    }
+    let Some(bytes) = read(ADOPTED)? else {
+        return Ok(None);
+    };
+    Ok(Some((adopted(&bytes)?.vouchers, None)))
 }
 
 /// The extension of a kept birth.
@@ -347,7 +379,7 @@ mod tests {
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_raft::NodeId;
 
-    use super::{ADOPTED, Adoption, BORN, Kept, Lineage, adoptions, keep, kept, path};
+    use super::{ADOPTED, Adoption, BORN, Kept, Lineage, adoptions, keep, kept, origin, path};
     use crate::NodeError;
 
     /// Shard `id`, from `m` on, split from shard 7, holding `value` at `m`.
@@ -420,6 +452,12 @@ mod tests {
             "read back"
         );
         assert_eq!(read.len(), 2, "beside the birth");
+        let started = origin(&bft, ShardId::new(9)).unwrap();
+        assert_eq!(started, Some((vouchers(1), None)), "handed nothing on");
+        assert_eq!(origin(&bft, ShardId::new(10)).unwrap(), None, "neither");
+        fs::create_dir_all(path(&bft, ShardId::new(10), ADOPTED)).unwrap();
+        assert!(origin(&bft, ShardId::new(10)).is_err(), "no file");
+        fs::remove_dir(path(&bft, ShardId::new(10), ADOPTED)).unwrap();
         let mut lineage = Lineage::new(bft.clone(), BTreeMap::new());
         assert!(
             matches!(

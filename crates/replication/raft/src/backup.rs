@@ -32,15 +32,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oleaph_cft::{Index, Members};
 use oleaph_codec::{DecodeError, Format};
-use oleaph_shard::{Applied, Shard, ShardId, ShardState};
-use oleaph_storage::{
-    Command, Decide, Decided, Decision, Outcome, Sure as _, TxnId, Version, WriteBatch,
-};
+use oleaph_shard::{Applied, Shard, ShardId, ShardState, settle};
+use oleaph_storage::{Command, Outcome, Sure as _, Version, WriteBatch};
 use oleaph_wal::sync_dir;
+use tempfile::TempDir;
 
 use crate::config::Config;
 use crate::error::{Error, Result, SnapshotDamage};
@@ -70,6 +69,39 @@ pub struct Backup {
 struct Held {
     state: ShardState,
     applied: u64,
+}
+
+/// A backup not yet where it goes: dropped, it is gone.
+#[derive(Debug)]
+pub struct Writing {
+    temp: TempDir,
+    to: PathBuf,
+}
+
+impl Writing {
+    /// The directory it is written to until it is finished. No file put
+    /// there may have a number for a name: those are the shards.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.temp.path()
+    }
+
+    /// Puts the backup, with all that lies beside its shards, where it goes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when it cannot be moved there.
+    pub fn finish(self) -> Result<()> {
+        let Self { temp, to } = self;
+        sync_dir(temp.path())?;
+        fs::rename(temp.path(), &to)?;
+        // Moved, so there is nothing left to remove.
+        let _moved = temp.keep();
+        if let Some(parent) = to.parent() {
+            sync_dir(parent)?;
+        }
+        Ok(())
+    }
 }
 
 impl Held {
@@ -179,6 +211,17 @@ impl Backup {
     ///
     /// [`Error::Io`] when `to` exists, or a file cannot be written.
     pub fn write(&self, to: &Path) -> Result<()> {
+        self.writing(to)?.finish()
+    }
+
+    /// Begins to write the backup to the directory `to`, which must not
+    /// exist yet: its shards are written, and more can go beside them until
+    /// [`Writing::finish`] has it there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backup::write`].
+    pub fn writing(&self, to: &Path) -> Result<Writing> {
         if to.exists() {
             return Err(
                 io::Error::new(io::ErrorKind::AlreadyExists, to.display().to_string()).into(),
@@ -204,10 +247,7 @@ impl Backup {
             file.write_all(&framed)?;
             file.sync_all()?;
         }
-        sync_dir(temp.path())?;
-        fs::rename(temp.keep(), &to)?;
-        sync_dir(parent)?;
-        Ok(())
+        Ok(Writing { temp, to })
     }
 
     /// Reads the backup in `from`. Entries that name no shard are left
@@ -273,54 +313,9 @@ impl Backup {
     /// remembers deciding, as that shard decided it, each decision at the
     /// version after the shard's last.
     fn settle(&mut self) {
-        let mut known = BTreeMap::<TxnId, Decision>::new();
-        for (id, decided) in self
-            .shards
-            .values()
-            .flat_map(|held| held.state.kv().decisions())
-        {
-            // Only a committed transaction commits anywhere, so a commit
-            // anywhere decides it.
-            match decided {
-                Decided::Committed(at) => {
-                    let _known = known.insert(id, Decision::Committed(at.moment()));
-                }
-                Decided::Aborted | _ => {
-                    let _seen: &mut Decision = known.entry(id).or_insert(Decision::Abort);
-                }
-            }
-        }
-        for Held { state, .. } in self.shards.values_mut() {
-            let settled: Vec<Decide> = state
-                .kv()
-                .pending()
-                .filter_map(|prepared| {
-                    let decision = known.get(&prepared.id())?;
-                    let primary = prepared.primary().clone();
-                    Some(Decide::new(
-                        prepared.id(),
-                        primary,
-                        prepared.deadline(),
-                        *decision,
-                    ))
-                })
-                .collect();
-            for decide in settled {
-                tell(state, decide);
-            }
-        }
+        let states = self.shards.values_mut().map(|held| &mut held.state);
+        settle(&mut states.collect::<Vec<_>>()).sure();
     }
-}
-
-/// Applies `decide` to `state`: a commit at its own moment, which the
-/// shard's clock, as old as its last command, may be far behind.
-fn tell(state: &mut ShardState, decide: Decide) {
-    let next = following(state);
-    let moment = match decide.decision() {
-        Decision::Committed(at) => at,
-        Decision::Commit(_) | Decision::Abort | _ => state.kv().now(),
-    };
-    let _applied = state.apply_noting(next, moment, Command::Decide(decide), |_| {});
 }
 
 /// The version after the last `state` holds.
@@ -387,7 +382,12 @@ mod tests {
 
     fn decide(state: &mut ShardState, id: u128, decision: Decision) {
         let decide = Decide::new(TxnId::new(id), primary(), Deadline::new(100), decision);
-        super::tell(state, decide);
+        let moment = match decision {
+            Decision::Committed(at) => at,
+            Decision::Commit(_) | Decision::Abort | _ => state.kv().now(),
+        };
+        let next = super::following(state);
+        let _applied = state.apply_noting(next, moment, Command::Decide(decide), |_| {});
     }
 
     #[test]

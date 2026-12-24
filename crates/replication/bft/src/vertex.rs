@@ -30,6 +30,7 @@ use crate::rejection::Rejection;
 use crate::view::{Epoch, Height, Rank, Time};
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
+pub(crate) mod attest;
 mod batch;
 mod parcel;
 mod payload;
@@ -243,6 +244,16 @@ impl Attested {
     }
 }
 
+/// The ledgers it names: the last, then the one every member reports.
+impl IntoIterator for Attested {
+    type Item = Applied;
+    type IntoIter = std::array::IntoIter<Applied, 2>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        [self.latest, self.pinned].into_iter()
+    }
+}
+
 /// What a block's author signs: always [`HEADER_LEN`] bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockHeader {
@@ -303,16 +314,10 @@ impl BlockHeader {
         self.payload
     }
 
-    /// The last ledger its author applied.
+    /// What its author says it has applied.
     #[must_use]
-    pub const fn latest_applied(&self) -> Applied {
-        self.attested.latest
-    }
-
-    /// The ledger its author applied at the height every member reports.
-    #[must_use]
-    pub const fn pinned_applied(&self) -> Applied {
-        self.attested.pinned
+    pub const fn attested(&self) -> Attested {
+        self.attested
     }
 
     /// The block's name: the hash of this header.
@@ -724,13 +729,13 @@ mod tests {
             panic!("the payload is inline");
         };
         assert_eq!(carried.size(), 68, "two commands, a length before each");
-        let latest = header.latest_applied();
+        let latest = header.attested().latest();
         assert_eq!(
             (latest.height(), latest.root()),
             (Height::new(11), Digest::new([3; 32])),
             "latest"
         );
-        assert_eq!(header.pinned_applied().height(), Height::new(10), "pinned");
+        assert_eq!(header.attested().pinned.height(), Height::new(10), "pinned");
         assert_ne!(
             header.parents,
             super::parents(&self::refs(&[1])),

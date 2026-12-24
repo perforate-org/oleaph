@@ -12,11 +12,11 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
 
 use super::Config;
-use crate::attest::Certificate;
 use crate::checkpoint::Succession;
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::dag::ledger::Scores;
 use crate::rejection::Rejection;
+use crate::vertex::attest::Certificate;
 use crate::view::Epoch;
 
 /// The epoch a committee starts after another ended, and what the

@@ -167,7 +167,7 @@ impl Handlers {
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.0.len())?;
         for owed in self.0.values() {
-            out.extend_from_slice(&owed.until.millis().to_le_bytes());
+            out.extend_from_slice(&owed.until.micros().to_le_bytes());
         }
         let owed = self.0.values_mut();
         Ok(owed
@@ -188,7 +188,7 @@ impl Handlers {
     ) -> Result<Self, DecodeError> {
         let mut handlers = Self::new();
         for _ in 0..read_count(reader)? {
-            let until = Deadline::new(reader.read()?);
+            let until = Deadline::from_micros(reader.read()?);
             let mut chunk = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
             let outcalled = Outcalled::decode(&mut chunk)?;
             chunk.finish()?;

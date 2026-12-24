@@ -18,6 +18,7 @@ use oleaph_crypto::SigningKey;
 use oleaph_shard::Shard;
 use parking_lot::Mutex;
 
+use super::foresight::Foresight;
 use super::intake::{Charge, Handed, Waiter};
 use crate::dag::Given;
 use crate::order::{Ingress, Order, SignedBatch, SignedIngress};
@@ -49,17 +50,23 @@ impl Desk {
         }
     }
 
-    /// Takes all that wait and signs them for `shard` by `key`, whose
-    /// principal is their sender, as few times as it can: what to give the
-    /// member.
-    pub(super) fn sign(&self, key: &SigningKey, shard: &Shard) -> Vec<Handed> {
+    /// Takes all that wait and signs them by `key`, whose principal is
+    /// their sender, as few times as it can: what to give the member that
+    /// `foresight` is of, whose shard is `shard`.
+    pub(super) fn sign(
+        &self,
+        key: &SigningKey,
+        shard: &Shard,
+        foresight: &Foresight,
+    ) -> Vec<Handed> {
         let mut drafts = take(&mut *self.drafts.lock());
         let mut handed = Vec::new();
         while let Some(first) = drafts.pop_front() {
             let lengths = std::iter::once(&first).chain(&drafts);
             let count = SignedBatch::share(lengths.map(|draft| draft.ingress.command().len()));
             let others = drafts.drain(..count.saturating_sub(1));
-            handed.extend(signed(key, shard, first, others));
+            let signed = signed(key, shard, first, others);
+            handed.extend(signed.and_then(|(order, waiter)| hand(&order, waiter, foresight)));
         }
         handed
     }
@@ -72,23 +79,23 @@ fn signed(
     shard: &Shard,
     first: Draft,
     others: impl ExactSizeIterator<Item = Draft>,
-) -> Option<Handed> {
+) -> Option<(Order, Waiter)> {
     if others.len() == 0 {
         let order = Order::Command(SignedIngress::sign(key, shard, first.ingress));
-        return hand(&order, Waiter::One(first.sender));
+        return Some((order, Waiter::One(first.sender)));
     }
     let (ingresses, senders) = std::iter::once(first)
         .chain(others)
         .map(|draft| (draft.ingress, draft.sender))
         .unzip();
     let batch = SignedBatch::sign(key, shard, ingresses)?;
-    hand(&Order::Batch(batch), Waiter::Each(senders))
+    Some((Order::Batch(batch), Waiter::Each(senders)))
 }
 
-/// `order`, for the member, with whoever waits for it. None the desk signs
-/// is too long to travel: `None` were one so.
-fn hand(order: &Order, waiter: Waiter) -> Option<Handed> {
-    let command = order.encode();
+/// `order`, for the member that `foresight` is of, with whoever waits for it. None the desk signs is too long to travel: `None` were one
+/// so.
+fn hand(order: &Order, waiter: Waiter, foresight: &Foresight) -> Option<Handed> {
+    let command = foresight.abridge(order, order.encode());
     let given = Given::new(command.clone()).ok()?;
     Some(Handed::new(command, given, waiter))
 }

@@ -808,7 +808,7 @@ fn committee_of_one(
 
 /// Runs `oleaph` once with `command`, joining as the client of `joins`,
 /// on the namespace `ledger` of `charter`.
-fn on_ledger(
+pub(super) fn on_ledger(
     (command, joins, charter): (&str, &std::path::Path, &str),
     rest: &[&str],
 ) -> (bool, String) {
@@ -1016,6 +1016,14 @@ fn a_controller_installs_on_a_bft_namespace() {
 fn registered_committee(
     keeps: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, [String; 2]) {
+    registered_committee_with(keeps, &[])
+}
+
+/// As [`registered_committee`] does, of a node that runs with `more` too.
+pub(super) fn registered_committee_with(
+    keeps: (&std::path::Path, &std::path::Path),
+    more: &[&str],
+) -> (Console, String, [String; 2]) {
     let (dir, client_dir) = keeps;
     let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
@@ -1047,7 +1055,7 @@ fn registered_committee(
         "--http",
         "127.0.0.1:0",
     ];
-    let mut console = Console::start(&args, dir);
+    let mut console = Console::start(&[&args[..], more].concat(), dir);
     let calling = console.read(1);
     let addr = calling
         .strip_prefix("calling apps over HTTP at http://")

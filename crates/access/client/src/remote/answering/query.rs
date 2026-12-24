@@ -71,7 +71,7 @@ impl Query {
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(QUERY);
         out.extend_from_slice(&self.at.get().to_le_bytes());
-        out.extend_from_slice(&self.now.millis().to_le_bytes());
+        out.extend_from_slice(&self.now.micros().to_le_bytes());
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
@@ -81,7 +81,7 @@ impl Query {
     /// Reads what [`Query::encode`] wrote past its tag.
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
-        let now = Deadline::new(reader.read()?);
+        let now = Deadline::from_micros(reader.read()?);
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };

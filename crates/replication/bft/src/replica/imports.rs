@@ -257,7 +257,7 @@ impl Joining {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.extend_from_slice(&self.txn.get().to_le_bytes());
         self.primary.encode(out)?;
-        out.extend_from_slice(&self.deadline.millis().to_le_bytes());
+        out.extend_from_slice(&self.deadline.micros().to_le_bytes());
         let parts = self.outline.parts();
         let count = u32::try_from(parts.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
@@ -270,7 +270,7 @@ impl Joining {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let txn = TxnId::new(reader.read()?);
         let primary = Primary::decode(reader)?;
-        let deadline = Deadline::new(reader.read()?);
+        let deadline = Deadline::from_micros(reader.read()?);
         let count = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
         if count > MAX_PARTS {
             return Err(DecodeError::Invalid);
@@ -676,7 +676,7 @@ fn cut(kv: &FieldedState, span: &Span) -> Result<BTreeMap<ParcelDigest, Parcel>,
 
 /// The moment `now` is, as a deadline counts it.
 pub(crate) const fn moment(now: Time) -> Deadline {
-    Deadline::new(now.get().div_euclid(1_000_000))
+    Deadline::from_micros(now.get().div_euclid(1_000))
 }
 
 /// The part of a transaction across shards that `shard` prepares for an
