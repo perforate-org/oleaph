@@ -7,26 +7,26 @@ from typing import Any
 import pytest
 
 from oleaph import (
-    Answer,
     Edge,
     EdgeLabel,
     NodeId,
     NodeLabel,
     Path,
-    chrono,
+    QueryResult,
     errors,
+    temporal,
 )
 from oleaph import Node as GraphNode
 from oleaph._frame import Reader
-from oleaph._value import Parameter
-from oleaph.query import decode_answer, encode_query
+from oleaph._value import QueryParameter
+from oleaph.query import decode_result, encode_query
 
 from .node import Node, opened
 
 PERSON = NodeLabel(0)
 FOLLOWS = EdgeLabel(0)
 
-GIVEN: dict[str, Parameter] = {
+GIVEN: dict[str, QueryParameter] = {
     "nothing": None,
     "yes": True,
     "text": "héllo",
@@ -43,14 +43,14 @@ GIVEN: dict[str, Parameter] = {
     "longest": Decimal((1 << 96) - 1).scaleb(-28),
     "list": [1, "two", [False]],
     "record": {"a": 1, "b": {"c": None}},
-    "date": chrono.Date(-1),
-    "time": chrono.Time(1),
-    "local_time": chrono.LocalTime(86_399_999_999_999),
-    "datetime": chrono.DateTime(-5, 999_999_999),
-    "local_datetime": chrono.LocalDateTime(5, 1),
-    "zoned_datetime": chrono.ZonedDateTime(5, 1, -3600),
-    "zoned_time": chrono.ZonedTime(5, 3600),
-    "duration": chrono.Duration(-1, -5),
+    "date": temporal.Date(-1),
+    "time": temporal.Time(1),
+    "local_time": temporal.LocalTime(86_399_999_999_999),
+    "datetime": temporal.DateTime(-5, 999_999_999),
+    "local_datetime": temporal.LocalDateTime(5, 1),
+    "zoned_datetime": temporal.ZonedDateTime(5, 1, -3600),
+    "zoned_time": temporal.ZonedTime(5, 3600),
+    "duration": temporal.Duration(-1, -5),
 }
 
 
@@ -59,12 +59,12 @@ async def test_a_parameter_comes_back_as_the_value_it_was(node: Node) -> None:
     given = {**GIVEN, "longest": longest}
     asked = ", ".join(f"${name} AS {name}_" for name in given)
     async with opened(node) as db:
-        answer = await db.gql(f"RETURN {asked}", **given)
-    assert answer.columns == tuple(f"{name}_" for name in given)
-    (row,) = answer.rows
-    for name, held, value in zip(given, row, given.values(), strict=True):
+        result = await db.gql(f"RETURN {asked}", **given)
+    assert result.columns == tuple(f"{name}_" for name in given)
+    (row,) = result.rows
+    for name, held, value in zip(given, row.values(), given.values(), strict=True):
         assert (type(held), held) == (type(value), value), name
-    assert str(row[list(given).index("price")]) == "-12.50"
+    assert str(row["price_"]) == "-12.50"
 
 
 @dataclass
@@ -89,19 +89,50 @@ async def test_pythons_own_dates_and_times_come_back_as_they_were(node: Node) ->
     )
     asked = ", ".join(f"${name} AS `{name}`" for name in vars(moments))
     async with opened(node) as db:
-        answer = await db.gql(f"RETURN {asked}", **vars(moments))
-        moment = await db.gql("RETURN $t AS t", t=chrono.DateTime(-1, 999_999_999))
-    assert answer.into(Moments) == [moments]
+        result = await db.gql(f"RETURN {asked}", **vars(moments))
+        moment = await db.gql("RETURN $t AS t", t=temporal.DateTime(-1, 999_999_999))
+    assert result.into(Moments) == [moments]
     (then,) = moment.into(At)
     assert then.t == dt.datetime(1969, 12, 31, 23, 59, 59, 999_999, tzinfo=dt.UTC)
-    assert answer.into(Moments)[0].zoned.utcoffset() == dt.timedelta(hours=9)
-    utc = chrono.Time(5000).to_python()
+    assert result.into(Moments)[0].zoned.utcoffset() == dt.timedelta(hours=9)
+    utc = temporal.Time(5000).to_python()
     assert utc == dt.time(microsecond=5, tzinfo=dt.UTC)
 
 
 @dataclass
 class At:
     t: dt.datetime
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("1969-12-31", temporal.Date(-1)),
+        ("2024-02-29", temporal.Date(19_782)),
+        ("0000-03-01", temporal.Date(-719_468)),
+        ("-000001-12-31", temporal.Date(-719_529)),
+        ("+010000-01-01", temporal.Date(2_932_897)),
+        ("+5881580-07-11", temporal.Date((1 << 31) - 1)),
+        ("00:00:00.000000001Z", temporal.Time(1)),
+        ("23:59:59.9", temporal.LocalTime(86_399_900_000_000)),
+        ("01:02:03-03:30", temporal.ZonedTime(3_723_000_000_000, -12_600)),
+        ("1969-12-31T23:59:59.5Z", temporal.DateTime(-1, 500_000_000)),
+        ("2026-12-24T09:30:00", temporal.LocalDateTime(1_798_104_600, 0)),
+        (
+            "2026-12-24T18:30:00+09:00",
+            temporal.ZonedDateTime(1_798_104_600, 0, 32_400),
+        ),
+        ("1970-01-01T00:00:01+00:00:01", temporal.ZonedDateTime(0, 0, 1)),
+        ("PT0S", temporal.Duration(0, 0)),
+        ("P14M", temporal.Duration(14, 0)),
+        ("-P1MT1.5S", temporal.Duration(-1, -1_500_000_000)),
+        ("P1MT-0.5S", temporal.Duration(1, -500_000_000)),
+    ],
+)
+def test_a_time_is_written_as_iso_8601_has_it(
+    text: str, value: temporal.Temporal
+) -> None:
+    assert str(value) == text
 
 
 async def test_what_no_query_takes_is_not_sent(node: Node) -> None:
@@ -111,14 +142,14 @@ async def test_what_no_query_takes_is_not_sent(node: Node) -> None:
         (Decimal("NaN"), ValueError),
         (Decimal("1e-29"), OverflowError),
         (Decimal(1 << 96), OverflowError),
-        (chrono.Date(1 << 31), OverflowError),
+        (temporal.Date(1 << 31), OverflowError),
     ]
     async with opened(node) as db:
         for value, error in refused:
             with pytest.raises(error):
                 await db.gql("RETURN $n", n=value)
-        answer = await db.gql("RETURN $n / 2 AS half, $e AS e", n=5, e=Decimal("1e3"))
-    assert answer.rows == [(Decimal("2.5"), Decimal(1000))]
+        result = await db.gql("RETURN $n / 2 AS half, $e AS e", n=5, e=Decimal("1e3"))
+    assert result.rows == [{"half": Decimal("2.5"), "e": Decimal(1000)}]
 
 
 def test_a_query_lies_as_its_text_then_a_record_of_its_parameters() -> None:
@@ -129,8 +160,8 @@ def test_narrow_numbers_are_read_by_their_width() -> None:
     def read(*values: int) -> list[Any]:
         column = [1, 0, 0, 0, 1, 0, 0, 0, 97]
         rows = values[0]
-        answer = decode_answer(Reader(bytes([*column, rows, 0, 0, 0, *values[1:]])))
-        return [value for (value,) in answer.rows]
+        result = decode_result(Reader(bytes([*column, rows, 0, 0, 0, *values[1:]])))
+        return [row["a"] for row in result.rows]
 
     integers = [2, 255, 3, 254, 255, 4, 253, 255, 255, 255, 8, 255, 9, 254, 255]
     others = [10, 253, 255, 255, 255, 15, 0, 0, 0, 63]
@@ -138,7 +169,7 @@ def test_narrow_numbers_are_read_by_their_width() -> None:
     halves = read(3, 14, 0, 193, 14, 0, 252, 14, 1, 124)
     assert halves[:2] == [-2.5, -math.inf]
     assert math.isnan(halves[2])
-    with pytest.raises(errors.Failed):
+    with pytest.raises(errors.InternalError):
         read(1, 99)
 
 
@@ -164,7 +195,7 @@ async def test_a_query_sees_nodes_edges_and_paths_by_their_names(
     node: Node, name: str
 ) -> None:
     async with opened(node, name) as db:
-        graph = db.graph()
+        graph = db.graph
         person = NodeLabel(20)
         knows = EdgeLabel(20)
         alice = await graph.add_node(labels=[person])
@@ -173,7 +204,7 @@ async def test_a_query_sees_nodes_edges_and_paths_by_their_names(
         await graph.name_label(person, "Person")
         await graph.name_label(person, "Person")
         await graph.name_label(knows, "KNOWS")
-        answer = await db.gql(
+        result = await db.gql(
             """
             MATCH (a:Person)-[e:KNOWS]->(b) WHERE element_id(a) = $id
             RETURN a, e, element_id(b) AS id
@@ -182,7 +213,7 @@ async def test_a_query_sees_nodes_edges_and_paths_by_their_names(
         )
         a, b = (GraphNode(id, ["Person"], {}) for id in (alice, bob))
         e = Edge("KNOWS", from_=alice, to=bob)
-        assert answer.into(Followed) == [Followed(a, e, bob)]
+        assert result.into(Followed) == [Followed(a, e, bob)]
         walks = await db.gql("MATCH q = (:Person)-[:KNOWS]->{1,3}(b) RETURN q")
         assert walks.into(Walk) == [Walk(Path([a, b], [e]))]
         count = await db.gql("MATCH (:Person)-[:KNOWS]->(b) RETURN count(b) AS n")
@@ -202,7 +233,7 @@ async def test_a_query_changes_the_graph_all_of_it_or_not_at_all(
 
         async def names() -> list[Any]:
             found = await db.gql("MATCH (r:Robot) RETURN r.name AS name ORDER BY name")
-            return [name for (name,) in found.rows]
+            return [row["name"] for row in found.rows]
 
         made = await db.gql(
             "INSERT (r:Robot {name: $name})-[:MADE]->(:Robot {name: 'R2'}) RETURN r",
@@ -214,7 +245,7 @@ async def test_a_query_changes_the_graph_all_of_it_or_not_at_all(
             "MATCH (r:Robot) WHERE element_id(r) = $id SET r.name = 'R3'", id=row.r.id
         )
         assert await names() == ["R2", "R3"]
-        with pytest.raises(errors.Faulted):
+        with pytest.raises(errors.QueryFailedError):
             await db.gql("MATCH (r:Robot) SET r.name = 1 / 0")
         assert await names() == ["R2", "R3"]
         await db.gql("MATCH (r:Robot) DETACH DELETE r")
@@ -223,25 +254,25 @@ async def test_a_query_changes_the_graph_all_of_it_or_not_at_all(
 
 async def test_a_label_has_one_name_and_a_name_one_label(node: Node) -> None:
     async with opened(node) as db:
-        graph = db.graph()
+        graph = db.graph
         await graph.name_label(NodeLabel(7), "City")
-        with pytest.raises(errors.Taken):
+        with pytest.raises(errors.AlreadyExistsError):
             await graph.name_label(NodeLabel(7), "Town")
-        with pytest.raises(errors.Taken):
+        with pytest.raises(errors.AlreadyExistsError):
             await graph.name_label(NodeLabel(8), "City")
         await graph.name_label(EdgeLabel(8), "City")
-        with pytest.raises(errors.Invalid):
+        with pytest.raises(errors.InvalidArgumentError):
             await graph.name_label(NodeLabel(9), "")
-        with pytest.raises(errors.Invalid):
+        with pytest.raises(errors.InvalidArgumentError):
             await graph.name_label(NodeLabel(40_000), "Far")
 
 
 async def test_a_query_that_cannot_be_answered_says_why(node: Node) -> None:
     async with opened(node) as db:
-        for query in ("MATCH", "RETURN $missing"):
-            with pytest.raises(errors.Invalid):
+        for query in ("MATCH", "RETURN $missing", "RETURN 1 AS a, 2 AS a"):
+            with pytest.raises(errors.InvalidArgumentError):
                 await db.gql(query)
-        with pytest.raises(errors.Faulted):
+        with pytest.raises(errors.QueryFailedError):
             await db.gql("FOR x IN 1 RETURN x")
 
 
@@ -271,7 +302,7 @@ def test_an_answer_is_read_as_the_dataclass_it_is_given() -> None:
         {"a": "b", "c": 1, "d": 0},
         "x",
     )
-    read = Answer(columns, [row]).into(Everything)
+    read = QueryResult(columns, [dict(zip(columns, row, strict=True))]).into(Everything)
     assert read == [Everything(1, "a", None, [1.0, 0.5], Inner("b", 1.0), "x")]
 
 
@@ -295,27 +326,27 @@ def test_an_answer_is_read_as_the_dataclass_it_is_given() -> None:
         (int | None, "a"),
         (Inner, {"a": "b"}),
         (Inner, 1),
-        (dt.date, chrono.DateTime(0, 0)),
-        (dt.datetime, chrono.Date(0)),
-        (dt.date, chrono.Date((1 << 31) - 1)),
-        (dt.timedelta, chrono.Duration(1, 0)),
+        (dt.date, temporal.DateTime(0, 0)),
+        (dt.datetime, temporal.Date(0)),
+        (dt.date, temporal.Date((1 << 31) - 1)),
+        (dt.timedelta, temporal.Duration(1, 0)),
         (dt.date, "2026-12-24"),
-        (chrono.Date, chrono.Time(0)),
+        (temporal.Date, temporal.Time(0)),
     ],
 )
 def test_a_value_of_another_type_is_mistyped(kind: Any, value: Any) -> None:
     row = type("Row", (), {"__annotations__": {"field": kind}})
-    with pytest.raises(errors.Mistyped, match="field: "):
-        Answer(("field",), [(value,)]).into(dataclass(row))
+    with pytest.raises(errors.TypeMismatchError, match="field: "):
+        QueryResult(("field",), [{"field": value}]).into(dataclass(row))
 
 
 def test_what_no_value_can_be_read_as_is_refused() -> None:
-    answer = Answer(("a",), [(1,)])
+    result = QueryResult(("a",), [{"a": 1}])
     with pytest.raises(TypeError, match="is no dataclass"):
-        answer.into(int)
+        result.into(int)
     for kind in (set[int], dict[int, int], complex):
         row = type("Row", (), {"__annotations__": {"a": kind}})
         with pytest.raises(TypeError):
-            answer.into(dataclass(row))
-    with pytest.raises(errors.Mistyped, match="there is no n"):
-        answer.into(Count)
+            result.into(dataclass(row))
+    with pytest.raises(errors.TypeMismatchError, match="there is no n"):
+        result.into(Count)

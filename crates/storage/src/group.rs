@@ -83,8 +83,8 @@ const OWN: u8 = 0x00;
 pub struct Slot(u16);
 
 impl Slot {
-    /// How many slots there are.
-    pub const COUNT: u16 = 16_384;
+    /// How many slots there are: one for each graph partition.
+    pub const COUNT: u16 = oleaph_graph::Vgp::COUNT;
 
     /// The first slot.
     pub const FIRST: Self = Self(0);

@@ -1,6 +1,6 @@
 /** Calls under way on the native side: the other side of `src/answers.rs`. */
 
-import { type Code, OleaphError } from "./error.ts";
+import { type ErrorCode, OleaphError } from "./error.ts";
 import { Reader } from "./frame.ts";
 
 /** How often the timer that holds the program open fires: never, in effect. */
@@ -58,7 +58,7 @@ export class Calls {
     const waiter = this.#waiters.get(id);
     this.#waiters.delete(id);
     if (read.failed()) {
-      const [code, message] = [read.text() as Code, read.text()];
+      const [code, message] = [read.text() as ErrorCode, read.text()];
       waiter?.reject(new OleaphError(code, message));
     } else {
       waiter?.resolve(read.held());

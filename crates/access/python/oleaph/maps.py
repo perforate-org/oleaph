@@ -1,28 +1,33 @@
 """Typed maps, with the layout of ``oleaph-data``'s ``Map``."""
 
+from copy import copy
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
-from ._keys import Key, escaped
-from ._values import Value
-from .malformed import Malformed
+from ._keys import escaped
+from .errors import DecodeError
+from .t import KeyType, ValueType
 
 _PLOT = b"\xff"
 """What starts a plot: see ``oleaph-data``'s ``Map::in_plot``."""
 
-_PAST_PREFIX = b"\x02"
-"""What ends a named prefix, raised by one: the end of all its keys."""
+_LAST = b"\xff"
+"""The last byte there is: no bytes that start with it come after others."""
 
 
 class Bounds[K](TypedDict, total=False):
-    """The keys a range covers: from ``ge``, or past ``gt``, on, and before
-    ``lt``, or up to ``le``. A side left out has no bound.
+    """The keys a range covers.
+
+    Those from ``ge``, or after ``gt``, and to ``le``, or before ``lt``; or
+    else those that start with ``prefix``, as a ``str`` does, or as a tuple
+    does with its first parts. With none it covers all.
     """
 
     ge: K
     gt: K
     le: K
     lt: K
+    prefix: K | tuple[Any, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,34 +39,36 @@ class Span:
 
 
 class Map[K, V]:
-    """The keys of type ``K`` under a prefix, holding values of type ``V``.
+    """The map named ``name``, of keys and values of the types given.
 
-    ``Map.named("scores", keys.tuple(keys.text, keys.u32), values.i64)`` is
-    one whose name is its prefix, and ``Map.whole(keys.raw, values.bytes)``
-    one of every key.
+    ::
+
+        scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
+
+    It holds no data itself: it says where a namespace keeps its keys, and how
+    they and their values lie as bytes. Every program that defines it alike
+    reads and writes the same data.
     """
 
     __slots__ = ("_key", "prefix", "value")
 
-    def __init__(self, prefix: bytes, key: Key[K], value: Value[V]) -> None:
-        self.prefix = prefix
-        self._key = key
-        self.value = value
+    def __init__(self, name: str, key: KeyType[K], value: ValueType[V]) -> None:
+        self.prefix = escaped(name.encode())
+        self._key = key.key
+        self.value = value.value
 
     @staticmethod
-    def named[Q, W](name: str, key: Key[Q], value: Value[W]) -> "Map[Q, W]":
-        """The map named ``name``: its keys follow the escaped name."""
-        return Map(escaped(name.encode()), key, value)
+    def whole[Q, W](key: KeyType[Q], value: ValueType[W]) -> "Map[Q, W]":
+        """The map of every key there is, those of the named maps included."""
+        whole = Map("", key, value)
+        whole.prefix = b""
+        return whole
 
-    @staticmethod
-    def whole[Q, W](key: Key[Q], value: Value[W]) -> "Map[Q, W]":
-        """The map of every key, with no prefix."""
-        return Map(b"", key, value)
-
-    def in_plot[P](self, kind: Key[P], plot: P) -> "Map[K, V]":
+    def in_plot[P](self, type: KeyType[P], plot: P) -> "Map[K, V]":
         """This map within the plot ``plot``, whose keys always share a shard."""
-        prefix = _PLOT + escaped(kind.encode(plot)) + self.prefix
-        return Map(prefix, self._key, self.value)
+        moved = copy(self)
+        moved.prefix = _PLOT + escaped(type.key.encode(plot)) + self.prefix
+        return moved
 
     def key(self, key: K) -> bytes:
         """The bytes of ``key`` in this map."""
@@ -70,13 +77,18 @@ class Map[K, V]:
     def read_key(self, data: bytes) -> K:
         """The key ``data`` holds, if it lies in this map."""
         if not data.startswith(self.prefix):
-            raise Malformed("the key is of another map")
+            raise DecodeError("the key is of another map")
         return self._key.decode(data[len(self.prefix) :])
 
     def span(self, bounds: Bounds[K]) -> Span | None:
         """The keys ``bounds`` cover, or ``None`` when they cover none."""
+        if "prefix" in bounds:
+            if len(bounds) > 1:
+                raise TypeError("prefix is given with another bound")
+            start = self.prefix + self._key.encode_start(bounds["prefix"])
+            return Span(start, _past(start))
         start = self._bound(bounds, at="ge", after="gt", or_else=self.prefix)
-        end = self._bound(bounds, at="lt", after="le", or_else=self._past())
+        end = self._bound(bounds, at="lt", after="le", or_else=_past(self.prefix))
         if end is not None and end <= start:
             return None
         return Span(start, end)
@@ -89,5 +101,8 @@ class Map[K, V]:
             return self.key(bounds[at])
         return self.key(bounds[after]) + b"\x00" if after in bounds else or_else
 
-    def _past(self) -> bytes | None:
-        return self.prefix[:-1] + _PAST_PREFIX if self.prefix else None
+
+def _past(start: bytes) -> bytes | None:
+    """Where the bytes that start with ``start`` end, if anything comes after."""
+    kept = start.rstrip(_LAST)
+    return kept[:-1] + bytes([kept[-1] + 1]) if kept else None

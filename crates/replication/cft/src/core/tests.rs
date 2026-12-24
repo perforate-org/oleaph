@@ -1493,7 +1493,7 @@ enum Held {
 fn takes_a_snapshot_of_two(commit: u64, held: Held) -> (Core, Option<Snapshot>) {
     let mut core = founded(2, 3, 2);
     let term = Term::new(1);
-    let entry = |byte| Entry::new(term, Payload::Command(vec![byte]));
+    let entry = |byte| Entry::new(term, Payload::Command(vec![byte].into()));
     let send = |follower: &mut Core, prev: Position, entries: Vec<Entry>| {
         let append = Append::new(term, prev, entries, Index::new(commit));
         follower.handle(Event::Received {

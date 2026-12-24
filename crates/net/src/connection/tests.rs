@@ -6,7 +6,7 @@ use oleaph_client::{Reach as _, Request};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_raft::{Member, NodeId, Settings, Transport as _};
 
-use super::{Channel, DIAL_TIMEOUT, REDIAL, resting};
+use super::{Channel, DIAL_TIMEOUT, Post, REDIAL, resting};
 use crate::Endpoint;
 use crate::Store;
 
@@ -45,7 +45,10 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     // it posts until a post fails.
     let mut turned_down = None;
     for _ in 0..10_000 {
-        if let Err(error) = link.posted(Channel::Raft, b"mail", deadline).await {
+        if let Err(error) = link
+            .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
+            .await
+        {
             turned_down = Some(error.kind());
             break;
         }
@@ -53,7 +56,9 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     }
     let turned_down = turned_down.unwrap();
     assert_ne!(turned_down, io::ErrorKind::NotConnected, "it tried");
-    let resting = link.posted(Channel::Raft, b"mail", deadline).await;
+    let resting = link
+        .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
+        .await;
     assert_eq!(
         resting.map_err(|error| error.kind()),
         Err(io::ErrorKind::NotConnected),
@@ -61,7 +66,9 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     );
     // A while later, as if the post failed that long ago.
     link.broke = link.broke.and_then(|broke| broke.checked_sub(REDIAL));
-    let again = link.posted(Channel::Raft, b"mail", deadline).await;
+    let again = link
+        .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
+        .await;
     assert_ne!(
         again.map_err(|error| error.kind()),
         Err(io::ErrorKind::NotConnected),

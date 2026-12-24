@@ -17,7 +17,7 @@ use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
 use crate::plan::Step;
 use crate::row::Row;
-use crate::run::graph::Graph;
+use crate::run::graph::{Graph, RecordOf};
 use crate::run::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};
 use crate::spread::asked::Asked;
@@ -56,8 +56,8 @@ impl<E: Error + Send> Graph for Nowhere<E> {
         nothing(asks.iter().map(|ask| ask.read().vgp()))
     }
 
-    async fn records(&self, vertices: &[GlobalVertexId]) -> Result<Vec<Option<Vec<u8>>>, Apart<E>> {
-        nothing(vertices.iter().map(|vertex| vertex.vgp()))
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Apart<E>> {
+        nothing(records.iter().map(RecordOf::vgp))
     }
 
     async fn vertices(&self, _label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Apart<E>> {

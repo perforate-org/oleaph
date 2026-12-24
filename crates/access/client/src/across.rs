@@ -6,9 +6,12 @@
 //! then tells the primary, the shard of the first key written, how the
 //! transaction came out: that decision is final. The other shards are
 //! told after it, all at once: however many shards it touches, a
-//! transaction takes three rounds of calls. A transaction whose coordinator gave up half way leaves
-//! its locks behind; whoever runs into them past their deadline resolves
-//! them ([`Lock::resolve`](crate::Lock::resolve)).
+//! transaction takes three rounds of calls. A transaction whose coordinator
+//! gave up half way leaves its locks behind; whoever runs into them past
+//! their deadline resolves them ([`resolve`](crate::resolve())).
+//!
+//! A transaction that touched one shard only commits there in one call, and
+//! locks nothing ([`Whole`]).
 //!
 //! A transaction may span namespaces. Namespaces alike in assurance mix
 //! freely; a crash fault tolerant one and a Byzantine fault tolerant one
@@ -25,6 +28,7 @@
 
 pub(crate) mod ahead;
 pub(crate) mod collect;
+pub(crate) mod glance;
 mod handover;
 pub(crate) mod resolve;
 
@@ -39,12 +43,13 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue, KvOp,
-    Leaving, Lifetime, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary,
-    Scout, Span, TxnId, Version, WriteBatch, run_apart,
+    Leaving, Lifetime, Lock, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare,
+    Primary, Scout, Span, TxnId, Version, Whole, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
-use self::resolve::{decide, decision, grounded, proving, resolve_expired};
+use self::glance::glance;
+use self::resolve::{clear, decide, decision, grounded, proving};
 use crate::remote::{Call, Progress, Reply, bounds};
 use crate::shards::{Error, Shards};
 
@@ -186,23 +191,9 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     }
 
     /// Proposes `prepare`, a [`Command::Prepare`] or a [`Command::Ahead`],
-    /// on `shard`'s leader. A lock in the way whose
-    /// deadline passed is resolved, for a later transaction to pass.
-    async fn prepare(self, shard: &Shard, prepare: Command) -> Prepared {
-        let reply = self.shards.call(shard.id(), Call::Propose(prepare)).await;
-        self.answered(shard, reply).await
-    }
-
-    /// What `reply` of `shard`'s leader to a prepare says. A lock in the way
-    /// whose deadline passed is resolved.
-    async fn answered(self, shard: &Shard, reply: Option<Reply>) -> Prepared {
-        match prepared(reply) {
-            Prepared::Aborted(abort) => {
-                let _resolved: bool = resolve_expired(self.shards, shard, &abort).await;
-                Prepared::Aborted(abort)
-            }
-            answer @ (Prepared::Locked(_) | Prepared::Refused | Prepared::Unknown) => answer,
-        }
+    /// on `shard`'s leader.
+    async fn prepare(self, shard: ShardId, prepare: Command) -> Prepared {
+        prepared(self.shards.call(shard, Call::Propose(prepare)).await)
     }
 
     /// A new transaction decided at `primary`, on `shard`, which takes `ttl`.
@@ -212,6 +203,40 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             deadline: self.shards.within(ttl),
             shard,
             primary,
+        }
+    }
+
+    /// Commits `plan`, which is `piece` alone, on the shard `held`, in one
+    /// command.
+    async fn carry_out_whole(self, plan: Plan, (shard, piece): Placed) -> Ending {
+        let (id, primary, deadline) = plan.txn();
+        // No client hands keys over in a transaction it drafts.
+        let Ok(Some(whole)) = Whole::new(id, primary.clone(), deadline, piece) else {
+            return Ending::Out(Transacted::Rejected);
+        };
+        let call = Call::Propose(Command::Whole(whole));
+        let refusal = match self.shards.call(shard, call).await {
+            Some(Reply::Applied(Outcome::Decided(at))) => {
+                return Ending::Out(Transacted::Committed(at.version()));
+            }
+            Some(Reply::Applied(Outcome::Aborted(abort))) => {
+                clear(self.shards, shard, &abort).await;
+                if !matches!(abort, Abort::Held { .. }) {
+                    return Ending::Refused(abort);
+                }
+                Some(abort)
+            }
+            _ => None,
+        };
+        // It may have committed, or may yet, here or where the keys were: this
+        // settles whether.
+        let abort = Decide::new(id, primary, deadline, Decision::Abort);
+        match decide(self.shards, shard, abort, &[]).await {
+            Some(Decided::Committed(at)) => Ending::Out(Transacted::Committed(at.version())),
+            Some(Decided::Aborted | _) => {
+                refusal.map_or(Ending::Out(Transacted::Aborted), Ending::Refused)
+            }
+            None => Ending::Out(Transacted::Unknown),
         }
     }
 
@@ -231,10 +256,10 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         let mut answers = self.prepare_all(leads).await;
         let is_held = |(_, answer): &(ShardId, Prepared)| matches!(answer, Prepared::Locked(_));
         if answers.iter().all(is_held) {
-            let shown = follow.into_iter().map(|(shard, held, prepare)| async move {
+            let shown = follow.into_iter().map(|(shard, prepare)| async move {
                 let told = (shard, prepare, &[first][..]);
                 let reply = grounded(self.shards, told, (plan.id, Progress::Prepared)).await;
-                (shard, self.answered(&held, reply).await)
+                (shard, prepared(reply))
             });
             answers.extend(join_all(shown).await);
         }
@@ -246,15 +271,15 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         join_all(
             prepares
                 .into_iter()
-                .map(|(shard, held, prepare)| async move {
-                    (shard, self.prepare(&held, prepare).await)
-                }),
+                .map(|(shard, prepare)| async move { (shard, self.prepare(shard, prepare).await) }),
         )
         .await
     }
 
     /// Decides `plan`, whose shards answered `answers` to its prepares, at
-    /// the primary, and tells the other shards.
+    /// the primary, and tells the other shards. A lock that was in the way
+    /// is cleared if it can be, for a later transaction to pass: only once
+    /// this one holds none that another may wait for.
     async fn conclude(self, plan: Plan, answers: Vec<(ShardId, Prepared)>) -> Ending {
         let assurance = self.shards.assurance(plan.primary.namespace());
         let (id, primary_key, deadline) = plan.txn();
@@ -266,7 +291,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         let proposed = proposed(answers.iter().map(|(_, prepared)| prepared));
         let refusal = answers
             .into_iter()
-            .find_map(|(_, prepared)| prepared.reason());
+            .find_map(|(shard, prepared)| Some((shard, prepared.reason()?)));
         let proposal = Decide::new(id, primary_key.clone(), deadline, proposed);
         // The primary aborts on no grounds.
         let shown = match proposed {
@@ -284,12 +309,14 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             async move { decide(self.shards, shard, outcome, primary).await }
         }))
         .await;
-        match decided {
-            Decided::Committed(at) => Ending::Out(Transacted::Committed(at.version())),
-            Decided::Aborted | _ => {
-                refusal.map_or(Ending::Out(Transacted::Aborted), Ending::Refused)
-            }
+        if let Decided::Committed(at) = decided {
+            return Ending::Out(Transacted::Committed(at.version()));
         }
+        let Some((shard, abort)) = refusal else {
+            return Ending::Out(Transacted::Aborted);
+        };
+        clear(self.shards, shard, &abort).await;
+        Ending::Refused(abort)
     }
 }
 
@@ -657,10 +684,11 @@ impl<S: Shards> Across<'_, S> {
         }
         let shards = self.coordinator.shards;
         let asked = held.into_iter().map(|(shard, read)| async move {
-            match shards.call(shard, Call::LatestGraph(read)).await {
-                Some(Reply::Graph(finding)) => Ok((read, finding)),
-                Some(other) => Err(Error::of(other)),
-                None => Err(Error::Unanswered),
+            let reply = glance(shards, shard, Call::LatestGraph(read)).await?;
+            if let Reply::Graph(finding) = reply {
+                Ok((read, finding))
+            } else {
+                Err(Error::of(reply))
             }
         });
         try_join_all(asked).await
@@ -784,27 +812,56 @@ impl<S: Shards> Across<'_, S> {
     /// Commits the transaction as [`Across::commit`] does, and tells why
     /// a shard refused its part, if one did.
     pub(crate) async fn settle(self) -> Ending {
+        let Some((shard, primary)) = primary(&self.parts) else {
+            return Ending::Out(Transacted::Committed(Version::ZERO));
+        };
+        let ttl = self.parts.values().map(|part| lock_ttl(part.assurance));
+        let ttl = ttl.max().unwrap_or(LOCK_TTL);
+        let plan = self.coordinator.plan(shard, primary, ttl);
+        self.settle_by(plan).await
+    }
+
+    /// As [`Across::settle`], decided where `lock` says and by when, and
+    /// known by its id: whoever knows them can settle it too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::get_in`], from the shard that is to decide it. It wrote
+    /// nothing then.
+    pub(crate) async fn settle_as(mut self, lock: Lock) -> Result<Ending, Error> {
+        let primary = lock.primary().clone();
+        let deciding = self.part(primary.namespace(), primary.key()).await?;
+        let shard = deciding.shard.id();
+        let plan = Plan {
+            id: lock.id(),
+            deadline: lock.deadline(),
+            shard,
+            primary,
+        };
+        Ok(self.settle_by(plan).await)
+    }
+
+    /// Commits the transaction as `plan` says.
+    async fn settle_by(self, plan: Plan) -> Ending {
         let Self {
             coordinator,
             parts,
             by,
             ..
         } = self;
-        let parts: Vec<(ShardId, Part)> = parts.into_iter().collect();
-        let Some((primary_shard, primary_key)) = primary(&parts) else {
-            return Ending::Out(Transacted::Committed(Version::ZERO));
-        };
-        let ttl = parts.iter().map(|(_, part)| lock_ttl(part.assurance)).max();
-        let plan = coordinator.plan(primary_shard, primary_key, ttl.unwrap_or(LOCK_TTL));
         let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
             return Ending::Out(Transacted::Rejected);
         };
+        let pieces = match <[Placed; 1]>::try_from(pieces) {
+            Ok([whole]) => return coordinator.carry_out_whole(plan, whole).await,
+            Err(several) => several,
+        };
         let prepares = pieces
             .into_iter()
-            .map(|(shard, held, piece)| {
+            .map(|(shard, piece)| {
                 let (id, primary, deadline) = plan.txn();
                 let prepare = Prepare::new(id, primary, deadline, outline.clone(), piece);
-                (shard, held, Command::Prepare(prepare))
+                (shard, Command::Prepare(prepare))
             })
             .collect();
         coordinator.carry_out(plan, prepares).await
@@ -871,12 +928,11 @@ impl<S: Shards> Across<'_, S> {
     }
 }
 
-/// A part as it goes to its shard: the shard, as its leader held it when
-/// the transaction first touched it, and the part.
-type Placed = (ShardId, Shard, Piece);
+/// A part as it goes to its shard.
+type Placed = (ShardId, Piece);
 
 /// The command that prepares a part, as it goes to its shard.
-type Outgoing = (ShardId, Shard, Command);
+type Outgoing = (ShardId, Command);
 
 /// Where the keys of the slot of `vgp` begin, which tells its shard.
 pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 3], Error> {
@@ -889,7 +945,7 @@ pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 3], Error> {
 /// to its shard, unless a part is too large to encode, or changes an edge
 /// of a vertex it removes.
 /// A call of an app wrote each part, if `by` names it.
-fn outline(parts: Vec<(ShardId, Part)>, by: Option<&Author>) -> Option<(Outline, Vec<Placed>)> {
+fn outline(parts: BTreeMap<ShardId, Part>, by: Option<&Author>) -> Option<(Outline, Vec<Placed>)> {
     let pieces: Vec<Placed> = parts
         .into_iter()
         .map(|(id, part)| {
@@ -903,12 +959,12 @@ fn outline(parts: Vec<(ShardId, Part)>, by: Option<&Author>) -> Option<(Outline,
                 Some(author) => author.sign(piece, &part.shard),
                 None => piece,
             };
-            Some((id, part.shard, piece))
+            Some((id, piece))
         })
         .collect::<Option<_>>()?;
     let digests: Vec<PartDigest> = pieces
         .iter()
-        .map(|(_, _, piece)| piece.digest().ok())
+        .map(|(_, piece)| piece.digest().ok())
         .collect::<Option<_>>()?;
     Some((Outline::of(digests)?, pieces))
 }
@@ -947,30 +1003,29 @@ fn prepared(reply: Option<Reply>) -> Prepared {
 /// Byzantine fault tolerant shard takes the coordinator's word for a
 /// primary in a namespace it is let mix with. `None` when it touched no
 /// shard.
-fn primary(parts: &[(ShardId, Part)]) -> Option<(ShardId, Primary)> {
-    let trusting: Vec<&(ShardId, Part)> = parts
-        .iter()
-        .filter(|(_, part)| part.assurance == Assurance::Cft)
-        .collect();
-    if trusting.is_empty() {
-        first(&parts.iter().collect::<Vec<_>>())
+fn primary(parts: &BTreeMap<ShardId, Part>) -> Option<(ShardId, Primary)> {
+    let is_trusted = |part: &Part| part.assurance == Assurance::Cft;
+    if parts.values().any(is_trusted) {
+        first(parts.iter().filter(|(_, part)| is_trusted(part)))
     } else {
-        first(&trusting)
+        first(parts.iter())
     }
 }
 
 /// The first key that `parts` write, with its shard, or, when they write
 /// nothing, the start of the first of them.
-fn first(parts: &[&(ShardId, Part)]) -> Option<(ShardId, Primary)> {
+fn first<'parts>(
+    parts: impl Iterator<Item = (&'parts ShardId, &'parts Part)> + Clone,
+) -> Option<(ShardId, Primary)> {
     let at =
-        |(id, part): &(ShardId, Part), key: &[u8]| (*id, Primary::new(part.shard.namespace(), key));
-    let written = parts.iter().find_map(|entry| {
-        let key = entry.1.draft.first_write()?;
-        Some(at(entry, key))
+        |id: &ShardId, part: &Part, key: &[u8]| (*id, Primary::new(part.shard.namespace(), key));
+    let mut written = parts.clone().filter_map(|(id, part)| {
+        let key = part.draft.first_write()?;
+        Some(at(id, part, key))
     });
-    written.or_else(|| {
-        let entry = parts.first()?;
-        Some(at(entry, entry.1.shard.start()))
+    written.next().or_else(|| {
+        let (id, part) = { parts }.next()?;
+        Some(at(id, part, part.shard.start()))
     })
 }
 
@@ -1119,12 +1174,14 @@ mod tests {
                 | Call::LatestGraph(_)
                 | Call::AsOf(_)
                 | Call::Moving(_)
+                | Call::Fate(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
                 | Call::Query(_)
                 | Call::Face(_)
                 | Call::Readiness(_)
+                | Call::Run(_)
                 | Call::Rehearse(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)
@@ -1342,6 +1399,138 @@ mod tests {
         assert_eq!(refused, Err(Error::Unmapped(other)), "unmapped");
     }
 
+    /// One shard, which answers a whole transaction and a decision on it as
+    /// told, and keeps what it was asked to commit.
+    struct Lone {
+        whole: Reply,
+        decided: Option<Reply>,
+        asked: Mutex<Vec<Command>>,
+    }
+
+    impl Shards for Lone {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            Some(ShardId::FIRST)
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            Some(Assurance::Cft)
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+            let Call::Propose(command) = call else {
+                return Some(Reply::Begun {
+                    shard: held(shard),
+                    at: Version::new(1),
+                });
+            };
+            let is_whole = matches!(command, Command::Whole(_));
+            self.asked.lock().push(command);
+            if is_whole {
+                Some(self.whole.clone())
+            } else {
+                self.decided.clone()
+            }
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::new(0)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn a_transaction_on_one_shard_commits_in_one_command() {
+        let done = |outcome| Reply::Applied(outcome);
+        let rolled_back = || done(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
+        let conflict = Abort::Conflict {
+            key: b"a".to_vec(),
+            version: Version::new(2),
+        };
+        let shut = Abort::Held {
+            by: TxnId::new(7),
+            primary: Primary::new(NamespaceId::DEFAULT, "a"),
+            deadline: Deadline::new(5),
+        };
+        let lost = || Reply::Failed("lost".into());
+        let committed = Some(Transacted::Committed(Version::new(3)));
+        // What the shard says, and what it says when asked to abort: how it
+        // came out, why, and whether it had to be asked.
+        for (whole, decided, out, why, asks) in [
+            (
+                done(Outcome::Decided(COMMITTED)),
+                None,
+                committed,
+                None,
+                false,
+            ),
+            (
+                done(Outcome::Aborted(conflict.clone())),
+                None,
+                None,
+                Some(conflict),
+                false,
+            ),
+            (
+                lost(),
+                Some(done(Outcome::Decided(COMMITTED))),
+                committed,
+                None,
+                true,
+            ),
+            (
+                lost(),
+                Some(rolled_back()),
+                Some(Transacted::Aborted),
+                None,
+                true,
+            ),
+            (lost(), None, Some(Transacted::Unknown), None, true),
+            (
+                done(Outcome::Aborted(shut.clone())),
+                Some(rolled_back()),
+                None,
+                Some(shut.clone()),
+                true,
+            ),
+            (
+                done(Outcome::Aborted(shut)),
+                None,
+                Some(Transacted::Unknown),
+                None,
+                true,
+            ),
+        ] {
+            let shards = Lone {
+                whole,
+                decided,
+                asked: Mutex::new(Vec::new()),
+            };
+            let ending = async {
+                let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+                txn.put(b"a", "1").await.unwrap();
+                txn.settle().await
+            };
+            let (came_out, refusal) = match ending.now_or_never().unwrap() {
+                super::Ending::Out(transacted) => (Some(transacted), None),
+                super::Ending::Refused(abort) => (None, Some(abort)),
+            };
+            let asked = shards.asked.into_inner();
+            assert_eq!((came_out, refusal), (out, why), "{asked:?}");
+            // A lock in the way past its deadline is resolved as well.
+            let aborts = asked.iter().filter(|command| {
+                matches!(command, Command::Decide(decide) if decide.id() == TxnId::new(1))
+            });
+            assert_eq!(aborts.count(), usize::from(asks), "{asked:?}");
+        }
+    }
+
     #[test]
     fn a_shard_of_another_namespace_is_misrouted() {
         let shards = Elsewhere;
@@ -1469,12 +1658,14 @@ mod tests {
                 | Call::LatestGraph(_)
                 | Call::AsOf(_)
                 | Call::Moving(_)
+                | Call::Fate(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
                 | Call::Query(_)
                 | Call::Face(_)
                 | Call::Readiness(_)
+                | Call::Run(_)
                 | Call::Rehearse(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)

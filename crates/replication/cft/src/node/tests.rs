@@ -73,8 +73,8 @@ struct Wire {
 }
 
 impl Link for Wire {
-    fn send(&mut self, to: NodeId, mail: &Mail) {
-        let _posted = self.post.send((to, self.me, mail.clone()));
+    fn send(&mut self, to: NodeId, mail: Mail) {
+        let _posted = self.post.send((to, self.me, mail));
     }
 
     fn flush(&mut self) {}
@@ -1163,7 +1163,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
             let (answer, _ticket) = channel(&asleep());
             super::Inbox::propose(
                 &*shared,
-                crate::core::Request::Command(b"a".to_vec()),
+                crate::core::Request::Command(b"a".as_slice().into()),
                 super::Awaits::Applied(answer),
             );
             let _told = done.send(super::Inbox::failure(&*shared));
@@ -1737,7 +1737,7 @@ fn a_loose_lone_replica_commits_from_memory_and_syncs_what_it_owes_when_stopped(
     assert!(
         recovered.entries.iter().any(|entry| matches!(
             entry.payload(),
-            Payload::Command(command) if command == b"b"
+            Payload::Command(command) if **command == *b"b"
         )),
         "stopping synced it"
     );
@@ -1794,7 +1794,7 @@ fn a_loose_disk_syncs_a_write_nobody_waits_for_once_its_period_is_up() {
         disk.pace(super::Syncs::Every(Duration::from_millis(20)))
             .is_ok()
     );
-    let entry = Entry::new(Term::new(1), Payload::Command(b"loose".to_vec()));
+    let entry = Entry::new(Term::new(1), Payload::Command(b"loose".as_slice().into()));
     let write = Write::new(WriteId::first(), Index::ZERO, vec![entry]);
     assert!(disk.write(None, None, (Vec::new(), vec![write])).is_ok());
     assert_eq!(
@@ -1815,7 +1815,7 @@ fn a_loose_disk_owes_writes_nobody_waits_for_until_it_is_let_go() {
     let _thread = std::thread::spawn(move || disk::sync(journal, queue, &Heard(Mutex::new(heard))));
     let hour = super::Syncs::Every(Duration::from_secs(3600));
     for before in [0, 1].map(Index::new) {
-        let entry = Entry::new(Term::new(1), Payload::Command(b"loose".to_vec()));
+        let entry = Entry::new(Term::new(1), Payload::Command(b"loose".as_slice().into()));
         let write = Write::new(WriteId::first(), before, vec![entry]);
         assert!(disk.pace(hour).is_ok());
         assert!(disk.write(None, None, (Vec::new(), vec![write])).is_ok());
@@ -1864,7 +1864,7 @@ fn a_keyed_replica_signs_its_journal_once_asked() {
         .iter()
         .filter_map(|entry| {
             if let Payload::Command(command) = entry.payload() {
-                Some(command.clone())
+                Some(command.to_vec())
             } else {
                 None
             }

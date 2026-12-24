@@ -8,7 +8,7 @@ declare const node: unique symbol;
  *
  * It is a plain number, so a `Set` or a `Map` of nodes works as one of
  * numbers does, and nodes sort by partition, then by number. As a key it is
- * `keys.node`: what a program keeps about its nodes is a map of them.
+ * `t.nodeId`: what a program keeps about its nodes is a map of them.
  */
 export type NodeId = number & { readonly [node]: true };
 

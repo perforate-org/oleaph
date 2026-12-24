@@ -9,6 +9,7 @@ use std::sync::Arc;
 use oleaph_graph::Touched;
 
 use super::medium::is_ordered;
+use super::standing::{Fate, Lock, Sought};
 use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
@@ -24,6 +25,7 @@ use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
+use crate::command::two_phase::Part;
 use crate::command::txn::WriteBatch;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
@@ -148,6 +150,41 @@ impl<M: Keys> Holding for View<'_, M> {
 }
 
 impl<M> KvStateOn<M> {
+    /// The locks of the parts prepared here that a read of the
+    /// newest values of `sought` is to know of: one whose transaction
+    /// committed already, which this shard has not been told, makes the
+    /// read too old (`specs/glance`).
+    pub fn beside(&self, sought: Sought<'_>) -> impl Iterator<Item = Lock> {
+        let pending = self.locks.pending();
+        pending
+            .filter(move |prepare| sought.changes_with(prepare))
+            .map(Lock::of)
+    }
+
+    /// What became of the transaction that holds `lock` on another shard,
+    /// and is decided here.
+    ///
+    /// # Errors
+    ///
+    /// With what is in the way, when the decision may be on its way to
+    /// another shard, with the span of the primary key.
+    pub fn fate(&self, lock: &Lock) -> Result<Fate, Abort> {
+        if let Some(decided) = self.locks.decided(lock.id()) {
+            return Ok(Fate::Decided(decided));
+        }
+        if self.locks.is_prepared(lock.id()) {
+            return Ok(Fate::Open);
+        }
+        if let Some(abort) = self.locks.gives(lock.primary().key()) {
+            return Err(abort);
+        }
+        Ok(if self.locks.is_forgotten(lock.deadline()) {
+            Fate::Forgotten
+        } else {
+            Fate::Open
+        })
+    }
+
     /// What `call` runs with here: the body of the Wasm component it
     /// runs if a call that ran here carried it or an app installed it,
     /// and for a call of an app, the version installed.
@@ -176,11 +213,10 @@ impl<M> KvStateOn<M> {
         let writes = match command {
             Command::Kv(batch) => batch,
             Command::Txn(transaction) => transaction.writes(),
-            // A part a call of an app wrote is checked as the app's, as is
-            // one the shard finds a call writes.
-            Command::Prepare(prepare) if prepare.part().writer().is_some() => return false,
-            Command::Prepare(prepare) => prepare.transaction().writes(),
-            Command::Ahead(_)
+            Command::Prepare(prepare) => return self.guards_part(prepare.part()),
+            // One that is all here is looked at as it is decided.
+            Command::Whole(_)
+            | Command::Ahead(_)
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Script(_)
@@ -192,6 +228,12 @@ impl<M> KvStateOn<M> {
             | Command::Tick => return false,
         };
         self.procedures.guards(writes)
+    }
+
+    /// Likewise, whether `part` does. One a call of an app wrote is checked
+    /// as the app's, as is one the shard finds a call writes.
+    pub(super) fn guards_part(&self, part: &Part) -> bool {
+        part.writer().is_none() && self.procedures.guards(part.transaction().writes())
     }
 
     /// The body of the Wasm component of `digest`, if a call that ran here
@@ -469,7 +511,7 @@ impl<M: Medium> KvStateOn<M> {
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         let id = ahead.id();
-        if let Some(outcome) = self.settled(version, (id, ahead.deadline())) {
+        if let Some(outcome) = self.locks.settled(version, (id, ahead.deadline())) {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();

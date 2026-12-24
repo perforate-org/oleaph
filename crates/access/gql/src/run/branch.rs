@@ -29,7 +29,7 @@ pub(super) fn beside(row: Row, found: &[Row], fills: &[Slot], unmatched: Unmatch
 }
 
 /// `row` and what `other` holds in `fills`.
-fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
+pub(super) fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
     let mut row = row.clone();
     for slot in fills {
         row.put(*slot, other.get(*slot).clone());
@@ -61,6 +61,12 @@ impl Marked {
     /// What was found, and those of `rows`, which it was found for, that
     /// have nothing.
     pub(super) fn or_unmatched(self, rows: Vec<Row>) -> Vec<Row> {
+        let (matched, unmatched) = self.apart(rows);
+        matched.into_iter().chain(unmatched).collect()
+    }
+
+    /// The same, apart from each other.
+    pub(super) fn apart(self, rows: Vec<Row>) -> (Vec<Row>, Vec<Row>) {
         let matched: BTreeSet<_> = self
             .rows
             .iter()
@@ -68,10 +74,8 @@ impl Marked {
             .collect();
         let unmatched = (0_u64..).zip(rows);
         let unmatched = unmatched.filter(|(at, _)| !matched.contains(at));
-        self.rows
-            .into_iter()
-            .chain(unmatched.map(|(_, row)| row))
-            .collect()
+        let unmatched = unmatched.map(|(_, row)| row).collect();
+        (self.rows, unmatched)
     }
 
     /// Each row of this with each of `right` that came of the same row,

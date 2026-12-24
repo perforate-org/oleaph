@@ -5,23 +5,27 @@ use std::sync::atomic::AtomicUsize;
 
 use futures_util::FutureExt as _;
 use oleaph_data::Value as _;
-use oleaph_gql::{Answer, Changes, Edit, Named, Parsed, Refused, Unfit, Value};
+use oleaph_gql::{
+    Answer, Answered, Changes, Draft, Edit, Named, Parsed, RecordOf, Refused, Unfit, Value,
+};
 use oleaph_graph::{
-    Applied, Ask as _, Change, Ends, GlobalVertexId, Incident, Partitions, SharedMemory, Vgp,
+    Applied, Ask as _, Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId, Incident, Vgp,
 };
 
-use super::{Failed, Held, PARTITIONS, named};
+use super::{Failed, Held, PARTITIONS};
 
 impl Clone for Held {
     fn clone(&self) -> Self {
         Self {
             partitions: self.partitions.clone(),
             records: self.records.clone(),
+            last: self.last,
             nodes: self.nodes.clone(),
             catalog: self.catalog.clone(),
             trips: AtomicUsize::new(self.trips()),
             turns: self.turns,
             fetched: AtomicUsize::new(self.fetched()),
+            scans: AtomicUsize::new(self.scans()),
         }
     }
 }
@@ -29,35 +33,42 @@ impl Clone for Held {
 /// Where the new nodes are, by what they went by before.
 type Placed = BTreeMap<GlobalVertexId, GlobalVertexId>;
 
-/// Carries out the edit `text`, and says what it answers and what it
-/// changed. When it fails, the graph is as it was.
+/// Carries out the edits `texts` at once, and says what each answers and what
+/// they changed. When one fails, the graph is as it was.
 pub(super) fn edit(
     held: &mut Held,
-    text: &str,
+    texts: &[&str],
     parameters: &BTreeMap<String, Value>,
-) -> Result<(Answer, Changes), Failed> {
-    let parsed = Parsed::of(text)?;
-    let edit = match Edit::new(&parsed, &held.catalog, parameters) {
-        Err(Unfit::Refused(Refused::Unlearned(names))) => {
-            learn(held, &names);
-            Edit::new(&parsed, &held.catalog, parameters)
-        }
-        edit => edit,
-    };
-    let edit = edit?;
-    let mut edited = now(edit.run(held))?;
-    let changes = edited.changes();
-    let (partitions, placed) = changed(held, &changes);
-    let answer = named(now(edited.answer(&held.catalog, &placed))?)?;
-    held.partitions = partitions;
-    for (vertex, record) in kept(&changes) {
-        let vertex = placed.get(&vertex).copied().unwrap_or(vertex);
-        let _before = held.records.insert(vertex, record);
+) -> Result<(Vec<Answer>, Changes), Failed> {
+    let mut edits = Vec::new();
+    for text in texts {
+        let parsed = Parsed::of(text)?;
+        let edit = match Edit::new(&parsed, &held.catalog, parameters) {
+            Err(Unfit::Refused(Refused::Unlearned(names))) => {
+                learn(held, &names);
+                Edit::new(&parsed, &held.catalog, parameters)
+            }
+            edit => edit,
+        };
+        edits.push(edit?);
     }
-    held.nodes.extend(placed.values());
-    held.nodes
-        .retain(|vertex| !changes.removed.contains(vertex));
-    Ok((answer, changes))
+    let mut draft = Draft::of(&*held);
+    let mut changes = Changes::default();
+    let mut answers = Vec::new();
+    for edit in &edits {
+        let mut edited = now(edit.run(draft))?;
+        answers.push(match now(edited.answer(&held.catalog))? {
+            Answered::Named(answer) => answer,
+            Answered::Numbered(_) => return Err(Failed::Nameless),
+        });
+        changes = edited.changes();
+        draft = edited.into_draft();
+    }
+    let (after, placed) = changed(held, &changes);
+    let answers = answers.into_iter().map(|answer| answer.placed(&placed));
+    let answers = answers.collect();
+    *held = after;
+    Ok((answers, changes))
 }
 
 fn learn(held: &mut Held, names: &[Named]) {
@@ -65,8 +76,9 @@ fn learn(held: &mut Held, names: &[Named]) {
 }
 
 /// The graph after `changes`, each made as a shard makes it.
-fn changed(held: &Held, changes: &Changes) -> (Partitions<SharedMemory>, Placed) {
-    let mut partitions = held.partitions.clone();
+fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
+    let mut after = held.clone();
+    let partitions = &mut after.partitions;
     let mut placed = Placed::new();
     for (added, vgp) in changes.added.iter().zip(PARTITIONS.iter().cycle()) {
         let add = Change::AddNode {
@@ -79,19 +91,64 @@ fn changed(held: &Held, changes: &Changes) -> (Partitions<SharedMemory>, Placed)
         let _none = placed.insert(added.vertex, vertex);
     }
     let place = |vertex| placed.get(&vertex).copied().unwrap_or(vertex);
-    let between = |ends: &Ends| Ends::new(place(ends.from()), ends.label(), place(ends.to()));
-    let unlinked = changes.unlinked.iter().copied().map(Change::RemoveEdge);
-    let linked = changes.linked.iter().map(between).map(Change::AddEdge);
-    for change in unlinked.chain(linked).chain(labels(changes)) {
+    for unlinked in &changes.unlinked {
+        let intent = match unlinked.number {
+            Some(number) => {
+                let record = RecordOf::edge(unlinked.ends.from(), number);
+                let _was = after.records.remove(&record).unwrap();
+                EdgeIntent::unlink_with_value(unlinked.ends, carried(number))
+            }
+            None => EdgeIntent::unlink(unlinked.ends),
+        };
+        let _effect = partitions.carry_out(&intent).unwrap();
+    }
+    for linked in &changes.linked {
+        let ends = linked.ends;
+        let ends = Ends::new(place(ends.from()), ends.label(), place(ends.to()));
+        let change = if linked.record.is_empty() {
+            Change::AddEdge(ends)
+        } else {
+            after.last += 1;
+            let record = RecordOf::edge(ends.from(), after.last);
+            let _none = after.records.insert(record, linked.record.to_bytes());
+            let value = carried(after.last);
+            Change::AddEdgeWithValue { ends, value }
+        };
         let _applied = partitions.apply(&change).unwrap();
+    }
+    for change in labels(changes) {
+        let _applied = partitions.apply(&change).unwrap();
+    }
+    for (vertex, record) in kept(changes) {
+        let record_of = RecordOf::vertex(place(vertex));
+        let _before = after.records.insert(record_of, record);
+    }
+    for revised in &changes.revised {
+        let record = revised.record.to.to_bytes();
+        let before = after.records.insert(revised.place, record);
+        assert_eq!(
+            before,
+            Some(revised.record.from.to_bytes()),
+            "it says what was"
+        );
     }
     for vertex in &changes.removed {
         let left = partitions.read(&Incident::new(*vertex, u32::MAX).read());
         let left = Incident::found(left.unwrap()).unwrap();
         assert!(left.is_empty(), "it names every edge that goes: {left:?}");
         let _applied = partitions.apply(&Change::RemoveNode(*vertex)).unwrap();
+        let _was = after.records.remove(&RecordOf::vertex(*vertex));
     }
-    (partitions, placed)
+    after.nodes.extend(placed.values());
+    after
+        .nodes
+        .retain(|vertex| !changes.removed.contains(vertex));
+    (after, placed)
+}
+
+/// What an edge carries that goes by `number`.
+fn carried(number: u64) -> EdgeValue {
+    EdgeValue::of(&number).unwrap()
 }
 
 /// The changes of the labels of old nodes in `changes`.

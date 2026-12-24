@@ -88,7 +88,7 @@ pub use command::script::{
 };
 pub use command::two_phase::{
     Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
-    OutlineDigest, Part, PartDigest, Prepare, Way,
+    OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
 };
 pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
 pub use command::{Command, Encoded};
@@ -105,10 +105,10 @@ pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use span::{End, NamespaceId, Reach, Span, Spans};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired,
-    Export, Fielded, FieldedRange, FieldedState, Footprint, Freezing, Gathered, Gathering, Gathers,
-    Held, History, Housing, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory,
-    MemoryRange, Mend, Merged, Merging, Moving, Noted, Paged, PagedCheckpoint, PagedError,
-    PagedRange, PagedState, Record, Restrata, Shelf, Shelved, Shelving, Stage, Standing,
+    Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Freezing, Gathered, Gathering,
+    Gathers, Held, History, Housing, Keeping, Keys, KvState, KvStateOn, Layering, Lock, Medium,
+    Memory, MemoryRange, Mend, Merged, Merging, Moving, Noted, Paged, PagedCheckpoint, PagedError,
+    PagedRange, PagedState, Record, Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing,
     StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions, View,
     Written,
 };

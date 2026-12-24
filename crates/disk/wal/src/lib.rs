@@ -72,7 +72,7 @@ mod segment;
 pub use at::At;
 pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};
-pub use frame::MAX_PAYLOAD_LEN;
+pub use frame::{MAX_PAYLOAD_LEN, Payload};
 pub use log::{Options, RecoveryReport, Start, TailDamage, Tidy, TruncatedTail, Wal};
 pub use lsn::{Lsn, LsnFiles, LsnRange};
 pub use seal::{

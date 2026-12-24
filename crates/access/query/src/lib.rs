@@ -7,6 +7,7 @@
 
 mod catalogs;
 mod queries;
+mod sent;
 
 pub use catalogs::{Catalogs, Error};
 #[cfg(feature = "json")]

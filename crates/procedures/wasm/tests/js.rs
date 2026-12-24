@@ -31,8 +31,14 @@ fn js_node() -> Vec<u8> {
     std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/js-node.wasm")).unwrap()
 }
 
+/// Runs components with the memory a node gives them, `instances` at once.
+fn wasm(instances: u32) -> Wasm {
+    let memory = Limits::default().memory();
+    Wasm::new(Limits::new(memory, NonZeroU32::new(instances).unwrap())).unwrap()
+}
+
 fn interpreting() {
-    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(4).unwrap())).unwrap();
+    let wasm = wasm(4);
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(wasm));
 }
 
@@ -432,7 +438,7 @@ fn each_call_burns_the_same_fuel() {
 #[test]
 fn js_apps_share_their_engines_code() {
     let dir = tempfile::tempdir().unwrap();
-    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(1).unwrap())).unwrap();
+    let wasm = wasm(1);
     wasm.keep_compiled_in(dir.path());
     let one = js_guest();
     // Another app: the same, but for a note at its end.
@@ -574,7 +580,7 @@ fn an_express_app_writes_files_in_its_space_and_a_get_only_reads_them() {
 #[test]
 fn express_and_hono_apps_share_their_engines_code() {
     let dir = tempfile::tempdir().unwrap();
-    let wasm = Wasm::new(Limits::new(16 << 20, NonZeroU32::new(1).unwrap())).unwrap();
+    let wasm = wasm(1);
     wasm.keep_compiled_in(dir.path());
     let sizes = oleaph_storage::Sizes::DEFAULT;
     for body in [js_guest(), js_node()] {

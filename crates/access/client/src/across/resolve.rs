@@ -1,111 +1,138 @@
-//! Deciding transactions across shards whose coordinator gave up: whoever
-//! runs into one of their locks past its deadline asks the primary how it
-//! came out, aborting it there when it never decided.
+//! Deciding transactions across shards that left a lock behind: whoever
+//! runs into one asks the primary how the transaction came out, and tells
+//! the shard. Past the lock's deadline its coordinator gave up, so the
+//! primary is made to abort it when it never decided.
 
 use futures_util::future::join_all;
 use oleaph_meta::Assurance;
-use oleaph_shard::{Shard, ShardId};
+use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decided, Decision, Outcome, Prepare, Primary, TxnId,
+    Abort, Command, Deadline, Decide, Decided, Decision, Fate, Lock, Outcome, TxnId,
 };
 
 use std::time::Duration;
 
+#[cfg(feature = "bft")]
+use oleaph_storage::Stage;
+
 use crate::remote::{Call, Progress, Reply, Status};
 use crate::shards::Shards;
 
-/// The lock a transaction across shards holds on a shard: which one,
-/// where it is decided, and when its coordinator means to have decided.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lock {
-    id: TxnId,
-    primary: Primary,
-    deadline: Deadline,
+/// What became of the transaction that holds `lock`, as its primary tells
+/// without deciding it: `None` when it did not tell.
+async fn fate(shards: &impl Shards, lock: &Lock) -> Option<Fate> {
+    let namespace = lock.primary().namespace();
+    let primary = shards.locate(namespace, lock.primary().key())?;
+    if shards.assurance(namespace) != Some(Assurance::Cft) {
+        return proved(shards, primary, lock).await;
+    }
+    let reply = shards.call(primary, Call::Fate(lock.clone())).await?;
+    if let Reply::Fate(fate) = reply {
+        return Some(fate);
+    }
+    if let Reply::Refused(abort) = reply {
+        let _resolved: bool = resolve_expired(shards, primary, &abort).await;
+    }
+    None
 }
 
-impl Lock {
-    /// The lock of transaction `id`, decided at `primary`, by
-    /// `deadline`.
-    #[must_use]
-    pub const fn new(id: TxnId, primary: Primary, deadline: Deadline) -> Self {
-        Self {
-            id,
-            primary,
-            deadline,
-        }
+/// [`fate`] at the Byzantine fault tolerant shard `primary`, as one of its
+/// members proves it: a little behind, at times.
+#[cfg(feature = "bft")]
+async fn proved(shards: &impl Shards, primary: ShardId, lock: &Lock) -> Option<Fate> {
+    let stands = shards.call(primary, Call::Txn(lock.id(), Progress::Any));
+    let Reply::Certified(proof) = stands.await? else {
+        return None;
+    };
+    let standing = crate::proved::decode(&proof)?.claimed_txn(lock.id())?;
+    if standing.primary() != lock.primary() {
+        return None;
     }
+    Some(match standing.stage() {
+        Stage::Decided { decided, .. } => Fate::Decided(decided),
+        Stage::Prepared { .. } | _ => Fate::Open,
+    })
+}
 
-    /// The lock `prepared` holds.
-    #[must_use]
-    pub fn of(prepared: &Prepare) -> Self {
-        Self::new(
-            prepared.id(),
-            prepared.primary().clone(),
-            prepared.deadline(),
-        )
-    }
+/// Without Byzantine fault tolerant shards, none proves anything.
+#[cfg(not(feature = "bft"))]
+#[expect(clippy::unused_async, reason = "as with them")]
+async fn proved(_shards: &impl Shards, _primary: ShardId, _lock: &Lock) -> Option<Fate> {
+    None
+}
 
-    /// The lock that `abort` ran into, if it ran into one past its
-    /// deadline at `now`.
-    #[must_use]
-    pub fn expired(abort: &Abort, now: Deadline) -> Option<Self> {
-        let (Abort::Locked {
-            by,
-            primary,
-            deadline,
-            ..
-        }
-        | Abort::Held {
-            by,
-            primary,
-            deadline,
-        }) = abort
-        else {
-            return None;
-        };
-        deadline
-            .has_passed(now)
-            .then(|| Self::new(*by, primary.clone(), *deadline))
+/// What became of the transaction that holds `lock` on `shard`, which is
+/// told if its primary decided it already.
+pub(crate) async fn settle(shards: &impl Shards, shard: ShardId, lock: &Lock) -> Option<Fate> {
+    let fate = fate(shards, lock).await?;
+    if let Fate::Decided(decided) = fate {
+        tell(shards, shard, lock, decided).await;
     }
+    Some(fate)
+}
 
-    /// Decides the transaction that holds this lock on `shard` as its
-    /// primary decided it, or, when the primary never did, aborted there
-    /// first. The primary's log orders that abort and its coordinator's
-    /// commit, so whichever came first stands.
-    ///
-    /// When the client knows no shards of the primary's namespace, the
-    /// lock is left.
-    pub async fn resolve(self, shards: &impl Shards, shard: &Shard) {
-        let Self {
-            id,
-            primary,
-            deadline,
-        } = self;
-        let Some(primary_shard) = shards.locate(primary.namespace(), primary.key()) else {
-            return;
-        };
-        // The primary aborts on no grounds, and the shard decides as the
-        // primary did.
-        let abort = Decide::new(id, primary.clone(), deadline, Decision::Abort);
-        let Some(decided) = decide(shards, primary_shard, abort, &[]).await else {
-            return;
-        };
-        let namespace = primary.namespace();
-        let outcome = Decide::new(id, primary, deadline, decision(decided));
-        let primary_shard = [primary_shard];
-        let witnesses = proving(shards.assurance(namespace), &primary_shard);
-        let _decided: Option<Decided> = decide(shards, shard.id(), outcome, witnesses).await;
+/// Tells `shard`, which `lock` is on, that the primary `decided` the
+/// transaction so.
+async fn tell(shards: &impl Shards, shard: ShardId, lock: &Lock, decided: Decided) {
+    let namespace = lock.primary().namespace();
+    let Some(at) = shards.locate(namespace, lock.primary().key()) else {
+        return;
+    };
+    let outcome = lock.decided(decision(decided));
+    let at = [at];
+    let witnesses = proving(shards.assurance(namespace), &at);
+    let _decided: Option<Decided> = decide(shards, shard, outcome, witnesses).await;
+}
+
+/// Decides the transaction that holds `lock` on `shard` as its primary did,
+/// aborted there first if it never was.
+///
+/// The primary's log orders that abort and its coordinator's commit, so
+/// whichever came first stands. When the client knows no shards of the
+/// primary's namespace, the lock is left.
+pub async fn resolve(shards: &impl Shards, shard: ShardId, lock: &Lock) {
+    // The shard decides as the primary did.
+    if let Some(decided) = end(shards, lock).await {
+        tell(shards, shard, lock, decided).await;
     }
+}
+
+/// How the transaction that holds `lock` came out, which its primary aborts
+/// where it was not decided yet: `None` when that did not say.
+pub(crate) async fn end(shards: &impl Shards, lock: &Lock) -> Option<Decided> {
+    let primary = lock.primary();
+    let primary = shards.locate(primary.namespace(), primary.key())?;
+    // The primary aborts on no grounds.
+    let abort = lock.decided(Decision::Abort);
+    decide(shards, primary, abort, &[]).await
+}
+
+/// The lock that `abort` ran into, if it ran into one past its deadline at
+/// `now`.
+fn expired(abort: &Abort, now: Deadline) -> Option<Lock> {
+    Lock::in_the_way(abort).filter(|lock| lock.deadline().has_passed(now))
 }
 
 /// Resolves the transaction whose lock `abort` ran into on `shard`, when
 /// its deadline passed; whether it did.
-pub async fn resolve_expired(shards: &impl Shards, shard: &Shard, abort: &Abort) -> bool {
-    let Some(lock) = Lock::expired(abort, shards.now()) else {
+pub async fn resolve_expired(shards: &impl Shards, shard: ShardId, abort: &Abort) -> bool {
+    let Some(lock) = expired(abort, shards.now()) else {
         return false;
     };
-    lock.resolve(shards, shard).await;
+    resolve(shards, shard, &lock).await;
     true
+}
+
+/// Clears the lock that `abort` ran into on `shard`, if it ran into one that
+/// can be: its transaction was decided and the shard not told, or its
+/// deadline passed.
+pub(crate) async fn clear(shards: &impl Shards, shard: ShardId, abort: &Abort) {
+    if resolve_expired(shards, shard, abort).await {
+        return;
+    }
+    if let Some(lock) = Lock::in_the_way(abort) {
+        let _fate: Option<Fate> = settle(shards, shard, &lock).await;
+    }
 }
 
 /// How many times a coordinator offers a decision with proofs, once a
@@ -222,14 +249,13 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_meta::Assurance;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{
-        Abort, Command, Deadline, Decision, Outcome, Primary, Stamp, TxnId, Version,
+        Abort, Command, Deadline, Decision, Lock, Outcome, Primary, Stamp, TxnId, Version,
     };
-    use oleaph_storage::{End, Span};
     use parking_lot::Mutex;
 
-    use super::{Lock, proving, resolve_expired};
+    use super::{expired, proving, resolve_expired};
     use crate::remote::{Call, Reply, Status};
     use crate::shards::Shards;
 
@@ -241,10 +267,7 @@ mod tests {
     }
 
     /// Shard 2, which holds the keys from `m` on.
-    fn second() -> Shard {
-        let span = Span::new("m", End::Unbounded).unwrap();
-        Shard::new(NamespaceId::DEFAULT, ShardId::new(2), span, Epoch::new(1))
-    }
+    const SECOND: ShardId = ShardId::new(2);
 
     impl Shards for Decided {
         fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
@@ -309,18 +332,17 @@ mod tests {
     fn only_a_lock_past_its_deadline_is_expired() {
         let now = Deadline::new(100);
         let lock = Lock::new(TxnId::new(3), primary(), Deadline::new(99));
-        assert_eq!(Lock::expired(&locked(99), now), Some(lock), "past");
-        assert_eq!(Lock::expired(&locked(100), now), None, "not yet");
+        assert_eq!(expired(&locked(99), now), Some(lock), "past");
+        assert_eq!(expired(&locked(100), now), None, "not yet");
         let other = Abort::RolledBack(TxnId::new(3));
-        assert_eq!(Lock::expired(&other, now), None, "no lock");
+        assert_eq!(expired(&other, now), None, "no lock");
     }
 
     #[test]
     fn a_lock_is_decided_as_its_primary_decided() {
         let shards = Decided::default();
         let abort = locked(99);
-        let second = second();
-        let resolved = resolve_expired(&shards, &second, &abort);
+        let resolved = resolve_expired(&shards, SECOND, &abort);
         assert!(resolved.now_or_never().unwrap(), "resolved");
         let told = shards.told.lock().clone();
         let expected = [
@@ -337,8 +359,7 @@ mod tests {
     fn a_lock_before_its_deadline_is_left() {
         let shards = Decided::default();
         let abort = locked(100);
-        let second = second();
-        let resolved = resolve_expired(&shards, &second, &abort);
+        let resolved = resolve_expired(&shards, SECOND, &abort);
         assert!(!resolved.now_or_never().unwrap(), "left");
         assert!(shards.told.lock().is_empty(), "nothing told");
     }
@@ -347,8 +368,7 @@ mod tests {
     fn a_lock_is_decided_in_its_primary_s_namespace() {
         let shards = Decided::default();
         let abort = locked(99);
-        let elsewhere = Shard::whole(NamespaceId::new(4), ShardId::new(9));
-        let resolved = resolve_expired(&shards, &elsewhere, &abort);
+        let resolved = resolve_expired(&shards, ShardId::new(9), &abort);
         assert!(resolved.now_or_never().unwrap(), "expired");
         let told = shards.told.lock().clone();
         let expected = [
@@ -362,8 +382,7 @@ mod tests {
     fn a_lock_whose_primary_namespace_is_unknown_is_left() {
         let shards = Decided::default();
         let abort = locked_at(Primary::new(NamespaceId::new(4), "a"), 99);
-        let second = second();
-        let resolved = resolve_expired(&shards, &second, &abort);
+        let resolved = resolve_expired(&shards, SECOND, &abort);
         assert!(resolved.now_or_never().unwrap(), "expired");
         assert!(shards.told.lock().is_empty(), "nothing told");
     }
@@ -453,8 +472,8 @@ mod tests {
     #[test]
     fn a_shard_that_asks_for_grounds_is_given_the_primary_s_proof() {
         let shards = Grounding::after(2);
-        let (second, abort) = (second(), locked(99));
-        let resolved = resolve_expired(&shards, &second, &abort);
+        let abort = locked(99);
+        let resolved = resolve_expired(&shards, SECOND, &abort);
         assert!(resolved.now_or_never().unwrap(), "resolved");
         let proof = TxnId::new(3).get().to_le_bytes().to_vec();
         assert_eq!(
@@ -468,8 +487,8 @@ mod tests {
     #[test]
     fn a_proof_goes_with_the_first_offer() {
         let shards = Grounding::after(1);
-        let (second, abort) = (second(), locked(99));
-        let resolved = resolve_expired(&shards, &second, &abort);
+        let abort = locked(99);
+        let resolved = resolve_expired(&shards, SECOND, &abort);
         assert!(resolved.now_or_never().unwrap(), "resolved");
         let proof = TxnId::new(3).get().to_le_bytes().to_vec();
         assert_eq!(*shards.offered.lock(), [vec![proof]], "offered once");
@@ -488,8 +507,8 @@ mod tests {
     #[test]
     fn a_coordinator_offers_grounds_a_bounded_number_of_times() {
         let shards = Grounding::after(usize::MAX);
-        let (second, abort) = (second(), locked(99));
-        let resolved = resolve_expired(&shards, &second, &abort);
+        let abort = locked(99);
+        let resolved = resolve_expired(&shards, SECOND, &abort);
         assert!(resolved.now_or_never().unwrap(), "expired");
         let offered = shards.offered.lock().len();
         assert_eq!(

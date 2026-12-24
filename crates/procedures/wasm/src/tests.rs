@@ -385,8 +385,8 @@ fn limits_say_what_they_were_given() {
     let default = Limits::default();
     assert_eq!(
         (default.memory(), default.instances().get()),
-        (16 << 20, 64),
-        "16 MiB, 64 at once"
+        (32 << 20, 64),
+        "32 MiB, 64 at once"
     );
 }
 

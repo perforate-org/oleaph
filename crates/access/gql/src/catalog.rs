@@ -1,7 +1,7 @@
 //! The names of a graph's labels and properties.
 
 pub(crate) mod name;
-mod numbers;
+pub(crate) mod numbers;
 
 use std::collections::BTreeSet;
 
@@ -10,7 +10,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
 use self::name::Name;
-use self::numbers::{Case, Numbers};
+use self::numbers::{Kind, Numbers};
 
 /// Which number each name of a namespace's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
@@ -21,6 +21,10 @@ use self::numbers::{Case, Numbers};
 /// can lack are names given since. A program that numbers its labels
 /// itself, below that, can say what a number is called
 /// ([`Catalog::call`]): then a query and the program find the same edges.
+///
+/// A label of edges is given two numbers, of which it goes by the first, an
+/// even one. By the second go its edges that have properties
+/// ([`Linked`](crate::Linked)).
 ///
 /// Two labels of a kind never differ in the case of their ASCII letters
 /// alone, for SQL would not tell them apart.
@@ -70,9 +74,9 @@ impl Default for Catalog {
     fn default() -> Self {
         Self {
             version: 0,
-            node_labels: Numbers::new(Case::Folds),
-            edge_labels: Numbers::new(Case::Folds),
-            properties: Numbers::new(Case::Tells),
+            node_labels: Numbers::new(Kind::NodeLabel),
+            edge_labels: Numbers::new(Kind::EdgeLabel),
+            properties: Numbers::new(Kind::Property),
         }
     }
 }
@@ -223,9 +227,9 @@ impl Catalog {
         let mut reader = Reader::new(bytes);
         let catalog = Self {
             version: reader.read()?,
-            node_labels: Numbers::decode(Case::Folds, &mut reader)?,
-            edge_labels: Numbers::decode(Case::Folds, &mut reader)?,
-            properties: Numbers::decode(Case::Tells, &mut reader)?,
+            node_labels: Numbers::decode(Kind::NodeLabel, &mut reader)?,
+            edge_labels: Numbers::decode(Kind::EdgeLabel, &mut reader)?,
+            properties: Numbers::decode(Kind::Property, &mut reader)?,
         };
         reader.finish()?;
         Ok(catalog)

@@ -6,7 +6,8 @@
  * app and a client read each other's maps.
  */
 
-export { Malformed, Map, keys, values, type Bound, type Bounds, type Range, type Why } from "@oleaph/data";
+export { DecodeError, defineMap, t, TypedMap, wholeMap } from "@oleaph/data";
+export type { Bounds, DataType, KeyPartType, KeyType, ValueType } from "@oleaph/data";
 export { Call, Failed } from "./call.ts";
 export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";

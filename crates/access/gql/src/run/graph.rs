@@ -4,15 +4,53 @@ use std::error::Error;
 use std::future::Future;
 
 use lara_graph::NodeLabel;
-use oleaph_data::{Beside, NodeId};
-use oleaph_graph::{Ask, GlobalVertexId, Refusal};
+use oleaph_data::{Beside, NodeId, edge_record_key};
+use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
-/// The key beside `vertex` that keeps its properties.
-#[must_use]
-pub fn record_key(vertex: GlobalVertexId) -> Vec<u8> {
-    let [_, _, high, low, number @ ..] = vertex.to_bits().to_be_bytes();
-    let node = NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number));
-    Beside::records().key(node)
+/// The place of a record, which keeps the properties of a vertex or an edge:
+/// a key beside a vertex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecordOf {
+    beside: GlobalVertexId,
+    /// Of an edge that leaves the vertex, the number it carries.
+    edge: Option<u64>,
+}
+
+impl RecordOf {
+    /// That of `vertex`.
+    #[must_use]
+    pub const fn vertex(vertex: GlobalVertexId) -> Self {
+        Self {
+            beside: vertex,
+            edge: None,
+        }
+    }
+
+    /// That of the edge that leaves `from` and carries `number`.
+    #[must_use]
+    pub const fn edge(from: GlobalVertexId, number: u64) -> Self {
+        Self {
+            beside: from,
+            edge: Some(number),
+        }
+    }
+
+    /// The partition it is beside.
+    #[must_use]
+    pub const fn vgp(&self) -> Vgp {
+        self.beside.vgp()
+    }
+
+    /// The key that keeps it.
+    #[must_use]
+    pub fn key(&self) -> Vec<u8> {
+        let [_, _, high, low, number @ ..] = self.beside.to_bits().to_be_bytes();
+        let node = NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number));
+        self.edge.map_or_else(
+            || Beside::records().key(node),
+            |edge| edge_record_key(node, edge),
+        )
+    }
 }
 
 /// What each of several reads finds, or why the graph refused it.
@@ -32,11 +70,10 @@ pub trait Graph: Sync {
         asks: &[A],
     ) -> impl Future<Output = Result<Finds<A>, Self::Error>> + Send;
 
-    /// What each of `vertices` keeps beside it, in their order: what its
-    /// [`record_key`] holds.
+    /// What each of `records` holds, in their order.
     fn records(
         &self,
-        vertices: &[GlobalVertexId],
+        records: &[RecordOf],
     ) -> impl Future<Output = Result<Vec<Option<Vec<u8>>>, Self::Error>> + Send;
 
     /// The vertices, ascending: those that carry `label`, or all of them
@@ -50,15 +87,19 @@ pub trait Graph: Sync {
 #[cfg(test)]
 mod tests {
     use lara_graph::NodeId as Number;
-    use oleaph_data::{Beside, NodeId};
+    use oleaph_data::{Beside, NodeId, edge_record_key};
     use oleaph_graph::{GlobalVertexId, Vgp};
 
-    use super::record_key;
+    use super::RecordOf;
 
     #[test]
-    fn a_vertexs_record_is_where_its_node_keeps_one() {
+    fn a_record_is_where_its_node_keeps_one() {
         let vertex = GlobalVertexId::new(Vgp::new(0x0301), Number::new(0x0705_0402));
-        let kept = Beside::records().key(NodeId::new(0x0301, 0x0705_0402));
-        assert_eq!(record_key(vertex), kept);
+        let node = NodeId::new(0x0301, 0x0705_0402);
+        let own = RecordOf::vertex(vertex);
+        assert_eq!(own.key(), Beside::records().key(node));
+        let edge = RecordOf::edge(vertex, 9);
+        assert_eq!(edge.key(), edge_record_key(node, 9));
+        assert_eq!([own.vgp(), edge.vgp()], [vertex.vgp(); 2]);
     }
 }
