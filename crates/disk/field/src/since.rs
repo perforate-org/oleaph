@@ -14,16 +14,12 @@
 use std::borrow::Cow;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::merkle::{Digest, Leaves, Plot, Reach};
+use oleaph_crypto::merkle::{Digest, Leaves, Plot, Reach, Written};
 
 use crate::FieldError;
 use crate::len::{put_len, read_len};
 use crate::over::over;
 use crate::page::{Change, Held, Known, Page, When};
-
-/// A key that was written, with the digest of what it holds since: none for
-/// one that holds nothing.
-pub type Written = (Vec<u8>, Option<Digest>);
 
 /// What changed in a plot since its page was written.
 pub(crate) struct Since<'n> {

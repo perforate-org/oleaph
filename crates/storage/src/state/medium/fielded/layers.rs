@@ -11,7 +11,7 @@ use oleaph_field::{FieldError, FieldId, Fields};
 
 use super::label::{key_of, label};
 use crate::state::medium::PagedError;
-use crate::state::medium::cow::{CowMap, Weight};
+use crate::state::medium::cow::{CowMap, HEAD, Pack, Parts, Weigh, Weight};
 use crate::state::medium::paged::{decode, encode};
 use crate::state::{Version, Versions};
 
@@ -76,6 +76,37 @@ enum Held {
     Layers(Vec<Layer>),
 }
 
+/// That a key is of a set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Mark;
+
+impl Mark {
+    /// Has `key` be of the set `marks`.
+    fn set(marks: &mut CowMap<Self>, key: &[u8]) {
+        marks.update(key, |_mark| {});
+    }
+}
+
+impl Weigh for Mark {
+    fn weight(&self, _key: &[u8]) -> Weight {
+        Weight::new(1, 0)
+    }
+}
+
+impl Pack for Mark {
+    fn pack(&self) -> Option<Parts<'_>> {
+        Some(([0; HEAD], &[]))
+    }
+
+    fn unpack(_nothing: Parts<'_>) -> Self {
+        Self
+    }
+
+    fn weight_of(_nothing: Parts<'_>, key: &[u8]) -> Weight {
+        Self.weight(key)
+    }
+}
+
 /// What a [`Fielded`] knows of its layers.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Layers {
@@ -83,7 +114,7 @@ pub(super) struct Layers {
     /// How many layers were started.
     turn: u64,
     /// The keys that changed since the last was started.
-    fresh: BTreeSet<Vec<u8>>,
+    fresh: CowMap<Mark>,
     /// The fields that are no longer of the state nor of its layers, whose
     /// files are still there.
     left: Vec<FieldId>,
@@ -96,9 +127,28 @@ impl Layers {
         if matches!(self.held, Held::None) {
             return;
         }
-        if !self.fresh.contains(key) {
-            let _new = self.fresh.insert(key.to_vec());
-        }
+        Mark::set(&mut self.fresh, key);
+    }
+
+    /// What notes the keys that change in each lane, parted before each of
+    /// `cuts`, to [join](Self::join): it takes along the marks of those that
+    /// did before.
+    pub(super) fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        let lane = |fresh| Self {
+            held: match self.held {
+                Held::None => Held::None,
+                Held::Writing(_) | Held::Layers(_) => Held::Writing(self.turn),
+            },
+            fresh,
+            ..Self::default()
+        };
+        self.fresh.part(cuts).into_iter().map(lane).collect()
+    }
+
+    /// Takes in the keys that changed in the next of the lanes, in their
+    /// order, as `lane` noted.
+    pub(super) fn join(&mut self, lane: Self) {
+        self.fresh.join(lane.fresh);
     }
 
     /// Notes that of the fields `before` only those of `fields` are left.
@@ -111,7 +161,7 @@ impl Layers {
     /// Has the next layer hold every key in memory, in place of those
     /// before it.
     pub(super) fn end(&mut self) {
-        self.fresh.clear();
+        self.fresh = CowMap::default();
         if let Held::Layers(held) = std::mem::take(&mut self.held) {
             self.left.extend(ids(&held).into_iter().flatten());
         }
@@ -245,7 +295,7 @@ enum Taken {
     All,
     /// These, wherever they are, and those of the layers it takes the
     /// place of.
-    Keys(BTreeSet<Vec<u8>>),
+    Keys(CowMap<Mark>),
 }
 
 /// A layer to write: see [`Housing::shelving`](super::Housing::shelving).
@@ -289,9 +339,10 @@ impl Shelving {
                 for leaf in over.flat_map(|layer| layer.fields.leaves(Bound::Unbounded)) {
                     let (label, _) = leaf?;
                     let key = key_of(&label).ok_or(FieldError::Order)?;
-                    let _new = fresh.insert(key.to_vec());
+                    Mark::set(&mut fresh, key);
                 }
-                let leaves = fresh.iter().map(|key| match self.changed.get(key) {
+                let marks = fresh.range(Bound::Unbounded, Bound::Unbounded);
+                let leaves = marks.map(|(key, _mark)| match self.changed.get(key) {
                     Some(versions) => leaf(key, &versions.whole()),
                     None => Ok((label(key), Some(kept(&self.fields, key)?))),
                 });
@@ -457,4 +508,18 @@ fn read_ids(reader: &mut Reader<'_>) -> Result<Vec<FieldId>, DecodeError> {
     (0..count)
         .map(|_| reader.read().map(FieldId::new))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HEAD, Mark, Pack as _, Weigh as _, Weight};
+
+    #[test]
+    fn a_mark_takes_no_more_than_its_key() {
+        assert_eq!(Mark.pack(), Some(([0; HEAD], [].as_slice())));
+        assert_eq!(Mark::unpack(([0; HEAD], &[])), Mark);
+        assert_eq!(Mark.weight(b"key"), Weight::new(1, 0), "one key");
+        let parts = Mark.pack().unwrap();
+        assert_eq!(Mark::weight_of(parts, b"key"), Weight::new(1, 0), "packed");
+    }
 }
