@@ -41,7 +41,7 @@ pub use self::medium::{
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
-pub use self::standing::{Stage, Standing};
+pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::strata::{
     AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
 };

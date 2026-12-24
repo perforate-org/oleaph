@@ -10,11 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call, Ended, Lock, Reply, Shards, Transacted, Witnesses, answer, resolve_expired,
+    Call, Ended, Reply, Shards, Transacted, Witnesses, answer, resolve, resolve_expired,
 };
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_consensus::{FastId, GivenUp};
-use oleaph_crypto::NodeSecret;
+use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey};
 use oleaph_meta::{
     Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
     Reported, allocate,
@@ -25,8 +25,8 @@ use oleaph_raft::{
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{
-    AnyMedium, AppName, Command, Deadline, Digest, Fuel, Install, KvOp, KvStateOn, Restrata, Spans,
-    TxnId, WriteBatch,
+    AnyMedium, AppName, Command, Deadline, Digest, Fuel, Install, KvOp, KvStateOn, Lock, Restrata,
+    Spans, TxnId, WriteBatch,
 };
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
@@ -690,7 +690,7 @@ impl Cluster {
         match SimRuntime::timeout(CLIENT_TIMEOUT, attempt).await {
             Ok(Ok(version)) => Transacted::Committed(version),
             Ok(Err(oleaph_consensus::Error::Storage(oleaph_storage::Error::Aborted(abort)))) => {
-                let _resolved: bool = resolve_expired(self, &replica.shard(), &abort).await;
+                let _resolved: bool = resolve_expired(self, replica.shard().id(), &abort).await;
                 Transacted::Aborted
             }
             Ok(Err(oleaph_consensus::Error::Discarded { .. })) | Err(_) => Transacted::Unknown,
@@ -949,7 +949,7 @@ impl Cluster {
             })
             .collect();
         for (shard, lock) in expired {
-            lock.resolve(self, &shard).await;
+            resolve(self, shard.id(), &lock).await;
         }
     }
 
@@ -1355,7 +1355,6 @@ impl Cluster {
         let Ok(Some(replica)) = store.replica(shard) else {
             return Err(Retry::To(self.next_up(id)));
         };
-        let splits = matches!(op, Op::Split { .. });
         let result = match op {
             Op::Write(_, batch) => replica.write(batch).await.map(drop),
             Op::Split { at, right } => match store.split(shard, &at, right).await {
@@ -1381,17 +1380,13 @@ impl Cluster {
             // A lock whose coordinator gave up is resolved, and the write
             // tried again.
             Err(Error::Storage(oleaph_storage::Error::Aborted(abort)))
-                if resolve_expired(self, &replica.shard(), &abort).await =>
+                if resolve_expired(self, replica.shard().id(), &abort).await =>
             {
                 Err(Retry::To(Some(id)))
             }
             // A write that conflicts with a transaction across shards, or
             // a split while one holds locks, is refused, not lost.
             Err(Error::NotCaughtUp { .. } | Error::Storage(_) | Error::Locked) => {
-                Ok(Outcome::Rejected)
-            }
-            Err(Error::Misrouted { .. }) if splits => {
-                self.learn().await;
                 Ok(Outcome::Rejected)
             }
             Err(Error::Misrouted { .. }) => Err(Retry::Reroute),
@@ -1421,6 +1416,12 @@ impl Cluster {
 /// round to the first past the last.
 fn next(nodes: impl Iterator<Item = NodeId> + Clone, after: NodeId) -> Option<NodeId> {
     nodes.clone().find(|id| *id > after).or_else(|| nodes.min())
+}
+
+/// The key of node `id` for `purpose`. It signs alike in every run, so
+/// that a seed replays its run.
+pub(crate) fn signing_key(id: NodeId, purpose: KeyPurpose) -> SigningKey {
+    secret(id).signing_key(purpose).repeatable()
 }
 
 /// The secret of node `id`, derived from its id.

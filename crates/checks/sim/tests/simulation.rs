@@ -453,7 +453,7 @@ fn a_follower_that_missed_purged_entries_catches_up_from_a_snapshot() {
             .unwrap()
             .1;
         assert!(
-            leader.purged().is_some(),
+            leader.snapshot().is_some(),
             "the leader purged its log: {leader:?}"
         );
         cluster.restart(behind).unwrap();

@@ -30,6 +30,10 @@
 //!   as few files, each of which an object store charges for. The leader's
 //!   followers keep what they applied until the mark says it was sent, so
 //!   whoever leads next goes on from it.
+//!   What a leader keeps is bounded, and entries it let go of before they
+//!   were sent are moments the archive does not give back. So a round lets
+//!   go of entries as soon as a file holds them, and goes on sending those
+//!   of every shard while it sends a base, which may take long.
 //! - **Bases.** A shard gets a base when the archive first sees it, when
 //!   entries got lost between two rounds, and once the entries since the
 //!   last take as many bytes as it did, or a day: playing them then takes
@@ -165,8 +169,7 @@ impl Archive {
 
     /// Sends what the shards that `replicas`, those of `node`, lead applied
     /// since the last round, which they must keep ([`Settings::trailing`]),
-    /// at `now` on this node's clock, then lets go of what the archive
-    /// holds.
+    /// by `clock`, this node's, and lets go of what the archive holds.
     ///
     /// It reads and writes files, and bases take long: run it where that
     /// holds up nothing.
@@ -183,27 +186,22 @@ impl Archive {
         &self,
         node: NodeId,
         replicas: &[Arc<Replica<C>>],
-        now: Deadline,
+        clock: impl Fn() -> Deadline,
     ) -> Result<Sent> {
         let mut round = Round {
             archive: self,
             node,
-            now,
+            replicas,
+            clock: &clock,
             part: 0,
             page: Page::default(),
             marks: self.marks()?,
+            grounding: None,
             sent: Sent::default(),
         };
+        round.entries()?;
         for replica in replicas {
-            if replica.duty() == Duty::Mine {
-                round.shard(replica)?;
-            }
-        }
-        round.send()?;
-        for replica in replicas {
-            let mark = round.marks.of(replica.shard_id());
-            same(replica, &mark)?;
-            replica.archived(mark.last());
+            round.ground(replica)?;
         }
         Ok(round.sent)
     }
@@ -340,16 +338,29 @@ impl Archive {
 
 /// One round of a node.
 #[derive(Debug)]
-struct Round<'a> {
+struct Round<'a, C: Config, Clock> {
     archive: &'a Archive,
     node: NodeId,
-    now: Deadline,
+    replicas: &'a [Arc<Replica<C>>],
+    clock: &'a Clock,
     /// How many files it sent.
     part: u64,
     page: Page,
     /// How far the archive holds each shard.
     marks: Marks,
+    /// The shard whose base it sends, and what it sent of its entries since
+    /// that began.
+    grounding: Option<(ShardId, Meanwhile)>,
     sent: Sent,
+}
+
+/// What a round sent of a shard's entries while it sent its base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meanwhile {
+    /// All it applied, of so many bytes.
+    Sent(u64),
+    /// Not all: the shard let go of some first.
+    Lost,
 }
 
 /// What the next file of a round holds, and what to do once it is there.
@@ -371,10 +382,28 @@ struct Pile {
     sent: BTreeSet<Digest>,
 }
 
-impl Round<'_> {
-    /// Sends what the shard of `replica`, which leads it, keeps past
-    /// its mark, and a base when it needs one.
-    fn shard<C: Config>(&mut self, replica: &Replica<C>) -> Result<()> {
+impl<C: Config, Clock: Fn() -> Deadline> Round<'_, C, Clock> {
+    /// Sends what the shards this node leads keep past their marks, then lets
+    /// go of what the archive holds of every shard.
+    fn entries(&mut self) -> Result<()> {
+        let replicas = self.replicas;
+        for replica in replicas {
+            if replica.duty() == Duty::Mine {
+                self.entries_of(replica)?;
+            }
+        }
+        self.send()?;
+        for replica in replicas {
+            let mark = self.marks.of(replica.shard_id());
+            same(replica, &mark)?;
+            replica.archived(mark.last());
+        }
+        Ok(())
+    }
+
+    /// Adds to the page what the shard of `replica`, which leads it, keeps
+    /// past its mark, and sends each page that is full.
+    fn entries_of(&mut self, replica: &Replica<C>) -> Result<()> {
         let shard = replica.shard_id();
         // What applies while it sends waits for the next round.
         let status = replica.status();
@@ -390,35 +419,84 @@ impl Round<'_> {
                 Some(Trailed::Entries(entries)) => entries,
                 Some(Trailed::Gone(before)) => {
                     mark.skip(before);
+                    self.meanwhile(shard, |_| Meanwhile::Lost);
                     continue;
                 }
                 Some(_) | None => break,
             };
             self.sent.entries = self.sent.entries.saturating_add(entries.len());
             let section = Section::new(shard, mark.last(), entries);
-            mark.reach(&section, self.page.add(&section)?);
+            let bytes = self.page.add(&section)?;
+            mark.reach(&section, bytes);
+            self.meanwhile(shard, |before| match before {
+                Meanwhile::Sent(before) => Meanwhile::Sent(before.saturating_add(bytes)),
+                Meanwhile::Lost => Meanwhile::Lost,
+            });
             let _moved = self.page.marks.insert(shard, mark);
             if self.page.is_full() {
                 self.send()?;
             }
         }
-        if mark.is_afloat(self.now) && replica.is_initialized() {
-            // The entries before it first, so that none are missing between
-            // the last base's and this one's.
-            self.send()?;
-            mark.ground(self.now, self.base(replica)?);
+        Ok(())
+    }
+
+    /// Notes what became of entries of `shard`, if it is the one whose base
+    /// goes.
+    fn meanwhile(&mut self, shard: ShardId, now: impl FnOnce(Meanwhile) -> Meanwhile) {
+        if let Some((grounding, meanwhile)) = &mut self.grounding
+            && *grounding == shard
+        {
+            *meanwhile = now(*meanwhile);
+        }
+    }
+
+    /// Sends a base of the shard of `replica`, if this node leads it and it
+    /// needs one.
+    fn ground(&mut self, replica: &Replica<C>) -> Result<()> {
+        let shard = replica.shard_id();
+        let now = (self.clock)();
+        let needs = self.marks.of(shard).is_afloat(now);
+        if replica.duty() != Duty::Mine || !needs || !replica.is_initialized() {
+            return Ok(());
+        }
+        // The entries before it first, so that none are missing between
+        // the last base's and this one's.
+        self.entries()?;
+        self.grounding = Some((shard, Meanwhile::Sent(0)));
+        let bytes = self.base(replica)?;
+        self.sent.bases.push(shard);
+        // One that entries after it are missing from serves no moment past
+        // them: the shard still needs another.
+        if let Some((_, Meanwhile::Sent(since))) = self.grounding.take() {
+            let mut mark = self.marks.of(shard);
+            mark.ground(now, bytes, since);
             self.marks.set(shard, mark);
             self.note()?;
-            self.sent.bases.push(shard);
         }
         Ok(())
     }
 
-    /// Sends an image of the shard of `replica` as it is now: how many bytes
-    /// its chunks take.
-    fn base<C: Config>(&self, replica: &Replica<C>) -> Result<u64> {
+    /// Sends what the shards keep past their marks, when that of one is as
+    /// much as a file holds.
+    fn keep_up(&mut self) -> io::Result<()> {
+        let much = |replica: &Arc<Replica<C>>| replica.unarchived() >= PAGE;
+        if !self.replicas.iter().any(much) {
+            return Ok(());
+        }
+        self.entries().map_err(|broken| {
+            if let Broken::Io(error) = broken {
+                error
+            } else {
+                io::Error::other(broken)
+            }
+        })
+    }
+
+    /// Sends an image of the shard of `replica` as it is now, and what the
+    /// shards apply meanwhile: how many bytes its chunks take.
+    fn base(&mut self, replica: &Replica<C>) -> Result<u64> {
         let shard = replica.shard_id();
-        let vault = &self.archive.vault;
+        let vault = Arc::clone(&self.archive.vault);
         let there = self.archive.chunks(shard)?;
         let (picture, pile) = replica.picture(|pile: &mut Pile, chunk| {
             let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
@@ -428,7 +506,7 @@ impl Round<'_> {
                 vault.put(CHUNK, &hex(&digest), &chunk)?;
             }
             pile.chunks.push(digest);
-            Ok(())
+            self.keep_up()
         })?;
         let name = format!(
             "{}-{}",
@@ -450,7 +528,7 @@ impl Round<'_> {
         }
         let name = format!(
             "{}-{}-{}",
-            named(self.now.millis()),
+            named((self.clock)().millis()),
             named(self.node.get()),
             named(self.part)
         );

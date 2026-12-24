@@ -345,7 +345,7 @@ impl<S: Shards> Carrier<'_, S> {
     /// the error to give up with if no try is left, or now.
     async fn in_the_way(&self, shard: &Shard, abort: Abort) -> Result<Error, Error> {
         if matches!(abort, Abort::Held { .. } | Abort::Locked { .. }) {
-            let _resolved: bool = resolve_expired(self.shards, shard, &abort).await;
+            let _resolved: bool = resolve_expired(self.shards, shard.id(), &abort).await;
             return Ok(Error::Refused(abort));
         }
         if matches!(abort, Abort::Unhanded(Unhanded::Unlike | Unhanded::Busy)) {

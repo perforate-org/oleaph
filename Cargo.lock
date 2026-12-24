@@ -2040,7 +2040,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 [[package]]
 name = "lenticel-conformance"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
+source = "git+https://github.com/wiyota/lenticel?rev=e8f47c992cee1cc2674e54f717f009413f24afcd#e8f47c992cee1cc2674e54f717f009413f24afcd"
 dependencies = [
  "lenticel-core",
  "proptest",
@@ -2049,7 +2049,7 @@ dependencies = [
 [[package]]
 name = "lenticel-core"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
+source = "git+https://github.com/wiyota/lenticel?rev=e8f47c992cee1cc2674e54f717f009413f24afcd#e8f47c992cee1cc2674e54f717f009413f24afcd"
 dependencies = [
  "jiff",
  "serde",
@@ -2058,7 +2058,7 @@ dependencies = [
 [[package]]
 name = "lenticel-http"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
+source = "git+https://github.com/wiyota/lenticel?rev=e8f47c992cee1cc2674e54f717f009413f24afcd#e8f47c992cee1cc2674e54f717f009413f24afcd"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2071,13 +2071,15 @@ dependencies = [
  "sha2 0.11.2",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]
 name = "lenticel-runner"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
+source = "git+https://github.com/wiyota/lenticel?rev=e8f47c992cee1cc2674e54f717f009413f24afcd#e8f47c992cee1cc2674e54f717f009413f24afcd"
 dependencies = [
+ "jiff",
  "lenticel-core",
  "lenticel-http",
  "lenticel-ws",
@@ -2090,20 +2092,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "lenticel-tls"
+version = "0.0.1"
+source = "git+https://github.com/wiyota/lenticel?rev=e8f47c992cee1cc2674e54f717f009413f24afcd#e8f47c992cee1cc2674e54f717f009413f24afcd"
+dependencies = [
+ "rustls",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
 name = "lenticel-ws"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
+source = "git+https://github.com/wiyota/lenticel?rev=e8f47c992cee1cc2674e54f717f009413f24afcd#e8f47c992cee1cc2674e54f717f009413f24afcd"
 dependencies = [
  "fastrand",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "lenticel-core",
+ "lenticel-tls",
  "rustls",
  "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
  "tracing",
- "webpki-roots 1.0.12",
+ "url",
 ]
 
 [[package]]
@@ -2695,6 +2711,7 @@ dependencies = [
  "bls12_381",
  "criterion",
  "ed25519-dalek",
+ "getrandom 0.4.3",
  "k256",
  "libcrux-ml-dsa",
  "ml-dsa",
@@ -2706,7 +2723,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sha2 0.11.2",
- "shake",
  "slh-dsa",
  "thiserror",
  "verus_builtin_macros",

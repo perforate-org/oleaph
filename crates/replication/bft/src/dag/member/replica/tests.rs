@@ -29,7 +29,7 @@ use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
-use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round};
+use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Passed, Round, Trailed};
 use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Forgery, Order, SignedBatch, SignedIngress};
@@ -45,6 +45,9 @@ const BEAT: Duration = Duration::from_nanos(8);
 
 /// How long the tests' replicas wait for the leaders of a round first.
 const PACE: Pace = Pace::new(Duration::from_secs(1));
+
+/// How many bytes of the heights they applied the tests' replicas hold.
+const TRAIL: u64 = 1 << 20;
 
 /// When the tests' ingresses expire.
 const EXPIRY: u64 = 1_000_000_000;
@@ -145,7 +148,7 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
         key: caller(),
         net: Arc::clone(net),
     };
-    Replica::start(member, BTreeMap::new(), PACE, bus)
+    Replica::start(member.trailing(TRAIL), BTreeMap::new(), PACE, bus)
 }
 
 /// The tests' client's `nonce`th ingress, which puts `value` at `key`.
@@ -624,6 +627,21 @@ fn commands_handed_in_are_checked_for_the_shard_the_replica_now_holds() {
 }
 
 #[test]
+fn a_replica_tells_how_much_its_nodes_record_may_lack() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    assert_eq!(replica.unrecorded(), 0);
+    cluster.run(1, put(1, "a", b"1"));
+    let trailed = replica.trailed(Height::ZERO, Height::ZERO, u64::MAX);
+    let Some(Trailed::Heights(stretch)) = trailed else {
+        panic!("{trailed:?}");
+    };
+    let held: u64 = stretch.passed().iter().map(Passed::len).sum();
+    assert_eq!(replica.unrecorded(), held);
+    assert!(held > 1, "the height that ran the command");
+}
+
+#[test]
 fn a_client_that_watches_an_ingress_given_elsewhere_learns_once_a_height_settles_it() {
     let cluster = Cluster::new();
     let signed = put(1, "a", b"1");
@@ -851,6 +869,20 @@ fn a_timer_that_runs_for_a_round_runs_on_while_the_replica_waits_for_it() {
     each.dedup();
     assert!(all.len() > first.len(), "{all:?}");
     assert_eq!(all, each, "one timer a round");
+}
+
+#[test]
+fn whoever_waits_for_the_ledger_to_move_hears_once_it_did_and_not_before() {
+    let cluster = Cluster::new();
+    let mut moved = Box::pin(cluster.replica(1).moves());
+    let mut heard = || {
+        let mut context = Context::from_waker(noop_waker_ref());
+        moved.as_mut().poll(&mut context)
+    };
+    cluster.replica(1).inner.lock().tell_moves();
+    assert!(heard().is_pending(), "nothing moved");
+    cluster.run(1, put(1, "a", b"1"));
+    assert!(matches!(heard(), Poll::Ready(Ok(()))));
 }
 
 #[test]

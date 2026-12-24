@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Batch, Guarded, keys, Map, NodeId, values } from "../ts/index.ts";
+import { Batch, NodeId, type SumLimits, t, type TypedMap, wholeMap } from "../ts/index.ts";
 import { Reader, Writer } from "../ts/frame.ts";
 
 const bytes = (...held: number[]) => Uint8Array.from(held);
-const raw = Map.whole(keys.raw, values.bytes);
-const counters = Map.whole(keys.raw, values.i64);
+const raw = wholeMap(t.raw, t.bytes);
+const counters = wholeMap(t.raw, t.i64);
 
 test("bytes lie after their length, however many there are", () => {
   const long = new Uint8Array(1000).fill(7);
@@ -28,32 +28,38 @@ test("nothing held differs from nothing in what is held", () => {
 });
 
 test("writes lie as `driver/src/frame.rs` reads them", () => {
-  const batch = new Batch().put(raw, bytes(1), bytes(2)).remove(raw, bytes(3));
-  assert.deepEqual(batch.frame, bytes(0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 2, 1, 1, 0, 0, 0, 3));
-  assert.equal(batch.size, 2);
-  const guarded = new Guarded()
+  const batch = new Batch()
+    .put(raw, bytes(1), bytes(2))
+    .delete(raw, bytes(3))
     .insert(raw, bytes(1), bytes(2))
     .add(counters, bytes(3), -2n)
-    .addWithin(counters, bytes(4), 1n, { least: 0n, most: 255n });
-  const minusTwo = [0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
-  const small = (value: number) => [value, 0, 0, 0, 0, 0, 0, 0];
+    .add(wholeMap(t.raw, t.u8), bytes(4), 1);
+  const [ones, small] = [Array(7).fill(0xff), (value: number) => [value, 0, 0, 0, 0, 0, 0, 0]];
   assert.deepEqual(
-    guarded.frame,
+    batch.frame,
     bytes(
+      ...[0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 2],
+      ...[1, 1, 0, 0, 0, 3],
       ...[2, 1, 0, 0, 0, 1, 1, 0, 0, 0, 2],
-      ...[3, 1, 0, 0, 0, 3, ...minusTwo],
-      ...[4, 1, 0, 0, 0, 4, ...small(1), ...small(0), ...small(255)],
+      ...[3, 1, 0, 0, 0, 3, 0xfe, ...ones, ...small(0).slice(1), 0x80, ...ones, 0x7f],
+      ...[3, 1, 0, 0, 0, 4, ...small(1), ...small(0), ...small(255)],
     ),
   );
+  assert.equal(batch.size, 5);
 });
 
-test("what no counter can hold is not sent", () => {
+test("a sum has limits that a shard can hold it to", () => {
   const key = bytes(1);
-  assert.throws(() => new Guarded().add(counters, key, 1n << 63n), RangeError);
-  const within = { least: 1n, most: 0n };
-  assert.throws(() => new Guarded().addWithin(counters, key, 1n, within), RangeError);
-  const unsigned = Map.whole(keys.raw, values.u64);
-  assert.equal(new Guarded().add(unsigned, key, 1n).size, 1);
+  assert.throws(() => new Batch().add(counters, key, 1n << 63n), RangeError);
+  assert.throws(() => new Batch().add(counters, key, 1n, { min: 1n, max: 0n }), RangeError);
+  assert.throws(() => new Batch().add(wholeMap(t.raw, t.u8), key, 0.5), RangeError);
+  assert.throws(() => new Batch().add(wholeMap(t.raw, t.json<number>()), key, 1), TypeError);
+  const added = (map: TypedMap<Uint8Array, bigint>, limits?: SumLimits<bigint>) =>
+    new Batch().add(map, key, 1n, limits).frame;
+  const most = (1n << 63n) - 1n;
+  // A counter holds no more, whatever the map's type may.
+  assert.deepEqual(added(wholeMap(t.raw, t.u64)), added(counters, { min: 0n, max: most }));
+  assert.deepEqual(added(wholeMap(t.raw, t.i128)), added(counters));
 });
 
 test("a node crosses as 64 bits, whichever half is large", () => {

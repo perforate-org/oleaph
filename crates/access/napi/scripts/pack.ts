@@ -13,7 +13,11 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-type Manifest = Record<string, unknown> & { name: string; description: string };
+type Manifest = Record<string, unknown> & {
+  name: string;
+  description: string;
+  exports: string | Record<string, string>;
+};
 
 const CLIENT = resolve(import.meta.dirname, "..");
 const DATA = resolve(CLIENT, "../data/js");
@@ -69,7 +73,7 @@ function manifest(source: string): Manifest {
 }
 
 /** A package's directory, with its manifest and the licenses in it. */
-function staged(manifest: Manifest): string {
+function staged(manifest: Record<string, unknown> & { name: string }): string {
   const directory = join(stage, manifest.name.replace("/", "-"));
   mkdirSync(directory);
   writeFileSync(join(directory, "package.json"), `${JSON.stringify(manifest, undefined, 2)}\n`);
@@ -79,11 +83,12 @@ function staged(manifest: Manifest): string {
 
 /** Stages the package in `source`, its TypeScript under `from` compiled. */
 function library(source: string, from: string, version: string, needs: Record<string, unknown>): string {
-  const { scripts: _, devDependencies: __, dependencies: ___, napi: ____, ...kept } = manifest(source);
+  const { scripts: _, devDependencies: __, dependencies: ___, napi: ____, exports, ...kept } = manifest(source);
+  const entries = Object.entries(typeof exports === "string" ? { ".": exports } : exports);
   const directory = staged({
     ...kept,
     version,
-    exports: { types: "./dist/index.d.ts", default: "./dist/index.js" },
+    exports: Object.fromEntries(entries.map(([entry, file]) => [entry, compiled(file, from)])),
     files: ["dist", "native", ...LICENSES],
     ...needs,
   });
@@ -93,6 +98,12 @@ function library(source: string, from: string, version: string, needs: Record<st
   const options = ["--project", config, "--rootDir", join(source, from), "--outDir", join(directory, "dist")];
   execFileSync(process.execPath, [tsc, ...options], { stdio: "inherit" });
   return directory;
+}
+
+/** What `file`, TypeScript under `from`, is once compiled. */
+function compiled(file: string, from: string): { types: string; default: string } {
+  const made = file.replace(`./${from}/`, "./dist/").replace(/\.ts$/, "");
+  return { types: `${made}.d.ts`, default: `${made}.js` };
 }
 
 /** Stages the package of the native half that `built` names, and names it. */
