@@ -513,5 +513,7 @@ mod tests {
         assert_eq!(Mark.pack(), Some(([0; HEAD], [].as_slice())));
         assert_eq!(Mark::unpack(([0; HEAD], &[])), Mark);
         assert_eq!(Mark.weight(b"key"), Weight::new(1, 0), "one key");
+        let parts = Mark.pack().unwrap();
+        assert_eq!(Mark::weight_of(parts, b"key"), Weight::new(1, 0), "packed");
     }
 }
