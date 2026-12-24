@@ -10,6 +10,8 @@ import type { Change } from "./change.ts";
 import { answered, OleaphError, returned } from "./error.ts";
 import { type Reader, Writer } from "./frame.ts";
 import { Graph } from "./graph.ts";
+import { type Answer, putQuery, readAnswer } from "./query.ts";
+import type { Parameter } from "./query/value.ts";
 
 /** How a client enters a cluster. */
 export type Entry = {
@@ -103,6 +105,26 @@ export class Namespace {
   /** The namespace's graph. */
   graph(): Graph {
     return new Graph(this.#native, this.#calls);
+  }
+
+  /**
+   * What the namespace's graph answers `query`, in GQL (ISO/IEC 39075),
+   * whose parameters `$name` are the values of `parameters`:
+   *
+   * ```ts
+   * const query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name";
+   * const answer = await db.gql(query, { age: 30 });
+   * answer.as({ name: types.text }); // [{ name: "Alice" }, ...]
+   * ```
+   *
+   * It sees the graph as of one moment, whichever shards hold it. Give what
+   * comes from outside as a parameter, never as a part of `query`. A query
+   * that is not valid or not supported fails as `"invalid"`, and one that
+   * fails over the values it finds as `"faulted"`.
+   */
+  async gql(query: string, parameters: Readonly<Record<string, Parameter>> = {}): Promise<Answer> {
+    const { frame } = putQuery(query, parameters);
+    return readAnswer(await this.#read((id) => this.#native.gql(id, frame)));
   }
 
   /** The value `key` of `map` holds: one round trip. */

@@ -1259,6 +1259,12 @@ impl Core {
             .any(|of| self.first.contains_key(&(of, leader)))
     }
 
+    /// Whether a command it was given waits for its next block.
+    #[must_use]
+    pub fn loaded(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Whether it holds no command, and no block it holds waits to
     /// commit any.
     fn unladen(&self) -> bool {

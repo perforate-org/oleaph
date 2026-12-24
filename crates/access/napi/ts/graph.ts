@@ -9,7 +9,7 @@ import type * as native from "../native/binding.cjs";
 import type { Calls } from "./calls.ts";
 import { returned } from "./error.ts";
 import { type Reader, Writer } from "./frame.ts";
-import type { AnyEdgeLabel, EdgeLabel, NodeLabel, Property, Step } from "./graph/label.ts";
+import { type AnyEdgeLabel, type EdgeLabel, NodeLabel, type Property, type Step } from "./graph/label.ts";
 import {
   carried,
   neighborsFound,
@@ -30,6 +30,9 @@ import {
   putType,
   putValue,
 } from "./graph/wire.ts";
+
+/** The kinds of label a name may be of, as `src/query.rs` reads them. */
+const Labels = { nodes: 0, edges: 1 } as const;
 
 /** What a node added starts with. */
 export type NodeStart = {
@@ -149,6 +152,19 @@ export class Graph extends Reads {
   /** Takes `label` away from `node`, returning whether it had it. */
   async removeNodeLabel(node: NodeId, label: NodeLabel): Promise<boolean> {
     return did(await this.#change(putOwn("removeNodeLabel", node, label)), Did.unlabeled);
+  }
+
+  /**
+   * Calls `label` what queries (`Namespace.gql`) are to know it by: one
+   * round trip when it is called so already, two otherwise. A name is for
+   * good: fails as `"taken"` when the label has another, or another label
+   * has the name. A label below 32,768 may have one; the others are for
+   * the names that queries themselves add.
+   */
+  async nameLabel(label: NodeLabel | EdgeLabel<unknown>, name: string): Promise<void> {
+    const kind = label instanceof NodeLabel ? Labels.nodes : Labels.edges;
+    const { frame } = new Writer().byte(kind).short(label.id).text(name);
+    await this.#calls.answer((id) => this.#native.nameLabel(id, frame));
   }
 
   /**

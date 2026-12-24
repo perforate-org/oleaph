@@ -16,31 +16,59 @@ use super::foresight::Foresight;
 use crate::dag::{Given, Member};
 use crate::replica::Settled;
 
+/// Whoever waits for a command to run.
+#[derive(Debug)]
+pub(super) enum Waiter {
+    /// One, for all that became of it.
+    One(oneshot::Sender<Settled>),
+    /// One for each ingress of a batch, in their order.
+    Each(Vec<oneshot::Sender<Settled>>),
+}
+
+impl Waiter {
+    /// Tells whoever waits that the command settled as `settled`: each of
+    /// a batch what became of its own, or, when the batch settled as one,
+    /// all the same. One who gave up no longer listens.
+    pub(super) fn tell(self, settled: &Settled) {
+        match (self, settled) {
+            (Self::One(sender), _) => {
+                let _gone = sender.send(settled.clone());
+            }
+            (Self::Each(senders), Settled::Batch(each)) => {
+                for (sender, own) in senders.into_iter().zip(each) {
+                    let _gone = sender.send(own.clone());
+                }
+            }
+            (Self::Each(senders), _) => {
+                for sender in senders {
+                    let _gone = sender.send(settled.clone());
+                }
+            }
+        }
+    }
+}
+
 /// A command handed in, with whoever waits for it to run.
 #[derive(Debug)]
 pub(super) struct Handed {
     /// Its bytes.
     command: Vec<u8>,
     given: Given,
-    sender: oneshot::Sender<Settled>,
+    waiter: Waiter,
 }
 
 impl Handed {
     /// The command of the bytes `command`, `given` as the member takes it.
-    pub(super) const fn new(
-        command: Vec<u8>,
-        given: Given,
-        sender: oneshot::Sender<Settled>,
-    ) -> Self {
+    pub(super) const fn new(command: Vec<u8>, given: Given, waiter: Waiter) -> Self {
         Self {
             command,
             given,
-            sender,
+            waiter,
         }
     }
 
-    pub(super) fn into_parts(self) -> (Vec<u8>, Given, oneshot::Sender<Settled>) {
-        (self.command, self.given, self.sender)
+    pub(super) fn into_parts(self) -> (Vec<u8>, Given, Waiter) {
+        (self.command, self.given, self.waiter)
     }
 }
 

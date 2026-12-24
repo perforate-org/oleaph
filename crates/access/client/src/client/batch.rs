@@ -170,10 +170,15 @@ impl Batching {
         Joined::Wait(told)
     }
 
-    /// Up to `most` writes that wait for the signing of `shard` that a
-    /// write holds as `lead`, and the batch's flight: the signing goes on
-    /// when `lead` drops, and the batch lands when [`Flight`] does.
-    pub(crate) fn lead(&self, lead: &Lead, most: usize) -> (Flight<'_>, Vec<Waiter>) {
+    /// The first writes that wait for the signing of `shard` that a write
+    /// holds as `lead`, as many as `fitting` says of their commands' lengths,
+    /// and the batch's flight: the signing goes on when `lead` drops, and
+    /// the batch lands when [`Flight`] does.
+    pub(crate) fn lead(
+        &self,
+        lead: &Lead,
+        fitting: impl FnOnce(&mut dyn Iterator<Item = usize>) -> usize,
+    ) -> (Flight<'_>, Vec<Waiter>) {
         let shard = lead.shard;
         let taken = self
             .shards
@@ -181,7 +186,8 @@ impl Batching {
             .get_mut(&shard)
             .map_or_else(Vec::new, |queue| {
                 queue.flying = queue.flying.saturating_add(1);
-                let count = queue.waiting.len().min(most);
+                let mut lengths = queue.waiting.iter().map(|each| each.command.len());
+                let count = fitting(&mut lengths).min(queue.waiting.len());
                 queue.waiting.drain(..count).collect()
             });
         (
@@ -303,7 +309,7 @@ mod tests {
             panic!("the first signs at once");
         };
         assert_eq!(command, b"a", "its own");
-        let (_flying, alone) = batching.lead(&first, 1);
+        let (_flying, alone) = batching.lead(&first, |_| 1);
         assert!(alone.is_empty(), "alone");
         let b = waits(batching.join(shard, b"b".to_vec()));
         let mut c = waits(batching.join(shard, b"c".to_vec()));
@@ -318,7 +324,7 @@ mod tests {
             panic!("the first waiting signs next");
         };
         assert_eq!(own, b"b", "its own");
-        let (_also, taken) = batching.lead(&lead, 1);
+        let (_also, taken) = batching.lead(&lead, |_| 1);
         let commands: Vec<&[u8]> = taken.iter().map(super::Waiter::command).collect();
         assert_eq!(commands, [b"c"], "the rest, up to the most");
         assert!(c.try_recv().unwrap().is_none(), "c waits for its reply");
@@ -332,7 +338,7 @@ mod tests {
         assert!(d.try_recv().unwrap().is_none(), "d waits to sign");
         drop(lead);
         let (_command, last) = handed(&mut d);
-        drop(batching.lead(&last, 1));
+        drop(batching.lead(&last, |_| 1));
         drop(last);
         assert!(
             matches!(batching.join(shard, b"f".to_vec()), Joined::Lead(..)),
@@ -347,7 +353,7 @@ mod tests {
         let mut flights = Vec::new();
         for _ in 0..FLYING {
             let lead = leads(batching.join(shard, b"a".to_vec()));
-            let (flight, _none) = batching.lead(&lead, 1);
+            let (flight, _none) = batching.lead(&lead, |_| 1);
             drop(lead);
             flights.push(flight);
         }
@@ -356,7 +362,7 @@ mod tests {
         assert!(b.try_recv().unwrap().is_none(), "b waits for a landing");
         drop(flights.pop());
         let (_command, lead) = handed(&mut b);
-        let (_flight, taken) = batching.lead(&lead, 1);
+        let (_flight, taken) = batching.lead(&lead, |_| 1);
         let commands: Vec<&[u8]> = taken.iter().map(super::Waiter::command).collect();
         assert_eq!(commands, [b"c"], "with what queued");
         drop(lead);
@@ -375,7 +381,7 @@ mod tests {
         let batching = Batching::default();
         let shard = ShardId::FIRST;
         let first = leads(batching.join(shard, b"a".to_vec()));
-        let (flight, _none) = batching.lead(&first, 1);
+        let (flight, _none) = batching.lead(&first, |_| 1);
         drop(first);
         let second = leads(batching.join(shard, b"b".to_vec()));
         // The first batch lands while the second signs: the queue holds
@@ -383,7 +389,7 @@ mod tests {
         drop(flight);
         let mut c = waits(batching.join(shard, b"c".to_vec()));
         assert!(c.try_recv().unwrap().is_none(), "c waits for b");
-        let (_flight, taken) = batching.lead(&second, 1);
+        let (_flight, taken) = batching.lead(&second, |_| 1);
         let commands: Vec<&[u8]> = taken.iter().map(super::Waiter::command).collect();
         assert_eq!(commands, [b"c"], "b signs c with it");
         drop(second);
@@ -394,7 +400,7 @@ mod tests {
         let batching = Batching::default();
         let shard = ShardId::FIRST;
         let first = leads(batching.join(shard, b"a".to_vec()));
-        let (flight, _none) = batching.lead(&first, 1);
+        let (flight, _none) = batching.lead(&first, |_| 1);
         drop(first);
         assert!(!batching.shards.lock().is_empty(), "a batch flies");
         drop(flight);
@@ -431,7 +437,7 @@ mod tests {
             let gone = waits(batching.join(shard, b"b".to_vec()));
             let mut next = waits(batching.join(shard, b"c".to_vec()));
             drop(gone);
-            drop(batching.lead(&first, 0));
+            drop(batching.lead(&first, |_| 0));
             drop(first);
             let _sent = done.send(next.try_recv());
         });

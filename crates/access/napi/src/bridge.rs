@@ -26,6 +26,7 @@ use oleaph_graph::{Answer as GraphAnswer, Applied, Found};
 use oleaph_join::{Entry, peer, resolve, secret};
 use oleaph_meta::NamespaceName;
 use oleaph_net::{Endpoint, Quic, Wall};
+use oleaph_query::{Catalogs, Known, Queries};
 use oleaph_sdk::{Db, Raw, Watched};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
@@ -35,11 +36,14 @@ use crate::answers::Answers;
 use crate::failure::{Code, Failure};
 use crate::frame::{self, Answer};
 use crate::graph;
+use crate::query::{self, Query};
 
-/// A cluster joined: the client, and the endpoint it reaches it through.
+/// A cluster joined: the client, the endpoint it reaches it through, and
+/// the names its queries have read.
 #[derive(Debug)]
 struct Joined {
     client: Client<Quic, Wall>,
+    known: Arc<Known>,
     _endpoint: Endpoint,
 }
 
@@ -124,6 +128,7 @@ pub fn connect<'env>(
         let (endpoint, client) = Entry::new(dir, peers, charters).join().await?;
         Ok(Joined {
             client,
+            known: Arc::default(),
             _endpoint: endpoint,
         })
     };
@@ -291,6 +296,30 @@ impl Namespace {
             let added = direct.add_vertex(here, &labels, &near).await??;
             let answer = GraphAnswer::Applied(Applied::Added(added));
             Ok(Some(graph::applied(answer)?))
+        });
+    }
+
+    /// What the query of the frame `asked` answers, as a frame.
+    #[napi]
+    pub fn gql(&self, id: u32, asked: &[u8]) {
+        let (here, asked) = (self.id, Query::read(asked));
+        self.link.answer(id, move |joined| async move {
+            let asked = asked?;
+            let queries = Queries::knowing(&joined.client, Arc::clone(&joined.known));
+            let answer = queries.gql(here, asked.text(), asked.parameters()).await?;
+            Ok(Some(query::answer(&answer)?))
+        });
+    }
+
+    /// Calls the label of the frame `named` what it says.
+    #[napi]
+    pub fn name_label(&self, id: u32, named: &[u8]) {
+        let (here, named) = (self.id, query::naming(named));
+        self.link.answer(id, move |joined| async move {
+            let (number, named) = named?;
+            let catalogs = Catalogs::new(&joined.client);
+            let _names = catalogs.call(here, number, &named).await?;
+            Ok(None)
         });
     }
 

@@ -544,6 +544,33 @@ impl SignedBatch {
     /// The most ingresses a batch holds.
     pub const MAX: usize = 64;
 
+    /// The most bytes of commands that go together in a batch: 128 KiB,
+    /// for a block to have room for it with others. A longer command goes
+    /// alone.
+    pub const ROOM: usize = 128 * 1024;
+
+    /// How many of the first of the commands whose lengths are `lengths`
+    /// go in one batch: as many as fit, and the first however long.
+    #[must_use]
+    pub fn share(lengths: impl IntoIterator<Item = usize>) -> usize {
+        let within = lengths.into_iter().scan(0_usize, |taken, length| {
+            *taken = taken.saturating_add(length);
+            Some(*taken)
+        });
+        within
+            .take(Self::MAX)
+            .enumerate()
+            .take_while(|&(before, taken)| before == 0 || taken <= Self::ROOM)
+            .count()
+    }
+
+    /// `ingresses`, for `shard`, signed by `key`, whose principal must be
+    /// each one's sender. `None` as of [`SignedBatch::delegated`].
+    #[must_use]
+    pub fn sign(key: &SigningKey, shard: &Shard, ingresses: Vec<Ingress>) -> Option<Self> {
+        Self::delegated(Chain::direct(key.verifying_key()), key, shard, ingresses)
+    }
+
     /// `ingresses`, for `shard`, signed by `session`, the key the last of
     /// `chain`'s delegations lets speak for its root, whose principal must
     /// be each one's sender. `None` when there are none, more than
@@ -1059,6 +1086,18 @@ mod batches {
             None,
             "more than the most"
         );
+    }
+
+    #[test]
+    fn a_batch_takes_the_first_commands_that_fit() {
+        const ROOM: usize = SignedBatch::ROOM;
+        let share = |lengths: &[usize]| SignedBatch::share(lengths.iter().copied());
+        assert_eq!(share(&[]), 0, "none");
+        assert_eq!(share(&[1; 100]), SignedBatch::MAX, "the most");
+        assert_eq!(share(&[1024; 100]), SignedBatch::MAX, "of 1 KiB each");
+        assert_eq!(share(&[ROOM - 1, 1, 1]), 2, "the room, full");
+        assert_eq!(share(&[ROOM, 1]), 1, "no room for the next");
+        assert_eq!(share(&[ROOM + 1, 0]), 1, "the first, however long");
     }
 
     #[test]

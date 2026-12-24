@@ -19,6 +19,7 @@ const LITTLE = true;
 /** How many bytes a frame starts out with room for. */
 const ROOM = 256;
 
+const TO_UTF8 = new TextEncoder();
 const UTF8 = new TextDecoder();
 
 /** Lays bytes out one after another. */
@@ -91,6 +92,18 @@ export class Writer {
     return this;
   }
 
+  /** A float of 64 bits. */
+  float(value: number): this {
+    const at = this.#place(8);
+    this.#view.setFloat64(at, value, LITTLE);
+    return this;
+  }
+
+  /** Text, as {@link Writer.bytes} lays its UTF-8. */
+  text(value: string): this {
+    return this.bytes(TO_UTF8.encode(value));
+  }
+
   /** What was laid out so far. */
   get frame(): Uint8Array {
     return this.#bytes.subarray(0, this.#length);
@@ -156,6 +169,37 @@ export class Reader {
     return value;
   }
 
+  /** A signed integer of `width` bytes, of up to four. */
+  small(width: 1 | 2 | 4): number {
+    const at = this.#at;
+    this.#at += width;
+    if (width === 1) return this.#view.getInt8(at);
+    return width === 2 ? this.#view.getInt16(at, LITTLE) : this.#view.getInt32(at, LITTLE);
+  }
+
+  /** An unsigned integer of `bits` bits, a multiple of 64. */
+  long(bits = 64): bigint {
+    let value = 0n;
+    for (let shift = 0; shift < bits; shift += 64) {
+      value |= this.#view.getBigUint64(this.#at, LITTLE) << BigInt(shift);
+      this.#at += 8;
+    }
+    return value;
+  }
+
+  /** A signed integer of `bits` bits, a multiple of 64. */
+  signed(bits = 64): bigint {
+    return BigInt.asIntN(bits, this.long(bits));
+  }
+
+  /** A float of `width` bytes. */
+  float(width: 2 | 4 | 8): number {
+    if (width === 2) return half(this.short());
+    const at = this.#at;
+    this.#at += width;
+    return width === 4 ? this.#view.getFloat32(at, LITTLE) : this.#view.getFloat64(at, LITTLE);
+  }
+
   /** Text, after its length. */
   text(): string {
     return UTF8.decode(this.bytes());
@@ -172,4 +216,13 @@ export class Reader {
   held(): Uint8Array | undefined {
     return this.byte() === NONE ? undefined : this.bytes();
   }
+}
+
+/** The float whose 16 bits are `bits`: a sign, 5 of an exponent and 10 more. */
+function half(bits: number): number {
+  const sign = bits & 0x8000 ? -1 : 1;
+  const exponent = (bits >> 10) & 0x1f;
+  const fraction = (bits & 0x3ff) / 1024;
+  if (exponent === 0x1f) return fraction === 0 ? sign * Infinity : NaN;
+  return exponent === 0 ? sign * fraction * 2 ** -14 : sign * (1 + fraction) * 2 ** (exponent - 15);
 }
