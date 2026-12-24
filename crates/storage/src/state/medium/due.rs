@@ -141,6 +141,38 @@ impl Due {
         Reached::Keys(keys)
     }
 
+    /// Takes the keys that `forgetting` reaches, for lanes to visit, if there
+    /// are at least `few`, which may repeat.
+    pub(in crate::state) fn take(&mut self, forgetting: Forgetting, few: usize) -> Vec<Vec<u8>> {
+        let Self::Known(due) = self else {
+            return Vec::new();
+        };
+        let reached = due.range(..=forgetting.lax()).map(|(_, keys)| keys.len());
+        if reached.sum::<usize>() < few {
+            return Vec::new();
+        }
+        match self.reached(forgetting.lax()) {
+            Reached::Keys(keys) => keys,
+            Reached::Unknown => Vec::new(),
+        }
+    }
+
+    /// Lists `key`, which [was taken](Self::take), to be visited behind the
+    /// same horizon.
+    pub(in crate::state) fn put(&mut self, key: Vec<u8>, forgetting: Forgetting) {
+        self.add(key, Some(forgetting.lax()));
+    }
+
+    /// Lists the keys of `other` too.
+    pub(in crate::state) fn join(&mut self, other: Self) {
+        let (Self::Known(due), Self::Known(other)) = (self, other) else {
+            return;
+        };
+        for (at, mut keys) in other {
+            due.entry(at).or_default().append(&mut keys);
+        }
+    }
+
     /// Moves the keys at or after `at` into a list of their own, which it
     /// hands back.
     pub(in crate::state) fn split_off(&mut self, at: &[u8]) -> Self {
@@ -272,6 +304,19 @@ mod tests {
         );
         assert!(keys(due.reached(Version::new(4))).is_empty(), "taken");
         assert_eq!(keys(due.reached(Version::new(9))), [b"b".to_vec()]);
+    }
+
+    #[test]
+    fn no_fewer_than_enough_keys_are_taken() {
+        let kept = NonZeroU64::new(4096).unwrap();
+        let forgetting = Forgetting::new(Version::new(10_000), kept, Version::ZERO);
+        let mut due = Due::none();
+        due.add(b"a".to_vec(), Some(Version::new(3)));
+        due.add(b"b".to_vec(), Some(Version::new(5)));
+        due.add(b"later".to_vec(), Some(Version::new(10_000)));
+        assert!(due.take(forgetting, 3).is_empty(), "too few");
+        assert_eq!(due.take(forgetting, 2), [b"a", b"b"]);
+        assert!(due.take(forgetting, 1).is_empty(), "taken");
     }
 
     #[test]

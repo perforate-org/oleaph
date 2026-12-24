@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io;
+use std::iter;
+use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, DerefMut};
 use std::path::Path;
 
@@ -14,10 +16,10 @@ use oleaph_graph::{
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
     Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered, Gathering,
-    Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted,
-    Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata, Shelf, Shelved,
-    Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Version, Way,
-    WriteBatch, Writers,
+    Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory,
+    Noted, Notes, Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata,
+    Shelf, Shelved, Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut,
+    Unhanded, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -574,6 +576,88 @@ impl<M: Keys> ShardStateOn<M> {
         }))
     }
 
+    /// Applies `commands`, each at its version, which grow from above the
+    /// state's, and at `moment`, in up to `hands` threads, to the same end as
+    /// [`ShardState::apply_owing`] of each in turn: see
+    /// [`KvStateOn::apply_apart`].
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn apply_apart<N: Notes>(
+        &mut self,
+        moment: Deadline,
+        commands: Vec<(Version, Command)>,
+        hands: NonZeroUsize,
+        notes: &mut N,
+    ) -> Result<Vec<Applied>, M::Error>
+    where
+        M: Lanes,
+    {
+        let mut applied = Vec::with_capacity(commands.len());
+        let mut left = commands.into_iter().peekable();
+        while let Some((version, command)) = left.next() {
+            if !command.is_of_keys() {
+                let stamp = (version, moment);
+                applied.push(self.apply_owing(stamp, command, |change| notes.note(change))?);
+                continue;
+            }
+            let mut some = vec![(version, command)];
+            some.extend(iter::from_fn(|| {
+                left.next_if(|(_, next)| next.is_of_keys())
+            }));
+            applied.append(&mut self.apply_keys_apart(moment, some, hands, notes)?);
+        }
+        Ok(applied)
+    }
+
+    /// Applies `commands` as [`ShardState::apply_apart`] does, all
+    /// [of keys](Command::is_of_keys).
+    fn apply_keys_apart<N: Notes>(
+        &mut self,
+        moment: Deadline,
+        commands: Vec<(Version, Command)>,
+        hands: NonZeroUsize,
+        notes: &mut N,
+    ) -> Result<Vec<Applied>, M::Error>
+    where
+        M: Lanes,
+    {
+        let mut applied = Vec::with_capacity(commands.len());
+        let mut own = Vec::with_capacity(commands.len());
+        for (version, command) in commands {
+            if command.fits(self.shard.namespace(), self.shard.keys()) {
+                applied.push(None);
+                own.push((version, command));
+            } else {
+                applied.push(Some(self.misrouted(&command)));
+            }
+        }
+        let outcomes = self.kv.apply_apart(moment, own, hands, notes)?;
+        let mut outcomes = outcomes.into_iter().map(Applied::Data);
+        let applied = applied.into_iter();
+        Ok(applied
+            .filter_map(|one| one.or_else(|| outcomes.next()))
+            .collect())
+    }
+
+    /// Forgets versions as [`ShardState::forget_owed`] does, in up to `hands`
+    /// threads.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn forget_apart<N: Notes>(
+        &mut self,
+        hands: NonZeroUsize,
+        notes: &mut N,
+    ) -> Result<(), M::Error>
+    where
+        M: Lanes,
+    {
+        self.kv.forget_apart(hands, notes)
+    }
+
     /// What `command` changes in the graph, if it applies.
     fn work(&self, command: &Command) -> Work {
         if let Command::Graph(change) = command {
@@ -888,7 +972,7 @@ impl<M: Keys> ShardStateOn<M> {
             Some(Mark::Pages(mark)) => (None, Some(*mark)),
         };
         // `last` is `None` once the keys are cut, or were before `after`.
-        let keys = std::iter::from_fn(move || {
+        let keys = iter::from_fn(move || {
             let from = last.as_ref()?;
             match self.kv.chunk_after(Cut::DEFAULT, from.as_deref()) {
                 Ok(Some((chunk, key))) => {
@@ -923,7 +1007,7 @@ impl<M: Keys> ShardStateOn<M> {
     ) -> impl Iterator<Item = (Vec<u8>, oleaph_graph::Mark)> + '_ {
         // No more than the graph holds, whatever the marks say.
         let most = usize::try_from(self.graph.chunk_count()).unwrap_or(usize::MAX);
-        std::iter::from_fn(move || {
+        iter::from_fn(move || {
             let (chunk, mark) = self.graph.chunk_after(after)?;
             after = Some(mark);
             Some((paged(&chunk), mark))

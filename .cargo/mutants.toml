@@ -319,6 +319,9 @@ exclude_re = [
     "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
     # So does a trail that says it dropped a height and still holds it.
     "replace Trail::drop_first -> bool with true",
+    # A mark is its key alone: the value it packs is all zeros and nothing,
+    # as the default is, and there is but one mark to unpack.
+    "replace <impl Pack for Mark>::(pack|unpack) -> .* with .*Default::default\\(\\)",
     # Nobody holds an `Infallible` to call these on.
     "impl Shards for Infallible",
     # A node that a replica's membership still lists is found without going
