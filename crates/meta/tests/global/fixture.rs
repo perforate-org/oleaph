@@ -23,7 +23,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 
 /// The key of `node`, seeded by its id.
 pub(crate) fn key(node: u64) -> SigningKey {
-    SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
+    SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32]).repeatable()
 }
 
 /// An operator's keys, kept apart from its nodes.
@@ -33,8 +33,7 @@ pub(crate) struct Operator(DualSecret);
 /// Where the signature of the operator seeded by `seed` on `message` is
 /// kept once made. An SLH-DSA-SHA2-128s signature takes a fifth of a
 /// second, and the tests, each a process of its own, sign the same
-/// statements again and again; the signature is deterministic, so a kept
-/// one is the one signing makes.
+/// statements again and again; a kept one is as good as a new one.
 fn kept(seed: &[u8; 32], message: &[u8]) -> PathBuf {
     let name = blake3::Hasher::new()
         .update(seed)

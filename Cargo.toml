@@ -115,8 +115,8 @@ libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["st
 slh-dsa = "0.2.0"
 # PKCS #8 and SPKI parsers, which tests check this crate's encodings with.
 pkcs8 = "0.11"
-# SHAKE256, which ML-DSA hashes with.
-shake = "0.1"
+# The system's randomness.
+getrandom = "0.4.3"
 # Zeroes secrets on drop.
 zeroize = "1.8"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }

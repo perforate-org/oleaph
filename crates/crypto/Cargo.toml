@@ -24,6 +24,7 @@ bls12_381 = { workspace = true, optional = true }
 base64.workspace = true
 blake3.workspace = true
 ed25519-dalek.workspace = true
+getrandom.workspace = true
 oleaph-codec.workspace = true
 k256.workspace = true
 libcrux-ml-dsa.workspace = true
@@ -31,7 +32,6 @@ ml-dsa.workspace = true
 p256.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-shake.workspace = true
 slh-dsa.workspace = true
 # The hash `bls12_381` expands messages with, through `digest` 0.10.
 sha2-bls = { workspace = true, optional = true }

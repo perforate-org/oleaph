@@ -33,7 +33,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use crate::clock::{SimClock, elapsed};
-use crate::cluster::{member, peer, secret};
+use crate::cluster::{member, peer, secret, signing_key};
 use crate::network::{Faults, Network, Passage};
 use crate::{Cluster, Rng, SimError};
 
@@ -148,7 +148,7 @@ impl Committee {
         for id in &ids {
             let config = Config::new(
                 *id,
-                secret(*id).signing_key(KeyPurpose::Consensus),
+                signing_key(*id, KeyPurpose::Consensus),
                 Vouchers::new(committee.clone(), domain),
                 Epoch::FIRST,
             );
@@ -167,7 +167,7 @@ impl Committee {
                     directory: directory.clone(),
                     replica: Weak::new(),
                     timer: Arc::default(),
-                    caller: secret(*id).signing_key(KeyPurpose::Caller),
+                    caller: signing_key(*id, KeyPurpose::Caller),
                     speech,
                 },
             )?;
@@ -188,7 +188,9 @@ impl Committee {
                 peers.clone(),
             ),
             peers,
-            writer: NodeSecret::from_seed([WRITER; 32]).signing_key(KeyPurpose::Caller),
+            writer: NodeSecret::from_seed([WRITER; 32])
+                .signing_key(KeyPurpose::Caller)
+                .repeatable(),
             rng: Mutex::new(Rng::new(seed)),
             refused: Arc::default(),
         })
@@ -378,7 +380,7 @@ impl Committee {
             Principal::of(&client),
             encoded.payload().to_vec(),
         );
-        let own = secret(replica.node()).signing_key(KeyPurpose::Caller);
+        let own = signing_key(replica.node(), KeyPurpose::Caller);
         let forged = SignedIngress::delegated(Chain::direct(client), &own, &self.shard, ingress);
         let replica = Arc::clone(replica);
         let refused = Arc::clone(&self.refused);

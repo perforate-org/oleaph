@@ -14,7 +14,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_consensus::{FastId, GivenUp};
-use oleaph_crypto::NodeSecret;
+use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey};
 use oleaph_meta::{
     Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
     Reported, allocate,
@@ -1421,6 +1421,12 @@ impl Cluster {
 /// round to the first past the last.
 fn next(nodes: impl Iterator<Item = NodeId> + Clone, after: NodeId) -> Option<NodeId> {
     nodes.clone().find(|id| *id > after).or_else(|| nodes.min())
+}
+
+/// The key of node `id` for `purpose`. It signs alike in every run, so
+/// that a seed replays its run.
+pub(crate) fn signing_key(id: NodeId, purpose: KeyPurpose) -> SigningKey {
+    secret(id).signing_key(purpose).repeatable()
 }
 
 /// The secret of node `id`, derived from its id.

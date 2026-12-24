@@ -59,8 +59,8 @@ pub enum Algorithm {
     /// ML-DSA-65 (FIPS 204), the module-lattice signature that stays
     /// secure against a quantum computer, at NIST's category 3. Keys come
     /// from a 32-byte seed (`KeyGen_internal`), signatures are the
-    /// deterministic variant with an empty context string, and both are
-    /// encoded as FIPS 204 encodes them.
+    /// hedged variant with an empty context string, and both are encoded
+    /// as FIPS 204 encodes them.
     MlDsa65,
     /// ML-DSA-65 and Ed25519 together, as RFC 10073's
     /// `id-MLDSA65-Ed25519-SHA512`: a signature is both algorithms'
@@ -71,8 +71,8 @@ pub enum Algorithm {
     /// SLH-DSA-SHA2-128f (FIPS 205), the stateless hash-based signature,
     /// secure as long as SHA-256 is. The fallback should ML-DSA's
     /// lattices fail: 17 KiB signatures that take milliseconds to make.
-    /// Keys come from a 32-byte seed, signatures are deterministic with
-    /// an empty context string.
+    /// Keys come from a 32-byte seed, signatures are hedged with an empty
+    /// context string.
     SlhDsaSha2_128f,
     /// ML-DSA-87 (FIPS 204), at NIST's category 5, encoded and signing as
     /// ML-DSA-65 does. For keys that live for years and sign rarely, such
