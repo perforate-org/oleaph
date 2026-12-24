@@ -29,9 +29,9 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::merkle::{Digest, Path};
 use oleaph_shard::FieldedShard;
 
-use crate::attest::Certificate;
 use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
 use crate::rejection::Rejection;
+use crate::vertex::attest::Certificate;
 use crate::view::Epoch;
 pub use crate::view::Height;
 use crate::wire::{put_count, read_count};
@@ -524,11 +524,11 @@ mod tests {
     use oleaph_storage::{Version, WriteBatch};
 
     use super::{Framed, Height, Interval, Manifest, Succession, cut};
-    use crate::attest::Certificate;
     use crate::committee::{Domain, Vouchers};
     use crate::fixture::{DOMAIN, change_in, change_to, committee, key, vouchers};
     use crate::header::Round;
     use crate::rejection::Rejection;
+    use crate::vertex::attest::Certificate;
     use crate::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
     use crate::view::{Epoch, Time};
 

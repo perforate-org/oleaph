@@ -543,12 +543,7 @@ async fn look(client: &Client<Near, Wall>, learned: impl Fn(&Client<Near, Wall>)
 /// none, as one made since it last looked.
 async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
     let name: NamespaceName = name.parse().ok()?;
-    let believed = || {
-        client
-            .namespace(&name)
-            .filter(|_| !client.unanchored(&name))
-    };
-    if let Some(id) = believed() {
+    if let Some(id) = client.usable(&name) {
         return Some(id);
     }
     client.resolve(&name).await.ok()

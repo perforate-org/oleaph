@@ -7,8 +7,9 @@ use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
 use crate::command::install::{AppName, Curb, Fuel, Install, Searchable};
+use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
-use crate::outcome::Abort;
+use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
 
 /// `outcalls`, asked for by a call of `app` whose first key is the first of
@@ -165,6 +166,22 @@ fn a_shard_burns_the_fuel_installed_last() {
 }
 
 #[test]
+fn messages_taken_split_with_the_keys_of_their_calls() {
+    let mut low = Procedures::EMPTY;
+    let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(9));
+    let reply = Interpreted::Replied(b"ok".to_vec());
+    for (id, home) in [(1, b"a"), (2, b"z")] {
+        let took = Took::new(delivery(id), home.to_vec(), reply.clone());
+        low.received.took(took, Version::new(3));
+    }
+    let high = low.split_off(b"m", Usage::EMPTY);
+    let taken = Some((Version::new(3), reply));
+    let recalled = |half: &Procedures| [1, 2].map(|id| half.received.recall(delivery(id)));
+    assert_eq!(recalled(&low), [taken.clone(), None], "below the split");
+    assert_eq!(recalled(&high), [None, taken], "from it on");
+}
+
+#[test]
 fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     let mut procedures = Procedures::EMPTY;
     let asked = |prefix: &[u8]| {
@@ -210,6 +227,12 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         "below the split, or the space of an app below it"
     );
     assert_eq!(awaited(&high), [second]);
+    let mut joined = low;
+    joined.join(high, Version::new(9));
+    let came = OutcallId::new(Version::new(9), 0);
+    assert_eq!(awaited(&joined), [first, third, came], "as of when it came");
+    let moved = joined.answered(came, Deadline::new(0)).unwrap();
+    assert_eq!(moved, Sent::new("shop".parse().unwrap(), asked(b"m")));
     let taken = procedures.answered(second, Deadline::new(0)).unwrap();
     assert_eq!(taken, Sent::new("shop".parse().unwrap(), asked(b"m")));
     assert_eq!(

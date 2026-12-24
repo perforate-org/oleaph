@@ -5,6 +5,7 @@
 //!       | 1 | members | split        a split of the shard, and the
 //!                                    members the new shard starts with
 //!       | 2 | node u64 | peer        where a member is reached
+//!       | 3 | moment u64             how far the leader may answer
 //! ```
 //!
 //! `members` are as [`Members::encode`] writes them.
@@ -19,6 +20,7 @@ use crate::types::{NodeId, Peer};
 const COMMAND: u8 = 0;
 const SPLIT: u8 = 1;
 const MEET: u8 = 2;
+const PLEDGE: u8 = 3;
 
 /// One command of a shard's log.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +36,9 @@ pub(crate) enum Order {
     /// change that brings the member in, so every replica of the change
     /// can reach it.
     Meet(NodeId, Peer),
+    /// Its leader may answer reads up to a moment past the shard's clock
+    /// (see [`super::pledge`]).
+    Pledge(Deadline),
 }
 
 impl Order {
@@ -66,6 +71,10 @@ impl Order {
                 out.extend_from_slice(&id.get().to_le_bytes());
                 peer.encode(&mut out);
             }
+            Self::Pledge(moment) => {
+                out.push(PLEDGE);
+                out.extend_from_slice(&moment.micros().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -89,6 +98,7 @@ impl Order {
                 let id = NodeId::new(reader.read()?);
                 Self::Meet(id, Peer::decode(&mut reader)?)
             }
+            PLEDGE => Self::Pledge(Deadline::from_micros(reader.read()?)),
             _ => return Err(DecodeError::Invalid),
         };
         reader.finish()?;
@@ -99,7 +109,7 @@ impl Order {
     /// one for the keys, without decoding it.
     pub(crate) fn moment(encoded: &[u8]) -> Option<Deadline> {
         let command = encoded.strip_prefix(&[COMMAND])?;
-        Reader::new(command).read().ok().map(Deadline::new)
+        Reader::new(command).read().ok().map(Deadline::from_micros)
     }
 }
 
@@ -147,6 +157,7 @@ mod tests {
             Order::Command(command()),
             Order::Split(split(), members()),
             Order::Meet(NodeId::new(3), peer(3)),
+            Order::Pledge(Deadline::from_micros(1_234)),
         ]
     }
 

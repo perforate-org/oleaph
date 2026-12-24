@@ -171,14 +171,14 @@ impl AsOf {
     /// Appends the reads, tagged.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(AS_OF);
-        out.extend_from_slice(&self.moment.millis().to_le_bytes());
+        out.extend_from_slice(&self.moment.micros().to_le_bytes());
         put_count(out, self.looks.len())?;
         self.looks.iter().try_for_each(|look| look.encode(out))
     }
 
     /// Reads what [`AsOf::encode`] wrote past its tag.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let moment = Deadline::new(reader.read()?);
+        let moment = Deadline::from_micros(reader.read()?);
         let count = reader.read::<u32>()?;
         if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
             return Err(DecodeError::Invalid);
@@ -222,7 +222,7 @@ pub(super) fn put_unsettled(out: &mut Vec<u8>, unsettled: Unsettled) {
     match unsettled {
         Unsettled::Open { closed } => {
             out.push(OPEN);
-            out.extend_from_slice(&closed.millis().to_le_bytes());
+            out.extend_from_slice(&closed.micros().to_le_bytes());
         }
         Unsettled::Forgotten | _ => out.push(FORGOTTEN),
     }
@@ -232,7 +232,7 @@ pub(super) fn put_unsettled(out: &mut Vec<u8>, unsettled: Unsettled) {
 pub(super) fn read_unsettled(reader: &mut Reader<'_>) -> Result<Unsettled, DecodeError> {
     match reader.read::<u8>()? {
         OPEN => Ok(Unsettled::Open {
-            closed: Deadline::new(reader.read()?),
+            closed: Deadline::from_micros(reader.read()?),
         }),
         FORGOTTEN => Ok(Unsettled::Forgotten),
         other => Err(DecodeError::Tag(other)),

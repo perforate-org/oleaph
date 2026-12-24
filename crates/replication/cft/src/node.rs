@@ -48,8 +48,8 @@ use oleaph_codec::DecodeError;
 use oleaph_wal::Protection;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed,
-    ReadError, Request, Snapshot, Sprout, Step, Time, Witnessed, Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed, Request,
+    Snapshot, Sprout, Step, Time, Witnessed, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Imaged, Imaging, Named, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -62,6 +62,7 @@ use self::answer::{Answer, Lookout};
 pub use self::answer::{Ticket, Waiting};
 use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
+use self::reads::Reads;
 use self::status::Published;
 pub use self::status::Status;
 pub use self::trail::{Trail, Trailed};
@@ -69,6 +70,7 @@ pub use self::trail::{Trail, Trailed};
 mod answer;
 mod disk;
 mod imager;
+mod reads;
 mod status;
 mod trail;
 
@@ -140,6 +142,10 @@ pub trait Machine: Send + 'static {
     type Stage: Stage;
     /// An image it takes outside the replica's lock.
     type Imaging: Imaging<Image = Self::Image>;
+
+    /// Learns that the entries from now on are of `term`, and those before
+    /// of an earlier one. It may be told so again once it started anew.
+    fn enter(&mut self, _term: Term) {}
 
     /// Applies the command committed at `index`. The replica that
     /// proposed it hands its proposer what it gives.
@@ -509,6 +515,15 @@ impl<O> Handle<O> {
         ticket
     }
 
+    /// Asks to read as [`Handle::read`] does, once the machine also applied
+    /// every command proposed here before the ask that its log took: none
+    /// of them applies later.
+    pub fn read_through(&self) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel(self.0.lookout());
+        self.0.read_through(answer);
+        ticket
+    }
+
     /// The leader of its term, once this replica knows one: at once if
     /// it knows one now, else once it learns of one or leads itself. A
     /// replica that stops first drops the ticket unanswered.
@@ -603,6 +618,7 @@ trait Inbox<O>: Send + Sync {
     fn led(&self, besides: Option<NodeId>, answer: Answer<NodeId>);
     fn changed(&self, seen: Status, answer: Answer<Status>);
     fn read(&self, answer: Reply<O>);
+    fn read_through(&self, answer: Reply<O>);
     fn keep(&self, syncs: Syncs);
     fn protect(&self, protection: Protection);
     fn deliver(&self, from: NodeId, mail: Mail);
@@ -992,6 +1008,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             machine,
             disk,
             applied,
+            entered: None,
             waiting: BTreeMap::new(),
             holding: BTreeMap::new(),
             reads: Reads::default(),
@@ -1156,6 +1173,14 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         self.work(|driver| driver.read(answer));
     }
 
+    fn read_through(&self, answer: Reply<M::Output>) {
+        // What was proposed before may wait for the core still.
+        self.work(|driver| {
+            self.hand_over(driver)?;
+            driver.read_through(answer)
+        });
+    }
+
     fn give_lead(&self, to: NodeId, answer: Answer<Result<(), HandError>>) {
         self.work(|driver| driver.give_lead(to, answer));
     }
@@ -1290,6 +1315,8 @@ struct Driver<L, M: Machine> {
     machine: M,
     disk: Disk,
     applied: Index,
+    /// The term of the last entry it applied.
+    entered: Option<Term>,
     /// The proposals not yet decided, by index, with their term.
     waiting: BTreeMap<Index, (Term, Reply<M::Output>)>,
     /// The writes on the fast path to answer as appended once the disk
@@ -1360,7 +1387,15 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Reads the clock, then answers a read, or keeps it for later.
     fn read(&mut self, answer: Reply<M::Output>) -> Result<(), Stopped> {
         self.tick()?;
-        self.reads.ask(&self.core, answer);
+        self.reads.ask(&self.core, (None, answer));
+        Ok(())
+    }
+
+    /// As [`Driver::read`], past every entry the log holds.
+    fn read_through(&mut self, answer: Reply<M::Output>) -> Result<(), Stopped> {
+        self.tick()?;
+        let through = (self.core.term(), self.core.last().index());
+        self.reads.ask(&self.core, (Some(through), answer));
         Ok(())
     }
 
@@ -1815,6 +1850,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
             }
             let term = entry.term();
             let (logged, machine) = (&mut self.logged, &mut self.machine);
+            if self.entered.replace(term) != Some(term) {
+                machine.enter(term);
+            }
             let mut count = |command: &[u8]| {
                 let length = u64::try_from(command.len()).unwrap_or(u64::MAX);
                 *logged = logged.saturating_add(length);
@@ -1894,66 +1932,6 @@ impl Fence {
         match self {
             Self::At(fenced, at) if fenced == term => at > checked,
             Self::At(..) | Self::None => false,
-        }
-    }
-}
-
-/// The reads a leader's core was not sure of yet, or that wait for the
-/// writes it answered as appended.
-struct Reads<O> {
-    waiting: Vec<Reply<O>>,
-    /// The last write it answered as appended, and the term it led in
-    /// then: a read in that term waits until it commits.
-    appended: Option<(Term, Index)>,
-}
-
-impl<O> Default for Reads<O> {
-    fn default() -> Self {
-        Self {
-            waiting: Vec::new(),
-            appended: None,
-        }
-    }
-}
-
-impl<O> Reads<O> {
-    /// Answers a read if `core` can say now whether it may go to the
-    /// machine, or keeps it. A driver applies every commit as it carries
-    /// the step that made it, so the machine holds the log up to the
-    /// read's index already.
-    fn ask(&mut self, core: &Core, answer: Reply<O>) {
-        match core.read() {
-            Ok(index) if index >= self.floor(core.term()) => {
-                answer.send(Outcome::Readable(index));
-            }
-            Ok(_) | Err(ReadError::Unsure) => self.waiting.push(answer),
-            Err(ReadError::NotLeader(not)) => {
-                answer.send(Outcome::Refused(not));
-            }
-        }
-    }
-
-    /// How far a read in `term` waits for the log to commit: up to the
-    /// last write answered as appended in that term. One answered in an
-    /// earlier term may be gone from the log, and a leader that lost its
-    /// lead since refuses the read anyway.
-    fn floor(&self, term: Term) -> Index {
-        match self.appended {
-            Some((answered, index)) if answered == term => index,
-            Some(_) | None => Index::ZERO,
-        }
-    }
-
-    /// Notes that the leader in `term` answered a write at `index` as
-    /// appended.
-    const fn appended(&mut self, term: Term, index: Index) {
-        self.appended = Some((term, index));
-    }
-
-    /// Asks again for every read it keeps.
-    fn retry(&mut self, core: &Core) {
-        for answer in std::mem::take(&mut self.waiting) {
-            self.ask(core, answer);
         }
     }
 }

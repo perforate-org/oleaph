@@ -78,7 +78,7 @@ impl<'s, M: Keys> Part<'s, M> {
 
     /// What `key` held.
     pub(super) fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Unread<M::Error>> {
-        let view = self.state.kv().as_of(self.moment)?;
+        let view = self.state.as_of(self.moment)?;
         let value = view.get(key).map_err(Unread::Medium)?;
         Ok(value.map(Cow::into_owned))
     }

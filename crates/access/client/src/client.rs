@@ -583,6 +583,14 @@ impl<R: Reach, T: Time> Client<R, T> {
         })
     }
 
+    /// The namespace called `name`, as [`Client::namespace`] has it, unless
+    /// it is [unanchored](Client::unanchored): one this client may read and
+    /// write by what it last learned.
+    #[must_use]
+    pub fn usable(&self, name: &NamespaceName) -> Option<NamespaceId> {
+        self.namespace(name).filter(|_| !self.unanchored(name))
+    }
+
     /// Where each Byzantine fault tolerant shard this client believes a
     /// committee of stands, as far as it followed it: what a later client
     /// may start from in the place of the shard's charter.

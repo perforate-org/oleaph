@@ -16,7 +16,10 @@ use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_net::{BftReplica, Endpoint, Quic, Tidings, Wiring};
 use oleaph_raft::{Archive, Broken};
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, WriteBatch};
+use oleaph_storage::{
+    Command, Deadline, Decide, Decision, Draft, NamespaceId, Outcome, Prepare, Primary, TxnId,
+    WriteBatch,
+};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
@@ -24,6 +27,7 @@ use super::{Lines, lasting, ticked};
 use crate::charter::Committees;
 use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
+use crate::charter::lineage::Adoption;
 
 const SHARD: ShardId = ShardId::new(40);
 const KEPT: Duration = Duration::from_secs(7 * 86_400);
@@ -85,7 +89,7 @@ impl Alone {
     }
 
     fn lines(&self) -> Lines {
-        Lines::new(self.archive(), KEPT)
+        Lines::new(self.archive(), KEPT, self.dir.path().to_owned())
     }
 
     /// The record of the shard, which there is by now.
@@ -119,7 +123,8 @@ impl Alone {
     /// What `a` held at `to`, as `chronicle` says.
     fn then(&self, chronicle: &Chronicle, to: Time) -> Result<Option<Vec<u8>>, Untold> {
         let vouchers = founding::vouchers(&self.charter);
-        let ledger = chronicle.rewind(&founded(&self.charter), vouchers, to)?;
+        let lineage = chronicle.lineage(vouchers)?;
+        let ledger = chronicle.rewind(&founded(&self.charter), &lineage, to)?;
         let value = ledger.kv().get(b"a");
         let value = value.map_err(|error| Broken::Io(io::Error::other(error)))?;
         Ok(value.map(Cow::into_owned))
@@ -260,7 +265,7 @@ async fn a_state_is_due_once_there_is_as_much_to_play() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_lets_go_of_moments_it_need_not_keep() {
     let alone = Alone::start(64 * MIB);
-    let mut lines = Lines::new(alone.archive(), Duration::ZERO);
+    let mut lines = Lines::new(alone.archive(), Duration::ZERO, alone.dir.path().to_owned());
     let _put = alone.put(b"1".to_vec()).await;
     let state = alone.keep(Height::ZERO).await;
     let now = alone.replica.now();
@@ -326,6 +331,22 @@ async fn a_record_tells_who_decided_each_epoch() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_shard_the_node_adopted_is_recorded_from_its_first_height_on() {
+    let alone = Alone::start(MIB);
+    let vouchers = founding::vouchers(&alone.charter);
+    let adoption = Adoption::new(ShardId::new(7), SHARD, vouchers.clone());
+    adoption.keep(alone.dir.path()).unwrap();
+    let mut lines = alone.lines();
+    lines.record(&alone.committees, UNIX_EPOCH).unwrap();
+    let recorded = Chronicle::all(&alone.archive()).unwrap();
+    assert!(recorded.is_empty(), "it may not know its namespace yet");
+    let _one = alone.put(b"1".to_vec()).await;
+    lines.record(&alone.committees, UNIX_EPOCH).unwrap();
+    let told = alone.chronicle().told().unwrap().unwrap();
+    assert_eq!(told.vouchers(), &vouchers, "who the node believes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_shard_rests_while_it_applies_nothing() {
     let alone = Alone::start(MIB);
     let mut lines = alone.lines();
@@ -336,4 +357,37 @@ async fn a_shard_rests_while_it_applies_nothing() {
     assert_eq!(count(&mut lines), 0, "it applied something");
     let _two = alone.put(b"2".to_vec()).await;
     assert_eq!(count(&mut lines.afresh()), 0, "it remembers");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_that_holds_a_later_change_is_none_to_start_from() {
+    let alone = Alone::start(64 * MIB);
+    let mut lines = alone.lines();
+    let write = Command::Kv(WriteBatch::new().put("a", "1"));
+    let written = alone.replica.propose(write).await.unwrap();
+    let Outcome::Committed(at) = written else {
+        panic!("{written:?}");
+    };
+    let _early = alone.keep(Height::ZERO).await;
+
+    // A transaction commits five seconds ahead of the shard's clock.
+    let primary = || Primary::new(NamespaceId::DEFAULT, "a");
+    let mut draft = Draft::new(at);
+    draft.put("a", "2");
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let (id, until) = (TxnId::new(1), Deadline::new(u64::MAX));
+    let prepare = Prepare::alone(id, primary(), until, part).unwrap();
+    let ahead = alone.replica.now().after(Duration::from_secs(5));
+    let commit = Decision::Commit(Deadline::new(ahead.get().div_euclid(1_000_000)));
+    let decide = Decide::new(id, primary(), until, commit);
+    for command in [Command::Prepare(prepare), Command::Decide(decide)] {
+        let _outcome = alone.replica.propose(command).await.unwrap();
+    }
+    let _late = alone.keep(alone.replica.height()).await;
+    let now = clock(alone.replica.now(), Duration::ZERO);
+    lines.record(&alone.committees, now).unwrap();
+    let chronicle = alone.chronicle();
+    let kept = chronicle.states().unwrap().pop().unwrap().time();
+    assert!(kept < ahead, "it was kept before that");
+    assert_eq!(alone.then(&chronicle, kept).unwrap().unwrap(), b"1");
 }

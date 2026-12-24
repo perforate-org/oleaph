@@ -14,7 +14,7 @@ pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
-pub use self::ledger::{KeysIn, Ledger, Settled, Slack};
+pub use self::ledger::{KeysIn, Ledger, Settled, Slack, Unwhole, reunite};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::Carried;

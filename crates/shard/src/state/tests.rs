@@ -440,7 +440,7 @@ fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
     assert_eq!(as_of(&state, 19, out), found(vec![]), "before the edge");
     assert_eq!(as_of(&state, 20, out), found(vec![high]), "with it");
     assert_eq!(as_of(&state, 30, out), found(vec![]), "once removed");
-    let closed = Deadline::new(39);
+    let closed = Deadline::new(40).before();
     assert_eq!(as_of(&state, 40, out), Err(Unsettled::Open { closed }));
 
     let chunks = state.chunks_after(None).collect::<Result<Vec<_>, _>>();

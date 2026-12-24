@@ -7,18 +7,21 @@
 //! no harm.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_bft::dag::{Inventory, Stretch, Trailed};
 use oleaph_bft::{Epoch, Height, Time};
+use oleaph_consensus::Replicated as _;
 use oleaph_net::BftReplica;
 use oleaph_raft::{Archive, Broken};
 use oleaph_shard::ShardId;
 use tokio::task::JoinSet;
 
 use crate::charter::Committees;
-use crate::charter::chronicle::{Chronicle, Kept};
+use crate::charter::chronicle::{Chronicle, Kept, Told};
+use crate::charter::lineage;
 use crate::chores::archive::TRIMMED;
 use crate::chores::archive::bodies::is_recent;
 
@@ -35,10 +38,17 @@ const PART: u64 = 256 << 10;
 /// takes longer the more there are.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How far past the time a state was kept at its shard's clock may be, more
+/// than which no transaction across shards commits ahead: a state may serve
+/// only moments that much later.
+const AHEAD: Duration = Duration::from_secs(10);
+
 /// The records of this node's BFT shards.
 #[derive(Debug)]
 pub struct Lines {
     archive: Archive,
+    /// Where the node keeps what the shards that splits made started from.
+    births: PathBuf,
     /// How long the archive gives moments back.
     kept: Duration,
     each: BTreeMap<ShardId, Line>,
@@ -72,11 +82,13 @@ struct State {
 }
 
 impl Lines {
-    /// Records in `archive`, which keeps the moments of the last `kept`.
+    /// Records in `archive`, which keeps the moments of the last `kept`, of a
+    /// node that keeps its replicas in `births`.
     #[must_use]
-    pub const fn new(archive: Archive, kept: Duration) -> Self {
+    pub const fn new(archive: Archive, kept: Duration, births: PathBuf) -> Self {
         Self {
             archive,
+            births,
             kept,
             each: BTreeMap::new(),
             seen: BTreeMap::new(),
@@ -88,7 +100,7 @@ impl Lines {
     pub fn afresh(&self) -> Self {
         Self {
             seen: self.seen.clone(),
-            ..Self::new(self.archive.clone(), self.kept)
+            ..Self::new(self.archive.clone(), self.kept, self.births.clone())
         }
     }
 
@@ -115,9 +127,13 @@ impl Lines {
     /// every shard was seen to.
     pub fn record(&mut self, committees: &Committees, now: SystemTime) -> Result<(), Broken> {
         self.each.retain(|shard, _| committees.contains_key(shard));
-        let before = now.checked_sub(self.kept).unwrap_or(UNIX_EPOCH);
+        let kept = self.kept.saturating_add(AHEAD);
+        let before = now.checked_sub(kept).unwrap_or(UNIX_EPOCH);
         let mut ended = Ok(());
-        for (shard, replica) in committees {
+        // One of no height has nothing to record, and does not know its
+        // namespace yet when the node adopted it.
+        let begun = |(_, replica): &(&ShardId, &Arc<BftReplica>)| replica.height() > Height::ZERO;
+        for (shard, replica) in committees.iter().filter(begun) {
             let recorded = self.line(*shard, replica).and_then(|line| {
                 line.record(replica, now)?;
                 line.trim(Time::of(before), now)
@@ -135,6 +151,10 @@ impl Lines {
             Entry::Vacant(place) => {
                 let founded = replica.founded();
                 let chronicle = Chronicle::of(self.archive.clone(), shard, founded);
+                if let Some((vouchers, born)) = lineage::origin(&self.births, shard)? {
+                    let told = Told::new(replica.shard().namespace(), vouchers);
+                    chronicle.begin(&told, born.as_ref())?;
+                }
                 Ok(place.insert(Line::resume(chronicle)?))
             }
         }

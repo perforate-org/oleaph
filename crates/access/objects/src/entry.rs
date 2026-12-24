@@ -226,11 +226,6 @@ impl Upload {
         }
     }
 
-    /// The body's length.
-    pub(crate) const fn len(&self) -> usize {
-        self.body.len()
-    }
-
     /// Its body, taken, and what is left of it: its type and metadata.
     pub(crate) fn take_body(mut self) -> (Self, Vec<u8>) {
         let body = std::mem::take(&mut self.body);

@@ -18,6 +18,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 mod archive;
+mod pledge;
 
 use super::{Inbox, Replica, Store};
 use crate::backup::Backup;

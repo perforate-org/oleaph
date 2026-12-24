@@ -3,7 +3,7 @@
 use std::iter::Peekable;
 
 use super::{Replay, Stretch, Unfounded};
-use crate::attest::Certificate;
+use crate::dag::Certificate;
 use crate::replica::Ledger;
 use crate::view::Time;
 
@@ -24,15 +24,24 @@ pub struct Rewind {
 
 impl Rewind {
     /// Plays `replay`, which is not past `to`, up to the moment `to`: with
-    /// each height whose time is `to` or before.
+    /// each height whose time is `to` or before, up to the first change in it
+    /// that is of after `to`: a transaction across shards may commit past the
+    /// time of the height that says so.
     #[must_use]
-    pub const fn new(replay: Replay, to: Time) -> Self {
+    pub fn new(replay: Replay, to: Time) -> Self {
         Self {
             to,
-            replay,
+            replay: replay.watching(to),
             there: None,
             shown: Time::ZERO,
         }
+    }
+
+    /// Whether what it starts from holds a change of after the moment: another
+    /// start is needed.
+    #[must_use]
+    pub fn is_late(&self) -> bool {
+        self.replay.is_past(self.to)
     }
 
     /// Plays `stretch`, or as much of it as it takes: heights it played
@@ -55,6 +64,9 @@ impl Rewind {
                 self.there = Some(self.replay.ledger().clone());
             }
             self.replay.pass(passed)?;
+            if self.there.is_none() {
+                self.there = self.replay.until().cloned();
+            }
         }
         self.show(&mut words)
     }

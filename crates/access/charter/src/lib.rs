@@ -67,7 +67,8 @@
 //!
 //! A charter with a `restored` line starts the shard from another's state at
 //! a moment, which the file `<hash>.restored` beside the charter holds, as
-//! `oleaph rewind` writes it from what a member of that shard archived.
+//! `oleaph rewind` writes it from what a member of that shard archived. The
+//! chunks of its large objects lie beside it too, in `<hash>.chunks`.
 //! Each member that starts the shard needs the file, and makes its own if it
 //! would believe no other: whoever rewinds to the same moment gets the
 //! same hash. The shard has an id of its own, and terms, writers and

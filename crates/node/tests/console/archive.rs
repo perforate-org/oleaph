@@ -3,7 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
-use super::{Console, OLEAPH, SLOW_ROUNDS, ask_for, client, consensus_key_of, key_of};
+use super::apps::{on_ledger, registered_committee_with};
+use super::{
+    Console, OLEAPH, SLOW_ROUNDS, ask_for, client, consensus_key_of, key_of, split_ledger,
+};
 
 /// What `oleaph archive` shows with `args`.
 pub(super) fn archived(args: &[&str]) -> String {
@@ -118,18 +121,47 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
 
 /// Runs archive rounds until `archive` gives s40 back past `moment`, and
 /// says until when.
-fn past(console: &mut Console, archive: &str, moment: &str) -> String {
+pub(super) fn past(console: &mut Console, archive: &str, moment: &str) -> String {
+    shard_past(console, archive, ("s40", moment))
+}
+
+/// As [`past`] does, of the BFT shard `shard`.
+fn shard_past(console: &mut Console, archive: &str, (shard, moment): (&str, &str)) -> String {
+    let named = format!("{shard} (bft)");
     for _ in 0..20 {
         let ran = console.ask("after archive", 1);
         assert_eq!(ran, "ok: archive ran", "a round");
         let shown = archived(&[archive]);
-        let line = shown.lines().find(|line| line.starts_with("s40 (bft)"));
+        let line = shown.lines().find(|line| line.starts_with(&named));
         let until = line.map_or("", archived_until).to_owned();
         if until.as_str() > moment {
             return until;
         }
     }
     panic!("the archive does not go on");
+}
+
+/// Writes at `path` the charter of `lines` whose one member is the node that
+/// keeps its keys in `dir`: where that listens, and the path.
+pub(super) fn chartered(dir: &Path, path: &Path, lines: &str) -> (String, String) {
+    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let listen = socket.local_addr().unwrap().to_string();
+    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    std::fs::write(path, format!("{lines}{member}")).unwrap();
+    (listen, path.to_str().unwrap().to_owned())
+}
+
+/// What the shard of the charter at `charter` was at `at`, as `archive` has
+/// it, written to `to`: the lines a new charter starts from it with.
+pub(super) fn rewound(archive: &str, charter: &str, at: &str, to: &Path) -> String {
+    let written = Command::new(OLEAPH)
+        .args(["rewind", archive, "--charter", charter, "--at", at])
+        .args(["--to", to.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(written.status.success(), "{written:?}");
+    String::from_utf8(written.stdout).unwrap()
 }
 
 #[test]
@@ -141,15 +173,6 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     );
     let archive = states.path().join("archive");
     let archive = archive.to_str().unwrap();
-    let chartered = |dir: &Path, name: &str, lines: &str| {
-        let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
-        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let listen = socket.local_addr().unwrap().to_string();
-        let member = format!("member 1 {listen} {transport} {consensus} alice\n");
-        let path = states.path().join(name);
-        std::fs::write(&path, format!("{lines}{member}")).unwrap();
-        (listen, path.to_str().unwrap().to_owned())
-    };
     let client_key = key_of(states.path());
     // A client of the namespace `name` that `charter` makes, on the node at
     // `listen` with the keys in `dir`.
@@ -186,7 +209,11 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
         console
     };
 
-    let ledger = chartered(old.path(), "ledger", "shard 40\nnamespace 7 ledger\n");
+    let ledger = chartered(
+        old.path(),
+        &states.path().join("ledger"),
+        "shard 40\nnamespace 7 ledger\n",
+    );
     let mut first = start(&ledger, old.path(), &["--archive", archive]);
     let on = |args: &[&str]| ask(&ledger, old.path(), "ledger", args);
     drop(on(&["put", "apple", "red"]));
@@ -198,20 +225,17 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let _until = past(&mut first, archive, &then);
     assert!(first.quit().is_empty(), "nothing more");
 
-    let rewind = |at: &str| {
-        Command::new(OLEAPH)
-            .args(["rewind", archive, "--charter", &ledger.1, "--at", at])
-            .args(["--to", states.path().to_str().unwrap()])
-            .output()
-            .unwrap()
-    };
-    let late = String::from_utf8(rewind("2100-01-01T00:00:00Z").stderr).unwrap();
+    let late = Command::new(OLEAPH)
+        .args(["rewind", archive, "--charter", &ledger.1])
+        .args(["--at", "2100-01-01T00:00:00Z"])
+        .args(["--to", states.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    let late = String::from_utf8(late.stderr).unwrap();
     assert!(late.contains("shows nothing past"), "not yet: {late}");
-    let written = rewind(&then);
-    assert!(written.status.success(), "{written:?}");
-    let restored = String::from_utf8(written.stdout).unwrap();
+    let restored = rewound(archive, &ledger.1, &then, states.path());
     let lines = format!("shard 41\nnamespace 8 again\n{restored}");
-    let again = chartered(new.path(), "again", &lines);
+    let again = chartered(new.path(), &states.path().join("again"), &lines);
     let second = start(&again, new.path(), &[]);
     let anew = |args: &[&str]| ask(&again, new.path(), "again", args);
     assert_eq!(anew(&["get", "apple"]), "apple = red", "then");
@@ -222,4 +246,199 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let third = start(&again, new.path(), &[]);
     assert_eq!(anew(&["get", "apple"]), "apple = yellow", "kept");
     assert!(third.quit().is_empty(), "nothing more");
+}
+
+/// The members of a committee of four: each keeps its keys in a directory
+/// of its own, and its charter there too.
+struct Four {
+    homes: [tempfile::TempDir; 4],
+    listens: [String; 4],
+}
+
+impl Four {
+    fn new() -> Self {
+        let homes = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+        // Held until all are picked, so that no two are the same.
+        let sockets: [_; 4] =
+            std::array::from_fn(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+        let listens = sockets.map(|socket| socket.local_addr().unwrap().to_string());
+        Self { homes, listens }
+    }
+
+    /// The path of `name` in the directory of each.
+    fn each(&self, name: &str) -> [String; 4] {
+        let path = |home: &tempfile::TempDir| home.path().join(name).to_str().unwrap().to_owned();
+        self.homes.each_ref().map(path)
+    }
+
+    fn seats(&self) -> impl Iterator<Item = (usize, &Path, &String)> {
+        let seats = self.homes.iter().zip(&self.listens);
+        (1..)
+            .zip(seats)
+            .map(|(id, (home, listen))| (id, home.path(), listen))
+    }
+
+    /// Starts them all by the charter that begins with `lines`, each told
+    /// what `more` says for it, and trusting the client of `client_key`.
+    fn start(&self, lines: &str, client_key: &str, more: [Vec<&str>; 4]) -> Vec<Console> {
+        let members = self.seats().map(|(id, home, listen)| {
+            let (transport, consensus) = (key_of(home), consensus_key_of(home));
+            format!("member {id} {listen} {transport} {consensus} operator-{id}\n")
+        });
+        let charter = format!("{lines}{}", members.collect::<String>());
+        let paths = self.each("charter");
+        let seats = self.seats().zip(&paths).zip(more);
+        seats
+            .map(|(((id, home, listen), path), told)| {
+                std::fs::write(path, &charter).unwrap();
+                let id = id.to_string();
+                let run = ["--id", &id, "--listen", listen, "--client", client_key];
+                let run = [&run[..], &["--bft", path, "--found"], &told].concat();
+                Console::start(&run, home)
+            })
+            .collect()
+    }
+
+    /// What a client with the keys in `keys` gets for `args` on the
+    /// namespace `name`.
+    fn ask(&self, keys: &Path, name: &str, args: &[&str]) -> String {
+        let [charter, ..] = self.each("charter");
+        let peers = self
+            .seats()
+            .map(|(id, home, listen)| format!("{id}={listen},{}", key_of(home)));
+        let peers: Vec<_> = peers.collect();
+        let peers = peers.iter().flat_map(|peer| ["--peer", peer.as_str()]);
+        let joins = ["--dir", keys.to_str().unwrap(), "--charter", &charter];
+        let joins = joins.into_iter().chain(peers);
+        let args = ["--namespace", name]
+            .into_iter()
+            .chain(args.iter().copied());
+        let (done, shown) = client(&joins.chain(args).collect::<Vec<_>>());
+        assert!(done, "{shown}");
+        shown.lines().next().unwrap_or_default().to_owned()
+    }
+}
+
+/// Each operator goes by the record of their own member alone, and they come
+/// to the same state.
+#[test]
+fn every_member_of_a_committee_goes_back_to_the_same_state() {
+    let (old, new, keys) = (Four::new(), Four::new(), tempfile::tempdir().unwrap());
+    let client_key = key_of(keys.path());
+    let archives = old.each("archive");
+    let recording = archives
+        .each_ref()
+        .map(|archive| vec!["--archive", archive.as_str()]);
+    let lines = "shard 40\nnamespace 7 ledger\n";
+    let mut first = old.start(lines, &client_key, recording);
+    let on = |args: &[&str]| old.ask(keys.path(), "ledger", args);
+    drop(on(&["put", "apple", "red"]));
+    let before = past(&mut first[0], &archives[0], "");
+    let then = past(&mut first[0], &archives[0], &before);
+    drop(on(&["put", "apple", "brown"]));
+    // At once: a round comes as often as it does, whoever waits for it.
+    std::thread::scope(|all| {
+        for (console, archive) in first.iter_mut().zip(&archives) {
+            let _told = all.spawn(|| past(console, archive, &then));
+        }
+    });
+    for console in first {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+
+    let charters = old.each("charter");
+    let own = archives.iter().zip(&charters).zip(&new.homes);
+    let restored =
+        own.map(|((archive, charter), home)| rewound(archive, charter, &then, home.path()));
+    let restored: Vec<_> = restored.collect();
+    // Each names the folder of its own operator before the state's hash.
+    let is_same = |one: &String| one.lines().last() == restored[0].lines().last();
+    assert!(restored.iter().all(is_same), "{restored:?}");
+    let again = format!("shard 41\nnamespace 8 again\n{}", restored[0]);
+    let second = new.start(&again, &client_key, [const { Vec::new() }; 4]);
+    let anew = |args: &[&str]| new.ask(keys.path(), "again", args);
+    assert_eq!(anew(&["get", "apple"]), "apple = red", "then");
+    drop(anew(&["put", "apple", "yellow"]));
+    assert_eq!(anew(&["get", "apple"]), "apple = yellow", "it goes on");
+    for console in second {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+}
+
+/// Each of the shards that splits made is recorded too, and believed on what
+/// the one it split from says of its committee.
+#[test]
+fn a_bft_namespace_whose_keys_lie_in_two_shards_starts_again_as_one() {
+    let (dir, new, states) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let keeps = (dir.path(), states.path());
+    let more = ["--archive", archive];
+    let (mut console, _, [registry, file]) = registered_committee_with(keeps, &more);
+    let charter = dir.path().join("ledger");
+    let charter = charter.to_str().unwrap();
+    let ours = |args: &[&str]| on_ledger(("client", states.path(), registry.as_str()), args);
+    for (key, value) in [("apple", "red"), ("melon", "green")] {
+        let put = ours(&["put", key, value]);
+        assert!(put.1.starts_with("committed at"), "{put:?}");
+    }
+    let whole = past(&mut console, archive, "");
+    let whole = past(&mut console, archive, &whole);
+    split_ledger(&mut console, dir.path(), (&file, "melon"));
+    let put = ours(&["put", "melon", "ripe"]);
+    assert!(put.1.starts_with("committed at"), "{put:?}");
+    let first = shard_past(&mut console, archive, ("s91", ""));
+    let then = shard_past(&mut console, archive, ("s91", &first));
+    drop(past(&mut console, archive, &then));
+    for args in [&["put", "apple", "brown"][..], &["del", "melon"]] {
+        let changed = ours(args);
+        assert!(changed.1.starts_with("committed at"), "{changed:?}");
+    }
+    let _until = shard_past(&mut console, archive, ("s91", &then));
+    assert!(console.quit().is_empty(), "nothing more");
+
+    let client_key = key_of(states.path());
+    for (shard, at, melon) in [(41, &whole, "green"), (42, &then, "ripe")] {
+        let restored = rewound(archive, charter, at, states.path());
+        let lines = format!("shard {shard}\nnamespace 8 again\n{restored}");
+        let path = states.path().join(format!("again-{shard}"));
+        let home = new.path().join(shard.to_string());
+        let (listen, again) = chartered(&home, &path, &lines);
+        let run = ["--id", "1", "--listen", &listen, "--client", &client_key];
+        let run = [&run[..], &["--bft", &again, "--found"]].concat();
+        let mut second = Console::start(&run, &home);
+        second.after("record");
+        let peer = format!("1={listen},{}", key_of(&home));
+        let held = |key: &str| {
+            let known = ["--dir", states.path().to_str().unwrap()];
+            let joins = ["--peer", &peer, "--charter", &again, "--namespace", "again"];
+            let (done, shown) = client(&[&known[..], &joins, &["get", key]].concat());
+            assert!(done, "{shown}");
+            shown.lines().next().unwrap_or_default().to_owned()
+        };
+        assert_eq!(held("apple"), "apple = red", "s{shard}");
+        assert_eq!(held("melon"), format!("melon = {melon}"), "s{shard}");
+        assert!(second.quit().is_empty(), "nothing more");
+    }
+
+    // Without the record of the other shard some keys are nowhere.
+    let lines = std::fs::read_dir(Path::new(archive).join("bft")).unwrap();
+    let lines = lines.map(|line| line.unwrap().path());
+    let named = format!("{:016x}-", 91);
+    let of_other = |line: &std::path::PathBuf| {
+        let name = line.file_name().unwrap().to_str().unwrap();
+        name.starts_with(&named)
+    };
+    std::fs::remove_dir_all(lines.into_iter().find(of_other).unwrap()).unwrap();
+    let lacking = Command::new(OLEAPH)
+        .args(["rewind", archive, "--charter", charter, "--at", &then])
+        .args(["--to", states.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    let lacking = String::from_utf8(lacking.stderr).unwrap();
+    assert!(lacking.contains("no shard holds the keys"), "{lacking}");
 }

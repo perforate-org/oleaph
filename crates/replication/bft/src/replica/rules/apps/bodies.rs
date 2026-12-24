@@ -218,6 +218,11 @@ impl Bodies {
         }
     }
 
+    /// Keeps the bodies `other` keeps too.
+    pub(super) fn join(&mut self, other: Self) {
+        self.kept.extend(other.kept);
+    }
+
     /// Writes `count u32 | until u64* | count u32 | pieces u32*`: when each
     /// loose part is dropped, and how many pieces each body has. The parts,
     /// then the pieces, come back to go apart, a chunk each.

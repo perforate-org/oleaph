@@ -16,6 +16,7 @@ use oleaph_shard::Shard;
 use crate::committee::Vouchers;
 use crate::dag::{BlockId, Member, Message};
 use crate::order::Order;
+use crate::order::callers::Callers;
 use crate::vertex::Block;
 use crate::view::Time;
 
@@ -26,6 +27,7 @@ pub(super) struct Foresight {
     vouchers: Vouchers,
     shard: Shard,
     trust: Trust,
+    callers: Callers,
 }
 
 impl Foresight {
@@ -35,6 +37,7 @@ impl Foresight {
             vouchers: member.vouchers().clone(),
             shard: member.shard(),
             trust: member.trust().clone(),
+            callers: member.callers().clone(),
         }
     }
 
@@ -105,24 +108,48 @@ impl Foresight {
     /// Checks the signature of the ingress or ingresses the order of
     /// `bytes` carries, as of `time`: one, if it is good.
     pub(super) fn order(&self, bytes: &[u8], time: Time) -> usize {
+        // What names a caller this member is yet to learn of is checked as
+        // its height applies it.
+        let whole = self.callers.whole(bytes);
+        let order = whole.map(|whole| Order::decode(&whole));
+        usize::from(order.is_ok_and(|order| order.is_ok_and(|order| self.good(order, time))))
+    }
+
+    /// `bytes`, the order `order` as it encodes, as a block is to carry it:
+    /// with a number in place of its caller's chain of keys, if every
+    /// member will know it by that.
+    pub(super) fn abridge(&self, order: &Order, bytes: Vec<u8>) -> Vec<u8> {
+        self.callers.abridged(order, bytes)
+    }
+
+    /// The order of `bytes` as a block is to carry it, its signature
+    /// checked as of `time`.
+    pub(super) fn abridged(&self, bytes: Vec<u8>, time: Time) -> Vec<u8> {
+        let Ok(order) = Order::decode(&bytes) else {
+            return bytes;
+        };
+        let abridged = self.abridge(&order, bytes);
+        let _good = self.good(order, time);
+        abridged
+    }
+
+    /// Whether the signature of the ingress or ingresses `order` carries is
+    /// good, as of `time`.
+    fn good(&self, order: Order, time: Time) -> bool {
         let (shard, trust) = (&self.shard, &self.trust);
-        let good = match Order::decode(bytes) {
-            Ok(Order::Command(signed) | Order::Grounded(signed, _) | Order::Import(signed, _)) => {
+        match order {
+            Order::Command(signed) | Order::Grounded(signed, _) | Order::Import(signed, _) => {
                 signed.verify(shard, time, trust).is_ok()
             }
-            Ok(Order::Batch(batch)) => batch.verified(shard, time, trust).is_ok(),
-            Ok(
-                Order::Change(_)
-                | Order::Amend(_)
-                | Order::List(_)
-                | Order::Endorse(..)
-                | Order::Reshape(..)
-                | Order::Answer(..)
-                | Order::Carry(_)
-                | Order::Tick,
-            )
-            | Err(_) => false,
-        };
-        usize::from(good)
+            Order::Batch(batch) => batch.verified(shard, time, trust).is_ok(),
+            Order::Change(_)
+            | Order::Amend(_)
+            | Order::List(_)
+            | Order::Endorse(..)
+            | Order::Reshape(..)
+            | Order::Answer(..)
+            | Order::Carry(_)
+            | Order::Tick => false,
+        }
     }
 }

@@ -35,6 +35,7 @@ async fn main() -> ExitCode {
             .map(Some)
             .map_err(|error| error.to_string()),
         Ok(Invocation::Rewind(rewinding)) => oleaph_node::charter::rewind::rewind(&rewinding)
+            .await
             .map(Some)
             .map_err(|error| error.to_string()),
         Ok(Invocation::Run(settings)) => oleaph_node::run(*settings)
