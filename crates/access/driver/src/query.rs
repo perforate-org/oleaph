@@ -1,7 +1,7 @@
 //! The queries' half of the bytes that cross: a query comes as its text and
 //! a record of its parameters, and its answer goes as its columns and its
 //! rows. A value lies as `leaph_gql` lays it out, which says what it is.
-//! `ts/query.ts` and `ts/query/value.ts` are the other side.
+//! `napi/ts/query/value.ts` and `python/oleaph/_value.py` are the other side.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -16,7 +16,7 @@ use crate::failure::{Code, Failure};
 const NODES: u8 = 0;
 const EDGES: u8 = 1;
 
-/// A query JavaScript asks.
+/// A query asked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Query {
     text: String,

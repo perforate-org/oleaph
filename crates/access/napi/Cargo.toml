@@ -17,26 +17,11 @@ crate-type = ["cdylib"]
 [dependencies]
 napi = { version = "3.18.0", features = ["tokio_rt"] }
 napi-derive = "3.9.0"
-lara-graph.workspace = true
-leaph-gql.workspace = true
-oleaph-client.workspace = true
-oleaph-codec.workspace = true
-oleaph-crypto.workspace = true
-oleaph-graph.workspace = true
-oleaph-join.workspace = true
-oleaph-meta.workspace = true
-oleaph-net.workspace = true
-oleaph-query.workspace = true
-oleaph-sdk.workspace = true
-oleaph-shard.workspace = true
-oleaph-storage.workspace = true
+oleaph-driver.workspace = true
 parking_lot.workspace = true
 
 [build-dependencies]
 napi-build = "2.8.0"
-
-[dev-dependencies]
-proptest.workspace = true
 
 [lints]
 workspace = true

@@ -31,7 +31,7 @@ import {
   putValue,
 } from "./graph/wire.ts";
 
-/** The kinds of label a name may be of, as `src/query.rs` reads them. */
+/** The kinds of label a name may be of, as `driver/src/query.rs` reads them. */
 const Labels = { nodes: 0, edges: 1 } as const;
 
 /** What a node added starts with. */

@@ -92,7 +92,7 @@ jobs:
       - run: cargo test -p oleaph-wasm --release --features js-guest --test js --locked
 
   driver:
-    name: JS client and signer against a node
+    name: JS and Python clients, and the signer, against a node
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -116,6 +116,16 @@ jobs:
           npm run build:debug
       - run: npm run check
       - run: npm test
+      - name: The Python client's types and tests
+        working-directory: crates/access/python
+        run: |
+          pipx install uv==0.11.32
+          uv sync --locked
+          uv run ruff format --check
+          uv run ruff check
+          uv run pyright
+          uv run maturin develop --locked
+          uv run pytest
       - name: The signer's types, and what it signs against the Rust signer's
         working-directory: crates/access/http/js
         run: |
