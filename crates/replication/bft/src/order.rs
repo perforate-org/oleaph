@@ -355,13 +355,7 @@ impl Ingress {
     /// The call that is its command, if a signed request came with it.
     fn request(&self) -> Option<Call> {
         let command = Command::decode(self.command()).ok()?;
-        let call = if let Command::Call(call) = command {
-            call
-        } else if let Command::Ahead(ahead) = command {
-            ahead.call().clone()
-        } else {
-            return None;
-        };
+        let call = command.call()?.clone();
         call.proof().is_some().then_some(call)
     }
 

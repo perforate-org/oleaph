@@ -787,9 +787,9 @@ fn a_block_names_a_caller_the_committee_heard_by_number() {
     // took one.
     let _taken = run(3, "d");
     let (second, short) = run(2, "b");
-    // The tag and the number take nine bytes.
+    // The tag, the count, the place and the number take seventeen bytes.
     let chain = put(2, "b", b"1").chain().len();
-    let length = second.len().saturating_sub(chain).saturating_add(9);
+    let length = second.len().saturating_sub(chain).saturating_add(17);
     assert_eq!(short.len(), length);
     assert_eq!(*known.whole(&short).unwrap(), *second);
     // As is what a node issues itself, by the same key.
@@ -814,8 +814,8 @@ fn a_number_that_stands_for_no_keys_makes_no_order() {
     let order = put(2, "b", b"1");
     let bytes = Order::Command(order.clone()).encode();
     let mut short = cluster.callers(1).abridged(&Order::Command(order), bytes);
-    // The number follows the tag.
-    short[1] = 9;
+    // The number follows the tag, the count and the place.
+    short[9] = 9;
     let mut waited = cluster.give(2, short);
     cluster.carry();
     let became = poll(&mut waited).unwrap().unwrap();

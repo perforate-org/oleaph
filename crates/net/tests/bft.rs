@@ -27,8 +27,8 @@ use oleaph_net::{
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, Face, KvState, Outcome, Prepare, Primary,
-    RequestHead, Span, Stage, TxnId, Version, WriteBatch,
+    Abort, Command, Deadline, Decide, Decision, Draft, Face, KvState, Outcome, Prepare, Primary,
+    RequestHead, Span, Stage, TxnId, Unreadable, Version, WriteBatch,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -226,6 +226,11 @@ fn committee(dir: &TempDir) -> BTreeMap<u64, Node> {
 
 /// A read of an app of `namespace` that its caller signed the request for.
 fn signed_query(namespace: &str) -> Query {
+    query_at(Version::ZERO, namespace)
+}
+
+/// [`signed_query`] at version `at`.
+fn query_at(at: Version, namespace: &str) -> Query {
     let key = secret(CLIENT).signing_key(KeyPurpose::Caller);
     let now = Wall::default().now();
     let expiry = Deadline::new(now.millis().checked_add(60_000).unwrap());
@@ -235,7 +240,7 @@ fn signed_query(namespace: &str) -> Query {
         .unwrap();
     let on = (namespace, &"shop".parse().unwrap());
     let call = oleaph_web::proven(request, b"", on, Face::Procedures).unwrap();
-    Query::new(Version::ZERO, now, call).unwrap()
+    Query::new(at, now, call).unwrap()
 }
 
 fn client() -> Quic {
@@ -464,6 +469,52 @@ async fn proves() {
         matches!(decided, Some(Stage::Decided { .. })),
         "{decided:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_lets_the_version_a_query_reads_come_for_a_while() {
+    tokio::time::timeout(TEST_TIMEOUT, waits())
+        .await
+        .unwrap_or_else(|_| panic!("the test did not finish within {TEST_TIMEOUT:?}"));
+}
+
+async fn waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = committee(&dir);
+    let client = client();
+    put(&client, &nodes, 2, "a").await;
+    everywhere(&nodes, "a").await;
+    let Reply::Begun { at, .. } = ask(&client, &nodes, 3, Call::Begin).await else {
+        panic!("a member tells where it stands");
+    };
+    let next = Version::new(at.get().checked_add(1).unwrap());
+    let query = Call::Query(Box::new(query_at(next, "ledger")));
+    let ahead = Unreadable::Ahead {
+        at: next,
+        newest: Version::ZERO,
+    };
+    assert_eq!(
+        ask(&client, &nodes, 3, query.clone()).await,
+        Reply::Refused(Abort::Unreadable(ahead)),
+        "it does not come"
+    );
+    // The wait began before the write: the version comes meanwhile.
+    let (told, ()) = tokio::join!(
+        async {
+            loop {
+                let told = ask(&client, &nodes, 3, query.clone()).await;
+                if !matches!(told, Reply::Refused(Abort::Unreadable(_))) {
+                    return told;
+                }
+            }
+        },
+        put(&client, &nodes, 2, "b")
+    );
+    // The committee has no such app installed, which it tells once it reads.
+    let Reply::Applied(Outcome::Aborted(why)) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(why, Abort::Uninstalled, "it reads there");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

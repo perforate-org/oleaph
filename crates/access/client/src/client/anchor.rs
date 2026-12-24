@@ -18,10 +18,13 @@
 //! (`specs/tenure/tenure.qnt`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
 use futures_util::lock::Mutex as Turns;
+use futures_util::stream::FuturesUnordered;
 use oleaph_bft::{Onward, Presence, Succession, Time, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::global::Standing;
@@ -30,6 +33,7 @@ use parking_lot::Mutex;
 
 use crate::proved::FRESHNESS;
 use crate::remote::{Call, Reply, Request};
+use crate::signed::STATUS_PAUSE;
 
 /// How long a client takes the word of `f + 1` members of a committee for
 /// the shard's state, once a quorum said that it sits still. What is
@@ -160,7 +164,7 @@ pub(super) struct Following {
 
 /// Where an answer led a [`Following`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Led {
+enum Led {
     /// Nowhere new: the answers to come count.
     Nowhere,
     /// To a later epoch: the answers to come are about one that ended.
@@ -178,10 +182,46 @@ impl Following {
         }
     }
 
+    /// Follows on until a quorum of the newest committee said that it sits
+    /// in its epoch, or no member is left to ask: `ask` asks a member, and
+    /// `time` tells how long to wait for one. Where it led.
+    pub(super) async fn through<T: super::Time, A>(
+        mut self,
+        time: &T,
+        ask: impl Fn((NodeId, Peer, Request)) -> A,
+    ) -> Anchor
+    where
+        A: Future<Output = (NodeId, Option<Reply>)> + Send,
+    {
+        let mut asked = FuturesUnordered::new();
+        // Those asked that may answer soon: one that went away would keep
+        // the caller waiting, so others are asked beside it.
+        let mut awaited: usize = 0;
+        while !self.is_settled() {
+            while let Some(member) = self.next(awaited) {
+                asked.push(ask(member));
+                awaited = awaited.saturating_add(1);
+            }
+            let Some(heard) = time.within(STATUS_PAUSE, asked.next()).await else {
+                awaited = 0;
+                continue;
+            };
+            let Some((id, reply)) = heard else {
+                break;
+            };
+            awaited = awaited.saturating_sub(1);
+            if self.take(id, reply) == Led::On {
+                asked = FuturesUnordered::new();
+                awaited = 0;
+            }
+        }
+        self.into_anchor()
+    }
+
     /// The member to ask next, where it listens, and what to ask it, while
-    /// `waiting` were asked and did not answer yet; or none if they are
+    /// `waiting` were asked and may answer soon; or none if they are
     /// enough once they answer, or every member was asked.
-    pub(super) fn next(&mut self, waiting: usize) -> Option<(NodeId, Peer, Request)> {
+    fn next(&mut self, waiting: usize) -> Option<(NodeId, Peer, Request)> {
         if self.seated.len().saturating_add(waiting) >= self.anchor.enough() {
             return None;
         }
@@ -191,7 +231,7 @@ impl Following {
     }
 
     /// Takes the `reply` of `id`, a member asked, if it answered.
-    pub(super) fn take(&mut self, id: NodeId, reply: Option<Reply>) -> Led {
+    fn take(&mut self, id: NodeId, reply: Option<Reply>) -> Led {
         let Some(Reply::Successions(bytes)) = reply else {
             return Led::Nowhere;
         };
@@ -215,10 +255,17 @@ impl Following {
         led
     }
 
+    /// Whether a quorum of the newest committee said that it sits in its
+    /// epoch: there is nothing more to ask.
+    fn is_settled(&self) -> bool {
+        self.seated.len() >= self.anchor.enough()
+    }
+
     /// Where it led.
-    pub(super) fn into_anchor(self) -> Anchor {
+    fn into_anchor(self) -> Anchor {
+        let settled = self.is_settled();
         let mut anchor = self.anchor;
-        if self.seated.len() >= anchor.enough() {
+        if settled {
             anchor.checked = Some(self.now);
         }
         anchor
@@ -304,9 +351,14 @@ mod tests {
         Succession::sign(to, Milestone::NONE, domain, signers)
     }
 
+    /// A shard of nodes 11 to 14, and the one that split off it.
+    const SPLIT: ShardId = ShardId::new(90);
+    const RIGHT: ShardId = ShardId::new(91);
+
     /// The members of the global meta shard: each answers from one
     /// registry, without proofs, tells the successions it knows, and says
-    /// that it sits in the newest epoch any of them tells of.
+    /// that it sits in the newest epoch any of them tells of. Those of
+    /// [`SPLIT`] and [`RIGHT`] say that they sit in the first.
     #[derive(Debug, Default)]
     struct Members {
         registry: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -319,6 +371,8 @@ mod tests {
         /// What a region meta answers when asked where the shards are.
         map: Option<Registry>,
         asked: Mutex<Vec<NodeId>>,
+        /// The shard of each message brought to one of them.
+        delivered: Mutex<Vec<ShardId>>,
     }
 
     impl Reach for Members {
@@ -332,6 +386,13 @@ mod tests {
                     registry: registry.clone(),
                     peers: BTreeMap::new(),
                 });
+            }
+            if let Request::Shard(shard, Call::Deliver(..)) = request {
+                self.delivered.lock().push(*shard);
+            }
+            if let Request::Shard(shard @ (SPLIT | RIGHT), Call::Successions(_)) = request {
+                let domain = Vouchers::first(*shard, &change(0, &[11, 12, 13, 14])).domain();
+                return Ok(sits(node.get(), domain, NOW));
             }
             let Request::Shard(GLOBAL, call) = request else {
                 return Ok(Reply::NoReplica);
@@ -882,7 +943,7 @@ mod tests {
     /// A client that found the namespace `ledger`, 5, on shard 90, which
     /// split off shard 91 since.
     fn split_since() -> Client<Members, Now> {
-        let (shard, right) = (ShardId::new(90), ShardId::new(91));
+        let (shard, right) = (SPLIT, RIGHT);
         let standing = |id: ShardId| {
             Standing::new(
                 Epoch::FIRST,
@@ -942,9 +1003,35 @@ mod tests {
     }
 
     #[test]
+    fn a_message_for_keys_that_moved_goes_to_the_shard_that_holds_them_now() {
+        let delivers = |client: &Client<Members, Now>, home: &[u8]| {
+            let to = (NamespaceId::new(5), home);
+            let id = oleaph_storage::MessageId::new([1; 20]);
+            let came = client.deliver(to, id, vec![9]).now_or_never();
+            assert_eq!(came, Some(None), "these members prove nothing");
+            std::mem::take(&mut *client.reach.delivered.lock())
+        };
+        let (shard, right) = (SPLIT, RIGHT);
+        let client = split_since();
+        let once = |held| {
+            delivers(&client, b"z")
+                .iter()
+                .filter(|to| **to == held)
+                .count()
+        };
+        let both = delivers(&split_since(), b"z");
+        assert!(both.contains(&shard) && both.contains(&right), "{both:?}");
+        assert_eq!(both.first(), Some(&shard), "where they were");
+        let stays = delivers(&split_since(), b"a");
+        assert!(stays.iter().all(|to| *to == shard), "the left: {stays:?}");
+        assert!(once(right) > 0, "found on the way");
+        assert_eq!(once(shard), 0, "not asked where they were any more");
+    }
+
+    #[test]
     fn a_client_finds_a_bft_namespace_again_once_a_shard_of_it_split() {
         let split_client = split_since();
-        let (shard, right) = (ShardId::new(90), ShardId::new(91));
+        let (shard, right) = (SPLIT, RIGHT);
         let ledger = NamespaceId::new(5);
         let held = Shard::whole(ledger, shard);
         assert_eq!(split_client.locate(ledger, b"z"), Some(shard), "before");

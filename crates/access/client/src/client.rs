@@ -6,7 +6,6 @@
 //! that tells where the shards are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::io;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +17,7 @@ use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 #[cfg(feature = "bft")]
 use futures_util::stream::FuturesUnordered;
-use oleaph_consensus::{FastId, GivenUp, NodeId, Peer};
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_graph::Vgp;
 use oleaph_meta::{
     Assurance, Durability, Gateway, JudgeNode, Mix, Namespace, NamespaceName, Registry,
@@ -33,15 +32,18 @@ use self::absent::Absent;
 #[cfg(feature = "bft")]
 use self::agree::Tally;
 #[cfg(feature = "bft")]
-use self::anchor::{Anchor, Checks, Following, Led};
+use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
 use self::batch::{Batching, Joined, Taken, Turn, yielded};
 #[cfg(feature = "bft")]
 use self::budget::Budget;
 #[cfg(feature = "bft")]
-use self::carry::{Carries, Lands};
+use self::canvass::Canvass;
 #[cfg(feature = "bft")]
-use self::hand::{Hearing, Write};
+use self::carry::{Carries, Lands};
+use self::fast::Fasts;
+#[cfg(feature = "bft")]
+use self::hand::{Hearing, Write, handed_on};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 #[cfg(feature = "bft")]
@@ -49,18 +51,20 @@ use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
-use crate::shards::untold::{Task, Untold};
+use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Certified, Listed, Onward, Succession, dag::Weight};
+use oleaph_bft::{Certified, Listed, Onward, Succession, Vouched, dag::Weight};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
 use oleaph_storage::MessageId;
+#[cfg(feature = "bft")]
+use oleaph_storage::Version;
 
 #[cfg(feature = "bft")]
 mod absent;
@@ -73,29 +77,16 @@ mod batch;
 #[cfg(feature = "bft")]
 mod budget;
 #[cfg(feature = "bft")]
+mod canvass;
+#[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
 pub use self::carry::{Carriage, Carried, Uncarried};
+mod fast;
 #[cfg(feature = "bft")]
 mod hand;
-
-/// How many members more than the first a write that did not settle has
-/// been handed to once the client hands it on in the `round`-th round of
-/// asking after it, if it does then: in rounds 2, 4, 8 and so on.
-///
-/// The first is some two seconds in, as a member that stands still for a
-/// while leaves the blocks it made too old to commit, and the writes in
-/// them settle only by way of another. Each after waits twice as long as
-/// the one before: members slow for their load are not helped by more of
-/// it.
-#[cfg(feature = "bft")]
-fn handed_on(round: u128) -> Option<usize> {
-    round
-        .is_power_of_two()
-        .then(|| round.ilog2())
-        .filter(|more| *more > 0)
-        .and_then(|more| usize::try_from(more).ok())
-}
+mod time;
+pub use self::time::Time;
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -115,53 +106,22 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(feature = "bft")]
 const CHECK_TRIES: usize = 10;
 
-/// A clock and a timer: the runtime a client runs on.
-pub trait Time: Sync {
-    /// Now, on the clock that coordinators share.
-    fn now(&self) -> Deadline;
-
-    /// Waits `length`.
-    fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send;
-
-    /// Runs `future` for at most `limit`: its output, or `None` when it
-    /// took longer.
-    fn within<F>(
-        &self,
-        limit: Duration,
-        future: F,
-    ) -> impl Future<Output = Option<F::Output>> + Send
-    where
-        F: Future + Send,
-        F::Output: Send;
-
-    /// Runs `task` apart from the caller, who does not wait for it.
-    ///
-    /// # Errors
-    ///
-    /// The task, when the runtime does not run it: the caller is to.
-    fn apart(task: Task) -> Result<(), Task> {
-        Err(task)
-    }
-}
-
 /// A client of a cluster, reached through `R` on the runtime `T`.
 #[derive(Debug)]
 pub struct Client<R, T> {
     reach: R,
     time: T,
     known: Mutex<Known>,
+    /// The node this client runs in, if any: the one it asks first.
+    beside: Option<NodeId>,
     /// The high half of every transaction id: no other client's.
     origin: u64,
     /// The low half of the last transaction id.
     txns: AtomicU64,
-    /// The number of the last write on the fast path: the gateway each
-    /// goes from is `origin`.
-    fasts: AtomicU64,
+    /// Its writes on the fast path.
+    fasts: Fasts,
     /// How many judged searches this client sent a judge.
     judged: AtomicU64,
-    /// The writes on the fast path this client gave up on, by number, that
-    /// no write of it that applied since named.
-    given_up: Mutex<BTreeSet<u64>>,
     /// The shards it has yet to tell of transactions it committed.
     untold: Untold,
     /// Who this client writes to Byzantine fault tolerant shards as, if
@@ -254,11 +214,18 @@ impl Known {
     }
 
     /// The `attempt`th node to try for `shard`: the one that answered for
-    /// it last, then each of its [keepers](Known::keepers) in turn.
-    fn guess(&self, shard: ShardId, attempt: usize) -> Option<(NodeId, Peer)> {
+    /// it last, or else `first`, if it may be asked, then each of its
+    /// [keepers](Known::keepers) in turn.
+    fn guess(
+        &self,
+        shard: ShardId,
+        attempt: usize,
+        first: Option<NodeId>,
+    ) -> Option<(NodeId, Peer)> {
         let peers = self.keepers(shard)?;
-        let last = self.leaders.get(&shard).filter(|_| attempt == 0);
-        let (id, peer) = if let Some(id) = last {
+        let last = self.leaders.get(&shard).copied();
+        let last = last.or_else(|| first.filter(|id| peers.contains_key(id)));
+        let (id, peer) = if let Some(id) = last.as_ref().filter(|_| attempt == 0) {
             (id, peers.get(id)?)
         } else {
             let turn = attempt.checked_rem(peers.len())?;
@@ -395,11 +362,11 @@ impl<R: Reach, T: Time> Client<R, T> {
                 judges: Vec::new(),
                 searchable: BTreeMap::new(),
             }),
+            beside: None,
             origin,
             txns: AtomicU64::new(0),
-            fasts: AtomicU64::new(0),
+            fasts: Fasts::of(origin),
             judged: AtomicU64::new(0),
-            given_up: Mutex::new(BTreeSet::new()),
             untold: Untold::new(T::apart),
             #[cfg(feature = "bft")]
             signer: None,
@@ -418,6 +385,14 @@ impl<R: Reach, T: Time> Client<R, T> {
             #[cfg(feature = "bft")]
             global: None,
         }
+    }
+
+    /// The client, running in node `me`, whose answers cost no round through
+    /// the network: it asks that node before the others that keep a shard.
+    #[must_use]
+    pub const fn beside(mut self, me: NodeId) -> Self {
+        self.beside = Some(me);
+        self
     }
 
     /// The client, signing its writes to Byzantine fault tolerant shards
@@ -466,8 +441,9 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// `home` take the message `message` for it, which an app of another
     /// shard sent as `proof` shows: the proof of what the message came to,
     /// for that shard to take, or `None` when it is to be brought again. The
-    /// client finds the shards of `namespace` in the global meta shard
-    /// first, then, as the keys may have moved.
+    /// keys may have moved: when it does not come, the client finds the
+    /// shards of `namespace` in the global meta shard again, and has the one
+    /// that holds them now take it.
     #[cfg(feature = "bft")]
     pub async fn deliver(
         &self,
@@ -475,18 +451,29 @@ impl<R: Reach, T: Time> Client<R, T> {
         message: MessageId,
         proof: Vec<u8>,
     ) -> Option<Certified> {
-        let came = match self.locate(namespace, home) {
-            Some(shard) => self.call(shard, Call::Deliver(message, proof)).await,
-            None => None,
-        };
-        if let Some(Reply::Certified(bytes)) = came {
-            return proved::decode(&bytes);
-        }
-        if let Some(Found::Shards { map, standings, .. }) = self.trace(Finding::of(namespace)).await
-        {
+        let mut located = self.locate(namespace, home);
+        loop {
+            let came = match located {
+                Some(shard) => {
+                    let deliver = Call::Deliver(message, proof.clone());
+                    self.call(shard, deliver).await
+                }
+                None => None,
+            };
+            if let Some(Reply::Certified(bytes)) = came {
+                return proved::decode(&bytes);
+            }
+            let found = self.trace(Finding::of(namespace)).await?;
+            let Found::Shards { map, standings, .. } = found else {
+                return None;
+            };
             self.known.lock().hold(map, standings);
+            let before = located;
+            located = self.locate(namespace, home);
+            if located == before {
+                return None;
+            }
         }
-        None
     }
 
     /// Every shard of every namespace as this client knows it, by
@@ -778,22 +765,11 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     async fn follow(&self, shard: ShardId) -> Option<Anchor> {
         let now = moment(self.time.now());
-        let mut following = Following::from(self.anchor(shard)?, now);
         let ask =
             |(id, peer, request)| async move { (id, self.ask_member(id, peer, &request).await) };
-        let mut asked = FuturesUnordered::new();
-        loop {
-            while let Some(member) = following.next(asked.len()) {
-                asked.push(ask(member));
-            }
-            let Some((id, reply)) = asked.next().await else {
-                break;
-            };
-            if following.take(id, reply) == Led::On {
-                asked = FuturesUnordered::new();
-            }
-        }
-        self.known.lock().believe(following.into_anchor());
+        let following = Following::from(self.anchor(shard)?, now);
+        let followed = following.through(&self.time, ask).await;
+        self.known.lock().believe(followed);
         self.anchor(shard)?.checked(now)
     }
 
@@ -1079,7 +1055,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             let target = named
                 .take()
                 .and_then(|id| self.keeper(shard, id))
-                .or_else(|| self.known.lock().guess(shard, attempt));
+                .or_else(|| self.known.lock().guess(shard, attempt, self.beside));
             if let Some((id, peer)) = target {
                 match self.ask(shard, id, &peer, request).await {
                     Ok(reply) => return Some(reply),
@@ -1093,11 +1069,46 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
+    /// The members of `committee` in the order to ask them: from the node
+    /// this client runs in on, if it sits there, and else from the first on,
+    /// with those that went away last.
+    #[cfg(feature = "bft")]
+    fn in_turn(&self, committee: &BTreeSet<NodeId>) -> Vec<NodeId> {
+        let first = self.beside.filter(|me| committee.contains(me));
+        let first = first.or_else(|| committee.first().copied());
+        let present = self.present(committee);
+        let mut members: Vec<_> = committee
+            .iter()
+            .map(|id| (!present(id), Some(*id) < first, *id))
+            .collect();
+        members.sort_unstable();
+        members.into_iter().map(|(.., id)| id).collect()
+    }
+
+    /// Notes that each of `members` was asked and did not answer yet.
+    #[cfg(feature = "bft")]
+    fn missed(&self, members: &BTreeSet<NodeId>) {
+        let now = self.time.now();
+        for id in members {
+            self.absent.missed(*id, now);
+        }
+    }
+
+    /// Notes whether `id` was there to give `answer`.
+    #[cfg(feature = "bft")]
+    fn note(&self, id: NodeId, answer: &Result<Reply, Missed>) {
+        match answer {
+            Ok(_) => self.absent.answered(id),
+            Err(_) => self.absent.missed(id, self.time.now()),
+        }
+    }
+
     /// Makes `call` on the members of `committee`, a Byzantine fault
     /// tolerant shard's: the reply enough of them give alike, or `None`
     /// when they do not agree. It asks as many as must agree, and once
-    /// they all answered without agreeing, one more at a time: in place of
-    /// one that was silent, behind, or answered otherwise.
+    /// they all answered without agreeing, or none did for a while, one more
+    /// at a time: in place of one that was silent, behind, or answered
+    /// otherwise.
     #[cfg(feature = "bft")]
     async fn agree(
         &self,
@@ -1105,36 +1116,43 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
         shard: ShardId,
     ) -> Option<Reply> {
-        let mut tally = Tally::new(committee.len())?;
-        let wanted = tally.wanted(&call);
+        let mut canvass = Canvass::new(committee.len())?;
+        let wanted = canvass.wants(&call);
         let request = Request::Shard(shard, call);
-        let mut members = committee.iter().filter_map(|id| self.keeper(shard, *id));
+        let mut members = self
+            .in_turn(committee)
+            .into_iter()
+            .filter_map(|id| self.keeper(shard, id));
         let asking = &request;
         let ask = |(id, peer): (NodeId, Peer)| async move {
             let answer = self.ask_once(id, peer.clone(), asking).await;
+            self.note(id, &answer);
             (id, peer, answer)
         };
         let mut asked = FuturesUnordered::new();
-        asked.extend(members.by_ref().take(wanted).map(ask));
-        // A member whose answer was lost is asked once more, after the
-        // rest: with as many members up as must agree, one lost message
-        // would leave them short.
-        let mut lost = Lost::default();
-        while let Some((id, peer, answer)) = asked.next().await {
-            let agreed = match answer {
-                Ok(reply) => tally.add(reply),
-                Err(Missed::Unanswered) => {
-                    lost.lose(id, peer);
-                    None
-                }
-                Err(Missed::Late) => None,
+        for member in members.by_ref().take(wanted) {
+            canvass.ask(member.0);
+            asked.push(ask(member));
+        }
+        while !asked.is_empty() {
+            let heard = self.time.within(STATUS_PAUSE, asked.next()).await;
+            let heard = heard.flatten();
+            // One that went away would keep the caller waiting: another is
+            // asked beside it.
+            let more = heard.is_none() || asked.is_empty();
+            let agreed = if let Some(heard) = heard {
+                canvass.hear(heard)
+            } else {
+                self.missed(canvass.waiting());
+                None
             };
             if agreed.is_some() {
                 return agreed;
             }
-            if asked.is_empty() {
-                let next = members.next().or_else(|| lost.again());
-                asked.extend(next.map(ask));
+            let next = || members.next().or_else(|| canvass.again());
+            if let Some(member) = more.then(next).flatten() {
+                canvass.ask(member.0);
+                asked.push(ask(member));
             }
         }
         None
@@ -1168,7 +1186,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
         shard: ShardId,
     ) -> Option<Reply> {
-        let id = self.provers.lock().member(shard, committee)?;
+        let id = self.provers.lock().member(shard, committee, self.beside)?;
         let (id, peer) = self.keeper(shard, id)?;
         let reply = self
             .ask_member(id, peer, &Request::Shard(shard, call))
@@ -1190,39 +1208,46 @@ impl<R: Reach, T: Time> Client<R, T> {
         shard: ShardId,
     ) -> Option<Reply> {
         let _provable = claim(call)?;
-        let id = self.provers.lock().member(shard, committee)?;
+        let id = self.provers.lock().member(shard, committee, self.beside)?;
         let (id, peer) = self.keeper(shard, id)?;
         let request = Request::Shard(shard, Call::Certified(Box::new(call.clone())));
         let reply = self.ask_member(id, peer, &request).await;
-        let certified = match reply {
-            Some(Reply::Certified(bytes)) => proved::decode(&bytes),
-            _ => None,
-        };
-        let answer = match certified {
+        let answer = match reply.and_then(shown) {
             Some(certified) => self.check(shard, call, &certified).await,
             None => None,
         };
-        if answer.is_none() {
+        // What the node beside this client does not prove yet cost nothing
+        // to ask for: it is asked first again.
+        if answer.is_none() && self.beside != Some(id) {
             self.provers.lock().pass(shard, committee, id);
         }
         answer
     }
 
-    /// The answer to `call` that `certified` proves, if its certificate is
-    /// one that whoever vouches for `shard` signed: the committee this
-    /// client followed the shard to, or, when that one did not sign it, the
-    /// one its members then lead on to.
+    /// What `certified` shows, if its certificate is one of `weight` that
+    /// whoever vouches for `shard` signed: the committee this client followed the shard to,
+    /// if a quorum of it said lately that it sits still, or, when that one
+    /// did not sign it, the one its members then lead on to.
     #[cfg(feature = "bft")]
-    async fn check(&self, shard: ShardId, call: &Call, certified: &Certified) -> Option<Reply> {
-        let weight = proved::weight(call);
+    async fn open<'c>(
+        &self,
+        shard: ShardId,
+        certified: &'c Certified,
+        weight: Weight,
+    ) -> Option<Vouched<'c>> {
         let known = self.anchor(shard)?.checked(moment(self.time.now()));
         let vouched = known.and_then(|anchor| certified.open(anchor.vouchers(), weight).ok());
-        let vouched = if let Some(vouched) = vouched {
-            vouched
-        } else {
-            let newer = self.follow(shard).await?;
-            certified.open(newer.vouchers(), weight).ok()?
-        };
+        if vouched.is_some() {
+            return vouched;
+        }
+        let newer = self.follow(shard).await?;
+        certified.open(newer.vouchers(), weight).ok()
+    }
+
+    /// The answer to `call` that `certified` proves, if it [opens](Client::open).
+    #[cfg(feature = "bft")]
+    async fn check(&self, shard: ShardId, call: &Call, certified: &Certified) -> Option<Reply> {
+        let vouched = self.open(shard, certified, proved::weight(call)).await?;
         // The proof is the answer, for the shard that acts on it to check
         // again.
         let shows = if let Call::Txn(id, progress) = call {
@@ -1565,10 +1590,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             Ok(Reply::NoReplica) => Err(Missed::Unanswered),
             answer => answer,
         };
-        match &answer {
-            Ok(_) => self.absent.answered(id),
-            Err(_) => self.absent.missed(id, self.time.now()),
-        }
+        self.note(id, &answer);
         (id, slots, answer)
     }
 
@@ -1723,6 +1745,16 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 }
 
+/// The proof `reply` holds, if it is one.
+#[cfg(feature = "bft")]
+fn shown(reply: Reply) -> Option<Certified> {
+    if let Reply::Certified(bytes) = reply {
+        proved::decode(&bytes)
+    } else {
+        None
+    }
+}
+
 /// Which chance a read of a committee has: the first, or, once another
 /// committee took over, the last.
 #[cfg(feature = "bft")]
@@ -1730,34 +1762,6 @@ impl<R: Reach, T: Time> Client<R, T> {
 enum Chance {
     First,
     Last,
-}
-
-/// The members whose answers to a call were lost: each is asked again
-/// once, after the rest.
-#[cfg(feature = "bft")]
-#[derive(Debug, Default)]
-struct Lost {
-    /// Those to ask again, the last lost first.
-    lost: Vec<(NodeId, Peer)>,
-    /// Those asked again already.
-    again: BTreeSet<NodeId>,
-}
-
-#[cfg(feature = "bft")]
-impl Lost {
-    /// Notes that the answer of `id`, reached at `peer`, was lost.
-    fn lose(&mut self, id: NodeId, peer: Peer) {
-        if !self.again.contains(&id) {
-            self.lost.push((id, peer));
-        }
-    }
-
-    /// The member to ask again, if any is left.
-    fn again(&mut self) -> Option<(NodeId, Peer)> {
-        let (id, peer) = self.lost.pop()?;
-        let _first = self.again.insert(id);
-        Some((id, peer))
-    }
 }
 
 /// The replicas of each shard of the namespaces in `registry` that
@@ -1868,28 +1872,32 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             return None;
         }
         let replicas = self.known.lock().fast.get(&shard)?.clone();
-        let seq = self.fasts.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let given_up = {
-            let mut given_up = self.given_up.lock();
-            // A shard holds what lies a window below this write once it applied.
-            given_up.retain(|&gave_up| gave_up.saturating_add(FastId::WINDOW) > seq);
-            given_up.iter().copied().collect::<GivenUp>()
-        };
-        Some(Witnesses::new(FastId::new(self.origin, seq), replicas).giving_up(given_up))
+        Some(self.fasts.next(replicas))
     }
 
-    /// Names a write given up on in every write after, until one of them
-    /// applied.
-    fn finished(&self, write: &Witnesses, end: Ended) {
-        let mut given_up = self.given_up.lock();
-        match end {
-            Ended::GaveUp => drop(given_up.insert(write.id().seq())),
-            Ended::Applied => {
-                for seq in write.given_up().clone() {
-                    let _named = given_up.remove(&seq);
-                }
-            }
+    /// Nothing, unless the replica shows that its committee attested its
+    /// state lately: one cut off from the others would tell of an old state
+    /// as the newest. Nor when this client wrote at a later version since.
+    #[cfg(feature = "bft")]
+    async fn applied(&self, shard: ShardId) -> Option<(Shard, Version)> {
+        let (id, peer) = self.keeper(shard, self.beside?)?;
+        let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
+        let reply = self.ask_member(id, peer.clone(), &attested).await?;
+        let certified = shown(reply)?;
+        let vouched = self.open(shard, &certified, Weight::OneHonest).await?;
+        if !proved::is_fresh(&vouched, moment(self.time.now())) {
+            return None;
         }
+        let begin = Request::Shard(shard, Call::Begin);
+        let newest = self.ask_member(id, peer, &begin).await?;
+        let Reply::Begun { shard: held, at } = newest else {
+            return None;
+        };
+        (at >= self.provers.lock().floor(shard)).then_some((held, at))
+    }
+
+    fn finished(&self, write: &Witnesses, end: Ended) {
+        self.fasts.finished(write, end);
     }
 
     fn holders(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
