@@ -1607,6 +1607,11 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         Some(known.maps.get(&namespace)?.locate(key).id())
     }
 
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        let known = self.known.lock();
+        Some(known.maps.get(&namespace)?.locate(key).clone())
+    }
+
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
         let known = self.known.lock();
         known

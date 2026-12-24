@@ -5,6 +5,27 @@
 use oleaph_storage::{Measure, Sizes, Unadmitted};
 use wasmparser::{Parser, Payload};
 
+use crate::Refused;
+
+/// Whether `body` is a component within `sizes`, as far as reading it tells.
+///
+/// A client asks so before it sends the body to a shard whose members
+/// compile it, each for itself, and say whether it runs. [`Wasm`](crate::Wasm) admits only a body it could compile, which takes
+/// seconds for a large one.
+///
+/// # Errors
+///
+/// [`Unadmitted::Exceeds`] for the first size it, or a module it holds,
+/// is past, or [`Unadmitted::Unfit`] when it is no component.
+pub fn weigh(body: &[u8], sizes: &Sizes) -> Result<(), Unadmitted> {
+    let length = u64::try_from(body.len()).unwrap_or(u64::MAX);
+    sizes.admit(Measure::Body(length))?;
+    if !Parser::is_component(body) {
+        return Err(Unadmitted::Unfit(Refused::NotAComponent.says().to_owned()));
+    }
+    admitted(body, sizes)
+}
+
 /// Whether every module `body` holds is within `sizes`.
 ///
 /// # Errors
@@ -40,7 +61,7 @@ fn measure(payload: &Payload<'_>) -> Option<Measure> {
 mod tests {
     use oleaph_storage::{Sizes, Unadmitted};
 
-    use super::admitted;
+    use super::{admitted, weigh};
 
     /// Sizes small enough to build modules at and past them.
     fn small() -> Sizes {
@@ -122,6 +143,26 @@ mod tests {
         assert!(matches!(
             admitted(b"not wasm", &small()),
             Err(Unadmitted::Unfit(_))
+        ));
+    }
+    #[test]
+    fn a_body_is_weighed_without_compiling_it() {
+        let guest = &include_bytes!("../tests/guest.wasm")[..];
+        assert_eq!(weigh(guest, &Sizes::DEFAULT), Ok(()));
+        for no_component in [&b"not wasm"[..], &module(1, 4, 0)] {
+            assert_eq!(
+                weigh(no_component, &small()).map_err(|why| why.to_string()),
+                Err("ERR the body is not a component of oleaph:db procedures".to_owned())
+            );
+        }
+        let bounded = |sizes: &str| weigh(guest, &sizes.parse().unwrap());
+        assert!(matches!(
+            bounded("body 1000 code 1000000 functions 10000 globals 100"),
+            Err(Unadmitted::Exceeds(_))
+        ));
+        assert!(matches!(
+            bounded("body 1000000 code 1000000 functions 3 globals 100"),
+            Err(Unadmitted::Exceeds(_))
         ));
     }
 }

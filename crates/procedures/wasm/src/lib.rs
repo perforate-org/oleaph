@@ -31,6 +31,7 @@ mod serve;
 mod slots;
 mod web;
 
+pub use admit::weigh;
 pub use limits::Limits;
 
 use std::future::Future as _;

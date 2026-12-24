@@ -288,6 +288,10 @@ exclude_re = [
     # The thread that answers a worker's program ends as the sender in its
     # handle drops; joining it only waits for that.
     "replace <impl Drop for Serving>::drop with ",
+    # A client that does not know which keys a shard holds asks it to run a
+    # call alone first, and learns that no shard does: the call comes to the
+    # same, a write later. The client's own tests count what it sends.
+    "replace <impl Shards for Cluster>::located -> Option<Shard> with None",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
