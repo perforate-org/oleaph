@@ -102,7 +102,8 @@
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
-//! backup <dir>             write every shard this node holds to <dir>, which must not exist; see `run --restore`
+//! backup <dir>             write every CFT shard this node holds, and its large objects, to <dir>, which must not
+//!                          exist; see `run --restore`
 //! quit
 //! ```
 //!
@@ -131,6 +132,7 @@ use oleaph_meta::{
     Protecting, Protection,
 };
 use oleaph_net::{BftReplica, Quic, Replica, Store};
+use oleaph_objects::Depot;
 use oleaph_raft::Backup;
 use oleaph_raft::Busy;
 use oleaph_shard::Applied;
@@ -140,6 +142,7 @@ use oleaph_storage::{AppName, Curb, FieldedState, Grants, Limits, Outcome, Spent
 
 use crate::args::installation::Installation;
 use crate::args::{addr, key};
+use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::proposal::Proposal;
 use crate::chores::Chore;
@@ -149,6 +152,7 @@ use crate::chores::index::{self, Indexes};
 use crate::chores::report;
 use crate::namespace::{self, Region};
 use crate::registration::Registration;
+use crate::restore::Unrestored;
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
 
@@ -508,7 +512,7 @@ pub async fn execute(
             "ok: reaped {}",
             crate::chores::reap::Reaping::default().next(store).await
         ),
-        Command::Backup(dir) => back_up(store, &dir),
+        Command::Backup(dir) => back_up(store, committees, (ask, anchors), &dir).await,
         Command::After(chore) => return Reply::After(chore),
         Command::Quit => return Reply::Quit,
     };
@@ -528,15 +532,46 @@ async fn add(store: &Store, id: NodeId, peer: &Peer) -> String {
     everywhere(outcomes)
 }
 
-/// Writes every shard the node holds to `dir`.
-fn back_up(store: &Store, dir: &Path) -> String {
-    let written = Backup::of(store).and_then(|backup| {
-        let shards = backup.shards().count();
-        backup.write(dir).map(|()| shards)
-    });
-    match written {
-        Ok(shards) => format!("ok: {shards} shards in {}", dir.display()),
+/// Writes every CFT shard the node holds to `dir`, with the large objects
+/// they name.
+async fn back_up(
+    store: &Store,
+    committees: &Committees,
+    (quic, anchors): (&Quic, &Anchors),
+    dir: &Path,
+) -> String {
+    let source = Asked::through(anchors.give(crate::client(store, quic)));
+    match Box::pin(written(store, &source, dir)).await {
+        Ok(written) => format!("ok: {written}{}", unwritten(committees)),
         Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Writes every CFT shard of `store` to `dir`, and beside them the chunks that
+/// the objects they name lie in, from `source`: what it wrote, in words.
+async fn written(
+    store: &Store,
+    source: &(impl Source + Sync),
+    dir: &Path,
+) -> Result<String, Unrestored> {
+    let backup = Backup::of(store)?;
+    let writing = backup.writing(dir)?;
+    let depot = Depot::open(writing.path().join(CHUNKS))?;
+    let gathered = bodies::gathered(&backup, source, &depot).await;
+    let lost = gathered.map_err(|(namespace, error)| Unrestored::Bodies(namespace, error))?;
+    writing.finish()?;
+    let written = format!("{} shards in {}", backup.shards().count(), dir.display());
+    Ok(match lost {
+        0 => written,
+        lost => format!("{written}, but for {lost} chunks of large objects, which no node keeps"),
+    })
+}
+
+/// What a backup does not hold of `committees`, in words.
+fn unwritten(committees: &Committees) -> String {
+    match committees.len() {
+        0 => String::new(),
+        shards => format!("; its {shards} BFT shards are not in it, but `--archive` records them"),
     }
 }
 

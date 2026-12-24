@@ -22,7 +22,7 @@ use oleaph_raft::Held;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
 
-use crate::bodies::{CHUNKS, Uncarried, carried};
+use crate::bodies::{CHUNKS, Source, Uncarried, carried};
 
 /// Why a shard does not start from the state its charter names.
 #[derive(Debug, thiserror::Error)]
@@ -117,19 +117,13 @@ pub async fn stash(
     (held, namespace): (&Held, NamespaceId),
     file: &Path,
 ) -> Result<usize, Uncarried> {
-    let stashed = Depot::open(file.with_extension(CHUNKS))?;
-    let find = |name: ChunkName| {
-        let there = stashed.chunk(STASHED, name)?;
-        let archived = || Ok::<_, Uncarried>(held.get(namespace, name.as_bytes())?);
-        Ok(match there {
-            None => archived()?.and_then(Chunk::new),
-            there => there,
-        })
+    let stashed = Stash(Depot::open(file.with_extension(CHUNKS))?);
+    let source = Topped {
+        stashed: &stashed,
+        held,
     };
-    carried(vec![parted.kv()], find, |chunk| {
-        stashed.hold(STASHED, chunk)
-    })
-    .await
+    let states = (namespace, vec![parted.kv()]);
+    carried(states, &source, (STASHED, &stashed.0)).await
 }
 
 /// Puts the chunks that lie beside the charter at `path` for `parted`, which
@@ -147,13 +141,48 @@ pub async fn unstash(
     let Some(hash) = charter.restored() else {
         return Ok(0);
     };
-    let stashed = Depot::open(path.with_file_name(name(hash)).with_extension(CHUNKS))?;
+    let stashed = Stash(Depot::open(
+        path.with_file_name(name(hash)).with_extension(CHUNKS),
+    )?);
     let namespace = whole(charter).namespace();
-    let find = |name: ChunkName| Ok(stashed.chunk(STASHED, name)?);
-    carried(vec![parted.kv()], find, |chunk| {
-        depot.hold(namespace, chunk)
-    })
-    .await
+    let states = (namespace, vec![parted.kv()]);
+    carried(states, &stashed, (namespace, depot)).await
+}
+
+/// The chunks beside a charter, whatever their namespace is named.
+#[derive(Debug)]
+struct Stash(Depot);
+
+impl Source for Stash {
+    async fn chunk(
+        &self,
+        _namespace: NamespaceId,
+        _at: &[u8],
+        name: ChunkName,
+    ) -> Result<Option<Chunk>, Uncarried> {
+        Ok(self.0.chunk(STASHED, name)?)
+    }
+}
+
+/// The chunks beside a charter, and an archive's for those not there.
+#[derive(Debug)]
+struct Topped<'a> {
+    stashed: &'a Stash,
+    held: &'a Held,
+}
+
+impl Source for Topped<'_> {
+    async fn chunk(
+        &self,
+        namespace: NamespaceId,
+        at: &[u8],
+        name: ChunkName,
+    ) -> Result<Option<Chunk>, Uncarried> {
+        match self.stashed.chunk(namespace, at, name).await? {
+            None => Source::chunk(self.held, namespace, at, name).await,
+            there => Ok(there),
+        }
+    }
 }
 
 /// What to say when `missing` chunks were not there for `shard` to start with,

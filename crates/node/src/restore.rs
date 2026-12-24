@@ -8,19 +8,17 @@
 //! An archive that lacks a shard which existed at the moment is refused: a
 //! part of the keys would be gone without a word.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use oleaph_client::{Chunk, ChunkName};
 use oleaph_meta::{Assurance, NamespaceName, Placement, Registry, Unread};
 use oleaph_objects::Depot;
 use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, Held, NodeId, Peer, Verdict};
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::KvState;
 
 use crate::args::moment::Moment;
-use crate::bodies::{self, CHUNKS, Uncarried};
+use crate::bodies::{self, CHUNKS, Source, Uncarried};
 use crate::charter::chronicle::Chronicle;
 
 /// Why no cluster was founded from a backup or an archive.
@@ -52,15 +50,23 @@ pub enum Unrestored {
 }
 
 /// Plants the backup in `from` in the node directory `dir`, with `node`,
-/// reached as `peer`, as the only voter of every shard. A node that
-/// restored before holds its shards already, and goes on from them.
+/// reached as `peer`, as the only voter of every shard, and the chunks of the
+/// objects they name: how many of those the backup lacks.
+///
+/// A node that restored before holds its shards already, and goes on from
+/// them.
 ///
 /// # Errors
 ///
 /// When the backup cannot be read, or not planted.
-pub fn backup(from: &Path, dir: &Path, node: NodeId, peer: Peer) -> Result<(), Unrestored> {
+pub async fn backup(
+    from: &Path,
+    dir: &Path,
+    node: NodeId,
+    peer: Peer,
+) -> Result<usize, Unrestored> {
     if Backup::is_planted(dir)? {
-        return Ok(());
+        return Ok(0);
     }
     let backup = Backup::read(from)?;
     // A backup of a node that held some shards alone gives those back.
@@ -68,7 +74,14 @@ pub fn backup(from: &Path, dir: &Path, node: NodeId, peer: Peer) -> Result<(), U
         Err(Unrestored::Partial(_)) => backup,
         reconciled => reconciled?,
     };
-    Ok(backup.plant(dir, node, peer)?)
+    let kept = from.join(CHUNKS);
+    // One written before backups held them lacks them all. Opening it would
+    // make it, and the backup stays as it is.
+    let kept = kept.is_dir().then(|| Depot::open(kept)).transpose()?;
+    // Before the shards that name them: a restore cut short begins again.
+    let lost = bodies(&backup, &kept, dir).await?;
+    backup.plant(dir, node, peer)?;
+    Ok(lost)
 }
 
 /// Plants every shard of the archive in `from` as it was at `at`, as
@@ -90,29 +103,21 @@ pub async fn rewound(
         return Ok(0);
     }
     let backup = reconciled(from.rewind(at.deadline())?, node)?;
-    // Before the shards that name them: a restore cut short begins again.
     let lost = bodies(&backup, &Held::of(from.clone()), dir).await?;
     backup.plant(dir, node, peer)?;
     Ok(lost)
 }
 
-/// Puts the chunks of objects that the shards of `backup` name, and `held`
-/// has, where a node in `dir` keeps them: how many `held` lacks.
-async fn bodies(backup: &Backup, held: &Held, dir: &Path) -> Result<usize, Unrestored> {
-    let mut shards = BTreeMap::<NamespaceId, Vec<&KvState>>::new();
-    for state in backup.shards() {
-        let namespace = state.shard().namespace();
-        shards.entry(namespace).or_default().push(state.kv());
-    }
+/// Puts the chunks that the objects of `backup` lie in, and `source` has,
+/// where a node in `dir` keeps them: how many it lacks.
+async fn bodies(
+    backup: &Backup,
+    source: &(impl Source + Sync),
+    dir: &Path,
+) -> Result<usize, Unrestored> {
     let depot = Depot::open(dir.join(CHUNKS))?;
-    let mut lost = 0_usize;
-    for (namespace, states) in shards {
-        let find = |name: ChunkName| Ok(held.get(namespace, name.as_bytes())?.and_then(Chunk::new));
-        let carried = bodies::carried(states, find, |chunk| depot.hold(namespace, chunk)).await;
-        let missed = carried.map_err(|error| Unrestored::Bodies(namespace, error))?;
-        lost = lost.saturating_add(missed);
-    }
-    Ok(lost)
+    let gathered = bodies::gathered(backup, source, &depot).await;
+    gathered.map_err(|(namespace, error)| Unrestored::Bodies(namespace, error))
 }
 
 /// The moments `archive` gives back, in words, and those its

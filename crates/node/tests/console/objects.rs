@@ -185,6 +185,59 @@ fn a_node_keeps_objects_in_a_namespace_s3_clients_reach() {
 }
 
 #[test]
+fn a_backup_holds_the_large_objects() {
+    let (old, new, bare, backups) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (mut first, addr) = keeping(old.path(), &[]);
+    // Its body lies in chunks beside the shard.
+    let long = "typst ".repeat(4000);
+    let mut put = String::new();
+    assert!(
+        first.rounds_until("keep", |_| {
+            put = s3(&addr, ("PUT", "/notes/long.typ"), SECRET, &long);
+            put.starts_with("HTTP/1.1 200 ")
+        }),
+        "{put}"
+    );
+    let backup = backups.path().join("monday");
+    let named = backup.to_str().unwrap();
+    let written = first.ask(&format!("backup {named}"), 1);
+    assert!(written.starts_with("ok: "), "{written}");
+    assert!(written.ends_with(named), "nothing missing: {written}");
+    let removed = s3(&addr, ("DELETE", "/notes/long.typ"), SECRET, "");
+    assert!(removed.starts_with("HTTP/1.1 204 "), "{removed}");
+    assert!(first.quit().is_empty(), "nothing more");
+
+    let (mut second, again) = answering(new.path(), &["--restore", named]);
+    let mut got = String::new();
+    assert!(
+        second.rounds_until("keep", |_| {
+            got = s3(&again, ("GET", "/notes/long.typ"), SECRET, "");
+            got.starts_with("HTTP/1.1 200 ")
+        }),
+        "{got:.200}"
+    );
+    assert!(got.ends_with(&long), "{got:.200}");
+    assert!(second.quit().is_empty(), "nothing lost, nothing more");
+
+    // One written before backups held them says what it lacks.
+    std::fs::remove_dir_all(backup.join("chunks")).unwrap();
+    let args = ["--id", "1", "--listen", "127.0.0.1:0", "--restore", named];
+    let third = Console::start(&args, bare.path());
+    let lacking = third.read(1);
+    assert!(lacking.ends_with("which the backup lacks"), "{lacking}");
+    assert!(
+        !backup.join("chunks").exists(),
+        "the backup stays as it was"
+    );
+    assert!(third.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
     let (buckets, old, new) = (
         tempfile::tempdir().unwrap(),

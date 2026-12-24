@@ -2,14 +2,16 @@
 //! name them: finding again those a restored state names.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io;
 use std::ops::Bound;
 use std::time::UNIX_EPOCH;
 
-use oleaph_client::{Chunk, ChunkName};
-use oleaph_objects::{Catalog, Failed, Found, Marking, Put, Refused, Store, When};
-use oleaph_raft::Broken;
-use oleaph_storage::{KvStateOn, Medium};
+use oleaph_client::{Chunk, ChunkName, Shards};
+use oleaph_objects::{Catalog, Depot, Failed, Found, Keys, Marking, Put, Refused, Store, When};
+use oleaph_raft::{Backup, Broken, Held};
+use oleaph_shard::NamespaceId;
+use oleaph_storage::{KvState, KvStateOn, Medium};
 
 /// The folder of a node's directory that keeps the chunks beside its
 /// replicas.
@@ -22,6 +24,9 @@ pub enum Uncarried {
     /// The records of the objects cannot be read.
     #[error(transparent)]
     Catalog(#[from] Refused),
+    /// The nodes that keep a chunk cannot be asked for it.
+    #[error(transparent)]
+    Unasked(#[from] Failed),
     /// The archive cannot be read.
     #[error(transparent)]
     Archive(#[from] Broken),
@@ -30,23 +35,122 @@ pub enum Uncarried {
     Io(#[from] io::Error),
 }
 
-/// Has `keep` keep each chunk that the objects in `states`, the shards of one
-/// namespace, lie in and `find` finds: how many it does not.
+/// Where chunks are to be found.
+pub trait Source {
+    /// The chunk `name` of `namespace`, which an object whose key is `at` is
+    /// of, if it is there.
+    fn chunk(
+        &self,
+        namespace: NamespaceId,
+        at: &[u8],
+        name: ChunkName,
+    ) -> impl Future<Output = Result<Option<Chunk>, Uncarried>> + Send;
+}
+
+/// An archive's.
+impl Source for Held {
+    async fn chunk(
+        &self,
+        namespace: NamespaceId,
+        _at: &[u8],
+        name: ChunkName,
+    ) -> Result<Option<Chunk>, Uncarried> {
+        Ok(self.get(namespace, name.as_bytes())?.and_then(Chunk::new))
+    }
+}
+
+/// Those in a directory.
+impl Source for Depot {
+    async fn chunk(
+        &self,
+        namespace: NamespaceId,
+        _at: &[u8],
+        name: ChunkName,
+    ) -> Result<Option<Chunk>, Uncarried> {
+        Ok(Self::chunk(self, namespace, name)?)
+    }
+}
+
+/// None, where there is no source.
+impl<T: Source + Sync> Source for Option<T> {
+    async fn chunk(
+        &self,
+        namespace: NamespaceId,
+        at: &[u8],
+        name: ChunkName,
+    ) -> Result<Option<Chunk>, Uncarried> {
+        match self {
+            Some(source) => source.chunk(namespace, at, name).await,
+            None => Ok(None),
+        }
+    }
+}
+
+/// Those the nodes of a cluster keep, asked through a client.
+#[derive(Debug)]
+pub struct Asked<S>(S);
+
+impl<S> Asked<S> {
+    /// Those `client` reaches.
+    pub const fn through(client: S) -> Self {
+        Self(client)
+    }
+}
+
+impl<S: Shards + Sync> Source for Asked<S> {
+    async fn chunk(
+        &self,
+        namespace: NamespaceId,
+        at: &[u8],
+        name: ChunkName,
+    ) -> Result<Option<Chunk>, Uncarried> {
+        Ok(Keys::of(&self.0, namespace).chunk(at, name).await?)
+    }
+}
+
+/// Keeps in `depot` each chunk that the objects of `backup` lie in and
+/// `source` has: how many it does not.
+///
+/// # Errors
+///
+/// As [`carried`], with the namespace whose objects or chunks they are.
+pub async fn gathered(
+    backup: &Backup,
+    source: &(impl Source + Sync),
+    depot: &Depot,
+) -> Result<usize, (NamespaceId, Uncarried)> {
+    let mut shards = BTreeMap::<NamespaceId, Vec<&KvState>>::new();
+    for state in backup.shards() {
+        let namespace = state.shard().namespace();
+        shards.entry(namespace).or_default().push(state.kv());
+    }
+    let mut lost = 0_usize;
+    for (namespace, states) in shards {
+        let carried = carried((namespace, states), source, (namespace, depot)).await;
+        let missed = carried.map_err(|error| (namespace, error))?;
+        lost = lost.saturating_add(missed);
+    }
+    Ok(lost)
+}
+
+/// Keeps in `depot`, under the namespace `under`, each chunk that the
+/// objects in `states`, the shards of `namespace`, lie in and `source` has:
+/// how many it does not.
 ///
 /// # Errors
 ///
 /// When the objects or a chunk cannot be read, or one not kept.
 pub async fn carried<M: Medium>(
-    states: Vec<&KvStateOn<M>>,
-    find: impl Fn(ChunkName) -> Result<Option<Chunk>, Uncarried>,
-    keep: impl Fn(&Chunk) -> io::Result<()>,
+    (namespace, states): (NamespaceId, Vec<&KvStateOn<M>>),
+    source: &(impl Source + Sync),
+    (under, depot): (NamespaceId, &Depot),
 ) -> Result<usize, Uncarried> {
     let catalog = Catalog::new(Still(states));
     let marks = Marking::of(&catalog).mark(UNIX_EPOCH).await?;
     let mut lost = 0_usize;
-    for (name, _) in marks.iter() {
-        match find(name)? {
-            Some(chunk) => keep(&chunk)?,
+    for (name, at) in marks.iter() {
+        match source.chunk(namespace, at, name).await? {
+            Some(chunk) => depot.hold(under, &chunk)?,
             None => lost = lost.saturating_add(1),
         }
     }

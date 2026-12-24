@@ -1065,19 +1065,18 @@ async fn restored(settings: &Settings, me: &Peer) -> Result<Vec<String>, NodeErr
     {
         return Err(NodeError::Archived);
     }
-    match settings.start() {
-        Start::Restore(from) => restore::backup(from, dir, node, me)?,
+    let (lost, from) = match settings.start() {
+        Start::Restore(from) => (restore::backup(from, dir, node, me).await?, "backup"),
         Start::Rewind(from, at) => {
             let lost = restore::rewound(&from.open()?, *at, dir, node, me).await?;
-            if let Some(lost) = NonZeroUsize::new(lost) {
-                return Ok(vec![format!(
-                    "restored but for {lost} chunks of large objects, which the archive lacks"
-                )]);
-            }
+            (lost, "archive")
         }
-        Start::Wait | Start::Found => {}
-    }
-    Ok(Vec::new())
+        Start::Wait | Start::Found => return Ok(Vec::new()),
+    };
+    let lost = NonZeroUsize::new(lost).map(|lost| {
+        format!("restored but for {lost} chunks of large objects, which the {from} lacks")
+    });
+    Ok(lost.into_iter().collect())
 }
 
 /// Proofs of what the registry `shard` follows lists for it that
