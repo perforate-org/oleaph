@@ -99,11 +99,7 @@ pub trait Keyspace: Sync {
 
     /// The time since the Unix epoch that `TIME` replies: the clock of
     /// the machine, unless the keyspace runs where its shard applies.
-    fn time(&self) -> Duration {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-    }
+    fn time(&self) -> Duration;
 }
 
 /// A namespace of the shards `S` reaches.
@@ -206,11 +202,66 @@ impl<S: Shards> Keyspace for Namespaced<S> {
             .map(Interpreted::into_bytes)
     }
 
+    fn time(&self) -> Duration {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+    }
+
     fn shard(&self, key: &[u8]) -> Option<ShardId> {
         self.shards.locate(self.namespace, key)
     }
 
     fn cluster(&self) -> Option<Arc<Cluster>> {
         self.topology.as_ref().map(|topology| topology.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use oleaph_client::{Call, Reply, Shards};
+    use oleaph_meta::Assurance;
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Deadline, TxnId};
+
+    use super::{Keyspace as _, Namespaced};
+
+    /// No shards.
+    struct Nowhere;
+
+    impl Shards for Nowhere {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            None
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+            None
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::new(0)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn a_namespace_tells_the_time_of_the_machine() {
+        // In November 2023, which every machine's clock is past.
+        let past = Duration::from_secs(1_700_000_000);
+        let time = Namespaced::new(Nowhere, NamespaceId::DEFAULT).time();
+        assert!(time > past, "{time:?}");
     }
 }

@@ -1291,6 +1291,26 @@ fn a_sleeping_disk_wakes_once_its_period_is_up() {
     drop(jobs);
 }
 
+#[test]
+fn a_sleeping_disk_woken_for_no_reason_sleeps_on() {
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (slept, woke) = mpsc::channel();
+    let _sleeper = std::thread::spawn(move || {
+        queue.here();
+        std::thread::current().unpark();
+        let _told = slept.send(queue.sleeping(PATIENCE).map(|job| job.restarts()));
+    });
+    assert_eq!(
+        woke.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "its period is not up"
+    );
+    assert!(disk.pace(super::Syncs::EachWrite).is_ok());
+    assert_eq!(woke.recv_timeout(PATIENCE), Ok(Ok(false)), "for a job");
+    drop(disk);
+}
+
 /// Whether the job `wake` queues on a disk wakes its thread, which then
 /// takes it without sleeping on.
 fn wakes(wake: impl FnOnce(&mut Disk)) -> bool {
@@ -1337,21 +1357,21 @@ fn a_sleeping_disk_wakes_for_a_change_of_protection() {
 fn a_sleeping_disk_wakes_once_the_replica_lets_it_go() {
     let (jobs, queue) = disk::way();
     let (ready, named) = mpsc::channel();
-    let sleeper = std::thread::spawn(move || {
+    let (slept, woke) = mpsc::channel();
+    let _sleeper = std::thread::spawn(move || {
         queue.here();
         ready.send(()).unwrap();
-        let slept = queue.sleeping(PATIENCE).map(|job| job.restarts());
-        (slept, queue.wakes())
+        let period = PATIENCE.saturating_mul(10);
+        let woken = queue.sleeping(period).map(|job| job.restarts());
+        let _told = slept.send((woken, queue.wakes()));
     });
     named.recv_timeout(PATIENCE).unwrap();
     drop(Disk::Thread(Some(jobs)));
-    let (slept, wakes) = sleeper.join().unwrap();
     assert_eq!(
-        slept,
-        Err(mpsc::RecvTimeoutError::Disconnected),
-        "it learns the way is gone"
+        woke.recv_timeout(PATIENCE),
+        Ok((Err(mpsc::RecvTimeoutError::Disconnected), 1)),
+        "woken once to learn the way is gone, not sleeping it out"
     );
-    assert_eq!(wakes, 1, "woken to learn it, not sleeping it out");
 }
 
 #[test]
@@ -1684,6 +1704,33 @@ fn a_loose_disk_syncs_a_write_nobody_waits_for_once_its_period_is_up() {
         "its period up, it syncs what nobody woke it for"
     );
     drop(disk);
+}
+
+#[test]
+fn a_loose_disk_owes_writes_nobody_waits_for_until_it_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (heard, synced) = mpsc::channel();
+    let _thread = std::thread::spawn(move || disk::sync(journal, queue, &Heard(Mutex::new(heard))));
+    let hour = super::Syncs::Every(Duration::from_secs(3600));
+    for before in [0, 1].map(Index::new) {
+        let entry = Entry::new(Term::new(1), Payload::Command(b"loose".to_vec()));
+        let write = Write::new(WriteId::first(), before, vec![entry]);
+        assert!(disk.pace(hour).is_ok());
+        assert!(disk.write(None, None, (Vec::new(), vec![write])).is_ok());
+        // Wakes the disk's thread to take the write, and waits for no sync.
+        assert!(disk.pace(hour).is_ok());
+        assert_eq!(
+            synced.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "an hour is not up"
+        );
+    }
+    drop(disk);
+    assert_eq!(synced.recv_timeout(PATIENCE), Ok(WriteId::first()));
+    assert!(synced.recv_timeout(PATIENCE).is_err(), "both at once");
 }
 
 #[test]
