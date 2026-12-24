@@ -872,7 +872,8 @@ impl<H: Host> Replica<H> {
             return;
         }
         // The first that comes to the desk from here on draws again.
-        let signed = self.desk.sign(self.host.caller(), &inner.member.shard());
+        let (shard, callers) = (inner.member.shard(), inner.member.callers());
+        let signed = self.desk.sign(self.host.caller(), &shard, callers);
         if good && !signed.is_empty() {
             self.give(inner, signed);
         }
@@ -991,10 +992,10 @@ impl<H: Host> Replica<H> {
     /// block and writes it down, and is the same work for one command as
     /// for many.
     fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
+        let foresight = self.intake.foresight();
+        let command = foresight.abridged(command, self.host.now());
         let given = Given::new(command.clone());
         let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
-        let foresight = self.intake.foresight();
-        let _good = foresight.order(&command, self.host.now());
         match self.intake.put(Handed::new(command, given, waiter)) {
             Charge::First => self.take_in(&mut self.inner.lock()),
             // Who put the first is yet to take them all in.

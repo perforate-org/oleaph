@@ -39,6 +39,7 @@ use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Endorsement, Passing, Vouchers};
 use crate::order::Order;
+use crate::order::callers::{Callers, Unknown};
 use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
 use crate::view::Epoch;
@@ -189,6 +190,8 @@ pub struct Ledger {
     /// What it keeps for the apps the shard has installed, beside their
     /// keys.
     apps: Apps,
+    /// The chains of keys its writers sent lately.
+    callers: Callers,
     /// The tree over the keys and receipts, which names the state after
     /// every block.
     tree: StateTree,
@@ -261,6 +264,7 @@ impl Ledger {
             receipts: Receipts::new(),
             imports: Imports::default(),
             apps: Apps::default(),
+            callers: Callers::default(),
             height: Height::ZERO,
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
@@ -348,6 +352,11 @@ impl Ledger {
         }
     }
 
+    /// The chains of keys its writers sent lately.
+    pub(crate) const fn callers(&self) -> &Callers {
+        &self.callers
+    }
+
     /// What it checks callers' chains with.
     pub(crate) const fn trusted(&self) -> &Trust {
         &self.trust
@@ -420,7 +429,7 @@ impl Ledger {
     ///
     /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
-        let ((state, receipts, imports, apps, terms, _annals), kept, held) =
+        let ((state, receipts, imports, apps, terms, _annals, callers), kept, held) =
             stored.decode().map_err(undecodable)?;
         Ok(Self {
             tree: StateTree::planted(&state, (&receipts, &imports), apps.all_came_to())
@@ -429,6 +438,7 @@ impl Ledger {
             receipts,
             imports,
             apps,
+            callers,
             terms,
             height: held.height(),
             origin: self.origin.taken(),
@@ -621,6 +631,7 @@ impl Ledger {
             &mut self.apps,
             &self.terms,
             annals,
+            &self.callers,
         );
         let mut pieces = leading(own, start, self.kept)?;
         for chunk in checkpoint::cut(&self.state) {
@@ -726,7 +737,7 @@ impl Ledger {
         let mut keys = self.state.kv().medium().clone();
         let newest = Version::new(u64::MAX);
         let changed = keys.mend(haul.parts(), newest).map_err(Fault::from)?;
-        let ((shard, receipts, imports, apps, terms, _annals), kept) =
+        let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
             decode(haul.framed(), keys).map_err(undecodable)?;
         let mut touched = Touched::default();
         for key in changed {
@@ -749,6 +760,7 @@ impl Ledger {
         self.receipts = receipts;
         self.imports = imports;
         self.apps = apps;
+        self.callers = callers;
         self.terms = terms;
         self.height = height;
         self.origin = self.origin.taken();
@@ -838,6 +850,7 @@ impl Ledger {
             &self.apps,
             &self.terms,
             &annals,
+            &self.callers,
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
         let leaves = super::states::leaves(&self.state);
@@ -1047,7 +1060,11 @@ impl Ledger {
     fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Result<Settled, Fault> {
         // Grounds that do not decode ground nothing.
         let grounded = |grounds: &[u8]| Grounds::decode(grounds).unwrap_or_default();
-        let (signed, grounds) = match Order::decode(order) {
+        let whole = match self.callers.whole(order) {
+            Ok(whole) => whole,
+            Err(Unknown) => return Ok(Settled::Forged(Forgery::Unknown)),
+        };
+        let (signed, grounds) = match Order::decode(&whole) {
             Ok(Order::Command(signed)) => (signed, Grounds::default()),
             Ok(Order::Grounded(signed, grounds)) => (signed, grounded(&grounds)),
             Ok(Order::Import(signed, grounds)) => {
@@ -1094,10 +1111,14 @@ impl Ledger {
     /// as of a command each: its signature is checked once for them all,
     /// and a forgery forges them all.
     fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Result<Settled, Fault> {
+        let chain = batch.chain();
         let ingresses = match batch.verified(self.state.shard(), time, &self.trust) {
             Ok(ingresses) => ingresses,
             Err(forgery) => return Ok(Settled::Forged(forgery)),
         };
+        if let Some(first) = ingresses.first() {
+            self.heard(first.sender(), &chain);
+        }
         let settled = ingresses.into_iter().map(|ingress| {
             self.fresh(ingress)
                 .and_then(|ingress| self.written(ingress))
@@ -1111,11 +1132,20 @@ impl Ledger {
 
     /// The ingress `signed` carries, if it speaks for its sender, comes in
     /// time, for the first time; or what became of it.
-    fn admit(&self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
+    fn admit(&mut self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
         if let Err(forgery) = signed.verify(self.state.shard(), time, &self.trust) {
             return Err(Box::new(Settled::Forged(forgery)));
         }
+        self.heard(signed.ingress().sender(), &signed.chain());
         self.fresh(signed.into_ingress())
+    }
+
+    /// Keeps `chain`, the keys that showed they speak for `sender`, for
+    /// members to abridge its next orders, if it is a writer.
+    fn heard(&mut self, sender: Principal, chain: &[u8]) {
+        if self.writers.admit(sender) == Admit::Writer {
+            self.callers.hear(chain, self.receipts.now());
+        }
     }
 
     /// `ingress`, if it comes in time, for the first time; or what became

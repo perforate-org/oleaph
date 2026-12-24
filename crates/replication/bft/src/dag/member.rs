@@ -44,6 +44,7 @@ use super::{
 use crate::attest::Attesting;
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{ChangeCertificate, Vouchers};
+use crate::order::callers::Callers;
 use crate::order::{IngressId, Order};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
@@ -432,6 +433,11 @@ impl Member {
     /// What it checks its callers' chains of delegations with.
     pub(crate) const fn trust(&self) -> &oleaph_crypto::Trust {
         self.ledger.trusted()
+    }
+
+    /// The chains of keys its ledger's writers sent lately.
+    pub(crate) const fn callers(&self) -> &Callers {
+        self.ledger.callers()
     }
 
     /// The shard its ledger is of.

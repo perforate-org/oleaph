@@ -15,7 +15,8 @@
 //! then the clock and which chunks hold the receipts of its recent
 //! ingress, then the open imports, then the shard's terms; the chunks of
 //! the receipts follow, then one of each parcel the imports staged, in
-//! the order they list them, then what is kept for the apps, then the head
+//! the order they list them, then what is kept for the apps, then the
+//! chains of its callers, then the head
 //! of the shard's state and its graph's pages ([`crate::checkpoint::cut`]).
 //! The root of a certified checkpoint names the chunks and the keys.
 //!
@@ -44,6 +45,7 @@ use super::receipts::Receipts;
 use super::rules::apps::Apps;
 use super::terms::Terms;
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
+use crate::order::callers::Callers;
 use crate::replica::Annals;
 use crate::wire::{put_count, read_count};
 
@@ -58,7 +60,8 @@ const KEYS: &str = "keys";
 
 /// What a replica keeps of its state at a checkpoint: the shard's state,
 /// the receipts of its recent ingress, its open imports, what it
-/// keeps for its apps, its terms and the turns of its leaders on record.
+/// keeps for its apps, its terms, the turns of its leaders on record and
+/// its callers' chains.
 #[cfg(test)]
 pub(crate) type Parts<'kept> = (
     &'kept FieldedShard,
@@ -67,13 +70,22 @@ pub(crate) type Parts<'kept> = (
     &'kept Apps,
     &'kept Terms,
     &'kept Annals,
+    &'kept Callers,
 );
 
 /// What a replica keeps of its state at a checkpoint, as [`decode`]
 /// reads it back: the shard's state, the receipts of its recent ingress,
 /// its open imports, what it keeps for its apps, its terms and the turns of
 /// its leaders on record.
-pub(crate) type Kept = (FieldedShard, Receipts, Imports, Apps, Terms, Annals);
+pub(crate) type Kept = (
+    FieldedShard,
+    Receipts,
+    Imports,
+    Apps,
+    Terms,
+    Annals,
+    Callers,
+);
 
 /// The keys of a state at a checkpoint, as they are to be kept.
 #[derive(Debug, Default)]
@@ -243,7 +255,8 @@ impl Stored {
 
 /// The chunks of a state at a checkpoint before the shard's: the
 /// replica's own, then those of its receipts, then the parcels its
-/// imports staged, then what it keeps for its apps. `start` is where
+/// imports staged, then what it keeps for its apps, then its callers'
+/// chains. `start` is where
 /// the committee's consensus starts again at that height, as it writes
 /// it: none for a consensus that starts from the last block alone.
 ///
@@ -251,7 +264,14 @@ impl Stored {
 ///
 /// When a part does not encode.
 pub(crate) fn leading(
-    (receipts, imports, apps, terms, annals): (&mut Receipts, &Imports, &mut Apps, &Terms, &Annals),
+    (receipts, imports, apps, terms, annals, callers): (
+        &mut Receipts,
+        &Imports,
+        &mut Apps,
+        &Terms,
+        &Annals,
+        &Callers,
+    ),
     start: &[u8],
     kept: Milestone,
 ) -> io::Result<Vec<Piece>> {
@@ -261,12 +281,14 @@ pub(crate) fn leading(
     let rolls = receipts.cut(&mut own)?;
     let parcels = imports.encode(&mut own)?;
     let apps = apps.cut(&mut own)?;
+    let chains = callers.encode(&mut own)?;
     terms.encode(&mut own)?;
     kept.encode(&mut own)?;
     let mut pieces = vec![Piece::fresh(own)];
     pieces.extend(rolls);
     pieces.extend(parcels.into_iter().map(Piece::fresh));
     pieces.extend(apps);
+    pieces.extend(chains.into_iter().map(Piece::fresh));
     Ok(pieces)
 }
 
@@ -279,9 +301,9 @@ pub(crate) fn leading(
 /// When a part does not encode.
 #[cfg(test)]
 pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Result<Vec<u8>> {
-    let (state, receipts, imports, apps, terms, annals) = parts;
+    let (state, receipts, imports, apps, terms, annals, callers) = parts;
     let (mut receipts, mut apps) = (receipts.clone(), apps.clone());
-    let own = (&mut receipts, imports, &mut apps, terms, annals);
+    let own = (&mut receipts, imports, &mut apps, terms, annals, callers);
     let mut chunks: Vec<Vec<u8>> = leading(own, start, kept)?
         .into_iter()
         .map(|piece| match piece {
@@ -319,12 +341,16 @@ pub(crate) fn decode(framed: &[u8], keys: Fielded) -> Result<(Kept, Milestone), 
     let receipts = Receipts::decode(&mut own, &mut chunks)?;
     let imports = Imports::decode(&mut own, &mut chunks)?;
     let apps = Apps::decode(&mut own, &mut chunks)?;
+    let callers = Callers::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
     let kept = Milestone::decode(&mut own)?;
     own.finish()?;
     let head = chunks.next().ok_or(DecodeError::Truncated)?;
     let state = FieldedShard::over(keys, head, chunks)?;
-    Ok(((state, receipts, imports, apps, terms, annals), kept))
+    Ok((
+        (state, receipts, imports, apps, terms, annals, callers),
+        kept,
+    ))
 }
 
 /// The annals that `encoded`, a state framed, holds: they come first, so
@@ -991,6 +1017,7 @@ mod tests {
         Depot, Height, Keeps, Piece, Snapshot, States, Writing, leading, leaves, name, parse,
     };
     use crate::checkpoint::{ChunkHash, Milestone, cut};
+    use crate::order::callers::Callers;
     use crate::replica::terms::Terms;
     use crate::replica::{Annals, Ledger};
 
@@ -1019,6 +1046,7 @@ mod tests {
             &mut apps,
             &terms,
             &Annals::default(),
+            &Callers::default(),
         );
         let mut pieces = leading(own, &[], Milestone::NONE).unwrap();
         pieces.extend(cut(state).map(|chunk| Piece::fresh(chunk.unwrap())));
