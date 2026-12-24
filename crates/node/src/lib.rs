@@ -19,7 +19,7 @@ pub mod metrics;
 pub mod namespace;
 pub mod restore;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::io;
@@ -844,9 +844,6 @@ async fn follow_all(
 /// Has each BFT shard's committee endorse what it should: members to
 /// replace, splits, and the changes, splits and handovers its registry
 /// records.
-///
-/// A shard among `shared` never splits: what it keeps is not for its keys'
-/// order to divide.
 async fn endorse_all(
     store: &Store,
     replicas: &Replicas,
@@ -854,11 +851,12 @@ async fn endorse_all(
     shared: &BTreeMap<ShardId, Keeps>,
 ) {
     let committees = replicas.all();
+    let divided = divisible(committees.keys(), shared);
     for shard in committees.keys() {
         // A member left unreplaced is looked at on the next round.
         drop(endorse::replace(store, &committees, quic, *shard).await);
         // A shard left too large is looked at on the next round.
-        if !shared.contains_key(shard) {
+        if divided.contains(shard) {
             drop(endorse::divide(store, &committees, quic, *shard).await);
         }
         // A registry records the changes it misses on the next round.
@@ -867,6 +865,18 @@ async fn endorse_all(
         drop(record::reshape(store, &committees, quic, *shard).await);
         convey::keep_up(&committees, *shard).await;
     }
+}
+
+/// Those of `shards` that split once they are too large. One among `shared`
+/// never does: what it keeps is not for its keys' order to divide.
+fn divisible<'shards>(
+    shards: impl Iterator<Item = &'shards ShardId>,
+    shared: &BTreeMap<ShardId, Keeps>,
+) -> BTreeSet<ShardId> {
+    shards
+        .filter(|shard| !shared.contains_key(shard))
+        .copied()
+        .collect()
 }
 
 /// Has each of `shared`, the shards many namespaces share and their
@@ -1201,4 +1211,25 @@ fn starting(
         store.inbox().memberships().nodes(),
         origin,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use oleaph_charter::Keeps;
+    use oleaph_shard::ShardId;
+
+    use super::divisible;
+
+    #[test]
+    fn a_shard_splits_unless_namespaces_share_it_or_it_lists_them() {
+        let [ledger, directory, east] = [40, 90, 91].map(ShardId::new);
+        let shared = BTreeMap::from([
+            (directory, Keeps::Directory(BTreeSet::new())),
+            (east, Keeps::Shared(directory)),
+        ]);
+        let divided = divisible([ledger, directory, east].iter(), &shared);
+        assert_eq!(divided, BTreeSet::from([ledger]));
+    }
 }
