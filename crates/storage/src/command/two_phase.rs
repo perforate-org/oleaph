@@ -78,7 +78,8 @@ use oleaph_graph::EdgeIntents;
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::body::Digest;
 use crate::command::install::AppName;
-use crate::command::outcall::message::Took;
+use crate::command::kept::leaving::Leaving;
+use crate::command::outcall::message::Delivery;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
@@ -179,10 +180,7 @@ impl Prepare {
         decided
             || self.transaction().touches(span)
             || vgps.any(|vgp| holds_partition(&spans, vgp))
-            || self
-                .part
-                .took()
-                .is_some_and(|took| span.contains(took.home()))
+            || self.part.leaves().is_some_and(|left| left.touches(span))
             || self.part.gives().is_some_and(|given| given.overlaps(span))
     }
 
@@ -321,14 +319,14 @@ impl Part {
     }
 
     /// Whether `held` holds every key it touches, and the partitions of
-    /// every vertex it read or changes an edge of, and the first key of the
-    /// call whose message it takes.
+    /// every vertex it read or changes an edge of, and the keys that what it
+    /// leaves goes with.
     /// A span it hands on the shard holds, and one it takes it does not.
     pub(crate) fn fits(&self, held: &Spans) -> bool {
         let mut vgps = self.edges.reached();
         let hands = self.hands().is_none_or(|handing| handing.fits(held));
-        let takes = self.took().is_none_or(|took| held.contains(took.home()));
-        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands && takes
+        let leaves = self.leaves().is_none_or(|left| left.fits(held));
+        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands && leaves
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
@@ -340,7 +338,7 @@ impl Part {
             app,
             digest,
             claim: None,
-            took: None,
+            left: Leaving::default(),
         })
     }
 
@@ -352,25 +350,30 @@ impl Part {
             app,
             digest,
             claim: Some(claim),
-            took: None,
+            left: Leaving::default(),
         })
     }
 
-    /// The part, of a call of an app that took the message it delivers, as
-    /// the shard of the call's first key holds it: it notes `took` as the
-    /// part commits, whatever else the call did there. A part of no app's
-    /// call takes none.
+    /// The part, of a call of an app, that leaves `left` on its shard as it
+    /// commits, whatever else the call did there. A part of no app's call
+    /// leaves nothing.
     #[must_use]
-    pub fn taking(mut self, took: Took) -> Self {
+    pub fn leaving(mut self, left: Leaving) -> Self {
         if let Some(author) = &mut self.by {
-            author.took = Some(took);
+            author.left = left;
         }
         self
     }
 
-    /// The message it takes, if it takes one.
-    pub(crate) fn took(&self) -> Option<&Took> {
-        self.writer()?.took.as_ref()
+    /// What it leaves on its shard besides what it writes, if a call of an
+    /// app wrote it.
+    pub(crate) fn leaves(&self) -> Option<&Leaving> {
+        self.writer().map(Author::leaves)
+    }
+
+    /// The delivery of the message it takes, if it takes one.
+    pub(crate) fn delivers(&self) -> Option<Delivery> {
+        self.leaves()?.delivers()
     }
 
     fn written_by(self, author: Author) -> Self {
@@ -417,7 +420,7 @@ impl Part {
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and its digest, or a 2, the same
     /// and the digest of the claim the shard found it from, each followed
-    /// by a 0, or a 1 and the message it takes, as [`Took`] encodes it,
+    /// by what it leaves, as [`Leaving::encode`] writes it,
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
     /// for none, or as [`Handing::encode`] writes it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -429,7 +432,7 @@ impl Part {
                 app,
                 digest,
                 claim,
-                took,
+                left,
             }) => {
                 out.push(if claim.is_some() { 2 } else { 1 });
                 app.encode(out)?;
@@ -437,7 +440,7 @@ impl Part {
                 if let Some(ClaimDigest(claim)) = claim {
                     out.extend_from_slice(claim);
                 }
-                Took::put(took.as_ref(), out)?;
+                left.encode(out)?;
             }
         }
         let edges = self.edges.encode(out).map_err(io::Error::other);
@@ -457,13 +460,14 @@ impl Part {
             0 => part,
             1 => {
                 let app = AppName::decode(reader)?;
-                part.by(app, Digest::decode(reader)?).read_taking(reader)?
+                part.by(app, Digest::decode(reader)?)
+                    .leaving(Leaving::decode(reader)?)
             }
             2 => {
                 let app = AppName::decode(reader)?;
                 let digest = Digest::decode(reader)?;
                 part.claimed(app, digest, ClaimDigest(reader.read()?))
-                    .read_taking(reader)?
+                    .leaving(Leaving::decode(reader)?)
             }
             _ => return Err(DecodeError::Invalid),
         };
@@ -473,26 +477,16 @@ impl Part {
             way => Ok(part.handing(Handing::decode(way, reader)?)),
         }
     }
-
-    /// The part with the message it takes, if `reader` has one next.
-    fn read_taking(self, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let took = Took::read(reader)?;
-        Ok(match took {
-            Some(took) => self.taking(took),
-            None => self,
-        })
-    }
 }
 
 /// The app whose call wrote a part, at the version it ran, the claim a
-/// shard found that from, if it did, and the message the part takes, if it
-/// takes one.
+/// shard found that from, if it did, and what the part leaves on its shard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     app: AppName,
     digest: Digest,
     claim: Option<ClaimDigest>,
-    took: Option<Took>,
+    left: Leaving,
 }
 
 impl Author {
@@ -506,6 +500,11 @@ impl Author {
     #[must_use]
     pub const fn digest(&self) -> Digest {
         self.digest
+    }
+
+    /// What its call leaves on the shard besides what the part writes.
+    pub(crate) const fn leaves(&self) -> &Leaving {
+        &self.left
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-query"
-description = "Queries over a namespace's graph and keys: the names its labels and properties go by"
+description = "Queries of a namespace: its names, and GQL over its graph on whichever shards hold it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,31 +11,26 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-futures-util.workspace = true
 lara-graph.workspace = true
-leaph-gql.workspace = true
-leaph-gql-eval.workspace = true
-leaph-gql-planner.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
-oleaph-data.workspace = true
+oleaph-gql.workspace = true
 oleaph-graph.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
-serde = { workspace = true, features = ["derive"], optional = true }
-serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [features]
 # Queries and their answers as JSON, as an HTTP client writes and reads them.
-json = ["dep:serde", "dep:serde_json"]
+json = ["oleaph-gql/json"]
 
 [dev-dependencies]
+futures-util.workspace = true
+oleaph-data.workspace = true
 oleaph-raft.workspace = true
 oleaph-sdk.workspace = true
 oleaph-sim.workspace = true
 openraft-rt-sim.workspace = true
-proptest.workspace = true
 
 [lints]
 workspace = true

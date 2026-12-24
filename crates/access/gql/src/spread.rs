@@ -1,0 +1,270 @@
+//! Carrying out a plan where the graph is: rows go to the parts of it that
+//! hold what they want next, and come back only when no part can take them
+//! on.
+
+pub(crate) mod asked;
+pub(crate) mod fragment;
+pub(crate) mod list;
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::future::Future;
+use std::marker::PhantomData;
+
+use futures_util::future::BoxFuture;
+use lara_graph::NodeLabel;
+use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
+
+use crate::plan::Step;
+use crate::row::Row;
+use crate::run::graph::Graph;
+use crate::run::wanted::{Kept, Wanted};
+use crate::run::{Broken, Run, Within, within_bounds};
+use crate::spread::asked::Asked;
+use crate::spread::fragment::{Apart, Carried, Fragment, Placed, Standing, advance};
+use crate::spread::list::Place;
+
+/// A graph in parts, each of which can carry out part of a query.
+pub trait Parted: Graph {
+    /// Has each part take the rows of `fragment` that want it
+    /// ([`Fragment::divided`], [`Going::go`](crate::Going::go)), all as of the moment
+    /// that the graph is read as of, and puts together where they came to.
+    fn carry(
+        &self,
+        fragment: Fragment,
+    ) -> impl Future<Output = Result<Carried, Self::Error>> + Send;
+}
+
+/// A part of a graph that holds nothing of it: a row goes on in it for as
+/// long as it reads nothing, and then says what it wants.
+struct Nowhere<E>(PhantomData<fn() -> E>);
+
+/// Nothing, or where the first of `wanted` is.
+fn nothing<T, E>(mut wanted: impl Iterator<Item = Vgp>) -> Result<Vec<T>, Apart<E>> {
+    wanted
+        .next()
+        .map_or_else(|| Ok(Vec::new()), |vgp| Err(Apart::Elsewhere(vgp)))
+}
+
+impl<E: Error + Send> Graph for Nowhere<E> {
+    type Error = Apart<E>;
+
+    async fn read<A: Ask + Send + Sync>(
+        &self,
+        asks: &[A],
+    ) -> Result<Vec<Result<A::Found, Refusal>>, Apart<E>> {
+        nothing(asks.iter().map(|ask| ask.read().vgp()))
+    }
+
+    async fn records(&self, vertices: &[GlobalVertexId]) -> Result<Vec<Option<Vec<u8>>>, Apart<E>> {
+        nothing(vertices.iter().map(|vertex| vertex.vgp()))
+    }
+
+    async fn vertices(&self, _label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Apart<E>> {
+        Err(Apart::Everywhere)
+    }
+}
+
+/// A query whose rows go where the graph is.
+#[derive(Debug)]
+pub(crate) struct Spread<'s, G> {
+    graph: &'s G,
+    asked: &'s Asked,
+}
+
+impl<'s, G: Parted> Spread<'s, G> {
+    /// The query `asked` of `graph`.
+    pub(crate) const fn new(graph: &'s G, asked: &'s Asked) -> Self {
+        Self { graph, asked }
+    }
+
+    /// What the rows `began` come to after `steps`, those of the query in
+    /// `list`, in the graph, which `run` reads.
+    pub(crate) fn steps<'a>(
+        &'a self,
+        run: &'a mut Run<'_, G>,
+        list: Place,
+        steps: &'a [Step],
+        began: Vec<Row>,
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
+        Box::pin(async move {
+            let trip = Trip {
+                spread: self,
+                list,
+                steps,
+            };
+            trip.all(run, began).await
+        })
+    }
+}
+
+/// A step of a query whose rows go where the graph is.
+struct Inside<'s, G> {
+    spread: &'s Spread<'s, G>,
+    /// The list it is in, and its place there.
+    list: &'s Place,
+    at: u32,
+}
+
+impl<G: Parted> Within<G> for Inside<'_, G> {
+    fn steps<'a>(
+        &'a self,
+        run: &'a mut Run<'_, G>,
+        nth: u32,
+        steps: &'a [Step],
+        began: Vec<Row>,
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
+        let list = self.list.within(self.at, nth);
+        self.spread.steps(run, list, steps, began)
+    }
+}
+
+/// Rows by what they wait for.
+#[derive(Default)]
+struct Sorted {
+    done: Vec<Row>,
+    wanting: Vec<(Vgp, Placed)>,
+    /// Those that want the whole graph, by the step they are at.
+    whole: BTreeMap<u32, Vec<Row>>,
+    left: Vec<Placed>,
+}
+
+impl Sorted {
+    fn add(&mut self, carried: Carried) {
+        for (standing, placed) in carried.into_rows() {
+            match standing {
+                Standing::Done => self.done.push(placed.row),
+                Standing::Wanting(vgp) => self.wanting.push((vgp, placed)),
+                Standing::Whole => self.whole.entry(placed.step).or_default().push(placed.row),
+                Standing::Left => self.left.push(placed),
+            }
+        }
+    }
+}
+
+/// A list of steps, those that rows take each by itself taken wherever the
+/// graph is.
+struct Trip<'t, G> {
+    spread: &'t Spread<'t, G>,
+    list: Place,
+    steps: &'t [Step],
+}
+
+impl<G: Parted> Trip<'_, G> {
+    /// What the rows `began` come to after all of the steps.
+    async fn all(
+        &self,
+        run: &mut Run<'_, G>,
+        began: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let mut rows = began.clone();
+        let mut at = 0_usize;
+        let mut is_sorted = false;
+        while let Some(step) = self.steps.get(at) {
+            // Rows lose their order on their way through the parts, and
+            // that of new ones may be the answer's.
+            let is_kept = is_sorted && step.keeps_order();
+            let alone = if is_kept { 0 } else { self.alone(at) };
+            rows = if alone == 0 {
+                self.here(run, at, rows, &began).await?
+            } else {
+                self.go(run, at, rows).await?
+            };
+            is_sorted = is_kept || matches!(step, Step::Sort(_));
+            at = at.saturating_add(alone.max(1));
+        }
+        Ok(rows)
+    }
+
+    /// How many steps from `at` on rows take each by itself.
+    fn alone(&self, at: usize) -> usize {
+        let ahead = self.steps.iter().skip(at);
+        ahead.take_while(|step| step.is_by_row()).count()
+    }
+
+    /// What `rows` come to from step `at` on, up to the first that wants
+    /// them all.
+    async fn go(
+        &self,
+        run: &mut Run<'_, G>,
+        at: usize,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let first = number(at);
+        let rows = rows.into_iter();
+        let mut ahead: Vec<_> = rows.map(|row| Placed::new(first, row)).collect();
+        let after = self.steps.get(at.saturating_add(self.alone(at))..);
+        let wanted = Wanted::by(after.unwrap_or_default());
+        let mut at_once = wanted.at_once();
+        let mut done = Kept::new(wanted);
+        while let [_, ..] = ahead.as_slice() {
+            if done.is_met() {
+                break;
+            }
+            let mut sorted = Sorted::default();
+            let nowhere = Nowhere(PhantomData);
+            let here = advance(&nowhere, self.steps, ahead);
+            sorted.add(here.await.map_err(Broken::Unread)?);
+            let mut wanting = std::mem::take(&mut sorted.wanting);
+            sorted.wanting = wanting.split_off(at_once.get().min(wanting.len()));
+            if !wanting.is_empty() {
+                at_once = at_once.saturating_add(at_once.get());
+                sorted.add(self.carry(wanting).await?);
+            }
+            done.add(sorted.done)?;
+            ahead = sorted.left;
+            ahead.extend(sorted.wanting.into_iter().map(|(_, placed)| placed));
+            for (step, torn) in sorted.whole {
+                let next = step.saturating_add(1);
+                let place = usize::try_from(step).unwrap_or(usize::MAX);
+                let found = self.here(run, place, torn, &[]).await?.into_iter();
+                ahead.extend(found.map(|row| Placed::new(next, row)));
+            }
+            ahead = within_bounds(ahead)?;
+        }
+        Ok(done.finish())
+    }
+
+    /// Where the parts of the graph take `wanting`: some of them further,
+    /// or they would be sent for good.
+    async fn carry(&self, wanting: Vec<(Vgp, Placed)>) -> Result<Carried, Broken<G::Error>> {
+        let fragment = Fragment::new(self.spread.asked.clone(), self.list.clone(), wanting);
+        let sent = fragment.mark();
+        let carried = self
+            .spread
+            .graph
+            .carry(fragment)
+            .await
+            .map_err(Broken::Unread)?;
+        if carried.mark() == Some(sent) {
+            Err(Broken::Lost)
+        } else {
+            Ok(carried)
+        }
+    }
+
+    /// What `rows` come to after step `at`, of a query that began with
+    /// `began`: the graph is read from here, but by the steps within it.
+    async fn here(
+        &self,
+        run: &mut Run<'_, G>,
+        at: usize,
+        rows: Vec<Row>,
+        began: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let Some(step) = self.steps.get(at) else {
+            return Ok(rows);
+        };
+        let inside = Inside {
+            spread: self.spread,
+            list: &self.list,
+            at: number(at),
+        };
+        within_bounds(run.step(step, rows, began, &inside).await?)
+    }
+}
+
+/// The number of the step `at`, as rows on their way have it.
+fn number(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
+}

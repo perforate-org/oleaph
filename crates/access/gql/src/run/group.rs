@@ -1,0 +1,335 @@
+//! Rows that are alike: groups of them, sets, and what is made of a group.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::{Hash, Hasher};
+use std::iter::successors;
+use std::num::NonZeroU64;
+
+use leaph_gql::Value;
+use leaph_gql::ast::SetOp;
+use leaph_gql::hash_value_for_join;
+use leaph_gql_eval::aggregate::{Accumulator, Duplicates, Operands};
+
+use super::eval::Sight;
+use super::fault::Fault;
+use crate::plan::expr::{Expr, Fold};
+use crate::plan::{Repeats, Slot};
+use crate::row::Row;
+
+/// Values that rows are told apart by: NULL is like NULL.
+#[derive(Debug, Clone, PartialEq)]
+struct Key(Vec<Value>);
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for value in &self.0 {
+            hash_value_for_join(value, state);
+        }
+    }
+}
+
+impl Key {
+    /// What `row` holds in `slots`.
+    fn of(slots: &[Slot], row: &Row) -> Self {
+        Self(slots.iter().map(|slot| row.get(*slot).clone()).collect())
+    }
+}
+
+/// Rows by a key, the groups in the order that the first of each came.
+#[derive(Debug, Default)]
+pub(super) struct Groups {
+    places: HashMap<Key, usize>,
+    groups: Vec<Vec<Row>>,
+}
+
+impl Groups {
+    /// `rows` by what they hold in `slots`.
+    pub(super) fn of(slots: &[Slot], rows: Vec<Row>) -> Self {
+        let mut groups = Self::default();
+        for row in rows {
+            groups.add(Key::of(slots, &row), row);
+        }
+        groups
+    }
+
+    /// Adds `row` to the group of `key`.
+    fn add(&mut self, key: Key, row: Row) {
+        let next = self.groups.len();
+        let place = *self.places.entry(key).or_insert(next);
+        match self.groups.get_mut(place) {
+            Some(group) => group.push(row),
+            None => self.groups.push(vec![row]),
+        }
+    }
+
+    /// The first row of each group.
+    pub(super) fn firsts(self) -> Vec<Row> {
+        let firsts = self.groups.into_iter();
+        firsts
+            .filter_map(|group| group.into_iter().next())
+            .collect()
+    }
+
+    /// The rows that hold what `row` does in `slots`.
+    fn like(&self, slots: &[Slot], row: &Row) -> &[Row] {
+        let place = self.places.get(&Key::of(slots, row));
+        let group = place.and_then(|place| self.groups.get(*place));
+        group.map_or(&[], Vec::as_slice)
+    }
+
+    /// Takes one row like `row` out, if there is one.
+    fn take(&mut self, slots: &[Slot], row: &Row) -> Option<Row> {
+        let place = self.places.get(&Key::of(slots, row))?;
+        self.groups.get_mut(*place)?.pop()
+    }
+}
+
+/// `rows` and `others`, which hold the same `slots`, put together as `how`
+/// says.
+pub(super) fn combine(how: SetOp, slots: &[Slot], rows: Vec<Row>, others: Vec<Row>) -> Vec<Row> {
+    let distinct = |all| Groups::of(slots, all).firsts();
+    match how {
+        SetOp::UnionAll => rows.into_iter().chain(others).collect(),
+        SetOp::Union | SetOp::UnionDistinct => distinct(rows.into_iter().chain(others).collect()),
+        SetOp::ExceptAll => {
+            let mut others = Groups::of(slots, others);
+            let is_left = |row: &Row| others.take(slots, row).is_none();
+            rows.into_iter().filter(is_left).collect()
+        }
+        SetOp::IntersectAll => {
+            let mut others = Groups::of(slots, others);
+            let is_both = |row: &Row| others.take(slots, row).is_some();
+            rows.into_iter().filter(is_both).collect()
+        }
+        SetOp::Except | SetOp::ExceptDistinct => {
+            let others = Groups::of(slots, others);
+            let rows = distinct(rows).into_iter();
+            rows.filter(|row| others.like(slots, row).is_empty())
+                .collect()
+        }
+        SetOp::Intersect | SetOp::IntersectDistinct => {
+            let others = Groups::of(slots, others);
+            let rows = distinct(rows).into_iter();
+            rows.filter(|row| !others.like(slots, row).is_empty())
+                .collect()
+        }
+        SetOp::Otherwise => {
+            if rows.is_empty() {
+                others
+            } else {
+                rows
+            }
+        }
+    }
+}
+
+/// How many rows `row` stands for, as it has in `slot`: itself, if it says
+/// nothing.
+fn times(slot: Slot, row: &Row) -> NonZeroU64 {
+    let times = if let Value::Uint64(times) = row.get(slot) {
+        NonZeroU64::new(*times)
+    } else {
+        None
+    };
+    times.unwrap_or(NonZeroU64::MIN)
+}
+
+/// How many rows `folds` hold of `rows` to make something of, those that
+/// one of these stands for each by itself.
+pub(super) fn held(folds: &[(Slot, Fold)], slot: Slot, rows: &[Row]) -> Result<usize, Fault> {
+    for (_, fold) in folds {
+        if accumulator(fold)?.holds_every_row() {
+            let all = rows.iter().map(|row| times(slot, row).get());
+            let all = all.fold(0, u64::saturating_add);
+            return Ok(usize::try_from(all).unwrap_or(usize::MAX));
+        }
+    }
+    Ok(rows.len())
+}
+
+/// What `fold` makes of no rows yet.
+fn accumulator(fold: &Fold) -> Result<Accumulator, Fault> {
+    let duplicates = match fold.repeats {
+        Repeats::Kept => Duplicates::Keep,
+        Repeats::Dropped => Duplicates::Drop,
+    };
+    Ok(Accumulator::new(fold.function, duplicates, Vec::new())?)
+}
+
+/// Rows of a few places, those alike as one.
+#[derive(Debug)]
+pub(crate) struct Alike {
+    of: Vec<Slot>,
+    /// Where a row has how many it stands for; `None` when nobody asks.
+    times: Option<Slot>,
+    places: HashMap<Key, usize>,
+    rows: Vec<(Row, NonZeroU64)>,
+}
+
+impl Alike {
+    /// None yet, of rows of what the places `of` hold.
+    pub(crate) fn new(of: &[Slot], times: Option<Slot>) -> Self {
+        Self {
+            of: of.to_vec(),
+            times,
+            places: HashMap::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    /// `rows` of what the places `of` hold, those alike as one.
+    pub(super) fn all(of: &[Slot], times: Option<Slot>, rows: &[Row]) -> Vec<Row> {
+        let mut alike = Self::new(of, times);
+        for row in rows {
+            alike.add(row);
+        }
+        alike.into_rows()
+    }
+
+    /// How many rows there are.
+    pub(crate) const fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Adds what `row` holds in the places.
+    pub(crate) fn add(&mut self, row: &Row) {
+        let more = self.times.map_or(NonZeroU64::MIN, |slot| times(slot, row));
+        let key = Key::of(&self.of, row);
+        let next = self.rows.len();
+        match self.places.entry(key) {
+            Entry::Occupied(place) => {
+                if let Some((_, held)) = self.rows.get_mut(*place.get()) {
+                    *held = held.saturating_add(more.get());
+                }
+            }
+            Entry::Vacant(place) => {
+                let held = self.of.iter().copied().zip(place.key().0.iter().cloned());
+                self.rows.push((Row::of(held), more));
+                let _place = place.insert(next);
+            }
+        }
+    }
+
+    /// The rows, in the order that the first of each came.
+    pub(crate) fn into_rows(self) -> Vec<Row> {
+        let rows = self.rows.into_iter();
+        rows.map(|(row, held)| match self.times {
+            Some(slot) => row.with(slot, Value::Uint64(held.get())),
+            None => row,
+        })
+        .collect()
+    }
+}
+
+/// One of those of `rows` that are alike, with how many they are in `slot`.
+pub(super) fn counted(slot: Slot, rows: &[Row]) -> Vec<Row> {
+    let most = rows.iter().map(Row::places).max().unwrap_or_default();
+    let places = successors(Some(Slot::FIRST), |place| Some(place.next()));
+    let of: Vec<_> = places.take(most).filter(|place| *place != slot).collect();
+    Alike::all(&of, Some(slot), rows)
+}
+
+/// The first of each group of `rows`, which `by` tells apart, and what
+/// `folds` make of the group. A row counts as many times as it has in
+/// `slot`.
+pub(super) fn fold(
+    sight: &Sight<'_>,
+    by: &[Expr],
+    folds: &[(Slot, Fold)],
+    slot: Slot,
+    rows: &[Row],
+) -> Result<Vec<Row>, Fault> {
+    let mut groups = Groups::default();
+    for row in rows {
+        let key = by.iter().map(|key| sight.eval(key, row));
+        groups.add(Key(key.collect::<Result<_, _>>()?), row.clone());
+    }
+    let mut groups = groups.groups;
+    // All rows are one group where nothing tells them apart, even none.
+    if by.is_empty() && groups.is_empty() {
+        groups.push(Vec::new());
+    }
+    let folded = groups.into_iter().map(|group| {
+        let mut out = group.first().cloned().unwrap_or_default();
+        for (place, fold) in folds {
+            out.put(*place, fold_group(sight, fold, slot, &group)?);
+        }
+        out.put(slot, Value::Null);
+        Ok(out)
+    });
+    folded.collect()
+}
+
+/// What `fold` makes of `group`, whose rows have in `slot` how many they
+/// are.
+fn fold_group(sight: &Sight<'_>, fold: &Fold, slot: Slot, group: &[Row]) -> Result<Value, Fault> {
+    let mut folded = accumulator(fold)?;
+    for row in group {
+        if sight.all(fold.filter.as_slice(), row)? {
+            folded.update_times(&Operand { sight, fold, row }, times(slot, row))?;
+        }
+    }
+    Ok(folded.finish()?)
+}
+
+/// What one row gives to a fold.
+struct Operand<'a> {
+    sight: &'a Sight<'a>,
+    fold: &'a Fold,
+    row: &'a Row,
+}
+
+impl Operand<'_> {
+    /// What `expr` is, NULL when it is not there.
+    fn eval(&self, expr: Option<&Expr>) -> Result<Value, Fault> {
+        expr.map_or(Ok(Value::Null), |expr| self.sight.eval(expr, self.row))
+    }
+}
+
+impl Operands for Operand<'_> {
+    type Error = Fault;
+
+    fn value(&self) -> Result<Value, Fault> {
+        self.eval(self.fold.value.as_ref())
+    }
+
+    fn fraction(&self) -> Result<Value, Fault> {
+        self.eval(self.fold.fraction.as_ref())
+    }
+
+    fn sort_keys(&self) -> Result<Vec<Value>, Fault> {
+        Ok(vec![])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{BuildHasher as _, RandomState};
+
+    use leaph_gql::Value;
+
+    use super::{Alike, Key};
+    use crate::plan::Slot;
+    use crate::row::Row;
+
+    #[test]
+    fn keys_that_differ_are_told_apart_by_their_hash() {
+        let state = RandomState::new();
+        let hash = |value| state.hash_one(Key(vec![Value::Int64(1), value]));
+        assert_eq!(hash(Value::Int64(2)), hash(Value::Int64(2)));
+        assert_ne!(hash(Value::Int64(2)), hash(Value::Int64(3)));
+    }
+
+    #[test]
+    fn rows_alike_count_as_the_one_that_is_held() {
+        let mut alike = Alike::new(&[Slot::FIRST], None);
+        let held = [1, 2, 1, 3].map(|value| {
+            alike.add(&Row::of([(Slot::FIRST, Value::Int64(value))]));
+            alike.len()
+        });
+        assert_eq!(held, [1, 2, 2, 3]);
+    }
+}

@@ -3,18 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use leaph_gql::ast::{Statement, StatementBlock};
-use leaph_gql::{GqlError, Value, parser, validate};
-use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use oleaph_client::{Shards, Snapshot};
+use oleaph_client::Shards;
+use oleaph_gql::{Answer, Answered, Catalog, Parsed, Query, Unfit, Value};
 use oleaph_shard::NamespaceId;
 
-use crate::answer::{self, Answer, Named};
-use crate::catalog::Catalog;
 use crate::catalogs::{Catalogs, Error};
-use crate::lower::{self, Refused};
-use crate::plan::Plan;
-use crate::run::{Broken, Row, Run};
+use oleaph_client::Moment;
 
 /// How often a query is begun again, at a new moment, when a shard no
 /// longer knows the one it was asked for.
@@ -50,19 +44,16 @@ pub struct Queries<'shards, S> {
     known: Arc<Known>,
 }
 
+/// Why a query could not be carried out, the client's errors among it.
+pub type Broken = oleaph_gql::Broken<oleaph_client::Error>;
+
 /// Why a query has no answer.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unanswered {
-    /// It is no GQL.
+    /// It cannot be asked.
     #[error(transparent)]
-    Invalid(#[from] GqlError),
-    /// There is no plan for it.
-    #[error(transparent)]
-    Unplanned(#[from] PlannerError),
-    /// It is more than a query, or asks for what is not supported yet.
-    #[error(transparent)]
-    Refused(#[from] Refused),
+    Unfit(#[from] Unfit),
     /// The names of the namespace could not be read.
     #[error(transparent)]
     Catalog(#[from] Error),
@@ -100,40 +91,39 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let physical = plan(text)?;
+        let parsed = Parsed::of(text)?;
         let mut catalog = self.known.get(namespace);
-        let mut lowered = lower::lower(&physical, &catalog, parameters)?;
-        if !lowered.unknown.is_empty() {
+        let mut query = Query::new(&parsed, &catalog, parameters)?;
+        if !query.unknown().is_empty() {
             catalog = self.catalog(namespace).await?;
-            lowered = lower::lower(&physical, &catalog, parameters)?;
+            query = Query::new(&parsed, &catalog, parameters)?;
         }
-        drop(physical);
+        drop(parsed);
         for _ in 1..TRIES {
-            match self.run(namespace, &lowered.plan, &catalog).await {
-                Err(Unanswered::Broken(Broken::Client(oleaph_client::Error::Unsettled(_)))) => {}
+            match self.run(namespace, &query, &catalog).await {
+                Err(Unanswered::Broken(Broken::Unread(oleaph_client::Error::Unsettled(_)))) => {}
                 answered => return answered,
             }
         }
-        self.run(namespace, &lowered.plan, &catalog).await
+        self.run(namespace, &query, &catalog).await
     }
 
-    /// The answer of `namespace` to `plan` as it is now, by the names in
+    /// The answer of `namespace` to `query` as it is now, by the names in
     /// `catalog` or a newer one.
     async fn run(
         &self,
         namespace: NamespaceId,
-        plan: &Plan,
+        query: &Query,
         catalog: &Catalog,
     ) -> Result<Answer, Unanswered> {
-        let graph = Snapshot::now(self.shards, namespace);
-        let mut run = Run::new(&graph);
-        let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
-        match answer::answer(&mut run, &plan.columns, &rows, catalog).await? {
-            Named::All(answer) => Ok(answer),
-            Named::Some(_) => {
+        let graph = Moment::now(self.shards, namespace);
+        let mut found = query.spread(&graph).await?;
+        match found.answer(catalog).await? {
+            Answered::Named(answer) => Ok(answer),
+            Answered::Numbered(_) => {
                 let newer = self.catalog(namespace).await?;
-                match answer::answer(&mut run, &plan.columns, &rows, &newer).await? {
-                    Named::All(answer) | Named::Some(answer) => Ok(answer),
+                match found.answer(&newer).await? {
+                    Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
                 }
             }
         }
@@ -147,45 +137,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     }
 }
 
-/// The planner's plan of `text`.
-fn plan(text: &str) -> Result<PhysicalPlan, Unanswered> {
-    let program = parser::parse(text)?;
-    validate::validate(&program)?;
-    let refuse = |what: &str| Refused::Unsupported(what.to_owned());
-    if !program.session_activity.is_empty() {
-        return Err(refuse("a change of the session").into());
-    }
-    let body = match program.transaction_activity {
-        Some(activity) if activity.start.is_some() || activity.end.is_some() => {
-            return Err(refuse("a transaction of several queries").into());
-        }
-        Some(activity) => activity.body,
-        None => None,
-    };
-    let block = body.ok_or_else(|| refuse("an empty query"))?;
-    if is_set_after_next(&block) {
-        return Err(refuse("a set operation after NEXT").into());
-    }
-    Ok(build_block_plan(&block, None)?)
-}
-
-/// Whether `block` puts results together after a `NEXT`: the planner does
-/// not say which rows the second of them begins with.
-fn is_set_after_next(block: &StatementBlock) -> bool {
-    block
-        .next
-        .iter()
-        .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use oleaph_gql::{Catalog, Named};
     use oleaph_shard::NamespaceId;
 
     use super::Known;
-    use crate::catalog::{Catalog, Named};
 
     #[test]
     fn a_catalog_is_known_once_it_was_read() {

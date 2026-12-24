@@ -19,7 +19,7 @@ use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline, Span};
 
 use crate::proved;
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, answer_as_of, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -280,7 +280,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Err(why) => Reply::Failed(why.to_string()),
         },
         // A client moves the shard's clock on itself, with a write it signs.
-        Call::AsOf(asked) => asked.answer(replica).await,
+        Call::AsOf(asked) => answer_as_of(replica, &asked).await,
         other @ (Call::Begin
         | Call::Get { .. }
         | Call::Latest(_)

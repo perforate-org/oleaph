@@ -25,7 +25,8 @@ use oleaph_raft::{
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{
-    AnyMedium, Command, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch,
+    AnyMedium, AppName, Command, Deadline, Digest, Fuel, Install, KvOp, KvStateOn, Restrata, Spans,
+    TxnId, WriteBatch,
 };
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
@@ -155,6 +156,8 @@ pub struct Cluster {
     maps: Mutex<BTreeMap<NamespaceId, ShardMap>>,
     /// How the client thinks each namespace is kept.
     assurances: Mutex<BTreeMap<NamespaceId, Assurance>>,
+    /// The version of each app the client installed, by its digest.
+    installed: Mutex<BTreeMap<AppName, Digest>>,
     /// The replicas of each shard whose namespace takes writes on the
     /// fast path, as the client thinks.
     fast: Mutex<BTreeMap<ShardId, BTreeSet<NodeId>>>,
@@ -211,6 +214,7 @@ impl Cluster {
             up: BTreeMap::new(),
             maps: Mutex::new(BTreeMap::from([(NamespaceId::DEFAULT, ShardMap::new())])),
             assurances: Mutex::new(BTreeMap::from([(NamespaceId::DEFAULT, Assurance::Cft)])),
+            installed: Mutex::default(),
             fast: Mutex::new(BTreeMap::new()),
             fast_writes: Mutex::new(0),
             given_up: Mutex::new(BTreeSet::new()),
@@ -615,6 +619,16 @@ impl Cluster {
             .await
             .ok()?
             .ok()
+    }
+
+    /// Installs the version `body` of `app` on the first shard, before it
+    /// splits: what that came to, as [`Cluster::propose_in`] tells. The
+    /// client knows of the version from then on.
+    pub async fn install(&self, app: AppName, body: Vec<u8>) -> Option<oleaph_storage::Outcome> {
+        let digest = Digest::component(&body);
+        let _was = self.installed.lock().insert(app.clone(), digest);
+        let install = Command::Install(Install::App { app, body });
+        self.propose_in(ShardId::FIRST, install).await
     }
 
     /// Proposes `command` to the leader of `shard`, as a node's chores
@@ -1446,6 +1460,13 @@ impl Shards for Cluster {
     /// As the registry the client last read has it.
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
         self.assurances.lock().get(&namespace).copied()
+    }
+
+    /// As the client installed it: the shards' apps burn what they may by
+    /// default.
+    fn installed(&self, _namespace: NamespaceId, app: &AppName) -> Option<(Digest, Fuel)> {
+        let digest = *self.installed.lock().get(app)?;
+        Some((digest, Fuel::DEFAULT))
     }
 
     async fn refresh(&self) -> Vec<Shard> {
