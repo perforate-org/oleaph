@@ -506,11 +506,12 @@ fn read_ids(reader: &mut Reader<'_>) -> Result<Vec<FieldId>, DecodeError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HEAD, Mark, Pack as _};
+    use super::{HEAD, Mark, Pack as _, Weigh as _, Weight};
 
     #[test]
     fn a_mark_takes_no_more_than_its_key() {
         assert_eq!(Mark.pack(), Some(([0; HEAD], [].as_slice())));
         assert_eq!(Mark::unpack(([0; HEAD], &[])), Mark);
+        assert_eq!(Mark.weight(b"key"), Weight::new(1, 0), "one key");
     }
 }
