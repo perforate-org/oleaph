@@ -1363,16 +1363,34 @@ fn members_prove_what_their_apps_send_away_and_hand_them_the_replies() {
         assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
         cluster.carry();
     }
-    let turns = (1..=4).map(|node| cluster.replica(node).letters().first().unwrap().turn());
-    assert_eq!(turns.filter(|turn| *turn == Turn::Now).count(), 1);
+    let goes_first = |among: &Cluster, node: u64| {
+        let letters = among.replica(node).letters();
+        letters.first().unwrap().turn() == Turn::Now
+    };
+    let firsts = (1..=4).filter(|node| goes_first(&cluster, *node));
+    assert_eq!(firsts.count(), 1);
     for _ in 0..4 {
         cluster.beat();
     }
-    let replica = cluster.replica(2);
+    // Once the one whose turn it is falls silent, it is another's.
+    let first = (1..=4).find(|node| goes_first(&cluster, *node)).unwrap();
+    cluster.cut(&[first]);
+    let others: Vec<u64> = (1..=4).filter(|node| *node != first).collect();
+    for nonce in 3..9 {
+        let bytes = Write::Kv(WriteBatch::new().put("a", "1")).encode().unwrap();
+        let bytes = bytes.payload().to_vec();
+        let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(EXPIRY, nonce, bytes));
+        let _ran = cluster.finish(cluster.replica(others[0]).offer(signed));
+    }
+    let now = others.iter().filter(|node| goes_first(&cluster, **node));
+    assert_eq!(now.count(), 1);
+    cluster.cut(&[]);
+    let replica = cluster.replica(others[0]);
     let letter = replica.letters().remove(0);
-    let sent = replica.sent(letter.id()).unwrap();
     let unknown = OutcallId::new(Version::new(9), 0);
-    assert_eq!(replica.sent(unknown), None, "nobody sent it");
+    assert_eq!(replica.sent([unknown].into()), None, "nobody sent it");
+    let (vouched_for, sent) = replica.sent([letter.id(), unknown].into()).unwrap();
+    assert_eq!(vouched_for, [letter.id()].into(), "of those it shows");
 
     let there = ShardState::new(side(HALF, 2), KvState::default());
     let sender = Setting::Peer(ShardId::new(1), vouchers());
@@ -1381,12 +1399,12 @@ fn members_prove_what_their_apps_send_away_and_hand_them_the_replies() {
     let _installed = apply(&mut there, Order::Command(installing).encode());
     let taken = apply(&mut there, Order::Carry(sent).encode());
     assert_eq!(taken, Settled::Carried);
-    let claim = Claim::Taken(letter.message());
+    let claim = Claim::Taken([letter.message()].into());
     let reply = vouched(&there, 2, there.prove(&claim).unwrap());
 
     assert_eq!(cluster.read(1, "app/shop/count"), None, "it waits");
     cluster
-        .finish(replica.hand(letter.message(), reply.clone()))
+        .finish(replica.hand([letter.message()].into(), reply.clone()))
         .unwrap();
     cluster.carry();
     for node in 1..=4 {
@@ -1396,7 +1414,7 @@ fn members_prove_what_their_apps_send_away_and_hand_them_the_replies() {
     }
     // What proves nothing goes in no block.
     let height = replica.height();
-    let again = poll_once(replica.hand(letter.message(), reply));
+    let again = poll_once(replica.hand([letter.message()].into(), reply));
     assert!(again.unwrap_err().to_string().contains("awaits"));
     assert!(poll_once(replica.carry(vec![9])).is_err());
     assert_eq!(replica.height(), height);

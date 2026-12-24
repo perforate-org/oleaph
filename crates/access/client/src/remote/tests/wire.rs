@@ -110,8 +110,11 @@ fn bytes() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn deliver() -> impl Strategy<Value = Call> {
-    (any::<[u8; 20]>(), bytes())
-        .prop_map(|(id, proof)| Call::Deliver(oleaph_storage::MessageId::new(id), proof))
+    let ids = proptest::collection::btree_set(any::<[u8; 20]>(), 0..4);
+    (ids, bytes()).prop_map(|(ids, proof)| {
+        let ids = ids.into_iter().map(oleaph_storage::MessageId::new);
+        Call::Deliver(ids.collect(), proof)
+    })
 }
 
 fn txn() -> impl Strategy<Value = Call> {

@@ -14,7 +14,9 @@
 //!
 //! A message is carried by one member first, as its shards take it on
 //! proof, whoever brings it; the others hold back, each [`STEP`] longer than
-//! the one before it, for no longer than [`HOLDS`]. So is a
+//! the one before it, for no longer than [`HOLDS`]. The ones that go to one
+//! shard go there in one [`Bag`], as a proof is mostly the word of its shard's
+//! committee, whatever number of messages it shows. So is a
 //! handler whose keys lie on several shards: they take no answer or message
 //! for it but the one its shard keeps.
 
@@ -23,12 +25,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::{Due, Letter, Turn};
-use oleaph_client::{Client, Direct, Error};
+use oleaph_client::{Client, Direct, Error, Shards};
 use oleaph_consensus::Replicated as _;
 use oleaph_http::Sender;
 use oleaph_net::{BftReplica, Near, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Call, Deadline, Interpreted, OutcallId, Outcalled, Request, Response};
+
+use super::Flight;
 
 /// How long a member that is not among the first to send a request waits
 /// for those that are, in milliseconds.
@@ -101,29 +105,83 @@ pub(super) async fn fetch(
     drop(replica.answer(&outcalled).await);
 }
 
-/// Carries `letter`, which an app of `replica`'s shard sent, to the shard
-/// of its keys with `client`, and what it came to there back. A letter that
-/// did not get there and back is carried again on a later look.
-pub(super) async fn carry(client: &Client<Near, Wall>, replica: &BftReplica, letter: &Letter) {
-    // Too few members vouch for the height it was sent at yet.
-    let Some(proof) = replica.sent(letter.id()) else {
-        return;
-    };
-    let to = (replica.shard().namespace(), letter.home());
-    if let Some(came) = client.deliver(to, letter.message(), proof).await
-        && replica.hand(letter.message(), came).await.is_ok()
-    {
-        return;
+/// The messages of the BFT shards here that are to go now, by the shard they
+/// come from and the one that holds their keys.
+#[derive(Debug, Default)]
+pub(super) struct Bags(BTreeMap<(ShardId, Option<ShardId>), (Arc<BftReplica>, Bag)>);
+
+/// Messages of one shard to carry to another together.
+type Bag = Vec<(Letter, Flight)>;
+
+impl Bags {
+    /// Adds `letter`, which an app of `replica`'s shard sent, to those for the
+    /// shard that holds its keys as far as `shards` know.
+    pub(super) fn add(
+        &mut self,
+        shards: &impl Shards,
+        replica: &Arc<BftReplica>,
+        letter: (Letter, Flight),
+    ) {
+        let from = replica.shard();
+        let to = shards.locate(from.namespace(), letter.0.home());
+        let new = || (Arc::clone(replica), Bag::new());
+        let (_, bag) = self.0.entry((from.id(), to)).or_insert_with(new);
+        bag.push(letter);
     }
-    tokio::time::sleep(AGAIN).await;
+
+    /// Starts carrying each bag with `client`, no more than one proof shows
+    /// at a time.
+    pub(super) fn send(self, client: &Arc<Client<Near, Wall>>) {
+        for (replica, mut bag) in self.0.into_values() {
+            while !bag.is_empty() {
+                let rest = bag.split_off(bag.len().min(Letter::MOST));
+                let (client, replica) = (Arc::clone(client), Arc::clone(&replica));
+                drop(tokio::spawn(carry(client, replica, bag)));
+                bag = rest;
+            }
+        }
+    }
+}
+
+/// Carries the messages of `bag`, which apps of `replica`'s shard sent, to
+/// the shard of their keys with `client`, and what they came to there back.
+/// Each lands once it did, and the others go again together. When none of
+/// them got there and back, they are carried again on a later look.
+async fn carry(client: Arc<Client<Near, Wall>>, replica: Arc<BftReplica>, mut bag: Bag) {
+    while let Some((first, _)) = bag.first() {
+        let to = (replica.shard().namespace(), first.home().to_vec());
+        let Some((vouched, proof)) = replica.sent(bag.iter().map(|(each, _)| each.id()).collect())
+        else {
+            // Too few members vouch for the height they were sent at yet.
+            return;
+        };
+        // So it is with the others: they land here.
+        bag.retain(|(letter, _)| vouched.contains(&letter.id()));
+        let ids = bag.iter().map(|(letter, _)| letter.message()).collect();
+        let Some(came) = client.deliver((to.0, &to.1), &ids, proof).await else {
+            break;
+        };
+        let shown = came.clone();
+        if replica.hand(ids, came).await.is_err() {
+            break;
+        }
+        let before = bag.len();
+        bag.retain(|(letter, _)| !shown.claims_taken(letter.message()));
+        if bag.len() == before {
+            break;
+        }
+    }
+    if !bag.is_empty() {
+        tokio::time::sleep(AGAIN).await;
+    }
 }
 
 /// Runs `handler`, which an app of a shard of `namespace` has take an answer or
 /// a message, across the shards its keys lie on with `client`. One that did not run is
 /// run again on a later look, while the shard owes it that.
-pub(super) async fn run(client: &Client<Near, Wall>, namespace: NamespaceId, handler: &Call) {
+pub(super) async fn run(client: Arc<Client<Near, Wall>>, namespace: NamespaceId, handler: Call) {
     let _learned = client.learn().await;
-    let ran = Direct::new(client).run_call(namespace, handler).await;
+    let ran = Direct::new(&*client).run_call(namespace, &handler).await;
     tokio::time::sleep(pause(&ran)).await;
 }
 

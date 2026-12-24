@@ -5,6 +5,7 @@
 //! It knows the ingress's id, so it asks the committee what became of that
 //! ingress and believes what enough members say alike, as it does a read.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -17,7 +18,9 @@ use oleaph_bft::{
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
-use oleaph_storage::{Abort, Command, Deadline, KvStateOn, Span, Unreadable, Unsettled, Version};
+use oleaph_storage::{
+    Abort, Command, Deadline, KvStateOn, MessageId, Span, Unreadable, Unsettled, Version,
+};
 
 use crate::proved;
 use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
@@ -381,8 +384,7 @@ fn listed<H: Host>(replica: &Replica<H>, spans: &[Span]) -> Reply {
 /// It proves a [`Call::Txn`] once its committee vouches for a state that
 /// shows the transaction as far as the call asks: until then it waits, as
 /// long as the caller lets it ([`patience`]). So it does with what the
-/// message of a [`Call::Deliver`] came to, which it has the shard take
-/// first, unless it did before.
+/// messages of a [`Call::Deliver`] came to ([`brought`]).
 async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
     let Some(claim) = claim(call) else {
         return Reply::Uncertified;
@@ -393,13 +395,8 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             progress.is_reached_at(standing.map(|standing| standing.stage()))
         };
         once(replica, &claim, shows).await
-    } else if let Call::Deliver(id, proof) = call {
-        let shows = |shown: &Certified| shown.claims_taken(*id);
-        match replica.certify(&claim).filter(shows) {
-            Some(taken) => Some(taken),
-            None if replica.carry(proof.clone()).await.is_err() => None,
-            None => once(replica, &claim, shows).await,
-        }
+    } else if let Call::Deliver(ids, proof) = call {
+        brought(replica, &claim, (ids, proof)).await
     } else {
         replica.certify(&claim)
     };
@@ -410,6 +407,35 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             Some(Reply::Certified(bytes))
         })
         .unwrap_or(Reply::Uncertified)
+}
+
+/// The proof of `claim`, of what the messages `ids` came to, which
+/// `replica`'s shard takes on `proof` first, unless it took them all before.
+///
+/// It waits for those that came to something as the shard took them, and
+/// for no other: one whose handler runs across shards, or that the shard
+/// would not take yet, is not to hold up the rest. When none did, it waits for
+/// the first that does.
+async fn brought<H: Host>(
+    replica: &Replica<H>,
+    claim: &Claim,
+    (ids, proof): (&BTreeSet<MessageId>, &[u8]),
+) -> Option<Certified> {
+    let every = |shown: &Certified| ids.iter().all(|id| shown.claims_taken(*id));
+    if let Some(known) = replica.certify(claim).filter(every) {
+        return Some(known);
+    }
+    let carried = replica.carry(proof.to_vec()).await;
+    let took = replica.took(ids);
+    if !took.is_empty() {
+        let shows = |shown: &Certified| took.iter().all(|id| shown.claims_taken(*id));
+        once(replica, claim, shows).await
+    } else if carried.is_ok() {
+        let any = |shown: &Certified| ids.iter().any(|id| shown.claims_taken(*id));
+        once(replica, claim, any).await
+    } else {
+        None
+    }
 }
 
 /// The proof of `claim` once `replica`'s committee vouches for a state it

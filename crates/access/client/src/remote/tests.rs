@@ -1206,7 +1206,7 @@ fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
     );
     let message = oleaph_storage::MessageId::new([1; 20]);
     assert!(matches!(
-        ask(&replica, Call::Deliver(message, Vec::new())),
+        ask(&replica, Call::Deliver([message].into(), Vec::new())),
         Reply::Failed(_)
     ));
 }

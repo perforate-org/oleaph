@@ -570,6 +570,12 @@ impl<M: Medium> KvStateOn<M> {
     pub fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.procedures.outbox()
     }
+
+    /// The outcall `id`, if the shard awaits an answer to it.
+    #[must_use]
+    pub fn awaited(&self, id: OutcallId) -> Option<&Sent> {
+        self.procedures.awaited(id)
+    }
 }
 
 /// The bytes each app's space holds among `keys`, whose newest version is

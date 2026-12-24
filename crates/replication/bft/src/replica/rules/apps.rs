@@ -30,9 +30,10 @@ use self::handlers::Handlers;
 pub use self::handlers::{Due, Handler};
 pub use self::letters::Letter;
 use self::letters::Letters;
-pub(crate) use self::letters::{Brought, Carried, Incoming, replied};
+pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, replied};
 pub use self::posts::Posted;
 use self::posts::Posts;
+pub(crate) use self::sitting::Sitting;
 
 mod answers;
 mod bodies;
@@ -40,6 +41,7 @@ mod errands;
 mod handlers;
 mod letters;
 mod posts;
+mod sitting;
 
 /// What a ledger keeps for its apps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,19 +104,31 @@ impl Apps {
         self.letters.advance(moment(now))
     }
 
-    /// What `carried`, a [`Carried`] as it encodes, brings the shard, as
-    /// [`Letters::read`].
+    /// What `carried`, a [`Carried`] as it encodes, shows, as
+    /// [`Carried::open`].
+    ///
+    /// # Errors
+    ///
+    /// Why it shows nothing.
+    pub(crate) fn open(
+        (here, terms, _): (&Shard, &Terms, &FieldedState),
+        carried: &[u8],
+    ) -> Result<Vec<Shown>, Disallowed> {
+        let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
+        carried.open((here, terms))
+    }
+
+    /// What `shown` brings the shard, as [`Letters::read`].
     ///
     /// # Errors
     ///
     /// Why it brings nothing.
     pub(crate) fn brought(
         &self,
-        on: (&Shard, &Terms, &FieldedState),
-        carried: &[u8],
+        (here, _, kv): (&Shard, &Terms, &FieldedState),
+        shown: Shown,
     ) -> Result<Brought, Disallowed> {
-        let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
-        let brought = self.letters.read(&carried, on)?;
+        let brought = self.letters.read(shown, (here, kv))?;
         // The handler of one it holds runs across shards.
         let due = match &brought {
             Brought::Reply(reply) => Some(Due::Answer(reply.id())),
@@ -167,7 +181,7 @@ impl Apps {
     pub(crate) fn handlers(
         &self,
         on: (&FieldedState, Deadline),
-        sitting: (NodeId, &Committee),
+        sitting: Sitting<'_>,
     ) -> Vec<Handler> {
         self.handlers.turns(on, sitting)
     }
@@ -249,24 +263,24 @@ impl Apps {
     pub(crate) fn letters(
         &self,
         (shard, terms, kv): (&Shard, &Terms, &FieldedState),
-        sitting: (NodeId, &Committee),
+        sitting: Sitting<'_>,
     ) -> Vec<Letter> {
         let mut letters = letters::letters(kv, (shard, terms), sitting);
         letters.retain(|letter| self.handlers.until(Due::Answer(letter.id())).is_none());
         letters
     }
 
-    /// The requests to the web `member` of `committee` is to send for
-    /// them, and when.
+    /// The requests to the web the member `sitting` is to send for them, and
+    /// when.
     pub(crate) fn requests(
         &self,
         kv: &FieldedState,
-        (member, committee): (NodeId, &Committee),
+        sitting: Sitting<'_>,
     ) -> Vec<(OutcallId, Request, Turn)> {
         answers::requests(kv)
             .filter(|(id, _)| self.handlers.until(Due::Answer(*id)).is_none())
             .filter_map(|(id, request)| {
-                let turn = self.answers.turn(id, member, committee)?;
+                let turn = self.answers.turn(id, sitting)?;
                 Some((id, request, turn))
             })
             .collect()

@@ -18,7 +18,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
             Claim::Receipt(IngressId::new(*ingress), Time::new(*expiry))
         }
         Call::Txn(id, _) => Claim::Txn(*id),
-        Call::Deliver(id, _) => Claim::Taken(*id),
+        Call::Deliver(ids, _) => Claim::Taken(ids.clone()),
         Call::LatestGraph(read) => Claim::Graph(*read),
         Call::Latest(keys) => {
             let [key] = keys.as_slice() else {
@@ -118,6 +118,8 @@ pub(crate) fn told(settled: Settled) -> Status {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use oleaph_bft::{
         Claim, Disallowed, ImportId, IngressId, Lookup, Receipt, Settled, Time, Ungrounded,
         Unimported,
@@ -166,10 +168,10 @@ mod tests {
             Some(Claim::Txn(id)),
             "txn"
         );
-        let message = MessageId::new([6; 20]);
+        let messages = BTreeSet::from([6, 7].map(|byte| MessageId::new([byte; 20])));
         assert_eq!(
-            claim(&Call::Deliver(message, Vec::new())),
-            Some(Claim::Taken(message)),
+            claim(&Call::Deliver(messages.clone(), Vec::new())),
+            Some(Claim::Taken(messages)),
             "message"
         );
         let write = Call::Propose(Command::Kv(WriteBatch::new()));

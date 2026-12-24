@@ -452,8 +452,8 @@ impl StateTree {
         self.prove_one_back(height, &txn_label(id), content)
     }
 
-    /// [`StateTree::prove_sent`] against the tree of `height`, as
-    /// [`StateTree::prove_txn_back`]: unless the message is answered since.
+    /// [`StateTree::prove_sent`] against the tree of `height`, one of the
+    /// last it kept: of those not answered since.
     ///
     /// # Errors
     ///
@@ -462,13 +462,13 @@ impl StateTree {
         &self,
         height: Height,
         kv: &FieldedState,
-        id: OutcallId,
+        ids: &BTreeSet<OutcallId>,
     ) -> Result<Option<Proof>, PagedError> {
-        self.prove_one_back(height, &sent_label(id), sent_content(kv, id))
+        self.prove_each_back(height, sent_leaves(kv, ids))
     }
 
-    /// [`StateTree::prove_taken`] against the tree of `height`, as
-    /// [`StateTree::prove_txn_back`]: unless the message was taken since.
+    /// [`StateTree::prove_taken`] against the tree of `height`, one of the
+    /// last it kept: of those taken by then.
     ///
     /// # Errors
     ///
@@ -476,9 +476,38 @@ impl StateTree {
     pub(crate) fn prove_taken_back(
         &self,
         height: Height,
-        (id, content): (MessageId, Option<Vec<u8>>),
+        came: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Result<Option<Proof>, PagedError> {
-        self.prove_one_back(height, &taken_label(id), content)
+        self.prove_each_back(height, taken_leaves(came))
+    }
+
+    /// A proof of each of `leaves`, by label, that the tree of `height`
+    /// held as well, unless it no longer keeps that tree.
+    ///
+    /// # Errors
+    ///
+    /// When a key beside one cannot be read.
+    fn prove_each_back(
+        &self,
+        height: Height,
+        leaves: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>,
+    ) -> Result<Option<Proof>, PagedError> {
+        let Some(kept) = self.kept(height) else {
+            return Ok(None);
+        };
+        let mut each = BTreeMap::new();
+        for (label, content) in leaves {
+            let range = (Bound::Included(&*label), Bound::Included(&*label));
+            let shown = self.show_back(kept, range, |_| Ok(Some(content.clone())))?;
+            if let Some(shown) = shown.filter(|shown| !shown.contents.is_empty()) {
+                let _none = each.insert(label, shown);
+            }
+        }
+        Ok(Some(Proof {
+            summary: kept.summary.clone(),
+            roots: kept.roots(),
+            shows: Shows::Each(each),
+        }))
     }
 
     /// A proof of the leaf of `label` alone against the tree of `height`,
@@ -744,26 +773,45 @@ impl StateTree {
         self.prove_one((summary, kv), &txn_label(id), content.as_deref())
     }
 
-    /// A proof of the message an app of the shard sent as `id`.
+    /// A proof of the messages the apps of the shard sent as `ids`: those
+    /// that await their replies.
     pub(crate) fn prove_sent(
         &self,
         summary: Summary,
         kv: &FieldedState,
-        id: OutcallId,
+        ids: &BTreeSet<OutcallId>,
     ) -> Result<Proof, PagedError> {
-        let content = sent_content(kv, id);
-        self.prove_one((summary, kv), &sent_label(id), content.as_deref())
+        self.prove_each((summary, kv), sent_leaves(kv, ids))
     }
 
-    /// A proof of what message `id` came to, `content` as its leaf holds
-    /// it.
+    /// A proof of what messages `came` to, each as its leaf holds it.
     pub(crate) fn prove_taken(
         &self,
         summary: Summary,
         kv: &FieldedState,
-        (id, content): (MessageId, Option<&[u8]>),
+        came: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Result<Proof, PagedError> {
-        self.prove_one((summary, kv), &taken_label(id), content)
+        self.prove_each((summary, kv), taken_leaves(came))
+    }
+
+    /// A proof of each of `leaves`, by label, of the state whose keys are
+    /// those of `kv`, with `summary`.
+    fn prove_each(
+        &self,
+        (summary, kv): (Summary, &FieldedState),
+        leaves: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>,
+    ) -> Result<Proof, PagedError> {
+        let mut each = BTreeMap::new();
+        for (label, content) in leaves {
+            let range = (Bound::Included(&*label), Bound::Included(&*label));
+            let shown = self.show(kv, range, |_| Ok(Some(content.clone())))?;
+            let _none = each.insert(label, shown);
+        }
+        Ok(Proof {
+            summary,
+            roots: self.roots(),
+            shows: Shows::Each(each),
+        })
     }
 
     /// A proof of the leaf of `label` alone, which holds `content`, of the
@@ -842,8 +890,21 @@ fn versions_of<'k>(kv: &'k FieldedState, label: &[u8]) -> Result<Option<History<
     label.get(1..).map_or(Ok(None), |key| kv.versions(key))
 }
 
-/// What the leaf of the message sent as `id` holds in `kv`.
-fn sent_content(kv: &FieldedState, id: OutcallId) -> Option<Vec<u8>> {
-    let (_, message) = messages(kv).find(|(sent, _)| *sent == id)?;
-    Some(message_content(message))
+/// The leaves of the messages of `ids` that apps of `kv` sent and await
+/// the replies to: the label and the content of each.
+fn sent_leaves(kv: &FieldedState, ids: &BTreeSet<OutcallId>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let sent = ids.iter().filter_map(|id| {
+        let message = kv.awaited(*id)?.outcall().message()?;
+        Some((sent_label(*id), message_content(message)))
+    });
+    sent.collect()
+}
+
+/// The leaves of what messages `came` to: the label of each, and its
+/// content.
+fn taken_leaves(
+    came: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
+) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
+    let came = came.into_iter();
+    came.map(|(id, content)| (taken_label(id), content))
 }

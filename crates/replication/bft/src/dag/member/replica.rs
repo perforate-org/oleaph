@@ -555,25 +555,46 @@ impl<H: Host> Replica<H> {
         self.inner.lock().member.handlers()
     }
 
-    /// The proof on which the shard of its keys takes the message sent as
-    /// `id` ([`Replica::carry`]), once this shard's committee vouches that an app
-    /// here sent it.
+    /// The proof on which the shard of their keys takes the messages sent as
+    /// `among`, at most [`Letter::MOST`], with those it shows: the ones that this
+    /// shard's committee vouches an app here sent ([`Replica::carry`]), and
+    /// no more than go in a batch together. `None` when it vouches for none of
+    /// them yet.
     #[must_use]
-    pub fn sent(&self, id: OutcallId) -> Option<Vec<u8>> {
-        let certified = self.certify(&Claim::Sent(id))?;
-        let shows = certified.claims_sent(id);
-        let carried = shows.then_some(Carried::Sent(id, certified))?;
-        carried.encode().ok()
+    pub fn sent(&self, among: BTreeSet<OutcallId>) -> Option<(BTreeSet<OutcallId>, Vec<u8>)> {
+        let claim = Claim::Sent(among);
+        let certified = self.certify(&claim)?;
+        let Claim::Sent(mut ids) = claim else {
+            return None;
+        };
+        ids.retain(|id| certified.claims_sent(*id));
+        if ids.is_empty() {
+            return None;
+        }
+        let proof = Carried::Sent(ids.clone(), certified).encode().ok()?;
+        if ids.len() > 1 && proof.len() > SignedBatch::ROOM {
+            let half = ids.len().div_ceil(2);
+            return self.sent(ids.into_iter().take(half).collect());
+        }
+        Some((ids, proof))
     }
 
-    /// Hands the app of the shard that sent message `id` the reply that
-    /// `certified`, from the shard that took it, shows.
+    /// Which of the messages `ids`, sent to apps of the shard, came to
+    /// something here.
+    #[must_use]
+    pub fn took(&self, ids: &BTreeSet<MessageId>) -> BTreeSet<MessageId> {
+        self.inner.lock().member.took(ids)
+    }
+
+    /// Hands the apps of the shard that sent messages `ids` the replies that
+    /// `certified`, from the shard that took them, shows.
     ///
     /// # Errors
     ///
     /// As [`Replica::carry`].
-    pub async fn hand(&self, id: MessageId, certified: Certified) -> Result<()> {
-        let carried = Carried::Taken(id, certified).encode();
+    pub async fn hand(&self, mut ids: BTreeSet<MessageId>, certified: Certified) -> Result<()> {
+        ids.retain(|id| certified.claims_taken(*id));
+        let carried = Carried::Taken(ids, certified).encode();
         let carried = carried.map_err(|error| Error::Failed(error.to_string().into()))?;
         self.carry(carried).await
     }

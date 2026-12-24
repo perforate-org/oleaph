@@ -26,20 +26,18 @@
 //! there, and takes none for it while it does: the shard it goes to would
 //! run one again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, Call, Deadline, Delivery, FieldedState, MessageId, OutcallId, Outcalled, Outcome,
-    Replied, Span, Unanswered,
+    Replied, Sent, Span, Unanswered, Version,
 };
 
 use super::answers::whole;
-use super::{Turn, answers};
-use crate::committee::Committee;
+use super::{Sitting, Turn};
 use crate::replica::certified::Certified;
 use crate::replica::pieces::{Handed, Piece};
 use crate::replica::rules::Disallowed;
@@ -51,13 +49,17 @@ use crate::wire::{put_count, read_count};
 /// it came to, in milliseconds: an hour.
 const KEEPS: u64 = 3_600_000;
 
-/// A proof from one shard that another takes something of an app on.
+/// How many messages, or replies, one proof brings at most.
+pub(crate) const MOST: usize = 64;
+
+/// A proof from one shard that another takes something of its apps on: of
+/// one state, whose certificate is most of it, for several of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Carried {
-    /// That an app of the shard sent this message.
-    Sent(OutcallId, Certified),
-    /// What this message, sent to an app of the shard, came to.
-    Taken(MessageId, Certified),
+    /// That apps of the shard sent these messages.
+    Sent(BTreeSet<OutcallId>, Certified),
+    /// What these messages, sent to apps of the shard, came to.
+    Taken(BTreeSet<MessageId>, Certified),
 }
 
 /// The tag of [`Carried::Sent`].
@@ -66,7 +68,8 @@ const SENT: u8 = 0;
 const TAKEN: u8 = 1;
 
 impl Carried {
-    /// Its bytes: `0 | id` or `1 | id [20]`, then the proof.
+    /// Its bytes: `0 | count u32 | id*` or `1 | count u32 | id [20]*`, the
+    /// ids in order, then the proof.
     ///
     /// # Errors
     ///
@@ -74,16 +77,22 @@ impl Carried {
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         let certified = match self {
-            Self::Sent(id, certified) => {
+            Self::Sent(ids, certified) => {
                 out.push(SENT);
-                let (at, index) = id.parts();
-                out.extend_from_slice(&at.get().to_le_bytes());
-                out.extend_from_slice(&index.to_le_bytes());
+                put_count(&mut out, ids.len())?;
+                for id in ids {
+                    let (at, index) = id.parts();
+                    out.extend_from_slice(&at.get().to_le_bytes());
+                    out.extend_from_slice(&index.to_le_bytes());
+                }
                 certified
             }
-            Self::Taken(id, certified) => {
+            Self::Taken(ids, certified) => {
                 out.push(TAKEN);
-                out.extend_from_slice(id.bytes());
+                put_count(&mut out, ids.len())?;
+                for id in ids {
+                    out.extend_from_slice(id.bytes());
+                }
                 certified
             }
         };
@@ -95,24 +104,97 @@ impl Carried {
     ///
     /// # Errors
     ///
-    /// When `bytes` are nothing it writes.
+    /// When `bytes` are nothing it writes, or are of more than [`MOST`].
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let carried = match reader.read::<u8>()? {
             SENT => {
-                let at = oleaph_storage::Version::new(reader.read()?);
-                let id = OutcallId::new(at, reader.read()?);
-                Self::Sent(id, Certified::decode(&mut reader)?)
+                let ids = read_ids(&mut reader, |reader| {
+                    let at = Version::new(reader.read()?);
+                    Ok(OutcallId::new(at, reader.read()?))
+                })?;
+                Self::Sent(ids, Certified::decode(&mut reader)?)
             }
             TAKEN => {
-                let id = MessageId::new(reader.read()?);
-                Self::Taken(id, Certified::decode(&mut reader)?)
+                let ids = read_ids(&mut reader, |reader| Ok(MessageId::new(reader.read()?)))?;
+                Self::Taken(ids, Certified::decode(&mut reader)?)
             }
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
         Ok(carried)
     }
+
+    /// What it shows `here`, on `terms`, in the order of the ids.
+    ///
+    /// # Errors
+    ///
+    /// Why it shows nothing.
+    pub(super) fn open(&self, (here, terms): (&Shard, &Terms)) -> Result<Vec<Shown>, Disallowed> {
+        let (Self::Sent(_, certified) | Self::Taken(_, certified)) = self;
+        let unproved = || Disallowed::new("no peer's committee certified it");
+        let Taking::Proven(peers) = terms.taking(here.namespace()) else {
+            return Err(unproved());
+        };
+        let vouched = grounds::open(peers, certified).ok_or_else(unproved)?;
+        let from = vouched.state().map_err(|_| unproved())?.shard();
+        if from.namespace() != here.namespace() {
+            return Err(Disallowed::new("it is from another namespace"));
+        }
+        let shown: Vec<Shown> = match self {
+            Self::Sent(ids, _) => {
+                let sent = ids.iter().filter_map(|id| {
+                    let call = vouched.sent(*id).ok().flatten()?;
+                    Some(Shown::Message(Incoming::of(*id, &call)?, Box::new(call)))
+                });
+                sent.collect()
+            }
+            Self::Taken(ids, _) => {
+                let came = ids.iter().filter_map(|id| {
+                    let came = vouched.taken(*id).ok().flatten()?;
+                    Some(Shown::Reply(*id, came))
+                });
+                came.collect()
+            }
+        };
+        if shown.is_empty() {
+            return Err(Disallowed::new(match self {
+                Self::Sent(..) => "no message",
+                Self::Taken(..) => "no reply",
+            }));
+        }
+        Ok(shown)
+    }
+}
+
+/// Reads a count, `u32`, of at most [`MOST`], and as many ids, each larger
+/// than the one before, as `read` reads one.
+fn read_ids<T: Ord>(
+    reader: &mut Reader<'_>,
+    read: impl Fn(&mut Reader<'_>) -> Result<T, DecodeError>,
+) -> Result<BTreeSet<T>, DecodeError> {
+    let count = read_count(reader)?;
+    if usize::try_from(count).map_or(true, |count| count > MOST) {
+        return Err(DecodeError::Invalid);
+    }
+    let mut ids = BTreeSet::new();
+    for _ in 0..count {
+        let id = read(reader)?;
+        if ids.last().is_some_and(|last| *last >= id) {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = ids.insert(id);
+    }
+    Ok(ids)
+}
+
+/// Something a proof from another shard shows.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// A message an app there sent, and the call it makes.
+    Message(Incoming, Box<Call>),
+    /// What this message, sent to an app there, came to.
+    Reply(MessageId, Outcalled),
 }
 
 /// A message an app sent to keys of another shard, for a member to carry.
@@ -125,6 +207,9 @@ pub struct Letter {
 }
 
 impl Letter {
+    /// How many one proof shows at most.
+    pub const MOST: usize = MOST;
+
     /// The outcall it is.
     #[must_use]
     pub const fn id(&self) -> OutcallId {
@@ -161,24 +246,26 @@ pub(super) fn is_away(call: &Call, (here, terms): (&Shard, &Terms)) -> bool {
 /// awaits the reply.
 pub(super) fn awaiting(kv: &FieldedState, id: MessageId) -> Option<OutcallId> {
     let mut outbox = kv.outbox();
-    let sent = outbox.find(|(_, sent)| {
-        let call = sent.outcall().message().and_then(Call::delivered);
-        let delivery = call.and_then(|call| call.delivery());
-        delivery.is_some_and(|delivery| delivery.id() == id)
-    });
+    let sent = outbox.find(|(_, sent)| delivers(sent).is_some_and(|delivery| delivery.id() == id));
     sent.map(|(sent, _)| sent)
 }
 
+/// How the message `sent` is delivered, if it is one.
+fn delivers(sent: &Sent) -> Option<Delivery> {
+    let call = sent.outcall().message().and_then(Call::delivered)?;
+    call.delivery()
+}
+
 /// The messages the apps of `kv` sent from `here`, on `terms`, to keys of
-/// other shards, for `member` of `committee` to carry.
+/// other shards, for the member `sitting` to carry.
 pub(super) fn letters(
     kv: &FieldedState,
     on: (&Shard, &Terms),
-    (member, committee): (NodeId, &Committee),
+    sitting: Sitting<'_>,
 ) -> Vec<Letter> {
     let sent = kv.outbox().filter_map(|(id, sent)| {
         let call = Call::delivered(sent.outcall().message()?)?;
-        let turn = Turn::alone(answers::place(id, member, committee)?);
+        let turn = Turn::alone(sitting.place(run(id))?);
         is_away(&call, on).then_some(Letter {
             id,
             message: call.delivery()?.id(),
@@ -187,6 +274,15 @@ pub(super) fn letters(
         })
     });
     sent.collect()
+}
+
+/// Which run of messages the one sent as `id` is of: messages sent soon
+/// after one another are of one, for one member to bring together.
+fn run(id: OutcallId) -> u64 {
+    /// How many versions of the shard the messages of one run come from.
+    const RUN: u64 = 64;
+    let (at, _) = id.parts();
+    at.get().checked_div(RUN).unwrap_or_default()
 }
 
 /// What a proof brought a shard.
@@ -274,31 +370,18 @@ impl Letters {
         forgotten
     }
 
-    /// What `carried` brings `here`, whose keys are `kv`, on `terms`.
+    /// What `shown` brings `here`, whose keys are `kv`.
     ///
     /// # Errors
     ///
     /// Why it brings nothing.
     pub(super) fn read(
         &self,
-        carried: &Carried,
-        (here, terms, kv): (&Shard, &Terms, &FieldedState),
+        shown: Shown,
+        (here, kv): (&Shard, &FieldedState),
     ) -> Result<Brought, Disallowed> {
-        let (Carried::Sent(_, certified) | Carried::Taken(_, certified)) = carried;
-        let unproved = || Disallowed::new("no peer's committee certified it");
-        let Taking::Proven(peers) = terms.taking(here.namespace()) else {
-            return Err(unproved());
-        };
-        let vouched = grounds::open(peers, certified).ok_or_else(unproved)?;
-        let from = vouched.state().map_err(|_| unproved())?.shard();
-        if from.namespace() != here.namespace() {
-            return Err(Disallowed::new("it is from another namespace"));
-        }
-        match carried {
-            Carried::Sent(id, _) => {
-                let sent = vouched.sent(*id).ok().flatten();
-                let sent = sent.and_then(|call| Some((Incoming::of(*id, &call)?, call)));
-                let (incoming, call) = sent.ok_or_else(|| Disallowed::new("no message"))?;
+        match shown {
+            Shown::Message(incoming, call) => {
                 if self.0.contains_key(&incoming.message()) {
                     Ok(Brought::Known)
                 } else if !here.keys().contains(&incoming.home) {
@@ -306,13 +389,12 @@ impl Letters {
                 } else if kv.shuts(&incoming.home).is_some() {
                     Err(Disallowed::new("its keys are changing hands"))
                 } else {
-                    Ok(Brought::Message(*id, Box::new(call)))
+                    Ok(Brought::Message(incoming.sent, call))
                 }
             }
-            Carried::Taken(id, _) => {
-                let came = vouched.taken(*id).ok().flatten();
-                let came = came.ok_or_else(|| Disallowed::new("no reply"))?;
-                if awaiting(kv, *id) == Some(came.id()) {
+            Shown::Reply(id, came) => {
+                let sent = kv.awaited(came.id()).and_then(delivers);
+                if sent.is_some_and(|delivery| delivery.id() == id) {
                     Ok(Brought::Reply(came))
                 } else {
                     Err(Disallowed::new("no app awaits the reply"))

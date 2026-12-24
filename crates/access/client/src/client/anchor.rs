@@ -750,7 +750,7 @@ mod tests {
         let delivers = |client: &Client<Members, Now>, home: &[u8]| {
             let to = (NamespaceId::new(5), home);
             let id = oleaph_storage::MessageId::new([1; 20]);
-            let came = client.deliver(to, id, vec![9]).now_or_never();
+            let came = client.deliver(to, &[id].into(), vec![9]).now_or_never();
             assert_eq!(came, Some(None), "these members prove nothing");
             std::mem::take(&mut *client.reach.delivered.lock())
         };
