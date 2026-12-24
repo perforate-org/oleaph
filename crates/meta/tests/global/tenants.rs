@@ -18,6 +18,7 @@ use super::fixture::{certificate, committee, key};
 
 const DIRECTORY: ShardId = ShardId::new(2);
 const EAST: ShardId = ShardId::new(3);
+const WEST: ShardId = ShardId::new(4);
 const MEMBERS: [u64; 4] = [11, 12, 13, 14];
 const SHOP: Tenant = Tenant::new(1);
 
@@ -150,6 +151,9 @@ fn a_name_is_free_again_once_its_shard_is_proved_to_have_erased_it() {
         assert_eq!(Tenants::errand(kv, EAST, place).unwrap(), None, "{place}");
     }
 
+    // As empty as a shard that never had any, and the first of the two.
+    let share = Ask::Share(WEST).to_bytes().unwrap();
+    done(&directory.settle(&steward(), share, None));
     done(&ask(&mut directory, &open, None));
     let reopened = directory.ledger.kv();
     let again = Tenants::named(reopened, &"shop".parse().unwrap()).unwrap();
