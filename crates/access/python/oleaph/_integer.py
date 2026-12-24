@@ -19,6 +19,11 @@ class Width:
     def signed(cls, size: int) -> "Width":
         return cls(size, 1 << (size * 8 - 1))
 
+    @property
+    def holds(self) -> range:
+        """The integers there are of it."""
+        return range(-self.offset, (1 << self.size * 8) - self.offset)
+
     def sorted(self, value: int) -> bytes:
         """The bytes of ``value``, the most significant first."""
         return (index(value) + self.offset).to_bytes(self.size, "big")

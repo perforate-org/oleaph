@@ -2,7 +2,7 @@
 
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
-use oleaph_gql::{Apart, Fragment, Going, Graph, Stage, record_key};
+use oleaph_gql::{Apart, Fragment, Going, Graph, RecordOf, Stage};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use oleaph_storage::Keys;
 
@@ -40,16 +40,13 @@ impl<M: Keys> Graph for Part<'_, M> {
         Ok(finds)
     }
 
-    async fn records(
-        &self,
-        vertices: &[GlobalVertexId],
-    ) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
-        let mut records = Vec::with_capacity(vertices.len());
-        for vertex in vertices {
-            self.apart(vertex.vgp())?;
-            records.push(self.value(&record_key(*vertex))?);
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        let mut held = Vec::with_capacity(records.len());
+        for record in records {
+            self.apart(record.vgp())?;
+            held.push(self.value(&record.key())?);
         }
-        Ok(records)
+        Ok(held)
     }
 
     async fn vertices(

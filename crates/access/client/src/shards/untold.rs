@@ -78,7 +78,9 @@ impl Changed {
     ///
     /// A read at a version the client chose before is none that does: it
     /// waited as it chose. Nor is a step of a transaction, which was drafted
-    /// from such reads, or tells what this waits for.
+    /// from such reads, or tells what this waits for, nor a query sent to run
+    /// elsewhere, which waited for all of it
+    /// ([`Errand::send`](crate::Errand::send)).
     pub(crate) fn meets_any(&self, call: &Call) -> bool {
         match call {
             Call::Latest(keys) | Call::Await { keys, .. } => keys.iter().any(|key| self.has(key)),
@@ -115,6 +117,7 @@ impl Changed {
             | Call::Face(_)
             | Call::Readiness(_)
             | Call::Rehearse(_)
+            | Call::Run(_)
             | Call::Hold(_)
             | Call::Chunk(_)
             | Call::Digests(_)
@@ -136,6 +139,7 @@ impl Changed {
             Command::Call(call) => self.meets_call(call),
             Command::Graph(change) => change.vgps().any(|vgp| self.has_partition(vgp)),
             Command::Txn(_)
+            | Command::Whole(_)
             | Command::Prepare(_)
             | Command::Ahead(_)
             | Command::Decide(_)

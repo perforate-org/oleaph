@@ -61,7 +61,7 @@ impl From<Result<EdgeIntent, Refusal>> for Answer {
     fn from(result: Result<EdgeIntent, Refusal>) -> Self {
         match result.map(|intent| intent.act()) {
             Ok(Act::Link(_)) => Self::Applied(Applied::Linked),
-            Ok(Act::Unlink) => Self::Applied(Applied::Unlinked(Removed::Gone)),
+            Ok(Act::Unlink(_)) => Self::Applied(Applied::Unlinked(Removed::Gone)),
             Err(Refusal::Absent) => Self::Applied(Applied::Unlinked(Removed::Absent)),
             Err(refusal) => Self::Refused(refusal),
         }

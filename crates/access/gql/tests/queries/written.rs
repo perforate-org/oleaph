@@ -107,6 +107,7 @@ const ANSWERS: &[(&str, &str)] = &[
         "Bob; Cyd",
     ),
     ("MATCH (a:Admin)-[e:LIVES]->(c) RETURN e", "LIVES(Ada Rome)"),
+    ("MATCH (a:Admin)-[e:LIVES]->(c) RETURN e.name", "-"),
     // Walks.
     (
         "MATCH (a:Admin)-[:KNOWS]->{1,2}(b) RETURN b.name",
@@ -394,10 +395,6 @@ const ORDERED: &[(&str, &str)] = &[
 const FAILING: &[(&str, &str)] = &[
     ("FOR x IN 3 RETURN x", "FOR wants a list"),
     (
-        "MATCH (a:Admin)-[e:LIVES]->(c) RETURN e.since",
-        "the properties of an edge are not supported yet",
-    ),
-    (
         "MATCH (a:Admin) LET x = a.age RETURN x.name",
         "only a node or a record has properties",
     ),
@@ -418,11 +415,12 @@ const REFUSED: &[(&str, &str)] = &[
         "a set operation after NEXT",
     ),
     ("INSERT (:Person)", "a change"),
+    ("MERGE (:Person)", "a change"),
     (
         "START TRANSACTION READ ONLY RETURN 1 AS x",
-        "a transaction of several queries",
+        "a transaction of several requests",
     ),
-    ("RETURN 1 AS x COMMIT", "a transaction of several queries"),
+    ("RETURN 1 AS x COMMIT", "a transaction of several requests"),
     (
         "MATCH (a) WHERE EXISTS { MATCH (a)-[]->(b) } RETURN a",
         "a query within an expression",
@@ -509,11 +507,16 @@ pub(crate) fn shown(value: &Value, known: &BTreeMap<u64, &str>) -> String {
                 found.map(|(_, held)| held)
             };
             let who = |id: Option<&Value>| match id {
-                Some(Value::Uint64(id)) => known[id],
+                Some(Value::Uint64(id)) => known.get(id).copied().unwrap_or("R"),
                 other => panic!("no node: {other:?}"),
             };
             if let Some(Value::Text(label)) = field("label") {
-                format!("{label}({} {})", who(field("from")), who(field("to")))
+                let of = match field("properties") {
+                    Some(Value::Record(none)) if none.is_empty() => String::new(),
+                    Some(properties) => shown(properties, known),
+                    None => panic!("an edge has properties: {fields:?}"),
+                };
+                format!("{label}({} {}){of}", who(field("from")), who(field("to")))
             } else if let Some(id) = field("id") {
                 format!("({})", who(Some(id)))
             } else {

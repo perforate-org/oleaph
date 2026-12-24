@@ -35,7 +35,7 @@ use self::agree::Tally;
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Following};
 #[cfg(feature = "bft")]
-use self::batch::{Batching, Joined, Turn, yielded};
+use self::batch::{Batching, Joined, Taken, Turn, yielded};
 #[cfg(feature = "bft")]
 use self::budget::Budget;
 #[cfg(feature = "bft")]
@@ -1206,6 +1206,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Query(_)
             | Call::Face(_)
             | Call::Readiness(_)
+            | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Hold(_)
             | Call::Chunk(_)
@@ -1249,8 +1250,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         let shard = target.id();
         // From here on the signing, once this write's, goes on to the next
         // write however this one ends: `lead` gives it back when dropped.
-        let (mine, lead) = match self.batching.join(shard, command) {
+        let (mine, lead) = match self.batching.join(shard, command, self.time.now()) {
             Joined::Lead(mine, lead) => (mine, lead),
+            Joined::First(turn, taken) => match self.patient(shard, turn, taken).await? {
+                Turn::Lead(mine, lead) => (mine, lead),
+                Turn::Told(reply) => return reply,
+            },
             Joined::Wait(turn) => match turn.await.ok()? {
                 Turn::Lead(mine, lead) => (mine, lead),
                 Turn::Told(reply) => return reply,
@@ -1258,7 +1263,8 @@ impl<R: Reach, T: Time> Client<R, T> {
         };
         // The writes ready at the same moment join it first.
         yielded().await;
-        let (flight, others) = self.batching.lead(&lead, |others| {
+        let bound = (committee, self.time.now());
+        let (flight, others) = self.batching.lead(&lead, bound, |others| {
             let lengths = std::iter::once(mine.len()).chain(others);
             oleaph_bft::SignedBatch::share(lengths).saturating_sub(1)
         });
@@ -1279,12 +1285,32 @@ impl<R: Reach, T: Time> Client<R, T> {
             .await
             .into_iter();
         let reply = replies.next().flatten();
-        // Landed: the writes that queued meanwhile go in the next batch.
-        drop(flight);
+        // The writes that queued meanwhile go in the next batch.
+        flight.land(self.time.now());
         for (other, told) in others.into_iter().zip(replies) {
             other.tell(told);
         }
         reply
+    }
+
+    /// Waits for the `turn` of the first write to wait for `shard` since
+    /// `taken`, and has those waiting go with it once it waited for
+    /// [`PATIENCE`](batch::PATIENCE).
+    #[cfg(feature = "bft")]
+    async fn patient(
+        &self,
+        shard: ShardId,
+        turn: futures_channel::oneshot::Receiver<Turn>,
+        taken: Taken,
+    ) -> Option<Turn> {
+        let paused = std::pin::pin!(self.time.pause(batch::PATIENCE));
+        match futures_util::future::select(turn, paused).await {
+            futures_util::future::Either::Left((turn, _paused)) => turn.ok(),
+            futures_util::future::Either::Right(((), turn)) => {
+                self.batching.waited(shard, taken);
+                turn.await.ok()
+            }
+        }
     }
 
     /// Hands `submit`, one or a batch of signed ingresses, to the shard

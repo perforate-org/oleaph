@@ -10,6 +10,7 @@ pub mod worker;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, NamespaceName};
 use oleaph_net::{
-    Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Verdict, Vouching, Wall,
+    Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
@@ -444,6 +445,34 @@ struct Apps {
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
     faces: Mutex<BTreeMap<Digest, Face>>,
+}
+
+/// Runs the queries that clients send this node, near the shards it leads.
+#[derive(Debug)]
+pub(crate) struct Runs {
+    client: Client<Near, Wall>,
+    /// The catalogs they have read.
+    known: Arc<Known>,
+}
+
+impl Runs {
+    /// Runs those sent to `server` as `client`, for as long as it is kept.
+    pub(crate) fn on(server: &oleaph_net::Server, client: Client<Near, Wall>) -> Arc<Self> {
+        let known = Arc::default();
+        let runs = Arc::new(Self { client, known });
+        server.run_with(Arc::<Self>::downgrade(&runs));
+        runs
+    }
+}
+
+impl Running for Runs {
+    fn run(self: Arc<Self>, queries: Vec<u8>) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
+        Box::pin(async move {
+            Queries::knowing(&self.client, Arc::clone(&self.known))
+                .run_sent(&queries)
+                .await
+        })
+    }
 }
 
 impl Apps {

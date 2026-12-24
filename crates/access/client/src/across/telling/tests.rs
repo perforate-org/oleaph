@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 
 use crate::across::telling::{caught_up, caught_up_on};
 use crate::across::{Coordinator, Transacted};
-use crate::direct::Direct;
+use crate::direct::{Direct, Errand, Returned, Tries};
 use crate::remote::tests::Fake;
 use crate::remote::{Call, Reply, answer};
 use crate::shards::Shards;
@@ -269,6 +269,18 @@ fn a_page_is_read_from_a_shard_once_it_is_told_of_what_changed_in_it() {
     assert_eq!(second.as_mut().now_or_never(), None, "it waits");
     assert_eq!(run(), 1);
     assert_eq!(second.now_or_never(), Some(1));
+}
+
+#[test]
+fn a_query_goes_elsewhere_once_every_shard_is_told() {
+    let late = Late::new(Runs::Later);
+    assert!(matches!(write(&late), Transacted::Committed(_)));
+    let errand = Errand::new(&late, SPACE, None, &Tries::default());
+    let mut sent = Box::pin(errand.send(&late, Vec::new()));
+    assert_eq!(sent.as_mut().now_or_never(), None, "it waits");
+    assert_eq!(run(), 1);
+    // No queries run at these.
+    assert_eq!(sent.now_or_never(), Some(Returned::Declined));
 }
 
 #[test]

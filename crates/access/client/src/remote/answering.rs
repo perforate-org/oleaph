@@ -66,6 +66,8 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             Box::pin(asked.answer(replica, Deadline::of(SystemTime::now()))).await
         }
         Call::Face(app) => query::face(replica, &app).await,
+        // Nor runs queries: the node beside it does, as a client.
+        Call::Run(_) => Reply::Failed("no queries run here".to_owned()),
         Call::Readiness(digest) => Reply::Readiness(oleaph_storage::readiness(digest)),
         Call::Scan { at, span } => scan(replica, at, &span).await,
         Call::Parcel { at, span } => parcel(replica, at, &span).await,

@@ -14,6 +14,7 @@ pub(crate) mod fault;
 mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
+pub(crate) mod heading;
 pub(crate) mod known;
 mod walk;
 pub(crate) mod wanted;
@@ -50,6 +51,9 @@ pub enum Broken<E> {
     /// What something was computed of does not have it.
     #[error(transparent)]
     Fault(#[from] Fault),
+    /// An edge with properties does not carry the number they go by.
+    #[error("an edge with properties has no number")]
+    Unnumbered,
     /// What a node keeps beside it is no record.
     #[error("a record does not decode: {0}")]
     Record(#[from] oleaph_data::Malformed),
@@ -153,6 +157,7 @@ impl<'run, G: Graph> Run<'run, G> {
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
+            Step::Seek(slot, id) => self.seek(*slot, id, rows).await,
             Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
             Step::Filter(conditions) => self.filter(conditions, rows).await,
             Step::Let(slot, value) => {
@@ -204,6 +209,11 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
             Step::Sort(keys) => self.sort(keys, rows).await,
             Step::Change(change) => change::change(&mut self.known, change, rows).await,
+            Step::Merge(pattern, merge) => {
+                let found = self.branch(within, 0, pattern, &rows).await?;
+                let (matched, unmatched) = found.apart(rows);
+                change::merge(&mut self.known, merge, matched, unmatched).await
+            }
             Step::Slice { skip, most } => {
                 let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
                 let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);
@@ -289,6 +299,27 @@ impl<'run, G: Graph> Run<'run, G> {
             found = within_bounds(found)?;
         }
         Ok(found)
+    }
+
+    /// Those of `rows` for which there is a vertex of the id `id`, with it.
+    async fn seek(
+        &mut self,
+        slot: Slot,
+        id: &Expr,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let found = self
+            .known
+            .settle(|sight| {
+                rows.iter()
+                    .map(|row| sight.vertex(&sight.eval(id, row)?))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        let rows = rows.into_iter().zip(found);
+        Ok(rows
+            .filter_map(|(row, vertex)| Some(row.with(slot, Element::Node(vertex?).into_value())))
+            .collect())
     }
 
     /// Those of `rows` for which each of `conditions` is true.

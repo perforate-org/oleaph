@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Self
 
 import oleaph
+from oleaph.client import Connecting
 
 _BUILT = Path(__file__).parents[4] / "target/debug/oleaph"
 
@@ -77,9 +78,9 @@ class Node:
         self._process.stdin.write(f"{line}\n")
         self._hear(expected)
 
-    async def connect(self) -> oleaph.Cluster:
-        return await oleaph.connect(
-            self.client, peers=[self.peer], charters=[self.charter]
+    def connect(self) -> Connecting:
+        return oleaph.connect(
+            key_dir=self.client, peers=[self.peer], charters=[self.charter]
         )
 
     def __enter__(self) -> Self:
@@ -93,7 +94,7 @@ class Node:
 @asynccontextmanager
 async def opened(node: Node, name: str = "default") -> AsyncGenerator[oleaph.Namespace]:
     """The namespace ``name`` of ``node``, to a client of its own."""
-    async with await node.connect() as cluster:
+    async with node.connect() as cluster:
         yield await cluster.namespace(name)
 
 

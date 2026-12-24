@@ -215,7 +215,7 @@ fn conditions_apart(step: Step) -> Vec<Step> {
 
 /// Adds the places where `step` puts vertices to `vertices`.
 fn found(step: &mut Step, vertices: &mut BTreeSet<Slot>) {
-    if let Step::Scan(slot, _) = step {
+    if let Step::Scan(slot, _) | Step::Seek(slot, _) = step {
         vertices.extend([*slot]);
     } else if let Step::Hop(hop) = step {
         vertices.extend(hop.to.filled());

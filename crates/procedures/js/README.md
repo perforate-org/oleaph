@@ -7,10 +7,10 @@ its procedures, built into a Wasm component with
 
 ```ts
 import { Hono } from "hono";
-import { Map, db, fired, keys, procedures, values } from "@oleaph/app";
+import { db, defineMap, fired, procedures, t } from "@oleaph/app";
 import { serve } from "@oleaph/app/hono";
 
-const counts = Map.named("counts", keys.text, values.i64);
+const counts = defineMap("counts", t.text, t.i64);
 
 const app = new Hono();
 app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));
@@ -37,7 +37,8 @@ npx oleaph-js build app.ts app.wasm
 
 - Keys and values are `@oleaph/data`, which lays them out as `oleaph-data` does
   (`crates/access/data/tests/layout.json` holds the bytes both check), so
-  a JS app, a Rust app and a client read each other's maps.
+  a JS app, a Rust app and a client read each other's maps. `t` holds the
+  types of keys and values, such as `t.json()` for objects.
 - The app runs on every replica alike: `Date.now()` reads the call's
   moment and stands still, `Math.random()` and `crypto` are seeded from
   the call, `fetch` is refused (send an outcall with `db.callOut`), and a
@@ -65,9 +66,9 @@ listens, on every node.
 
 ```ts
 import { Hono } from "hono";
-import { Map, db, keys, sockets, values } from "@oleaph/app";
+import { db, defineMap, sockets, t } from "@oleaph/app";
 
-const counts = Map.named("counts", keys.text, values.i64);
+const counts = defineMap("counts", t.text, t.i64);
 const room = sockets({
   open(socket) {
     socket.subscribe("room");

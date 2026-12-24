@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::log::{Entry, Payload};
+use crate::log::Entry;
 use crate::position::{Index, Term};
 
 /// The last entries a replica applied, in log order with none left out.
@@ -145,18 +145,9 @@ impl Kept {
     }
 }
 
-/// About how many bytes `entry` takes: its command, and what goes with it.
+/// [`Entry::weight`], as a trail counts it.
 fn weight(entry: &Entry) -> u64 {
-    /// A term, a tag, a length.
-    const BESIDES: u64 = 16;
-    let command = match entry.payload() {
-        Payload::Command(command) => command.len(),
-        Payload::Fast(fast) => fast.command().len(),
-        Payload::Blank | Payload::Change(_) | Payload::Drop(_) => 0,
-    };
-    u64::try_from(command)
-        .unwrap_or(u64::MAX)
-        .saturating_add(BESIDES)
+    u64::try_from(entry.weight()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
@@ -167,7 +158,7 @@ mod tests {
 
     /// An entry that weighs 20.
     fn entry(tag: u8) -> Entry {
-        Entry::new(Term::new(1), Payload::Command(vec![tag; 4]))
+        Entry::new(Term::new(1), Payload::Command(vec![tag; 4].into()))
     }
 
     fn entries(tags: impl IntoIterator<Item = u8>) -> Option<Trailed> {

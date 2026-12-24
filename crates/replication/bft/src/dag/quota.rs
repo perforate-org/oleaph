@@ -97,6 +97,11 @@ impl Tally {
         self.made
     }
 
+    /// The round of the last of the author's blocks swept up.
+    pub(super) const fn free(self) -> Round {
+        self.free
+    }
+
     /// Notes that a leader block the block claims committed refers to
     /// the author's block of `round`, up to which its blocks carry
     /// `made`.

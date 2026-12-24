@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Change, EdgeIntents, Touched};
 
-use crate::across::{Deadline, Primary, TxnId};
+use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::hand::Passage;
 use crate::command::outcall::cause::Cause;
 use crate::command::two_phase::{Decide, Decided, Decision, PartDigest, Prepare};
@@ -295,6 +295,24 @@ impl Locks {
         prepared.find(meets).map(Held::in_the_way)
     }
 
+    /// What a prepare of transaction `id`, meant to be decided by
+    /// `deadline`, comes to at `version` whatever its part: it was decided
+    /// already, is behind the fence, or is prepared.
+    pub(super) fn settled(
+        &self,
+        version: Version,
+        (id, deadline): (TxnId, Deadline),
+    ) -> Option<Outcome> {
+        if let Some(outcome) = self.told(id) {
+            return Some(outcome);
+        }
+        if self.is_fenced(deadline) {
+            return Some(Outcome::Aborted(Abort::Fenced(id)));
+        }
+        let at = self.prepared_at(id)?;
+        Some(Outcome::Prepared(Stamp::new(version, at)))
+    }
+
     /// What `id` came to, as an outcome, if it was decided.
     pub(super) fn told(&self, id: TxnId) -> Option<Outcome> {
         Some(match self.decided(id)? {
@@ -437,16 +455,21 @@ impl Locks {
     ) -> Option<Prepare> {
         self.lapse(id);
         let prepared = self.prepared.remove(&id).map(|held| held.prepare);
-        let record = Record::new(
-            primary.clone(),
-            prepared.as_ref().map_or(deadline, Prepare::deadline),
-            prepared
-                .as_ref()
-                .map(|prepared| prepared.outline().digest()),
-            decided,
-        );
-        self.decisions.record(id, record);
+        if let Some(prepared) = &prepared {
+            self.settle(prepared, decided);
+        } else {
+            let record = Record::new(primary.clone(), deadline, None, decided);
+            self.decisions.record(id, record);
+        }
         prepared
+    }
+
+    /// Records that the transaction of `prepare`, held no more or never,
+    /// came to `decided`.
+    pub(super) fn settle(&mut self, prepare: &Prepare, decided: Decided) {
+        let (primary, outline) = (prepare.primary().clone(), prepare.outline().digest());
+        let record = Record::new(primary, prepare.deadline(), Some(outline), decided);
+        self.decisions.record(prepare.id(), record);
     }
 
     /// Moves what belongs to the keys at or after `at` into the locks this

@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Split;
 use oleaph_storage::{Command, Deadline, Encoded};
 
@@ -11,8 +10,8 @@ use crate::error::{Error, Result};
 /// The application data of an entry: a command for the shard's keys, or a
 /// split of the shard.
 ///
-/// Only [`Proposal::new`], [`Proposal::split`] and the log decoder make
-/// one, so a proposal is never longer than [`oleaph_wal::MAX_PAYLOAD_LEN`].
+/// Only [`Proposal::new`] and [`Proposal::split`] make one, so a proposal is
+/// never longer than [`oleaph_wal::MAX_PAYLOAD_LEN`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal(Body);
 
@@ -80,30 +79,9 @@ impl Proposal {
         Ok(Self(body))
     }
 
-    /// Reads back a command's payload from the log: `moment u64 |
-    /// command`.
-    pub(crate) fn decode_command(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let moment = Deadline::from_micros(reader.read()?);
-        let encoded = Encoded::decode(reader.rest().to_vec())?;
-        Ok(Self(Body::Command(moment, encoded)))
-    }
-
-    /// Reads back a split's payload from the log.
-    pub(crate) fn decode_split(payload: Vec<u8>) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(&payload);
-        let split = Split::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(Self(Body::Split(split, payload)))
-    }
-
     /// What it carries.
     pub(crate) const fn body(&self) -> &Body {
         &self.0
-    }
-
-    /// Consumes the proposal, keeping what it carries.
-    pub(crate) fn into_body(self) -> Body {
-        self.0
     }
 }
 

@@ -5,11 +5,11 @@
  */
 
 export * as fixed from "./fixed.ts";
-export * as keys from "./key.ts";
-export * as values from "./value.ts";
+export * as t from "./type.ts";
 export type { Fixed, Kind } from "./fixed.ts";
-export type { Key, KeyPart } from "./key.ts";
-export type { Counter, Value } from "./value.ts";
-export { Map, type Bound, type Bounds, type Range } from "./map.ts";
-export { Malformed, type Why } from "./malformed.ts";
+export type { DataType, KeyPartType, KeyType, ValueType } from "./type.ts";
+export { defineMap, TypedMap, wholeMap, type Bounds, type Span } from "./map.ts";
+export { DecodeError } from "./decode-error.ts";
+export { whole } from "./integer.ts";
 export { NodeId } from "./node.ts";
+export { IntegerLayout } from "./value.ts";
