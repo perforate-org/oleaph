@@ -441,6 +441,7 @@ impl<'c> OfKeys<'c> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
     use super::{Place, apart, cuts, lane_for, places, sampled};
@@ -455,7 +456,7 @@ mod tests {
 
     /// One that reads what lies between `start` and `end`.
     fn scan(start: Bound<&[u8]>, end: Bound<&[u8]>) -> Command {
-        let reads = ReadSet::new(Default::default(), vec![KeyRange::new(start, end)]);
+        let reads = ReadSet::new(BTreeSet::default(), vec![KeyRange::new(start, end)]);
         Command::Txn(Transaction::new(Version::ZERO, reads, WriteBatch::new()))
     }
 

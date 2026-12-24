@@ -112,14 +112,14 @@ fn tend_in<E: Send>(
     hands: Option<NonZeroUsize>,
     turn: &(impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E> + Sync),
 ) -> Result<(), E> {
-    let parted = hands.and_then(|hands| {
-        let parted = Parted::of(tree, written, hands.get().saturating_mul(SHARES))?;
-        Some((hands, parted))
+    let parted = hands.and_then(|several| {
+        let wanted = several.get().saturating_mul(SHARES);
+        Some((several, Parted::of(tree, written, wanted)?))
     });
-    let Some((hands, parted)) = parted else {
+    let Some((several, parted)) = parted else {
         return change(&mut tree.batch(), written, turn);
     };
-    let grown = parted.grow(tree, hands, turn)?;
+    let grown = parted.grow(tree, several, turn)?;
     parted.join(tree, grown);
     let mut batch = tree.batch();
     for others in parted.others {

@@ -280,7 +280,7 @@ impl Notes for Wrote {
 
     fn join(&mut self, mut later: Self) {
         self.told.append(&mut later.told);
-        self.threads += 1;
+        self.threads = self.threads.checked_add(1).unwrap();
     }
 }
 
