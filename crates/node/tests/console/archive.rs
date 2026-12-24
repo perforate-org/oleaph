@@ -1,8 +1,9 @@
 //! An archive, sent to by a node and restored from by another.
 
+use std::path::Path;
 use std::process::Command;
 
-use super::{Console, OLEAPH, SLOW_ROUNDS, ask_for};
+use super::{Console, OLEAPH, SLOW_ROUNDS, ask_for, client, consensus_key_of, key_of};
 
 /// What `oleaph archive` shows with `args`.
 pub(super) fn archived(args: &[&str]) -> String {
@@ -113,4 +114,112 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
     let mut again = Console::start(&rewind, new.path());
     assert_eq!(ask_for(&mut again, "get kiwi", 1, "brown"), "brown", "kept");
     assert!(again.quit().is_empty(), "nothing more");
+}
+
+/// Runs archive rounds until `archive` gives s40 back past `moment`, and
+/// says until when.
+fn past(console: &mut Console, archive: &str, moment: &str) -> String {
+    for _ in 0..20 {
+        let ran = console.ask("after archive", 1);
+        assert_eq!(ran, "ok: archive ran", "a round");
+        let shown = archived(&[archive]);
+        let line = shown.lines().find(|line| line.starts_with("s40 (bft)"));
+        let until = line.map_or("", archived_until).to_owned();
+        if until.as_str() > moment {
+            return until;
+        }
+    }
+    panic!("the archive does not go on");
+}
+
+#[test]
+fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
+    let (old, new, states) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let chartered = |dir: &Path, name: &str, lines: &str| {
+        let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let listen = socket.local_addr().unwrap().to_string();
+        let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+        let path = states.path().join(name);
+        std::fs::write(&path, format!("{lines}{member}")).unwrap();
+        (listen, path.to_str().unwrap().to_owned())
+    };
+    let client_key = key_of(states.path());
+    // A client of the namespace `name` that `charter` makes, on the node at
+    // `listen` with the keys in `dir`.
+    let ask = |(listen, charter): &(String, String), dir: &Path, name: &str, args: &[&str]| {
+        let peer = format!("1={listen},{}", key_of(dir));
+        let joins = [
+            "--dir",
+            states.path().to_str().unwrap(),
+            "--peer",
+            &peer,
+            "--charter",
+            charter,
+            "--namespace",
+            name,
+        ];
+        let (done, shown) = client(&[&joins[..], args].concat());
+        assert!(done, "{shown}");
+        shown.lines().next().unwrap_or_default().to_owned()
+    };
+    let start = |(listen, charter): &(String, String), dir: &Path, more: &[&str]| {
+        let run = [
+            "--id",
+            "1",
+            "--listen",
+            listen,
+            "--client",
+            &client_key,
+            "--bft",
+            charter,
+            "--found",
+        ];
+        let mut console = Console::start(&[&run[..], more].concat(), dir);
+        console.after("record");
+        console
+    };
+
+    let ledger = chartered(old.path(), "ledger", "shard 40\nnamespace 7 ledger\n");
+    let mut first = start(&ledger, old.path(), &["--archive", archive]);
+    let on = |args: &[&str]| ask(&ledger, old.path(), "ledger", args);
+    drop(on(&["put", "apple", "red"]));
+    drop(on(&["put", "melon", "green"]));
+    let before = past(&mut first, archive, "");
+    let then = past(&mut first, archive, &before);
+    drop(on(&["put", "apple", "brown"]));
+    drop(on(&["del", "melon"]));
+    let _until = past(&mut first, archive, &then);
+    assert!(first.quit().is_empty(), "nothing more");
+
+    let rewind = |at: &str| {
+        Command::new(OLEAPH)
+            .args(["rewind", archive, "--charter", &ledger.1, "--at", at])
+            .args(["--to", states.path().to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    let late = String::from_utf8(rewind("2100-01-01T00:00:00Z").stderr).unwrap();
+    assert!(late.contains("shows nothing past"), "not yet: {late}");
+    let written = rewind(&then);
+    assert!(written.status.success(), "{written:?}");
+    let restored = String::from_utf8(written.stdout).unwrap();
+    let lines = format!("shard 41\nnamespace 8 again\n{restored}");
+    let again = chartered(new.path(), "again", &lines);
+    let second = start(&again, new.path(), &[]);
+    let anew = |args: &[&str]| ask(&again, new.path(), "again", args);
+    assert_eq!(anew(&["get", "apple"]), "apple = red", "then");
+    assert_eq!(anew(&["get", "melon"]), "melon = green");
+    drop(anew(&["put", "apple", "yellow"]));
+    assert_eq!(anew(&["get", "apple"]), "apple = yellow", "it goes on");
+    assert!(second.quit().is_empty(), "nothing more");
+    let third = start(&again, new.path(), &[]);
+    assert_eq!(anew(&["get", "apple"]), "apple = yellow", "kept");
+    assert!(third.quit().is_empty(), "nothing more");
 }

@@ -8,7 +8,7 @@
 //! keeps them, and handed over a subtree of the tree over them at a time
 //! ([`Larder`]).
 
-use oleaph_crypto::merkle::{Path, Twig};
+use oleaph_crypto::merkle::{Digest, Path, Twig};
 use oleaph_storage::{PagedError, StateLeaves, Stock};
 
 use crate::checkpoint::ChunkHash;
@@ -130,7 +130,7 @@ const LOAD: usize = 1_048_576;
 
 /// The keys of a state at a checkpoint, to hand over a part at a time: any
 /// subtree of the tree over them, by the way there.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Larder {
     /// Subtrees of the tree, side by side, all of it together.
     twigs: Vec<Twig>,
@@ -150,6 +150,22 @@ impl Larder {
     /// That of the keys in `stock`, the tree over which `twigs` make.
     pub(crate) const fn new(twigs: Vec<Twig>, stock: Stock) -> Self {
         Self { twigs, stock }
+    }
+
+    /// The hash of each of its twigs, in the order of their keys.
+    pub(crate) fn twigs(&self) -> impl Iterator<Item = Digest> + '_ {
+        self.twigs.iter().map(Twig::hash)
+    }
+
+    /// The leaves of the twig of hash `hash`: `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    pub(crate) fn leaves(&self, hash: Digest) -> Result<Option<StateLeaves>, PagedError> {
+        let twig = self.twigs.iter().find(|twig| twig.hash() == hash);
+        twig.map(|twig| self.stock.leaves(twig.first(), twig.last()))
+            .transpose()
     }
 
     /// The subtree `way` leads to: `None` when it leads to none.

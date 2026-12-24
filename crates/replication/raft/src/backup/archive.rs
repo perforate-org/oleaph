@@ -147,6 +147,13 @@ impl Archive {
         }
     }
 
+    /// Where its files are, for what else a node keeps there, in folders of
+    /// its own.
+    #[must_use]
+    pub fn vault(&self) -> &dyn Vault {
+        self.vault.as_ref()
+    }
+
     /// Whether nothing was ever sent to it.
     ///
     /// # Errors

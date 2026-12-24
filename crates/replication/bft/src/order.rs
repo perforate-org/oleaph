@@ -73,6 +73,10 @@ pub enum Order {
     /// came to there, which anyone may bring. The ledger takes it once it
     /// checks against that shard's committee.
     Carry(Vec<u8>),
+    /// Nothing but a height, whose time the committee then signs: so that a
+    /// record of a shard nobody writes to shows that nothing is missing. A
+    /// member asks for it; it changes nothing, and nobody need sign it.
+    Tick,
 }
 
 const COMMAND: u8 = 0;
@@ -86,6 +90,7 @@ const IMPORT: u8 = 7;
 const BATCH: u8 = 10;
 const ANSWER: u8 = 11;
 const CARRY: u8 = 12;
+const TICK: u8 = 13;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -108,6 +113,7 @@ impl Order {
             Self::Import(ingress, grounds) => grounded(IMPORT, ingress, grounds),
             Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
             Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
+            Self::Tick => vec![TICK],
             Self::Carry(carried) => [&[CARRY], carried.as_slice()].concat(),
             Self::Endorse(change, endorsement) => {
                 let mut out = vec![ENDORSE];
@@ -165,6 +171,10 @@ impl Order {
             AMEND => Ok(Self::Amend(bytes.get(1..).unwrap_or_default().to_vec())),
             LIST => Ok(Self::List(bytes.get(1..).unwrap_or_default().to_vec())),
             CARRY => Ok(Self::Carry(bytes.get(1..).unwrap_or_default().to_vec())),
+            TICK => {
+                reader.finish()?;
+                Ok(Self::Tick)
+            }
             ENDORSE => {
                 let change = Change::decode(&mut reader)?;
                 let endorsement = Endorsement::decode(&mut reader)?;
@@ -925,10 +935,16 @@ mod orders {
             "trailing"
         );
         assert_eq!(
-            Order::decode(&[13, 1]),
-            Err(DecodeError::Tag(13)),
+            Order::decode(&[14, 1]),
+            Err(DecodeError::Tag(14)),
             "unknown"
         );
+        assert_eq!(
+            Order::decode(&Order::Tick.encode()),
+            Ok(Order::Tick),
+            "tick"
+        );
+        assert!(Order::decode(&[13, 0]).is_err(), "a tick is no longer");
         let carry = Order::Carry(b"proof".to_vec());
         assert_eq!(Order::decode(&carry.encode()), Ok(carry), "carry");
         assert!(Order::decode(&[]).is_err(), "empty");

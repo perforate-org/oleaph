@@ -59,6 +59,12 @@ impl Shard {
         Self::new(namespace, id, Span::FULL, Epoch::ZERO)
     }
 
+    /// Whether it holds every key of its namespace.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.keys == Spans::from(Span::FULL)
+    }
+
     /// The namespace it belongs to.
     #[must_use]
     pub const fn namespace(&self) -> NamespaceId {

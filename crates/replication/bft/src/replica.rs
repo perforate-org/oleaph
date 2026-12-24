@@ -14,18 +14,19 @@ pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
-pub use self::ledger::{Admit, KeysIn, Ledger, Settled, Slack, Writers};
+pub use self::ledger::{KeysIn, Ledger, Settled, Slack};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
-pub(crate) use self::pieces::{FAN, Helping};
+pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::Carried;
 pub use self::rules::apps::{Handler, Letter, Posted, Turn};
 pub(crate) use self::rules::apps::{given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};
+pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Rules};
 pub(crate) use self::states::Snapshot;
-pub(crate) use self::states::{Depot, Haul, Written, annals, start};
+pub(crate) use self::states::{Depot, Haul, States, Written, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;

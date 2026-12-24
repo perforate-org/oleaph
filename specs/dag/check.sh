@@ -97,13 +97,22 @@ if runs simulate; then
   # Witnesses: random runs reach the ways of deciding a slot that a few
   # hundred of them seldom miss. The scenarios reach the others: a slot
   # skipped by an anchor, and one an anchor leaves to the next. They
-  # share the shards with the instances, after them.
+  # share the shards with the instances, after them. The first run that
+  # reaches one ends its simulation, so ten times as many runs are let
+  # try as of an instance: a run reaches `noClaimedCommit` about once in
+  # sixty, and three hundred runs miss it now and then.
   position="${#instances[@]}"
   reaches() {
+    local told
     step "simulation of $1 reaches: not $2"
-    if quint run "${backend[@]}" --main "$1" --invariant "$2" \
-      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+    if told="$(quint run "${backend[@]}" --main "$1" --invariant "$2" \
+      --max-samples "$((samples * 10))" --max-steps "$steps" "$spec" 2>&1)"; then
       echo "no run reached it"
+      return 1
+    fi
+    # Quint fails for other reasons too, which show nothing reached.
+    if ! grep -q "Invariant violated" <<< "$told"; then
+      echo "$told"
       return 1
     fi
   }
