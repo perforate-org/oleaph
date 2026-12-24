@@ -1,12 +1,12 @@
 //! What the coordinator of a transaction needs of the shards: where a key
 //! is, and a way to the leader of each.
 
+pub(crate) mod pauses;
 pub(crate) mod untold;
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::future::Future;
-use std::iter::{Successors, Take, successors};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +16,9 @@ use oleaph_graph::Vgp;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled};
+use oleaph_storage::{
+    Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled, Version,
+};
 
 use self::untold::Untold;
 use crate::remote::{Call, Judging, Placed, Reply};
@@ -67,13 +69,6 @@ pub trait Shards: Sync {
     /// Now, on the clock that coordinators share.
     fn now(&self) -> Deadline;
 
-    /// The moment `length` from [`Shards::now`]: when a coordinator that
-    /// starts now means to have decided, if it takes `length`.
-    fn within(&self, length: Duration) -> Deadline {
-        let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
-        Deadline::new(self.now().millis().saturating_add(length))
-    }
-
     /// Waits `length`, as a coordinator does before it asks again. Not at
     /// all, unless the shards keep a clock that runs.
     fn pause(&self, _length: Duration) -> impl Future<Output = ()> + Send {
@@ -105,6 +100,12 @@ pub trait Shards: Sync {
         _node: NodeId,
         _call: Call,
     ) -> impl Future<Output = Option<Reply>> + Send {
+        async { None }
+    }
+
+    /// The shard `shard` and the newest version of it that the replica beside
+    /// this client applied, as it says: `None` when there is none beside it.
+    fn applied(&self, _shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
         async { None }
     }
 
@@ -145,32 +146,6 @@ pub trait Shards: Sync {
     fn judge(&self, _judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {
         async { None }
     }
-}
-
-/// How many times a command is tried before it gives up: a shard that
-/// split, a lock in the way, or, for a change, a write that came first.
-/// With the pauses between, about nine seconds.
-pub(crate) const TRIES: usize = 96;
-
-/// How long a command waits before it tries again, at first; each try
-/// doubles it, up to [`MOST_PAUSE`].
-pub(crate) const FIRST_PAUSE: Duration = Duration::from_millis(1);
-
-/// The longest a command waits before it tries again: a shard that split
-/// is read from its new half soon after the half can answer, not a pause
-/// as long as all the tries before it later.
-pub(crate) const MOST_PAUSE: Duration = Duration::from_millis(100);
-
-/// The pauses between the tries of one command, each twice the last up
-/// to [`MOST_PAUSE`]: one fewer than the tries. A command stops trying when they run out,
-/// so the bound lies in the iterator, not in a test a change could flip.
-pub(crate) type Pauses = Take<Successors<Duration, fn(&Duration) -> Option<Duration>>>;
-
-/// The pauses of a new command.
-pub(crate) fn pauses() -> Pauses {
-    let doubled: fn(&Duration) -> Option<Duration> =
-        |pause| Some(pause.saturating_mul(2).min(MOST_PAUSE));
-    successors(Some(FIRST_PAUSE), doubled).take(TRIES.saturating_sub(1))
 }
 
 /// Shards shared, as when several namespaces are reached through one
@@ -227,6 +202,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         call: Call,
     ) -> impl Future<Output = Option<Reply>> + Send {
         S::call_on(self, shard, node, call)
+    }
+
+    fn applied(&self, shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
+        S::applied(self, shard)
     }
 
     fn finished(&self, write: &Witnesses, end: Ended) {

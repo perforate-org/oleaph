@@ -111,9 +111,13 @@ pub(crate) async fn caught_up(
     }
 }
 
-/// [`caught_up`] for all that changed on `shard`.
-pub(crate) async fn caught_up_on(shards: &impl Shards, shard: ShardId) {
-    caught_up(shards, |on, _| on == shard).await;
+/// [`caught_up`] for what changed on `shard`, as far as it `matters`.
+pub(crate) async fn caught_up_on(
+    shards: &impl Shards,
+    shard: ShardId,
+    matters: impl Fn(&Changed) -> bool + Send,
+) {
+    caught_up(shards, move |on, changed| on == shard && matters(changed)).await;
 }
 
 #[cfg(test)]

@@ -225,7 +225,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     fn plan(self, shard: ShardId, primary: Primary, ttl: Duration) -> Plan {
         Plan {
             id: self.shards.next_txn(),
-            deadline: self.shards.within(ttl),
+            deadline: self.shards.now().after(ttl),
             shard,
             primary,
         }
@@ -1041,7 +1041,7 @@ impl<S: Shards> Across<'_, S> {
             Entry::Occupied(part) => part.into_mut(),
             Entry::Vacant(vacant) => {
                 if self.waits == Waits::ForAll {
-                    caught_up_on(shards, shard).await;
+                    caught_up_on(shards, shard, |_| true).await;
                 }
                 let (held, read_at) = match shards.call(shard, Call::Begin).await {
                     Some(Reply::Begun { shard, at }) => (shard, at),

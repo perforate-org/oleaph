@@ -154,7 +154,7 @@ impl<S: Shards> Carrier<'_, S> {
 
     /// The deadline of a step that is to take `length`.
     fn within(&self, length: Duration) -> Deadline {
-        let deadline = self.shards.within(length);
+        let deadline = self.shards.now().after(length);
         self.until.map_or(deadline, |until| until.min(deadline))
     }
 

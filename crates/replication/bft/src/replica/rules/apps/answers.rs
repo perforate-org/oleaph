@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::num::NonZeroUsize;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
@@ -85,6 +86,19 @@ pub enum Turn {
     Now,
     /// Only if the first take long.
     Later,
+    /// Only if this many others, each of whom would do it alone, take long.
+    After(NonZeroUsize),
+}
+
+impl Turn {
+    /// The turn of a member with `place` others before it at what one does
+    /// alone.
+    pub(super) const fn alone(place: usize) -> Self {
+        match NonZeroUsize::new(place) {
+            Some(before) => Self::After(before),
+            None => Self::Now,
+        }
+    }
 }
 
 /// How many of `committee` go before `member` with the outcall `id`: each
