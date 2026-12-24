@@ -19,7 +19,8 @@ use crate::across::{Coordinator, Transacted};
 use crate::direct::Direct;
 use crate::remote::tests::Fake;
 use crate::remote::{Ask, Call, Indexing, Place, Ranking, Reply, answer};
-use crate::shards::{Error, Shards, TRIES};
+use crate::shards::pauses::TRIES;
+use crate::shards::{Error, Shards};
 
 const SPACE: NamespaceId = NamespaceId::DEFAULT;
 const SECOND: ShardId = ShardId::new(2);

@@ -235,6 +235,8 @@ mod tests {
         /// What a region meta answers when asked where the shards are.
         map: Option<Registry>,
         asked: Mutex<Vec<NodeId>>,
+        /// The shard of each message brought to one of them.
+        delivered: Mutex<Vec<ShardId>>,
     }
 
     impl Reach for Members {
@@ -248,6 +250,9 @@ mod tests {
                     registry: registry.clone(),
                     peers: BTreeMap::new(),
                 });
+            }
+            if let Request::Shard(shard, Call::Deliver(..)) = request {
+                self.delivered.lock().push(*shard);
             }
             let Request::Shard(GLOBAL, call) = request else {
                 return Ok(Reply::NoReplica);
@@ -738,6 +743,32 @@ mod tests {
         assert_eq!(client.learn_committees().now_or_never(), Some(()));
         let newer = (2..=5).map(NodeId::new).collect();
         assert_eq!(client.committees(), [(GLOBAL, (ledger, newer))].into());
+    }
+
+    #[test]
+    fn a_message_for_keys_that_moved_goes_to_the_shard_that_holds_them_now() {
+        let delivers = |client: &Client<Members, Now>, home: &[u8]| {
+            let to = (NamespaceId::new(5), home);
+            let id = oleaph_storage::MessageId::new([1; 20]);
+            let came = client.deliver(to, id, vec![9]).now_or_never();
+            assert_eq!(came, Some(None), "these members prove nothing");
+            std::mem::take(&mut *client.reach.delivered.lock())
+        };
+        let (shard, right) = (ShardId::new(90), ShardId::new(91));
+        let client = split_since();
+        let once = |held| {
+            delivers(&client, b"z")
+                .iter()
+                .filter(|to| **to == held)
+                .count()
+        };
+        let both = delivers(&split_since(), b"z");
+        assert!(both.contains(&shard) && both.contains(&right), "{both:?}");
+        assert_eq!(both.first(), Some(&shard), "where they were");
+        let stays = delivers(&split_since(), b"a");
+        assert!(stays.iter().all(|to| *to == shard), "the left: {stays:?}");
+        assert!(once(right) > 0, "found on the way");
+        assert_eq!(once(shard), 0, "not asked where they were any more");
     }
 
     #[test]

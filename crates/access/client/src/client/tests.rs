@@ -26,7 +26,7 @@ use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
-fn peer(id: u8) -> Peer {
+pub(super) fn peer(id: u8) -> Peer {
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [id; 32]).verifying_key();
     Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
 }
@@ -211,8 +211,11 @@ enum Node {
     /// ingress settled at version 20 when asked after.
     #[cfg(feature = "bft")]
     Short,
-    /// It answers a call for a proof with these bytes, and every other
-    /// call with what the fixture's ledger holds at `a`.
+    /// It takes a request and never answers.
+    #[cfg(feature = "bft")]
+    Hangs,
+    /// It answers a call for a proof with these bytes, a begin at version
+    /// 4, and every other call with what the fixture's ledger holds at `a`.
     #[cfg(feature = "bft")]
     Proves(Vec<u8>),
 }
@@ -285,6 +288,8 @@ impl Reach for Nodes {
         match (behaviour.unwrap_or(Node::Down), request) {
             (Node::Down, _) => Err(io::ErrorKind::NotConnected.into()),
             (Node::Loses, _) => Err(io::Error::other("lost")),
+            #[cfg(feature = "bft")]
+            (Node::Hangs, Request::Shard(..)) => std::future::pending().await,
             (_, Request::Map) => Ok(Reply::Map {
                 registry: self.registry.clone(),
                 peers: peers(&self.named),
@@ -335,7 +340,12 @@ impl Reach for Nodes {
                 Ok(Reply::Certified(proof))
             }
             #[cfg(feature = "bft")]
-            (Node::Proves(_), _) => Ok(Reply::Value(Some(b"3".to_vec()))),
+            (Node::Proves(_), Request::Shard(_, Call::Begin)) => Ok(Reply::Begun {
+                shard: ledger(),
+                at: Version::new(4),
+            }),
+            #[cfg(feature = "bft")]
+            (Node::Proves(_) | Node::Hangs, _) => Ok(Reply::Value(Some(b"3".to_vec()))),
             #[cfg(feature = "bft")]
             (Node::Settles(outcome) | Node::Mute(outcome) | Node::Busy(outcome), _) => {
                 Ok(Reply::Status(crate::Status::Applied(outcome)))
@@ -350,6 +360,8 @@ impl Reach for Nodes {
 struct Stopped {
     pauses: Mutex<u32>,
     moved: Mutex<u64>,
+    /// Waits longer than this last for good, if a test says so.
+    longest: Mutex<Option<Duration>>,
 }
 
 #[cfg(feature = "bft")]
@@ -374,13 +386,19 @@ impl Time for Stopped {
     }
 
     /// The stopped clock never moves: a future not done at once never
-    /// will be in time.
-    async fn within<F>(&self, _limit: Duration, future: F) -> Option<F::Output>
+    /// will be in time, or its wait never ends.
+    async fn within<F>(&self, limit: Duration, future: F) -> Option<F::Output>
     where
         F: Future + Send,
         F::Output: Send,
     {
-        future.now_or_never()
+        let mut future = Box::pin(future);
+        let done = future.as_mut().now_or_never();
+        let lasts = self.longest.lock().is_some_and(|longest| limit > longest);
+        if done.is_none() && lasts {
+            return Some(future.await);
+        }
+        done
     }
 }
 
@@ -986,6 +1004,93 @@ fn a_committee_s_read_holds_once_f_plus_one_agree() {
     ]);
     assert_eq!(agreed(&client, read()), Some(value(1)), "agreed");
     assert_eq!(client.reach.calls(), unproved(1, &[1, 2]), "f + 1 asked");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_in_a_node_asks_that_node_first_and_the_next_after() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(value(1)))).collect();
+    let client = committee(&nodes).beside(NodeId::new(3));
+    assert_eq!(agreed(&client, read()), Some(value(1)));
+    assert_eq!(client.reach.calls(), unproved(3, &[3, 4]));
+    assert_eq!(agreed(&client, read()), Some(value(1)), "again");
+    let again = client.reach.calls().split_off(3);
+    assert_eq!(again, unproved(3, &[3, 4]), "though it proved nothing");
+    let elsewhere = committee(&nodes).beside(NodeId::new(5));
+    assert_eq!(agreed(&elsewhere, read()), Some(value(1)));
+    assert_eq!(elsewhere.reach.calls(), unproved(1, &[1, 2]), "no member");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_write_from_a_node_that_keeps_the_shard_goes_to_that_node() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(value(1)))).collect();
+    let client = committee(&nodes).beside(NodeId::new(3));
+    let _reply = agreed(&client, write());
+    assert_eq!(client.reach.calls(), [3]);
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_member_that_does_not_answer_soon_has_another_asked_beside_it() {
+    let client = committee(&[
+        (1, Node::Hangs),
+        (2, Node::says(value(1))),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
+    ]);
+    let asked = || {
+        let before = client.reach.calls().len();
+        assert_eq!(agreed(&client, read()), Some(value(1)));
+        client.reach.calls().split_off(before)
+    };
+    assert_eq!(asked(), unproved(1, &[1, 2, 3]), "one more");
+    client.time.move_on(Duration::from_secs(3));
+    assert_eq!(asked(), unproved(2, &[1, 2, 3]), "is it back?");
+    assert_eq!(asked(), unproved(3, &[2, 3]), "it went away");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
+    let client = committee(&[
+        (1, Node::says(value(1))),
+        (2, Node::Hangs),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
+    ]);
+    *client.time.longest.lock() = Some(crate::signed::STATUS_PAUSE);
+    assert_eq!(agreed(&client, read()), Some(value(1)));
+    assert_eq!(client.reach.calls(), unproved(1, &[1, 2, 3]), "one more");
+    client.time.move_on(Duration::from_secs(3));
+    let is_away = |id| {
+        client
+            .absent
+            .all_away([&NodeId::new(id)], client.time.now())
+    };
+    assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::Proves(proof()))).collect();
+    let applied = |client: &Client<Nodes, Stopped>| ready(client.applied(ledger().id())).flatten();
+    let alone = committee(&nodes);
+    assert_eq!(applied(&alone), None, "in no node");
+    let client = alone.beside(NodeId::new(2));
+    let newest = Some((ledger(), Version::new(4)));
+    assert_eq!(applied(&client), newest);
+    assert_eq!(client.reach.calls(), [2, 2], "no one else is asked");
+    let wrote = |at| Reply::Applied(Outcome::Committed(Version::new(at)));
+    client.provers.lock().wrote(ledger().id(), &wrote(4));
+    assert_eq!(applied(&client), newest, "with this client's writes");
+    client.provers.lock().wrote(ledger().id(), &wrote(5));
+    assert_eq!(applied(&client), None, "without its last");
+    // The fixture's state was attested after 1,000 s.
+    let stale = committee(&nodes).beside(NodeId::new(2));
+    stale.time.move_on(Duration::from_secs(1_021));
+    assert_eq!(applied(&stale), None, "the others may be further on");
 }
 
 #[cfg(feature = "bft")]

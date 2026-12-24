@@ -39,14 +39,15 @@ pub use self::snapshot::Snapshot;
 pub use self::watched::Watched;
 use crate::across::glance::glance;
 use crate::across::resolve::clear;
-use crate::across::telling::caught_up;
+use crate::across::telling::caught_up_on;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
     Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
+use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
-use crate::shards::{Ended, Error, Shards, Witnesses, pauses};
+use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// What of `span` lies beyond `piece`, its first part in `order`.
 fn beyond(span: &Span, piece: &Span, order: Order) -> Option<Span> {
@@ -1228,7 +1229,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok(changed)) => match removing.hear(&edges, changed) {
                     Heard::Done(last) => return Ok(last),
                     Heard::Further => {
-                        pauses = crate::shards::pauses();
+                        pauses = crate::shards::pauses::pauses();
                         continue;
                     }
                     Heard::Stale => Error::Contended,
@@ -1377,12 +1378,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, &key)?;
-            let (held, at) = self
-                .begin(shard, |changed| changed.meets_call(call))
-                .await?;
-            let query = Query::new(at, self.shards.now(), call.clone())
-                .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
-            let reply = self.call(held.id(), Call::Query(Box::new(query))).await?;
+            let meets = |changed: &Changed| changed.meets_call(call);
+            caught_up_on(self.shards, shard, meets).await;
+            // The committee vouches for a state a little later than its
+            // members apply it. A replica beside the client tells of the
+            // newest at once, and the members agree on what it is.
+            let told = match self.shards.applied(shard).await {
+                Some(newest) => self.replied(&newest, call).await.ok(),
+                None => None,
+            };
+            let reply = if let Some(reply) = told {
+                reply
+            } else {
+                let begun = self.begin(shard, meets).await?;
+                self.replied(&begun, call).await?
+            };
             let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
                 return Ok(replied);
             } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
@@ -1400,6 +1410,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// What the members of the shard `held` agree that `call` of an app, which
+    /// only reads, comes to as of version `at`.
+    async fn replied(
+        self,
+        (held, at): &(Shard, Version),
+        call: &oleaph_storage::Call,
+    ) -> Result<Reply, Error> {
+        let query = Query::new(*at, self.shards.now(), call.clone())
+            .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
+        self.call(held.id(), Call::Query(Box::new(query))).await
     }
 
     /// How `app`, as the shards of `namespace` installed it, meets the
@@ -1630,7 +1652,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         shard: ShardId,
         matters: impl Fn(&Changed) -> bool + Send + Sync,
     ) -> Result<(Shard, Version), Error> {
-        caught_up(self.shards, |on, changed| on == shard && matters(changed)).await;
+        caught_up_on(self.shards, shard, matters).await;
         let reply = self.call(shard, Call::Begin).await?;
         let Reply::Begun { shard: held, at } = reply else {
             return Err(Error::of(reply));

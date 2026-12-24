@@ -22,7 +22,8 @@
 //! another shard there, and the reply back, each with its shard's proof. A
 //! handler whose keys lie on several shards one after another runs across
 //! them, with the answer the members agreed on or the message they were
-//! shown.
+//! shown. So that a message waits for no more than its shard's word, they
+//! look as soon as the shard's ledger moves too ([`rounds`]).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,13 +33,12 @@ use oleaph_bft::{Due, Letter, Turn};
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
-use oleaph_net::{BftReplica, Quic, Replica, Store, Wall};
+use oleaph_net::{BftReplica, Inbox, Near, Replica, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
     Abort, Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled,
     Outcome, Recipient, Replied, Request, Sent, Unanswered,
 };
-use tokio::time::Interval;
 
 use crate::charter::Committees;
 
@@ -48,36 +48,32 @@ pub const EVERY: Duration = Duration::from_millis(100);
 /// How long a request may take before it counts as unanswered.
 pub const PATIENCE: Duration = Duration::from_secs(10);
 
-/// The outcalls this node is sending, what sends them, and when it next
-/// looks for more.
+/// The outcalls this node is sending, and what sends them.
 #[derive(Debug)]
 pub struct Sending {
     sender: Sender,
     late: shared::Late,
-    client: Arc<Client<Quic, Wall>>,
+    client: Arc<Client<Near, Wall>>,
     flying: Flying,
-    looks: Interval,
 }
 
 impl Sending {
     /// Sends requests with `sender` and messages with `client`, nothing
     /// in flight yet.
     #[must_use]
-    pub fn new(sender: Sender, client: Client<Quic, Wall>) -> Self {
+    pub fn new(sender: Sender, client: Client<Near, Wall>) -> Self {
         Self {
             sender,
             late: shared::Late::default(),
             client: Arc::new(client),
             flying: Flying::default(),
-            looks: tokio::time::interval(EVERY),
         }
     }
 
-    /// Waits for the next look, then starts sending each outcall the
-    /// shards this node leads await and it is not sending yet.
-    pub async fn look(&mut self, store: &Store) {
-        let _now = self.looks.tick().await;
-        let replicas = store.replicas().into_iter().filter(|replica| {
+    /// Starts sending each outcall the shards this node leads await and it is
+    /// not sending yet.
+    fn look(&self, inbox: &Inbox) {
+        let replicas = inbox.replicas().into_iter().filter(|replica| {
             let duty = replica.is_initialized().then(|| replica.duty());
             sends(replica.shard_id(), duty)
         });
@@ -110,7 +106,7 @@ impl Sending {
     /// `committees` await an answer to, carrying each message they sent to
     /// another shard, and running each handler that lies on several, if it
     /// is this node's turn to and it is not at it yet.
-    pub fn share(&mut self, committees: &Committees) {
+    fn share(&mut self, committees: &Committees) {
         let now = Deadline::of(SystemTime::now());
         let work = committees.iter().flat_map(|(shard, replica)| {
             let requests = replica.requests().into_iter();
@@ -140,7 +136,8 @@ impl Sending {
                 self.flying.land_after((shard, due), sending);
             }
         }
-        self.late.clear_but(&awaited);
+        self.late
+            .clear_but(&awaited, |shard| committees.contains_key(&shard));
     }
 
     /// Starts sending `sent`, the outcall `id` of `replica`'s shard of
@@ -202,7 +199,7 @@ impl Asked {
     /// back.
     async fn go(
         self,
-        (sender, client): (Sender, Arc<Client<Quic, Wall>>),
+        (sender, client): (Sender, Arc<Client<Near, Wall>>),
         replica: Arc<BftReplica>,
     ) {
         match self {
@@ -306,7 +303,7 @@ impl Handed {
 /// `replica`'s shard of `namespace`, names, once `at` passed on the shard's
 /// clock; or drops it, when that cannot run.
 async fn hand(
-    client: &Client<Quic, Wall>,
+    client: &Client<Near, Wall>,
     of: (&Replica, NamespaceId),
     (sent, outcalled): (Sent, Outcalled),
     at: Option<Deadline>,
@@ -325,7 +322,7 @@ async fn hand(
 /// `at` on the clock of the one that answered, or through `client` across
 /// the shards it needs.
 async fn handle(
-    client: &Client<Quic, Wall>,
+    client: &Client<Near, Wall>,
     (replica, namespace): (&Replica, NamespaceId),
     handler: &Call,
     at: Option<Deadline>,
@@ -363,7 +360,7 @@ const fn ran_across(ran: &Result<Interpreted, Error>) -> Handed {
 /// what it came to, and what the clock of the shard that took it showed, or
 /// `None` when it is to be delivered again.
 async fn deliver(
-    client: &Client<Quic, Wall>,
+    client: &Client<Near, Wall>,
     namespace: NamespaceId,
     message: &Message,
 ) -> Option<(Replied, Option<Deadline>)> {
@@ -397,8 +394,9 @@ fn sends(shard: ShardId, duty: Option<Duty>) -> bool {
     shard != ShardId::META && duty == Some(Duty::Mine)
 }
 
+pub mod rounds;
 mod shared;
-pub mod wake;
+mod wake;
 
 #[cfg(test)]
 mod tests {

@@ -232,6 +232,9 @@ pub struct Compaction {
     /// The fewest entries applied past the last snapshot.
     entries: u64,
     growth: Growth,
+    /// The most bytes the commands applied past it take, however few they
+    /// are, if they are bounded.
+    limit: Option<u64>,
 }
 
 /// What else a [`Compaction`] waits for, past its entries.
@@ -251,6 +254,7 @@ impl Compaction {
         Self {
             entries,
             growth: Growth::Entries,
+            limit: None,
         }
     }
 
@@ -263,7 +267,18 @@ impl Compaction {
         Self {
             entries,
             growth: Growth::State { most },
+            limit: None,
         }
+    }
+
+    /// The same, but also once the commands applied past the last snapshot
+    /// take `bytes`, however few they are. The log since that snapshot is
+    /// in memory and on the disk, so a count of entries alone bounds
+    /// neither where the commands are large.
+    #[must_use]
+    pub const fn within(mut self, bytes: u64) -> Self {
+        self.limit = Some(bytes);
+        self
     }
 
     /// Never on its own, only when a follower needs one.
@@ -275,6 +290,11 @@ impl Compaction {
     /// Whether `applied` is far enough past `base`, whose image took
     /// `imaged` bytes, where the commands applied since took `logged`.
     const fn due(self, base: Index, applied: Index, (logged, imaged): (u64, u64)) -> bool {
+        if let Some(limit) = self.limit
+            && logged >= limit
+        {
+            return true;
+        }
         if applied.get().saturating_sub(base.get()) < self.entries {
             return false;
         }

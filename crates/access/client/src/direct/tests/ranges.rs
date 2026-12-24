@@ -9,7 +9,7 @@ use super::super::Direct;
 use super::{Scripted, begun, misrouted, stretch};
 use crate::remote::{Call, Reply};
 use crate::shards::Error;
-use crate::shards::TRIES;
+use crate::shards::pauses::TRIES;
 
 fn members() -> Span {
     Span::new("f:", End::Before(b"f;".to_vec())).unwrap()

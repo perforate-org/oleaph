@@ -23,13 +23,13 @@ const APART: Duration = Duration::from_millis(500);
 
 /// The shards this node is waking.
 #[derive(Debug, Clone, Default)]
-pub struct Waking(Arc<Mutex<BTreeSet<ShardId>>>);
+pub(super) struct Waking(Arc<Mutex<BTreeSet<ShardId>>>);
 
 impl Waking {
     /// Starts waking each shard of `committees` that has something due
     /// and whose turn to wake it is this node's, unless it is waking it
     /// already.
-    pub fn look(&self, committees: &Committees) {
+    pub(super) fn look(&self, committees: &Committees) {
         let now = Deadline::of(SystemTime::now());
         for (shard, replica) in committees {
             let Some(due) = replica.errand() else {

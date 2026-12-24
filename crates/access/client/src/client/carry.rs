@@ -289,7 +289,7 @@ async fn carry_piece(
     }
     let targets = targets(client, carriage)?;
     // The version read tells of all this client committed there.
-    caught_up_on(client, source.id()).await;
+    caught_up_on(client, source.id(), |_| true).await;
     let Some(Reply::Begun { at: read_at, .. }) = client.call(source.id(), Call::Begin).await else {
         return Err(Uncarried::Unanswered);
     };
