@@ -290,9 +290,9 @@ fn a_shard_is_caught_up_once_it_is_told_of_all() {
     let owed = late.untold.owe(SECOND, &changed).unwrap();
     let first = caught_up_on(&late, ShardId::FIRST, |_| true).now_or_never();
     assert_eq!(first, Some(()), "another shard");
-    let other = caught_up_on(&late, SECOND, |changed| changed.has(b"y"));
+    let other = caught_up_on(&late, SECOND, |owes| owes.has(b"y"));
     assert_eq!(other.now_or_never(), Some(()), "another key");
-    let mut second = Box::pin(caught_up_on(&late, SECOND, |changed| changed.has(b"z")));
+    let mut second = Box::pin(caught_up_on(&late, SECOND, |owes| owes.has(b"z")));
     assert_eq!(second.as_mut().now_or_never(), None);
     drop(owed);
     assert_eq!(second.now_or_never(), Some(()));

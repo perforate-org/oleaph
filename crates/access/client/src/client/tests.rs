@@ -1063,7 +1063,11 @@ fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
     assert_eq!(agreed(&client, read()), Some(value(1)));
     assert_eq!(client.reach.calls(), unproved(1, &[1, 2, 3]), "one more");
     client.time.move_on(Duration::from_secs(3));
-    let is_away = |id| client.absent.all_away([&NodeId::new(id)], client.time.now());
+    let is_away = |id| {
+        client
+            .absent
+            .all_away([&NodeId::new(id)], client.time.now())
+    };
     assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
 }
 

@@ -117,7 +117,7 @@ pub(crate) async fn caught_up_on(
     shard: ShardId,
     matters: impl Fn(&Changed) -> bool + Send,
 ) {
-    caught_up(shards, |on, changed| on == shard && matters(changed)).await;
+    caught_up(shards, move |on, changed| on == shard && matters(changed)).await;
 }
 
 #[cfg(test)]
