@@ -2,6 +2,7 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, Keyword, TrimSpec, TruthValue, ValueType};
+use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -173,7 +174,7 @@ pub(super) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
     let whole = ValueType::Uint64 {
         keyword: Keyword::new("UINT64"),
     };
-    let Ok(number @ Value::Uint64(bits)) = scalar::eval_cast_expr(id.clone(), &whole) else {
+    let Ok(number @ Value::Uint64(bits)) = eval_cast_expr(id.clone(), &whole) else {
         return Ok(None);
     };
     let is_whole = is_equal(&number, id)?;
@@ -181,12 +182,9 @@ pub(super) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
     Ok(vertex.filter(|vertex| vertex.vgp().get() < Vgp::COUNT))
 }
 
-/// `value` as a number of `target`, or as the text of one.
+/// `value` as `target`.
 pub(super) fn cast(value: Value, target: &ValueType) -> Result<Value, Fault> {
-    if let (Value::Text(_), ValueType::String { .. }) = (&value, target) {
-        return Ok(value);
-    }
-    Ok(scalar::eval_cast_expr(value, target)?)
+    Ok(eval_cast_expr(value, target)?)
 }
 
 /// `length`, as a value.

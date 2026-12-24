@@ -40,7 +40,7 @@ use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
     Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Settled, Terms, Turn,
-    Unlisted, given, moment as clocked, statement,
+    Unbrought, Unlisted, given, moment as clocked, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -498,6 +498,11 @@ impl<H: Host> Replica<H> {
         Some(endorsed.unwrap_or_else(ours))
     }
 
+    /// The members that seem to have stopped, whose turns come last.
+    fn silent(&self) -> BTreeSet<NodeId> {
+        self.inner.lock().member.silent()
+    }
+
     /// The first moment a height would do something the shard's apps asked
     /// for, whatever commands it holds: fire a timer, deliver a message,
     /// or tell that the web gave no answer. `None` when they wait for
@@ -512,14 +517,14 @@ impl<H: Host> Replica<H> {
     /// with [`Replica::answer`].
     #[must_use]
     pub fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
-        self.holding.requests()
+        self.holding.requests(&self.silent())
     }
 
     /// The messages the shard's apps sent to keys of other shards, for
     /// this member to carry there with [`Replica::sent`], and when.
     #[must_use]
     pub fn letters(&self) -> Vec<Letter> {
-        self.holding.letters()
+        self.holding.letters(&self.silent())
     }
 
     /// The handlers of the shard's apps whose keys lie on several shards,
@@ -527,28 +532,50 @@ impl<H: Host> Replica<H> {
     /// call that hands an app an answer.
     #[must_use]
     pub fn handlers(&self) -> Vec<Handler> {
-        self.holding.handlers()
+        self.holding.handlers(&self.silent())
     }
 
-    /// The proof on which the shard of its keys takes the message sent as
-    /// `id` ([`Replica::carry`]), once this shard's committee vouches that an app
-    /// here sent it.
+    /// The proof on which the shard of their keys takes the messages sent as
+    /// `among`, at most [`Letter::MOST`], with those it shows: the ones that this
+    /// shard's committee vouches an app here sent ([`Replica::carry`]), and
+    /// no more than go in a batch together. `None` when it vouches for none of
+    /// them yet.
     #[must_use]
-    pub fn sent(&self, id: OutcallId) -> Option<Vec<u8>> {
-        let certified = self.certify(&Claim::Sent(id))?;
-        let shows = certified.claims_sent(id);
-        let carried = shows.then_some(Carried::Sent(id, certified))?;
-        carried.encode().ok()
+    pub fn sent(&self, among: BTreeSet<OutcallId>) -> Option<(BTreeSet<OutcallId>, Vec<u8>)> {
+        let claim = Claim::Sent(among);
+        let certified = self.certify(&claim)?;
+        let Claim::Sent(mut ids) = claim else {
+            return None;
+        };
+        ids.retain(|id| certified.claims_sent(*id));
+        if ids.is_empty() {
+            return None;
+        }
+        let proof = Carried::Sent(ids.clone(), certified).encode().ok()?;
+        let half = ids.len().div_ceil(2);
+        let fits = (..=SignedBatch::ROOM).contains(&proof.len());
+        if fits || half == ids.len() {
+            return Some((ids, proof));
+        }
+        self.sent(ids.into_iter().take(half).collect())
     }
 
-    /// Hands the app of the shard that sent message `id` the reply that
-    /// `certified`, from the shard that took it, shows.
+    /// Which of the messages `ids`, sent to apps of the shard, came to
+    /// something here.
+    #[must_use]
+    pub fn took(&self, ids: &BTreeSet<MessageId>) -> BTreeSet<MessageId> {
+        self.holding.took(ids)
+    }
+
+    /// Hands the apps of the shard that sent messages `ids` the replies that
+    /// `certified`, from the shard that took them, shows.
     ///
     /// # Errors
     ///
     /// As [`Replica::carry`].
-    pub async fn hand(&self, id: MessageId, certified: Certified) -> Result<()> {
-        let carried = Carried::Taken(id, certified).encode();
+    pub async fn hand(&self, mut ids: BTreeSet<MessageId>, certified: Certified) -> Result<()> {
+        ids.retain(|id| certified.claims_taken(*id));
+        let carried = Carried::Taken(ids, certified).encode();
         let carried = carried.map_err(|error| Error::Failed(error.to_string().into()))?;
         self.carry(carried).await
     }
@@ -558,12 +585,16 @@ impl<H: Host> Replica<H> {
     ///
     /// # Errors
     ///
-    /// When it proves nothing the shard would take now, before any height
-    /// holds it or once one does, or as [`Replica::offer`].
+    /// [`Error::Misrouted`] when it brings a message for keys the shard does
+    /// not hold; when it proves nothing else the shard would take now, before
+    /// any height holds it or once one does, or as [`Replica::offer`].
     pub async fn carry(&self, carried: Vec<u8>) -> Result<()> {
         let refused = |why: Disallowed| Error::Failed(why.to_string().into());
         // Anyone may bring a proof: what is none goes in no block.
-        self.holding.takes(&carried).map_err(refused)?;
+        self.holding.takes(&carried).map_err(|why| match why {
+            Unbrought::Astray => misrouted(self.shard()),
+            Unbrought::Disallowed(why) => refused(why),
+        })?;
         let settled = self.submit(&Order::Carry(carried)).await?;
         if settled == Settled::Carried {
             Ok(())

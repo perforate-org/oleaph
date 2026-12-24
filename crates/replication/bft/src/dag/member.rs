@@ -502,6 +502,11 @@ impl Member {
         self.reached.applied()
     }
 
+    /// The members that seem to have stopped ([`Core::silent`]).
+    pub(super) fn silent(&self) -> BTreeSet<NodeId> {
+        self.core.silent()
+    }
+
     /// Whether it checked the block `id` already ([`Core::knows`]).
     #[must_use]
     pub fn knows(&self, id: BlockId) -> bool {

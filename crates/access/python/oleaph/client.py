@@ -14,7 +14,7 @@ from inspect import isawaitable
 from os import PathLike, fspath
 from typing import Any, Unpack, cast
 
-from . import _native
+from . import _ask, _native
 from ._frame import LONG, Reader, sized
 from ._value import QueryParameter
 from ._window import encode_window
@@ -22,7 +22,7 @@ from .batch import Batch
 from .errors import ConflictError
 from .graph import Graph
 from .maps import Map, RangeOptions
-from .query import QueryResult, decode_result, encode_query
+from .query import QueryResult, decode_result
 
 _TRIES = 96
 _FIRST_PAUSE = 0.001
@@ -151,8 +151,8 @@ class Namespace:
         ``InvalidArgumentError``, and one that fails over the values it finds as
         ``QueryFailedError``.
         """
-        asked = encode_query(query, parameters)
-        return decode_result(Reader(await self._inner.gql(asked)))
+        asked = _ask.gql(query, parameters)
+        return decode_result(Reader(await self._inner.query(asked)))
 
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""

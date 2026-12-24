@@ -1,6 +1,7 @@
 //! The shard state the decided blocks make.
 
 use oleaph_storage::Sure as _;
+use std::collections::BTreeSet;
 use std::io;
 use std::mem;
 use std::num::NonZeroUsize;
@@ -8,13 +9,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_codec::Reader;
-use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, NamespaceId, Noted,
-    Notes as _, OutcallId, Outcalled, Outcome, PartDigest, Request, TxnId, Version,
+    Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, MessageId,
+    NamespaceId, Noted, Notes as _, OutcallId, Outcalled, Outcome, PartDigest, Request, TxnId,
+    Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -36,7 +37,8 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    self, Apps, Brought, Handler, Incoming, Letter, Posted, Runs, Spent, Turn,
+    self, Apps, Brought, Handler, Incoming, Letter, Posted, Runs, Shown, Sitting, Spent, Turn,
+    Unbrought,
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::writers::{Admit, Writers};
@@ -636,32 +638,35 @@ impl Ledger {
     }
 
     /// The messages the shard's apps sent to keys of other shards, for
-    /// `member` of `committee` to carry.
-    pub(crate) fn letters(&self, member: NodeId, committee: &Committee) -> Vec<Letter> {
-        self.apps.letters(self.standing(), (member, committee))
+    /// the member `sitting` to carry.
+    pub(crate) fn letters(&self, sitting: Sitting<'_>) -> Vec<Letter> {
+        self.apps.letters(self.standing(), sitting)
     }
 
     /// The handlers of the shard's apps whose keys lie on several shards,
-    /// for `member` of `committee` to run there.
-    pub(crate) fn handlers(&self, member: NodeId, committee: &Committee) -> Vec<Handler> {
+    /// for the member `sitting` to run there.
+    pub(crate) fn handlers(&self, sitting: Sitting<'_>) -> Vec<Handler> {
         let on = (self.state.kv(), moment(self.receipts.now()));
-        self.apps.handlers(on, (member, committee))
+        self.apps.handlers(on, sitting)
     }
 
     /// Why a height that held `carried` now would take nothing from it, if
     /// it would not.
-    pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
-        self.apps.brought(self.standing(), carried).map(drop)
+    pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
+        let mut nothing = Disallowed::new("it shows nothing").into();
+        for shown in Apps::open(self.standing(), carried)?.into_iter().rev() {
+            match self.apps.brought(self.standing(), shown) {
+                Ok(_) => return Ok(()),
+                Err(why) => nothing = why,
+            }
+        }
+        Err(nothing)
     }
 
-    /// The requests to the web `member` of `committee` is to send for the
+    /// The requests to the web the member `sitting` is to send for the
     /// shard's apps, and when.
-    pub(crate) fn requests(
-        &self,
-        member: NodeId,
-        committee: &Committee,
-    ) -> Vec<(OutcallId, Request, Turn)> {
-        self.apps.requests(self.state.kv(), (member, committee))
+    pub(crate) fn requests(&self, sitting: Sitting<'_>) -> Vec<(OutcallId, Request, Turn)> {
+        self.apps.requests(self.state.kv(), sitting)
     }
 
     /// The state at the height it reached, with `annals`, the
@@ -1046,17 +1051,27 @@ impl Ledger {
             Claim::KeysAt(window, at) => self.prove_keys_at(window, *at)?,
             Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry)?,
             Claim::Txn(id) => self.prove_txn(*id)?,
-            Claim::Sent(id) => self.tree.prove_sent(self.summary(), self.state.kv(), *id)?,
-            Claim::Taken(id) => {
-                let came = self.apps.came_to(*id);
+            Claim::Sent(ids) => self.tree.prove_sent(self.summary(), self.state.kv(), ids)?,
+            Claim::Taken(ids) => {
+                let came = self.came_to(ids);
                 self.tree
-                    .prove_taken(self.summary(), self.state.kv(), (*id, came.as_deref()))?
+                    .prove_taken(self.summary(), self.state.kv(), came)?
             }
             Claim::Graph(read) => self
                 .tree
                 .prove_graph(self.summary(), self.state.graph(), read),
             Claim::State => self.prove_keys(&self.first_key())?,
         })
+    }
+
+    /// What each of the messages `ids` came to, of those it was brought and
+    /// still knows, as its leaf holds it.
+    pub(crate) fn came_to<'ids>(
+        &self,
+        ids: &'ids BTreeSet<MessageId>,
+    ) -> impl Iterator<Item = (MessageId, Vec<u8>)> + use<'_, 'ids> {
+        let came = ids.iter();
+        came.filter_map(|id| Some((*id, self.apps.came_to(*id)?)))
     }
 
     /// The first key its shard holds, alone.
@@ -1067,8 +1082,8 @@ impl Ledger {
 
     /// [`Ledger::prove`] against the state it reached at `height`, one
     /// of the last few it applied: unless `claim` is of a receipt or the
-    /// graph, the ledger no longer keeps that state, or the transaction or
-    /// the message came further since.
+    /// graph, the ledger no longer keeps that state, or the transaction
+    /// came further since.
     ///
     /// # Errors
     ///
@@ -1091,9 +1106,9 @@ impl Ledger {
                 self.tree.prove_keys_back(height, kv, &first, None)?
             }
             Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id)?,
-            Claim::Sent(id) => self.tree.prove_sent_back(height, kv, *id)?,
-            Claim::Taken(id) => {
-                let came = (*id, self.apps.came_to(*id));
+            Claim::Sent(ids) => self.tree.prove_sent_back(height, kv, ids)?,
+            Claim::Taken(ids) => {
+                let came = self.came_to(ids);
                 self.tree.prove_taken_back(height, came)?
             }
             Claim::Receipt(..) | Claim::Graph(_) => None,
@@ -1452,12 +1467,35 @@ impl Ledger {
             .map_or_else(Settled::Disallowed, |()| Settled::Answered)
     }
 
-    /// What becomes of `carried`, a proof from another shard: a message for
-    /// an app here, or the reply to one an app here sent.
+    /// What becomes of `carried`, a proof from another shard: messages for
+    /// apps here, or the replies to some that apps here sent. It takes each as
+    /// if it came alone: [`Settled::Carried`] says that it took one, or else
+    /// the first tells why not.
     fn carry(&mut self, carried: &[u8]) -> Result<Settled, Fault> {
-        let brought = match self.apps.brought(self.standing(), carried) {
-            Ok(brought) => brought,
+        let shown = match Apps::open(self.standing(), carried) {
+            Ok(shown) => shown,
             Err(disallowed) => return Ok(Settled::Disallowed(disallowed)),
+        };
+        let mut first = None;
+        let mut took = None;
+        for each in shown {
+            let settled = self.bring(each)?;
+            let kept = if settled == Settled::Carried {
+                &mut took
+            } else {
+                &mut first
+            };
+            let _first = kept.get_or_insert(settled);
+        }
+        let nothing = || Settled::Disallowed(Disallowed::new("it shows nothing"));
+        Ok(took.or(first).unwrap_or_else(nothing))
+    }
+
+    /// What becomes of what a proof from another shard has `shown`.
+    fn bring(&mut self, shown: Shown) -> Result<Settled, Fault> {
+        let brought = match self.apps.brought(self.standing(), shown) {
+            Ok(brought) => brought,
+            Err(why) => return Ok(Settled::Disallowed(why.told())),
         };
         if self.apps.rests() {
             return Ok(Settled::Disallowed(Disallowed::new(

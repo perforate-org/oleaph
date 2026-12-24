@@ -18,9 +18,9 @@ pub(crate) use self::ledger::Course;
 pub use self::ledger::{KeysIn, Ledger, Settled, Slack, Unwhole, reunite};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub(crate) use self::pieces::{FAN, Helping, Larder};
-pub(crate) use self::rules::apps::Carried;
+pub(crate) use self::rules::apps::{Carried, Unbrought};
 pub use self::rules::apps::{Due, Handler, Letter, Posted, Turn};
-pub(crate) use self::rules::apps::{given, statement};
+pub(crate) use self::rules::apps::{Sitting, given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};

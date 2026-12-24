@@ -4,11 +4,13 @@
 //! The consensus never waits for a reader, nor a reader for the consensus:
 //! a reader waits for the height being applied, if one is.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
+use oleaph_consensus::NodeId;
 use oleaph_shard::{Ceiling, Reading, Shard, Split};
-use oleaph_storage::{Call, Deadline, Fielded, OutcallId, Request};
+use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use super::Config;
@@ -18,8 +20,8 @@ use crate::checkpoint::{Height, Milestone};
 use crate::order::IngressId;
 use crate::rejection::Fault;
 use crate::replica::{
-    Claim, Disallowed, Handler, Haul, Ledger, Letter, Listed, Lookup, Parted, Proof, Terms, Turn,
-    Unlisted, Whole, moment,
+    Claim, Disallowed, Handler, Haul, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting,
+    Terms, Turn, Unbrought, Unlisted, Whole, moment,
 };
 use crate::view::Time;
 
@@ -188,33 +190,45 @@ impl Holding {
         runner.ledger().errand(vouchers.committee())
     }
 
-    /// The messages of the shard's apps the member is to carry to other
-    /// shards.
-    pub(super) fn letters(&self) -> Vec<Letter> {
+    /// What `does` makes of the ledger and the member's seat in the
+    /// committee, `silent` of which make no blocks.
+    fn at_seat<T>(
+        &self,
+        silent: &BTreeSet<NodeId>,
+        does: impl FnOnce(&Ledger, Sitting<'_>) -> T,
+    ) -> T {
         let runner = self.runner.read();
         let config = runner.config();
         let committee = config.vouchers().committee();
-        runner.ledger().letters(config.node(), committee)
+        let sitting = Sitting::new(config.node(), committee, silent);
+        does(runner.ledger(), sitting)
+    }
+
+    /// The messages of the shard's apps the member is to carry to other
+    /// shards.
+    pub(super) fn letters(&self, silent: &BTreeSet<NodeId>) -> Vec<Letter> {
+        self.at_seat(silent, Ledger::letters)
     }
 
     /// The handlers of the shard's apps the member is to run across shards.
-    pub(super) fn handlers(&self) -> Vec<Handler> {
-        let runner = self.runner.read();
-        let config = runner.config();
-        let committee = config.vouchers().committee();
-        runner.ledger().handlers(config.node(), committee)
+    pub(super) fn handlers(&self, silent: &BTreeSet<NodeId>) -> Vec<Handler> {
+        self.at_seat(silent, Ledger::handlers)
     }
 
     /// The requests to the web the member is to send for the shard's apps.
-    pub(super) fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
-        let runner = self.runner.read();
-        let config = runner.config();
-        let committee = config.vouchers().committee();
-        runner.ledger().requests(config.node(), committee)
+    pub(super) fn requests(&self, silent: &BTreeSet<NodeId>) -> Vec<(OutcallId, Request, Turn)> {
+        self.at_seat(silent, Ledger::requests)
+    }
+
+    /// Which of the messages `ids`, sent to apps of the shard, came to
+    /// something here.
+    pub(super) fn took(&self, ids: &BTreeSet<MessageId>) -> BTreeSet<MessageId> {
+        let ledger = self.ledger();
+        ledger.came_to(ids).map(|(id, _)| id).collect()
     }
 
     /// Whether the shard would take `carried` now, a proof from another.
-    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
+    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
         self.ledger().takes(carried)
     }
 

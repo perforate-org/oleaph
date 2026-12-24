@@ -10,6 +10,7 @@ use crate::command::body::Digest;
 use crate::command::call::{Call, Target};
 use crate::command::install::{AppName, Caller, Install, Writers};
 use crate::command::outcall::message::{Delivery, Message, MessageId};
+use crate::command::outcall::{Outcall, Recipient, Sent};
 use crate::command::script::{Lives, Op, Script, When};
 use crate::command::txn::{ReadSet, Transaction, WriteBatch};
 use crate::group;
@@ -161,13 +162,12 @@ fn a_call_of_an_app_carries_who_made_it() {
         script,
         "a call by digest is made by no one"
     );
-    let message = Message::new(shop(), b"p", Vec::new(), Vec::new()).stamped(
-        b"home",
-        (Version::new(1), 0),
-        Deadline::new(0),
-    );
+    let message = Message::new(shop(), b"p", Vec::new(), Vec::new());
+    let sent = Sent::new(shop(), Outcall::to(Recipient::App(message), b"h"));
+    assert_eq!(Call::delivered(&sent), None, "not yet kept");
+    let sent = sent.stamped(b"home", (Version::new(1), 0), Deadline::new(0));
     assert_eq!(
-        Call::delivered(&message).map(|call| call.caller()),
+        Call::delivered(&sent).map(|call| call.caller()),
         Some(Caller::Shard),
         "the shard delivers a message"
     );
