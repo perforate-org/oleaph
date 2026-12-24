@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Host, Replica, Weight};
+use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{
-    Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
-    Onward, Order, Settled, SignedBatch, SignedIngress, Time,
+    Certified, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Onward,
+    Order, Settled, SignedBatch, SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
@@ -379,13 +379,13 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             let standing = shown.claimed_txn(*id);
             progress.is_reached_at(standing.map(|standing| standing.stage()))
         };
-        once(replica, (&claim, weight), shows).await
+        replica.certify_once(&claim, weight, shows).await
     } else if let Call::Deliver(id, proof) = call {
         let shows = |shown: &Certified| shown.claims_taken(*id);
         match replica.certify(&claim, weight).filter(shows) {
             Some(taken) => Some(taken),
             None => match replica.carry(proof.clone()).await {
-                Ok(_) => once(replica, (&claim, weight), shows).await,
+                Ok(()) => replica.certify_once(&claim, weight, shows).await,
                 Err(_) => None,
             },
         }
@@ -399,23 +399,6 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             Some(Reply::Certified(bytes))
         })
         .unwrap_or(Reply::Uncertified)
-}
-
-/// The proof of `claim` once `replica`'s committee vouches for a state it
-/// `shows` what is asked of: `None` once the replica stopped.
-async fn once<H: Host>(
-    replica: &Replica<H>,
-    (claim, weight): (&Claim, Weight),
-    shows: impl Fn(&Certified) -> bool,
-) -> Option<Certified> {
-    loop {
-        // The wait begins before the look, so that it misses no move.
-        let moved = replica.moves();
-        let certified = replica.certify(claim, weight).filter(&shows);
-        if certified.is_some() || moved.await.is_err() {
-            return certified;
-        }
-    }
 }
 
 /// How long at most a member keeps the caller of `call` waiting for its

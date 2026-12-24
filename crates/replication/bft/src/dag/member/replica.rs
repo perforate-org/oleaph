@@ -828,6 +828,24 @@ impl<H: Host> Replica<H> {
             .pop()
     }
 
+    /// The proof that [`Replica::certify`] gives, once it `shows` what is
+    /// asked of it: `None` when the replica stops before.
+    pub async fn certify_once(
+        &self,
+        claim: &Claim,
+        weight: Weight,
+        shows: impl Fn(&Certified) -> bool + Send,
+    ) -> Option<Certified> {
+        loop {
+            // The wait begins before the look, so that it misses no move.
+            let moved = self.moves();
+            let certified = self.certify(claim, weight).filter(&shows);
+            if certified.is_some() || moved.await.is_err() {
+                return certified;
+            }
+        }
+    }
+
     /// Proofs of the keys in each of `spans`, all of one state the
     /// committee certified, for a shard that follows this one as its
     /// registry: if a quorum says it applied one of the last few ledgers

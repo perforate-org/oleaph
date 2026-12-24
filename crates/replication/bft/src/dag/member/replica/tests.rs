@@ -1620,6 +1620,31 @@ fn a_host_tells_the_time_of_its_nodes_clock() {
 }
 
 #[test]
+fn whoever_waits_for_a_proof_has_it_once_it_shows_what_they_ask() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(2);
+    let claim = Claim::Keys(Span::FULL);
+    let once = |shown: bool| {
+        let shows = move |_: &Certified| shown;
+        Box::pin(replica.certify_once(&claim, Weight::Quorum, shows))
+    };
+    let (mut any, mut other) = (once(true), once(false));
+    let mut context = Context::from_waker(noop_waker_ref());
+    assert!(any.as_mut().poll(&mut context).is_pending(), "none yet");
+    assert!(other.as_mut().poll(&mut context).is_pending());
+    cluster.run(1, put(1, "a", b"1"));
+    for _ in 0..4 {
+        cluster.beat();
+    }
+    let proof = replica.certify(&claim, Weight::Quorum);
+    assert!(proof.is_some());
+    assert_eq!(any.as_mut().poll(&mut context), Poll::Ready(proof));
+    assert!(other.as_mut().poll(&mut context).is_pending(), "not shown");
+    replica.inner.lock().halt();
+    assert_eq!(other.as_mut().poll(&mut context), Poll::Ready(None));
+}
+
+#[test]
 fn a_member_proves_what_the_committee_says_it_applied() {
     let cluster = Cluster::new();
     let replica = cluster.replica(2);
