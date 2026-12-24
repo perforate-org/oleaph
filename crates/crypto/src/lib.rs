@@ -48,6 +48,7 @@
 //! ```
 
 mod algorithm;
+mod attempt;
 mod delegation;
 mod der;
 mod hashed;

@@ -274,6 +274,8 @@ fn a_trail_holds_the_heights_until_they_are_recorded() {
     assert_eq!(heights(&all), (vec![1, 2, 3, 4], vec![1, 4]), "few words");
     assert!(!all.is_empty());
     assert_eq!(all.passed(), record(&table, 0));
+    let held: u64 = all.passed().iter().map(Passed::len).sum();
+    assert_eq!(table.members[0].unrecorded(), held);
     let mut bytes = Vec::new();
     all.encode(&mut bytes).unwrap();
     let mut reader = Reader::new(&bytes);
@@ -326,6 +328,7 @@ fn a_trail_holds_as_many_bytes_as_it_may() {
     trail.pass(record[0].clone());
     trail.pass(record[1].clone());
     assert_eq!(held(&mut trail, 0).0, [1, 2]);
+    assert_eq!(trail.bytes(), two);
     let one = trail.past(Height::ZERO, Height::ZERO, record[0].len());
     let one = Trailed::Heights(Stretch::new(record[..1].to_vec(), Vec::new())) == one;
     assert!(one, "as many bytes as asked for");

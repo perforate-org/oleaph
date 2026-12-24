@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::Installation;
+use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_meta::NamespaceName;
@@ -492,18 +493,22 @@ fn a_worker_line_parses() {
     };
     assert_eq!(working.worker().to_string(), "bot", "worker");
     assert_eq!(working.joining().namespace().as_str(), "bots", "namespace");
-    assert_eq!(working.token(), Path::new("t"), "token");
     let redis = Some("127.0.0.1:0".parse().unwrap());
     assert_eq!(working.redis(), redis, "redis");
-    let discord = working.discord().unwrap();
-    let urls = (discord.gateway(), discord.api());
-    assert_eq!(urls, ("ws://g", "http://a"), "another Discord");
+    let Platform::Discord(discord) = working.platform() else {
+        panic!("a Discord bot");
+    };
+    assert_eq!(discord.token(), Path::new("t"), "token");
+    assert_eq!(discord.at(), Some(("ws://g", "http://a")), "another one");
     let rest = args("--dir bot.js");
     assert_eq!(working.program(), ("node", rest.as_slice()), "its own");
     let Ok(Invocation::Worker(plain)) = parse(args(&format!("{line} -- node"))) else {
         panic!("parses");
     };
-    assert_eq!(plain.discord(), None, "the real Discord");
+    assert!(
+        matches!(plain.platform(), Platform::Discord(bot) if bot.at().is_none()),
+        "the real Discord"
+    );
     assert_eq!(plain.redis(), None, "none");
     for (bad, error) in [
         ("worker".to_owned(), UsageError::Missing("worker")),
@@ -521,7 +526,9 @@ fn a_worker_line_parses() {
         ),
         (
             "worker bot --dir c --charter r -- node".to_owned(),
-            UsageError::Missing("--discord-token"),
+            UsageError::Missing(
+                "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
+            ),
         ),
         (
             format!("{line} --discord ws://g -- node"),
@@ -532,6 +539,76 @@ fn a_worker_line_parses() {
         ),
     ] {
         assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_worker_line_for_slack_parses() {
+    let line = "worker bot --dir c --charter r --slack-tokens t";
+    for (more, at) in [("", None), ("--slack http://s", Some("http://s"))] {
+        let Ok(Invocation::Worker(working)) = parse(args(&format!("{line} {more} -- node"))) else {
+            panic!("parses");
+        };
+        let Platform::Slack(slack) = working.platform() else {
+            panic!("a Slack app");
+        };
+        assert_eq!(slack.tokens(), Path::new("t"), "tokens");
+        assert_eq!(slack.at(), at, "where");
+    }
+    for (more, error) in [
+        (
+            "--discord-token d",
+            UsageError::Both("--discord-token", "--slack-tokens"),
+        ),
+        (
+            "--discord ws://g,http://a",
+            UsageError::Without("--discord", "--discord-token"),
+        ),
+    ] {
+        assert_eq!(
+            parse(args(&format!("{line} {more} -- node"))),
+            Err(error),
+            "{more}"
+        );
+    }
+    let mixed = "worker bot --dir c --charter r --discord-token t --slack http://s -- node";
+    let error = UsageError::Without("--slack", "--slack-tokens");
+    assert_eq!(parse(args(mixed)), Err(error), "Discord with a Slack");
+}
+
+#[test]
+fn a_worker_line_for_telegram_parses() {
+    let line = "worker bot --dir c --charter r --telegram-token t";
+    for (more, at) in [("", None), ("--telegram http://t", Some("http://t"))] {
+        let Ok(Invocation::Worker(working)) = parse(args(&format!("{line} {more} -- node"))) else {
+            panic!("parses");
+        };
+        let Platform::Telegram(telegram) = working.platform() else {
+            panic!("a bot on Telegram");
+        };
+        assert_eq!(telegram.token(), Path::new("t"), "token");
+        assert_eq!(telegram.at(), at, "where");
+    }
+    let both = UsageError::Both("--slack-tokens", "--telegram-token");
+    let mixed = format!("{line} --slack-tokens s -- node");
+    assert_eq!(parse(args(&mixed)), Err(both), "a bot of both");
+    let alone = "worker bot --dir c --charter r --slack-tokens s --telegram http://t -- node";
+    let without = UsageError::Without("--telegram", "--telegram-token");
+    assert_eq!(parse(args(alone)), Err(without), "Slack with a Telegram");
+}
+
+#[test]
+fn a_worker_line_for_twitch_parses() {
+    let line = "worker bot --dir c --charter r --twitch-credentials t";
+    for (more, at) in [("", None), ("--twitch http://t", Some("http://t"))] {
+        let Ok(Invocation::Worker(working)) = parse(args(&format!("{line} {more} -- node"))) else {
+            panic!("parses");
+        };
+        let Platform::Twitch(twitch) = working.platform() else {
+            panic!("a bot on Twitch");
+        };
+        assert_eq!(twitch.credentials(), Path::new("t"), "credentials");
+        assert_eq!(twitch.at(), at, "where");
     }
 }
 

@@ -91,6 +91,7 @@ impl Single {
 const INBOX: &str = "inbox";
 const EFFECTS: &str = "fx";
 const SEEN: &str = "seen";
+const KNOWN: &str = "known";
 
 /// What a key of a Plot holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +102,8 @@ pub(crate) enum Part {
     Effect,
     /// What the open turn read of a key that expires soon.
     Seen,
+    /// Until when an event with this digest of its name may come again.
+    Known([u8; 32]),
 }
 
 /// Names the keys of one worker.
@@ -109,6 +112,8 @@ pub(crate) struct Names {
     worker: WorkerName,
     /// What the names of the Plot's own keys start with.
     plot: String,
+    /// What the names of the keys next to the Plot start with.
+    board: String,
     /// What the names of the program's keys start with.
     data: Vec<u8>,
 }
@@ -118,6 +123,7 @@ impl Names {
         Self {
             worker: worker.clone(),
             plot: format!("{{{worker}}}:__lenticel:"),
+            board: format!("{{{worker}}}:__board:"),
             data: format!("{{{worker}}}:kv:").into_bytes(),
         }
     }
@@ -138,6 +144,33 @@ impl Names {
     /// Where what the open turn read of `key` is kept, also by its hash.
     pub(crate) fn seen(&self, key: &[u8]) -> Vec<u8> {
         self.key(SEEN, blake3::hash(key).as_bytes())
+    }
+
+    /// Where it is kept until when the event with this digest of its name
+    /// may come again.
+    pub(crate) fn known(&self, digest: &[u8; 32]) -> Vec<u8> {
+        self.key(KNOWN, digest)
+    }
+
+    /// Where an event with this digest of its name waits for the owner.
+    pub(crate) fn offer(&self, digest: &[u8; 32]) -> Vec<u8> {
+        group::key(self.offered().as_bytes(), digest)
+    }
+
+    /// Every event that waits for the owner.
+    pub(crate) fn offers(&self) -> Option<Span> {
+        let start = group::key(self.offered().as_bytes(), b"");
+        let end = End::past_prefix(&start);
+        Span::new(start, end)
+    }
+
+    /// What the runners listen to.
+    pub(crate) fn notice(&self) -> Vec<u8> {
+        group::key(format!("{}notice", self.board).as_bytes(), VALUE)
+    }
+
+    fn offered(&self) -> String {
+        format!("{}offer", self.board)
     }
 
     /// The key of what the program stored under `key`.
@@ -174,6 +207,9 @@ impl Names {
         }
         if label == SEEN.as_bytes() {
             return Some(Part::Seen);
+        }
+        if label == KNOWN.as_bytes() {
+            return Some(Part::Known(rest.try_into().ok()?));
         }
         Single::ALL
             .into_iter()
@@ -217,6 +253,9 @@ mod tests {
             names.event(1),
             names.effect(b"x"),
             names.seen(b"x"),
+            names.known(&[7; 32]),
+            names.offer(&[7; 32]),
+            names.notice(),
             names.data(b"any\0{key}"),
         ] {
             assert_eq!(group::slot(&key), slot, "{key:?}");
@@ -238,7 +277,18 @@ mod tests {
         assert_eq!(names.part(&names.effect(b"x")), Some(Part::Effect));
         assert!(span.contains(&names.seen(b"x")), "read");
         assert_eq!(names.part(&names.seen(b"x")), Some(Part::Seen));
+        assert!(span.contains(&names.known(&[7; 32])), "known");
+        assert_eq!(
+            names.part(&names.known(&[7; 32])),
+            Some(Part::Known([7; 32]))
+        );
 
+        let offers = names.offers().unwrap();
+        assert!(offers.contains(&names.offer(&[7; 32])), "offered");
+        assert!(!offers.contains(&names.notice()), "no offer");
+        for beside in [names.offer(&[7; 32]), names.notice()] {
+            assert!(!span.contains(&beside), "not the Plot's");
+        }
         assert!(!span.contains(&names.data(b"k")), "the program's");
         assert_eq!(names.part(&names.data(b"k")), None);
         let other = self::names("bot2").single(Single::Generation);

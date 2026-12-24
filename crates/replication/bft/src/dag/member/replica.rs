@@ -741,6 +741,14 @@ impl<H: Host> Replica<H> {
         self.inner.lock().member.trailed(after, shown, bytes)
     }
 
+    /// How many bytes of the heights it applied the replica holds for its
+    /// node's record, which may not have them yet: none when the member
+    /// holds no trail ([`Member::trailing`]).
+    #[must_use]
+    pub fn unrecorded(&self) -> u64 {
+        self.inner.lock().member.unrecorded()
+    }
+
     /// The domain of the shard's first epoch, which no other shard has: what
     /// a record of the shard goes by.
     #[must_use]

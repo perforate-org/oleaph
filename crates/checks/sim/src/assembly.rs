@@ -113,13 +113,13 @@ pub enum Discord {
     NoCommittee(u64),
 }
 
-/// The key member `id` votes with in `epoch`.
+/// The key member `id` votes with in `epoch`. It signs alike in every run.
 fn vote(id: NodeId, epoch: Epoch) -> SigningKey {
     let Ok(secret) = VoteSecret::draw(|bytes| {
         *bytes = drawn(id, epoch.get());
         Ok::<_, Infallible>(())
     });
-    secret.signing_key()
+    secret.signing_key().repeatable()
 }
 
 /// A committee of the DAG consensus on a seeded network.

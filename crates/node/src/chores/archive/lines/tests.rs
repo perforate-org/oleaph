@@ -30,6 +30,7 @@ use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
 use crate::charter::lineage::Adoption;
 use crate::charter::votes::Votes;
+use crate::chores::archive::unsent;
 
 const SHARD: ShardId = ShardId::new(40);
 const KEPT: Duration = Duration::from_secs(7 * 86_400);
@@ -156,6 +157,21 @@ fn clock(time: Time, after: Duration) -> SystemTime {
 fn states(chronicle: &Chronicle) -> Vec<Height> {
     let states = chronicle.states().unwrap();
     states.iter().map(|kept| kept.height()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_member_decided_waits_until_it_is_recorded() {
+    let alone = Alone::start(8 * MIB);
+    let put = alone.put(vec![1; MIB]).await;
+    let much = u64::try_from(MIB).unwrap();
+    assert!(unsent(&[], &alone.committees) >= much);
+    let mut lines = alone.lines();
+    for _ in 0..2 {
+        lines
+            .record(&alone.committees, clock(put, Duration::ZERO))
+            .unwrap();
+    }
+    assert!(unsent(&[], &alone.committees) < much, "it lets go of it");
 }
 
 #[tokio::test(flavor = "multi_thread")]

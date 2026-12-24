@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::num::NonZeroU64;
 
-use crate::state::medium::Swept;
+use crate::state::medium::{Medium, Swept};
 use crate::state::versions::Forgot;
 use crate::state::{Noted, Versions};
 use crate::version::Version;
@@ -60,9 +60,70 @@ impl Due {
         }
     }
 
+    /// Forgets the versions of `keys`, none newer than `newest`, behind the
+    /// horizon of `forgetting`: of the keys it reached, or of every key when
+    /// it is not known which those are. It tells `noted` of each key that
+    /// changes.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub(in crate::state) fn forget<M: Medium>(
+        &mut self,
+        (keys, newest): (&mut M, Version),
+        forgetting: Forgetting,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<(), M::Error> {
+        match self.reached(forgetting.lax()) {
+            Reached::Keys(reached) => {
+                for key in reached {
+                    self.visit((keys, newest), key, forgetting, noted)?;
+                }
+            }
+            Reached::Unknown => {
+                let mut due = Self::none();
+                keys.sweep(newest, |key, history| {
+                    let (swept, next) = forgetting.sweep(key, history, noted);
+                    due.add(key.to_vec(), next);
+                    swept
+                })?;
+                *self = due;
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets the versions of `key` behind the horizon, and notes when it
+    /// is due next.
+    ///
+    /// The list keeps an entry each time a key's due version moves and
+    /// drops none of the old ones, so most entries it reaches for a key
+    /// written often are stale: the key is due later, under the entry its
+    /// last move made. Such a key is left as it is and not listed again, so
+    /// that a key has one live entry however often it is written, and
+    /// reaching it costs no copy of its versions.
+    fn visit<M: Medium>(
+        &mut self,
+        (keys, newest): (&mut M, Version),
+        key: Vec<u8>,
+        forgetting: Forgetting,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<(), M::Error> {
+        let next = keys.sweep_key(
+            &key,
+            newest,
+            |history| forgetting.reaches(history.due()),
+            |key, history| forgetting.sweep(key, history, noted),
+        )?;
+        if let Some(due) = next {
+            self.add(key, due);
+        }
+        Ok(())
+    }
+
     /// Takes the keys due at or behind `horizon`, which are to be visited,
     /// or says it does not know them: [`Reached::Unknown`].
-    pub(in crate::state) fn reached(&mut self, horizon: Version) -> Reached {
+    fn reached(&mut self, horizon: Version) -> Reached {
         let Self::Known(due) = self else {
             return Reached::Unknown;
         };
@@ -131,7 +192,7 @@ impl Forgetting {
     }
 
     /// The horizon a key must be due at or behind to be visited.
-    pub(in crate::state) const fn lax(self) -> Version {
+    const fn lax(self) -> Version {
         self.lax
     }
 
@@ -176,7 +237,7 @@ impl Forgetting {
 
 /// The keys a horizon reached: see [`Due::reached`].
 #[derive(Debug)]
-pub(in crate::state) enum Reached {
+enum Reached {
     /// Not known: every key is to be visited.
     Unknown,
     /// These keys, which may repeat or have gone.

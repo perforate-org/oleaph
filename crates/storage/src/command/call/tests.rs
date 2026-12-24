@@ -583,6 +583,24 @@ fn a_procedure_keeps_its_body_beside_the_keys() {
 }
 
 #[test]
+fn a_run_tells_the_body_it_keeps() {
+    interpreting();
+    let kept = |call: Call| {
+        let state = KvState::default();
+        let with = state.resolve(&call).unwrap();
+        let ran = call.run(Deadline::new(0), &mut &state, &with);
+        let ran = ran.unwrap_or_else(|never| match never {}).unwrap();
+        ran.keeps().map(<[u8]>::to_vec)
+    };
+    assert_eq!(kept(procedure(Some("echo"))), Some(b"echo".to_vec()));
+    assert_eq!(
+        kept(call(&["k"], Some("echo"))),
+        None,
+        "a script's is a key"
+    );
+}
+
+#[test]
 fn a_procedure_that_fails_or_strays_keeps_its_body_only_when_it_failed() {
     interpreting();
     let mut failed = KvState::default();

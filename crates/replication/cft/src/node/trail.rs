@@ -82,6 +82,13 @@ impl Trail {
         kept.entries.get(after).map(Entry::term)
     }
 
+    /// How many bytes the entries it keeps take: those not copied yet, as far
+    /// as it was told.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).bytes
+    }
+
     /// Forgets the entries up to `index`, which were copied.
     pub fn forget(&self, index: Index) {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -195,7 +202,9 @@ mod tests {
     fn a_trail_lets_go_of_what_was_copied() {
         let trail = Trail::new(1000);
         noted(&trail, 1..=4);
+        assert_eq!(trail.bytes(), 80);
         trail.forget(Index::new(3));
+        assert_eq!(trail.bytes(), 20);
         assert_eq!(
             trail.after(Index::new(2), 1000),
             Some(Trailed::Gone(Index::new(3)))

@@ -17,6 +17,7 @@
 //! elsewhere what is written over, as a file system that copies on write
 //! does, may keep them all the same.
 
+use std::convert::identity;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
@@ -44,6 +45,8 @@ type Source = Box<dyn FnMut(&mut [u8; VoteSecret::LEN]) -> io::Result<()> + Send
 pub struct Keyring {
     vault: Vault,
     source: Source,
+    /// What it does to a key before it hands it out to sign with.
+    hands: fn(SigningKey) -> SigningKey,
     path: PathBuf,
     /// Files that may hold a key it is to vote with here.
     spares: Vec<PathBuf>,
@@ -66,6 +69,7 @@ impl Keyring {
         Ok(Self {
             vault: Vault::open(file)?,
             source: Box::new(source),
+            hands: identity,
             path: path.to_owned(),
             spares: Vec::new(),
         })
@@ -77,6 +81,15 @@ impl Keyring {
     #[must_use]
     pub fn sparing(mut self, spares: impl IntoIterator<Item = PathBuf>) -> Self {
         self.spares.extend(spares);
+        self
+    }
+
+    /// The same, whose keys sign one message always alike, as a
+    /// deterministic simulation needs ([`SigningKey::repeatable`]): for no
+    /// keys that guard anything.
+    #[must_use]
+    pub fn repeatable(mut self) -> Self {
+        self.hands = SigningKey::repeatable;
         self
     }
 
@@ -129,7 +142,7 @@ impl Keyring {
             return Ok(None);
         };
         if let Some(key) = self.vault.enter(epoch, seat)? {
-            return Ok(Some(key));
+            return Ok(Some((self.hands)(key)));
         }
         for spare in self.spares.clone() {
             if !spare.exists() {
@@ -137,7 +150,7 @@ impl Keyring {
             }
             let mut spare = Vault::shared(&spare)?;
             if let Some(key) = spare.hand(seat, epoch, &mut self.vault)? {
-                return Ok(Some(key));
+                return Ok(Some((self.hands)(key)));
             }
         }
         self.vault.seat(epoch, None)?;
@@ -152,7 +165,7 @@ impl Keyring {
     /// When there is no randomness to draw it from, or the file cannot be
     /// written.
     pub fn upcoming(&mut self) -> io::Result<SigningKey> {
-        self.vault.next(&mut self.source)
+        self.vault.next(&mut self.source).map(self.hands)
     }
 
     /// The key the member is to vote with in the shard that a split of the
@@ -163,7 +176,8 @@ impl Keyring {
     ///
     /// As [`Keyring::upcoming`].
     pub fn heir(&mut self, span: SpanEpoch) -> io::Result<SigningKey> {
-        Vault::shared(&Self::heirs(&self.path, span))?.next(&mut self.source)
+        let key = Vault::shared(&Self::heirs(&self.path, span))?.next(&mut self.source)?;
+        Ok((self.hands)(key))
     }
 }
 

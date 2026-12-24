@@ -278,13 +278,18 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         })
     }
 
-    fn receive(&mut self, generation: Generation, arrival: &Arrival) -> Result<(), PlotError> {
+    fn receive(
+        &mut self,
+        generation: Generation,
+        arrival: &Arrival,
+    ) -> Result<Reception, PlotError> {
         self.change(generation, |owned| {
-            let ops = match owned.state().receive(generation, arrival)? {
-                Reception::New => owned.arrived(arrival)?,
+            let receipt = owned.state().receive(generation, arrival)?;
+            let ops = match receipt.reception() {
+                Reception::New => owned.arrived(arrival, receipt.forgotten())?,
                 Reception::Known | _ => Vec::new(),
             };
-            Ok(((), ops))
+            Ok((receipt.reception(), ops))
         })
     }
 

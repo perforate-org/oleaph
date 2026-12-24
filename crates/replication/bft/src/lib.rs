@@ -122,6 +122,8 @@ mod fixture {
     pub(crate) const DOMAIN: Domain = Domain::new([1; 32]);
 
     /// The key `node` votes with in the first epoch, seeded by its id.
+    /// It signs alike each time, so that what tests make of it twice
+    /// compares equal.
     pub(crate) fn key(node: u64) -> SigningKey {
         key_in(0, node)
     }
@@ -130,7 +132,7 @@ mod fixture {
     /// already, any other from the second on: with the first it drew.
     pub(crate) fn key_in(epoch: u64, node: u64) -> SigningKey {
         let drawn = epoch.saturating_sub(u64::from(node > 4));
-        SigningKey::from_seed(Algorithm::MlDsa65Ed25519, secret(node, drawn))
+        SigningKey::from_seed(Algorithm::MlDsa65Ed25519, secret(node, drawn)).repeatable()
     }
 
     /// The `drawn`th secret `node` draws, from 0.
@@ -153,7 +155,8 @@ mod fixture {
             *bytes = secret(node, u64::try_from(drawn).unwrap());
             std::fs::write(&count, vec![0; drawn.saturating_add(1)])
         };
-        let mut keyring = Keyring::open(&dir.join("votes"), source).unwrap();
+        let keyring = Keyring::open(&dir.join("votes"), source).unwrap();
+        let mut keyring = keyring.repeatable();
         if new {
             let first = keyring.upcoming().unwrap().verifying_key();
             if node <= 4 {
