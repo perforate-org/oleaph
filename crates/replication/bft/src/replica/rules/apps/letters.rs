@@ -356,7 +356,7 @@ impl Letters {
         put_count(out, self.0.len())?;
         for (id, came) in &self.0 {
             out.extend_from_slice(id.bytes());
-            out.extend_from_slice(&came.until.millis().to_le_bytes());
+            out.extend_from_slice(&came.until.micros().to_le_bytes());
             put_bytes(out, &came.home)?;
         }
         let pieces = self.0.values_mut().map(|came| {
@@ -382,7 +382,7 @@ impl Letters {
         let mut letters = Self::new();
         for _ in 0..read_count(reader)? {
             let id = MessageId::new(reader.read()?);
-            let until = Deadline::new(reader.read()?);
+            let until = Deadline::from_micros(reader.read()?);
             let home = reader.bytes()?.to_vec();
             let last = letters.0.last_key_value();
             if last.is_some_and(|(last, _)| *last >= id) {

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
 use oleaph_consensus::{
-    Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
+    Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
@@ -1110,6 +1110,10 @@ impl<H: Host> Replica<H> {
 fn is_news(time: Time, now: Time) -> bool {
     now <= time.after(NEWS)
 }
+
+/// It takes no writes on the fast path: its blocks have a fast path of
+/// their own.
+impl<H: Host> FastPath for Replica<H> {}
 
 impl<H: Host> Replicated for Replica<H> {
     type Medium = Fielded;

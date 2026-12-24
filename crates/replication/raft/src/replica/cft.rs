@@ -20,10 +20,10 @@ use std::time::{Duration, Instant};
 
 use oleaph_cft::{
     ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Node, NotLeader, Outcome, Pace,
-    Part, Patience, Record, Standing, Start, Status, Syncs, Term, Time, Trail, Trailed,
+    Part, Patience, Record, Standing, Start, Status, Syncs, Term, Ticket, Time, Trail, Trailed,
 };
 use oleaph_consensus::{
-    Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
+    Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
 };
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
@@ -47,11 +47,13 @@ use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
 use self::machine::{Followed, Ground, Picture, ShardMachine};
 use self::order::Order;
+use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
 use self::waiters::{Touched, Waiters};
 
 pub(crate) mod machine;
 pub(crate) mod order;
+pub(crate) mod pledge;
 mod post;
 pub(crate) mod store;
 mod waiters;
@@ -108,6 +110,8 @@ pub struct Replica<C: Config> {
     /// When `load` began counting, on the runtime's clock: the times it
     /// is told are from here.
     counting: RuntimeInstant<C>,
+    /// What it answered past its shard's clock, as the leader.
+    answered: Answered,
     /// The callers that wait for keys to be written, as the leader.
     waiters: Waiters,
     /// What it applied lately, when its settings ask for it.
@@ -207,6 +211,7 @@ impl<C: Config> Replica<C> {
             committed: OnceLock::new(),
             load: Load::default(),
             counting: <RuntimeInstant<C> as openraft_rt::Instant>::now(),
+            answered: Answered::nothing(),
             waiters: Waiters::default(),
             trail,
             config: std::marker::PhantomData,
@@ -270,8 +275,12 @@ impl<C: Config> Replica<C> {
     ) -> Result<(Index, Applied)> {
         let effect = Effect::of(&command);
         let touched = Touched::of(command.reach());
-        let order = Order::Command(self.proposal_after(command, seen)?);
-        let ordered = self.order(&order, effect).await?;
+        let started = Instant::now();
+        let ticket = self.stamped(command, seen, |order| match effect {
+            Effect::Writes => self.handle.propose(order),
+            Effect::Reshapes => self.handle.fence(order),
+        })?;
+        let ordered = self.ordered(ticket, started).await?;
         self.waiters.wrote(&touched);
         Ok(ordered)
     }
@@ -306,10 +315,8 @@ impl<C: Config> Replica<C> {
     /// it, or, if something since may change that, once it applied it.
     async fn append(&self, command: Command, checked: Index) -> Result<u64> {
         let touched = Touched::of(command.reach());
-        let order = Order::Command(self.proposal(command)?);
         let started = Instant::now();
-        let ticket = self.handle.append(order.encode()?, checked);
-        self.synced();
+        let ticket = self.stamped(command, None, |order| self.handle.append(order, checked))?;
         let index = match ticket.await {
             Some(Outcome::Appended(at)) => at.index(),
             Some(Outcome::Applied(index, applied)) => {
@@ -319,23 +326,56 @@ impl<C: Config> Replica<C> {
             }
             other => return Err(self.failed(other.as_ref())),
         };
+        self.caught_up().await;
         self.waiters.wrote(&touched);
         Ok(index.get())
     }
 
-    /// `command` as a proposal stamped now, or to follow what led to it if
-    /// it tells, counted as a write in its load: its encoded bytes, and the
-    /// keys it reaches.
-    fn proposal(&self, command: Command) -> Result<Proposal> {
-        self.proposal_after(command, None)
+    /// Has `propose` propose `command`, encoded, stamped now, or to follow
+    /// `seen` or what led to it if it tells, and past every answer this
+    /// replica gave as the leader ([`Answered`]). What it proposed it syncs.
+    fn stamped<T>(
+        &self,
+        command: Command,
+        seen: Option<Deadline>,
+        propose: impl FnOnce(Vec<u8>) -> T,
+    ) -> Result<T> {
+        let seen = seen.max(command.follows());
+        let proposal = self.counted(Proposal::new(command, C::now())?);
+        self.at_a_stamp(seen, |moment| {
+            Ok(propose(Order::Command(proposal.at(moment)).encode()?))
+        })
     }
 
-    /// As [`Replica::proposal`], also to follow `seen`.
-    fn proposal_after(&self, command: Command, seen: Option<Deadline>) -> Result<Proposal> {
+    /// Has `propose` propose something stamped with the moment it is given,
+    /// as [`Replica::stamped`] says.
+    fn at_a_stamp<T>(
+        &self,
+        seen: Option<Deadline>,
+        propose: impl FnOnce(Deadline) -> Result<T>,
+    ) -> Result<T> {
         let now = C::now();
-        let seen = seen.max(command.follows());
-        let moment = seen.map_or(now, |seen| now.following(seen));
-        let proposal = Proposal::new(command, moment)?;
+        let now = seen.map_or(now, |seen| now.following(seen));
+        let stamp = self.answered.stamp(now);
+        let ticket = propose(stamp.moment())?;
+        drop(stamp);
+        self.synced();
+        Ok(ticket)
+    }
+
+    /// Waits until this replica's clock is where the shard's commands began
+    /// to apply as its term did, past what earlier leaders pledged: whoever
+    /// hears of a write then finds it as of the moment it hears.
+    async fn caught_up(&self) {
+        let floor = self.machine.pledge().floor();
+        if let Some(wait) = pledge::until(floor, C::now()).filter(|wait| !wait.is_zero()) {
+            C::Runtime::sleep(wait).await;
+        }
+    }
+
+    /// `proposal`, counted as a write in its load: its encoded bytes, and
+    /// the keys it reaches.
+    fn counted(&self, proposal: Proposal) -> Proposal {
         if let Body::Command(_, encoded) = proposal.body() {
             self.load.wrote(
                 self.counting.elapsed(),
@@ -343,7 +383,7 @@ impl<C: Config> Replica<C> {
                 encoded.command().reach(),
             );
         }
-        Ok(proposal)
+        proposal
     }
 
     /// Counts a read this replica serves, on keys from `reach`'s first to
@@ -394,15 +434,23 @@ impl<C: Config> Replica<C> {
         self.load.busy(self.counting.elapsed())
     }
 
-    /// Appends `fast`, a write on the fast path that applies to the state
-    /// as this replica applied it up to `checked`: where it went once its
+    /// Appends what `fast` makes at the moment it is given, a write on the
+    /// fast path that applies to the state as this replica applied it up to
+    /// `checked`: where it went once its
     /// disk holds it, with no change of members under way then, and the
     /// voters, if none is under way still. A change that completed since
     /// committed the write first, so its voters are as good as those it
     /// was appended among.
-    async fn appended(&self, fast: Fast, checked: Index) -> Option<Accepted> {
-        let ticket = self.handle.accept(fast, checked);
-        self.synced();
+    async fn appended(
+        &self,
+        fast: impl FnOnce(Deadline) -> Result<Fast>,
+        checked: Index,
+    ) -> Option<Accepted> {
+        let ticket = self
+            .at_a_stamp(None, |moment| {
+                Ok(self.handle.accept(fast(moment)?, checked))
+            })
+            .ok()?;
         let Some(Outcome::Appended(at)) = ticket.await else {
             return None;
         };
@@ -460,9 +508,20 @@ impl<C: Config> Replica<C> {
             Effect::Reshapes => self.handle.fence(encoded),
         };
         self.synced();
+        self.ordered(ticket, started).await
+    }
+
+    /// Waits until this replica applied the order `ticket` tells of,
+    /// proposed at `started`, counting how long it took in its commits.
+    async fn ordered(
+        &self,
+        ticket: Ticket<Outcome<Output>>,
+        started: Instant,
+    ) -> Result<(Index, Applied)> {
         match ticket.await {
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
+                self.caught_up().await;
                 Ok((index, applied?))
             }
             other => Err(self.failed(other.as_ref())),
@@ -777,6 +836,17 @@ impl<C: Config> Replica<C> {
         }
     }
 
+    /// Waits until this replica, the leader, applied everything proposed to
+    /// it before.
+    async fn applied_through(&self) -> Result<()> {
+        let ticket = self.handle.read_through();
+        self.synced();
+        match ticket.await {
+            Some(Outcome::Readable(_)) => Ok(()),
+            other => Err(self.failed(other.as_ref())),
+        }
+    }
+
     /// Where its core stands.
     ///
     /// # Errors
@@ -925,10 +995,43 @@ impl<C: Config> Replicated for Replica<C> {
         }
     }
 
+    /// Has every command from now on stamped past `moment`, as far as its
+    /// log holds a pledge of it ([`pledge`]), and waits until it applied
+    /// those before. A moment a little ahead of its own clock it waits for;
+    /// it does nothing for one further ahead.
+    async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
+        let Some(wait) = pledge::until(moment, C::now()) else {
+            return Ok(Deadline::new(0));
+        };
+        if !wait.is_zero() {
+            C::Runtime::sleep(wait).await;
+        }
+        let pledged = self.machine.pledge().upto();
+        if let Some(next) = self.answered.next_pledge(C::now(), pledged) {
+            // Nobody waits for it, but whoever needs it before it applied.
+            drop(
+                self.handle
+                    .propose(Order::Pledge(next).encode().map_err(Error::from)?),
+            );
+            self.synced();
+        }
+        if pledged < moment {
+            self.applied_through().await?;
+            if self.machine.pledge().upto() < moment {
+                return Ok(Deadline::new(0));
+            }
+        }
+        self.answered.answer(moment);
+        self.applied_through().await?;
+        Ok(moment)
+    }
+
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
         data(self.replicate(command).await?.1)
     }
+}
 
+impl<C: Config> FastPath for Replica<C> {
     /// Appends `batch` on the fast path. It answers once this replica,
     /// the leader, holds it durably, if `wait` lets it, its state as it
     /// applied the log tells already that the batch applies, and its
@@ -949,20 +1052,24 @@ impl<C: Config> Replicated for Replica<C> {
         let proposal = if batch.is_empty() {
             Proposal::nothing(C::now())?
         } else {
-            self.proposal(Command::Kv(batch))?
+            self.counted(Proposal::new(Command::Kv(batch), C::now())?)
         };
-        let fast = ordered(id, keys, proposal)?.giving_up(given_up);
+        let fast = |moment| {
+            let fast = ordered(id, keys.clone(), proposal.clone().at(moment))?;
+            Ok(fast.giving_up(given_up.clone()))
+        };
         let early = wait == Wait::Appended && admission == Admission::Applies;
-        if early && let Some(appended) = self.appended(fast.clone(), checked).await {
+        if early && let Some(appended) = self.appended(&fast, checked).await {
+            self.caught_up().await;
             self.waiters.wrote(&touched);
             return Ok(appended);
         }
-        let ticket = self.handle.settle(fast);
-        self.synced();
+        let ticket = self.at_a_stamp(None, |moment| Ok(self.handle.settle(fast(moment)?)))?;
         let accepted = match ticket.await {
             Some(Outcome::Applied(_, applied)) => Accepted::Applied(data(applied?)?),
             other => return Err(self.failed(other.as_ref()).into()),
         };
+        self.caught_up().await;
         self.waiters.wrote(&touched);
         Ok(accepted)
     }

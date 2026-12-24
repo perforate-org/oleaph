@@ -15,6 +15,8 @@ pub struct Reading<'s, M> {
     kv: &'s KvStateOn<M>,
     graph: &'s Partitions,
     past: &'s Past,
+    /// What applies to the shard from now on applies past this moment.
+    pledged: Deadline,
 }
 
 impl<M> Clone for Reading<'_, M> {
@@ -38,7 +40,28 @@ impl<'s, M> Reading<'s, M> {
             kv,
             graph,
             past,
+            pledged: Deadline::new(0),
         }
+    }
+
+    /// The same of a shard whose leader sees to it that every command from
+    /// now on applies past `pledged`: it tells what was as of a moment up to
+    /// it, though the shard's clock is not past the moment.
+    #[must_use]
+    pub const fn pledged(self, pledged: Deadline) -> Self {
+        Self { pledged, ..self }
+    }
+
+    /// The keys as of `moment`, as [`KvStateOn::as_of`] tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`KvStateOn::as_of`].
+    pub fn as_of(self, moment: Deadline) -> Result<View<'s, M>, Unsettled>
+    where
+        M: Keys,
+    {
+        self.kv.as_of_by(moment, self.pledged)
     }
 
     /// The shard, whose keys tell what of its state it answers for: a read
@@ -148,7 +171,7 @@ impl<'s, M> Reading<'s, M> {
     where
         M: Keys,
     {
-        let view = self.kv.as_of(moment)?;
+        let view = self.as_of(moment)?;
         if self.past.reaches(view.at().get()) {
             Ok(view)
         } else {

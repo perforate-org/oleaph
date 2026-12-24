@@ -475,12 +475,13 @@ fn a_message_across_shards_tells_the_clock_of_its_first_key() {
     let home = pair.locate(NamespaceId::DEFAULT, b"app/shop/z").unwrap();
     // It commits after the shards prepared it, and being told of it again
     // moves no clock.
-    for after in [[5, 6], [9, 6]] {
-        let [clock, shown] = after.map(|after| NOW.checked_add(after).unwrap());
+    let shown = Deadline::new(NOW.checked_add(5).unwrap()).next();
+    for after in [5, 9] {
+        let clock = NOW.checked_add(after).unwrap();
         pair.replica(home).tick(clock);
         let ran = Direct::new(&pair).run_seen(NamespaceId::DEFAULT, &message);
         let seen = ran.now_or_never().expect("ready");
-        assert_eq!(seen, Ok((replied("26"), Deadline::new(shown))));
+        assert_eq!(seen, Ok((replied("26"), shown)));
     }
 }
 

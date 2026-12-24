@@ -449,7 +449,7 @@ impl Locks {
     /// them and the decisions as [`Decisions`] does; still is tag 0 for none,
     /// or 1 and the [`Passage`].
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.fence.millis().to_le_bytes())?;
+        out.write_all(&self.fence.micros().to_le_bytes())?;
         let count = u32::try_from(self.prepared.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         for held in self.prepared.values() {
@@ -472,7 +472,7 @@ impl Locks {
     /// Reads locks written by [`Locks::encode`] off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let mut locks = Self::EMPTY;
-        locks.fence = Deadline::new(reader.read()?);
+        locks.fence = Deadline::from_micros(reader.read()?);
         for _ in 0..reader.read::<u32>()? {
             let prepared = Prepare::decode(reader)?;
             let after = locks
@@ -530,12 +530,12 @@ mod tests {
             let prepare = Prepare::alone(
                 TxnId::new(*id),
                 Primary::new(NamespaceId::DEFAULT, "p"),
-                Deadline::new(1),
+                Deadline::from_micros(1),
                 Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT),
             )
             .unwrap();
             prepare.encode(&mut out).unwrap();
-            Deadline::new(1).encode(&mut out);
+            Deadline::from_micros(1).encode(&mut out);
         }
         // Nothing is forgotten.
         out.extend_from_slice(&0_u64.to_le_bytes());
@@ -549,7 +549,7 @@ mod tests {
             match committed {
                 Some(version) => {
                     out.push(1);
-                    Stamp::new(Version::new(*version), Deadline::new(1)).encode(&mut out);
+                    Stamp::new(Version::new(*version), Deadline::from_micros(1)).encode(&mut out);
                 }
                 None => out.push(2),
             }
@@ -604,8 +604,11 @@ mod tests {
             decode(&encoded)
         };
         let locks = forgotten(2).unwrap();
-        assert!(locks.is_forgotten(Deadline::new(1)), "before the horizon");
-        assert!(!locks.is_forgotten(Deadline::new(2)), "at it");
+        assert!(
+            locks.is_forgotten(Deadline::from_micros(1)),
+            "before the horizon"
+        );
+        assert!(!locks.is_forgotten(Deadline::from_micros(2)), "at it");
         assert_eq!(forgotten(3), Err(DecodeError::Invalid), "past it");
     }
 

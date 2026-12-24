@@ -122,7 +122,10 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         let first = round(&stores, &archive, 2_000).await;
         assert_eq!(first, 2, "each shard's first");
         assert!(!archive.is_empty().unwrap());
-        assert_eq!(archive.until().unwrap(), Some(Deadline::new(1_999)));
+        assert_eq!(
+            archive.until().unwrap(),
+            Some(Deadline::new(2_000).before())
+        );
         let sender = leader(&stores, ShardId::FIRST).await;
         let applied = Index::new(sender.status().applied().unwrap());
         assert_eq!(
@@ -172,7 +175,10 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
             assert_eq!(value(&backup, ShardId::FIRST, "b"), bytes(b), "{millis}");
             assert_eq!(value(&backup, right, "z"), bytes(z), "{millis}");
         }
-        assert_eq!(archive.until().unwrap(), Some(Deadline::new(7_999)));
+        assert_eq!(
+            archive.until().unwrap(),
+            Some(Deadline::new(8_000).before())
+        );
         assert!(matches!(
             archive.rewind(Deadline::new(8_000)),
             Err(Broken::Unplayable(Unplayable::Short { .. }))

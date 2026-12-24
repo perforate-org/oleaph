@@ -12,7 +12,9 @@ use std::pin::{Pin, pin};
 use std::task::Poll;
 
 use oleaph_cft::{Index, Members, Standing};
-use oleaph_consensus::{Accepted, Duty, FastId, GivenUp, Replicated, Role, Route, Wait, Witnessed};
+use oleaph_consensus::{
+    Accepted, Duty, FastId, FastPath, GivenUp, Replicated, Role, Route, Wait, Witnessed,
+};
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::NamespaceId;
 use oleaph_shard::{Applied, ShardId};
@@ -707,7 +709,7 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             index,
             voters,
             needed,
-        }) = Replicated::accept(
+        }) = FastPath::accept(
             &*leader,
             write,
             GivenUp::default(),
@@ -723,19 +725,18 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
         assert_eq!(needed, 3, "all three of them");
         let others: Vec<u64> = (1..=3).filter(|&node| node != leader.id().get()).collect();
         for &node in &others {
-            let witnessed =
-                Replicated::witness(&*cluster.replica(node), write, batch.clone()).await;
+            let witnessed = FastPath::witness(&*cluster.replica(node), write, batch.clone()).await;
             assert!(
                 matches!(witnessed, Ok(Witnessed::Recorded(at)) if at == term),
                 "n{node} records it in the leader's term: {witnessed:?}"
             );
         }
-        let led = Replicated::witness(&*leader, FastId::new(7, 2), batch.clone()).await;
+        let led = FastPath::witness(&*leader, FastId::new(7, 2), batch.clone()).await;
         assert!(
             matches!(led, Ok(Witnessed::Declined)),
             "the leader witnesses nothing: {led:?}"
         );
-        let refused = Replicated::accept(
+        let refused = FastPath::accept(
             &*cluster.replica(others[0]),
             write,
             GivenUp::default(),
@@ -759,7 +760,7 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             .unwrap();
         let again = WriteBatch::new().put("a", "2");
         let settled =
-            Replicated::accept(&*leader, write, GivenUp::default(), again, Wait::Applied).await;
+            FastPath::accept(&*leader, write, GivenUp::default(), again, Wait::Applied).await;
         assert!(
             matches!(
                 settled,
@@ -785,7 +786,7 @@ fn a_write_of_nothing_withholds_the_writes_given_up_on() {
         let _first = leader.replicate(put("k")).await.unwrap();
         // What a gateway sends before a write that goes another way.
         let given_up = std::iter::once(5).collect::<GivenUp>();
-        let nothing = Replicated::accept(
+        let nothing = FastPath::accept(
             &*leader,
             FastId::new(9, 6),
             given_up,
@@ -800,7 +801,7 @@ fn a_write_of_nothing_withholds_the_writes_given_up_on() {
             ),
             "it applies, changing nothing: {nothing:?}"
         );
-        let late = Replicated::accept(
+        let late = FastPath::accept(
             &*leader,
             FastId::new(9, 5),
             GivenUp::default(),
@@ -836,9 +837,9 @@ fn a_witness_declines_a_write_that_clashes_or_expires() {
         let follower = (1..=3).find(|&node| node != leader.id().get()).unwrap();
         let witness = cluster.replica(follower);
         let batch = WriteBatch::new().put("a", "1");
-        let first = Replicated::witness(&*witness, FastId::new(7, 1), batch.clone()).await;
+        let first = FastPath::witness(&*witness, FastId::new(7, 1), batch.clone()).await;
         assert!(matches!(first, Ok(Witnessed::Recorded(_))), "{first:?}");
-        let clash = Replicated::witness(&*witness, FastId::new(8, 1), batch).await;
+        let clash = FastPath::witness(&*witness, FastId::new(8, 1), batch).await;
         assert!(
             matches!(clash, Ok(Witnessed::Declined)),
             "it holds another write of the key: {clash:?}"
@@ -848,7 +849,7 @@ fn a_witness_declines_a_write_that_clashes_or_expires() {
             "1",
             oleaph_storage::Lifetime::Until(Deadline::new(1 << 62)),
         );
-        let expires = Replicated::witness(&*witness, FastId::new(9, 1), expiring).await;
+        let expires = FastPath::witness(&*witness, FastId::new(9, 1), expiring).await;
         assert!(
             matches!(expires, Ok(Witnessed::Declined)),
             "a value that expires goes the slow way: {expires:?}"
@@ -869,7 +870,7 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
             .unwrap();
         let _prepared = leader.replicate(prepare(at, "a")).await.unwrap();
         let locked = WriteBatch::new().put("a", "1");
-        let applied = Replicated::accept(
+        let applied = FastPath::accept(
             &*leader,
             FastId::new(7, 1),
             GivenUp::default(),

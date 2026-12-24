@@ -236,7 +236,7 @@ impl Visitor {
     /// WASI that reads the call's moment and draws randomness seeded from
     /// the call.
     pub(crate) fn new(host: Host, args: &[Vec<u8>]) -> Self {
-        let nanos = host.moment().millis().saturating_mul(1_000_000);
+        let nanos = host.moment().micros().saturating_mul(1_000);
         let seed = seed(args, nanos);
         let mut wasi = WasiCtx::builder();
         let _built = wasi

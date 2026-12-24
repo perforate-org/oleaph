@@ -46,8 +46,9 @@ impl fmt::Display for TxnId {
 /// Until when the coordinator of a transaction across shards may still be
 /// at work on it.
 ///
-/// It is in milliseconds on the clock coordinators share. Past it,
-/// whoever finds the transaction's locks may resolve it at its primary.
+/// It is a moment on the clock coordinators share, to the microsecond, so
+/// that what happens one after another happens at one moment after
+/// another. Past it, whoever finds the transaction's locks may resolve it at its primary.
 ///
 /// Shards only keep a deadline and hand it to whoever runs into the lock:
 /// applying entries never reads a clock, so every replica decides alike.
@@ -61,21 +62,33 @@ impl Deadline {
     /// The moment `millis` milliseconds into the shared clock.
     #[must_use]
     pub const fn new(millis: u64) -> Self {
-        Self(millis)
+        Self(millis.saturating_mul(MICROS))
     }
 
-    /// Milliseconds into the shared clock.
+    /// The whole milliseconds into the shared clock.
     #[must_use]
     pub const fn millis(self) -> u64 {
+        self.0.div_euclid(MICROS)
+    }
+
+    /// The moment `micros` microseconds into the shared clock.
+    #[must_use]
+    pub const fn from_micros(micros: u64) -> Self {
+        Self(micros)
+    }
+
+    /// Microseconds into the shared clock: all there is to it.
+    #[must_use]
+    pub const fn micros(self) -> u64 {
         self.0
     }
 
     /// The moment `time` is on the wall clock, which the shared clock is:
-    /// milliseconds since the Unix epoch, none before it.
+    /// microseconds since the Unix epoch, none before it.
     #[must_use]
     pub fn of(time: SystemTime) -> Self {
         let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-        Self(u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+        Self(u64::try_from(since.as_micros()).unwrap_or(u64::MAX))
     }
 
     /// The first moment after this one.
@@ -131,16 +144,19 @@ impl Deadline {
     }
 }
 
-/// See [`Deadline::furthest`], in milliseconds.
-const MOST_AHEAD: u64 = 10_000;
+/// The microseconds in a millisecond.
+const MICROS: u64 = 1_000;
 
-/// How far, in milliseconds, a client's clock may be from a shard's for the
+/// See [`Deadline::furthest`], in microseconds.
+const MOST_AHEAD: u64 = 10_000 * MICROS;
+
+/// How far, in microseconds, a client's clock may be from a shard's for the
 /// shard to run a call at the moment the client says: a minute.
-const DRIFT: u64 = 60_000;
+const DRIFT: u64 = 60_000 * MICROS;
 
 impl fmt::Display for Deadline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}ms", self.0)
+        write!(f, "{}us", self.0)
     }
 }
 
@@ -252,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_leader_follows_another_shard_as_far_as_clocks_may_differ() {
-        let clock = Deadline::new(50);
+        let clock = Deadline::from_micros(50);
         for (seen, stamped) in [
             (0, 50),
             (50, 50),
@@ -260,20 +276,34 @@ mod tests {
             (50 + MOST_AHEAD, 50 + MOST_AHEAD),
             (51 + MOST_AHEAD, 50 + MOST_AHEAD),
         ] {
-            assert_eq!(clock.following(Deadline::new(seen)).millis(), stamped);
+            assert_eq!(
+                clock.following(Deadline::from_micros(seen)).micros(),
+                stamped
+            );
         }
     }
 
     #[test]
+    fn a_moment_is_kept_to_the_microsecond() {
+        let moment = Deadline::from_micros(1_999);
+        assert_eq!(moment.millis(), 1, "whole ones");
+        assert_eq!(moment.next(), Deadline::new(2));
+        assert_eq!(Deadline::new(2).before(), moment);
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_999_999);
+        assert_eq!(Deadline::of(time), moment);
+        assert_eq!(moment.to_string(), "1999us");
+    }
+
+    #[test]
     fn a_shard_believes_a_clock_a_minute_from_its_own() {
-        let clock = Deadline::new(1_000_000);
+        let clock = Deadline::from_micros(100_000_000);
         for (told, near) in [
-            (1_000_000 - DRIFT, true),
-            (1_000_000 + DRIFT, true),
-            (1_000_000 - DRIFT - 1, false),
-            (1_000_000 + DRIFT + 1, false),
+            (100_000_000 - DRIFT, true),
+            (100_000_000 + DRIFT, true),
+            (100_000_000 - DRIFT - 1, false),
+            (100_000_000 + DRIFT + 1, false),
         ] {
-            assert_eq!(Deadline::new(told).is_near(clock), near, "{told}");
+            assert_eq!(Deadline::from_micros(told).is_near(clock), near, "{told}");
         }
     }
 }
