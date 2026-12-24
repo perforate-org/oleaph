@@ -4,8 +4,9 @@
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
-use oleaph_client::Time;
+use oleaph_client::{Task, Time};
 use oleaph_storage::Deadline;
+use tokio::runtime::Handle;
 
 /// The wall clock, in milliseconds since the Unix epoch, and Tokio's
 /// timers.
@@ -33,6 +34,15 @@ impl Time for Wall {
     {
         tokio::time::timeout(limit, future).await.ok()
     }
+
+    /// On the Tokio runtime the caller runs on, if it does.
+    fn apart(task: Task) -> Result<(), Task> {
+        let Ok(runtime) = Handle::try_current() else {
+            return Err(task);
+        };
+        drop(runtime.spawn(task));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -55,5 +65,23 @@ mod tests {
         assert_eq!(late, None, "timed out");
         let soon = Wall.within(Duration::from_secs(1), async { 3 }).await;
         assert_eq!(soon, Some(3), "in time");
+    }
+
+    #[test]
+    fn a_task_runs_apart_on_the_runtime_alone() {
+        let (said, hears) = std::sync::mpsc::channel();
+        let task = Box::pin(async move { said.send(1).unwrap() });
+        let Err(task) = Wall::apart(task) else {
+            panic!("no runtime runs it");
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            assert!(Wall::apart(task).is_ok(), "one does");
+            assert!(hears.try_recv().is_err(), "nobody waited for it");
+            tokio::task::yield_now().await;
+            assert_eq!(hears.try_recv(), Ok(1), "it ran");
+        });
     }
 }

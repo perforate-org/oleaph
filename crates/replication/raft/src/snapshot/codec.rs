@@ -2,7 +2,7 @@
 //! state.
 //!
 //! ```text
-//! state = chunks u32 (length u32 chunk)*
+//! state = (length u32 chunk)* 0 u32
 //!         a shard's state as `oleaph_shard::ShardState::chunks_after` cuts it
 //! ```
 
@@ -26,30 +26,41 @@ pub(crate) trait Meta: Sized {
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError>;
 }
 
-/// All the chunks of `state`, from its head, as
-/// [`ShardState::chunks_after`] cuts them: what [`put_state`] encodes,
-/// which counts them first.
+/// The chunks of `state`, from its head, as [`ShardState::chunks_after`]
+/// cuts them, each cut as it is taken: what [`put_state`] encodes.
 ///
-/// # Errors
-///
-/// When a key, a value or a lock is too long for its prefix, or the
-/// medium fails.
-pub(crate) fn cut<M: Keys>(state: &ShardStateOn<M>) -> io::Result<Vec<Vec<u8>>> {
+/// One is an error when a key, a value or a lock is too long for its
+/// prefix, or the medium fails.
+pub(crate) fn cut<M: Keys>(
+    state: &ShardStateOn<M>,
+) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
     state
         .chunks_after(None)
         .map(|chunk| chunk.map(|(bytes, _)| bytes))
-        .collect()
 }
 
-/// Encodes a shard's state in its chunks, as [`cut`] cuts it.
+/// Encodes a shard's state in its chunks, as [`cut`] cuts it, and returns
+/// how long each is.
 ///
 /// # Errors
 ///
-/// When `out` fails or a chunk is longer than `u32::MAX`.
-pub(crate) fn put_state(out: &mut (impl Write + ?Sized), chunks: &[Vec<u8>]) -> io::Result<()> {
-    let count = u32::try_from(chunks.len()).map_err(io::Error::other)?;
-    out.write_all(&count.to_le_bytes())?;
-    chunks.iter().try_for_each(|chunk| put_bytes(out, chunk))
+/// When `out` fails or a chunk does, is empty or is longer than `u32::MAX`.
+pub(crate) fn put_state<C: AsRef<[u8]>>(
+    out: &mut (impl Write + ?Sized),
+    chunks: impl IntoIterator<Item = io::Result<C>>,
+) -> io::Result<Vec<usize>> {
+    let mut lens = Vec::new();
+    for chunk in chunks {
+        let chunk = chunk?;
+        let chunk = chunk.as_ref();
+        if chunk.is_empty() {
+            return Err(io::Error::other("an empty chunk of a state"));
+        }
+        put_bytes(out, chunk)?;
+        lens.push(chunk.len());
+    }
+    put_bytes(out, &[])?;
+    Ok(lens)
 }
 
 /// Decodes what [`put_state`] wrote.
@@ -59,6 +70,11 @@ pub(crate) fn state(reader: &mut Reader<'_>) -> Result<ShardState, DecodeError> 
 
 /// The chunks [`put_state`] wrote, each as it was cut.
 pub(crate) fn state_chunks<'a>(reader: &mut Reader<'a>) -> Result<Vec<&'a [u8]>, DecodeError> {
-    let count = reader.read::<u32>()?;
-    (0..count).map(|_| reader.bytes()).collect()
+    let mut chunks = Vec::new();
+    loop {
+        match reader.bytes()? {
+            [] => return Ok(chunks),
+            chunk => chunks.push(chunk),
+        }
+    }
 }

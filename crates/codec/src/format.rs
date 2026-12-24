@@ -33,6 +33,9 @@ pub struct Format {
 }
 
 impl Format {
+    /// How many bytes come before the body.
+    pub const HEADER_LEN: usize = 8;
+
     /// The format called `magic`, at `version`.
     #[must_use]
     pub const fn new(magic: [u8; 4], version: u16) -> Self {
@@ -126,6 +129,7 @@ mod tests {
     fn frames_roundtrip() {
         let bytes = framed(b"body");
         assert_eq!(bytes.len(), 4 + 2 + 2 + 4 + 4, "header, body, checksum");
+        assert_eq!(bytes.get(Format::HEADER_LEN..12), Some(&b"body"[..]));
         let mut reader = FORMAT.read(&bytes).unwrap();
         assert_eq!(reader.read::<[u8; 4]>(), Ok(*b"body"), "body");
         assert_eq!(reader.finish(), Ok(()), "nothing else");

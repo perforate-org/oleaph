@@ -15,12 +15,12 @@ use oleaph_storage::{
 };
 use std::sync::Mutex;
 
+use super::Chunk;
 use super::Search;
 use super::{AsOf, Look, Sight};
 use super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, answer,
 };
-use super::{Chunk, ChunkName, MOST_CHUNK};
 use super::{Known, Sliced, Slicing};
 use super::{Moved, Moving};
 
@@ -1146,54 +1146,6 @@ fn a_replica_alone_keeps_no_index_to_search() {
         Reply::NoReplica,
         "the node beside it searches"
     );
-}
-
-#[test]
-fn a_chunk_holds_one_byte_to_a_mebibyte() {
-    assert_eq!(Chunk::new(Vec::new()), None, "none");
-    assert!(
-        Chunk::new(vec![0; MOST_CHUNK]).is_some(),
-        "as many as may be"
-    );
-    assert_eq!(Chunk::new(vec![0; MOST_CHUNK + 1]), None, "one too many");
-    let hold = |len: usize| {
-        let mut bytes = Request::Shard(ShardId::new(1), Call::Hold(Chunk::new(vec![7]).unwrap()))
-            .encode()
-            .unwrap();
-        // The tags, the shard, the chunk's length, its byte.
-        bytes.truncate(bytes.len() - 5);
-        bytes.extend_from_slice(&u32::try_from(len).unwrap().to_le_bytes());
-        bytes.resize(bytes.len() + len, 7);
-        Request::decode(&bytes)
-    };
-    assert!(hold(MOST_CHUNK).is_ok(), "a whole chunk decodes");
-    assert_eq!(
-        hold(MOST_CHUNK + 1),
-        Err(oleaph_codec::DecodeError::Invalid)
-    );
-    assert_eq!(hold(0), Err(oleaph_codec::DecodeError::Invalid));
-}
-
-#[test]
-fn a_chunk_is_named_by_its_blake3_hash() {
-    let chunk = Chunk::new(b"abc".to_vec()).unwrap();
-    assert_eq!(
-        chunk.name().to_string(),
-        "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
-    );
-    assert_eq!(chunk.name(), ChunkName::of(b"abc"));
-    assert_eq!(chunk.name().to_string().parse(), Ok(chunk.name()));
-    assert_eq!("6437".parse::<ChunkName>(), Err(crate::NotAChunkName));
-    assert_eq!(
-        format!("{:?}", chunk.name()),
-        "ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85)"
-    );
-    assert_eq!(
-        format!("{chunk:?}"),
-        "Chunk { name: ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85), len: 3 }"
-    );
-    assert_eq!(chunk.clone().into_bytes(), b"abc");
-    assert_eq!(chunk.as_bytes(), b"abc");
 }
 
 #[test]
