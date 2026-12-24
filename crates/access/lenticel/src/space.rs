@@ -436,15 +436,18 @@ fn sound(state: &State) -> Result<(), PlotError> {
 }
 
 /// Leaves `key` as `left` says.
+///
+/// [`Op::Take`] would leave a value whose lifetime ended where it is, and
+/// what counts the members of a group counts those too: a value that ended
+/// long ago removes whatever is there.
 fn op(key: Vec<u8>, left: Left) -> Op {
-    match left {
-        None => Op::Take { key },
-        Some((value, lifetime)) => Op::Put {
-            key,
-            value,
-            when: When::Always,
-            lives: Lives::Ending(lifetime.deadline().map_or(Ends::Never, Ends::At)),
-        },
+    let ended = || (Vec::new(), Lifetime::Until(Deadline::new(0)));
+    let (value, lifetime) = left.unwrap_or_else(ended);
+    Op::Put {
+        key,
+        value,
+        when: When::Always,
+        lives: Lives::Ending(lifetime.deadline().map_or(Ends::Never, Ends::At)),
     }
 }
 
