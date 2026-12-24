@@ -14,13 +14,13 @@ use crate::failure::{Code, Failure};
 /// connections on, and the names its queries have read.
 #[derive(Debug)]
 pub(crate) struct Joined {
-    client: Client<Quic, Wall>,
+    client: Arc<Client<Quic, Wall>>,
     known: Arc<Known>,
     _endpoint: Endpoint,
 }
 
 impl Joined {
-    pub(crate) const fn client(&self) -> &Client<Quic, Wall> {
+    pub(crate) const fn client(&self) -> &Arc<Client<Quic, Wall>> {
         &self.client
     }
 
@@ -30,7 +30,7 @@ impl Joined {
     }
 
     /// What reads and writes typed maps through it.
-    pub(crate) const fn db(&self) -> Db<'_, Client<Quic, Wall>> {
+    pub(crate) const fn db(&self) -> Db<'_, Arc<Client<Quic, Wall>>> {
         Db::new(&self.client)
     }
 }
@@ -45,7 +45,7 @@ pub(crate) struct Link {
 impl Link {
     pub(crate) fn new(endpoint: Endpoint, client: Client<Quic, Wall>) -> Self {
         let joined = Joined {
-            client,
+            client: Arc::new(client),
             known: Arc::default(),
             _endpoint: endpoint,
         };

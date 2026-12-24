@@ -788,6 +788,24 @@ fn a_read_learns_of_the_parts_prepared_beside_what_it_reads() {
 }
 
 #[test]
+fn a_shard_names_the_keys_its_parts_are_to_change() {
+    let mut state = state();
+    let named = |on: &KvState, start: &str, end: &str| {
+        let span = Span::new(start, End::Before(end.into())).unwrap();
+        on.locked(&span).collect::<Vec<_>>()
+    };
+    assert_eq!(named(&state, "a", "z"), [], "nothing prepared");
+    let prepare = Command::Prepare(part(&state, 7));
+    let _prepared = state.apply(Version::new(2), prepare).sure();
+    let written = [(b"b".to_vec(), lock(7))];
+    assert_eq!(named(&state, "a", "z"), written, "not what it only read");
+    assert_eq!(named(&state, "a", "b"), [], "in no other keys");
+    let abort = decide(7, Decision::Abort);
+    let _told = state.apply(Version::new(3), abort).sure();
+    assert_eq!(named(&state, "a", "z"), [], "it is over");
+}
+
+#[test]
 fn a_primary_tells_what_became_of_a_transaction() {
     let mut state = state();
     assert_eq!(state.fate(&lock(7)), Ok(Fate::Open), "never heard of");

@@ -14,8 +14,13 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{Access, AppName, Card, Kind, Need, Parameter};
 
-use super::route::{put_all, put_named, read_all, read_named, text, utf8};
-use super::{Asking, Chosen, PROCEDURES, Routed, put_count};
+use self::route::{put_all, put_named, read_all, read_named, text};
+use super::{PROCEDURES, put_count};
+
+mod route;
+
+pub use self::route::{Asking, Chosen, Routed};
+pub(super) use self::route::{read_route, utf8};
 
 /// The most procedures a [`Reply::Procedures`](super::Reply::Procedures)
 /// names.
