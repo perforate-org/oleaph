@@ -11,6 +11,7 @@
 )]
 
 mod beside;
+mod declared;
 mod edits;
 mod graph;
 mod lookups;

@@ -1,5 +1,6 @@
 //! Graphs held in memory.
 
+mod defined;
 mod edited;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,9 +13,9 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec::Way;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, End, Fault, Fragment,
-    Graph, Listing, Mark, Name, Named, Numbered, Page, Paged, Parsed, Parted, Phase, Query,
-    RecordOf, Seen, Sharing, Stretch, Text, Unfit, Value,
+    Answer, Answered, Apart, BadName, Broken, Carried, Carriers, Catalog, Changes, End, Fault,
+    Fragment, Graph, Listing, Mark, Name, Named, Numbered, Page, Paged, Parsed, Parted, Phase,
+    Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -62,6 +63,14 @@ pub(crate) enum Failed {
     Broken(#[from] Broken<Infallible>),
     #[error(transparent)]
     Fault(#[from] Fault),
+    #[error(transparent)]
+    Undeclared(#[from] Undeclared),
+    #[error(transparent)]
+    Unindexed(#[from] Unindexed),
+    #[error(transparent)]
+    BadName(#[from] BadName),
+    #[error("this defines no table")]
+    Undefined,
     #[error("the answer lacks a name")]
     Nameless,
 }
@@ -261,6 +270,21 @@ impl Held {
     /// Carries out the SQL `text`. When it fails, the graph is as it was.
     pub(crate) fn sql_edit(&mut self, text: &str) -> Result<Changes, Failed> {
         Ok(edited::edit(self, &[Text::sql(text)], &BTreeMap::new())?.1)
+    }
+
+    /// Declares, changes or drops the table that the SQL `text` says. When it
+    /// comes to nothing, the graph is as it was.
+    pub(crate) fn define(&mut self, text: &str) -> Result<(), Failed> {
+        defined::define(self, text)
+    }
+
+    /// How many nodes carry `label`.
+    fn nodes_of(&self, label: NodeLabel) -> usize {
+        let carries = |vertex: &&GlobalVertexId| {
+            let labels = self.partitions.read(&NodeLabels::new(**vertex).read());
+            NodeLabels::found(labels.unwrap()).unwrap().contains(&label)
+        };
+        self.nodes.iter().filter(carries).count()
     }
 
     /// Carries out the edit `text`, and says what it answers and what it

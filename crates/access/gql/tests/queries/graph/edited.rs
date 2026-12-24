@@ -76,12 +76,12 @@ pub(super) fn edit(
     Ok((answers, changes))
 }
 
-fn learn(held: &mut Held, names: &[Named]) {
+pub(super) fn learn(held: &mut Held, names: &[Named]) {
     held.catalog = held.catalog.learn(names).unwrap();
 }
 
 /// The graph after `changes`, each made as a shard makes it.
-fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
+pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
     let mut after = held.clone();
     let partitions = &mut after.partitions;
     let mut placed = Placed::new();
@@ -247,6 +247,6 @@ fn kept(changes: &Changes) -> Vec<(GlobalVertexId, Vec<u8>)> {
 }
 
 /// What `work` comes to, which waits for nothing.
-fn now<T>(work: impl Future<Output = T>) -> T {
+pub(super) fn now<T>(work: impl Future<Output = T>) -> T {
     work.now_or_never().unwrap()
 }
