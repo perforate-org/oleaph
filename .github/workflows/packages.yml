@@ -1,0 +1,225 @@
+name: packages
+
+# What `npm install @oleaph/client` and `pip install oleaph` take, built for
+# every platform they run on and tried there, installed as a user would.
+#
+# Nothing is published but by a tag `clients-v<version>`, and not even then
+# while the packages are private: npm refuses one whose package.json says
+# `private`, and PyPI one with the classifier `Private :: Do Not Upload`.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["clients-v*"]
+  pull_request:
+    paths:
+      - .github/workflows/packages.yml
+      - about.toml
+      - about.hbs
+      - crates/access/data/js/package.json
+      - crates/access/data/js/tsconfig*.json
+      - crates/access/napi/package.json
+      - crates/access/napi/scripts/**
+      - crates/access/napi/tsconfig*.json
+      - crates/access/python/pyproject.toml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The image sets the oldest glibc the packages run on, 2.28.
+          - target: linux-x64
+            runner: ubuntu-24.04
+            container: quay.io/pypa/manylinux_2_28_x86_64
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
+          - target: darwin-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    env:
+      # The oldest macOS that Rust's own library runs on for these machines.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install rustup
+        if: matrix.container
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: List the licenses of what is linked
+        run: |
+          cargo about generate --fail --locked -m crates/access/napi/Cargo.toml about.hbs -o napi-licenses.txt
+          cargo about generate --fail --locked -m crates/access/python/Cargo.toml about.hbs -o python-licenses.txt
+          mkdir -p crates/access/napi/native
+          mv napi-licenses.txt crates/access/napi/native/THIRD-PARTY-LICENSES.txt
+          mv python-licenses.txt crates/access/python/THIRD-PARTY-LICENSES.txt
+      - name: Build the native half for Node
+        working-directory: crates/access/napi
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build -- --strip -- --locked
+      - name: Build the wheel
+        working-directory: crates/access/python
+        run: |
+          pipx run --spec maturin==1.17.0 maturin build --release --locked --strip --compatibility pypi --out wheels
+      # What the packages are tried against.
+      - name: Build the node
+        run: |
+          cargo build --release --locked -p oleaph-node
+          tar cf oleaph.tar -C target/release oleaph
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: crates/access/napi/native
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
+          path: crates/access/python/wheels
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ matrix.target }}
+          path: oleaph.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  pack:
+    name: pack for npm
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: crates/access/napi/native
+          merge-multiple: true
+      - name: A tag names the version that is packed
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "oleaph-napi").version')
+          test "$GITHUB_REF_NAME" = "clients-v$version"
+      - working-directory: crates/access/napi
+        run: |
+          npm ci --no-audit --no-fund
+          npm run pack -- "$GITHUB_WORKSPACE/tarballs"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarballs
+          path: tarballs
+          if-no-files-found: error
+
+  try:
+    name: try (${{ matrix.target }})
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: darwin-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarballs
+          path: packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
+          path: packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: node-${{ matrix.target }}
+      - run: tar xf oleaph.tar
+      - run: OLEAPH_BIN="$PWD/oleaph" crates/access/try-packages.sh packages
+
+  # Both registries take the workflow's own identity for a password, so there
+  # is no token to keep. Each has to be told once to trust this workflow and
+  # environment.
+  npm:
+    name: stage on npm
+    if: github.ref_type == 'tag'
+    needs: try
+    runs-on: ubuntu-24.04
+    environment: npm
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarballs
+          path: tarballs
+      # A maintainer approves what is staged before anyone can install it.
+      - run: |
+          npm install --global npm@11.21.0
+          for tarball in tarballs/*.tgz; do
+            npm stage publish "./$tarball" --access public
+          done
+
+  pypi:
+    name: publish on PyPI
+    if: github.ref_type == 'tag'
+    needs: try
+    runs-on: ubuntu-24.04
+    environment: pypi
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
