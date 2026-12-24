@@ -4,7 +4,7 @@ use std::ops::RangeBounds;
 
 use oleaph_client::{Answered, Direct, Hit, Next, Quality, Search, Shards, Watched};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::Span;
+use oleaph_storage::{Limit, Order, Window};
 
 use crate::batch::{Batch, Guarded};
 use crate::error::Error;
@@ -139,42 +139,32 @@ impl<'shards, S: Shards> Db<'shards, S> {
         map: &Map<K, V>,
         keys: impl RangeBounds<K>,
     ) -> Result<Vec<(K, V)>, Error> {
+        self.first(map, keys, Order::Ascending, Limit::NONE).await
+    }
+
+    /// The first of the entries [`Db::range`] reads, in `order`, up to
+    /// `limit`: each shard's from the first in that order on, until there are
+    /// enough. The last ten are the first ten [`Order::Descending`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::get`].
+    pub async fn first<K: Key, V: Value>(
+        self,
+        map: &Map<K, V>,
+        keys: impl RangeBounds<K>,
+        order: Order,
+        limit: Limit,
+    ) -> Result<Vec<(K, V)>, Error> {
         let Some(span) = map.span(&keys) else {
             return Ok(Vec::new());
         };
-        let entries = self.entries(map.namespace(), span).await?;
+        let window = Window::new(span, order, limit);
+        let entries = self.direct.window(map.namespace(), &window).await?;
         entries
             .into_iter()
             .map(|(key, value)| Ok((map.read_key(&key)?, V::from_bytes(value)?)))
             .collect()
-    }
-
-    /// The entries of `span` of `namespace`: one range read on each shard
-    /// it lies on, each cut where its shard ends.
-    async fn entries(
-        self,
-        namespace: NamespaceId,
-        span: Span,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error> {
-        let mut entries = Vec::new();
-        let mut rest = span;
-        loop {
-            let shard = match self.direct.range(namespace, &rest).await {
-                Ok(found) => {
-                    entries.extend(found);
-                    return Ok(entries);
-                }
-                Err(oleaph_client::Error::Misrouted(shard)) => shard,
-                Err(error) => return Err(error.into()),
-            };
-            // The span runs past the end of the shard that holds its
-            // start: read up to there, then the rest.
-            let Some((head, Some(tail))) = shard.keys().head(&rest) else {
-                return Err(oleaph_client::Error::Misrouted(shard).into());
-            };
-            entries.extend(self.direct.range(namespace, &head).await?);
-            rest = tail;
-        }
     }
 
     /// Applies `batch`, all of it or none: one round trip when one shard

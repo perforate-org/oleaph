@@ -22,11 +22,7 @@ module.exports = {
   },
   /** The records under the directory `at` (which ends in `/`), deep. */
   under: (at) =>
-    db.range(
-      FILES,
-      { gt: at, lt: `${at.slice(0, -1)}0` },
-      MOST_LISTED,
-    ),
+    db.range(FILES, { gt: at, lt: `${at.slice(0, -1)}0`, limit: MOST_LISTED }),
   /** Whether `error` is the host's refusal to write in a read-only call. */
   readOnly: (error) => error?.name === "Refused" && error.refusal === "read-only",
 };

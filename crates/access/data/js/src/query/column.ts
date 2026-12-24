@@ -1,22 +1,21 @@
 /**
  * The types of what a program reads and writes: of the keys and the values of
- * maps, as `@oleaph/data` has them, and of the columns of a query's result,
+ * maps, and of the columns of a query's result,
  * for `QueryResult.as`. Text is `t.text` in all three.
  */
 
-import type { NodeId } from "@oleaph/data";
-import * as data from "@oleaph/data/t";
+import { DecodeError } from "../decode-error.ts";
+import type { NodeId } from "../node.ts";
+import * as data from "../type.ts";
+import { Decimal } from "./decimal.ts";
+import { TemporalValue } from "./temporal.ts";
+import type { QueryValue } from "./value.ts";
 
-import { OleaphError } from "./error.ts";
-import { TemporalValue } from "./query/temporal.ts";
-import { Decimal } from "./query/decimal.ts";
-import type { QueryValue } from "./query/value.ts";
-
-export * from "@oleaph/data/t";
+export * from "../type.ts";
 
 /** A type a column of a query's result, or a value in one, may be of. */
 export interface ColumnType<T> {
-  /** `value` as a `T`; fails as `"type-mismatch"` when it is none. */
+  /** `value` as a `T`; fails with a {@link DecodeError} when it is none. */
   read(value: QueryValue): T;
 }
 
@@ -45,7 +44,7 @@ function type<T>(what: string, check: (value: QueryValue) => T | undefined): Col
     read(value) {
       const found = check(value);
       if (found === undefined) {
-        throw new OleaphError("type-mismatch", `${shown(value)} is not ${what}`);
+        throw new DecodeError(`${shown(value)} is not ${what}`);
       }
       return found;
     },
@@ -156,8 +155,8 @@ export const edge: ColumnType<Edge> = record({ label: text, from: nodeId, to: no
 export const path: ColumnType<Path> = record({ nodes: list(node), edges: list(edge) });
 
 /**
- * What `shape` reads of `values`, by their names. It fails as
- * `"type-mismatch"`, naming the field, when one is missing or of another type.
+ * What `shape` reads of `values`, by their names. It fails
+ * with a {@link DecodeError}, naming the field, when one is missing or of another type.
  */
 export function row<S extends Shape>(
   shape: S,
@@ -166,13 +165,13 @@ export function row<S extends Shape>(
   const fields = Object.entries(shape).map(([field, type]) => {
     const value = Object.hasOwn(values, field) ? values[field] : undefined;
     if (value === undefined) {
-      throw new OleaphError("type-mismatch", `there is no ${field}`);
+      throw new DecodeError(`there is no ${field}`);
     }
     try {
       return [field, type.read(value)];
     } catch (error) {
-      if (!(error instanceof OleaphError)) throw error;
-      throw new OleaphError("type-mismatch", `${field}: ${error.message}`, { cause: error });
+      if (!(error instanceof DecodeError)) throw error;
+      throw new DecodeError(`${field}: ${error.message}`, { cause: error });
     }
   });
   return Object.fromEntries(fields) as Row<S>;

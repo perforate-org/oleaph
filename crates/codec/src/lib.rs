@@ -22,12 +22,14 @@
 mod format;
 pub mod order;
 mod reader;
+mod walk;
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
 
 pub use format::Format;
 pub use reader::{Readable, Reader};
+pub use walk::{Cursor, Order};
 
 /// Why bytes could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

@@ -9,8 +9,8 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::Registry;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, End, KvState, Outcome, ParcelDigest, Scout, Span, Stamp, Unsettled,
-    Version, WriteBatch,
+    Abort, Command, Deadline, End, KvState, Limit, Order, Outcome, ParcelDigest, Scout, Span,
+    Stamp, Unsettled, Version, Window, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -212,6 +212,14 @@ fn slices() -> impl Strategy<Value = Call> {
 }
 
 /// Waits for what became of ingresses.
+fn window() -> impl Strategy<Value = Window> {
+    let order = prop_oneof![Just(Order::Ascending), Just(Order::Descending)];
+    (order, any::<u64>(), any::<u64>()).prop_map(|(order, most, bytes)| {
+        let span = left().keys().iter().next().unwrap();
+        Window::new(span, order, Limit::entries(most).within(bytes))
+    })
+}
+
 fn watching() -> impl Strategy<Value = Call> {
     (
         proptest::collection::vec(
@@ -257,7 +265,7 @@ fn call() -> impl Strategy<Value = Call> {
                 within: std::time::Duration::from_millis(u64::from(millis)),
             }
         }),
-        Just(Call::LatestRange(left().keys().iter().next().unwrap())),
+        window().prop_map(Call::LatestRange),
         (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
             oleaph_storage::Scores::new(head),
             Ask::Rank(name)
@@ -282,9 +290,9 @@ fn call() -> impl Strategy<Value = Call> {
             Span::new("a", End::Before("b".into())).unwrap()
         ])),
         (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
-        any::<u64>().prop_map(|at| Call::Scan {
+        (any::<u64>(), window()).prop_map(|(at, window)| Call::Scan {
             at: Version::new(at),
-            span: left().keys().iter().next().unwrap()
+            window,
         }),
         (bytes(), bytes()).prop_map(|(key, value)| {
             Call::Propose(Command::Kv(WriteBatch::new().put(key, value)))

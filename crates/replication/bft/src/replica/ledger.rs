@@ -21,6 +21,7 @@ use oleaph_crypto::merkle::{Digest, Twig};
 use oleaph_field::FieldError;
 use oleaph_storage::{
     End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Span,
+    Window,
 };
 
 use self::group::{Becomes, Group};
@@ -1025,18 +1026,18 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub fn prove_keys(&self, span: &Span) -> Result<Proof, Fault> {
-        self.prove_keys_at(span, self.state.kv().version())
+        self.prove_keys_at(&span.clone().into(), self.state.kv().version())
     }
 
-    /// A proof of what the shard held in `span` at version `at`, against
+    /// A proof of what the shard held of `window` at version `at`, against
     /// [`Ledger::attested`].
     ///
     /// # Errors
     ///
     /// When a key cannot be read.
-    pub fn prove_keys_at(&self, span: &Span, at: Version) -> Result<Proof, Fault> {
+    pub fn prove_keys_at(&self, window: &Window, at: Version) -> Result<Proof, Fault> {
         let kv = self.state.kv();
-        Ok(self.tree.prove_keys(self.summary(), kv, span, at)?)
+        Ok(self.tree.prove_keys(self.summary(), kv, window, at)?)
     }
 
     /// A proof of what became of ingress `id`, which expires at
@@ -1072,7 +1073,7 @@ impl Ledger {
     pub fn prove(&self, claim: &Claim) -> Result<Proof, Fault> {
         Ok(match claim {
             Claim::Keys(span) => self.prove_keys(span)?,
-            Claim::KeysAt(span, at) => self.prove_keys_at(span, *at)?,
+            Claim::KeysAt(window, at) => self.prove_keys_at(window, *at)?,
             Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry)?,
             Claim::Txn(id) => self.prove_txn(*id)?,
             Claim::Sent(id) => self.tree.prove_sent(self.summary(), self.state.kv(), *id)?,
@@ -1108,10 +1109,15 @@ impl Ledger {
         }
         let kv = self.state.kv();
         Ok(match claim {
-            Claim::Keys(span) => self.tree.prove_keys_back(height, kv, span, None)?,
-            Claim::KeysAt(span, at) => self.tree.prove_keys_back(height, kv, span, Some(*at))?,
+            Claim::Keys(span) => {
+                let window = span.clone().into();
+                self.tree.prove_keys_back(height, kv, &window, None)?
+            }
+            Claim::KeysAt(window, at) => {
+                self.tree.prove_keys_back(height, kv, window, Some(*at))?
+            }
             Claim::State => {
-                let first = self.first_key();
+                let first = self.first_key().into();
                 self.tree.prove_keys_back(height, kv, &first, None)?
             }
             Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id)?,

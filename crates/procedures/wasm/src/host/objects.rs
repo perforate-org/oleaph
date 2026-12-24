@@ -12,7 +12,7 @@ use oleaph_objects::{
     MOST_LISTED, Moment, ObjectKey, Put, Refused, Store, Upload, Voucher, VoucherId, Vouchers,
     When,
 };
-use oleaph_storage::{AppName, Deadline};
+use oleaph_storage::{AppName, Deadline, Order};
 
 use super::serve::{self, Naming, Within};
 use crate::host::Refusal;
@@ -61,7 +61,9 @@ impl Store for Shared {
             u32::try_from(most).unwrap_or(u32::MAX),
         );
         self.mailbox
-            .ask(move |session, call| serve::entries(session, call, Naming::Shared, &within))
+            .ask(move |session, call| {
+                serve::entries(session, call, Naming::Shared, (Order::Ascending, &within))
+            })
             .await
             .map_err(|refusal| self.refuse(refusal))
     }

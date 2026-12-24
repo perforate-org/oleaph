@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::ops::Bound;
 
+use oleaph_codec::Order;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
@@ -92,15 +93,15 @@ impl Keys for AnyMedium {
         }
     }
 
-    fn range<'a>(
+    fn walk<'a>(
         &'a self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> AnyRange<'a> {
         match self {
-            Self::Memory(memory) => AnyRange::Memory(memory.range(start, end, newest)),
-            Self::Strata(paged) => AnyRange::Strata(paged.range(start, end, newest)),
+            Self::Memory(memory) => AnyRange::Memory(memory.walk(order, bounds, newest)),
+            Self::Strata(paged) => AnyRange::Strata(paged.walk(order, bounds, newest)),
         }
     }
 
