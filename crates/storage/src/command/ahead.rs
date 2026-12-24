@@ -43,7 +43,7 @@ use crate::command::kept::leaving::Leaving;
 use crate::command::script::Holding;
 use crate::command::script::graphing::Graphing;
 use crate::command::script::scout::{Missing, Scout, Settling, put_len};
-use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
+use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, OutlineDigest, Part, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
 use crate::group::{Slot, holds_partition};
@@ -288,6 +288,12 @@ impl Claim {
         })
     }
 
+    /// The call.
+    #[must_use]
+    pub const fn call(&self) -> &Call {
+        &self.call
+    }
+
     /// The keys of all the shards it touched.
     fn keys(&self) -> Spans {
         let mut all = Spans::default();
@@ -377,6 +383,9 @@ pub struct Ahead {
     claim: Claim,
     /// Which of the claim's shards it is for.
     place: usize,
+    /// The outline the shard knows another part of the transaction was
+    /// prepared with, if it does: not told, but shown to it.
+    shown: Option<OutlineDigest>,
 }
 
 impl Ahead {
@@ -397,6 +406,19 @@ impl Ahead {
             deadline,
             claim,
             place,
+            shown: None,
+        })
+    }
+
+    /// The same, for a shard that was shown another part of the transaction
+    /// prepared with `outline`, to be decided at `primary`: it prepares its
+    /// own with that outline, or not at all. `None` when this one is to be
+    /// decided elsewhere.
+    #[must_use]
+    pub fn beside(self, primary: &Primary, outline: OutlineDigest) -> Option<Self> {
+        (self.primary == *primary).then_some(Self {
+            shown: Some(outline),
+            ..self
         })
     }
 
@@ -481,6 +503,9 @@ impl Ahead {
         let parts = self.claim.parts(did, left).ok()??;
         let digests = parts.iter().map(Part::digest);
         let outline = Outline::of(digests.collect::<Result<Vec<_>>>().ok()?)?;
+        if self.shown.is_some_and(|shown| shown != outline.digest()) {
+            return None;
+        }
         let read = self.claim.read.within(self.keys()?);
         let part = parts.into_iter().nth(self.place)?;
         let prepare = Prepare::new(self.id, self.primary, self.deadline, outline, part);

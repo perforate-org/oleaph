@@ -227,16 +227,17 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         "below the split, or the space of an app below it"
     );
     assert_eq!(awaited(&high), [second]);
+    let sent = Sent::new("shop".parse().unwrap(), asked(b"m"));
+    let now = Deadline::new(0);
     let mut joined = low;
     joined.join(high, Version::new(9));
     let came = OutcallId::new(Version::new(9), 0);
     assert_eq!(awaited(&joined), [first, third, came], "as of when it came");
-    let moved = joined.answered(came, Deadline::new(0)).unwrap();
-    assert_eq!(moved, Sent::new("shop".parse().unwrap(), asked(b"m")));
-    let taken = procedures.answered(second, Deadline::new(0)).unwrap();
-    assert_eq!(taken, Sent::new("shop".parse().unwrap(), asked(b"m")));
+    assert_eq!(joined.awaiting(came, now), Ok(&sent));
+    assert_eq!(procedures.awaiting(second, now), Ok(&sent));
+    procedures.forget(second);
     assert_eq!(
-        procedures.answered(second, Deadline::new(0)),
+        procedures.awaiting(second, now),
         Err(Abort::Unawaited),
         "once"
     );
@@ -328,12 +329,13 @@ fn a_timer_stays_in_the_outbox_until_it_is_due() {
     );
     let id = OutcallId::new(Version::new(2), 0);
     assert_eq!(
-        procedures.answered(id, Deadline::new(49)),
+        procedures.awaiting(id, Deadline::new(49)),
         Err(Abort::Early)
     );
-    assert_eq!(procedures.outbox().count(), 1, "kept for a later try");
-    let fired = procedures.answered(id, Deadline::new(50)).unwrap();
+    let fired = procedures.awaiting(id, Deadline::new(50)).unwrap();
     assert_eq!(fired.outcall().due(), Some(Deadline::new(50)), "due then");
+    assert_eq!(procedures.outbox().count(), 1, "until its handler ran");
+    procedures.forget(id);
     assert_eq!(procedures.outbox().count(), 0);
 }
 

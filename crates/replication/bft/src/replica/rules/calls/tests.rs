@@ -5,8 +5,8 @@ use oleaph_crypto::{Chain, Principal};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Call, Caller, Claim, Command, Deadline, Delivery, Digest, Face, Fuel, Incoming,
-    Install, Interpreted, MessageId, Method, NamespaceId, Outcome, Primary, RequestHead, Scout,
-    Span, Stamp, TxnId, Version,
+    Install, Interpreted, MessageId, Method, NamespaceId, Outcall, OutcallId, Outcalled, Outcome,
+    Primary, Recipient, RequestHead, Scout, Sent, Span, Stamp, TxnId, Version,
 };
 
 use super::super::fixture::{installed, shop};
@@ -132,6 +132,22 @@ fn a_call_across_shards_is_its_sender_s_or_no_one_s_too() {
     let claims = ahead(burning(1).delivering(delivery));
     let ended = settled(&mut installed(), 1, vec![claims]).remove(0);
     assert!(matches!(ended, Settled::Disallowed(_)), "{ended:?}");
+}
+
+/// Only the shard's members hand an app what its outcall came to.
+#[test]
+fn no_writer_answers_an_outcall_by_a_call() {
+    let outcall = Outcall::to(Recipient::Later(Deadline::new(0)), b"tells");
+    let sent = Sent::new(shop(), outcall.with_prefixes(vec![Vec::new()]));
+    let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
+    let answers = Call::answering(&fired, sent);
+    for command in [Command::Call(answers.clone()), ahead(answers)] {
+        let ended = settled(&mut installed(), 1, vec![command]).remove(0);
+        let Settled::Disallowed(why) = ended else {
+            panic!("{ended:?}");
+        };
+        assert!(why.to_string().contains("an answer"), "{why}");
+    }
 }
 
 /// Handed over by itself or as a call across shards, a request that its

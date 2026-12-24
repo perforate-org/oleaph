@@ -132,9 +132,7 @@ pub(crate) const fn proving(assurance: Option<Assurance>, witnesses: &[ShardId])
 /// it did not say. With it go the proofs of where the transaction stands
 /// on each of `witnesses`, which a Byzantine fault tolerant shard may ask
 /// for: the other parts' shards, for the primary to commit; the primary's,
-/// for another shard to decide as it did. They are gathered first: a
-/// committee orders a decision it then refuses, which takes as long as one
-/// it takes.
+/// for another shard to decide as it did.
 pub(crate) async fn decide(
     shards: &impl Shards,
     shard: ShardId,
@@ -146,7 +144,20 @@ pub(crate) async fn decide(
         Decision::Committed(_) | Decision::Abort | _ => Progress::Decided,
     };
     let sought = (decide.id(), progress);
-    let command = Command::Decide(decide);
+    let told = (shard, Command::Decide(decide), witnesses);
+    decided(grounded(shards, told, sought).await?)
+}
+
+/// What `shard`'s leader replies to `command`, told with proofs that a
+/// transaction came as far as `sought` on each of `witnesses`: `None` when it
+/// did not say, or asked for proofs it was not given in time. They are
+/// gathered first: a committee orders a command it then refuses, which takes
+/// as long as one it takes.
+pub(crate) async fn grounded(
+    shards: &impl Shards,
+    (shard, command, witnesses): (ShardId, Command, &[ShardId]),
+    sought: (TxnId, Progress),
+) -> Option<Reply> {
     for _ in 0..GROUNDING_ROUNDS {
         let proofs = gather(shards, witnesses, sought).await;
         let call = if proofs.is_empty() {
@@ -156,7 +167,7 @@ pub(crate) async fn decide(
         };
         let reply = shards.call(shard, call).await?;
         if reply != Reply::Status(Status::Ungrounded) {
-            return decided(reply);
+            return Some(reply);
         }
         shards.pause(GROUNDING_PAUSE).await;
     }

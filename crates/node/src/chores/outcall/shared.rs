@@ -13,19 +13,21 @@
 //! its `content-type` alone.
 //!
 //! A message is carried by one member first, as its shards take it on
-//! proof, whoever brings it; the others hold back the same way.
+//! proof, whoever brings it; the others hold back the same way. So is a
+//! handler whose keys lie on several shards: they take no answer for it but
+//! the one the shard agreed on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::{Letter, Turn};
-use oleaph_client::Client;
+use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::Replicated as _;
 use oleaph_http::Sender;
 use oleaph_net::{BftReplica, Quic, Wall};
-use oleaph_shard::ShardId;
-use oleaph_storage::{Deadline, OutcallId, Outcalled, Request, Response};
+use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_storage::{Call, Deadline, Interpreted, OutcallId, Outcalled, Request, Response};
 
 /// How long a member that is not among the first to send a request waits
 /// for those that are, in milliseconds.
@@ -34,6 +36,9 @@ const HOLDS: u64 = 3_000;
 /// How long a member waits before it carries a message again that did not
 /// get there and back.
 const AGAIN: Duration = Duration::from_millis(500);
+
+/// How long a member waits before it runs a handler again that could not run.
+const RARELY: Duration = Duration::from_secs(15);
 
 /// Since when this node holds back each request it is not the first to
 /// send.
@@ -89,6 +94,25 @@ pub(super) async fn carry(client: &Client<Quic, Wall>, replica: &BftReplica, let
     tokio::time::sleep(AGAIN).await;
 }
 
+/// Runs `handler`, which an app of a shard of `namespace` has take an answer,
+/// across the shards its keys lie on with `client`. One that did not run is
+/// run again on a later look, while the shard owes it the answer.
+pub(super) async fn run(client: &Client<Quic, Wall>, namespace: NamespaceId, handler: &Call) {
+    let _learned = client.learn().await;
+    let ran = Direct::new(client).run_call(namespace, handler).await;
+    tokio::time::sleep(pause(&ran)).await;
+}
+
+/// How long a member waits before it runs a handler that `ran` so again.
+const fn pause(ran: &Result<Interpreted, Error>) -> Duration {
+    match ran {
+        // It ran, which this member's own replica may apply only next.
+        Ok(_) | Err(Error::Contended) => AGAIN,
+        // It is unlikely to run soon, if ever.
+        Err(_) => RARELY,
+    }
+}
+
 /// `response` with none of its headers but `content-type`.
 fn plain(response: Response) -> Response {
     let (status, mut headers, body) = response.into_parts();
@@ -104,7 +128,18 @@ mod tests {
     use oleaph_shard::ShardId;
     use oleaph_storage::{Deadline, OutcallId, Response, Version};
 
-    use super::{HOLDS, Late, plain};
+    use oleaph_client::Error;
+    use oleaph_storage::{Abort, Interpreted};
+
+    use super::{AGAIN, HOLDS, Late, RARELY, pause, plain};
+
+    #[test]
+    fn a_handler_that_met_another_call_runs_again_soon() {
+        assert_eq!(pause(&Ok(Interpreted::Replied(Vec::new()))), AGAIN);
+        assert_eq!(pause(&Err(Error::Contended)), AGAIN);
+        let refused = Error::Refused(Abort::Uninstalled);
+        assert_eq!(pause(&Err(refused)), RARELY);
+    }
 
     #[test]
     fn a_plain_response_keeps_the_kind_of_its_body_and_no_other_header() {

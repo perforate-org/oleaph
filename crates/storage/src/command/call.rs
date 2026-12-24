@@ -22,6 +22,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
 use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
+use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Message, Took};
@@ -75,8 +76,8 @@ struct Beyond {
     /// The prefixes of the keys outside its space it declares, as they
     /// are: the namespace must grant them to the app.
     shared: Vec<Vec<u8>>,
-    /// Which message it delivers, and until when, if it delivers one.
-    delivery: Option<Delivery>,
+    /// What brought it, if it is to run once.
+    cause: Option<Cause>,
     /// Who made it.
     caller: Caller,
     /// The request that proves who made it, for a shard that does not take
@@ -175,11 +176,14 @@ impl Call {
         }
     }
 
-    /// The call that hands `outcalled` to the handler `sent` names: the
-    /// shard's own.
-    pub(crate) fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
+    /// The call that hands `outcalled` to the handler `sent` names, once:
+    /// the shard's own.
+    #[must_use]
+    pub fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
         let (app, handler, prefixes, args) = outcalled.handing(sent);
-        Self::app(app, handler, prefixes, args).by(Caller::Shard)
+        Self::app(app, handler, prefixes, args)
+            .brought(Cause::Answer(outcalled.id()))
+            .by(Caller::Shard)
     }
 
     /// The call of the HTTP handler of the app `app` with `incoming`,
@@ -307,9 +311,13 @@ impl Call {
     /// The call delivering a message, as [`Delivery`] tells: a call by
     /// digest delivers none, and is as it was.
     #[must_use]
-    pub fn delivering(mut self, delivery: Delivery) -> Self {
+    pub fn delivering(self, delivery: Delivery) -> Self {
+        self.brought(Cause::Message(delivery))
+    }
+
+    fn brought(mut self, cause: Cause) -> Self {
         if matches!(self.target, Target::App(_)) {
-            self.beyond.get_or_insert_default().delivery = Some(delivery);
+            self.beyond.get_or_insert_default().cause = Some(cause);
         }
         self
     }
@@ -330,14 +338,26 @@ impl Call {
     /// The message it delivers, if it delivers one.
     #[must_use]
     pub fn delivery(&self) -> Option<Delivery> {
-        self.beyond.as_ref().and_then(|beyond| beyond.delivery)
+        match self.cause()? {
+            Cause::Message(delivery) => Some(delivery),
+            Cause::Answer(_) => None,
+        }
     }
 
-    /// That it took the message it delivers, if it delivers one, and
-    /// replied `reply`.
-    pub(crate) fn taking(&self, reply: &Interpreted) -> Option<Took> {
-        let delivery = self.delivery()?;
-        Some(Took::new(delivery, self.home(), reply.clone()))
+    /// What brought it, if it runs once however often it is made.
+    #[must_use]
+    pub fn cause(&self) -> Option<Cause> {
+        self.beyond.as_ref().and_then(|beyond| beyond.cause)
+    }
+
+    /// That it ran and replied `reply`, if it is to run once.
+    pub(crate) fn once(&self, reply: &Interpreted) -> Option<Once> {
+        Some(match self.cause()? {
+            Cause::Message(delivery) => {
+                Once::Message(Took::new(delivery, self.home(), reply.clone()))
+            }
+            Cause::Answer(id) => Once::Answer(id),
+        })
     }
 
     /// The prefixes of the keys outside its app's space it declares.
@@ -739,8 +759,8 @@ impl Call {
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
-    /// call of an app `count u32 | shared prefix*`, the delivery as
-    /// [`Delivery`] puts it, the caller as [`Caller`] puts it and the
+    /// call of an app `count u32 | shared prefix*`, what brought it as
+    /// [`Cause`] puts it, the caller as [`Caller`] puts it and the
     /// request that proves them as [`SignedRequest`] puts it, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
@@ -772,7 +792,7 @@ impl Call {
             for prefix in shared {
                 put_bytes(out, prefix).map_err(Error::too_large)?;
             }
-            Delivery::put(self.delivery(), out);
+            Cause::put(self.cause(), out);
             self.caller().put(out)?;
             SignedRequest::put(self.proof(), out)?;
         }
@@ -823,7 +843,7 @@ impl Call {
             }
             let beyond = Beyond {
                 shared,
-                delivery: Delivery::read(reader)?,
+                cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
                 proof: SignedRequest::read(reader)?.map(Box::new),
             };

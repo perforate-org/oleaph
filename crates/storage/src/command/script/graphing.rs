@@ -11,6 +11,7 @@ use oleaph_graph::{
 use super::holding::Unread;
 use crate::command::body::Access;
 use crate::outcome::Abort;
+use crate::span::Spans;
 
 /// The graph of the shard a call runs on, as the call's own changes left it.
 ///
@@ -52,6 +53,12 @@ pub trait Graphing {
 
     /// What was read and changed so far.
     fn touched(&self) -> &Touched;
+
+    /// The keys of the shard the call runs on, as far as is known here:
+    /// where no shard is, it may be any.
+    fn keys(&self) -> Option<&Spans> {
+        None
+    }
 
     /// Whether the shard can prepare `part`, its part of a transaction
     /// across shards: it finds what the transaction read of its graph still,

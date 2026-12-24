@@ -51,8 +51,8 @@ use crate::order::callers::Callers;
 use crate::order::{IngressId, Order};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
-    Claim as Shown, Depot, Disallowed, Haul, Helping, Ledger, Letter, Listed, Lookup, Posted,
-    Proof, Settled, Terms, Turn, Unlisted, Written, moment, start,
+    Claim as Shown, Depot, Disallowed, Handler, Haul, Helping, Ledger, Letter, Listed, Lookup,
+    Posted, Proof, Settled, Terms, Turn, Unlisted, Written, moment, start,
 };
 use crate::view::{Epoch, Time};
 
@@ -451,6 +451,11 @@ impl Member {
     /// The messages of the shard's apps it is to carry to other shards.
     pub(super) fn letters(&self) -> Vec<Letter> {
         self.ledger.letters(self.node(), self.vouchers.committee())
+    }
+
+    /// The handlers of the shard's apps it is to run across shards.
+    pub(super) fn handlers(&self) -> Vec<Handler> {
+        self.ledger.handlers(self.node(), self.vouchers.committee())
     }
 
     /// Whether the shard would take `carried` now, a proof from another.
