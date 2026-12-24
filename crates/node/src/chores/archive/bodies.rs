@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use oleaph_client::{ChunkName, Client};
+use oleaph_client::{ChunkName, Client, Shards};
 use oleaph_net::{Quic, Wall};
-use oleaph_objects::{Catalog, Depot, Keys, Marking};
+use oleaph_objects::{Catalog, Depot, Keys, Marking, Store};
 use oleaph_raft::{Archive, Broken, Held};
 use oleaph_shard::NamespaceId;
 
@@ -18,10 +18,10 @@ const WHOLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The chunks a node keeps, and what names them.
 #[derive(Debug, Clone)]
-pub struct Bodies {
+pub struct Bodies<S = Arc<Client<Quic, Wall>>> {
     depot: Arc<Depot>,
     /// Reads the catalogs that name them.
-    client: Arc<Client<Quic, Wall>>,
+    client: S,
 }
 
 /// Which of the chunks a node keeps a round sends.
@@ -47,10 +47,10 @@ impl Reach {
     }
 }
 
-impl Bodies {
+impl<S: Shards> Bodies<S> {
     /// The chunks in `depot`, named by the catalogs `client` reaches.
     #[must_use]
-    pub const fn new(depot: Arc<Depot>, client: Arc<Client<Quic, Wall>>) -> Self {
+    pub const fn new(depot: Arc<Depot>, client: S) -> Self {
         Self { depot, client }
     }
 
@@ -69,34 +69,88 @@ impl Bodies {
         send(&self.depot, &Held::of(archive), namespaces, reach)
     }
 
-    /// Removes the chunks of `archive` that no catalog named since `kept`,
-    /// marking those that none names now. Those of a namespace whose catalog
-    /// cannot be read whole stay as they are.
+    /// Sees to the chunks of `archive` that are of `namespaces`: it gets those
+    /// it lacks from whichever node keeps them, and lets those go that no
+    /// moment from `kept` on needs.
     ///
     /// # Errors
     ///
     /// When the archive cannot be read or changed.
-    pub async fn trim(self, archive: Archive, kept: SystemTime) -> Result<(), Broken> {
+    pub async fn tend(
+        self,
+        archive: Archive,
+        namespaces: Those,
+        kept: SystemTime,
+    ) -> Result<(), Broken> {
         let held = Held::of(archive);
-        // A chunk named between two looks, neither of which saw it named, was
-        // still named after its mark.
-        let before = kept.checked_sub(WHOLE).unwrap_or(SystemTime::UNIX_EPOCH);
-        let hashes = blocking({
+        let mut hashes = blocking({
             let held = held.clone();
             move || held.hashes()
         })
         .await?;
-        for namespace in hashes.into_keys() {
-            let catalog = Catalog::new(Keys::of(self.client.as_ref(), namespace));
-            let marks = Marking::of(&catalog).mark(SystemTime::now()).await;
-            if let Ok(marks) = marks {
-                let held = held.clone();
-                let is_named = move |hash: &[u8; 32]| marks.names(ChunkName::from_bytes(*hash));
-                let _removed = blocking(move || held.trim(namespace, is_named, before)).await?;
-            }
+        let namespaces = match namespaces {
+            Those::Of(ours) => ours,
+            Those::Every(ours) => hashes.keys().copied().chain(ours).collect(),
+        };
+        for namespace in namespaces {
+            let there = hashes.remove(&namespace).unwrap_or_default();
+            let catalog = Catalog::new(Keys::of(&self.client, namespace));
+            tended(&held, (namespace, there), &catalog, kept).await?;
         }
         Ok(())
     }
+}
+
+/// The namespaces whose chunks in the archive a node sees to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Those {
+    /// These, those of its BFT shards: each member of a committee sees to
+    /// what it archives itself.
+    Of(BTreeSet<NamespaceId>),
+    /// These, and every other the archive holds chunks of, as the node that
+    /// leads the meta shard does.
+    Every(BTreeSet<NamespaceId>),
+}
+
+/// Puts the chunks that `catalog`, that of `namespace`, names in `held`, but
+/// for those `there` already: a node may archive a shard whose other
+/// replicas alone took a chunk. Then removes those it did not name since
+/// `kept`, marking those it does not name now.
+///
+/// A chunk that no node hands over goes with the next look, and those of a
+/// catalog that cannot be read whole stay as they are.
+///
+/// # Errors
+///
+/// When the archive cannot be read or changed.
+async fn tended<S: Store>(
+    held: &Held,
+    (namespace, there): (NamespaceId, BTreeSet<[u8; 32]>),
+    catalog: &Catalog<S>,
+    kept: SystemTime,
+) -> Result<(), Broken> {
+    // As of long ago: it only reads.
+    let marks = Marking::of(catalog).mark(SystemTime::UNIX_EPOCH).await;
+    let Ok(marks) = marks else {
+        return Ok(());
+    };
+    for (name, at) in marks.iter() {
+        if there.contains(name.as_bytes()) {
+            continue;
+        }
+        if let Ok(Some(chunk)) = catalog.store().chunk(at, name).await {
+            let held = held.clone();
+            blocking(move || held.put(namespace, chunk.as_bytes())).await?;
+        }
+    }
+    // A chunk named between two looks, neither of which saw it named, was
+    // still named after its mark.
+    let before = kept.checked_sub(WHOLE).unwrap_or(SystemTime::UNIX_EPOCH);
+    let held = held.clone();
+    let is_named = move |hash: &[u8; 32]| marks.names(ChunkName::from_bytes(*hash));
+    let _removed = blocking(move || held.trim(namespace, is_named, before)).await?;
+    Ok(())
 }
 
 /// Sends the chunks of `namespaces` in `depot` to `held`, and has `depot`
@@ -180,14 +234,71 @@ pub async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    use oleaph_client::{Chunk, ChunkName};
-    use oleaph_objects::Depot;
+    use oleaph_client::{Call, Chunk, ChunkName, Reply, Shards};
+    use oleaph_meta::Assurance;
+    use oleaph_objects::{Depot, Store as _, When};
     use oleaph_raft::{Archive, Held};
-    use oleaph_shard::NamespaceId;
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Deadline, TxnId};
 
-    use super::{Reach, WHOLE, lacking, send};
+    use super::{Bodies, Reach, Those, WHOLE, lacking, send, tended};
+    use crate::bodies::shelf::Shelf;
+
+    /// No shard at all.
+    struct Nowhere;
+
+    impl Shards for Nowhere {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            None
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+            None
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::new(0)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_catalog_out_of_reach_names_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let depot = Arc::new(Depot::open(root.path().join("chunks")).unwrap());
+        let archive = Archive::new(root.path().join("archive"));
+        let held = Held::of(archive.clone());
+        let ours = NamespaceId::new(1);
+        held.put(ours, b"a chunk").unwrap();
+        let bodies = Bodies::new(depot, Arc::new(Nowhere));
+        let later = SystemTime::UNIX_EPOCH + 100_000 * WHOLE;
+        let every = Those::Every(BTreeSet::new());
+        for those in [Those::Of([ours].into()), every.clone(), every] {
+            let tended = bodies.clone().tend(archive.clone(), those, later);
+            tended.await.unwrap();
+        }
+        assert_eq!(held.hashes().unwrap()[&ours].len(), 1, "nobody read it");
+
+        let file = root.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let none = Those::Of(BTreeSet::new());
+        let tended = bodies.tend(Archive::new(file), none, later).await;
+        assert!(tended.is_err(), "no archive lies in a file");
+    }
 
     #[test]
     fn every_chunk_is_looked_at_once_a_day() {
@@ -245,5 +356,51 @@ mod tests {
         send(&depot, &held, &all, Reach::Whole).unwrap();
         assert!(there(&old));
         assert!(whole(ours).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_archive_gets_what_a_catalog_names_from_whoever_keeps_it() {
+        let root = tempfile::tempdir().unwrap();
+        let held = Held::of(Archive::new(root.path().to_owned()));
+        let (shelf, ours) = (Shelf::default(), NamespaceId::new(1));
+        let there = || held.hashes().unwrap().remove(&ours).unwrap_or_default();
+        let all = |chunks: &[&Chunk]| -> BTreeSet<[u8; 32]> {
+            chunks
+                .iter()
+                .map(|chunk| *chunk.name().as_bytes())
+                .collect()
+        };
+        let look = async |kept| {
+            tended(&held, (ours, there()), &shelf.catalog(), kept)
+                .await
+                .unwrap();
+        };
+
+        // Long after any mark it makes.
+        let later = SystemTime::UNIX_EPOCH + 100_000 * WHOLE;
+
+        let (kept, lost) = (shelf.stock(1).await, shelf.stock(2).await);
+        shelf.lose(&lost);
+        look(SystemTime::UNIX_EPOCH).await;
+        assert_eq!(there(), all(&[&kept]), "what a node hands over");
+        shelf.hold(b"", &lost).await.unwrap();
+        look(SystemTime::UNIX_EPOCH).await;
+        assert_eq!(there(), all(&[&kept, &lost]), "the rest with the next look");
+        shelf.lose(&kept);
+        look(SystemTime::UNIX_EPOCH).await;
+        assert_eq!(there().len(), 2, "it holds that itself");
+
+        let key = b"objects/notes/k/1".to_vec();
+        shelf.delete(key).await.unwrap();
+        look(SystemTime::UNIX_EPOCH).await;
+        look(SystemTime::UNIX_EPOCH).await;
+        assert_eq!(there().len(), 2, "a moment to be kept may name it");
+        look(later).await;
+        assert_eq!(there(), all(&[&lost]), "none does any more");
+        let broken = b"objects/notes/k/2".to_vec();
+        let _put = shelf.put(broken, vec![0xff], When::Always).await.unwrap();
+        look(SystemTime::UNIX_EPOCH).await;
+        look(later).await;
+        assert_eq!(there(), all(&[&lost]), "nothing goes by a catalog not read");
     }
 }

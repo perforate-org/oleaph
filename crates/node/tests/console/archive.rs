@@ -118,7 +118,7 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
 
 /// Runs archive rounds until `archive` gives s40 back past `moment`, and
 /// says until when.
-fn past(console: &mut Console, archive: &str, moment: &str) -> String {
+pub(super) fn past(console: &mut Console, archive: &str, moment: &str) -> String {
     for _ in 0..20 {
         let ran = console.ask("after archive", 1);
         assert_eq!(ran, "ok: archive ran", "a round");
@@ -132,6 +132,29 @@ fn past(console: &mut Console, archive: &str, moment: &str) -> String {
     panic!("the archive does not go on");
 }
 
+/// Writes at `path` the charter of `lines` whose one member is the node that
+/// keeps its keys in `dir`: where that listens, and the path.
+pub(super) fn chartered(dir: &Path, path: &Path, lines: &str) -> (String, String) {
+    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let listen = socket.local_addr().unwrap().to_string();
+    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    std::fs::write(path, format!("{lines}{member}")).unwrap();
+    (listen, path.to_str().unwrap().to_owned())
+}
+
+/// What the shard of the charter at `charter` was at `at`, as `archive` has
+/// it, written to `to`: the lines a new charter starts from it with.
+pub(super) fn rewound(archive: &str, charter: &str, at: &str, to: &Path) -> String {
+    let written = Command::new(OLEAPH)
+        .args(["rewind", archive, "--charter", charter, "--at", at])
+        .args(["--to", to.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(written.status.success(), "{written:?}");
+    String::from_utf8(written.stdout).unwrap()
+}
+
 #[test]
 fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let (old, new, states) = (
@@ -141,15 +164,6 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     );
     let archive = states.path().join("archive");
     let archive = archive.to_str().unwrap();
-    let chartered = |dir: &Path, name: &str, lines: &str| {
-        let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
-        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let listen = socket.local_addr().unwrap().to_string();
-        let member = format!("member 1 {listen} {transport} {consensus} alice\n");
-        let path = states.path().join(name);
-        std::fs::write(&path, format!("{lines}{member}")).unwrap();
-        (listen, path.to_str().unwrap().to_owned())
-    };
     let client_key = key_of(states.path());
     // A client of the namespace `name` that `charter` makes, on the node at
     // `listen` with the keys in `dir`.
@@ -186,7 +200,11 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
         console
     };
 
-    let ledger = chartered(old.path(), "ledger", "shard 40\nnamespace 7 ledger\n");
+    let ledger = chartered(
+        old.path(),
+        &states.path().join("ledger"),
+        "shard 40\nnamespace 7 ledger\n",
+    );
     let mut first = start(&ledger, old.path(), &["--archive", archive]);
     let on = |args: &[&str]| ask(&ledger, old.path(), "ledger", args);
     drop(on(&["put", "apple", "red"]));
@@ -198,20 +216,17 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let _until = past(&mut first, archive, &then);
     assert!(first.quit().is_empty(), "nothing more");
 
-    let rewind = |at: &str| {
-        Command::new(OLEAPH)
-            .args(["rewind", archive, "--charter", &ledger.1, "--at", at])
-            .args(["--to", states.path().to_str().unwrap()])
-            .output()
-            .unwrap()
-    };
-    let late = String::from_utf8(rewind("2100-01-01T00:00:00Z").stderr).unwrap();
+    let late = Command::new(OLEAPH)
+        .args(["rewind", archive, "--charter", &ledger.1])
+        .args(["--at", "2100-01-01T00:00:00Z"])
+        .args(["--to", states.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    let late = String::from_utf8(late.stderr).unwrap();
     assert!(late.contains("shows nothing past"), "not yet: {late}");
-    let written = rewind(&then);
-    assert!(written.status.success(), "{written:?}");
-    let restored = String::from_utf8(written.stdout).unwrap();
+    let restored = rewound(archive, &ledger.1, &then, states.path());
     let lines = format!("shard 41\nnamespace 8 again\n{restored}");
-    let again = chartered(new.path(), "again", &lines);
+    let again = chartered(new.path(), &states.path().join("again"), &lines);
     let second = start(&again, new.path(), &[]);
     let anew = |args: &[&str]| ask(&again, new.path(), "again", args);
     assert_eq!(anew(&["get", "apple"]), "apple = red", "then");

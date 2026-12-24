@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{FieldedShard, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command, Decide, Decision, Prepare, Span, Version};
+use oleaph_storage::{Command, Decide, Decision, Fielded, KvStateOn, Prepare, Span, Version};
 
 use super::certified::{Certified, Keys, Unproved};
 use super::pieces::Piece;
@@ -454,6 +454,12 @@ impl Parted {
     #[must_use]
     pub const fn shard(&self) -> ShardId {
         self.state.shard().id()
+    }
+
+    /// The keys it starts with.
+    #[must_use]
+    pub const fn kv(&self) -> &KvStateOn<Fielded> {
+        self.state.kv()
     }
 
     /// Who vouches for the new shard from its first epoch, as the

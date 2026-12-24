@@ -3,7 +3,9 @@
 //! names by its hash.
 //!
 //! The state lies in the file `<hash>.restored` beside the charter, where
-//! [`keep`] puts it.
+//! [`keep`] puts it, and the chunks of the large objects it names in the
+//! folder `<hash>.chunks`, where [`stash`] puts those an archive holds. A
+//! member that lacks one gets it from another as it is read.
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -11,11 +13,16 @@ use std::sync::Arc;
 
 use oleaph_bft::{ChunkHash, Ledger, Parted, Vouchers};
 use oleaph_charter::{Charter, Keeps};
+use oleaph_client::{Chunk, ChunkName};
 use oleaph_consensus::NodeId;
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::{Listings, Registry};
+use oleaph_objects::Depot;
+use oleaph_raft::Held;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
+
+use crate::bodies::{CHUNKS, Uncarried, carried};
 
 /// Why a shard does not start from the state its charter names.
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +40,9 @@ pub enum Unfounded {
     /// The shard has the id of the one whose state it starts from.
     #[error("{0} is the shard it is restored from: give it an id of its own")]
     SameShard(ShardId),
+    /// The bodies of its large objects cannot be taken over.
+    #[error("the large objects: {0}")]
+    Bodies(#[from] Uncarried),
 }
 
 /// The state the shard of `charter` starts from, when that is another's: it
@@ -95,6 +105,72 @@ pub fn keep(parted: &Parted, to: &Path) -> io::Result<(ChunkHash, PathBuf)> {
     Ok((hash, file))
 }
 
+/// Puts the chunks of the large objects that `parted` names, those `held` has
+/// of `namespace`, beside `file`, which holds it: how many are missing there
+/// still. What another archive gave before counts.
+///
+/// # Errors
+///
+/// When the objects or a chunk cannot be read, or one not kept.
+pub async fn stash(
+    parted: &Parted,
+    (held, namespace): (&Held, NamespaceId),
+    file: &Path,
+) -> Result<usize, Uncarried> {
+    let stashed = Depot::open(file.with_extension(CHUNKS))?;
+    let find = |name: ChunkName| {
+        let there = stashed.chunk(STASHED, name)?;
+        let archived = || Ok::<_, Uncarried>(held.get(namespace, name.as_bytes())?);
+        Ok(match there {
+            None => archived()?.and_then(Chunk::new),
+            there => there,
+        })
+    };
+    carried(vec![parted.kv()], find, |chunk| {
+        stashed.hold(STASHED, chunk)
+    })
+    .await
+}
+
+/// Puts the chunks that lie beside the charter at `path` for `parted`, which
+/// its shard starts from, in `depot`, the node's: how many are missing.
+///
+/// # Errors
+///
+/// As [`stash`].
+pub async fn unstash(
+    parted: &Parted,
+    charter: &Charter,
+    path: &Path,
+    depot: &Depot,
+) -> Result<usize, Uncarried> {
+    let Some(hash) = charter.restored() else {
+        return Ok(0);
+    };
+    let stashed = Depot::open(path.with_file_name(name(hash)).with_extension(CHUNKS))?;
+    let namespace = whole(charter).namespace();
+    let find = |name: ChunkName| Ok(stashed.chunk(STASHED, name)?);
+    carried(vec![parted.kv()], find, |chunk| {
+        depot.hold(namespace, chunk)
+    })
+    .await
+}
+
+/// What to say when `missing` chunks were not there for `shard` to start with,
+/// if any.
+#[must_use]
+pub fn without(shard: ShardId, missing: usize) -> Option<String> {
+    (missing > 0).then(|| {
+        format!(
+            "{shard} starts without {missing} chunks of large objects, which are not beside its charter"
+        )
+    })
+}
+
+/// The namespace the chunks beside a charter lie under: they are all of one,
+/// which the charter names anew.
+const STASHED: NamespaceId = NamespaceId::DEFAULT;
+
 /// The name of the file of the state `hash` names.
 fn name(hash: ChunkHash) -> String {
     format!("{hash}.restored")
@@ -153,13 +229,17 @@ pub(crate) fn named(ledger: Ledger, name: Option<&NamespaceName>) -> Ledger {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::ChunkHash;
+    use oleaph_bft::{ChunkHash, Parted, Terms};
     use oleaph_charter::Charter;
+    use oleaph_client::Chunk;
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
-    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_objects::Depot;
+    use oleaph_raft::{Archive, Held};
+    use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
 
-    use super::{Unfounded, keep, ledger, state, state_of};
+    use super::{Unfounded, keep, ledger, stash, state, state_of, unstash, without};
+    use crate::bodies::shelf::Shelf;
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -218,5 +298,49 @@ mod tests {
         std::fs::write(kept, "changed").unwrap();
         let changed = why(&on(41, hash));
         assert!(changed.contains("is not the state"), "{changed}");
+    }
+
+    #[test]
+    fn a_shard_tells_of_the_chunks_it_starts_without() {
+        assert_eq!(without(ShardId::new(41), 0), None);
+        let told = without(ShardId::new(41), 1).unwrap();
+        assert!(told.starts_with("s41 starts without 1 chunks"), "{told}");
+    }
+
+    #[tokio::test]
+    async fn the_large_objects_of_a_state_lie_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = Shelf::default();
+        let (one, other) = (shelf.stock(1).await, shelf.stock(2).await);
+        let ledger = NamespaceId::new(7);
+        let old = Shard::whole(ledger, ShardId::new(40));
+        let kept = ShardState::new(old, shelf.state()).into_medium();
+        let parted = Parted::new(kept, Terms::first());
+        let archived = |name: &str, chunk: &Chunk| {
+            let held = Held::of(Archive::new(dir.path().join(name)));
+            held.put(ledger, chunk.as_bytes()).unwrap();
+            held
+        };
+        let (hash, file) = keep(&parted, dir.path()).unwrap();
+        let first = archived("first", &one);
+        let missing = stash(&parted, (&first, ledger), &file).await.unwrap();
+        assert_eq!(missing, 1, "the other");
+
+        let path = dir.path().join("charter");
+        let head = format!("shard 41\nnamespace 8 again\nrestored {hash}");
+        let charter = Charter::parse(&format!("{head}\n{}", member(1, "alice"))).unwrap();
+        let founding = state(&charter, &path).unwrap().unwrap();
+        let depot = Depot::open(dir.path().join("node")).unwrap();
+        let planted = || unstash(&founding, &charter, &path, &depot);
+        assert_eq!(planted().await.unwrap(), 1, "not there either");
+
+        let second = archived("second", &other);
+        let left = stash(&parted, (&second, ledger), &file).await.unwrap();
+        assert_eq!(left, 0, "another member's archive had it");
+        assert_eq!(planted().await.unwrap(), 0);
+        for chunk in [one, other] {
+            let there = depot.chunk(NamespaceId::new(8), chunk.name()).unwrap();
+            assert_eq!(there, Some(chunk), "under the new namespace");
+        }
     }
 }
