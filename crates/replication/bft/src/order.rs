@@ -647,6 +647,13 @@ impl SignedBatch {
         time: Time,
         trust: &Trust,
     ) -> Result<Vec<Ingress>, Forgery> {
+        self.verify(shard, time, trust)?;
+        Ok(self.ingresses)
+    }
+
+    /// Checks that the ingresses speak for their sender, as
+    /// [`SignedBatch::verified`] does.
+    pub(crate) fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<(), Forgery> {
         // Every ingress is the chain's sender's: the batch was made so,
         // or read so.
         let session = self
@@ -656,7 +663,7 @@ impl SignedBatch {
         if !session.verify(&batch_signed(shard, &self.ingresses), &self.signature) {
             return Err(Forgery::Signature);
         }
-        Ok(self.ingresses)
+        Ok(())
     }
 
     /// The chain of keys it came with, as it encodes.

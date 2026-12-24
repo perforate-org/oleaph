@@ -2,21 +2,29 @@
 //! its state for it.
 //!
 //! A member checks each block's signature as it takes the block in, and
-//! each ingress's as a height applies it, both while the replica holds
-//! its state, which clients and timers wait for. Checking them first,
-//! without the hold, lets the checks under it find each signature good
-//! already ([`oleaph_crypto`] remembers the good ones lately checked):
-//! what the member decides is the same, only sooner.
+//! each ingress's, and that of the request a call in it carries, as a
+//! height applies it, both while the replica holds its state, which
+//! clients and timers wait for. Checking them first, without the hold and
+//! on as many cores as there are, lets the checks under it find each
+//! signature good already ([`oleaph_crypto`] remembers the good ones lately
+//! checked): what the member decides is the same, only sooner.
 
 use std::collections::BTreeSet;
+use std::num::NonZero;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
+use oleaph_storage::{Call, Command};
+use oleaph_web::is_signed;
+use parking_lot::Mutex;
 
 use crate::committee::Vouchers;
 use crate::dag::{BlockId, Member, Message};
 use crate::order::Order;
 use crate::order::callers::Callers;
+use crate::replica::moment;
 use crate::vertex::Block;
 use crate::view::Time;
 
@@ -69,50 +77,68 @@ impl Foresight {
         blocks.flatten().map(|block| block.header().id()).collect()
     }
 
-    /// Checks the signatures `message` carries: of its blocks, and of
-    /// the ingresses they or it carry, but for the blocks in `checked`,
-    /// to which it adds those it checks. A parcel's ingresses are
-    /// checked as of `now`. It counts the good ones.
-    pub(super) fn message(
+    /// Adds to `due` the signatures `message` carries to check: of its
+    /// blocks, and of the orders they or it carry, but for the blocks in
+    /// `checked`, to which it adds those it takes. A parcel's orders are
+    /// checked as of `now`, a block's as of the time it says it was made.
+    pub(super) fn gather<'m>(
         &self,
-        message: &Message,
+        message: &'m Message,
         now: Time,
         checked: &mut BTreeSet<BlockId>,
-    ) -> usize {
+        due: &mut Vec<Due<'m>>,
+    ) {
         if let Message::Blocks(blocks) = message {
-            blocks
-                .iter()
-                .filter(|block| checked.insert(block.header().id()))
-                .map(|block| self.block(block))
-                .sum()
+            let new = blocks.iter();
+            for block in new.filter(|block| checked.insert(block.header().id())) {
+                let made = block.header().proposed_at();
+                let commands = block.batch().commands().iter();
+                due.push(Due::Block(block));
+                due.extend(commands.flat_map(|command| self.carried(command.as_bytes(), made)));
+            }
         } else if let Message::Parcel(parcel) = message {
-            self.order(&parcel.bytes(), now)
-        } else {
-            0
+            due.extend(self.carried(&parcel.bytes(), now));
         }
     }
 
-    /// Checks `block`'s signature, and its ingresses' as of the time it
-    /// says it was made, and counts the good ones.
-    fn block(&self, block: &Block) -> usize {
-        let committee = self.vouchers.committee();
-        let sound = block.verify(committee, self.vouchers.domain()).is_ok();
-        let made = block.header().proposed_at();
-        let commands = block.batch().commands().iter();
-        let carried: usize = commands
-            .map(|command| self.order(command.as_bytes(), made))
-            .sum();
-        carried.saturating_add(usize::from(sound))
+    /// Checks the signatures `due`, on several threads when there are many,
+    /// and counts the good ones.
+    pub(super) fn check(&self, due: Vec<Due<'_>>) -> usize {
+        let threads = due.len().div_ceil(SHARE).min(cores());
+        let due = Mutex::new(due.into_iter());
+        let good = AtomicUsize::new(0);
+        let work = || -> usize {
+            let next = || due.lock().next();
+            std::iter::from_fn(next).map(|one| self.one(&one)).sum()
+        };
+        thread::scope(|scope| {
+            for _ in 1..threads {
+                let _helping = scope.spawn(|| good.fetch_add(work(), Ordering::Relaxed));
+            }
+            let _own = good.fetch_add(work(), Ordering::Relaxed);
+        });
+        good.into_inner()
     }
 
-    /// Checks the signature of the ingress or ingresses the order of
-    /// `bytes` carries, as of `time`: one, if it is good.
-    pub(super) fn order(&self, bytes: &[u8], time: Time) -> usize {
+    fn one(&self, due: &Due<'_>) -> usize {
+        match due {
+            Due::Block(block) => {
+                let committee = self.vouchers.committee();
+                usize::from(block.verify(committee, self.vouchers.domain()).is_ok())
+            }
+            Due::Order(order, time) => usize::from(self.good(order, *time)),
+            Due::Request(call, time) => usize::from(is_signed(call, moment(*time), &self.trust)),
+        }
+    }
+
+    /// The signatures that the order of `bytes` carries, to check as of
+    /// `time`.
+    pub(super) fn carried(&self, bytes: &[u8], time: Time) -> Vec<Due<'static>> {
         // What names a caller this member is yet to learn of is checked as
         // its height applies it.
         let whole = self.callers.whole(bytes);
-        let order = whole.map(|whole| Order::decode(&whole));
-        usize::from(order.is_ok_and(|order| order.is_ok_and(|order| self.good(order, time))))
+        let order = whole.ok().and_then(|whole| Order::decode(&whole).ok());
+        order.map_or_else(Vec::new, |order| Due::of(order, time))
     }
 
     /// `bytes`, the order `order` as it encodes, as a block is to carry it:
@@ -129,19 +155,19 @@ impl Foresight {
             return bytes;
         };
         let abridged = self.abridge(&order, bytes);
-        let _good = self.good(order, time);
+        let _good = self.check(Due::of(order, time));
         abridged
     }
 
     /// Whether the signature of the ingress or ingresses `order` carries is
     /// good, as of `time`.
-    fn good(&self, order: Order, time: Time) -> bool {
+    fn good(&self, order: &Order, time: Time) -> bool {
         let (shard, trust) = (&self.shard, &self.trust);
         match order {
             Order::Command(signed) | Order::Grounded(signed, _) | Order::Import(signed, _) => {
                 signed.verify(shard, time, trust).is_ok()
             }
-            Order::Batch(batch) => batch.verified(shard, time, trust).is_ok(),
+            Order::Batch(batch) => batch.verify(shard, time, trust).is_ok(),
             Order::Change(_)
             | Order::Amend(_)
             | Order::List(_)
@@ -151,5 +177,109 @@ impl Foresight {
             | Order::Carry(_)
             | Order::Tick => false,
         }
+    }
+}
+
+/// A signature to check.
+#[derive(Debug)]
+pub(super) enum Due<'m> {
+    /// A block's own.
+    Block(&'m Block),
+    /// That of the ingress or ingresses of an order, as of a time.
+    Order(Box<Order>, Time),
+    /// That of the request a call carries, as of a time.
+    Request(Box<Call>, Time),
+}
+
+impl Due<'_> {
+    /// Those that `order` carries, to check as of `time`.
+    fn of(order: Order, time: Time) -> Vec<Self> {
+        let ingresses = match &order {
+            Order::Command(signed) => std::slice::from_ref(signed.ingress()),
+            Order::Batch(batch) => batch.ingresses(),
+            Order::Grounded(..)
+            | Order::Import(..)
+            | Order::Change(_)
+            | Order::Amend(_)
+            | Order::List(_)
+            | Order::Endorse(..)
+            | Order::Reshape(..)
+            | Order::Answer(..)
+            | Order::Carry(_)
+            | Order::Tick => &[],
+        };
+        let requests = ingresses.iter().filter_map(|ingress| {
+            let call = match Command::decode(ingress.command()) {
+                Ok(Command::Call(call)) => call,
+                Ok(Command::Ahead(ahead)) => ahead.call().clone(),
+                _ => return None,
+            };
+            let call = call.proof().is_some().then(|| Box::new(call));
+            call.map(|call| Self::Request(call, time))
+        });
+        let mut due: Vec<_> = requests.collect();
+        due.push(Self::Order(Box::new(order), time));
+        due
+    }
+}
+
+/// How many signatures are worth a thread: one takes about a tenth of a
+/// millisecond to check, and a thread a few hundredths to start.
+const SHARE: usize = 4;
+
+/// How many threads run at once here.
+fn cores() -> usize {
+    thread::available_parallelism().map_or(1, NonZero::get)
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_crypto::{Chain, SigningKey, Trust};
+    use oleaph_storage::{Command, Deadline, Face, RequestHead};
+
+    use super::{Due, Foresight};
+    use crate::fixture::{caller, ingress, key, shard, vouchers};
+    use crate::order::callers::Callers;
+    use crate::order::{Ingress, Order, SignedBatch, SignedIngress};
+    use crate::view::Time;
+
+    /// The time of a clock that starts with the shard.
+    const START: Time = Time::ZERO;
+
+    fn foresight() -> Foresight {
+        Foresight {
+            vouchers: vouchers(),
+            shard: shard(),
+            trust: Trust::keys_only(),
+            callers: Callers::default(),
+        }
+    }
+
+    /// An ingress that carries a request `by` signed, to buy `what`.
+    fn asking(by: &SigningKey, what: u8) -> Ingress {
+        let target = format!("/games/shop/buy?arg={what}");
+        let request = RequestHead::new(("POST", "node", &target), Vec::new(), Deadline::new(9))
+            .sign(b"", Chain::direct(key(1).verifying_key()), by)
+            .unwrap();
+        let app = "shop".parse().unwrap();
+        let call = oleaph_web::proven(request, b"", ("games", &app), Face::Procedures).unwrap();
+        let command = Command::Call(call).encode().unwrap();
+        ingress(1, what, command.payload().to_vec())
+    }
+
+    #[test]
+    fn the_requests_calls_carry_are_checked_too() {
+        let good = |order| foresight().check(Due::of(order, START));
+        let alone = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
+        assert_eq!(good(Order::Command(alone)), 2, "its own and the request's");
+        let stolen = SignedIngress::sign(&caller(), &shard(), asking(&key(2), 1));
+        assert_eq!(good(Order::Command(stolen)), 1, "another signed it");
+        // More than one thread's share.
+        let many = (1..=20).map(|what| asking(&key(1), what)).collect();
+        let batch = SignedBatch::sign(&caller(), &shard(), many).unwrap();
+        assert_eq!(good(Order::Batch(batch)), 21, "each of a batch");
+        let plain = SignedIngress::sign(&caller(), &shard(), ingress(1, 1, b"put".to_vec()));
+        assert_eq!(good(Order::Command(plain)), 1, "no request");
+        assert_eq!(foresight().check(Vec::new()), 0);
     }
 }
