@@ -6,11 +6,12 @@ on:
   # What merges into main is what makes the others conflict.
   push:
     branches: [main]
-  # A `pull_request` run does not start on a conflict, and this one does. It
-  # runs main's copy of the script and never checks out the pull request, so
-  # its token is out of the reach of what a fork proposes.
-  pull_request_target:
-    types: [opened, reopened, synchronize, enqueued]
+  # A pull request can also be opened or pushed to in conflict, or queued
+  # behind one it conflicts with. No event tells of the first two that may
+  # run: GitHub starts no `pull_request` run on a conflict, and blocks
+  # `pull_request_target` in public repositories.
+  schedule:
+    - cron: "13,43 * * * *"
   workflow_call:
   workflow_dispatch:
 
