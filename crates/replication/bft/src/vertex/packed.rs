@@ -59,7 +59,7 @@ mod tests {
     use oleaph_codec::DecodeError;
     use proptest::prelude::*;
 
-    use super::{LZ4, PLAIN, pack, unpack};
+    use super::{LZ4, PLAIN, compress, pack, unpack};
 
     #[test]
     fn bytes_that_repeat_pack_short_and_others_stay_as_they_are() {
@@ -69,6 +69,13 @@ mod tests {
         let few = pack(&[1, 2, 3]);
         assert_eq!(few, [PLAIN, 1, 2, 3]);
         assert_eq!(pack(&[]), [PLAIN]);
+    }
+
+    #[test]
+    fn bytes_that_pack_no_shorter_stay_as_they_are() {
+        let mut runs = (0..64).map(|len| vec![7; len]);
+        let even = runs.find(|run| compress(run).len() + 4 == run.len());
+        assert_eq!(pack(&even.unwrap()).first(), Some(&PLAIN));
     }
 
     #[test]
