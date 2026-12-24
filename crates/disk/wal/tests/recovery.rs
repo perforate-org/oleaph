@@ -54,6 +54,20 @@ fn segments(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// Where the records in the segment at `path` end: at the end mark.
+fn end(path: &Path) -> u64 {
+    let bytes = fs::read(path).unwrap();
+    let mark = b"OLWL end mark";
+    let at = bytes.windows(mark.len()).position(|part| part == mark);
+    u64::try_from(at.unwrap()).unwrap()
+}
+
+/// Cuts the file at `path` to `len` bytes.
+fn truncate(path: &Path, len: u64) {
+    let file = OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(len).unwrap();
+}
+
 fn append_bytes(path: &Path, bytes: &[u8]) {
     OpenOptions::new()
         .append(true)
@@ -114,7 +128,8 @@ fn a_torn_final_record_is_cut_off() {
         let _ = wal.append_batch([b"kept"]).unwrap();
     }
     let segment = segments(dir.path()).remove(0);
-    let valid_len = fs::metadata(&segment).unwrap().len();
+    let valid_len = end(&segment);
+    truncate(&segment, valid_len);
     append_bytes(&segment, &[7, 0, 0, 0, 1, 2]);
 
     let (mut wal, records, report) = open(dir.path(), 0).unwrap();
@@ -140,6 +155,31 @@ fn a_torn_final_record_is_cut_off() {
 }
 
 #[test]
+fn zeros_after_the_last_record_end_the_log_when_a_crash_loses_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (mut wal, _, _) = open(dir.path(), 0).unwrap();
+        let _ = wal.append_batch([b"kept"]).unwrap();
+    }
+    let segment = segments(dir.path()).remove(0);
+    let valid_len = end(&segment);
+    let mut bytes = fs::read(&segment).unwrap();
+    let past = usize::try_from(valid_len).unwrap();
+    assert!(bytes.len() > past + 15, "zeros were written ahead");
+    bytes[past..].fill(0);
+    fs::write(&segment, bytes).unwrap();
+
+    let (mut wal, records, report) = open(dir.path(), 0).unwrap();
+    assert_eq!(records, [(1, b"kept".to_vec())], "every record replayed");
+    assert_eq!(report.truncated_tail.unwrap().offset, valid_len);
+    let _ = wal.append_batch([b"after"]).unwrap();
+    drop(wal);
+    let (_, records, report) = open(dir.path(), 0).unwrap();
+    assert_eq!(records.len(), 2, "the log goes on");
+    assert_eq!(report.truncated_tail, None, "clean now");
+}
+
+#[test]
 fn a_damaged_final_record_is_cut_off() {
     let dir = tempfile::tempdir().unwrap();
     {
@@ -149,7 +189,7 @@ fn a_damaged_final_record_is_cut_off() {
     }
     let segment = segments(dir.path()).remove(0);
     let mut bytes = fs::read(&segment).unwrap();
-    let last = bytes.len() - 1;
+    let last = usize::try_from(end(&segment)).unwrap() - 1;
     bytes[last] ^= 0xFF;
     fs::write(&segment, bytes).unwrap();
 
@@ -197,7 +237,7 @@ fn damage_in_an_older_segment_is_corruption() {
     }
     let first = segments(dir.path()).remove(0);
     let mut bytes = fs::read(&first).unwrap();
-    let last = bytes.len() - 1;
+    let last = usize::try_from(end(&first)).unwrap() - 1;
     bytes[last] ^= 0xFF;
     fs::write(&first, bytes).unwrap();
 

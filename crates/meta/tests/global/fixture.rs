@@ -13,7 +13,7 @@ use oleaph_bft::dag::{
 };
 use oleaph_bft::{
     Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress, Ledger, Listed, Nonce,
-    Order, Settled, Signatures, SignedIngress, Time, Vouchers,
+    Order, Settled, Signatures, SignedIngress, Succession, Time, Vouchers,
 };
 use oleaph_consensus::{NodeId, Peer};
 
@@ -112,6 +112,14 @@ pub(crate) fn change(epoch: u64, members: &[u64]) -> Change {
         })
         .collect();
     Change::new(Epoch::new(epoch), committee(members), peers).unwrap()
+}
+
+/// The end of the epoch that decided in `domain` with `next`, on the word
+/// of `signers`.
+pub(crate) fn closed(next: Change, domain: Domain, signers: &[u64]) -> Succession {
+    let keys: Vec<_> = signers.iter().map(|node| key(*node)).collect();
+    let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
+    Succession::sign(next, domain, signers)
 }
 
 /// The signatures of `signers` on `statement`.

@@ -43,8 +43,7 @@ use super::core::{Core, Step};
 use super::{Block, Carried, Parcel, Vertex};
 use super::{BlockId, Round};
 use crate::Time;
-use crate::checkpoint::{Height, Manifest, Part};
-use crate::committee::ChangeCertificate;
+use crate::checkpoint::{Height, Manifest, Part, Succession};
 use crate::replica::FAN;
 use crate::view::Epoch;
 use crate::wire::{put_count, put_node, read_count, read_node};
@@ -120,10 +119,12 @@ pub enum Message {
     /// The epoch the sender sits in. A receiver in a later one shows it
     /// how its epoch ended ([`Message::Succeeded`]).
     Sits(Epoch),
-    /// The change that ended an epoch: the consent of its committee to
-    /// the next. It goes to a member that still sits in that epoch,
-    /// before the state it is to take.
-    Succeeded(Box<ChangeCertificate>),
+    /// How an epoch ended, on the word of the members of its committee
+    /// that the sender knows closed it. Those that closed it bring each
+    /// other's together with it; with a quorum's it shows a member that
+    /// still sits in that epoch who decides next, before the state it is
+    /// to take.
+    Succeeded(Box<Succession>),
     /// The sender holds no state of the shard and can apply no block:
     /// a receiver shows it the last state it holds whole
     /// ([`Message::State`]).
@@ -266,9 +267,9 @@ impl Message {
                 out.write_all(&[SITS_TAG])?;
                 out.write_all(&epoch.get().to_le_bytes())
             }
-            Self::Succeeded(change) => {
+            Self::Succeeded(succession) => {
                 out.write_all(&[SUCCEEDED_TAG])?;
-                change.encode(out)
+                succession.encode(out)
             }
             Self::Awaits => out.write_all(&[AWAITS_TAG]),
         }
@@ -340,7 +341,7 @@ impl Message {
                 Self::Leaves(height, way, leaves.collect::<Result<_, DecodeError>>()?)
             }
             SITS_TAG => Self::Sits(Epoch::new(reader.read()?)),
-            SUCCEEDED_TAG => Self::Succeeded(Box::new(ChangeCertificate::decode(&mut reader)?)),
+            SUCCEEDED_TAG => Self::Succeeded(Box::new(Succession::decode(&mut reader)?)),
             AWAITS_TAG => Self::Awaits,
             _ => return Err(DecodeError::Invalid),
         };

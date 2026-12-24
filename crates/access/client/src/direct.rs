@@ -39,12 +39,15 @@ pub use self::snapshot::Snapshot;
 pub use self::watched::Watched;
 use crate::across::glance::glance;
 use crate::across::resolve::clear;
+use crate::across::telling::caught_up;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
     Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
-use crate::shards::{Ended, Error, Shards, Witnesses, pauses};
+use crate::shards::pauses::pauses;
+use crate::shards::untold::Changed;
+use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,7 +307,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
 
     /// [`Direct::page_of`] on `shard`.
     async fn page_on(self, shard: ShardId, span: &Span) -> Result<Page, Error> {
-        let (held, at) = self.begin_on(shard, [span.start()]).await?;
+        let (held, at) = self.begin(shard, |changed| changed.meets(span)).await?;
+        if !held.keys().contains(span.start()) {
+            return Err(self.moved(held).await);
+        }
         let Some((front, tail)) = held.keys().head(span) else {
             return Err(Error::Misrouted(Box::new(held)));
         };
@@ -548,7 +554,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let reply = match self.shards.assurance(namespace) {
                 Some(Assurance::Cft) => self.call(shard, Call::LatestRange(span.clone())).await?,
                 Some(Assurance::Bft | _) => {
-                    let (held, at) = self.begin(shard).await?;
+                    let (held, at) = self.begin(shard, |changed| changed.meets(span)).await?;
                     let at_version = Call::Scan {
                         at,
                         span: span.clone(),
@@ -665,7 +671,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         (start, end): (Vec<u8>, Vec<u8>),
     ) -> Result<Result<BTreeMap<Vec<u8>, Vec<u8>>, Reply>, Error> {
         let span = Span::new(start, End::Before(end)).ok_or(Error::Scattered)?;
-        let (held, at) = self.begin(shard).await?;
+        let (held, at) = self.begin(shard, |changed| changed.meets(&span)).await?;
         let reply = self.call(held.id(), Call::Scan { at, span }).await?;
         let Reply::Entries(entries) = reply else {
             return Ok(Err(reply));
@@ -1162,7 +1168,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok(changed)) => match removing.hear(&edges, changed) {
                     Heard::Done(last) => return Ok(last),
                     Heard::Further => {
-                        pauses = crate::shards::pauses();
+                        pauses = crate::shards::pauses::pauses();
                         continue;
                     }
                     Heard::Stale => Error::Contended,
@@ -1311,6 +1317,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, &key)?;
+            let meets = |changed: &Changed| changed.meets_call(call);
+            caught_up(self.shards, |on, changed| on == shard && meets(changed)).await;
             // The committee vouches for a state a little later than its
             // members apply it. A replica beside the client tells of the
             // newest at once, and the members agree on what it is.
@@ -1321,7 +1329,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let reply = if let Some(reply) = told {
                 reply
             } else {
-                let begun = self.begin(shard).await?;
+                let begun = self.begin(shard, meets).await?;
                 self.replied(&begun, call).await?
             };
             let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
@@ -1576,8 +1584,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 
     /// The shard as its leader holds it, and the newest version it
-    /// applied.
-    async fn begin(self, shard: ShardId) -> Result<(Shard, Version), Error> {
+    /// applied, once it is told of what this client's own transactions
+    /// `matters` of.
+    async fn begin(
+        self,
+        shard: ShardId,
+        matters: impl Fn(&Changed) -> bool + Send + Sync,
+    ) -> Result<(Shard, Version), Error> {
+        caught_up(self.shards, |on, changed| on == shard && matters(changed)).await;
         let reply = self.call(shard, Call::Begin).await?;
         let Reply::Begun { shard: held, at } = reply else {
             return Err(Error::of(reply));
@@ -1594,12 +1608,20 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         shard: ShardId,
         keys: impl IntoIterator<Item = &'k [u8]>,
     ) -> Result<(Shard, Version), Error> {
-        let (held, at) = self.begin(shard).await?;
-        if keys.into_iter().all(|key| held.keys().contains(key)) {
+        let keys: Vec<&[u8]> = keys.into_iter().collect();
+        let matters = |changed: &Changed| keys.iter().any(|key| changed.has(key));
+        let (held, at) = self.begin(shard, matters).await?;
+        if keys.iter().all(|key| held.keys().contains(key)) {
             return Ok((held, at));
         }
+        Err(self.moved(held).await)
+    }
+
+    /// Learns the shards afresh, as `held` does not hold what it should: the
+    /// error that says so.
+    async fn moved(self, held: Shard) -> Error {
         let _shards = self.shards.refresh().await;
-        Err(Error::Misrouted(Box::new(held)))
+        Error::Misrouted(Box::new(held))
     }
 
     /// The value of `key` at version `at` of `shard`.

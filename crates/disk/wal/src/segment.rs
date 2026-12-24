@@ -522,9 +522,9 @@ mod tests {
         let gone = Segment::in_dir(dir.path(), Lsn::new(5));
         gone.remove().unwrap();
         assert_eq!(gone.purge().unwrap().shrink().unwrap(), Shrunk::Gone);
-        let path = dir.path().join("a file");
-        std::fs::write(&path, b"no directory").unwrap();
-        let unreachable = Segment::in_dir(&path, Lsn::new(5));
+        // No system takes a name with a zero byte in it. Below a file, Windows
+        // says that nothing is there, too.
+        let unreachable = Segment::in_dir(&dir.path().join("no\0name"), Lsn::new(5));
         assert!(unreachable.remove().is_err(), "any other failure is told");
         assert!(unreachable.purge().is_err(), "of a purge too");
     }

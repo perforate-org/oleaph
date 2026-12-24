@@ -25,7 +25,8 @@ use oleaph_storage::{Deadline, Unsettled, Version};
 use super::{Direct, answer_to, misrouted};
 use crate::across::partition_start;
 use crate::remote::{AsOf, Call, Common, Look, MOST_LATEST, Reached, Reply, Sight, Walk};
-use crate::shards::{Error, Pauses, Shards, pauses};
+use crate::shards::pauses::{Pauses, pauses};
+use crate::shards::{Error, Shards};
 
 /// The graph of a namespace as of one moment, whichever shards hold it.
 #[derive(Debug)]

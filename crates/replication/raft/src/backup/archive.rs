@@ -109,7 +109,7 @@ pub enum Broken {
         /// The file.
         path: String,
         /// What is wrong.
-        error: DecodeError,
+        error: io::Error,
     },
     /// A file is gone.
     #[error("{0} is missing")]
@@ -156,6 +156,22 @@ impl Archive {
     #[must_use]
     pub fn vault(&self) -> &dyn Vault {
         self.vault.as_ref()
+    }
+
+    /// The bytes of `name` in `folder`, if it is there.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read. [`Broken::Damaged`] when the vault says that
+    /// it is not as it was put.
+    pub fn get(&self, folder: &str, name: &str) -> Result<Option<Vec<u8>>> {
+        self.vault.get(folder, name).map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                self.damaged(folder, name, error)
+            } else {
+                error.into()
+            }
+        })
     }
 
     /// Whether nothing was ever sent to it.
@@ -302,7 +318,6 @@ impl Archive {
         for digest in base.chunks() {
             let named = hex(digest);
             let chunk = self
-                .vault
                 .get(CHUNK, &named)?
                 .ok_or_else(|| Broken::Missing(self.vault.place(CHUNK, &named)))?;
             if blake3::hash(&chunk) != *digest {
@@ -321,17 +336,21 @@ impl Archive {
         decode: impl FnOnce(&[u8]) -> Result<R, DecodeError>,
     ) -> Result<R> {
         let framed = self
-            .vault
             .get(folder, name)?
             .ok_or_else(|| Broken::Missing(self.vault.place(folder, name)))?;
         decode(&framed).map_err(|error| self.damaged(folder, name, error))
     }
 
     /// The error for a damaged file.
-    fn damaged(&self, folder: &str, name: &str, error: DecodeError) -> Broken {
+    fn damaged(
+        &self,
+        folder: &str,
+        name: &str,
+        error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Broken {
         Broken::Damaged {
             path: self.vault.place(folder, name),
-            error,
+            error: io::Error::new(io::ErrorKind::InvalidData, error),
         }
     }
 }
@@ -669,13 +688,23 @@ mod tests {
     use oleaph_cft::{Entry, Index, Payload, Term};
     use oleaph_shard::ShardId;
 
-    use super::{Early, PAGE, Page, Section};
+    use super::{Archive, Broken, Early, PAGE, Page, Section};
     use crate::backup::rewind::{Played, Unplayable};
 
     /// The entry after `after` alone.
     fn section(after: u64) -> Section {
         let entry = Entry::new(Term::new(1), Payload::Blank);
         Section::new(ShardId::FIRST, Index::new(after), vec![entry])
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_said_to_be_damaged() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("log").join("1")).unwrap();
+        let archive = Archive::new(root.path().to_owned());
+        let failed = archive.get("log", "1").unwrap_err();
+        assert!(matches!(failed, Broken::Io(_)), "{failed}");
+        assert_eq!(archive.get("log", "2").unwrap(), None);
     }
 
     #[test]

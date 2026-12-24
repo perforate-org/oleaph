@@ -274,6 +274,7 @@ impl Buckets {
         keyring: Keyring,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
+        let client = Arc::new(client);
         let gate = Arc::new(Keyholder { client, keyring });
         let looks = Arc::clone(&gate);
         let task = tokio::spawn(async move {
@@ -392,12 +393,12 @@ impl oleaph_net::Holding for Chunks {
 /// The namespaces a node's client reaches, opened by the access keys of
 /// a keyring.
 struct Keyholder {
-    client: Client<Near, Wall>,
+    client: Arc<Client<Near, Wall>>,
     keyring: Keyring,
 }
 
 impl Gate for Keyholder {
-    type Store<'gate> = Keys<'gate, Client<Near, Wall>>;
+    type Store<'gate> = Keys<'gate, Arc<Client<Near, Wall>>>;
 
     async fn access(&self, id: &str) -> Option<Access> {
         let keyed = self.keyring.get(id)?;
@@ -442,7 +443,7 @@ impl Serving {
 
 /// The apps a node's client reaches, by the names of their namespaces.
 struct Apps {
-    client: Client<Near, Wall>,
+    client: Arc<Client<Near, Wall>>,
     /// How it serves those who ask.
     serving: Serving,
     /// The catalogs its queries have read.
@@ -486,7 +487,7 @@ impl Apps {
     /// The apps `client` reaches, served as `serving` says.
     fn new(client: Client<Near, Wall>, serving: Serving) -> Self {
         Self {
-            client,
+            client: Arc::new(client),
             serving,
             known: Arc::default(),
             faces: Mutex::new(BTreeMap::new()),
@@ -538,7 +539,7 @@ async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
 }
 
 impl oleaph_http::Apps for Apps {
-    type Objects<'apps> = Keys<'apps, Client<Near, Wall>>;
+    type Objects<'apps> = Keys<'apps, Arc<Client<Near, Wall>>>;
 
     fn trust(&self) -> &oleaph_crypto::Trust {
         &self.serving.trust

@@ -20,7 +20,6 @@ use tokio::task::JoinHandle;
 
 use super::wake::Waking;
 use super::{EVERY, Sending};
-use crate::charter::Committees;
 
 /// How long a look at a BFT shard whose ledger moved waits after the one
 /// before: a busy ledger moves more often than there is something to look for.
@@ -73,7 +72,7 @@ async fn look(mut sending: Sending, inbox: Inbox, replicas: Replicas, ends: watc
         tokio::select! {
             _at = every.tick() => {
                 let committees = replicas.all();
-                moves.watch(&committees);
+                moves.watch(committees.iter().map(|(shard, replica)| (*shard, || replica.moves())));
                 sending.look(&inbox);
                 sending.share(&committees);
                 waking.look(&committees);
@@ -84,7 +83,7 @@ async fn look(mut sending: Sending, inbox: Inbox, replicas: Replicas, ends: watc
                 committees.retain(|shard, _| shards.contains(shard));
                 // The wait for the next move begins before the look, so that
                 // it misses none.
-                moves.watch(&committees);
+                moves.watch(committees.iter().map(|(shard, replica)| (*shard, || replica.moves())));
                 sending.share(&committees);
                 waking.look(&committees);
                 tokio::time::sleep(APART).await;
@@ -109,27 +108,29 @@ enum Moved {
     Stopped,
 }
 
-impl Moves {
-    /// Waits for the ledger of each of `committees` to move, unless it does
-    /// already.
-    fn watch(&mut self, committees: &Committees) {
-        for (shard, replica) in committees {
-            self.wait(*shard, || replica.moves());
+impl Moved {
+    /// How a wait that ended in `moved` did.
+    const fn of<E>(moved: &Result<(), E>) -> Self {
+        match moved {
+            Ok(()) => Self::On,
+            Err(_) => Self::Stopped,
         }
     }
+}
 
-    /// Waits for the ledger of `shard` to move, as what `begin` begins tells,
-    /// unless it does already.
-    fn wait<F, E>(&mut self, shard: ShardId, begin: impl FnOnce() -> F)
+impl Moves {
+    /// Waits for the ledger of each shard of `ledgers` to move, as what the
+    /// shard is paired with begins tells, unless it does already.
+    fn watch<B, F, E>(&mut self, ledgers: impl IntoIterator<Item = (ShardId, B)>)
     where
+        B: FnOnce() -> F,
         F: Future<Output = Result<(), E>> + Send + 'static,
     {
-        if self.watched.insert(shard) {
-            let wait = begin().map(move |moved| {
-                let moved = moved.map_or(Moved::Stopped, |()| Moved::On);
-                (shard, moved)
-            });
-            self.waits.push(wait.boxed());
+        for (shard, begin) in ledgers {
+            if self.watched.insert(shard) {
+                let ended = move |moved: Result<(), E>| (shard, Moved::of(&moved));
+                self.waits.push(begin().map(ended).boxed());
+            }
         }
     }
 
@@ -166,18 +167,17 @@ mod tests {
         assert_eq!(moves.next().now_or_never(), None, "nothing to wait for");
         let [one, two, three] = [1, 2, 3].map(ShardId::new);
         let (tell, told) = oneshot::channel::<()>();
-        moves.wait(one, || told);
-        moves.wait(one, || ready(Err(())));
+        moves.watch([(one, || told)]);
+        moves.watch([(one, || ready(Err(())))]);
         assert_eq!(moves.next().now_or_never(), None, "it waits already");
-        moves.wait(two, || ready(Ok::<_, ()>(())));
-        moves.wait(three, || ready(Err(())));
+        moves.watch(
+            [(two, Ok(())), (three, Err(()))].map(|(shard, end)| (shard, move || ready(end))),
+        );
         tell.send(()).expect("heard");
         let first = moves.next().now_or_never();
         assert_eq!(first, Some(BTreeSet::from([one, two])), "one stopped");
         assert_eq!(moves.next().now_or_never(), None, "told once");
-        for shard in [one, three] {
-            moves.wait(shard, || ready(Ok::<_, ()>(())));
-        }
+        moves.watch([one, three].map(|shard| (shard, || ready(Ok::<_, ()>(())))));
         let again = moves.next().now_or_never();
         assert_eq!(again, Some(BTreeSet::from([one, three])));
     }

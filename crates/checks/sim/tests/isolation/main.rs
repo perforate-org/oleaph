@@ -18,6 +18,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+mod early;
 mod glance;
 mod graph;
 

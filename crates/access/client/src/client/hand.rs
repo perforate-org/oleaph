@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 
-use crate::agree::Tally;
+use super::agree::Tally;
 use crate::remote::{Call, Reply};
 use crate::signed::settled;
 
