@@ -16,7 +16,7 @@ use crate::position::{Incarnation, Index, Position, Term, Time};
 fn payload() -> impl Strategy<Value = Payload> {
     prop_oneof![
         Just(Payload::Blank),
-        prop::collection::vec(any::<u8>(), 0..40).prop_map(Payload::Command),
+        prop::collection::vec(any::<u8>(), 0..40).prop_map(|bytes| Payload::Command(bytes.into())),
         testimony().prop_map(|record| Payload::Fast(record.fast().clone())),
         (any::<u64>(), any::<u64>()).prop_map(|(gate, seq)| Payload::Drop(FastId::new(gate, seq))),
         (nodes(), nodes(), nodes()).prop_map(|(old, new, learners)| {

@@ -73,6 +73,30 @@ pub fn put_bytes(out: &mut (impl Write + ?Sized), bytes: &[u8]) -> io::Result<()
     out.write_all(bytes)
 }
 
+/// Appends what `write` appends to `out`, with a `u32` length prefix, as
+/// [`put_bytes`] would write it.
+///
+/// # Errors
+///
+/// When it is longer than `u32::MAX`, or when `write` fails: `out` then ends
+/// in part of it.
+pub fn put_sized<W>(out: &mut Vec<u8>, write: W) -> io::Result<()>
+where
+    W: FnOnce(&mut Vec<u8>) -> io::Result<()>,
+{
+    let at = out.len();
+    out.extend_from_slice(&[0; 4]);
+    write(out)?;
+    if let Some((prefix, bytes)) = out
+        .get_mut(at..)
+        .and_then(<[u8]>::split_first_chunk_mut::<4>)
+    {
+        let len = u32::try_from(bytes.len()).map_err(|_| io::Error::other(TooLong(bytes.len())))?;
+        *prefix = len.to_le_bytes();
+    }
+    Ok(())
+}
+
 /// The tag of an IPv4 address.
 const V4: u8 = 4;
 /// The tag of an IPv6 address.
@@ -92,4 +116,27 @@ pub fn put_addr(out: &mut Vec<u8>, addr: SocketAddr) {
         }
     }
     out.extend_from_slice(&addr.port().to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::{put_bytes, put_sized};
+
+    #[test]
+    fn what_writes_itself_goes_behind_its_length_as_bytes_do() {
+        let (mut sized, mut bytes) = (vec![9], vec![9]);
+        for value in [&b"abc"[..], b""] {
+            put_sized(&mut sized, |out| {
+                out.extend_from_slice(value);
+                Ok(())
+            })
+            .unwrap();
+            put_bytes(&mut bytes, value).unwrap();
+        }
+        assert_eq!(sized, bytes);
+        let failed = put_sized(&mut sized, |_| Err(io::Error::other("no encoding")));
+        assert_eq!(failed.unwrap_err().to_string(), "no encoding");
+    }
 }

@@ -187,7 +187,7 @@ fn a_paced_replica_that_crashes_loses_what_it_did_not_sync() {
         .entries
         .iter()
         .filter_map(|entry| match entry.payload() {
-            Payload::Command(command) => Some(command.as_slice()),
+            Payload::Command(command) => Some(&**command),
             Payload::Blank | Payload::Change(_) | Payload::Fast(_) | Payload::Drop(_) => None,
         })
         .collect();
@@ -209,7 +209,7 @@ fn a_paced_replica_syncs_what_it_has_when_stopped() {
         recovered
             .entries
             .iter()
-            .any(|entry| *entry.payload() == Payload::Command(b"queued".to_vec())),
+            .any(|entry| *entry.payload() == Payload::Command(b"queued".as_slice().into())),
         "the write it queued is on its disk"
     );
 }
@@ -314,7 +314,7 @@ fn a_loose_paced_replica_commits_before_it_syncs_and_comes_back_forgetful() {
     assert!(
         opened.1.entries.iter().all(|entry| !matches!(
             entry.payload(),
-            Payload::Command(command) if command == b"loose"
+            Payload::Command(command) if **command == *b"loose"
         )),
         "the command was never synced"
     );
@@ -614,7 +614,10 @@ fn a_trail_holds_what_a_replica_applied_and_applied_before_it_started() {
     let _proposed = first.handle().propose(b"one".to_vec());
     turned(&pace, 4);
     let held = payloads(&trail, Index::ZERO);
-    assert_eq!(held.last(), Some(&Payload::Command(b"one".to_vec())));
+    assert_eq!(
+        held.last(),
+        Some(&Payload::Command(b"one".as_slice().into()))
+    );
     first.stop().unwrap();
 
     let (again, _pace, retold) = trailing(dir.path(), machine, clock);
