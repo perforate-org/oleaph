@@ -19,8 +19,9 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
+
+use crate::at::At as _;
 
 #[cfg(feature = "power-loss")]
 pub mod power_loss;
@@ -102,13 +103,16 @@ enum Event<'path> {
 }
 
 /// Flushes a directory's entries, so that files created, renamed or removed
-/// in it survive a crash.
+/// in it survive a crash. Windows has no call for that: its file system
+/// keeps a journal of them.
 ///
 /// # Errors
 ///
 /// When the directory cannot be opened or synced.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    sync(&File::open(dir)?, dir, Reach::All)?;
+    if cfg!(not(windows)) {
+        sync(&File::open(dir)?, dir, Reach::All)?;
+    }
     note(Event::SyncedDir(dir))
 }
 
