@@ -15,9 +15,8 @@ scores = Map.named("scores", keys.tuple(keys.text, keys.u32), values.i64)
 
 
 async def main() -> None:
-    async with await oleaph.connect(
-        "client", peers=["1=10.0.0.1:7000,<key>"]
-    ) as cluster:
+    peers = ["1=10.0.0.1:7000,<key>"]
+    async with await oleaph.connect("client", peers=peers) as cluster:
         db = await cluster.namespace("default")
 
         await db.write(Batch().put(scores, ("alice", 1), 120))

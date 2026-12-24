@@ -23,6 +23,7 @@ mod cluster;
 mod failure;
 mod frame;
 mod graph;
+mod link;
 mod namespace;
 mod query;
 

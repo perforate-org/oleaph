@@ -10,22 +10,22 @@ use oleaph_sdk::{Raw, Watched};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 
-use crate::cluster::{Cluster, Joined};
 use crate::failure::Failure;
 use crate::frame::{self, Answer};
 use crate::graph;
+use crate::link::{Joined, Link};
 use crate::query::{self, Query};
 
 /// A namespace of a cluster joined, whose keys and values are bytes.
 #[derive(Debug, Clone)]
 pub struct Namespace {
-    cluster: Cluster,
+    link: Link,
     id: NamespaceId,
 }
 
 impl Namespace {
-    pub(crate) const fn new(cluster: Cluster, id: NamespaceId) -> Self {
-        Self { cluster, id }
+    pub(crate) const fn new(link: Link, id: NamespaceId) -> Self {
+        Self { link, id }
     }
 
     /// What `work` ends with on the cluster, if it is not left yet: leaving
@@ -35,7 +35,7 @@ impl Namespace {
         A: FnOnce(NamespaceId, Arc<Joined>) -> W + Send + 'static,
         W: Future<Output = Answer> + Send + 'static,
     {
-        let (here, joined) = (self.id, self.cluster.joined());
+        let (here, joined) = (self.id, self.link.joined());
         async move { work(here, joined?).await }
     }
 
@@ -172,7 +172,7 @@ impl Namespace {
     ///
     /// When the cluster was left.
     pub fn snapshot(&self) -> Result<Snapshot, Failure> {
-        let joined = self.cluster.joined()?;
+        let joined = self.link.joined()?;
         let now = oleaph_client::Snapshot::now(joined.client(), self.id);
         Ok(Snapshot {
             namespace: self.clone(),
@@ -186,7 +186,7 @@ impl Namespace {
     ///
     /// When it could not be read.
     pub fn look(&self, key: &[u8]) -> impl Future<Output = Result<Look, Failure>> + Send + use<> {
-        let (namespace, key, joined) = (self.clone(), Raw::new(key), self.cluster.joined());
+        let (namespace, key, joined) = (self.clone(), Raw::new(key), self.link.joined());
         async move {
             let map = frame::whole(namespace.id);
             let (held, watched) = joined?.db().look(&map, &key).await?;

@@ -130,7 +130,8 @@ async def test_a_snapshot_sees_one_moment(node: Node, name: str) -> None:
         assert await then.follow([a], [out, out]) == [d]
         assert await then.follow([a], [out, out, out]) == []
         assert await then.follow([a], []) == [a]
-        assert await then.follow([d], [Step(FOLLOWS, Direction.INCOMING)]) == [b, c]
+        back = Step(FOLLOWS, Direction.INCOMING)
+        assert await then.follow([d], [back]) == sorted([b, c])
         assert await graph.snapshot().follow([a], [out, out, out]) == [a]
 
 

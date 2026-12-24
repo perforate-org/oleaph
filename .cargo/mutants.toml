@@ -19,7 +19,7 @@ exclude_re = [
     # ask of a cluster: npm test in crates/access/napi, and pytest in
     # crates/access/python, run these against a node.
     "access/(napi|python)/src/",
-    "access/driver/src/(cluster|namespace).rs",
+    "access/driver/src/(cluster|link|namespace).rs",
     # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/objects.rs.*Bucket::",
     # So too for a job's start, stop and firing, which read and write its
