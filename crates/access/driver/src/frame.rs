@@ -3,11 +3,10 @@
 
 use std::io;
 
-use oleaph_client::Page;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_sdk::{Batch, Guarded, Map, Raw};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Bounds, End, Span};
+use oleaph_storage::{Bounds, KeyValue, Window};
 
 use crate::failure::Failure;
 
@@ -75,11 +74,16 @@ pub(crate) const fn whole(namespace: NamespaceId) -> Map<Raw, Vec<u8>> {
     Map::whole(namespace)
 }
 
-/// The keys from `start` on, before `end` if there is one: `None` when no
-/// key is.
-pub(crate) fn span(start: &[u8], end: Option<&[u8]>) -> Option<Span> {
-    let end = end.map_or(End::Unbounded, |end| End::Before(end.to_vec()));
-    Span::new(start, end)
+/// The window `frame` holds, as [`Window::encode`] lays it.
+///
+/// # Errors
+///
+/// When the frame does not read.
+pub(crate) fn window(frame: &[u8]) -> Result<Window, DecodeError> {
+    let mut reader = Reader::new(frame);
+    let window = Window::decode(&mut reader)?;
+    reader.finish()?;
+    Ok(window)
 }
 
 /// The writes a frame holds, by what may apply them.
@@ -193,28 +197,33 @@ pub(crate) fn values(held: &[Option<Vec<u8>>]) -> io::Result<Vec<u8>> {
 /// # Errors
 ///
 /// As [`values`].
-pub(crate) fn entries(entries: &[(Raw, Vec<u8>)]) -> io::Result<Vec<u8>> {
+pub(crate) fn entries(entries: &[KeyValue]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    for (key, value) in entries {
-        put_bytes(&mut out, key.as_bytes())?;
-        put_bytes(&mut out, value)?;
-    }
+    put_entries(&mut out, entries)?;
     Ok(out)
 }
 
-/// A page: where the next starts, if one does, then its entries.
+fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
+    entries.iter().try_for_each(|(key, value)| {
+        put_bytes(out, key)?;
+        put_bytes(out, value)
+    })
+}
+
+/// A page: the window to ask for the next with, if there may be one, then
+/// its entries.
 ///
 /// # Errors
 ///
 /// As [`values`].
-pub(crate) fn page(page: Page) -> io::Result<Vec<u8>> {
-    let (entries, next) = page.into_parts();
+pub(crate) fn page(entries: &[KeyValue], next: Option<&Window>) -> io::Result<Vec<u8>> {
+    let next = next.map(|window| {
+        let mut laid = Vec::new();
+        window.encode(&mut laid).map(|()| laid)
+    });
     let mut out = Vec::new();
-    put_held(&mut out, next.as_deref())?;
-    for (key, value) in &entries {
-        put_bytes(&mut out, key)?;
-        put_bytes(&mut out, value)?;
-    }
+    put_held(&mut out, next.transpose()?.as_deref())?;
+    put_entries(&mut out, entries)?;
     Ok(out)
 }
 
@@ -230,17 +239,16 @@ pub(crate) fn keys(frame: &[u8]) -> Result<Vec<Raw>, DecodeError> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_client::Page;
     use oleaph_codec::{DecodeError, put_bytes};
     use oleaph_sdk::{Batch, Guarded, Map, Raw};
     use oleaph_shard::NamespaceId;
-    use oleaph_storage::Bounds;
+    use oleaph_storage::{Bounds, Span, Window};
     use proptest::collection::vec;
     use proptest::prelude::{Strategy, any, prop_oneof, proptest};
     use proptest::prop_assert_eq;
 
     use super::{
-        Act, Writes, acts, entries, guarded, keys, page, put_answer, span, sums, values, whole,
+        Act, Writes, acts, entries, guarded, keys, page, put_answer, sums, values, whole, window,
         writes,
     };
     use crate::failure::{Code, Failure};
@@ -406,14 +414,19 @@ mod tests {
         let laid = [0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 8];
         assert_eq!(values(&held).unwrap(), laid, "nothing held, and what is");
         let entry = [1, 0, 0, 0, b'k', 1, 0, 0, 0, 7];
-        let read = [(Raw::new("k"), vec![7])];
+        let read = [(b"k".to_vec(), vec![7])];
         assert_eq!(entries(&read).unwrap(), entry, "a key, then its value");
-        let paged = vec![(b"k".to_vec(), vec![7])];
-        let last = page(Page::new(paged.clone(), None)).unwrap();
+        let last = page(&read, None).unwrap();
         assert_eq!(last, [&[0][..], &entry].concat(), "the last page");
-        let more = page(Page::new(paged, Some(vec![b'l']))).unwrap();
-        let next = [1, 1, 0, 0, 0, b'l'];
-        assert_eq!(more, [&next[..], &entry].concat(), "a page before another");
+        let next = Window::from(Span::FULL);
+        let more = page(&read, Some(&next)).unwrap();
+        let (again, rest) = more.split_at(more.len() - entry.len());
+        assert_eq!((again[0], rest), (1, &entry[..]), "a page before another");
+        assert_eq!(
+            window(&again[5..]),
+            Ok(next),
+            "which it says how to ask for"
+        );
     }
 
     #[test]
@@ -427,14 +440,5 @@ mod tests {
             8, 0, 0, 0, 2, 2, 0, 0, 0, b'i', b'o', 2, 0, 0, 0, b'n', b'o',
         ];
         assert_eq!(out, [&[7, 0, 0, 0, 0][..], &held, &failed].concat());
-    }
-
-    #[test]
-    fn a_span_ends_before_its_end() {
-        let bounded = span(b"a", Some(b"c")).unwrap();
-        assert!(bounded.contains(b"b"), "between");
-        assert!(!bounded.contains(b"c"), "the end is out");
-        assert!(span(b"a", None).unwrap().contains(b"z"), "no end");
-        assert_eq!(span(b"c", Some(b"c")), None, "no key is within");
     }
 }

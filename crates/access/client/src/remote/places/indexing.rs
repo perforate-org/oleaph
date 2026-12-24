@@ -8,9 +8,9 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::Members;
+use oleaph_storage::{Members, Order};
 
-use super::ranking::{Order, Sorted, held_of, spanning, window};
+use super::ranking::{Sorted, held_of, spanning, window};
 use super::{Body, MOST_RANKED, Place};
 use crate::remote::put_count;
 
@@ -99,7 +99,7 @@ impl Indexing {
         }
         let (start, end) = (self.list.prefix(), self.list.end());
         let length = source.count(start, &end)?;
-        let Some((from, to)) = window(length, self.first, self.last, Order::Rising) else {
+        let Some((from, to)) = window(length, self.first, self.last, Order::Ascending) else {
             return Ok(Indexed::empty(length));
         };
         let take = to.saturating_sub(from).saturating_add(1).min(MOST_RANKED);

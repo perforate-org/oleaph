@@ -26,8 +26,8 @@ use parking_lot::Mutex;
 
 use super::{Direct, Next, Watched};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Order, Place,
-    Procedure, Quality, Ranked, Ranking, Reply, Routed, Search, Slicing,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Place, Procedure,
+    Quality, Ranked, Ranking, Reply, Routed, Search, Slicing,
 };
 use crate::shards::pauses::{MOST_PAUSE, TRIES};
 use crate::shards::{Ended, Error, Shards, Witnesses};
@@ -88,6 +88,10 @@ impl Shards for Scripted {
             Some(start) if key >= start => Some(ShardId::new(2)),
             Some(_) | None => Some(ShardId::FIRST),
         }
+    }
+
+    fn located(&self, _namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        self.map.as_ref().map(|map| map.locate(key).clone())
     }
 
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
@@ -754,41 +758,6 @@ fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
 }
 
 #[test]
-fn a_page_of_a_span_ends_with_it() {
-    let span = |end: &[u8]| {
-        let end = oleaph_storage::End::Before(end.to_vec());
-        oleaph_storage::Span::new("a", end).expect("a span")
-    };
-    let page = |within: &oleaph_storage::Span, held: Option<Parcel>| {
-        let shards = Scripted::new([begun(), Reply::Parcel(held)]);
-        let page = Direct::new(&shards)
-            .page_of(NamespaceId::DEFAULT, within)
-            .now_or_never()
-            .expect("ready")
-            .expect("a page");
-        let calls = shards.calls.lock().clone();
-        (page.into_parts(), calls)
-    };
-    let one = || Some(parcel(&[("b", "2")]));
-    let entries = vec![(b"b".to_vec(), b"2".to_vec())];
-    let (whole, calls) = page(&span(b"c"), one());
-    assert_eq!(whole, (entries.clone(), Some(b"b\0".to_vec())), "after b");
-    let asked = Call::Parcel {
-        at: Version::new(4),
-        span: span(b"c"),
-    };
-    assert_eq!(calls, [Call::Begin, asked], "no key past the span is read");
-    let (last, _) = page(&span(b"b\0"), one());
-    assert_eq!(
-        last,
-        (entries, None),
-        "no key is left between b and its end"
-    );
-    let (empty, _) = page(&span(b"c"), None);
-    assert_eq!(empty, (Vec::new(), None), "nothing left of the span");
-}
-
-#[test]
 fn keys_on_one_shard_are_read_in_one_call() {
     let shards = Scripted::new([Reply::Values(
         Version::new(1),
@@ -1269,7 +1238,7 @@ fn board() -> Ranking {
             high: std::ops::Bound::Unbounded,
             first: Place::Ahead(0),
             last: Place::Behind(0),
-            order: Order::Falling,
+            order: oleaph_storage::Order::Descending,
         },
     )
 }
@@ -1332,7 +1301,9 @@ fn a_ranking_on_a_byzantine_shard_counts_the_set_read_whole() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                span: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end)).unwrap(),
+                window: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end))
+                    .unwrap()
+                    .into(),
             }
         ]
     );
@@ -1428,7 +1399,9 @@ fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                span: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end)).unwrap(),
+                window: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end))
+                    .unwrap()
+                    .into(),
             }
         ]
     );

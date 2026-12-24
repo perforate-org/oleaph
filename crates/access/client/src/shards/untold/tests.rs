@@ -44,7 +44,7 @@ fn a_call_that_reads_or_writes_a_changed_key_meets_it() {
             keys: vec![b"k".to_vec()],
             within: std::time::Duration::ZERO,
         },
-        Call::LatestRange(span()),
+        Call::LatestRange(span().into()),
         Call::LatestSlice(span(), Slicing::new(Place::Ahead(0), 1)),
         accept,
         Call::Propose(Command::Kv(put())),

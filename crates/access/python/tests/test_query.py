@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from oleaph import (
+    DecodeError,
     Edge,
     EdgeLabel,
     NodeId,
@@ -169,7 +170,7 @@ def test_narrow_numbers_are_read_by_their_width() -> None:
     halves = read(3, 14, 0, 193, 14, 0, 252, 14, 1, 124)
     assert halves[:2] == [-2.5, -math.inf]
     assert math.isnan(halves[2])
-    with pytest.raises(errors.InternalError):
+    with pytest.raises(DecodeError):
         read(1, 99)
 
 
@@ -336,7 +337,7 @@ def test_an_answer_is_read_as_the_dataclass_it_is_given() -> None:
 )
 def test_a_value_of_another_type_is_mistyped(kind: Any, value: Any) -> None:
     row = type("Row", (), {"__annotations__": {"field": kind}})
-    with pytest.raises(errors.TypeMismatchError, match="field: "):
+    with pytest.raises(DecodeError, match="field: "):
         QueryResult(("field",), [{"field": value}]).into(dataclass(row))
 
 
@@ -348,5 +349,5 @@ def test_what_no_value_can_be_read_as_is_refused() -> None:
         row = type("Row", (), {"__annotations__": {"a": kind}})
         with pytest.raises(TypeError):
             result.into(dataclass(row))
-    with pytest.raises(errors.TypeMismatchError, match="there is no n"):
+    with pytest.raises(DecodeError, match="there is no n"):
         result.into(Count)
