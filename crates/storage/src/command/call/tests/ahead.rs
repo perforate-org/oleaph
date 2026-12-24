@@ -729,8 +729,8 @@ const TIMER: OutcallId = OutcallId::new(Version::new(3), 0);
 /// handler once it fired.
 fn ringing() -> ([KvState; 2], Call) {
     let mut states = shards(RINGS);
-    let set = command(&mut states[0], 3, Command::Call(call()));
-    assert!(matches!(set, Outcome::Called { .. }), "{set:?}");
+    let asked = command(&mut states[0], 3, Command::Call(call()));
+    assert!(matches!(asked, Outcome::Called { .. }), "{asked:?}");
     let sent = states[0].outbox().map(|(_, sent)| sent.clone());
     let sent = sent.collect::<Vec<_>>().remove(0);
     (states, Call::answering(&Outcalled::fired(TIMER), sent))
@@ -807,9 +807,9 @@ fn a_call_that_hands_an_answer_on_round_trips() {
     assert!(matches!(sent, Outcome::Prepared(_)), "{sent:?}");
     let whole = Command::Prepare(part(&left).clone());
     assert_eq!(whole.follows(), None, "from no other shard's clock");
-    for sent in [Command::Call(handler), whole] {
-        let payload = sent.clone().encode().unwrap();
-        assert_eq!(Command::decode(payload.payload()), Ok(sent));
+    for command in [Command::Call(handler), whole] {
+        let payload = command.clone().encode().unwrap();
+        assert_eq!(Command::decode(payload.payload()), Ok(command));
     }
 }
 
