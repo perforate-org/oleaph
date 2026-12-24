@@ -62,6 +62,12 @@ ael.Component("field") {
     statement = "Subtrees of a shard's state tree on disk, values and hashes together, in files written once."
 }
 
+ael.Component("seal") {
+    parent = ref.component("disk")
+    title = "Sealed files"
+    statement = "Files encrypted and bound to their place, for what is kept where others may look."
+}
+
 # --- State and replication --------------------------------------------------
 
 ael.Component("storage") {
@@ -310,6 +316,7 @@ impl.Bind(ref.component("crypto")) {
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
+impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
 impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }
 impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }

@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use oleaph_shard::NamespaceId;
 
 use crate::backup::archive::format::Digest;
-use crate::backup::archive::{Archive, Result, hex, named, number};
+use crate::backup::archive::{Archive, Broken, Result, hex, named, number};
 
 /// The chunks.
 const HELD: &str = "held";
@@ -71,8 +71,11 @@ impl Held {
     ///
     /// When the archive cannot be read.
     pub fn get(&self, namespace: NamespaceId, hash: &Digest) -> Result<Option<Vec<u8>>> {
-        let chunk = self.0.vault.get(HELD, &file(namespace, hash))?;
-        Ok(chunk.filter(|chunk| blake3::hash(chunk) == *hash))
+        match self.0.get(HELD, &file(namespace, hash)) {
+            Ok(chunk) => Ok(chunk.filter(|chunk| blake3::hash(chunk) == *hash)),
+            Err(Broken::Damaged { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Marks the chunks of `namespace` that `is_named` says no shard names

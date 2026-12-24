@@ -44,6 +44,20 @@ fn open(dir: &Path, options: Options, start: Start) -> Result<(Wal, Vec<Vec<u8>>
     Ok((wal, records))
 }
 
+/// Where the records in the segment at `path` end: at the end mark.
+fn end(path: &Path) -> u64 {
+    let bytes = fs::read(path).unwrap();
+    let mark = b"OLWL end mark";
+    let at = bytes.windows(mark.len()).position(|part| part == mark);
+    u64::try_from(at.unwrap()).unwrap()
+}
+
+/// Cuts the file at `path` to `len` bytes.
+fn truncate(path: &Path, len: u64) {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(len).unwrap();
+}
+
 fn payloads(count: u8) -> Vec<Vec<u8>> {
     (0..count).map(|byte| vec![byte; 20]).collect()
 }
@@ -197,10 +211,7 @@ fn purged_logs_still_check_from_the_oldest_anchor() {
 fn a_torn_signed_record_is_cut_off() {
     let (dir, _) = written(3);
     let path = segments(dir.path()).pop().unwrap();
-    let len = fs::metadata(&path).unwrap().len();
-    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    file.set_len(len - 10).unwrap();
-    drop(file);
+    truncate(&path, end(&path) - 10);
     let mut records = Vec::new();
     let (wal, report) = Wal::open(dir.path(), signed(1), Start::Oldest, |_, payload| {
         records.push(payload.to_vec());
@@ -246,11 +257,6 @@ fn one_batch(count: u8) -> tempfile::TempDir {
     dir
 }
 
-fn truncate(path: &Path, len: u64) {
-    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
-    file.set_len(len).unwrap();
-}
-
 fn frame_len(seal: usize) -> u64 {
     u64::try_from(FRAME_HEADER_LEN + 20 + seal).unwrap()
 }
@@ -262,11 +268,7 @@ fn a_batch_is_signed_once_at_its_end() {
     let expected = u64::try_from(HEADER_LEN).unwrap()
         + 3 * frame_len(LINKED_SEAL_LEN)
         + frame_len(SIGNED_SEAL_LEN);
-    assert_eq!(
-        fs::metadata(&path).unwrap().len(),
-        expected,
-        "three linked, one signed"
-    );
+    assert_eq!(end(&path), expected, "three linked, one signed");
     let (_, records) = open(dir.path(), signed(1), Start::Oldest).unwrap();
     assert_eq!(records, payloads(4), "the whole batch replays");
 }
@@ -282,7 +284,7 @@ fn a_batch_cut_before_its_signature_is_dropped_whole() {
     let _: Option<_> = wal.append_batch(payloads(3)).unwrap();
     drop(wal);
     let path = segments(dir.path()).pop().unwrap();
-    let full = fs::metadata(&path).unwrap().len();
+    let full = end(&path);
     // Two complete linked records survive; the signed one does not.
     truncate(&path, full - frame_len(SIGNED_SEAL_LEN));
     let mut records = Vec::new();

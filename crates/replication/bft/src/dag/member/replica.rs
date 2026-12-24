@@ -349,9 +349,11 @@ impl<H: Host> Replica<H> {
                 Foresight::of(&inner.member)
             };
             let now = self.host.now();
+            let mut due = Vec::new();
             for (_, message) in &messages {
-                let _good = foresight.message(message, now, &mut checked);
+                foresight.gather(message, now, &mut checked, &mut due);
             }
+            let _good = foresight.check(due);
         }
         let inner = &mut self.inner.lock();
         for (from, message) in messages {
