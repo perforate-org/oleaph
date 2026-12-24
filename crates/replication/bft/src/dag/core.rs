@@ -27,6 +27,7 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::{Signature, SigningKey};
 
 use self::blocks::Blocks;
+use self::firsts::Firsts;
 use self::freight::Freight;
 use self::laden::Laden;
 use self::rest::Drain;
@@ -48,6 +49,7 @@ use crate::vertex::Given;
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
+mod firsts;
 mod freight;
 mod handover;
 mod journal;
@@ -568,9 +570,8 @@ pub struct Core {
     /// Of those, the ones that claim what it does not see: each with
     /// its author and the round whose blocks would show the claim.
     claims: BTreeMap<BlockId, (NodeId, Round)>,
-    /// Of the blocks an author made in one round, the one taken in first:
-    /// the one this member refers to.
-    first: BTreeMap<(Round, NodeId), BlockId>,
+    /// Of the blocks an author made in one round, the one taken in first.
+    first: Firsts,
     /// Its own last block.
     own: BlockId,
     /// The round of its last block that a commit took in.
@@ -644,7 +645,7 @@ impl Core {
             blocks: Blocks::default(),
             waiting: Waiting::default(),
             claims: BTreeMap::new(),
-            first: BTreeMap::new(),
+            first: Firsts::default(),
             expired: Round::FIRST,
             lapsed: BTreeSet::new(),
             brief: BTreeSet::new(),
@@ -943,9 +944,9 @@ impl Core {
     /// The other members it took in no block of in `round`.
     pub fn absent(&self, round: Round) -> impl Iterator<Item = NodeId> {
         let members = self.config.vouchers.committee().members();
-        members.into_iter().filter(move |member| {
-            member.ne(&self.config.node) && !self.first.contains_key(&(round, *member))
-        })
+        members
+            .into_iter()
+            .filter(move |member| member.ne(&self.config.node) && !self.first.holds(round, *member))
     }
 
     /// How far it holds each author's blocks: the round of the last it
@@ -953,22 +954,17 @@ impl Core {
     /// its author's one before, so it holds the author's up to there.
     #[must_use]
     pub fn holds(&self) -> BTreeMap<NodeId, Round> {
-        let mut held = BTreeMap::new();
-        for (round, author) in self.first.keys().rev() {
-            let _last = held.entry(*author).or_insert(*round);
-        }
-        held
+        self.first.last().clone()
     }
 
     /// The blocks of the rounds after `round` it took in, the earliest
     /// first: of those an author made in one round, the one that came
     /// first.
     pub fn since(&self, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
-        let after = round.next().map(|next| (next, NodeId::new(0)));
+        let after = round.next().into_iter();
         after
-            .into_iter()
-            .flat_map(|from| self.first.range(from..))
-            .filter_map(|(_, name)| Some((*name, self.blocks.vertex(*name)?)))
+            .flat_map(|from| self.first.since(from))
+            .filter_map(|name| Some((name, self.blocks.vertex(name)?)))
     }
 
     /// Learns that its node's clock reads `now`: it dates the blocks it
@@ -1189,11 +1185,10 @@ impl Core {
 
     /// Notes the block `id`, which the DAG took in.
     fn keep(&mut self, id: BlockId, block: Block, header: &Header) {
-        let slot = (header.round(), header.author());
-        if !self.first.contains_key(&slot) {
+        if !self.first.holds(header.round(), header.author()) {
             self.spread.came(header.round(), self.now);
         }
-        let _first = self.first.entry(slot).or_insert(id);
+        self.first.note(header.round(), header.author(), id);
         // Its own block, which it kept or which a member sent it back:
         // it makes no other of that round.
         if header.author() == self.config.node && header.round() > self.round() {
@@ -1225,7 +1220,7 @@ impl Core {
             .ranks()
             .filter_map(|rank| rota.leader(Slot::new(round, rank)));
         let (held, lacked): (Vec<NodeId>, Vec<NodeId>) =
-            leaders.partition(|leader| self.first.contains_key(&(round, *leader)));
+            leaders.partition(|leader| self.first.holds(round, *leader));
 
         if round == Round::FIRST
             || self.expired >= round
@@ -1256,7 +1251,7 @@ impl Core {
         [before, earlier]
             .into_iter()
             .flatten()
-            .any(|of| self.first.contains_key(&(of, leader)))
+            .any(|of| self.first.holds(of, leader))
     }
 
     /// Whether a command it was given waits for its next block.
@@ -1338,11 +1333,11 @@ impl Core {
                 self.wake = Wake::Rested;
                 return;
             }
-            let first = &self.first;
+            let (first, dag) = (&self.first, &self.dag);
             let choose = |ids: &BTreeSet<BlockId>| {
                 let taken = ids
                     .iter()
-                    .find(|id| first.values().any(|first| first == *id));
+                    .find(|id| dag.cite(**id).is_some_and(|cited| first.is_first(cited)));
                 taken.or_else(|| ids.first()).copied()
             };
             let proposer = Proposer::new(&self.dag, &self.config.rota, tolerance);
@@ -1487,8 +1482,7 @@ impl Core {
         // decision of a later slot looks back at them.
         // As far as the blocks it holds go: one that makes none, a node
         // the committee does not hold, decides what the others do.
-        let top = self.first.last_key_value();
-        let top = top.map_or(Round::FIRST, |((round, _), _)| *round);
+        let top = self.first.top().unwrap_or(Round::FIRST);
         let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
             .from(open)
             .decided(top.max(self.round()));
@@ -1624,7 +1618,7 @@ impl Core {
             .filter_map(|(id, block)| {
                 let header = block.header();
                 let round = header.round();
-                let first = self.first.get(&(round, header.author())) == Some(&id);
+                let first = self.first.is_first(Cited::new(round, header.author(), id));
                 (kept(round) || id == self.own).then_some((round, usize::from(!first), block))
             })
             .collect();
@@ -1677,12 +1671,7 @@ impl Core {
         // The rounds it keeps are those from the first it keeps on: the
         // others are the earliest.
         let floor = self.config.depth.first_kept(from);
-        while let Some(entry) = self.first.first_entry() {
-            if entry.key().0 >= floor {
-                break;
-            }
-            let _first = entry.remove();
-        }
+        self.first.forget(floor);
     }
 }
 
