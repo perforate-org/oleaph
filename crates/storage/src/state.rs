@@ -50,7 +50,6 @@ pub use self::versions::{Footprint, Versions};
 mod any;
 mod chunks;
 mod clock;
-mod forgetting;
 mod holding;
 mod locks;
 mod medium;
@@ -398,6 +397,30 @@ impl<M: Keys> KvStateOn<M> {
         let outcome = self.apply_owing_beside(stamp, command, graph, &mut noted)?;
         self.forget_owed(noted)?;
         Ok(outcome)
+    }
+
+    /// Forgets the versions that no read can see any more at the version
+    /// the state reached, of every key that has some, telling `noted` of
+    /// each key as [`KvState::apply_noting`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn forget_owed(&mut self, mut noted: impl FnMut(Noted<'_>)) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
+        let forgetting = Forgetting::new(self.forgetting(), self.retention.get());
+        let keys = (&mut self.keys, self.version);
+        self.due.forget(keys, forgetting, &mut noted)
+    }
+
+    /// The horizon writes forget behind: the retention's, or the held
+    /// version's when that is older.
+    fn forgetting(&self) -> Version {
+        let horizon = self.horizon();
+        self.held
+            .map_or(horizon, |held| horizon.min(self.retention.horizon(held)))
     }
 
     /// Applies `command` at the version and moment of `stamp` as
