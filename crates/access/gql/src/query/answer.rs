@@ -283,3 +283,33 @@ pub(crate) async fn answer<G: Graph>(
         Answered::Named(answer)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use oleaph_codec::{DecodeError, Reader};
+
+    use super::Answer;
+
+    #[test]
+    fn an_answer_comes_back_as_it_was() {
+        let columns = vec!["a".to_owned(), "b".to_owned()];
+        let rows = vec![vec![Value::Uint64(1), Value::Null]; 3];
+        for answer in [Answer::new(columns, rows), Answer::default()] {
+            let mut bytes = Vec::new();
+            answer.encode(&mut bytes).unwrap();
+            let mut reader = Reader::new(&bytes);
+            assert_eq!(Answer::decode(&mut reader), Ok(answer));
+            assert_eq!(reader.finish(), Ok(()));
+        }
+    }
+
+    /// Few rows, for one that reads them anyway: as many as four bytes count
+    /// would fill the memory.
+    #[test]
+    fn rows_without_columns_are_no_answer() {
+        let bytes = [0, 0, 0, 0, 2, 0, 0, 0];
+        let read = Answer::decode(&mut Reader::new(&bytes));
+        assert_eq!(read, Err(DecodeError::Invalid));
+    }
+}

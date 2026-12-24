@@ -148,8 +148,8 @@ mod tests {
 
     #[test]
     fn rows_of_nothing_are_no_answer() {
-        let endless = [1, 1, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255];
-        assert_eq!(Report::decode(&endless), Err(DecodeError::Invalid));
-        assert!(decode(&endless).is_err());
+        let empty = [1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];
+        assert_eq!(Report::decode(&empty), Err(DecodeError::Invalid));
+        assert!(decode(&empty).is_err());
     }
 }
