@@ -5,10 +5,11 @@
 
 use std::collections::VecDeque;
 use std::hint::black_box;
+use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use oleaph_crypto::merkle::{Digest, Sealed, Tree};
+use oleaph_crypto::merkle::{Digest, Sealed, Tree, Written};
 use {
     aws_lc_rs as _, blake3 as _, ed25519_dalek as _, k256 as _, ml_dsa as _, oleaph_codec as _,
     p256 as _, pkcs8 as _, proptest as _, sha2 as _, shake as _, slh_dsa as _, thiserror as _,
@@ -79,15 +80,15 @@ fn sealed(held: &mut Tree, seals: &mut VecDeque<Sealed>, keys: u64, round: u64) 
 }
 
 /// A height as a replica applies one under load: `writes` keys spread at
-/// random over the `keys` it holds, written in order in one batch, then
-/// sealed as [`sealed`] does.
+/// random over the `keys` it holds, written in order in up to `hands`
+/// threads, then sealed as [`sealed`] does.
 fn height(
     held: &mut Tree,
     seals: &mut VecDeque<Sealed>,
     (keys, writes): (u64, u64),
-    round: u64,
+    (round, hands): (u64, NonZeroUsize),
 ) -> Digest {
-    let mut chosen: Vec<[u8; 16]> = (0..writes)
+    let mut chosen: Vec<Written> = (0..writes)
         .map(|write| {
             let index = round
                 .wrapping_mul(writes)
@@ -95,15 +96,12 @@ fn height(
                 .wrapping_mul(0xd6e8_feb8_6659_fd93)
                 .checked_rem(keys)
                 .unwrap_or(0);
-            key(index)
+            (key(index).to_vec(), Some(Digest::of(&round.to_le_bytes())))
         })
         .collect();
     chosen.sort_unstable();
-    let mut batch = held.batch();
-    for written in &chosen {
-        let _old = batch.insert(written, Digest::of(&round.to_le_bytes()));
-    }
-    drop(batch);
+    chosen.dedup();
+    held.write(&chosen, hands);
     let root = held.root();
     seals.push_back(held.seal());
     if seals.len() > 16 {
@@ -115,20 +113,24 @@ fn height(
     root
 }
 
-/// [`height`] at the size a loaded replica met: 3400 writes into 434,000
-/// keys.
+/// [`height`] at the sizes loaded replicas met, up to 3400 writes into
+/// 434,000 keys, by how many threads write at most.
 fn heights(c: &mut Criterion) {
-    let mut group = c.benchmark_group("merkle");
+    let mut group = c.benchmark_group("merkle/height, sealed");
     let keys = 434_000_u64;
     let mut held = tree(keys);
     let mut seals: VecDeque<Sealed> = VecDeque::new();
-    let _: &mut _ = group.bench_function("height of 3400 spread writes, sealed", |bench| {
-        let mut round = 0_u64;
-        bench.iter(|| {
+    let mut round = 0_u64;
+    let sizes = [32_u64, 100, 640, 3400].into_iter();
+    let threads = [1, 2, 4].into_iter().filter_map(NonZeroUsize::new);
+    for (writes, hands) in sizes.flat_map(|size| threads.clone().map(move |hands| (size, hands))) {
+        let id = BenchmarkId::new(format!("{writes} spread writes"), hands);
+        let mut next = || {
             round = round.wrapping_add(1);
-            black_box(height(&mut held, &mut seals, (keys, 3400), round))
-        });
-    });
+            height(&mut held, &mut seals, (keys, writes), (round, hands))
+        };
+        let _: &mut _ = group.bench_function(id, |bench| bench.iter(|| black_box(next())));
+    }
     group.finish();
 }
 

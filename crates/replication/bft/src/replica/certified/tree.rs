@@ -574,55 +574,50 @@ impl StateTree {
                 Known::Unread => kv.versions(key)?.as_ref().map(History::digest),
             })
         };
-        let mut batch = if let Some(fields) = kv.fields() {
-            if files == Files::Others {
-                let since = kv.ungathered(None);
-                plant(&mut self.tree, (fields, &since), *HANDS)?;
-            } else {
-                let written = keys
-                    .into_iter()
-                    .map(|(key, known)| Ok((key_label(&key), digest(&key, known)?)))
-                    .collect::<Result<Vec<_>, PagedError>>()?;
-                tend(&mut self.tree, &written, fields, *HANDS)?;
-            }
-            self.tree.batch()
-        } else {
-            let mut batch = self.tree.batch();
-            for (key, known) in keys {
-                put(&mut batch, &key_label(&key), digest(&key, known)?);
-            }
-            batch
-        };
-        for page in pages {
-            put(&mut batch, &page_label(page), receipts.digest(page));
+        if let Some(fields) = kv.fields().filter(|_| files == Files::Others) {
+            let since = kv.ungathered(None);
+            plant(&mut self.tree, (fields, &since), *HANDS)?;
         }
+        let mut written = Vec::new();
+        if kv.fields().is_none() || files == Files::Same {
+            for (key, known) in keys {
+                written.push((key_label(&key), digest(&key, known)?));
+            }
+        }
+        let mut set = |label: Vec<u8>, content: Option<Vec<u8>>| {
+            written.push((label, content.map(|content| Digest::of(&content))));
+        };
         for id in txns {
             let content = kv.standing(id).map(|standing| standing_content(&standing));
-            set(&mut batch, &txn_label(id), content);
+            set(txn_label(id), content);
         }
         for version in moments {
-            set(
-                &mut batch,
-                &moment_label(version),
-                kv.moment_of(version).map(moment_content),
-            );
+            let made = kv.moment_of(version).map(moment_content);
+            set(moment_label(version), made);
         }
         for id in opened {
-            set(&mut batch, &import_label(id), imports.content(id));
+            set(import_label(id), imports.content(id));
         }
         for (id, content) in taken {
-            set(&mut batch, &taken_label(id), content);
+            set(taken_label(id), content);
         }
         // What an app asked for never changes: it is there until answered.
         let mut answered = std::mem::take(&mut self.sent);
         for (id, message) in messages(kv) {
             if !answered.remove(&id) {
-                set(&mut batch, &sent_label(id), Some(message_content(message)));
+                set(sent_label(id), Some(message_content(message)));
             }
             let _new = self.sent.insert(id);
         }
         for id in answered {
-            let _old = batch.remove(&sent_label(id));
+            set(sent_label(id), None);
+        }
+        let pages = pages.into_iter();
+        written.extend(pages.map(|page| (page_label(page), receipts.digest(page))));
+        written.sort_unstable();
+        match kv.fields() {
+            Some(fields) => tend(&mut self.tree, &written, fields, *HANDS)?,
+            None => self.tree.write(&written, *HANDS),
         }
         Ok(())
     }
