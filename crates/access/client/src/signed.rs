@@ -291,6 +291,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Procedures
         | Call::Face(_)
         | Call::Readiness(_)
+        | Call::Run(_)
         | Call::Rehearse(_)
         | Call::Hold(_)
         | Call::Chunk(_)

@@ -9,8 +9,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_consensus::Route;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Broken, Carried, Catalog, Fragment, Graph, Name, Named, Parsed, Parted, Query, Value,
-    record_key,
+    Broken, Carried, Catalog, Fragment, Graph, Name, Named, Parsed, Parted, Query, RecordOf, Value,
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, Ends, GlobalVertexId, Refusal, Vgp};
 use oleaph_meta::Assurance;
@@ -101,7 +100,7 @@ impl Halves {
         let property = self.catalog.property(&name("x")).unwrap();
         let field = (property, Value::Int64(held).to_binary_bytes().unwrap());
         let record = Record::of([field]).unwrap().to_bytes();
-        let batch = WriteBatch::new().put(record_key(vertex), record);
+        let batch = WriteBatch::new().put(RecordOf::vertex(vertex).key(), record);
         let _put = self.replica(vgp).apply(Command::Kv(batch));
         vertex
     }
@@ -318,11 +317,8 @@ impl Graph for Caught {
         Ok(Vec::new())
     }
 
-    async fn records(
-        &self,
-        vertices: &[GlobalVertexId],
-    ) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
-        panic!("{vertices:?}")
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
+        panic!("{records:?}")
     }
 
     async fn vertices(&self, _: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {

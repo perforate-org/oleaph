@@ -5,7 +5,8 @@
  * and lists the same.
  *
  * After `"uncertain"` the write may have applied: read before writing it
- * again. After `"unanswered"` nothing was written.
+ * again. After `"unanswered"` nothing was written. After `"unheard"` a
+ * query's changes are made, and only its answer was lost: never run it again.
  */
 export type Code =
   | "invalid"
@@ -27,6 +28,7 @@ export type Code =
   | "unsettled"
   | "faulted"
   | "uncertain"
+  | "unheard"
   | "refused"
   | "failed";
 

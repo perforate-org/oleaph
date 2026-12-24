@@ -132,6 +132,12 @@ class Uncertain(OleaphError):
     code = "uncertain"
 
 
+class Unheard(OleaphError):
+    """The query's changes are made, and its answer was lost: do not run it again."""
+
+    code = "unheard"
+
+
 class Refused(OleaphError):
     """The shard refused, as it does a client that may not write."""
 

@@ -1134,6 +1134,7 @@ impl Effect {
         match command {
             Command::Kv(_)
             | Command::Txn(_)
+            | Command::Whole(_)
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Script(_)

@@ -4,7 +4,8 @@
 //! ```text
 //! intent = act | share (1 both | 2 leaving | 3 entering)
 //!        | from u64 | label u16 | to u64
-//! act = 1 link | 2 unlink | 3 link carrying value
+//! act = 1 link | 2 unlink the least | 3 link carrying value
+//!     | 4 unlink one carrying value
 //! ```
 //!
 //! `value` is as [`EdgeValue`]'s module writes it.
@@ -20,6 +21,7 @@ use crate::value::EdgeValue;
 const LINK: u8 = 1;
 const UNLINK: u8 = 2;
 const LINK_CARRYING: u8 = 3;
+const UNLINK_CARRYING: u8 = 4;
 
 const BOTH: u8 = 1;
 const LEAVING: u8 = 2;
@@ -46,7 +48,42 @@ pub(crate) enum Act {
     /// the value, if any.
     Link(Option<EdgeValue>),
     /// One is removed.
-    Unlink,
+    Unlink(Pick),
+}
+
+/// Which of the edges with the same ends and label is removed.
+///
+/// Those of one transaction that name what the edge carries go first, so
+/// that none of the others takes the edge from under them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Pick {
+    /// One that carries the value.
+    Carrying(EdgeValue),
+    /// One that carries the least.
+    Least,
+}
+
+impl Pick {
+    /// Which of `carried`, what each of those edges carries, the least
+    /// first, is what the one removed does.
+    pub(crate) fn among(self, carried: &[Option<EdgeValue>]) -> Option<usize> {
+        match self {
+            Self::Least => (!carried.is_empty()).then_some(0),
+            Self::Carrying(value) => carried.iter().position(|of| *of == Some(value)),
+        }
+    }
+
+    /// Whether there is an edge for each of `picks` among those that carry
+    /// `carried`, the least first.
+    pub(crate) fn are_met(
+        mut picks: impl Iterator<Item = Self>,
+        mut carried: Vec<Option<EdgeValue>>,
+    ) -> bool {
+        picks.all(|pick| {
+            let at = pick.among(&carried);
+            at.map(|at| carried.remove(at)).is_some()
+        })
+    }
 }
 
 /// Which ends of the edge the shard holds.
@@ -81,11 +118,23 @@ impl EdgeIntent {
         }
     }
 
-    /// Removes one edge `ends`, both of them on one shard.
+    /// Removes one edge `ends`, both of them on one shard: one that carries
+    /// the least.
     #[must_use]
     pub const fn unlink(ends: Ends) -> Self {
         Self {
-            act: Act::Unlink,
+            act: Act::Unlink(Pick::Least),
+            ends,
+            share: Share::Both,
+        }
+    }
+
+    /// Removes one edge `ends` that carries `value`, both of them on one
+    /// shard.
+    #[must_use]
+    pub const fn unlink_with_value(ends: Ends, value: EdgeValue) -> Self {
+        Self {
+            act: Act::Unlink(Pick::Carrying(value)),
             ends,
             share: Share::Both,
         }
@@ -143,9 +192,18 @@ impl EdgeIntent {
     }
 
     /// What a part keeps its changes to edges in the order of: the edge, the
-    /// ends held, and of those alike the removals first.
+    /// ends held, and of those alike the removals first, as [`Pick`] says.
     pub(crate) fn order(&self) -> (Ends, impl Ord + use<>) {
-        (self.ends, (self.share, !matches!(self.act, Act::Unlink)))
+        let pick = self.pick();
+        (self.ends, (self.share, pick.is_none(), pick))
+    }
+
+    /// Which edge it removes, if it removes one.
+    pub(crate) const fn pick(&self) -> Option<Pick> {
+        match self.act {
+            Act::Unlink(pick) => Some(pick),
+            Act::Link(_) => None,
+        }
     }
 
     /// Whether `other` is in its way until it is decided, or it in
@@ -153,7 +211,7 @@ impl EdgeIntent {
     /// might take the same last edge; and one that finds no edge cannot
     /// say so while an edge may be on its way.
     pub(crate) fn contends(&self, other: &Self) -> bool {
-        self.ends == other.ends && (self.act == Act::Unlink || other.act == Act::Unlink)
+        self.ends == other.ends && (self.pick().is_some() || other.pick().is_some())
     }
 
     /// Whether `read` may find something else once it is carried out.
@@ -204,7 +262,11 @@ impl EdgeIntent {
                 out.push(LINK_CARRYING);
                 value.encode(out);
             }
-            Act::Unlink => out.push(UNLINK),
+            Act::Unlink(Pick::Least) => out.push(UNLINK),
+            Act::Unlink(Pick::Carrying(value)) => {
+                out.push(UNLINK_CARRYING);
+                value.encode(out);
+            }
         }
         out.push(match self.share {
             Share::Both => BOTH,
@@ -225,7 +287,8 @@ impl EdgeIntent {
         let act = match reader.read::<u8>()? {
             LINK => Act::Link(None),
             LINK_CARRYING => Act::Link(Some(EdgeValue::decode(reader)?)),
-            UNLINK => Act::Unlink,
+            UNLINK => Act::Unlink(Pick::Least),
+            UNLINK_CARRYING => Act::Unlink(Pick::Carrying(EdgeValue::decode(reader)?)),
             other => return Err(DecodeError::Tag(other)),
         };
         let share = match reader.read::<u8>()? {
@@ -254,13 +317,15 @@ mod tests {
 
     fn intents() -> impl Strategy<Value = EdgeIntent> {
         let acts = prop_oneof![
-            Just(Act::Unlink),
+            Just(Act::Unlink(Pick::Least)),
+            carried().prop_map(|value| Act::Unlink(Pick::Carrying(value))),
             proptest::option::of(carried()).prop_map(Act::Link),
         ];
         (any::<(u16, u16)>(), acts, 0..3_u8).prop_map(|((from, to), act, share)| {
             let ends = ends(from, to);
             let whole = match act {
-                Act::Unlink => EdgeIntent::unlink(ends),
+                Act::Unlink(Pick::Least) => EdgeIntent::unlink(ends),
+                Act::Unlink(Pick::Carrying(value)) => EdgeIntent::unlink_with_value(ends, value),
                 Act::Link(None) => EdgeIntent::link(ends),
                 Act::Link(Some(value)) => EdgeIntent::link_with_value(ends, value),
             };

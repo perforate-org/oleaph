@@ -153,6 +153,7 @@ fn standing<E>(broken: Broken<Apart<E>>) -> Result<Standing, E> {
         | Broken::Graph(_)
         | Broken::Fault(_)
         | Broken::Record(_)
+        | Broken::Unnumbered
         | Broken::TooMany
         | Broken::Lost => Ok(Standing::Whole),
     }
