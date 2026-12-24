@@ -2040,7 +2040,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 [[package]]
 name = "lenticel-conformance"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=ee4d10dee71a403db2fff422ca720059c080a900#ee4d10dee71a403db2fff422ca720059c080a900"
+source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
 dependencies = [
  "lenticel-core",
  "proptest",
@@ -2049,7 +2049,7 @@ dependencies = [
 [[package]]
 name = "lenticel-core"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=ee4d10dee71a403db2fff422ca720059c080a900#ee4d10dee71a403db2fff422ca720059c080a900"
+source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
 dependencies = [
  "jiff",
  "serde",
@@ -2058,7 +2058,7 @@ dependencies = [
 [[package]]
 name = "lenticel-http"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=ee4d10dee71a403db2fff422ca720059c080a900#ee4d10dee71a403db2fff422ca720059c080a900"
+source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2076,7 +2076,7 @@ dependencies = [
 [[package]]
 name = "lenticel-runner"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=ee4d10dee71a403db2fff422ca720059c080a900#ee4d10dee71a403db2fff422ca720059c080a900"
+source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
 dependencies = [
  "lenticel-core",
  "lenticel-http",
@@ -2086,12 +2086,13 @@ dependencies = [
  "sha2 0.11.2",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]
 name = "lenticel-ws"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=ee4d10dee71a403db2fff422ca720059c080a900#ee4d10dee71a403db2fff422ca720059c080a900"
+source = "git+https://github.com/wiyota/lenticel?rev=e9fc99185c3ef626c58df827b09e3090f5cf154a#e9fc99185c3ef626c58df827b09e3090f5cf154a"
 dependencies = [
  "fastrand",
  "futures-util",

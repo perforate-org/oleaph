@@ -1,13 +1,12 @@
 // Runs bot.mjs with `oleaph worker` at Discord, strikes the worker that runs it at random moments,
 // and counts the answers and the bot's own data. See README.md.
-import { execFileSync, spawn } from 'node:child_process';
-import { createWriteStream, mkdtempSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import Redis from 'ioredis';
-import { TOKEN_FILE, call, makeChannel } from './api.mjs';
+import { TOKEN_FILE, call, makeChannel, token } from './api.mjs';
+import { Local, Remote } from './machines.mjs';
 
 const { env } = process;
 const COUNT = Number(env.COUNT ?? 30);
@@ -19,52 +18,36 @@ const PORT = Number(env.PORT ?? 7100);
 const TAIL = Number(env.TAIL ?? 60_000);
 const NAME = 'trial';
 const NODES = [1, 2, 3];
+const HOSTS = env.HOSTS?.split(',');
+/** What a cut keeps the machine from (`CUT`), and for how long. */
+const CUT = env.CUT ?? 'cluster';
+const HOLD = Number(env.HOLD ?? 12_000);
 
-const here = dirname(fileURLToPath(import.meta.url));
-const target = env.CARGO_TARGET_DIR ?? join(here, '../../../../../target');
-const oleaph = join(target, 'debug/oleaph');
+if (['cut', 'crash'].includes(MODE) && !HOSTS) throw new Error(`MODE=${MODE} needs HOSTS`);
+
 const out = mkdtempSync(join(tmpdir(), 'oleaph-trial-'));
 console.log(`logs: ${out}`);
 
-const started = new Set();
-/** A process whose output goes to `log`, and to `heard` as it comes. */
-function start(args, log, heard) {
-  const child = spawn(oleaph, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-  const file = createWriteStream(join(out, log), { flags: 'a' });
-  child.text = '';
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.on('data', (data) => {
-      child.text = (child.text + data).slice(-20_000);
-      file.write(`${new Date().toISOString()} ${data}`);
-      heard?.(String(data));
-    });
-  }
-  child.stdin.on('error', () => {});
-  child.gone = new Promise((resolve) => child.once('exit', resolve));
-  started.add(child);
-  child.once('exit', () => started.delete(child));
-  return child;
-}
-function stopAll() {
-  for (const child of started) {
-    child.kill('SIGCONT');
-    child.kill('SIGKILL');
-  }
-}
+/** The machine of each node and its worker. */
+const machines = Object.fromEntries(NODES.map((id) => [id, HOSTS
+  ? new Remote(HOSTS[id - 1], HOSTS, PORT, out, token)
+  : new Local(out, `127.0.0.1:${PORT + id}`, TOKEN_FILE)]));
+await Promise.all(NODES.map((id) => machines[id].prepare()));
+const stopAll = () => Object.values(machines).forEach((machine) => machine.stop());
 
-const key = (dir) => execFileSync(oleaph, ['key', join(out, dir)]).toString().trim();
-const nodeKeys = Object.fromEntries(NODES.map((id) => [id, key(`node${id}`)]));
-const workers = NODES.map((id) => `worker${id}`);
-const clients = [...workers, 'reader'].flatMap((dir) => ['--client', key(dir)]);
-const address = (id) => `127.0.0.1:${PORT + id}`;
+const nodeKeys = Object.fromEntries(NODES.map((id) => [id, machines[id].key(`node${id}`)]));
+const clients = [
+  ...NODES.map((id) => machines[id].key(`worker${id}`)), machines[1].key('reader'),
+].flatMap((key) => ['--client', key]);
+const address = (id) => machines[id].address;
 const peer = (id) => ['--peer', `${id}=${address(id)},${nodeKeys[id]}`];
 
 const nodes = {};
 function startNode(id, ...extra) {
-  nodes[id] = start([
-    'run', '--id', `${id}`, '--dir', join(out, `node${id}`), '--listen', address(id),
+  nodes[id] = machines[id].start([
+    'run', '--id', `${id}`, '--dir', machines[id].dir(`node${id}`), '--listen', address(id),
     ...NODES.filter((other) => other !== id).flatMap(peer), ...clients, ...extra,
-  ], `node${id}.log`);
+  ], { log: `node${id}.log` });
 }
 /** What the console of a node answers. */
 async function ask(id, line) {
@@ -97,53 +80,83 @@ const ready = new Promise((resolve) => { seenReady = resolve; });
 let state = 'running';
 let active;
 let struckAt = 0;
-const seen = { strikes: 0, nodesKilled: 0, lostLease: 0, takeoverMs: [], endedByItself: [] };
-function startWorker(dir) {
+const seen = { strikes: 0, leaderToo: 0, stayed: 0, lostLease: 0, takeoverMs: [], endedByItself: [] };
+function startWorker(id) {
+  const machine = machines[id];
   const at = env.DISCORD_API ? ['--discord', `${env.DISCORD_GATEWAY},${env.DISCORD_API}`] : [];
-  const worker = start([
-    'worker', NAME, '--dir', join(out, dir), ...NODES.flatMap(peer),
-    '--discord-token', TOKEN_FILE, ...at, '--redis', '127.0.0.1:0',
-    '--', process.execPath, join(here, 'bot.mjs'),
-  ], `${dir}.log`, (text) => {
+  const worker = machine.start([
+    'worker', NAME, '--dir', machine.dir(`worker${id}`), ...NODES.flatMap(peer),
+    '--discord-token', machine.tokenFile, ...at, '--redis', '127.0.0.1:0',
+    '--', machine.node, machine.bot,
+  ], { log: `worker${id}.log`, heard: (text) => {
     if (text.includes('lost the lease')) seen.lostLease += 1;
     if (!text.includes('bot: ready')) return;
     active = worker;
     seenReady();
     if (struckAt) seen.takeoverMs.push(Date.now() - struckAt);
     struckAt = 0;
-  });
-  worker.dir = dir;
+  } });
+  worker.id = id;
   worker.struck = false;
   worker.gone.then((code) => {
-    if (!worker.struck && state !== 'stopped') seen.endedByItself.push(`${dir}: ${code}`);
+    if (!worker.struck && state !== 'stopped') seen.endedByItself.push(`worker${id}: ${code}`);
   });
 }
 
+/** Each way to strike the worker that runs the bot; returns once the next strike may come. */
+const BLOWS = {
+  async kill(worker, id) {
+    struckAt = Date.now();
+    await machines[worker.id].signal(worker, 'SIGKILL');
+    if (id) {
+      await machines[id].signal(nodes[id], 'SIGKILL');
+      await nodes[id].gone;
+      setTimeout(startNode, 1500, id);
+    }
+    setTimeout(startWorker, 4000, worker.id);
+  },
+  async stop(worker) {
+    struckAt = Date.now();
+    await machines[worker.id].signal(worker, 'SIGTERM');
+    setTimeout(startWorker, 1000, worker.id);
+  },
+  async pause(worker) {
+    struckAt = Date.now();
+    await machines[worker.id].signal(worker, 'SIGSTOP');
+    while (struckAt) await sleep(50);
+    await machines[worker.id].signal(worker, 'SIGCONT');
+    worker.struck = false;
+  },
+  /** The machine loses its network, while everything on it runs on. */
+  async cut(worker) {
+    const machine = machines[worker.id];
+    worker.struck = false;
+    await machine.cut(CUT);
+    struckAt = Date.now();
+    await sleep(HOLD);
+    await machine.heal();
+    // Cut off from Discord like the others are, a worker keeps its bot.
+    if (CUT === 'discord' && struckAt) {
+      struckAt = 0;
+      seen.stayed += 1;
+    }
+  },
+  /** The machine resets, as if its power failed. */
+  async crash(worker) {
+    const machine = machines[worker.id];
+    const back = await machine.crash();
+    struckAt = Date.now();
+    await back();
+    startNode(worker.id);
+    startWorker(worker.id);
+  },
+};
 async function strike() {
   const worker = active;
   worker.struck = true;
-  if (MODE === 'pause') {
-    struckAt = Date.now();
-    worker.kill('SIGSTOP');
-    while (struckAt) await sleep(50);
-    worker.kill('SIGCONT');
-    worker.struck = false;
-  } else if (MODE === 'stop') {
-    struckAt = Date.now();
-    worker.kill('SIGTERM');
-    setTimeout(startWorker, 1000, worker.dir);
-  } else {
-    const id = await leader();
-    struckAt = Date.now();
-    worker.kill('SIGKILL');
-    if (id) {
-      nodes[id].kill('SIGKILL');
-      await nodes[id].gone;
-      seen.nodesKilled += 1;
-      setTimeout(startNode, 1500, id);
-    }
-    setTimeout(startWorker, 4000, worker.dir);
-  }
+  const id = await leader();
+  if (id === worker.id) seen.leaderToo += 1;
+  await BLOWS[MODE](worker, id);
   seen.strikes += 1;
 }
 async function strikes() {
@@ -183,7 +196,10 @@ const isDone = ({ number, answers, edited, files, reactions }) =>
 /** The bot's own data, read as any other client of the cluster would. */
 async function stored() {
   const port = PORT + 9;
-  start(['redis', '--dir', join(out, 'reader'), ...NODES.flatMap(peer), '--listen', `127.0.0.1:${port}`], 'reader.log');
+  machines[1].start(
+    ['redis', '--dir', machines[1].dir('reader'), ...NODES.flatMap(peer), '--listen', `127.0.0.1:${port}`],
+    { log: 'reader.log', forward: port },
+  );
   const redis = new Redis(port, '127.0.0.1', { retryStrategy: () => 300, maxRetriesPerRequest: null });
   redis.on('error', () => {});
   const at = (name) => `{${NAME}}:kv:${name}`;
@@ -211,7 +227,7 @@ async function trial(channel) {
     await until(1, `promote ${id}`, /\bok\b|voter|stay as they are/i);
   }
   const webhook = await call('POST', `/channels/${channel}/webhooks`, { name: 'trial' });
-  workers.forEach(startWorker);
+  NODES.forEach(startWorker);
   const struck = strikes();
   await Promise.race([ready, sleep(60_000).then(() => { throw new Error(`the bot did not start; see ${out}`); })]);
   for (let number = 1; number <= COUNT; number += 1) {
