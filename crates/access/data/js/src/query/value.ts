@@ -69,13 +69,16 @@ const Tag = {
   date: 20,
   time: 21,
   localTime: 22,
-  datetime: 23,
-  localDatetime: 24,
-  zonedDatetime: 25,
+  farDatetime: 23,
+  farLocalDatetime: 24,
+  farZonedDatetime: 25,
   zonedTime: 26,
   duration: 27,
   list: 28,
   record: 30,
+  datetime: 35,
+  localDatetime: 36,
+  zonedDatetime: 37,
 } as const;
 
 /** The integers a bigint may lie as, the narrower first. */
@@ -171,6 +174,39 @@ function readDecimal(read: Reader): Decimal {
   return new Decimal(flags >= NEGATIVE ? -magnitude : magnitude, scale);
 }
 
+/** How many nanoseconds a second has. */
+const NANOS = 1_000_000_000n;
+
+/** The seconds since 1970 began, and the nanoseconds past them. */
+type Moment = { readonly seconds: bigint; readonly nanos: number };
+
+/**
+ * Lays out a moment: nanoseconds in 8 bytes after the tag `near`, or, where
+ * they do not reach, seconds and nanoseconds in 12 after the tag `far`. A
+ * shard takes no moment in 12 bytes that 8 hold.
+ */
+function putMoment(out: Writer, { seconds, nanos }: Moment, near: number, far: number): Writer {
+  if (!(nanos >= 0 && BigInt(nanos) < NANOS)) {
+    throw new RangeError(`a datetime's nanoseconds are less than a second, not ${nanos}`);
+  }
+  const whole = seconds * NANOS + BigInt(nanos);
+  return BigInt.asIntN(64, whole) === whole
+    ? out.byte(near).signed(whole)
+    : out.byte(far).signed(seconds).unsigned(nanos);
+}
+
+/** The moment after a tag that says it has 8 bytes. */
+function nearMoment(read: Reader): Moment {
+  const whole = read.signed();
+  const nanos = ((whole % NANOS) + NANOS) % NANOS;
+  return { seconds: (whole - nanos) / NANOS, nanos: Number(nanos) };
+}
+
+/** The moment after a tag that says it has 12. */
+function farMoment(read: Reader): Moment {
+  return { seconds: read.signed(), nanos: read.unsigned() };
+}
+
 function putTemporal(out: Writer, { parts }: TemporalValue): Writer {
   switch (parts.kind) {
     case "date":
@@ -180,12 +216,11 @@ function putTemporal(out: Writer, { parts }: TemporalValue): Writer {
     case "local-time":
       return out.byte(Tag.localTime).signed(parts.nanos);
     case "datetime":
-      return out.byte(Tag.datetime).signed(parts.seconds).unsigned(parts.nanos);
+      return putMoment(out, parts, Tag.datetime, Tag.farDatetime);
     case "local-datetime":
-      return out.byte(Tag.localDatetime).signed(parts.seconds).unsigned(parts.nanos);
+      return putMoment(out, parts, Tag.localDatetime, Tag.farLocalDatetime);
     case "zoned-datetime":
-      out.byte(Tag.zonedDatetime).signed(parts.seconds);
-      return out.unsigned(parts.nanos).unsigned(parts.offset);
+      return putMoment(out, parts, Tag.zonedDatetime, Tag.farZonedDatetime).unsigned(parts.offset);
     case "zoned-time":
       return out.byte(Tag.zonedTime).signed(parts.nanos).unsigned(parts.offset);
     case "duration":
@@ -257,13 +292,17 @@ function temporalParts(read: Reader, tag: number): TemporalValue["parts"] {
     case Tag.localTime:
       return { kind: "local-time", nanos: read.long() };
     case Tag.datetime:
-      return { kind: "datetime", seconds: read.signed(), nanos: read.unsigned() };
+      return { kind: "datetime", ...nearMoment(read) };
+    case Tag.farDatetime:
+      return { kind: "datetime", ...farMoment(read) };
     case Tag.localDatetime:
-      return { kind: "local-datetime", seconds: read.signed(), nanos: read.unsigned() };
-    case Tag.zonedDatetime: {
-      const [seconds, nanos] = [read.signed(), read.unsigned()];
-      return { kind: "zoned-datetime", seconds, nanos, offset: read.small(4) };
-    }
+      return { kind: "local-datetime", ...nearMoment(read) };
+    case Tag.farLocalDatetime:
+      return { kind: "local-datetime", ...farMoment(read) };
+    case Tag.zonedDatetime:
+      return { kind: "zoned-datetime", ...nearMoment(read), offset: read.small(4) };
+    case Tag.farZonedDatetime:
+      return { kind: "zoned-datetime", ...farMoment(read), offset: read.small(4) };
     case Tag.zonedTime:
       return { kind: "zoned-time", nanos: read.long(), offset: read.small(4) };
     case Tag.duration:
