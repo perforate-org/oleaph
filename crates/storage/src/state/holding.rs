@@ -322,7 +322,7 @@ impl<M: Medium> KvStateOn<M> {
         }
         // What it asks for is awaited where its handler runs.
         let by_app = call.app_name();
-        if !by_app.is_none_or(|app| stays(app, &asked, |key| graph.holds(key))) {
+        if !by_app.is_none_or(|app| stays(app, &asked, graph.keys())) {
             return Ok(Outcome::Aborted(Abort::Ungraphed));
         }
         // A call that failed changes nothing.
@@ -360,7 +360,9 @@ impl<M: Medium> KvStateOn<M> {
     }
 
     /// Hands `outcalled` to the procedure that awaits it, at `version`. A
-    /// procedure that meets a prepared transaction's keys awaits it still.
+    /// procedure that meets a prepared transaction's keys awaits it still. One
+    /// that may touch what the shard does not hold runs across shards or not
+    /// at all, so here it is dropped.
     pub(super) fn answer(
         &mut self,
         version: Version,
@@ -373,7 +375,13 @@ impl<M: Medium> KvStateOn<M> {
             Ok(sent) => sent.clone(),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let outcome = self.call(version, &Call::answering(outcalled, sent), graph, noted)?;
+        let call = Call::answering(outcalled, sent);
+        let outcome = if graph.keys().is_none_or(|held| call.fits(held)) {
+            self.call(version, &call, graph, noted)?
+        } else {
+            let met = self.unmet(Cause::Answer(id)).err();
+            Outcome::Aborted(met.unwrap_or(Abort::Ungraphed))
+        };
         // One that cannot run, now or later, is not awaited for ever.
         if !matches!(
             outcome,

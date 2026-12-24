@@ -123,8 +123,8 @@ impl Graphing for Sketch<'_> {
             .map_err(|error| Abort::Graph(error.into()))
     }
 
-    fn holds(&self, key: &[u8]) -> bool {
-        self.keys.contains(key)
+    fn keys(&self) -> Option<&Spans> {
+        Some(self.keys)
     }
 }
 
