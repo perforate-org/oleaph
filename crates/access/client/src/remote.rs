@@ -64,7 +64,6 @@ mod locked;
 mod moving;
 mod places;
 mod procedure;
-mod route;
 mod search;
 
 pub use self::answering::answer;
@@ -81,8 +80,7 @@ pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Order, Place, Ranked, Ranking, Slice, Sliced,
     Slicing, Sorted, Standing,
 };
-pub use self::procedure::{MOST_PROCEDURES, Procedure};
-pub use self::route::{Asking, Chosen, Routed};
+pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
@@ -955,7 +953,7 @@ impl Call {
             FATE => Ok(Self::Fate(Lock::decode(reader)?)),
             LOCKED => Ok(Self::Locked(locked::read_spans(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
-            ROUTE => Ok(Self::Route(route::read_route(reader)?)),
+            ROUTE => Ok(Self::Route(procedure::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
