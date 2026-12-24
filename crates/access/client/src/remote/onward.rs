@@ -33,6 +33,19 @@ impl Onward {
         }
     }
 
+    /// The first [`MAX_SUCCESSIONS`] of those `known` tells, as many as it
+    /// is asked for, and, if those are all of them, `presence`.
+    ///
+    /// # Errors
+    ///
+    /// When `known` fails.
+    pub(crate) fn of(
+        known: impl FnOnce(usize) -> io::Result<Vec<Succession>>,
+        presence: Option<Presence>,
+    ) -> io::Result<Self> {
+        known(MAX_SUCCESSIONS.saturating_add(1)).map(|known| Self::new(known, presence))
+    }
+
     /// The successions.
     pub(crate) fn successions(&self) -> &[Succession] {
         &self.successions

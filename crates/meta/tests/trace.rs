@@ -277,6 +277,8 @@ enum Proposed {
         shard: u64,
         epoch: u64,
         members: BTreeSet<String>,
+        /// Those that lost their key, seated under the one they pledged.
+        anew: BTreeSet<String>,
     },
     Mix {
         shard: u64,
@@ -329,6 +331,8 @@ impl Proposed {
                 shard: nat(field("shard")),
                 epoch: nat(field("epoch")),
                 members: texts(field("members")),
+                // Traces recorded before a member could lose its key name none.
+                anew: value.field("anew").map(texts).unwrap_or_default(),
             },
             "Mix" => Self::Mix {
                 shard: nat(field("shard")),
@@ -809,18 +813,21 @@ impl Replay {
         &self,
         shard: u64,
         epoch: u64,
-        members: &BTreeSet<String>,
+        (members, anew): (&BTreeSet<String>, &BTreeSet<String>),
         signers: &BTreeSet<String>,
     ) -> Mutation {
+        let anew: BTreeSet<u64> = anew.iter().map(|m| machine(m).id).collect();
         let ids: Vec<u64> = members.iter().map(|m| machine(m).id).collect();
         let vouchers = self.vouchers(shard);
         // A member stays under its key, which the model leaves out, and a
-        // node that comes votes with the one it pledged last.
+        // node that comes, or lost its key, votes with the one it pledged
+        // last.
         let seats = ids.iter().map(|id| {
             let member = NodeId::new(*id);
             let pledge = Registry::pledged(self.meta.kv(), member).unwrap();
             let pledged = pledge.map(|pledge| pledge.key().clone());
-            let key = vouchers.committee().key(member).cloned().or(pledged);
+            let now = vouchers.committee().key(member).cloned();
+            let key = now.filter(|_| !anew.contains(id)).or(pledged);
             (
                 member,
                 key.unwrap_or_else(|| self::pledged(*id, 1).verifying_key()),
@@ -881,7 +888,8 @@ impl Replay {
                 shard,
                 epoch,
                 members,
-            } => self.handover(*shard, *epoch, members, signers),
+                anew,
+            } => self.handover(*shard, *epoch, (members, anew), signers),
             Proposed::Mix {
                 shard,
                 namespace: name,

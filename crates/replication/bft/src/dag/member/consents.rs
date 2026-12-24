@@ -155,37 +155,45 @@ impl Consent<'_> {
     /// # Errors
     ///
     /// As [`Change::renews`]; [`Rejection::Unposted`] when the change
-    /// names a key for a member of the committee that it neither votes
-    /// with nor posted in the heights; and [`Rejection::Stranger`] when
+    /// names more members of the committee than may be faulty by a key
+    /// they did not post in the heights; and [`Rejection::Stranger`] when
     /// the committee does not hold the member.
     pub fn endorse(&self, change: &Change) -> Result<Endorsement, Rejection> {
         let endorsement = self.sign(|domain| change.signed(domain))?;
         let committee = self.config.vouchers().committee();
         change.renews(committee, self.config.epoch())?;
-        self.posted(change.committee(), Tenure::Next)?;
-        Ok(endorsement)
+        let mut unposted = change.committee().members().filter(|member| {
+            let named = change.committee().key(*member);
+            committee.key(*member).is_some() && named != self.annals.next(*member, Tenure::Next)
+        });
+        unposted
+            .nth(committee.faults())
+            .map_or(Ok(endorsement), |member| Err(Rejection::Unposted(member)))
     }
 
-    /// `change` with each member of the committee of now under the key it
-    /// posted in the heights for the epoch after, or, if it posted none,
-    /// under the one it votes with: what a member is to endorse, once
-    /// enough posted theirs ([`Change::renews`]). `None` if two would
-    /// share a key.
+    /// `change` with each member of the committee of now that posted a key
+    /// in the heights for the epoch after under that: what a member is to
+    /// endorse, once enough posted theirs ([`Consent::endorse`]). `None`
+    /// if two would share a key.
+    ///
+    /// `change` names each of the others by the key it votes with, or by
+    /// one it said elsewhere: a member that lost its key posts none, as
+    /// its blocks do not count.
     #[must_use]
     pub fn renewed(&self, change: &Change) -> Option<Change> {
         let next = self.renews(change.committee(), Tenure::Next)?;
         Change::new(change.epoch(), next, change.peers().clone())
     }
 
-    /// `next` with each member of the committee of now under the key it
-    /// posted in the heights for `tenure`, or, if it posted none, under the
-    /// one it votes with. `None` if two would share a key.
+    /// `next` with each member of the committee of now that posted a key in
+    /// the heights for `tenure` under that. `None` if two would share a
+    /// key.
     fn renews(&self, next: &Committee, tenure: Tenure) -> Option<Committee> {
         let committee = self.config.vouchers().committee();
         let members = next.members().filter_map(|member| {
-            let posted = self.annals.next(member, tenure);
-            let theirs = committee.key(member).map(|now| posted.unwrap_or(now));
-            let key = theirs.or_else(|| next.key(member))?;
+            let sits = committee.key(member).is_some();
+            let posted = self.annals.next(member, tenure).filter(|_| sits);
+            let key = posted.or_else(|| next.key(member))?;
             Some((member, key.clone()))
         });
         Committee::new(members.collect()).ok()

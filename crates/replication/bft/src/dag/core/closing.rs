@@ -197,7 +197,7 @@ mod tests {
     /// The end of the first epoch as `node` closes it.
     fn closing(node: u64) -> Closing {
         // The ledger before the first height, as a base encodes itself.
-        let base = Base::decode(&mut Reader::new(&[0; 57])).unwrap();
+        let base = Base::decode(&mut Reader::new(&[0; 65])).unwrap();
         let change = change_to(1, &[1, 2, 3, 4]).change().clone();
         Closing::new(&member(node), change, Milestone::NONE, &base)
     }

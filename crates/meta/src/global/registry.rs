@@ -675,11 +675,17 @@ impl Registry {
                             rejection,
                         })?;
                 let committee = standing.vouchers().committee();
-                let _seated = fit(kv, committee)?;
+                let before = today.vouchers().committee();
+                // The same members keep their seats, whatever the registry
+                // requires of others since.
+                if !before.members().eq(committee.members()) {
+                    let _seated = fit(kv, committee)?;
+                }
+                Self::arrive(kv, before, committee)?;
                 let batch = WriteBatch::new().put(shard_key(*shard), standing.to_bytes());
-                Self::arrivals(kv, today.vouchers().committee(), committee)?
-                    .into_iter()
-                    .try_fold(batch, |batch, pledge| Self::redeem(kv, batch, &pledge))
+                seats(committee)
+                    .filter(|seat| before.key(seat.node()) != Some(seat.key()))
+                    .try_fold(batch, |batch, seat| Self::redeem(kv, batch, &seat))
             }
             Mutation::Operator(certificate) => self.admit(kv, certificate),
             Mutation::Node(certificate) => self.vouch(kv, certificate),
@@ -697,31 +703,27 @@ impl Registry {
         }
     }
 
-    /// The members of `next` that `today` does not seat, each with the key
-    /// it is seated under. The keys of the others are for the committee of
-    /// today to know, which posted them in its blocks.
+    /// Checks that each member of `next` that `today` does not seat pledged
+    /// the key it is seated under. The keys of the others are for the
+    /// committee of today to know, which posted them in its blocks, or
+    /// seats them anew under what they pledged.
     ///
     /// # Errors
     ///
     /// [`Refusal::Unseated`] of one that never pledged that key.
-    fn arrivals(
-        kv: &FieldedState,
-        today: &Committee,
-        next: &Committee,
-    ) -> Result<Vec<Pledge>, Refusal> {
-        next.members()
-            .filter(|member| today.key(*member).is_none())
-            .filter_map(|member| Some(Pledge::new(member, next.key(member)?.clone())))
-            .map(|pledge| {
-                kv.get(&pledged_key(pledge.node(), pledge.key()))?
-                    .map(|_ever| pledge.clone())
-                    .ok_or_else(|| Refusal::Unseated(pledge.node()))
+    fn arrive(kv: &FieldedState, today: &Committee, next: &Committee) -> Result<(), Refusal> {
+        seats(next)
+            .filter(|seat| today.key(seat.node()).is_none())
+            .try_for_each(|seat| {
+                kv.get(&pledged_key(seat.node(), seat.key()))?
+                    .map(drop)
+                    .ok_or_else(|| Refusal::Unseated(seat.node()))
             })
-            .collect()
     }
 
     /// `batch`, after which `pledge`, whose node a committee seated so,
-    /// seats it nowhere else. The node may have pledged another since.
+    /// seats it nowhere else. The node may have pledged another since, or
+    /// have posted the key to the committee alone.
     fn redeem(
         kv: &FieldedState,
         batch: WriteBatch,
@@ -1557,6 +1559,13 @@ fn under(prefix: &[u8]) -> Option<Span> {
 /// Reads a namespace's id, as a name's key holds it.
 pub(super) fn read_id(reader: &mut Reader<'_>) -> Result<NamespaceId, DecodeError> {
     Ok(NamespaceId::new(reader.read()?))
+}
+
+/// The members of `committee`, each with the key it votes with.
+fn seats(committee: &Committee) -> impl Iterator<Item = Pledge> + '_ {
+    committee
+        .members()
+        .filter_map(|member| Some(Pledge::new(member, committee.key(member)?.clone())))
 }
 
 /// The nodes `committee` seats, if it seats only recorded ones, one of each

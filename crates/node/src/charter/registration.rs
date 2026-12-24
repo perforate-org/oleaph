@@ -10,6 +10,7 @@
 //!   | namespace <id> <name> <operator> | region <operator> <serial>
 //!   | requirements <serial> <cores> <memory GiB> <Mbit/s> <region share>
 //!     <data center share> <margin %> <least turns> <stop turns>
+//!     [<ceiling> [<term>]]
 //!   | listen <node> <serial> <addr> <transport key> <operator>
 //! namespace <id> <name>
 //! leave <namespace id> <operator>
@@ -93,10 +94,11 @@
 //!   and a member is a candidate for replacement once its missed turns
 //!   as leader, over at least `least turns` of them, run past the
 //!   committee's 75th percentile by more than `margin %`, and has
-//!   plainly stopped after `stop turns` missed in a row. A last word, if
-//!   any, is how large a shard grows before its committee splits it, a
-//!   count and a unit such as `128MiB`, which it is unless given. It
-//!   needs a
+//!   plainly stopped after `stop turns` missed in a row. A word after
+//!   those, if any, is how large a shard grows before its committee splits
+//!   it, a count and a unit such as `128MiB`, which it is unless given; and
+//!   one after that how long a committee goes on under the same keys, such
+//!   as `7d`, which it is unless given. It needs a
 //!   quorum of the registry's committee of today, whose `vouch` lines
 //!   sign it, and each set has a greater serial than the one before it.
 //!
@@ -735,9 +737,12 @@ fn chartered(
     if first.committee().key(node).is_none() {
         return Err(Rejection::Stranger(node).into());
     }
-    let since = replica.successions(Epoch::FIRST);
-    let went = Succession::chain(&first, Epoch::FIRST, &since);
-    if went.is_ok_and(|(_, today)| today == replica.vouchers()) {
+    let since = replica.successions(Epoch::FIRST, usize::MAX);
+    let went = since.is_ok_and(|since| {
+        let went = Succession::chain(&first, Epoch::FIRST, &since);
+        went.is_ok_and(|(_, today)| today == replica.vouchers())
+    });
+    if went {
         Ok(credentials.sign(&charter.statement(first.domain())))
     } else {
         Err(Unendorsed::Other(charter.shard()))
@@ -765,12 +770,9 @@ fn declaration(region: &str, datacenter: &str, numbers: [&str; 3]) -> Option<Dec
 /// The `serial`th requirements, from the words after the serial: the
 /// least cores, memory in GiB and bandwidth in Mbit/s, the shares of a
 /// region and a data center, the lapses' margin, least turns and stop,
-/// and, if given, the ceiling a shard splits above.
+/// and, if given, the ceiling a shard splits above and the term of a
+/// committee's keys.
 fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
-    let (words, ceiling) = match words {
-        [words @ .., ceiling] if words.len() == 8 => (words, Some(ceiling.parse().ok()?)),
-        words => (words, None),
-    };
     let [
         cores,
         memory,
@@ -780,6 +782,7 @@ fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
         margin,
         least,
         stop,
+        rest @ ..,
     ] = words
     else {
         return None;
@@ -801,9 +804,13 @@ fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
         datacenter.parse().ok()?,
         lapses,
     );
-    Some(match ceiling {
-        Some(ceiling) => requirements.splitting_above(ceiling),
-        None => requirements,
+    Some(match rest {
+        [] => requirements,
+        [ceiling] => requirements.splitting_above(ceiling.parse().ok()?),
+        [ceiling, term] => requirements
+            .splitting_above(ceiling.parse().ok()?)
+            .renewing_after(term.parse().ok()?),
+        _ => return None,
     })
 }
 
@@ -813,7 +820,7 @@ mod tests {
     use std::sync::OnceLock;
 
     use oleaph_crypto::{DualKey, DualSecret, DualSignature, KeyPurpose, NodeSecret};
-    use oleaph_meta::global::Mutation;
+    use oleaph_meta::global::{Mutation, Term};
     use oleaph_shard::ShardId;
 
     use super::{Registration, RegistrationError, vouch};
@@ -1014,8 +1021,9 @@ mod tests {
             oleaph_shard::Ceiling::BFT,
             "the default ceiling"
         );
+        assert_eq!(set.term(), Term::WEEK, "the default term");
         let splitting = format!(
-            "registry 90\nrequirements 2 16 32 1000 faults 1 50 8 3 16MiB\n{}\n",
+            "registry 90\nrequirements 2 16 32 1000 faults 1 50 8 3 16MiB 12h\n{}\n",
             signed("vouch", 1)
         );
         let Mutation::Require(split) = Registration::parse(&splitting).unwrap().mutation().unwrap()
@@ -1027,11 +1035,14 @@ mod tests {
             16 << 20,
             "16 MiB"
         );
+        assert_eq!(split.requirements().term(), "12h".parse().unwrap());
         for unreadable in [
             "requirements 2 16 32 1000 faults 1 50 8",
             "requirements 2 16 32 1000 faults 1 50 8 3 0MiB",
             "requirements 2 16 32 1000 faults 1 50 8 3 16",
             "requirements 2 16 32 1000 faults 1 50 8 3 4 5",
+            "requirements 2 16 32 1000 faults 1 50 8 3 16MiB 12",
+            "requirements 2 16 32 1000 faults 1 50 8 3 16MiB 12h 1",
             "requirements two 16 32 1000 faults 1 50 8 3",
             "requirements 2 16 32 1000 some 1 50 8 3",
             "requirements 2 16 32 1000 faults 0 50 8 3",

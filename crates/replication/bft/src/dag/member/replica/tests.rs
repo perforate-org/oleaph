@@ -1059,7 +1059,8 @@ fn change(members: &[u64]) -> Change {
 fn the_members_go_on_to_the_change_a_quorum_of_them_seconded() {
     let cluster = Cluster::new();
     let next = change(&[1, 2, 3, 4]);
-    let early = Rejection::Unposted(NodeId::new(1));
+    // One may have lost its key, and no other.
+    let early = Rejection::Unposted(NodeId::new(2));
     assert_eq!(cluster.replica(1).endorse(&next), Err(early));
     assert_eq!(cluster.renewed(&[1, 2, 3, 4]), next, "each its new key");
     // A member consents to the change to the next epoch alone.
@@ -1189,7 +1190,13 @@ fn a_replica_that_awaits_the_state_of_its_shard_applies_no_block_before_it() {
 fn a_replica_shows_how_the_epoch_it_follows_began() {
     let cluster = Cluster::new();
     assert_eq!(cluster.replica(1).vouchers(), vouchers());
-    assert!(cluster.replica(1).successions(Epoch::FIRST).is_empty());
+    assert!(
+        cluster
+            .replica(1)
+            .successions(Epoch::FIRST, 9)
+            .unwrap()
+            .is_empty()
+    );
     let next = cluster.renewed(&[1, 2, 3, 4]);
     for node in [1, 2, 3] {
         cluster
@@ -1204,7 +1211,7 @@ fn a_replica_shows_how_the_epoch_it_follows_began() {
         for node in 1..=4 {
             let replica = cluster.replica(node);
             assert_eq!(replica.epoch(), Epoch::new(1), "{node}");
-            let began = replica.successions(Epoch::FIRST);
+            let began = replica.successions(Epoch::FIRST, 9).unwrap();
             assert_eq!(began.len(), 1, "{node}");
             // One that believes the first committee learns who decides.
             assert_eq!(
@@ -1213,7 +1220,10 @@ fn a_replica_shows_how_the_epoch_it_follows_began() {
                 "{node}"
             );
             assert_ne!(replica.vouchers(), vouchers(), "{node}: another domain");
-            assert!(replica.successions(Epoch::new(1)).is_empty(), "{node}");
+            assert!(
+                replica.successions(Epoch::new(1), 9).unwrap().is_empty(),
+                "{node}"
+            );
         }
     }
 }
@@ -1787,4 +1797,5 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     assert!(replica.attested(Weight::OneHonest).is_some());
 }
 
+mod renew;
 mod split;

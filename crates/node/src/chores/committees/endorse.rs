@@ -14,7 +14,16 @@
 //! it.
 //!
 //! The members go on under other keys in the epoch after, which each posts
-//! through the blocks first.
+//! through the blocks first. One that lost the key it votes with cannot
+//! post any, and goes on under the one it pledged to the registry.
+//!
+//! # Renewing the keys
+//!
+//! When the committee has gone on under the same keys for as long as the
+//! registry's requirements let it, each member endorses the change to the
+//! same members, in the same way. Each tells by its own clock how long ago
+//! the epoch began, so that a shard that is given no command renews its
+//! keys too.
 //!
 //! Every member that decided alike and read the same version of the
 //! registry endorses the same change. One that read another version may
@@ -95,7 +104,8 @@ pub enum Unendorsed {
 }
 
 /// Has this node's replica of `shard` endorse the replacement of a member
-/// that clearly stopped, and returns the change it endorsed.
+/// that clearly stopped, or the same members under other keys when those of
+/// now are due, and returns the change it endorsed.
 ///
 /// It endorses, through the shard's blocks, the change that seats a
 /// standby node in the member's place, if a member stopped and a node
@@ -133,8 +143,7 @@ pub async fn replace(
         }
         own
     };
-    let leading = replica.leading();
-    let Some(change) = standby.change(shard, replica.epoch(), &replica.tracks(), &leading)? else {
+    let Some(change) = standby.change(shard, &replica.course())? else {
         return Ok(None);
     };
     let Some(change) = renewed(replica, &change).await? else {
@@ -161,9 +170,8 @@ async fn renewed(
     change: &Change,
 ) -> Result<Option<Change>, oleaph_consensus::Error> {
     replica.renew(Tenure::Next).await?;
-    let committee = replica.vouchers().committee().clone();
     let renewed = replica.renewed(change);
-    Ok(renewed.filter(|next| next.renews(&committee, replica.epoch()).is_ok()))
+    Ok(renewed.filter(|next| replica.endorse(next).is_ok()))
 }
 
 /// Has this node's replica of `shard` endorse a split of the shard, and

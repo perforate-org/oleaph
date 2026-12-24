@@ -7,6 +7,7 @@
 //! applied.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
@@ -25,8 +26,7 @@ use parking_lot::Mutex;
 use self::desk::Desk;
 use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Waiter};
-use super::Track;
-use super::{Done, Member, Settling, Told};
+use super::{Course, Done, Member, Settling, Told, Track};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Tenure,
@@ -103,7 +103,7 @@ fn refused(rejection: Rejection) -> Error {
 }
 
 /// The failure an order that does not encode is.
-fn unwritten(error: std::io::Error) -> Error {
+fn unwritten(error: io::Error) -> Error {
     Error::Failed(error.into())
 }
 
@@ -415,12 +415,22 @@ impl<H: Host> Replica<H> {
         self.inner.lock().member.leading()
     }
 
+    /// How the epoch the replica follows goes, by its node's clock.
+    #[must_use]
+    pub fn course(&self) -> Course {
+        let now = self.host.now();
+        self.inner.lock().member.course(now)
+    }
+
     /// How each epoch after `epoch` began, as far as the replica knows:
     /// for a client that believes the committee of `epoch` to learn who
-    /// decides now.
-    #[must_use]
-    pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
-        self.inner.lock().member.successions(epoch)
+    /// decides now. It tells `most` of them at the most.
+    ///
+    /// # Errors
+    ///
+    /// As [`Member::successions`].
+    pub fn successions(&self, epoch: Epoch, most: usize) -> io::Result<Vec<Succession>> {
+        self.inner.lock().member.successions(epoch, most)
     }
 
     /// The replica's word, by its node's clock, that it sits in the epoch

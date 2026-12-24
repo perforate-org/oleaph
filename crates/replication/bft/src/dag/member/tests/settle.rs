@@ -60,7 +60,7 @@ fn a_member_that_stopped_before_it_settled_on_where_its_epoch_starts_does_so() {
     let mut table = Table::new();
     table.submit(0, change(1, &[1, 2, 3, 4]));
     table.carry();
-    let ended = table.members[0].eras.since(Epoch::FIRST)[0].clone();
+    let ended = table.members[0].eras.since(Epoch::FIRST, 1).unwrap()[0].clone();
     assert_eq!(
         table.members[0].depot.settled(),
         Some(ended.state().height())
@@ -165,7 +165,13 @@ fn a_member_many_epochs_behind_goes_on_to_the_last_at_once() {
         assert_eq!(table.members[3].epoch(), Epoch::new(3));
         assert_eq!(table.ledger(3), table.ledger(0));
         // It shows another as much as those that went through each.
-        let since = |seat: usize| table.members[seat].eras.since(Epoch::FIRST).len();
+        let since = |seat: usize| {
+            table.members[seat]
+                .eras
+                .since(Epoch::FIRST, usize::MAX)
+                .unwrap()
+                .len()
+        };
         assert_eq!(since(3), 3);
         // It posted no key to vote with there, and follows.
         table.submit(0, put(50, "x", b"1"));

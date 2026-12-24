@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
-use oleaph_bft::dag::{Applied as Said, Track};
+use oleaph_bft::dag::{Applied as Said, Course, Track};
 use oleaph_bft::{
     Change, Committee, Disallowed, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Listed,
     Milestone, Rejection, Setting, Settled, Signatures, Succession, Terms, Time, Vouchers,
@@ -43,6 +43,8 @@ mod fixture;
 mod namespaces;
 #[path = "global/pledges.rs"]
 mod pledges;
+#[path = "global/renewing.rs"]
+mod renewing;
 
 /// The meta shard, which holds every key.
 fn meta_shard() -> Shard {
@@ -994,8 +996,9 @@ fn a_committee_meets_what_the_registry_requires() {
     );
     let domain = domain_of(7, &[11, 41, 42, 43]);
     let handing = |members: &[u64]| handover(7, domain, 1, members, &[11, 41, 42]);
+    // Node 12 stands where node 11 does.
     assert_eq!(
-        meta.make(&handing(&[11, 41, 42, 43])),
+        meta.make(&handing(&[12, 41, 42, 43])),
         refused(&Refusal::Unfit(Shortfall::Region("tokyo".parse().unwrap()))),
         "two in a region, where a committee of 4 tolerates one fault"
     );
@@ -1005,7 +1008,7 @@ fn a_committee_meets_what_the_registry_requires() {
         meta.applied(version + 3)
     );
     assert_eq!(
-        meta.make(&handing(&[11, 41, 42, 43])),
+        meta.make(&handing(&[12, 41, 42, 43])),
         meta.applied(version + 4),
         "two a region"
     );
@@ -1117,6 +1120,12 @@ fn the_meta_shard_stands_as_its_last_change_left_it() {
     );
 }
 
+/// How `epoch` goes, whose members kept up as `tracks` say and which
+/// `leading` lead.
+fn course(epoch: Epoch, tracks: &BTreeMap<NodeId, Track>, leading: &BTreeSet<NodeId>) -> Course {
+    Course::new(epoch, tracks.clone()).led_by(leading.clone())
+}
+
 #[test]
 fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
     let mut meta = Meta::new();
@@ -1151,7 +1160,7 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
     let all: BTreeSet<NodeId> = (1..=14).map(NodeId::new).collect();
     let shard = ShardId::new(7);
     let handed = standby
-        .change(shard, Epoch::FIRST, &tracks(stopped), &all)
+        .change(shard, &course(Epoch::FIRST, &tracks(stopped), &all))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1180,12 +1189,12 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         "the others where the registry has them"
     );
     assert_eq!(
-        standby.change(shard, Epoch::FIRST, &tracks(kept), &all),
+        standby.change(shard, &course(Epoch::FIRST, &tracks(kept), &all)),
         Ok(None),
         "none stopped"
     );
     assert_eq!(
-        kept_here.change(shard, Epoch::FIRST, &tracks(stopped), &all),
+        kept_here.change(shard, &course(Epoch::FIRST, &tracks(stopped), &all)),
         Ok(Some(handed)),
         "alike, read from the registry's own replica"
     );
@@ -1194,17 +1203,20 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         .into_iter()
         .collect();
     assert_eq!(
-        standby.change(ShardId::META, Epoch::FIRST, &first, &all),
+        standby.change(ShardId::META, &course(Epoch::FIRST, &first, &all)),
         Ok(None),
         "the meta shard's first committee is recorded with the first record"
     );
     assert_eq!(
-        standby.change(ShardId::new(8), Epoch::FIRST, &tracks(stopped), &all),
+        standby.change(
+            ShardId::new(8),
+            &course(Epoch::FIRST, &tracks(stopped), &all)
+        ),
         Err(Refusal::Unknown(ShardId::new(8))),
         "no such shard"
     );
     assert_eq!(
-        standby.change(shard, Epoch::new(1), &tracks(stopped), &all),
+        standby.change(shard, &course(Epoch::new(1), &tracks(stopped), &all)),
         Err(Refusal::Behind(shard, Epoch::FIRST)),
         "the registry has not recorded the shard's last change"
     );
@@ -1222,7 +1234,7 @@ fn a_committee_no_node_stands_by_for_goes_on_itself_to_lead_without_who_stopped(
         .collect();
     let founders = change(0, &[1, 2, 3, 4]);
     let again = standby
-        .change(ShardId::META, Epoch::FIRST, &halted, &all)
+        .change(ShardId::META, &course(Epoch::FIRST, &halted, &all))
         .unwrap()
         .unwrap();
     assert_eq!(again.epoch(), Epoch::new(1), "the epoch after");
@@ -1233,7 +1245,7 @@ fn a_committee_no_node_stands_by_for_goes_on_itself_to_lead_without_who_stopped(
     );
     let others: BTreeSet<NodeId> = [1, 3, 4].map(NodeId::new).into_iter().collect();
     assert_eq!(
-        standby.change(ShardId::META, Epoch::FIRST, &halted, &others),
+        standby.change(ShardId::META, &course(Epoch::FIRST, &halted, &others)),
         Ok(None),
         "it leads no round already"
     );

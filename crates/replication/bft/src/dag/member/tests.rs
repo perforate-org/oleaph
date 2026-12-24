@@ -970,7 +970,7 @@ fn a_change_the_committee_made_ends_its_epoch_and_the_next_goes_on() {
 fn end(table: &Table, members: &[u64], signers: &[u64]) -> Succession {
     let member = &table.members[0];
     let closed = member.closing.iter().map(|own| own.succession().clone());
-    let mut ends = closed.chain(member.eras.since(Epoch::FIRST));
+    let mut ends = closed.chain(member.eras.since(Epoch::FIRST, usize::MAX).unwrap());
     let state = ends.next().unwrap().state();
     closed_at(state, vouchers().domain(), 1, (members, signers))
 }
@@ -1295,10 +1295,10 @@ fn a_member_an_epoch_behind_takes_the_state_its_epoch_ended_with() {
     table.restart(0, |_| unwritten());
     let change = Message::Succeeded(Box::new(end(&table, &[1, 2, 3, 4], &[1, 2, 3])));
     let member = &mut table.members[0];
-    let shown = member.ended(Epoch::FIRST);
+    let shown = member.ended(Epoch::FIRST).unwrap();
     assert_eq!(shown.first(), Some(&change));
-    assert!(member.ended(Epoch::new(1)).is_empty(), "abreast");
-    assert!(member.ended(Epoch::new(2)).is_empty(), "ahead");
+    assert!(member.ended(Epoch::new(1)).unwrap().is_empty(), "abreast");
+    assert!(member.ended(Epoch::new(2)).unwrap().is_empty(), "ahead");
 }
 
 #[test]

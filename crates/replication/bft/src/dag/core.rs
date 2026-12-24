@@ -772,6 +772,12 @@ impl Core {
         self.config.rota.members()
     }
 
+    /// When its epoch began, as [`Ledger::since`] tells it.
+    #[must_use]
+    pub fn opened(&self) -> Option<Time> {
+        self.ledger.since()
+    }
+
     /// Starts where `base` has the ledger: the slots up to its own are
     /// decided, and the blocks it names committed.
     fn found(&mut self, base: Base) {

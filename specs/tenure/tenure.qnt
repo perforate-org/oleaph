@@ -12,7 +12,12 @@
 /// - Each member draws the key of the next epoch at random and posts it in
 ///   the shard's blocks, or in the registry if it does not sit in the
 ///   committee yet. The change names the key of each seat. A member that
-///   posted none carries its key over, but at most `f` seats do.
+///   posted none carries its key over, but at most `f` seats do. One that
+///   lost its key posts its next in the registry too; those seats and the
+///   ones that carry theirs over are at most `f` together in the code.
+/// - A committee hands over to itself in this way now and then, as the
+///   registry's requirements say, so that whoever is to gather more than
+///   `f` keys of one epoch has only so long to. Time alone erases no key.
 /// - The committee of a shard that a division makes has keys drawn for that
 ///   shard: its line starts afresh, as `init` does.
 /// - A committee may consent to several changes and makes one of them. Its

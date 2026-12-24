@@ -65,8 +65,8 @@ use self::ahead::Ahead;
 pub use self::attesting::Attesting;
 pub use self::consents::Consent;
 use self::consents::Consents;
+pub use self::eras::{Course, OWN_TURNS, Track};
 use self::eras::{Eras, Tracks};
-pub use self::eras::{OWN_TURNS, Track};
 pub use self::keyring::{Keyring, Voter};
 pub use self::replica::{Host, Replica, Txn};
 
@@ -563,11 +563,23 @@ impl Member {
         self.core.leading().collect()
     }
 
-    /// How each epoch after `epoch` began, in order, as far as the
-    /// member knows.
+    /// How its epoch goes at `now`.
     #[must_use]
-    pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
-        self.eras.since(epoch)
+    pub fn course(&self, now: Time) -> Course {
+        let since = self.core.opened().unwrap_or(now);
+        Course::new(self.epoch(), self.tracks().clone())
+            .led_by(self.leading())
+            .lasting(Duration::from_nanos(now.get().saturating_sub(since.get())))
+    }
+
+    /// How each epoch after `epoch` began, in order, as far as the
+    /// member knows, `most` of them at the most.
+    ///
+    /// # Errors
+    ///
+    /// When what it wrote down of them cannot be read.
+    pub fn successions(&self, epoch: Epoch, most: usize) -> io::Result<Vec<Succession>> {
+        self.eras.since(epoch, most)
     }
 
     /// Its word that it sits in the epoch it follows, said at most a
@@ -763,8 +775,8 @@ impl Member {
             // It does nothing more, but shows who decides now, and hands
             // over the state it left them with: none of them may have it.
             let shown = match told {
-                Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)),
-                Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)),
+                Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)?),
+                Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)?),
                 Told::Heard(from, Message::Awaits) => (from, self.shown.iter().cloned().collect()),
                 Told::Heard(from, Message::Part(height, part)) => {
                     (from, self.part(height, part).into_iter().collect())
@@ -852,7 +864,7 @@ impl Member {
                 done.sends.extend(state.map(|state| (from, state)));
             }
             Told::Heard(from, Message::Sits(epoch)) => {
-                done.shows((from, self.ended(epoch)));
+                done.shows((from, self.ended(epoch)?));
             }
             Told::Heard(from, Message::Succeeded(succession)) => {
                 self.learn(from, &succession, &mut done)?;
@@ -918,7 +930,7 @@ impl Member {
         done: &mut Done,
     ) -> oleaph_wal::Result<()> {
         if succession.epoch() == self.epoch() {
-            done.shows((from, self.whole(succession)));
+            done.shows((from, self.whole(succession)?));
             return Ok(());
         }
         let Some(closing) = &mut self.closing else {
@@ -942,12 +954,16 @@ impl Member {
     /// What shows one that brought `told`, how this member's epoch began,
     /// the whole of it, if that has fewer closings than the member knows
     /// of.
-    fn whole(&self, told: &Succession) -> Vec<Message> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Member::successions`].
+    fn whole(&self, told: &Succession) -> io::Result<Vec<Message>> {
         let known = self.handover.as_ref().map(Handover::succession);
         let known = known.filter(|known| known.epoch() == told.epoch() && told.fewer(known));
         let before = known.and_then(|known| known.epoch().get().checked_sub(1));
         let before = before.map(Epoch::new);
-        before.map(|before| self.ended(before)).unwrap_or_default()
+        before.map_or(Ok(Vec::new()), |before| self.ended(before))
     }
 
     /// Closes the epoch the member sits in, which `change` ended at the
@@ -1006,19 +1022,24 @@ impl Member {
     /// one before this member's: how it did, and each after it, a few at a
     /// time, and what shows the state this member settled on. If it is this
     /// member's own, and the member closed it, who did.
-    fn ended(&self, epoch: Epoch) -> Vec<Message> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Member::successions`].
+    fn ended(&self, epoch: Epoch) -> io::Result<Vec<Message>> {
         if let Some(closing) = self.closing.iter().find(|_| epoch == self.config.epoch()) {
             let shown = closing.succession().clone();
-            return vec![Message::Succeeded(Box::new(shown))];
+            return Ok(vec![Message::Succeeded(Box::new(shown))]);
         }
-        let since = self.eras.since(epoch);
-        let began = since.last().map(Succession::state);
+        let since = self.eras.since(epoch, ERAS_AT_ONCE)?;
+        let began = self.handover.as_ref().filter(|_| !since.is_empty());
+        let began = began.map(|began| began.succession().state());
         let settled = self.depot.settled();
         let later = began.is_some_and(|began| Some(began.height()) < settled);
         let state = self.shown.iter().filter(|_| later).cloned();
-        let eras = since.into_iter().take(ERAS_AT_ONCE);
+        let eras = since.into_iter();
         let eras = eras.map(|era| Message::Succeeded(Box::new(era)));
-        eras.chain(state).collect()
+        Ok(eras.chain(state).collect())
     }
 
     /// Learns that its node's clock reads `now`.
@@ -1169,7 +1190,7 @@ impl Member {
             return Ok(());
         }
         for era in between {
-            self.eras.entered(era.clone())?;
+            self.eras.entered(era)?;
         }
         self.enter(handover, (&start, taken.shown()), done)?;
         // What the committee consented to up to the state.
@@ -1421,7 +1442,7 @@ impl Member {
         (base, shown): (&Base, &Message),
         done: &mut Done,
     ) -> oleaph_wal::Result<()> {
-        self.eras.entered(handover.succession())?;
+        self.eras.entered(&handover.succession())?;
         let known = handover.key(self.config.node());
         let key = self.keyring.enter(handover.epoch(), known)?;
         self.config = handover.seat(self.config.clone(), key);

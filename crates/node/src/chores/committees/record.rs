@@ -60,6 +60,10 @@ pub(super) enum Unrecorded {
     Failed(#[from] oleaph_consensus::Error),
 }
 
+/// How many changes of one shard a round records at the most: the next goes
+/// on.
+const AT_ONCE: usize = 64;
+
 /// Has this node's replica of `registry` record the committee changes of
 /// every shard the registry records past the epoch it records them in,
 /// and returns each shard and the change's epoch it recorded.
@@ -92,7 +96,7 @@ pub(super) async fn record(
     for (shard, standing) in shards {
         let own = committees
             .get(&shard)
-            .map(|kept| kept.successions(standing.epoch()))
+            .and_then(|kept| kept.successions(standing.epoch(), AT_ONCE).ok())
             .filter(|own| Succession::chain(standing.vouchers(), standing.epoch(), own).is_ok());
         let successions = match own {
             Some(own) => own,

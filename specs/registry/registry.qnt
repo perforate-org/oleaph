@@ -35,8 +35,10 @@
 ///   least a member runs on, and how many members may share a data
 ///   center. A quorum of s0's committee sets the requirements, each set
 ///   with a greater serial than the one before it; a set binds the
-///   committees seated after it. Regions follow the rule data centers
-///   do, so the model leaves them out.
+///   committees seated after it. The same members go on under other keys
+///   whatever a set says since: their shard has made that change, and the
+///   registry would never follow it past one it refused. Regions follow
+///   the rule data centers do, so the model leaves them out.
 /// - A charter names its shard's id, which the registry hands out once,
 ///   and the name of the namespace the shard keeps, which the registry
 ///   hands out once among every namespace's, crash fault tolerant ones
@@ -54,7 +56,8 @@
 ///   (`specs/tenure/tenure.qnt`). It pledges a key once, and a committee
 ///   that seats the node takes the pledge up, so that a key seats it once.
 ///   The keys members sit under after that are their shard's matter, and
-///   left out. In the code a committee may seat the node under a pledge the
+///   left out, but for those of members that lost theirs: a change seats
+///   them `anew`, under what they pledged. In the code a committee may seat the node under a pledge the
 ///   node has followed by another since, as the registry records the change
 ///   after the shard made it.
 /// - A shard's committee splits the span of the namespace its shard
@@ -160,7 +163,7 @@ module registry {
   /// its committee says it applied (`AnchorCertificate`).
   type Mutation =
     | Charter({ shard: int, members: Set[str], name: str })
-    | Change({ shard: int, epoch: int, members: Set[str] })
+    | Change({ shard: int, epoch: int, members: Set[str], anew: Set[str] })
     | Mix({ shard: int, namespace: str })
     | Feed({ shard: int, namespace: str, operator: str, start: int })
     | Unfeed({ shard: int, namespace: str, operator: str })
@@ -295,6 +298,10 @@ module registry {
   pure def arrivals(r: Registry, s: int, members: Set[str]): Set[str] =
     members.exclude(r.committees.get(s))
 
+  /// Whom change `c` seats under the key they pledged.
+  pure def pledging(r: Registry, shard: int, members: Set[str], anew: Set[str]): Set[str] =
+    arrivals(r, shard, members).union(anew)
+
   /// Whether `m` may be recorded on `r`, the registry now, signed by
   /// `signers`: the checks of the registry's state machine.
   pure def admits(r: Registry, m: Mutation, signers: Set[str]): bool = match m {
@@ -305,8 +312,9 @@ module registry {
         and quorumOf(r.committees.get(0), signers) and c.members.subseteq(signers)
     | Change(c) =>
       r.committees.keys().contains(c.shard) and c.epoch == r.epochs.get(c.shard) + 1
-        and c.epoch <= MaxEpoch and fit(c.members) and meets(r.requirements, c.members)
-        and arrivals(r, c.shard, c.members).forall(n => r.pledge.get(n) > 0)
+        and c.epoch <= MaxEpoch and fit(c.members) and c.anew.subseteq(c.members)
+        and (c.members == r.committees.get(c.shard) or meets(r.requirements, c.members))
+        and pledging(r, c.shard, c.members, c.anew).forall(n => r.pledge.get(n) > 0)
         and quorumOf(r.committees.get(c.shard), signers)
     | Mix(x) =>
       r.committees.keys().contains(x.shard) and x.shard != 0
@@ -363,7 +371,7 @@ module registry {
         gens: r.gens.put(c.shard, 0),
       }
     | Change(c) =>
-      val came = arrivals(r, c.shard, c.members)
+      val came = pledging(r, c.shard, c.members, c.anew)
       {
         ...r,
         committees: r.committees.put(c.shard, c.members),
@@ -461,11 +469,14 @@ module registry {
   /// crash fault tolerant namespace has.
   pure val Names: Set[str] = Set("ledger").union(Namespaces.keys())
 
+  /// Members that may lose the key they vote with.
+  pure val Losers: Set[str] = Set("b1")
+
   /// The mutations a principal may consent to, or a submitter send.
   pure val Mutations: Set[Mutation] =
     tuples(Shards, Seats, Names).map(t => Charter({ shard: t._1, members: t._2, name: t._3 }))
-      .union(tuples(0.to(MaxShards), 1.to(MaxEpoch), Seats).map(t =>
-        Change({ shard: t._1, epoch: t._2, members: t._3 })))
+      .union(tuples(0.to(MaxShards), 1.to(MaxEpoch), Seats, Set(Set(), Losers)).map(t =>
+        Change({ shard: t._1, epoch: t._2, members: t._3, anew: t._4 })))
       .union(tuples(Shards, Namespaces.keys()).map(t => Mix({ shard: t._1, namespace: t._2 })))
       .union(tuples(Shards, Namespaces.keys(), Operators, Keys).map(t =>
         Feed({ shard: t._1, namespace: t._2, operator: t._3, start: t._4 })))
@@ -742,10 +753,15 @@ module registry {
     | Pledge(_) => Set()
   }
 
-  /// Every committee seated meets what the registry required when it
-  /// was seated.
+  /// Every committee seated meets what the registry required when its
+  /// members were seated.
   val required: bool = log.keys().forall(i =>
-    seatsOf(log.get(i).mutation).forall(members => meets(history.get(i - 1).requirements, members)))
+    val before = history.get(i - 1)
+    seatsOf(log.get(i).mutation).forall(members => or {
+      before.committees.keys().contains(log.get(i).shard)
+        and before.committees.get(log.get(i).shard) == members,
+      meets(before.requirements, members),
+    }))
 
   /// Every committee seats one node of each operator, and each shard's
   /// epochs run on one at a time from 0.
@@ -754,11 +770,12 @@ module registry {
       and now.epochs.get(s)
         == log.keys().filter(v => log.get(v).shard == s and changes(log.get(v).mutation)).size())
 
-  /// The key change `i` seats `node` under, if it was no member before.
+  /// The key change `i` seats `node` under, if it was no member before or
+  /// lost its own.
   def takenUp(i: int, node: str): Set[int] =
     val before = history.get(i - 1)
     match log.get(i).mutation {
-      | Change(c) => if (arrivals(before, c.shard, c.members).contains(node)) Set(before.pledge.get(node)) else Set()
+      | Change(c) => if (pledging(before, c.shard, c.members, c.anew).contains(node)) Set(before.pledge.get(node)) else Set()
       | Charter(_) => Set()
       | Mix(_) => Set()
       | Feed(_) => Set()
@@ -771,7 +788,8 @@ module registry {
       | Pledge(_) => Set()
     }
 
-  /// A committee seats a node that was no member under a key it pledged,
+  /// A committee seats a node that was no member, or lost its key, under
+  /// one it pledged,
   /// and no two do under the same one.
   val seatedOnce: bool = log.keys().forall(i => Nodes.forall(n =>
     takenUp(i, n).forall(k => and {
@@ -900,7 +918,7 @@ module n4f1 {
 
   /// A shard changes its committee with a quorum of today's, one epoch on.
   run changeTest =
-    val handed = Change({ shard: 1, epoch: 1, members: Set("a2", "b1", "c1", "d1") })
+    val handed = Change({ shard: 1, epoch: 1, members: Set("a2", "b1", "c1", "d1"), anew: Set() })
     charterTest
       .then(consent(Set("a1"), handed))
       .then(consent(Set("b1"), handed))
@@ -910,7 +928,7 @@ module n4f1 {
 
   /// Short of a quorum of today's committee, it does not.
   run shortChangeTest =
-    val handed = Change({ shard: 1, epoch: 1, members: Set("d1") })
+    val handed = Change({ shard: 1, epoch: 1, members: Set("d1"), anew: Set() })
     charterTest
       .then(consent(Set("a1"), handed))
       .then(consent(Set("b1"), handed))
@@ -919,7 +937,7 @@ module n4f1 {
 
   /// Two seats of one operator are no committee.
   run oneSeatEachTest =
-    val twice = Change({ shard: 0, epoch: 1, members: Set("a1", "a2", "b1", "c1") })
+    val twice = Change({ shard: 0, epoch: 1, members: Set("a1", "a2", "b1", "c1"), anew: Set() })
     init
       .then(consent(Set("a1"), twice))
       .then(consent(Set("b1"), twice))
@@ -1229,9 +1247,9 @@ module n4f1 {
   /// A committee that seats a node takes its pledge up: another seats it
   /// once it pledged another key.
   run pledgeTest =
-    val seated = Change({ shard: 1, epoch: 1, members: Set("a2", "b1", "c1") })
-    val left = Change({ shard: 1, epoch: 2, members: ledger })
-    val back = Change({ shard: 0, epoch: 1, members: Set("a2", "b1", "c1", "d1") })
+    val seated = Change({ shard: 1, epoch: 1, members: Set("a2", "b1", "c1"), anew: Set() })
+    val left = Change({ shard: 1, epoch: 2, members: ledger, anew: Set() })
+    val back = Change({ shard: 0, epoch: 1, members: Set("a2", "b1", "c1", "d1"), anew: Set() })
     val another = Pledge({ node: "a2", key: 2 })
     charterTest
       .then(consent(ledger, seated))
@@ -1244,13 +1262,25 @@ module n4f1 {
 
   /// Until it does, none seats it.
   run spentPledgeTest =
-    val seated = Change({ shard: 1, epoch: 1, members: Set("a2", "b1", "c1") })
-    val back = Change({ shard: 0, epoch: 1, members: Set("a2", "b1", "c1", "d1") })
+    val seated = Change({ shard: 1, epoch: 1, members: Set("a2", "b1", "c1"), anew: Set() })
+    val back = Change({ shard: 0, epoch: 1, members: Set("a2", "b1", "c1", "d1"), anew: Set() })
     charterTest
       .then(consent(ledger, seated))
       .then(record(seated, ledger))
       .then(consent(Set("a1", "b1", "c1"), back))
       .then(record(back, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// A member that lost its key goes on under the one it pledged, which
+  /// seats it once.
+  run anewTest =
+    val anew = Change({ shard: 1, epoch: 1, members: ledger, anew: Set("b1") })
+    val again = Change({ shard: 1, epoch: 2, members: ledger, anew: Set("b1") })
+    charterTest
+      .then(consent(ledger, anew))
+      .then(record(anew, ledger))
+      .then(all { assert(now.pledge.get("b1") == 0), assert(now.pledge.get("a1") == 1), assert(safety), consent(ledger, again) })
+      .then(record(again, ledger))
       .fail()
 
   /// A node pledges a key once, ...
@@ -1280,17 +1310,28 @@ module n4f1 {
 
   /// No epoch is skipped.
   run skippedEpochTest =
-    val skipped = Change({ shard: 1, epoch: 2, members: ledger })
+    val skipped = Change({ shard: 1, epoch: 2, members: ledger, anew: Set() })
     charterTest
       .then(consent(Set("a1", "b1", "c1"), skipped))
       .then(record(skipped, Set("a1", "b1", "c1")))
       .fail()
 
-  /// A quorum of s0's committee sets what members must meet, and a
-  /// committee seated after falls short of it.
+  /// A quorum of s0's committee sets what members must meet. A committee
+  /// seated before goes on under other keys, ...
   run requireTest =
     val strict = Require({ serial: 1, least: 8, share: Any })
-    val handed = Change({ shard: 1, epoch: 1, members: ledger })
+    val handed = Change({ shard: 1, epoch: 1, members: ledger, anew: Set() })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), strict))
+      .then(record(strict, Set("a1", "b1", "c1")))
+      .then(consent(Set("a1", "b1", "c1"), handed))
+      .then(record(handed, Set("a1", "b1", "c1")))
+      .then(all { assert(now.epochs.get(1) == 1), assert(safety), consent(Set("a1"), handed) })
+
+  /// ... and one seated after falls short of it.
+  run requiredChangeTest =
+    val strict = Require({ serial: 1, least: 8, share: Any })
+    val handed = Change({ shard: 1, epoch: 1, members: Set("a2", "b1", "c1"), anew: Set() })
     charterTest
       .then(consent(Set("a1", "b1", "c1"), strict))
       .then(record(strict, Set("a1", "b1", "c1")))
@@ -1330,8 +1371,8 @@ module n4f1 {
   /// seats until it changes.
   run sharedDatacenterTest =
     val apart = Require({ serial: 1, least: 0, share: Faults })
-    val spread = Change({ shard: 0, epoch: 1, members: Set("a2", "b1", "c1", "d1") })
-    val together = Change({ shard: 0, epoch: 2, members: First })
+    val spread = Change({ shard: 0, epoch: 1, members: Set("a2", "b1", "c1", "d1"), anew: Set() })
+    val together = Change({ shard: 0, epoch: 2, members: First, anew: Set() })
     init
       .then(consent(Set("a1", "b1", "c1"), apart))
       .then(record(apart, Set("a1", "b1", "c1")))

@@ -233,7 +233,7 @@ fn a_record_goes_on_through_the_committees_the_shard_had() {
 
     let mut lineage = Lineage::new(vouchers());
     assert!(lineage.has(&vouchers()), "the first epoch's");
-    for succession in table.members[0].successions(Epoch::FIRST) {
+    for succession in table.members[0].successions(Epoch::FIRST, 9).unwrap() {
         lineage.learn(&succession).unwrap();
         lineage.learn(&succession).unwrap();
     }

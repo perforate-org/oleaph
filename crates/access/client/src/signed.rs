@@ -326,7 +326,8 @@ async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u
 /// How each epoch after `epoch` succeeded the one before, as `replica`
 /// knows, and its word that it sits in the last of them.
 fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
-    match Onward::new(replica.successions(epoch), replica.presence()).encode() {
+    let told = Onward::of(|most| replica.successions(epoch, most), replica.presence());
+    match told.and_then(|told| told.encode()) {
         Ok(bytes) => Reply::Successions(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }

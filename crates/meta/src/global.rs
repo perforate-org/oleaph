@@ -72,7 +72,9 @@ pub use self::mutation::{Charter, CharterCertificate, Mutation};
 pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};
 pub use self::registry::{Listings, Refusal, Registry, Side, Standing};
-pub use self::requirement::{BadShare, Requirements, RequirementsCertificate, Share, Shortfall};
+pub use self::requirement::{
+    BadShare, BadTerm, Requirements, RequirementsCertificate, Share, Shortfall, Term,
+};
 pub use self::standby::Standby;
 
 use oleaph_codec::{DecodeError, Reader};

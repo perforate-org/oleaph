@@ -1615,6 +1615,9 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
             && found.contains("; s91 in epoch 0 with members "),
         "{found}"
     );
+    renew_ledger(&mut console, dir.path(), file);
+    let (held, told) = in_ledger(&["get", "a"]);
+    assert!(held && told.starts_with("a = found\n"), "{told}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -1652,7 +1655,7 @@ fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     });
     assert!(followed.contains("follow s90"), "{followed}");
     assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
-    set_ceiling(console, file, (1, "1B"));
+    require_of_shards(console, file, (1, "1B"));
     assert_eq!(
         console.ask("divide 40", 1),
         format!("ok: endorsed splitting s40 at {half}"),
@@ -1673,11 +1676,24 @@ fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     assert!(recorded.contains("\ns91 epoch 0 "), "{recorded}");
 }
 
-/// Has the registry s90 set `ceiling` for its shards, through the
-/// registration `file`, the `serial`th that says so.
-fn set_ceiling(console: &mut Console, file: &str, (serial, ceiling): (u64, &str)) {
-    let requirements =
-        format!("registry 90\nrequirements {serial} 0 0 0 any any 50 8 3 {ceiling}\n");
+/// Has the registry s90 let a committee go on for a second under the same
+/// keys, so that s40, which the node `console` runs alone with its files in
+/// `dir`, goes on under others by itself, again and again.
+fn renew_ledger(console: &mut Console, dir: &Path, file: &str) {
+    let before = std::fs::read(dir.join("votes").join("40")).unwrap();
+    require_of_shards(console, file, (3, "64MiB 1s"));
+    let renewed = |terms: &str| !terms.contains("s40 epoch 0 ");
+    let recorded = awaited(console, "follow", ("registry 90", 3), renewed);
+    assert!(renewed(&recorded), "{recorded}");
+    let after = std::fs::read(dir.join("votes").join("40")).unwrap();
+    assert_ne!(before, after, "the key before is gone");
+}
+
+/// Has the registry s90 require `words` of its shards, a ceiling and, if
+/// they say one, a term, through the registration `file`, the `serial`th
+/// that says so.
+fn require_of_shards(console: &mut Console, file: &str, (serial, words): (u64, &str)) {
+    let requirements = format!("registry 90\nrequirements {serial} 0 0 0 any any 50 8 3 {words}\n");
     std::fs::write(file, &requirements).unwrap();
     let vouch = console.ask(&format!("vouch {file}"), 1);
     std::fs::write(file, format!("{requirements}{vouch}\n")).unwrap();
@@ -1689,7 +1705,7 @@ fn set_ceiling(console: &mut Console, file: &str, (serial, ceiling): (u64, &str)
 /// node `console` runs alone, and then a handover back pass uncarried.
 fn hand_ledger_over(console: &mut Console, file: &str) {
     // So that s91 does not split what it takes.
-    set_ceiling(console, file, (2, "64MiB"));
+    require_of_shards(console, file, (2, "64MiB"));
     assert_eq!(
         console.ask("carry ledger 40", 1),
         "error: s40 is to hand over nothing",
