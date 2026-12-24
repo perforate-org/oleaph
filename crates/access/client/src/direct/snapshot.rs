@@ -14,7 +14,7 @@ use std::ops::RangeInclusive;
 
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
-use oleaph_gql::{Carried, Fragment, Mark, Stretch};
+use oleaph_gql::{Carried, Fragment, Mark, Page, Stretch};
 use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
@@ -434,19 +434,44 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ///
     /// As [`Snapshot::read`].
     pub(super) async fn indexed(&self, stretches: &[Stretch]) -> Result<Entries, Error> {
-        let mut sweeping = Sweeping::of(stretches);
-        let mut looks = vec![Look::Value(Mark::read_key())];
+        self.sweep([Mark::read_key()].into(), Sweeping::of(stretches))
+            .await
+    }
+
+    /// What the shards hold of the indexes where each of `pages` is, in
+    /// their order.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub(super) async fn paged(&self, pages: &[Page]) -> Result<Entries, Error> {
+        let marks = pages.iter().map(|page| Mark::key(page.partition));
+        self.sweep(marks.collect(), Sweeping::paged(pages)).await
+    }
+
+    /// What `sweeping` comes to, and what each of `marks` held.
+    async fn sweep(
+        &self,
+        marks: BTreeSet<Vec<u8>>,
+        mut sweeping: Sweeping,
+    ) -> Result<Entries, Error> {
+        let mut looks: Vec<_> = marks.iter().cloned().map(Look::Value).collect();
         looks.extend(sweeping.looks());
-        let mut sights = self.look(looks).await?.into_iter();
-        let Some(Sight::Value(mark)) = sights.next() else {
-            return Err(unfit());
-        };
-        sweeping.note(sights).ok_or_else(unfit)?;
+        let mut sights = self.look(looks).await?;
+        let swept = sights.split_off(marks.len().min(sights.len()));
+        let held = marks.into_iter().zip(sights).map(|(key, sight)| {
+            let Sight::Value(mark) = sight else {
+                return Err(unfit());
+            };
+            Ok((key, mark))
+        });
+        let held = held.collect::<Result<_, _>>()?;
+        sweeping.note(swept.into_iter()).ok_or_else(unfit)?;
         while !sweeping.is_done() {
             let more = self.look(sweeping.looks()).await?;
             sweeping.note(more.into_iter()).ok_or_else(unfit)?;
         }
-        Ok(sweeping.finish(mark))
+        Ok(sweeping.finish(held))
     }
 
     /// What each of `looks` finds, in their order.

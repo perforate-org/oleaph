@@ -4,6 +4,7 @@ use std::error::Error;
 use std::future::Future;
 
 use lara_graph::NodeLabel;
+use oleaph_codec::Way;
 use oleaph_data::{Beside, NodeId, edge_record_key};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
@@ -70,6 +71,32 @@ pub struct Listing {
     pub entries: Vec<Vec<(Vec<u8>, Vec<u8>)>>,
 }
 
+/// A page of the entries that an index has beside the vertices of a
+/// partition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "it says all that tells it")]
+pub struct Page {
+    /// The partition.
+    pub partition: Vgp,
+    /// Where they lie, all of it in the partition's slot.
+    pub stretch: Stretch,
+    /// From which end on.
+    pub way: Way,
+    /// How many there are at most.
+    pub most: u32,
+}
+
+/// What a graph has where a [`Page`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "a graph says both")]
+pub struct Paged {
+    /// What [`Mark::key`] of the partition holds.
+    pub mark: Mark,
+    /// The entries, their keys and what they keep, the way round that was
+    /// asked for. Fewer than asked for are all there are.
+    pub entries: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
 /// A graph as of one moment, and the keys beside it, however they are
 /// read.
 ///
@@ -102,6 +129,10 @@ pub trait Graph: Sync {
         &self,
         stretches: &[Stretch],
     ) -> impl Future<Output = Result<Listing, Self::Error>> + Send;
+
+    /// What it has where each of `pages` is, in their order.
+    fn paged(&self, pages: &[Page])
+    -> impl Future<Output = Result<Vec<Paged>, Self::Error>> + Send;
 }
 
 #[cfg(test)]

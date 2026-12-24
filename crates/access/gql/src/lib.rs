@@ -47,6 +47,6 @@ pub use run::Broken;
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
 pub use run::fill::{fill, fill_edges, numbered_edges};
-pub use run::graph::{Graph, Listing, RecordOf};
+pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
 pub use spread::fragment::{Apart, Carried, Fragment, Going, Stage};

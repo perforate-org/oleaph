@@ -1,32 +1,54 @@
 //! What the shards hold of the indexes, as a query asked for it.
 
-use oleaph_gql::{Listing, Mark, Stretch};
+use std::collections::BTreeMap;
+
+use oleaph_codec::Way;
+use oleaph_gql::{Listing, Mark, Page, Paged, Stretch};
 use oleaph_storage::{End, KeyValue, Span};
 
 use crate::remote::{Look, Sight, Sweep};
 use crate::shards::Error;
 
-/// All entries of a span that one shard held.
+/// All entries of a span that one shard held, the way round they were read.
 pub(super) type Piece = (Span, Vec<KeyValue>);
+
+/// What the keys of marks held.
+pub(super) type Marks = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 /// The entries in some stretches, by what the shards were asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Entries {
-    /// What the key of the mark that a query reads held.
-    mark: Option<Vec<u8>>,
-    /// The pieces of each stretch, in key order.
+    marks: Marks,
+    /// The pieces of each stretch, one after another.
     stretches: Vec<Vec<Piece>>,
 }
 
 impl Entries {
-    /// Those of `stretches`, beside `mark`.
-    pub(super) const fn new(mark: Option<Vec<u8>>, stretches: Vec<Vec<Piece>>) -> Self {
-        Self { mark, stretches }
+    /// Those of `stretches`, beside `marks`.
+    pub(super) const fn new(marks: Marks, stretches: Vec<Vec<Piece>>) -> Self {
+        Self { marks, stretches }
+    }
+
+    /// The keys of the marks that were read.
+    pub(super) fn marks(&self) -> impl Iterator<Item = &Vec<u8>> {
+        self.marks.keys()
     }
 
     /// What was read: all pieces.
     pub(super) fn pieces(&self) -> impl Iterator<Item = &Piece> {
         self.stretches.iter().flatten()
+    }
+
+    /// The mark that `key` held.
+    fn mark(&self, key: &[u8]) -> Result<Mark, Error> {
+        let mark = Mark::decode(self.marks.get(key).and_then(Option::as_deref));
+        mark.map_err(|error| Error::Failed(error.to_string()))
+    }
+
+    /// The entries of each stretch.
+    fn whole(self) -> impl Iterator<Item = Vec<KeyValue>> {
+        let whole = |pieces: Vec<Piece>| pieces.into_iter().flat_map(|(_, held)| held).collect();
+        self.stretches.into_iter().map(whole)
     }
 
     /// As a query reads them.
@@ -35,13 +57,38 @@ impl Entries {
     ///
     /// [`Error::Failed`] when the mark is none.
     pub(super) fn listing(self) -> Result<Listing, Error> {
-        let mark = Mark::decode(self.mark.as_deref());
-        let whole = |pieces: Vec<Piece>| pieces.into_iter().flat_map(|(_, held)| held).collect();
         Ok(Listing {
-            mark: mark.map_err(|error| Error::Failed(error.to_string()))?,
-            entries: self.stretches.into_iter().map(whole).collect(),
+            mark: self.mark(&Mark::read_key())?,
+            entries: self.whole().collect(),
         })
     }
+
+    /// As a query reads `pages`, which it asked for.
+    ///
+    /// # Errors
+    ///
+    /// As [`Entries::listing`].
+    pub(super) fn paged(self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
+        let marks = pages
+            .iter()
+            .map(|page| self.mark(&Mark::key(page.partition)));
+        let marks: Vec<_> = marks.collect::<Result<_, _>>()?;
+        let found = marks.into_iter().zip(self.whole());
+        Ok(found
+            .map(|(mark, entries)| Paged { mark, entries })
+            .collect())
+    }
+}
+
+/// The rest of a stretch.
+#[derive(Debug, Clone)]
+struct Unread {
+    /// Which it is.
+    place: usize,
+    span: Span,
+    way: Way,
+    /// How many more entries are wanted.
+    most: u32,
 }
 
 /// Stretches on their way to being read, a part after another and all of
@@ -49,21 +96,44 @@ impl Entries {
 #[derive(Debug)]
 pub(super) struct Sweeping {
     read: Vec<Vec<Piece>>,
-    /// The rest of those that have one, each with its place.
-    unread: Vec<(usize, Span)>,
+    /// The rest of those that have one.
+    unread: Vec<Unread>,
 }
 
 impl Sweeping {
-    /// The start of reading `stretches`. Nothing is read of one that is
-    /// empty.
+    /// The start of reading `stretches`, from the start of each on.
     pub(super) fn of(stretches: &[Stretch]) -> Self {
-        let spans = stretches.iter().enumerate().filter_map(|(place, stretch)| {
-            let end = End::Before(stretch.end.clone());
-            Some((place, Span::new(stretch.start.clone(), end)?))
-        });
+        Self::begun(stretches.iter().map(|stretch| (stretch, Way::Up, u32::MAX)))
+    }
+
+    /// The start of reading `pages`.
+    pub(super) fn paged(pages: &[Page]) -> Self {
+        Self::begun(
+            pages
+                .iter()
+                .map(|page| (&page.stretch, page.way, page.most)),
+        )
+    }
+
+    /// The start of reading `wanted`: so many of a stretch at most, from one
+    /// end on. Nothing is read of one that is empty.
+    fn begun<'w>(wanted: impl ExactSizeIterator<Item = (&'w Stretch, Way, u32)>) -> Self {
+        let read = vec![Vec::new(); wanted.len()];
+        let unread = wanted
+            .enumerate()
+            .filter_map(|(place, (stretch, way, most))| {
+                let end = End::Before(stretch.end.clone());
+                let span = Span::new(stretch.start.clone(), end)?;
+                (most > 0).then_some(Unread {
+                    place,
+                    span,
+                    way,
+                    most,
+                })
+            });
         Self {
-            read: vec![Vec::new(); stretches.len()],
-            unread: spans.collect(),
+            unread: unread.collect(),
+            read,
         }
     }
 
@@ -75,10 +145,11 @@ impl Sweeping {
     /// What reads the next part of each that is not read.
     pub(super) fn looks(&self) -> Vec<Look> {
         let beside = self.unread.len();
-        let spans = self.unread.iter().map(|(_, span)| span.clone());
-        spans
-            .map(|span| Look::Sweep(Sweep::new(span, beside)))
-            .collect()
+        let looks = self.unread.iter().map(|unread| {
+            let sweep = Sweep::new(unread.span.clone(), beside);
+            Look::Sweep(sweep.first(unread.way, unread.most))
+        });
+        looks.collect()
     }
 
     /// Notes what the [`Sweeping::looks`] found; `None` when it is no answer
@@ -88,19 +159,26 @@ impl Sweeping {
         if asked.len() != sights.len() {
             return None;
         }
-        for ((place, span), sight) in asked.into_iter().zip(sights) {
+        for (mut unread, sight) in asked.into_iter().zip(sights) {
             let Sight::Swept(swept) = sight else {
                 return None;
             };
-            let (span, held, rest) = swept.of(span)?;
-            self.read.get_mut(place)?.push((span, held));
-            self.unread.extend(rest.map(|rest| (place, rest)));
+            let (span, held, rest) = swept.of(unread.span, unread.way)?;
+            let most = unread.most.checked_sub(u32::try_from(held.len()).ok()?)?;
+            self.read.get_mut(unread.place)?.push((span, held));
+            if let Some(rest) = rest
+                && most > 0
+            {
+                unread.span = rest;
+                unread.most = most;
+                self.unread.push(unread);
+            }
         }
         Some(())
     }
 
-    /// What was read, beside `mark`.
-    pub(super) fn finish(self, mark: Option<Vec<u8>>) -> Entries {
-        Entries::new(mark, self.read)
+    /// What was read, beside `marks`.
+    pub(super) fn finish(self, marks: Marks) -> Entries {
+        Entries::new(marks, self.read)
     }
 }

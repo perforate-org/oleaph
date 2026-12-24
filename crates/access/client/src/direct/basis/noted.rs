@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_gql::{Mark, RecordOf};
+use oleaph_gql::RecordOf;
 use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Roster, Sightings};
 use oleaph_storage::Span;
 
@@ -65,9 +65,9 @@ impl Noted {
         Ok(())
     }
 
-    /// Notes that the indexes held `entries`, and the mark beside them.
+    /// Notes that the indexes held `entries`, and the marks beside them.
     pub(super) fn entries(&mut self, entries: &Entries) -> Result<(), Error> {
-        let _again = self.keys.insert(Mark::read_key());
+        self.keys.extend(entries.marks().cloned());
         for (span, held) in entries.pieces() {
             self.count(held.len().saturating_add(1))?;
             self.spans.push(span.clone());
@@ -100,10 +100,11 @@ impl Noted {
 #[cfg(test)]
 mod tests {
     use lara_graph::NodeId;
+    use oleaph_gql::Mark;
     use oleaph_graph::{Found, GlobalVertexId, GraphRead, Roster, Sightings, Vgp};
     use oleaph_storage::{End, Span};
 
-    use super::{Entries, MOST, Mark, Noted, Read, RecordOf};
+    use super::{Entries, MOST, Noted, Read, RecordOf};
     use crate::shards::Error;
 
     fn vertex(node: u32) -> GlobalVertexId {
@@ -123,7 +124,10 @@ mod tests {
             vec![vertex(1)],
         );
         let span = Span::new("a", End::Unbounded).unwrap();
-        let entries = Entries::new(None, vec![vec![(span.clone(), Vec::new())]]);
+        let entries = Entries::new(
+            [(Mark::read_key(), None)].into(),
+            vec![vec![(span.clone(), Vec::new())]],
+        );
         for _ in 0..2 {
             noted
                 .reads(vec![read], &[Ok(Found::Labels(vec![]))])
@@ -149,7 +153,7 @@ mod tests {
         noted.lists(&[]).unwrap();
         assert_eq!(noted.records(&[record(0)]), Err(Error::Overread));
         let span = Span::new("a", End::Unbounded).unwrap();
-        let entries = Entries::new(None, vec![vec![(span, Vec::new())]]);
+        let entries = Entries::new([].into(), vec![vec![(span, Vec::new())]]);
         assert_eq!(noted.entries(&entries), Err(Error::Overread));
     }
 }

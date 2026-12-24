@@ -4,6 +4,7 @@ use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 
+use oleaph_codec::Way;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::Registry;
@@ -59,10 +60,13 @@ fn look() -> impl Strategy<Value = Look> {
             [vertex(vgp, node), vertex(vgp, 0)],
             step
         ))),
-        (bytes(), 0..9_usize).prop_map(|(start, beside)| Look::Sweep(Sweep::new(
-            Span::new(start, End::Unbounded).unwrap(),
-            beside
-        ))),
+        (bytes(), 0..9_usize, any::<bool>(), any::<u32>()).prop_map(
+            |(start, beside, is_back, count)| {
+                let sweep = Sweep::new(Span::new(start, End::Unbounded).unwrap(), beside);
+                let way = if is_back { Way::Down } else { Way::Up };
+                Look::Sweep(sweep.first(way, count))
+            }
+        ),
     ]
 }
 

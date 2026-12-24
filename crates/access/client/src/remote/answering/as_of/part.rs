@@ -3,12 +3,13 @@
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
+use oleaph_gql::{Page, Stretch};
 use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, Vgp};
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::group::{holds_partition, holds_partitions};
-use oleaph_storage::{Deadline, Keys, Unsettled, Version};
+use oleaph_storage::{Deadline, End, KeyValue, Keys, Span, Unsettled, Version};
 
-use crate::remote::{Sweep, Swept};
+use crate::remote::{Sweep, Swept, bounds};
 
 /// Why a shard cannot tell what it held.
 #[derive(Debug, thiserror::Error)]
@@ -91,7 +92,25 @@ impl<'s, M: Keys> Part<'s, M> {
         Ok(value.map(Cow::into_owned))
     }
 
-    /// What `sweep` comes to; `None` when the shard does not hold its start.
+    /// The entries where `page` is, all of which the shard holds.
+    pub(super) fn entries(&self, page: &Page) -> Result<Vec<KeyValue>, Unread<M::Error>> {
+        let Stretch { start, end, .. } = &page.stretch;
+        let Some(span) = Span::new(start.clone(), End::Before(end.clone())) else {
+            return Ok(Vec::new());
+        };
+        let most = usize::try_from(page.most).unwrap_or(usize::MAX);
+        let view = self.state.as_of(self.moment)?;
+        let (first, last) = bounds(&span);
+        let entries = view.walk(page.way, first, last).take(most);
+        let entries = entries.map(|entry| {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            Ok((key.into_owned(), value.into_owned()))
+        });
+        entries.collect()
+    }
+
+    /// What `sweep` comes to; `None` when the shard does not hold what it
+    /// begins with.
     pub(super) fn sweep(&self, sweep: &Sweep) -> Result<Option<Swept>, Unread<M::Error>> {
         let view = self.state.as_of(self.moment)?;
         let swept = sweep.among(self.state.shard().keys(), &view);

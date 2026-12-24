@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use oleaph_codec::Way;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, Fault, Fragment, Graph,
-    Listing, Mark, Name, Named, Numbered, Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing,
-    Stretch, Unfit, Value,
+    Listing, Mark, Name, Named, Numbered, Page, Paged, Parsed, Parted, Phase, Query, RecordOf,
+    Seen, Sharing, Stretch, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -425,6 +426,12 @@ impl Graph for Half<'_> {
     async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Apart<Infallible>> {
         Err(Apart::Everywhere)
     }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Apart<Infallible>> {
+        self.holds(pages.iter().map(|page| page.partition))?;
+        let Ok(found) = self.held.paged(pages).await;
+        Ok(found)
+    }
 }
 
 impl Parted for Held {
@@ -495,5 +502,24 @@ impl Graph for Held {
             mark: self.mark,
             entries: entries.collect(),
         })
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
+        let _before = self.looks.fetch_add(pages.len(), Ordering::Relaxed);
+        let found = pages.iter().map(|page| {
+            let Stretch { start, end, .. } = page.stretch.clone();
+            let held = self.entries.range(start..end);
+            let held = held.map(|(key, value)| (key.clone(), value.clone()));
+            let most = usize::try_from(page.most).unwrap();
+            let entries = match page.way {
+                Way::Up => held.take(most).collect(),
+                Way::Down => held.rev().take(most).collect(),
+            };
+            Paged {
+                mark: self.mark,
+                entries,
+            }
+        });
+        Ok(found.collect())
     }
 }

@@ -1,7 +1,7 @@
 //! A namespace's graph as a query reads it.
 
 use lara_graph::NodeLabel;
-use oleaph_gql::{Carried, Fragment, Graph, Listing, Parted, RecordOf, Stretch};
+use oleaph_gql::{Carried, Fragment, Graph, Listing, Page, Paged, Parted, RecordOf, Stretch};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
@@ -48,6 +48,10 @@ impl<S: Shards> Graph for Moment<'_, S> {
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Error> {
         self.0.indexed(stretches).await?.listing()
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
+        self.0.paged(pages).await?.paged(pages)
     }
 }
 
