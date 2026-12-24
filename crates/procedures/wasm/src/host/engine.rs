@@ -5,15 +5,17 @@
 //! `oleaph-procedure`, so that all who run the call again run the same one.
 //! It reads through the session, and with no more than the call may.
 
+mod edit;
+
 use lara_graph::NodeLabel;
 use oleaph_codec::Reader;
-use oleaph_gql::RecordOf;
+use oleaph_gql::{Outline, RecordOf};
 use oleaph_graph::{GlobalVertexId, GraphRead, found};
 use oleaph_storage::{Calling, Unread, group};
 
 use super::graph::{MOST_READ, on, vertex};
 use crate::host::Host;
-use crate::host::oleaph::db::engine;
+use crate::host::oleaph::db::engine::{self, Named};
 use crate::host::oleaph::db::graph::Refusal;
 
 /// What a host call answers, once the session could reach the graph.
@@ -95,5 +97,24 @@ impl engine::Host for Host {
         })
         .await?;
         Ok(listed.into_iter().map(GlobalVertexId::to_bits).collect())
+    }
+
+    async fn learn(&mut self, names: Vec<Named>) -> Result<(), Refusal> {
+        on(self.mailbox(), move |session, call| {
+            edit::learn(session, call, names)
+        })
+        .await
+    }
+
+    async fn change(&mut self, outline: Vec<u8>) -> Result<Vec<u64>, Refusal> {
+        let outline = Outline::decode(&outline).map_err(|_no_outline| Refusal::Declined)?;
+        if outline.len() > MOST_READ {
+            return Err(Refusal::Crowded);
+        }
+        let edits = self.edited();
+        on(self.mailbox(), move |session, call| {
+            edit::change(session, call, (&outline, edits))
+        })
+        .await
     }
 }

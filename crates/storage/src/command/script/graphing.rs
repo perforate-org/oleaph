@@ -206,14 +206,19 @@ impl<'held> Bounded<'held> {
     /// stops where the shard it runs on does not hold them all, as for a
     /// vertex it does not hold.
     pub(super) fn beside(&mut self, keys: &[Vec<u8>]) -> Result<(), Unread> {
-        self.reach(Access::Read, |graph| {
-            let held = |all: &Spans| keys.iter().all(|key| all.contains(key));
-            if graph.keys().is_none_or(held) {
-                Ok(())
-            } else {
-                Err(Abort::Ungraphed)
-            }
-        })
+        self.reach(Access::Read, |graph| held_beside(graph, keys))
+    }
+
+    /// Whether the call may write `keys`, as [`Bounded::beside`] says of
+    /// those it reads.
+    pub(super) fn beside_changed(&mut self, keys: &[Vec<u8>]) -> Result<(), Unread> {
+        self.reach(Access::Write, |graph| held_beside(graph, keys))
+    }
+
+    /// Has the call come to nothing, for `why`, whatever it does yet.
+    pub(super) fn stop(&mut self, why: Abort) -> Unread {
+        let _first = self.stopped.get_or_insert(why);
+        Unread::Ungraphed
     }
 
     /// The vertices that carry `label`, or all.
@@ -249,10 +254,18 @@ impl<'held> Bounded<'held> {
             (None, _) | (Some(Access::Read), Access::Write) => Err(Abort::Ungranted),
             (Some(_), _) => self.stopped.clone().map_or(Ok(()), Err),
         };
-        may.and_then(|()| ask(&mut *self.graph)).map_err(|abort| {
-            let _first = self.stopped.get_or_insert(abort);
-            Unread::Ungraphed
-        })
+        may.and_then(|()| ask(&mut *self.graph))
+            .map_err(|abort| self.stop(abort))
+    }
+}
+
+/// That the shard of `graph` holds all of `keys`, as far as is known there.
+fn held_beside(graph: &(dyn Graphing + Send + '_), keys: &[Vec<u8>]) -> Result<(), Abort> {
+    let held = |all: &Spans| keys.iter().all(|key| all.contains(key));
+    if graph.keys().is_none_or(held) {
+        Ok(())
+    } else {
+        Err(Abort::Ungraphed)
     }
 }
 

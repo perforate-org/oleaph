@@ -42,6 +42,7 @@ use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::command::txn::{KvOp, WriteBatch};
+use crate::group;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Span, Spans};
 use crate::version::Version;
@@ -204,12 +205,15 @@ impl Procedures {
     }
 
     /// Whether `writes` holds a key outside the space of `app` that its
-    /// grants do not open, or a value that charges another app.
+    /// grants do not open, by the key or as one beside the graph, or a value
+    /// that charges another app.
     fn steps_out(&self, app: &AppName, writes: &WriteBatch) -> bool {
         let (space, grants) = (app.space(), self.granted(app));
         writes.ops().iter().any(|op| {
             let key = op.key();
-            let outside = !key.starts_with(&space) && !grants.admits(key, Access::Write);
+            let of_graph = grants.graph() == Some(Access::Write) && group::is_beside_graph(key);
+            let outside =
+                !key.starts_with(&space) && !grants.admits(key, Access::Write) && !of_graph;
             let charges_another = match op {
                 KvOp::Put { value, .. } => {
                     Charge::of(key, value).is_some_and(|charge| charge.app() != app)

@@ -63,6 +63,7 @@ impl OwnChange {
             | Change::AddEdge(_)
             | Change::AddEdgeWithValue { .. }
             | Change::RemoveEdge(_)
+            | Change::RemoveEdgeWithValue { .. }
             | Change::RemoveNode(_) => return None,
         };
         Some(Self {

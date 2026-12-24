@@ -882,3 +882,12 @@ fn causes_are_the_same_by_what_brought_them() {
     assert!(!answer(0).is_of(answer(1)));
     assert!(!answer(0).is_of(message(1, 5)) && !message(1, 5).is_of(answer(0)));
 }
+
+#[test]
+fn a_call_draws_the_same_at_the_moment_it_runs_at() {
+    let draws = |call: Call, now| call.draws(Deadline::new(now)).unwrap();
+    assert_eq!(draws(call(), 1), draws(call(), 1));
+    assert_ne!(draws(call(), 1), draws(call(), 2), "another moment");
+    let other = Call::app(shop(), b"q".to_vec(), Vec::new(), Vec::new());
+    assert_ne!(draws(call(), 1), draws(other, 1), "another call");
+}

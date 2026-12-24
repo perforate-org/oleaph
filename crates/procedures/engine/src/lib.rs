@@ -33,7 +33,7 @@ impl bindings::exports::oleaph::db::gql::Guest for Engine {
     fn query(asked: Vec<u8>) -> Result<Vec<u8>, String> {
         let asked = Statement::decode(&asked).map_err(|error| error.to_string())?;
         let (text, parameters) = asked.query();
-        let answer = gql::read(text, parameters);
+        let answer = gql::write(text, parameters);
         let answer = answer.map_err(|error| error.to_string())?;
         frame::answer(&answer).map_err(|error| error.to_string())
     }

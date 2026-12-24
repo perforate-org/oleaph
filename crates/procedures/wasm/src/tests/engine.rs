@@ -44,12 +44,12 @@ fn asking_of(app: Vec<u8>, queries: &[Vec<u8>]) -> Call {
 }
 
 /// As [`asking_of`], of the app that carries the engine.
-fn asking(queries: &[Vec<u8>]) -> Call {
+pub(super) fn asking(queries: &[Vec<u8>]) -> Call {
     asking_of(app(), queries)
 }
 
 /// What `query` comes to on `state` at `version`.
-fn told(state: &mut ShardState, version: u64, query: Vec<u8>) -> Vec<u8> {
+pub(super) fn told(state: &mut ShardState, version: u64, query: Vec<u8>) -> Vec<u8> {
     let outcome = command(state, version, Command::Call(asking(&[query])));
     let Outcome::Called { reply, .. } = outcome else {
         panic!("{outcome:?}");
@@ -58,7 +58,7 @@ fn told(state: &mut ShardState, version: u64, query: Vec<u8>) -> Vec<u8> {
 }
 
 /// The query that makes `reads`.
-fn reads(reads: &[GraphRead]) -> Vec<u8> {
+pub(super) fn reads(reads: &[GraphRead]) -> Vec<u8> {
     let mut query = b"r".to_vec();
     for read in reads {
         read.encode(&mut query);
@@ -67,14 +67,14 @@ fn reads(reads: &[GraphRead]) -> Vec<u8> {
 }
 
 /// The query that asks for the records of `of`.
-fn records(of: &[(GlobalVertexId, u64)]) -> Vec<u8> {
+pub(super) fn records(of: &[(GlobalVertexId, u64)]) -> Vec<u8> {
     let of = of.iter();
     let of = of.flat_map(|(node, edge)| [node.to_bits().to_le_bytes(), edge.to_le_bytes()]);
     b"v".iter().copied().chain(of.flatten()).collect()
 }
 
 /// A vertex of `labels` more in `state` at each of `versions`.
-fn vertices(
+pub(super) fn vertices(
     state: &mut ShardState,
     versions: std::ops::Range<u64>,
     labels: &[NodeLabel],

@@ -2,6 +2,8 @@
 //! one it carries: `gql-guest/build.sh` in the tests of oleaph-wasm builds
 //! both.
 
+mod edits;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -46,6 +48,13 @@ fn app() -> AppName {
 /// A cluster whose namespace is on two shards and has the app, granted
 /// `grants`.
 async fn cluster(seed: u64, grants: &str) -> Cluster {
+    let cluster = whole(seed, grants).await;
+    assert_eq!(cluster.split(&slot(MIDDLE)).await, Outcome::Acked, "split");
+    cluster
+}
+
+/// As [`cluster`], on one shard.
+async fn whole(seed: u64, grants: &str) -> Cluster {
     let wasm = Wasm::new(Limits::default()).unwrap();
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(wasm));
     let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
@@ -65,7 +74,6 @@ async fn cluster(seed: u64, grants: &str) -> Cluster {
         matches!(granted, Some(Applied::Committed(_))),
         "{granted:?}"
     );
-    assert_eq!(cluster.split(&slot(MIDDLE)).await, Outcome::Acked, "split");
     cluster
 }
 
@@ -79,7 +87,8 @@ fn asked(text: &str, parameters: &BTreeMap<String, Value>) -> Vec<u8> {
     frame
 }
 
-/// What a call of the app's `procedure` that asks `queries` comes to.
+/// What a call of the app's `procedure` that asks `queries`, and only reads,
+/// comes to.
 async fn call(
     cluster: &Cluster,
     procedure: &str,
@@ -149,7 +158,7 @@ fn an_app_is_told_why_a_query_has_no_answer() {
         market(&cluster).await;
         for (text, why) in [
             ("MATCH (a", "expected"),
-            ("INSERT (:Person)", "a change is not supported"),
+            ("INSERT (:Person)", "may not write"),
             ("MATCH (a:Person) RETURN 1 / 0 AS none", "zero"),
         ] {
             for engine in ENGINES {

@@ -2,7 +2,7 @@
 //! of the one it carries, as an app in JavaScript does.
 
 use oleaph_gql::{Statement, frame};
-use oleaph_procedure::{Call, Failed, Procedures, Query};
+use oleaph_procedure::{Call, Failed, Procedures, Update};
 
 mod bindings {
     wit_bindgen::generate!({
@@ -18,22 +18,24 @@ use bindings::oleaph::db::gql as carried;
 struct Guest;
 
 /// What the engine linked here answers to the query of the frame `asked`.
-fn linked(query: &Query<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
+fn linked(update: &mut Update<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
     let asked = Statement::decode(asked).map_err(|error| error.to_string())?;
     let (text, parameters) = asked.query();
-    let answer = query.gql(text, parameters.clone());
+    let answer = update.gql(text, parameters.clone());
     let answer = answer.map_err(|error| error.to_string())?;
     frame::answer(&answer).map_err(|error| error.to_string())
 }
 
 impl Procedures for Guest {
     /// Answers the last of the queries its arguments are, having asked each.
-    fn call(call: Call) -> Result<Vec<u8>, Failed> {
-        let query = call.query();
+    fn call(mut call: Call) -> Result<Vec<u8>, Failed> {
+        let args = call.args().to_vec();
+        let name = call.name().to_owned();
+        let mut update = call.update();
         let mut answer = Err("nothing asked".to_owned());
-        for asked in call.args() {
-            answer = match call.name() {
-                "linked" => linked(&query, asked),
+        for asked in &args {
+            answer = match name.as_str() {
+                "linked" => linked(&mut update, asked),
                 _ => carried::query(asked),
             };
         }

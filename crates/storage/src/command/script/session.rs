@@ -2,15 +2,16 @@
 //! from the answers to those before it, as a script written in another
 //! language does, and the writes count only once it ends well.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use lara_graph::NodeLabel;
 use oleaph_graph::{Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place};
 
 use super::asked::{Asked, Published};
+use super::beside::Beside;
 use super::graphing::{Bounded, Graphing};
-use super::holding::{Held, Holding, Overlay, Unread};
+use super::holding::{Holding, Overlay, Unread};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::body::Access;
@@ -21,9 +22,9 @@ use crate::outcome::{Abort, Answer, Failure};
 /// Keys with their values, in key order.
 type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// What a session leaves: what it wrote, what else it asked for, the keys it
-/// read beside the graph, and why it cannot go on, if it cannot.
-type Ended = (WriteBatch, Asked, BTreeSet<Vec<u8>>, Option<Abort>);
+/// What a session leaves: what it wrote, what else it asked for, what it did
+/// beside the graph, and why it cannot go on, if it cannot.
+type Ended = (WriteBatch, Asked, Beside, Option<Abort>);
 
 /// Operations run at one moment on the keys a [`Holding`] holds.
 ///
@@ -37,8 +38,7 @@ pub struct Session<'held, H: ?Sized> {
     burned: u64,
     /// The graph beside the keys, if there is one.
     graph: Option<Bounded<'held>>,
-    /// The keys read that lie beside the graph.
-    beside: BTreeSet<Vec<u8>>,
+    beside: Beside,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -59,7 +59,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             asked: Asked::nothing(),
             burned: 0,
             graph: None,
-            beside: BTreeSet::new(),
+            beside: Beside::NONE,
         }
     }
 
@@ -142,10 +142,11 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.graphed()?.place(near)
     }
 
-    /// What each of `keys` holds, in their order, as it was before the
-    /// session: keys that the namespace keeps beside its graph, whom the
-    /// call may read as far as it may read the graph. They cost a call
-    /// across shards one wait, as those of [`Session::read_graph_each`] do.
+    /// What each of `keys` holds, in their order, after
+    /// [`Session::write_beside`]: keys that the namespace keeps beside its
+    /// graph, whom the call may read as far as it may read the graph. They
+    /// cost a call across shards one wait, as those of
+    /// [`Session::read_graph_each`] do.
     ///
     /// # Errors
     ///
@@ -155,10 +156,38 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         H::Error: From<Unread>,
     {
         self.graphed()?.beside(keys)?;
-        self.beside.extend(keys.iter().cloned());
-        let value = |held: Option<Held>| held.map(|(value, _lasting)| value);
-        let each = self.keys.beside(keys)?.into_iter();
-        Ok(each.map(value).collect())
+        let held = self.keys.beside(&self.beside.unwritten(keys))?;
+        let held = held.into_iter();
+        let held = held.map(|held| held.map(|(value, _lasting)| value));
+        Ok(self.beside.over(keys, held))
+    }
+
+    /// Has each key of `writes` hold its value, or nothing: keys that the
+    /// namespace keeps beside its graph, whom the call may write as far as
+    /// it may change the graph. They apply with the session's writes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn write_beside(
+        &mut self,
+        writes: impl IntoIterator<Item = (Vec<u8>, Option<Vec<u8>>)>,
+    ) -> Result<(), Unread> {
+        let writes: BTreeMap<_, _> = writes.into_iter().collect();
+        let keys: Vec<_> = writes.keys().cloned().collect();
+        self.graphed()?.beside_changed(&keys)?;
+        self.beside.write(writes);
+        Ok(())
+    }
+
+    /// Has the call come to nothing, for `why`: what it did to the graph so
+    /// far is a part of what it was to do. Whoever interprets it hands the
+    /// error on.
+    pub fn stop(&mut self, why: Abort) -> Unread {
+        match self.graphed() {
+            Ok(graph) => graph.stop(why),
+            Err(unread) => unread,
+        }
     }
 
     fn graphed(&mut self) -> Result<&mut Bounded<'held>, Unread> {

@@ -3,14 +3,17 @@
 //! The engine is linked into the component that asks, so that every replica
 //! runs the same one, and what it does counts against the call's fuel.
 
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_codec::Reader;
-use oleaph_gql::{Answered, Broken, Catalog, Graph, Listing, Mark, Parsed, RecordOf, Stretch};
+use oleaph_gql::{
+    Answered, Broken, Catalog, Changes, Draft, Edit, Graph, Listing, Mark, Named, Outline, Parsed,
+    RecordOf, Stretch, Unnamed,
+};
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
 pub use oleaph_gql::{Answer, Fault, Refused, Unfit, Value};
@@ -26,6 +29,9 @@ pub enum Error {
     /// asks for what is not supported.
     #[error(transparent)]
     Unfit(#[from] Unfit),
+    /// It writes a name that cannot be given a number.
+    #[error(transparent)]
+    Unnamed(#[from] Unnamed),
     /// It came to nothing as it ran.
     #[error("{0}")]
     Broken(#[from] Broken<Refusal>),
@@ -62,13 +68,87 @@ pub fn read(text: &str, parameters: &BTreeMap<String, Value>) -> Result<Answer, 
     Ok(answer)
 }
 
-/// The names of the graph. They are as they were before the call, for as long
-/// as it runs, and an instance runs one call.
-fn names() -> Result<Rc<Catalog>, Refusal> {
-    thread_local! {
-        static NAMES: OnceCell<Rc<Catalog>> = const { OnceCell::new() };
+/// The answer to the query `text`, which may change the graph, for
+/// `parameters`: what [`Update::gql`](crate::Update::gql) asks, as [`read`]
+/// is what [`Query::gql`](crate::Query::gql) does.
+///
+/// # Errors
+///
+/// As [`Update::gql`](crate::Update::gql).
+pub fn write(text: &str, parameters: &BTreeMap<String, Value>) -> Result<Answer, Error> {
+    let parsed = Parsed::of(text)?;
+    let mut catalog = names()?;
+    let edit = match Edit::new(&parsed, &catalog, parameters) {
+        Err(Unfit::Refused(Refused::Unlearned(unlearned))) => {
+            catalog = learn(&catalog, &unlearned)?;
+            Edit::new(&parsed, &catalog, parameters)
+        }
+        edit => edit,
+    }?;
+    let edited = async {
+        let mut edited = edit.run(Draft::of(&Beside, &catalog)).await?;
+        let answered = edited.answer(&catalog).await?;
+        Ok::<_, Broken<Refusal>>((answered, edited.changes()?))
+    };
+    let (answered, changes) = edited.now_or_never().ok_or(Refusal::Declined)??;
+    let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
+    Ok(answer.placed(&change(&changes)?))
+}
+
+/// Has the host make `changes`: the number that each vertex they add has got.
+fn change(changes: &Changes) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Error> {
+    if changes.is_empty() {
+        return Ok(BTreeMap::new());
     }
-    if let Some(names) = NAMES.with(|names| names.get().cloned()) {
+    let mut outline = Vec::new();
+    let encoded = Outline::of(changes).encode(&mut outline);
+    encoded.map_err(|_too_many| Refusal::Crowded)?;
+    let placed = host::change(&outline).map_err(|refusal| {
+        let refusal = Refusal::from(refusal);
+        if refusal == Refusal::Taken {
+            Broken::from(Fault::Taken)
+        } else {
+            Broken::Unread(refusal)
+        }
+    })?;
+    let placed = placed
+        .into_iter()
+        .map(vertex)
+        .collect::<Result<Vec<_>, _>>()?;
+    let added = changes.added.iter().map(|added| added.vertex);
+    Ok(added.zip(placed).collect())
+}
+
+/// The vertex that the host calls `bits`.
+fn vertex(bits: u64) -> Result<GlobalVertexId, Refusal> {
+    GlobalVertexId::from_bits(bits).ok_or(Refusal::Declined)
+}
+
+thread_local! {
+    /// The names of the graph, once the call asked for them: an instance runs
+    /// one call, and none but the call changes them as it runs.
+    static NAMES: RefCell<Option<Rc<Catalog>>> = const { RefCell::new(None) };
+}
+
+/// Gives each of `unlearned` a number, which `catalog` has none for: the names
+/// with them.
+fn learn(catalog: &Catalog, unlearned: &[Named]) -> Result<Rc<Catalog>, Error> {
+    // It says why a name can have none, which the host does not.
+    let _next = catalog.learn(unlearned)?;
+    let wanted = unlearned.iter().map(|named| match named {
+        Named::NodeLabel(name) => Ok(host::Named::NodeLabel(name.to_string())),
+        Named::EdgeLabel(name) => Ok(host::Named::EdgeLabel(name.to_string())),
+        Named::Property(name) => Ok(host::Named::Property(name.to_string())),
+        _ => Err(Refusal::Declined),
+    });
+    host::learn(&wanted.collect::<Result<Vec<_>, _>>()?).map_err(Refusal::from)?;
+    NAMES.with_borrow_mut(|names| *names = None);
+    Ok(names()?)
+}
+
+/// The names of the graph.
+fn names() -> Result<Rc<Catalog>, Refusal> {
+    if let Some(names) = NAMES.with_borrow(Option::clone) {
         return Ok(names);
     }
     let held = host::catalog()?;
@@ -77,7 +157,8 @@ fn names() -> Result<Rc<Catalog>, Refusal> {
         read.map_err(|_malformed| Refusal::Declined)?
             .unwrap_or_default(),
     );
-    Ok(NAMES.with(|names| Rc::clone(names.get_or_init(|| read))))
+    NAMES.with_borrow_mut(|names| *names = Some(Rc::clone(&read)));
+    Ok(read)
 }
 
 /// The namespace's graph, as the host reads it beside the call.
@@ -145,7 +226,6 @@ impl Graph for Beside {
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Refusal> {
         let listed = host::nodes(label.map(NodeLabel::id))?;
-        let vertex = |bits| GlobalVertexId::from_bits(bits).ok_or(Refusal::Declined);
         listed.into_iter().map(vertex).collect()
     }
 

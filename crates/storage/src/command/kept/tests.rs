@@ -437,3 +437,33 @@ fn an_app_writes_no_entry_that_charges_another() {
         Ok(())
     );
 }
+
+#[test]
+fn an_app_writes_beside_the_graph_as_far_as_it_writes_the_graph() {
+    use crate::command::txn::WriteBatch;
+    let shop: AppName = "shop".parse().unwrap();
+    let body = b"an app that writes GQL".to_vec();
+    let mut procedures = Procedures::EMPTY;
+    procedures.install(Install::App {
+        app: shop.clone(),
+        body: body.clone(),
+    });
+    let digest = Digest::component(&body);
+    let mut writes = |grants: &str, key: Vec<u8>| {
+        procedures.install(Install::Grants {
+            app: shop.clone(),
+            grants: grants.parse().unwrap(),
+        });
+        let batch = WriteBatch::new().put(key, "v");
+        procedures.written_by(&shop, digest, (&batch, &EdgeIntents::default()))
+    };
+    assert_eq!(writes("write-graph", crate::group::catalog()), Ok(()));
+    for (grants, key) in [
+        ("read-graph", crate::group::catalog()),
+        ("write:objects/", crate::group::catalog()),
+        ("write-graph", b"objects/b".to_vec()),
+    ] {
+        let written = writes(grants, key);
+        assert_eq!(written, Err(Abort::Ungranted), "{grants}");
+    }
+}

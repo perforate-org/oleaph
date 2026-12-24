@@ -24,7 +24,7 @@ pub(crate) fn is_new(vertex: GlobalVertexId) -> bool {
 }
 
 /// The `nth` vertex a query adds, if it may add so many.
-fn new_vertex(nth: usize) -> Option<GlobalVertexId> {
+pub(super) fn new_vertex(nth: usize) -> Option<GlobalVertexId> {
     let nth = u32::try_from(nth).ok()?;
     Some(GlobalVertexId::new(NEW, NodeId::new(nth)))
 }

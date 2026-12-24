@@ -186,9 +186,7 @@ impl Query<'_> {
     }
 
     /// The answer to the GQL query `text`, whose parameters `$name` are the
-    /// values of `parameters`: with what the call changed before in the graph
-    /// itself, but for the names and the properties a query sets, which it
-    /// sees as they were before the call.
+    /// values of `parameters`: with what the call changed before.
     ///
     /// # Errors
     ///
@@ -283,6 +281,26 @@ impl Update<'_> {
             .__place()
             .add(&map.__map().key(key), by)
             .map_err(Refusal::from)?)
+    }
+
+    /// The answer to the GQL query `text`, as [`Query::gql`] gives it: one
+    /// that may change the graph. The next query sees what it changed, and it
+    /// applies with the call's other writes. One that fails changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`gql::Error`], as [`Query::gql`], notably with [`gql::Fault::Taken`]
+    /// when it gives a node or an edge a value that only one may have, and
+    /// another has.
+    #[cfg(feature = "gql")]
+    pub fn gql<K: Into<String>>(
+        &mut self,
+        text: &str,
+        parameters: impl IntoIterator<Item = (K, gql::Value)>,
+    ) -> Result<gql::Answer, gql::Error> {
+        let parameters = parameters.into_iter();
+        let parameters = parameters.map(|(name, value)| (name.into(), value));
+        gql::write(text, &parameters.collect())
     }
 
     /// The namespace's graph, to read and to change.

@@ -3,12 +3,21 @@
 use std::convert::Infallible;
 use std::ops::Bound;
 
+use lara_graph::NodeLabel;
+use oleaph_graph::{
+    Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place, Refusal, Touched,
+};
+
 use super::{Living, living, put};
 use crate::across::Deadline;
+use crate::command::body::Access;
+use crate::command::script::graphing::{Graphing, Graphless};
+use crate::command::script::holding::{Held, Holding, Unread};
 use crate::command::script::{Bounds, Lives, Op, Session, When};
-use crate::command::txn::KvOp;
+use crate::command::txn::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
-use crate::outcome::{Answer, Failure};
+use crate::outcome::{Abort, Answer, Failure};
+use crate::span::{End, Span, Spans};
 
 fn set(key: &str, value: &str) -> Op {
     Op::Put {
@@ -122,11 +131,7 @@ fn a_run_of_ops_that_fails_undoes_its_own_writes_and_no_others() {
 fn reads_see_writes_and_batches_applied_to_the_session() {
     let mut held = living();
     let mut session = Session::new(Deadline::new(7), &mut held);
-    session.write(
-        crate::command::txn::WriteBatch::new()
-            .put("ab", "w")
-            .delete("b"),
-    );
+    session.write(WriteBatch::new().put("ab", "w").delete("b"));
     let value: Result<_, Infallible> = session.value(b"ab");
     assert_eq!(value, Ok(Some(b"w".to_vec())));
     let expired: Result<_, Infallible> = session.value(b"c");
@@ -167,4 +172,126 @@ fn a_forgotten_session_sees_the_keys_as_it_began() {
     );
     let ops: Vec<KvOp> = session.into_batch().into_ops().collect();
     assert_eq!(ops, [put("n", "2")], "only what ran after is written");
+}
+
+/// The graph of a shard that holds the keys in it, and no vertex.
+struct Bare(Spans);
+
+impl Graphing for Bare {
+    fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
+        Graphless.read(read)
+    }
+
+    fn list(&mut self, _label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+        Ok(Some(Vec::new()))
+    }
+
+    fn make(&mut self, change: Change) -> Result<GraphAnswer, Abort> {
+        Graphless.make(change)
+    }
+
+    fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort> {
+        Graphless.place(near)
+    }
+
+    fn touched(&self) -> &Touched {
+        static NOTHING: Touched = Touched::NONE;
+        &NOTHING
+    }
+
+    fn keys(&self) -> Option<&Spans> {
+        Some(&self.0)
+    }
+}
+
+/// What a session that may do `access` to the graph of a shard that holds the
+/// keys before `m` leaves, when it writes `keys` beside that.
+fn left_beside(access: Option<Access>, keys: &[&str]) -> (Result<(), Unread>, Option<Abort>) {
+    let (mut held, mut graph) = (
+        living(),
+        Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into()),
+    );
+    let session = Session::new(Deadline::new(0), &mut held);
+    let mut session = session.beside(&mut graph, access);
+    let writes = keys.iter().map(|key| (key.as_bytes().to_vec(), None));
+    let written = session.write_beside(writes);
+    let (_batch, _asked, mut beside, stopped) = session.into_parts();
+    let batch = beside.written_with(WriteBatch::new());
+    let is_written = batch.ops().len() == keys.len();
+    assert_eq!(is_written, written.is_ok(), "all of them or none");
+    (written, stopped)
+}
+
+#[test]
+fn keys_beside_the_graph_are_written_by_whom_may_write_it() {
+    let write = Some(Access::Write);
+    assert_eq!(left_beside(write, &["a", "b"]), (Ok(()), None));
+    for (access, keys, why) in [
+        (None, ["a", "b"], Abort::Ungranted),
+        (Some(Access::Read), ["a", "b"], Abort::Ungranted),
+        (write, ["a", "n"], Abort::Ungraphed),
+    ] {
+        let left = left_beside(access, &keys);
+        assert_eq!(left, (Err(Unread::Ungraphed), Some(why)), "{access:?}");
+    }
+}
+
+#[test]
+fn a_session_that_is_stopped_goes_on_with_nothing_of_the_graph() {
+    let (mut held, mut graph) = (living(), Bare(Spans::default()));
+    let mut session = Session::new(Deadline::new(0), &mut held);
+    let refused = || Abort::Graph(Refusal::Absent);
+    assert_eq!(session.stop(refused()), Unread::Ungraphed, "without one");
+    let mut session = session.beside(&mut graph, Some(Access::Write));
+    assert_eq!(session.list_graph(None), Ok(Some(Vec::new())));
+    assert_eq!(session.stop(refused()), Unread::Ungraphed);
+    assert_eq!(session.stop(Abort::Redrawn), Unread::Ungraphed);
+    assert_eq!(session.list_graph(None), Err(Unread::Ungraphed));
+    let (_batch, _asked, _beside, stopped) = session.into_parts();
+    assert_eq!(stopped, Some(refused()), "for the first reason");
+}
+
+/// Keys as those of a map, which fail as those of a shard may.
+struct Fallible(Living);
+
+impl Holding for Fallible {
+    type Error = Unread;
+
+    fn held(&mut self, key: &[u8]) -> Result<Option<Held>, Unread> {
+        let Ok(held) = self.0.held(key);
+        Ok(held)
+    }
+
+    fn keys_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Vec<Vec<u8>>, Unread> {
+        let Ok(keys) = self.0.keys_between(start, end);
+        Ok(keys)
+    }
+}
+
+#[test]
+fn keys_beside_the_graph_are_read_as_the_session_left_them() {
+    let lasting = |key: &str| (key.into(), (key.into(), Lifetime::Lasting));
+    let mut held = Fallible(["a", "b"].map(lasting).into());
+    let mut graph = Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into());
+    let session = Session::new(Deadline::new(0), &mut held);
+    let mut session = session.beside(&mut graph, Some(Access::Write));
+    let keys = ["b", "c", "a"].map(|key| key.as_bytes().to_vec());
+    let [a, b] = ["a", "b"].map(|value| Some(value.as_bytes().to_vec()));
+    let before = vec![b.clone(), None, a];
+    assert_eq!(session.read_beside(&keys), Ok(before));
+    let writes = [
+        (b"a".to_vec(), None),
+        (b"c".to_vec(), Some(b"new".to_vec())),
+    ];
+    assert_eq!(session.write_beside(writes), Ok(()));
+    let after = vec![b, Some(b"new".to_vec()), None];
+    assert_eq!(session.read_beside(&keys), Ok(after));
+    let past = session.read_beside(&[b"a".to_vec(), b"n".to_vec()]);
+    assert_eq!(past, Err(Unread::Ungraphed), "it is not here");
+    let (_batch, _asked, _beside, stopped) = session.into_parts();
+    assert_eq!(stopped, Some(Abort::Ungraphed));
 }

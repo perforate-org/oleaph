@@ -6,12 +6,11 @@
 //! held against.
 
 mod branch;
-mod change;
+pub(crate) mod change;
 pub(crate) mod changed;
 pub(crate) mod eval;
 mod facts;
 pub(crate) mod fault;
-pub(crate) mod fill;
 mod function;
 pub(crate) mod graph;
 pub(crate) mod group;

@@ -20,6 +20,7 @@
 //! it has to read again.
 
 pub(crate) mod asked;
+mod beside;
 pub(crate) mod graphing;
 mod holding;
 pub(crate) mod library;

@@ -722,11 +722,12 @@ fn edges_that_have_properties_are_edited() {
             "-, new; 40, old",
             2,
         ),
-        // One without properties any more is like one that never had any.
+        // One without properties any more is like one that never had any, and
+        // keeps nothing.
         (
             "MATCH (a)-[e:KNOWS {kind: 'new'}]->(b) REMOVE e.kind",
             "-, -; 40, old",
-            2,
+            1,
         ),
         (
             "MATCH (a:Admin)-[e:KNOWS]->(b) FILTER e.kind IS NULL DELETE e",

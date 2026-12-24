@@ -139,6 +139,8 @@ interface graph {
     /// The nodes have more edges than one operation reads, 65536, or removes,
     /// 16384.
     crowded,
+    /// Another node or edge has a value that only one may have.
+    taken,
     /// The graph refused for another reason.
     declined,
   }
@@ -193,9 +195,8 @@ interface graph {
 /// An app goes through an engine, as `oleaph-procedure` has one for GQL, and
 /// not through these: how reads, findings, names and records are written is
 /// the database's own, and an engine is built from the same crates. An app
-/// reads them as far as it is granted the graph. A read sees what the call
-/// changed in the graph before, but for the names and the records, which are
-/// as they were before the call.
+/// reads and changes them as far as it is granted the graph. A read sees what
+/// the call changed before.
 interface engine {
   use graph.{node, refusal};
 
@@ -213,6 +214,22 @@ interface engine {
   /// The nodes that have `label`, or all of them, ascending: `crowded` when
   /// they are more than 65536.
   nodes: func(label: option<u16>) -> result<list<node>, refusal>;
+
+  /// A label of nodes or of edges, or a property, by its name.
+  variant named {
+    node-label(string),
+    edge-label(string),
+    property(string),
+  }
+  /// Gives each of `names` a number that has none: `catalog` tells which.
+  learn: func(names: list<named>) -> result<_, refusal>;
+  /// Changes the graph, its records and its indexes as `outline` says, an
+  /// `Outline` of `oleaph-gql`: the nodes it adds, in its order. The database
+  /// reads what is there now and keeps the indexes itself. A refusal changes
+  /// nothing: `missing` when a node or an edge is not there, `taken`, and
+  /// `crowded` when it says more than 65536 changes or takes that many reads.
+  /// Where the graph has no room for a part of it, the call comes to nothing.
+  change: func(outline: list<u8>) -> result<list<node>, refusal>;
 }
 
 /// GQL over the namespace's graph, as a language that links no engine into

@@ -4,7 +4,9 @@
 //! `c` asks for the names, `r` makes the reads that follow, `v` asks for the
 //! record of the node, and of its edge if it is not all ones, in each 16
 //! bytes that follow, and `n` lists the nodes, of the label that follows if
-//! one does. Anything else asks nothing: how many queries the instance was
+//! one does. `l` gives a number to the name of a label of nodes, or `e` to one
+//! of edges, that follows, and `m` makes the changes of the outline that
+//! follows. Anything else asks nothing: how many queries the instance was
 //! asked, this one included, and the query.
 
 use std::cell::Cell;
@@ -47,6 +49,16 @@ impl exports::oleaph::db::gql::Guest for Engine {
                 let label = (!rest.is_empty()).then(|| number(rest) as u16);
                 host::nodes(label).map(|listed| format!("{listed:?}"))
             }
+            b'l' | b'e' => {
+                let name = String::from_utf8_lossy(rest).into_owned();
+                let named = if *kind == b'l' {
+                    host::Named::NodeLabel(name)
+                } else {
+                    host::Named::EdgeLabel(name)
+                };
+                host::learn(&[named]).map(|()| "learnt".to_owned())
+            }
+            b'm' => host::change(rest).map(|placed| format!("{placed:?}")),
             _ => Ok(format!("{} {}", ASKED.get(), String::from_utf8_lossy(&asked))),
         };
         told.map(String::into_bytes).map_err(|refusal| refusal.name().to_owned())

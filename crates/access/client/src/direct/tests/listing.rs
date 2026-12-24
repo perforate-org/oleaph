@@ -1,10 +1,12 @@
 //! Entries of indexes, read as of a moment and checked as a change commits.
 
+use std::collections::BTreeMap;
+
 use futures_util::FutureExt as _;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
-    Catalog, Changes, Graph as _, Listing, Mark, Name, Named, Phase, Sharing, Sought, Stretch,
-    Value,
+    Catalog, Changes, Draft, Edit, Graph as _, Listing, Mark, Name, Named, Parsed, Phase, Sharing,
+    Sought, Stretch, Value,
 };
 use oleaph_graph::Vgp;
 use oleaph_shard::NamespaceId;
@@ -134,4 +136,22 @@ fn a_change_stands_on_every_entry_that_was_read_and_on_none_besides() {
         halves.put(two.end.clone(), Vec::new());
     };
     assert_changed(&Ok(()), beside, "it was not read");
+}
+
+#[test]
+fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
+    let labels = Named::NodeLabel(Name::new("Person").unwrap());
+    let catalog = Catalog::default().learn([&labels]).unwrap();
+    let parsed = Parsed::of("INSERT (:Person), (:Person)").unwrap();
+    let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
+    let shards = Scripted::default();
+    let graph = Basis::now(&shards, NamespaceId::DEFAULT);
+    let edited = edit.run(Draft::of(&graph, &catalog)).now_or_never();
+    let changes = edited.unwrap().unwrap().changes().unwrap();
+    assert_eq!(changes.added.len(), 2);
+    assert!(shards.calls.lock().is_empty(), "nothing to read so far");
+    let made = graph.commit(&changes, &Tries::default()).now_or_never();
+    assert!(made.unwrap().is_err(), "no shard answers");
+    let asked = format!("{:?}", shards.calls.lock().first());
+    assert!(asked.contains("Room("), "{asked}");
 }

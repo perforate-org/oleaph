@@ -728,7 +728,7 @@ impl Call {
             }
         };
         let burned = session.burned();
-        let (batch, mut asked, beside_graph, stopped) = session.into_parts();
+        let (batch, mut asked, mut by_graph, stopped) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -740,7 +740,7 @@ impl Call {
             .find(|key| !self.declares(key))
             .map(<[u8]>::to_vec);
         let mut writes = match interpreted {
-            Interpreted::Replied(_) => batch,
+            Interpreted::Replied(_) => by_graph.written_with(batch),
             Interpreted::Failed(_) => {
                 asked = Asked::default();
                 WriteBatch::new()
@@ -759,7 +759,7 @@ impl Call {
             stopped: strayed.or(undeclared).map(Abort::Undeclared).or(stopped),
             asked,
             burned,
-            beside: beside_graph,
+            beside: by_graph.into_read(),
         }))
     }
 
@@ -770,6 +770,19 @@ impl Call {
             Access::Write => granted,
             Access::Read => Access::Read,
         }
+    }
+
+    /// What the call and the moment `now` that it runs at draw: whoever runs
+    /// it again draws the same.
+    ///
+    /// # Errors
+    ///
+    /// When it is too large to write down, as none that came to a shard is.
+    pub fn draws(&self, now: Deadline) -> Result<Digest> {
+        let mut seed = Vec::new();
+        now.encode(&mut seed);
+        self.encode(&mut seed)?;
+        Ok(Digest::of(&seed))
     }
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by

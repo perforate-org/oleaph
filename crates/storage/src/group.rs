@@ -61,6 +61,14 @@ pub const MARK: u8 = 0xFF;
 /// the slot of.
 const CATALOG: &[u8] = b"catalog";
 
+/// What the keys that a partition's slot keeps beside the graph begin with
+/// past it, as `oleaph-data` lays them out: the records of nodes and of
+/// edges, and the mark of the indexes.
+const BESIDE: [u8; 3] = *b"REI";
+
+/// What the entries of indexes begin with, past the last slot.
+const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
+
 /// What the keys of every app's space begin with.
 pub(crate) const APPS: &[u8] = b"app/";
 
@@ -335,6 +343,15 @@ pub fn catalog() -> Vec<u8> {
     reserved(Slot::of(CATALOG), CATALOG)
 }
 
+/// Whether `key` is one that a namespace keeps beside its graph: the record
+/// of a node or an edge, the mark of a partition's indexes, the names of the
+/// labels and the properties, or an entry of an index.
+#[must_use]
+pub fn is_beside_graph(key: &[u8]) -> bool {
+    let is_own = matches!(key, [MARK, _, _, ZERO, OWN, kind, ..] if BESIDE.contains(kind));
+    (is_own && slotted(key).is_some()) || key.starts_with(&INDEXED) || key == catalog()
+}
+
 /// Where the slot of `key` begins ([`Slot::start`]), the place before
 /// which a shard may split; `None` for a key that belongs to no group.
 #[must_use]
@@ -460,6 +477,29 @@ mod tests {
         }
         let none = Span::new("a", End::Before("b".into())).unwrap();
         assert!(!super::meets(&none, &vgps(0, 30)), "no slot begins there");
+    }
+
+    #[test]
+    fn only_records_marks_names_and_indexes_lie_beside_the_graph() {
+        let own = |rest: &[u8]| super::reserved(Slot::new(7).unwrap(), rest);
+        for rest in [b"R\0".as_slice(), b"E\0", b"I"] {
+            assert!(super::is_beside_graph(&own(rest)), "{rest:?}");
+        }
+        assert!(super::is_beside_graph(&super::catalog()));
+        assert!(super::is_beside_graph(&[MARK, 0xFF, b'X', 1]));
+        let past = [MARK, 0xFE, 0xFF, 0, 0, b'R'];
+        for key in [
+            own(b"X"),
+            own(b""),
+            own(b"catalog"),
+            key(b"R", b"R"),
+            [&super::catalog()[..], b"s"].concat(),
+            past.to_vec(),
+            vec![MARK, 0xFF, b'Y'],
+            b"app/shop/R".to_vec(),
+        ] {
+            assert!(!super::is_beside_graph(&key), "{key:?}");
+        }
     }
 
     #[test]
