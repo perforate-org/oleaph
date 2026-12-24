@@ -561,7 +561,7 @@ fn messages_between_shards_run_once_and_their_replies_are_heard_once() {
         let mut runs = runs.filter(|(seed, _)| seed.is_multiple_of(2) != across);
         let none = runs.clone().count() == 0;
         assert!(
-            none || runs.any(|(_, heard)| *heard > 0),
+            none || runs.any(|(_, count)| *count > 0),
             "messages are heard, across: {across}: {heard:?}"
         );
     }
