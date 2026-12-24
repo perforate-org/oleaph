@@ -16,7 +16,7 @@
 //! tenant nothing of its neighbours.
 //!
 //! ```
-//! use oleaph_storage::tenant::Tenant;
+//! use oleaph_bft::Tenant;
 //!
 //! let shop = Tenant::new(7);
 //! let key = shop.key(b"apple");
@@ -28,10 +28,10 @@
 
 use std::fmt;
 
-use crate::{Command, End, Span, Spans};
+use oleaph_storage::{Command, End, Span, Spans};
 
 /// The key of how many errands the shard ran, before every tenant's.
-pub const ERRANDS_RAN: &[u8] = &[0x00];
+pub(super) const ERRANDS_RAN: &[u8] = &[0x00];
 
 /// The bytes of a tenant's number, which its keys start with.
 const NUMBER: usize = 8;
@@ -132,7 +132,8 @@ impl Tenant {
             | Command::Outcalled(_)
             | Command::Graph(_)
             | Command::Hand(_)
-            | Command::Tick => None,
+            | Command::Tick
+            | _ => None,
         }
     }
 
@@ -168,8 +169,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::Tenant;
-    use crate::command::txn::ReadSet;
-    use crate::{Command, Script, Spans, Transaction, Version, When, WriteBatch};
+    use oleaph_storage::{Command, Draft, Finished, Script, Spans, Version, When, WriteBatch};
 
     const SHOP: Tenant = Tenant::new(7);
     const NEXT: Tenant = Tenant::new(8);
@@ -228,10 +228,13 @@ mod tests {
     #[test]
     fn a_transaction_is_of_the_tenant_whose_keys_alone_it_reaches() {
         let read = |key: Vec<u8>| {
-            let mut reads = ReadSet::default();
-            reads.add_key(&key);
-            let writes = WriteBatch::new().put(SHOP.key(b"a"), "v");
-            Command::Txn(Transaction::new(Version::ZERO, reads, writes))
+            let mut draft = Draft::new(Version::ZERO);
+            draft.note_read(&key);
+            draft.put(SHOP.key(b"a"), "v");
+            let Finished::Writes(transaction) = draft.finish() else {
+                panic!("it writes");
+            };
+            Command::Txn(transaction)
         };
         assert_eq!(Tenant::of(&read(SHOP.key(b"b"))), Some(SHOP), "its own");
         assert_eq!(Tenant::of(&read(NEXT.key(b"b"))), None, "a neighbour's");

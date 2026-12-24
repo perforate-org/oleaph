@@ -10,9 +10,9 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
-use oleaph_storage::tenant::{ERRANDS_RAN, Tenant};
 use oleaph_storage::{Command, FieldedState, WriteBatch};
 
+use super::tenant::{ERRANDS_RAN, Tenant};
 use super::{Disallowed, Tenancy};
 use crate::rejection::{Faulty as _, Undone};
 
@@ -159,11 +159,10 @@ fn erased(kv: &FieldedState, tenant: Tenant) -> Result<WriteBatch, Undone<Disall
 mod tests {
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
-    use oleaph_storage::tenant::{ERRANDS_RAN, Tenant};
     use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{Errand, MOST_ERASED, Tenancy};
+    use super::{ERRANDS_RAN, Errand, MOST_ERASED, Tenancy, Tenant};
     use crate::rejection::Undone;
 
     const SHOP: Tenant = Tenant::new(7);

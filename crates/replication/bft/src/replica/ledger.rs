@@ -1348,8 +1348,7 @@ impl Ledger {
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
         let credence = self.credence().owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
-        let to = (self.state.shard().id(), self.terms.trusted());
-        let proofs = Proofs::new(to, grounds);
+        let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
         let command = match self
             .commands
             .read(seen, signed, (ingress.into_command(), &proofs))

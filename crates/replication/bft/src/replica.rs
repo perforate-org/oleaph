@@ -23,7 +23,7 @@ pub(crate) use self::rules::apps::{given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};
-pub use self::rules::shared::{Errand, Shared, Tenancy};
+pub use self::rules::shared::{Errand, Shared, Tenancy, Tenant};
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Rules};
 pub(crate) use self::states::Snapshot;

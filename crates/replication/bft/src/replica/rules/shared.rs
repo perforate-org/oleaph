@@ -6,8 +6,10 @@
 //! `specs/tenants/tenants.qnt` models them.
 
 pub use self::errand::Errand;
+pub use self::tenant::Tenant;
 
 mod errand;
+mod tenant;
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -15,7 +17,6 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::tenant::Tenant;
 use oleaph_storage::{Command, FieldedState};
 
 use super::{Disallowed, Proofs, Rules};
@@ -158,11 +159,10 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
     use oleaph_shard::{ShardId, ShardState};
-    use oleaph_storage::tenant::Tenant;
     use oleaph_storage::{Command, End, FieldedState, KvState, Span, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{Errand, Shared, Tenancy};
+    use super::{Errand, Shared, Tenancy, Tenant};
     use crate::fixture::{Tick, caller, ingress, order, vouchers};
     use crate::order::SignedIngress;
     use crate::rejection::Undone;

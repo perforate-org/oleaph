@@ -3,28 +3,28 @@
 use oleaph_shard::ShardId;
 use oleaph_storage::{End, Span};
 
-use super::grounds::{Grounds, open};
+use super::grounds::Grounds;
 use crate::replica::certified::Keys;
-use crate::replica::terms::Peers;
+use crate::replica::terms::Terms;
 
 /// The proofs that came with a command, as a shard's [`Rules`](super::Rules)
 /// see them: only what a peer the shard believes certified.
 #[derive(Debug, Clone, Copy)]
 pub struct Proofs<'order> {
     here: ShardId,
-    peers: &'order Peers,
+    terms: &'order Terms,
     grounds: &'order Grounds,
 }
 
 impl<'order> Proofs<'order> {
-    /// `grounds`, as shard `here`, which believes `peers`, takes them.
+    /// `grounds`, as shard `here`, on its `terms`, takes them.
     pub(crate) const fn new(
-        (here, peers): (ShardId, &'order Peers),
+        (here, terms): (ShardId, &'order Terms),
         grounds: &'order Grounds,
     ) -> Self {
         Self {
             here,
-            peers,
+            terms,
             grounds,
         }
     }
@@ -49,11 +49,12 @@ impl<'order> Proofs<'order> {
     #[must_use]
     pub fn value(&self, shard: ShardId, key: &[u8]) -> Option<Vec<u8>> {
         let alone = Span::new(key, End::Before([key, &[0]].concat()))?;
+        let vouchers = self.terms.believes(shard)?;
         self.grounds.proofs().iter().find_map(|certified| {
             if certified.claimed() != shard {
                 return None;
             }
-            let vouched = open(self.peers, certified)?;
+            let vouched = certified.open(vouchers).ok()?;
             let at = vouched.state().ok()?.version();
             let Keys::Read(entries) = vouched.keys(at, &alone).ok()? else {
                 return None;

@@ -28,15 +28,14 @@ use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::ops::Bound;
 
-use oleaph_bft::{Disallowed, Errand, Fault, Rules, Tenancy, Undone};
+use oleaph_bft::{Disallowed, Errand, Fault, Rules, Tenancy, Tenant, Undone};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::tenant::Tenant;
 use oleaph_storage::{Command, FieldedState, PagedError, WriteBatch};
 
-use super::whole;
 use crate::NamespaceName;
+use crate::whole;
 
 const OPENED: &[u8] = b"tenants/opened";
 const ENTRIES: &[u8] = b"tenants/entry/";
@@ -466,10 +465,9 @@ impl Rules for Tenants {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Errand, Rules as _, Tenancy, Undone};
+    use oleaph_bft::{Errand, Rules as _, Tenancy, Tenant, Undone};
     use oleaph_crypto::Principal;
     use oleaph_shard::ShardId;
-    use oleaph_storage::tenant::Tenant;
     use oleaph_storage::{FieldedState, Version};
 
     use super::{Ask, Phase, Tenants};

@@ -49,7 +49,6 @@ mod lifetime;
 mod outcome;
 mod span;
 mod state;
-pub mod tenant;
 mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};

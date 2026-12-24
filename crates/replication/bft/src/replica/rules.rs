@@ -257,7 +257,7 @@ mod tests {
 
     use super::grounds::Grounds;
     use super::{Asker, Commands, Credence, DECISIONS_KEPT, Proofs, Unread};
-    use crate::replica::terms::{Peers, Setting, Terms};
+    use crate::replica::terms::{Setting, Terms};
 
     fn sender() -> Principal {
         Principal::from_bytes(b"sender").unwrap()
@@ -283,7 +283,7 @@ mod tests {
             signed,
             (
                 bytes,
-                &Proofs::new((ShardId::new(1), &Peers::none()), &Grounds::default()),
+                &Proofs::new((ShardId::new(1), terms), &Grounds::default()),
             ),
         ) {
             Ok(read) => {
