@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     AppName, Body, Call, Calling, Command, Deadline, Digest, End, Install, Interpret, Interpreted,
-    Language, Library, Message, NamespaceId, Outcall, Published, Readiness, Recipient, Request,
-    Said, Span, WriteBatch,
+    KvState, Language, Library, Message, NamespaceId, Outcall, Published, Readiness, Recipient,
+    Request, Said, Span, WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
 use crate::fixture::{Tick, caller, certificate, committee, ingress, tick, vouchers};
-use crate::order::SignedIngress;
+use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Proof};
 use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::terms::{Setting, Terms};
@@ -22,7 +22,8 @@ use crate::view::Time;
 /// what its first argument says.
 ///
 /// The others ask for something, or note what came of it: `later`
-/// sets a timer for the moment its argument says, `tell` sends a message
+/// sets a timer for the moment its argument says, whose handler may touch
+/// the keys under the prefixes it names after that, `tell` sends a message
 /// to the procedure `hear` of the app its argument names, for the keys
 /// under the prefixes it names after what `hear` is to burn, `fetch` a
 /// request to the web, and each has `note` take the answer, which writes
@@ -53,8 +54,17 @@ impl Interpret for Shop {
     ) -> Interpreted {
         let arg = call.args().first().cloned().unwrap_or_default();
         let text = String::from_utf8(arg).unwrap_or_default();
+        let mut prefixes = call.keys().to_vec();
         let to = match call.procedure_name() {
-            Some(b"later") => Recipient::Later(Deadline::new(text.parse().unwrap_or(0))),
+            Some(b"later") => {
+                let mut words = text.split(' ');
+                let due = words.next().and_then(|due| due.parse().ok());
+                let given: Vec<Vec<u8>> = words.map(|prefix| prefix.as_bytes().to_vec()).collect();
+                if !given.is_empty() {
+                    prefixes = given;
+                }
+                Recipient::Later(Deadline::new(due.unwrap_or(0)))
+            }
             Some(b"tell") => {
                 let mut words = text.split(' ');
                 let app = words.next().unwrap_or_default().parse().unwrap();
@@ -94,7 +104,7 @@ impl Interpret for Shop {
             }
         };
         let outcall = Outcall::to(to, b"note").with_context(b"ctx".to_vec());
-        session.call_out(outcall.with_prefixes(call.keys().to_vec()));
+        session.call_out(outcall.with_prefixes(prefixes));
         Interpreted::Replied(Vec::new())
     }
 
@@ -162,6 +172,18 @@ pub(crate) fn side(half: &[u8], id: u64) -> Shard {
         span.unwrap(),
         Epoch::ZERO,
     )
+}
+
+/// Shard `id` of two, as [`side`], on `terms`, on which the tests' client
+/// installed the app.
+pub(crate) fn sided(half: &[u8], id: u64, terms: Terms) -> Ledger {
+    let shard = side(half, id);
+    let state = ShardState::new(shard.clone(), KvState::default());
+    let mut ledger = Ledger::new(state).on(controlling(terms));
+    let order = Order::Command(signed_for(&shard, &install(), 1)).encode();
+    let installed = apply(&mut ledger, order);
+    assert!(matches!(installed, Settled::Applied(_)), "{installed:?}");
+    ledger
 }
 
 /// The domain the committee of shard `id` signs in.

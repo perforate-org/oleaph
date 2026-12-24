@@ -1330,13 +1330,11 @@ impl Ledger {
     /// another shard awaits, or `grounds` show that one prepared its own: as
     /// [`grounds::heard`].
     fn heard(&self, command: Command, grounds: &Grounds) -> Result<Command, Ungrounded> {
-        match command {
-            Command::Ahead(ahead) => {
-                grounds::heard((self.state.shard(), &self.terms), *ahead, grounds)
-                    .map(|ahead| Command::Ahead(Box::new(ahead)))
-            }
-            other => Ok(other),
-        }
+        let Command::Ahead(ahead) = command else {
+            return Ok(command);
+        };
+        let on = (self.state.shard(), &self.terms);
+        grounds::heard(on, *ahead, grounds).map(|ahead| Command::Ahead(Box::new(ahead)))
     }
 
     /// What becomes of the step of an import `ingress` carries, on
@@ -1464,19 +1462,19 @@ impl Ledger {
 }
 
 impl Runs for Ledger {
-    fn write(&mut self, command: Command) -> Result<Applied, Undone<Spent>> {
+    fn carry_out(&mut self, command: Command) -> Result<Applied, Undone<Spent>> {
         if self.apps.rests() {
             return Err(Spent.into());
         }
-        let applied = Self::write(self, command).map_err(Undone::Fault)?;
+        let applied = self.write(command).map_err(Undone::Fault)?;
         applied.ok_or_else(|| Spent.into())
     }
 
-    fn tell(&mut self, outcalled: Outcalled) -> Result<(), Undone<Spent>> {
+    fn hand(&mut self, outcalled: Outcalled) -> Result<(), Undone<Spent>> {
         if self.apps.rests() {
             return Err(Spent.into());
         }
-        let told = Self::tell(self, outcalled).map_err(Undone::Fault)?;
+        let told = self.tell(outcalled).map_err(Undone::Fault)?;
         told.ok_or_else(|| Spent.into())
     }
 }

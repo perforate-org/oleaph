@@ -76,8 +76,9 @@ pub(super) fn next(
     kv.outbox()
         .filter_map(|(id, sent)| {
             let carried = sent.outcall().message().and_then(Call::delivered);
-            if let Some(until) = handlers.until(id) {
-                Some(Deadline::new(until.millis().saturating_add(1)))
+            let until = handlers.until(id);
+            if until.is_some() {
+                until.map(|until| Deadline::new(until.millis().saturating_add(1)))
             } else if carried.is_some_and(|call| is_away(&call, (shard, terms))) {
                 None
             } else if awaited.contains(&id) {
@@ -102,14 +103,14 @@ pub(crate) trait Runs {
     ///
     /// [`Spent`] once no more may run at this height, or when this member
     /// failed.
-    fn write(&mut self, command: Command) -> Result<Applied, Undone<Spent>>;
+    fn carry_out(&mut self, command: Command) -> Result<Applied, Undone<Spent>>;
 
     /// Hands `outcalled` to the handler that awaits it.
     ///
     /// # Errors
     ///
-    /// As [`Runs::write`].
-    fn tell(&mut self, outcalled: Outcalled) -> Result<(), Undone<Spent>>;
+    /// As [`Runs::carry_out`].
+    fn hand(&mut self, outcalled: Outcalled) -> Result<(), Undone<Spent>>;
 }
 
 impl Errands {
@@ -137,11 +138,11 @@ impl Errand {
     /// to run again.
     fn run(self, ledger: &mut impl Runs) -> Result<(), Undone<Spent>> {
         match self {
-            Self::Tell(outcalled) => ledger.tell(outcalled),
-            Self::Drop(outcalled) => ledger.write(Command::Outcalled(outcalled)).map(drop),
+            Self::Tell(outcalled) => ledger.hand(outcalled),
+            Self::Drop(outcalled) => ledger.carry_out(Command::Outcalled(outcalled)).map(drop),
             Self::Deliver(id, call) => {
-                let applied = ledger.write(Command::Call(*call))?;
-                replied(applied).map_or(Ok(()), |reply| ledger.tell(Outcalled::replied(id, reply)))
+                let applied = ledger.carry_out(Command::Call(*call))?;
+                replied(applied).map_or(Ok(()), |reply| ledger.hand(Outcalled::replied(id, reply)))
             }
         }
     }

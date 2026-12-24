@@ -3,9 +3,8 @@ use std::collections::BTreeSet;
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Call, Command, Contents, Deadline, Delivery, Draft, End, Hand, Handing, KvState,
-    MessageId, NamespaceId, OutcallId, Outcome, Passage, Prepare, Primary, Span, Unhanded, Version,
-    Way,
+    Abort, Call, Command, Contents, Deadline, Delivery, Draft, End, Hand, Handing, MessageId,
+    NamespaceId, OutcallId, Outcome, Passage, Prepare, Primary, Span, Unhanded, Version, Way,
 };
 
 use super::{Carried, Incoming, Letter, Letters};
@@ -18,7 +17,7 @@ use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::listing::Parted;
 use crate::replica::rules::apps::Turn;
 use crate::replica::rules::fixture::{
-    apply, controlling, install, peer, proving, shop, side, signed_for, vouched,
+    apply, controlling, peer, proving, shop, side, sided, signed_for, vouched,
 };
 use crate::replica::rules::grounds;
 use crate::replica::terms::{Granted, Peers, Setting, Taking, Terms};
@@ -32,11 +31,7 @@ const NOTES: [&str; 2] = ["count", "said"];
 
 /// Shard `id` on `terms`, on which the tests' client installed the app.
 fn on(id: u64, terms: Terms) -> Ledger {
-    let state = ShardState::new(side(HALF, id), KvState::default());
-    let mut ledger = Ledger::new(state).on(controlling(terms));
-    let installed = commands(&mut ledger, id, &install(), 1);
-    assert!(matches!(installed, Settled::Applied(_)), "{installed:?}");
-    ledger
+    sided(HALF, id, terms)
 }
 
 fn ledger(id: u64) -> Ledger {

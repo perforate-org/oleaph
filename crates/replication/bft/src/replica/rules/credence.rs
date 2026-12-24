@@ -35,7 +35,7 @@ impl<'ledger> Credence<'ledger> {
     }
 
     /// The same, which knows what `apps` of `shard` owe their handlers.
-    pub(crate) fn owing(self, shard: &'ledger Shard, apps: &'ledger Apps) -> Self {
+    pub(crate) const fn owing(self, shard: &'ledger Shard, apps: &'ledger Apps) -> Self {
         Self {
             owing: Some((shard, apps)),
             ..self

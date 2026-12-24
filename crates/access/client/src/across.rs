@@ -45,7 +45,7 @@ use oleaph_storage::{
 
 use self::ahead::too_many;
 use self::resolve::{decide, decision, grounded, proving, resolve_expired};
-use crate::remote::{Call, Reply, bounds};
+use crate::remote::{Call, Progress, Reply, bounds};
 use crate::shards::{Error, Shards};
 
 /// How long a coordinator means to take over a transaction across shards,

@@ -103,11 +103,10 @@ impl Apps {
     ) -> Result<Brought, Disallowed> {
         let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
         let brought = self.letters.read(&carried, on)?;
-        Ok(match brought {
-            // Its handler runs across shards.
-            Brought::Reply(reply) if self.handlers.until(reply.id()).is_some() => Brought::Known,
-            other => other,
-        })
+        // The handler of one it holds runs across shards.
+        let is_held = matches!(&brought, Brought::Reply(reply)
+            if self.handlers.until(reply.id()).is_some());
+        Ok(if is_held { Brought::Known } else { brought })
     }
 
     /// The call that hands `outcalled` to the handler of an app of `kv` that

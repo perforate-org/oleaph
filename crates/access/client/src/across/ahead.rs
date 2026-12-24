@@ -3,12 +3,13 @@
 //! read ([`Claim`]).
 
 use oleaph_meta::Assurance;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
     Abort, Access, Ahead, Cause, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary,
     Scout, Settling, Spans, Version,
 };
 
+use super::resolve::proving;
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
 use crate::remote::{Call, Rehearsal, Rehearse, Rehearsed, Reply};
 use crate::shards::{Error, Shards};
@@ -139,14 +140,7 @@ async fn claim<S: Shards>(
     let Some(claim) = Claim::new(call, ran, read, shards) else {
         return Ending::Out(Transacted::Rejected);
     };
-    // The shard that awaits an answer alone knows it: the others prepare a
-    // part of its handler's call once shown that one did.
-    let first = matches!(claim.call().cause(), Some(Cause::Answer(_))).then(|| claim.call().home());
-    let first = first.and_then(|home| {
-        let mut touched = touched.iter();
-        let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
-        Some(*id)
-    });
+    let leads = awaiting(claim.call(), &touched);
     let prepares = touched
         .into_iter()
         .enumerate()
@@ -156,11 +150,24 @@ async fn claim<S: Shards>(
             Some((id, part.shard, command.into_command()))
         })
         .collect::<Option<Vec<Outgoing>>>();
-    match (prepares, first) {
-        (Some(prepares), Some(first)) => coordinator.carry_out_after(plan, first, prepares).await,
+    match (prepares, leads) {
+        (Some(prepares), Some(leads)) => coordinator.carry_out_after(plan, leads, prepares).await,
         (Some(prepares), None) => coordinator.carry_out(plan, prepares).await,
         (None, _) => Ending::Out(Transacted::Rejected),
     }
+}
+
+/// The shard of `touched` that awaits the answer `call` hands to its
+/// handler, if it does, among Byzantine fault tolerant ones: it alone knows
+/// the answer, and the others prepare their parts once shown that it did.
+fn awaiting(call: &oleaph_storage::Call, touched: &[Touched]) -> Option<ShardId> {
+    let Some(Cause::Answer(_)) = call.cause() else {
+        return None;
+    };
+    let home = call.home();
+    let mut touched = touched.iter();
+    let (id, part) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
+    proving(Some(part.assurance), &[*id]).first().copied()
 }
 
 /// Why a call that makes more reads than one may was not run.
