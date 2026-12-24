@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io;
 use std::ops::{ControlFlow, DerefMut};
+use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
@@ -12,10 +13,11 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Hand, Handing,
+    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Hand, Handing, Housing,
     Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
-    PagesError, Passage, Piece, Restrata, Span, Spans, Stratified, Sure as _, TreeError, TxnId,
-    Uncut, Unhanded, Unsettled, Version, Way, WriteBatch, Writers,
+    PagedError, PagesError, Passage, Piece, Restrata, Shelf, Shelved, Shelving, Span, Spans,
+    Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Unsettled, Version, Way, WriteBatch,
+    Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -329,6 +331,28 @@ impl<'s, M> Reading<'s, M> {
     }
 }
 
+impl<M: Housing> Housing for ShardStateOn<M> {
+    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
+        self.kv.house(dir)
+    }
+
+    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        self.kv.extent(first, last)
+    }
+
+    fn shelving(&mut self) -> Option<Shelving> {
+        self.kv.shelving()
+    }
+
+    fn shelved(&mut self, shelved: &Shelved) {
+        self.kv.shelved(shelved);
+    }
+
+    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
+        self.kv.tidy(last)
+    }
+}
+
 impl ShardStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys if they are in memory
     /// alone, see [`KvStateOn::share`], and the pages of its graph.
@@ -359,6 +383,36 @@ impl<M: Keys> ShardStateOn<M> {
             graph: self.graph,
             past: self.past,
         }
+    }
+
+    /// The state of `head`, as [`ShardStateOn::head`] wrote it, over `keys`,
+    /// which hold its keys, with the graph of `pages`, as
+    /// [`ShardStateOn::pages`] cut it.
+    ///
+    /// # Errors
+    ///
+    /// When the head or a chunk of the pages does not decode, or the pages
+    /// end early.
+    pub fn over<'c>(
+        keys: M,
+        head: &[u8],
+        pages: impl IntoIterator<Item = &'c [u8]>,
+    ) -> Result<Self, DecodeError> {
+        let mut state = Self::reopen(&mut Reader::new(head), keys)?;
+        for chunk in pages {
+            let framed = chunk.strip_prefix(PAGES.as_slice());
+            let _mark = state.take_pages(framed.ok_or(DecodeError::Invalid)?)?;
+        }
+        if state.graph.is_assembling() {
+            return Err(DecodeError::Truncated);
+        }
+        Ok(state)
+    }
+
+    /// The chunks of its graph's pages, those [`ShardState::chunks_after`]
+    /// cuts after the keys.
+    pub fn pages(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        self.pages_after(None).map(|(chunk, _)| chunk)
     }
 
     /// The shard `shard` holding `kv`, and no graph.

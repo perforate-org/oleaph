@@ -6,6 +6,7 @@ use std::convert::Infallible;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
+use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::EdgeIntents;
@@ -32,9 +33,9 @@ pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Seen, Stamped};
 use self::locks::Locks;
 pub use self::medium::{
-    Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, History, Keeping, Keys,
-    Medium, Memory, MemoryRange, Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange,
-    Record, Sure, Swept, Written,
+    Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, History, Housing, Keeping,
+    Keys, Medium, Memory, MemoryRange, Mend, Merged, Merging, Paged, PagedCheckpoint, PagedError,
+    PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::parcel::Export;
@@ -158,6 +159,28 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
 
 impl<M: Eq> Eq for KvStateOn<M> {}
 
+impl<M: Housing> Housing for KvStateOn<M> {
+    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
+        self.keys.house(dir)
+    }
+
+    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        self.keys.extent(first, last)
+    }
+
+    fn shelving(&mut self) -> Option<Shelving> {
+        self.keys.shelving()
+    }
+
+    fn shelved(&mut self, shelved: &Shelved) {
+        self.keys.shelved(shelved);
+    }
+
+    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
+        self.keys.tidy(last)
+    }
+}
+
 impl KvStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys if they are in memory
     /// alone ([`AnyMedium::share`]): `None` for keys in pages. The copy
@@ -225,6 +248,11 @@ impl<M: Keys> KvStateOn<M> {
             held: self.held,
             due: self.due,
         }
+    }
+
+    /// Where it keeps its keys.
+    pub const fn medium(&self) -> &M {
+        &self.keys
     }
 
     /// A copy of the state in memory, wherever this one keeps its keys.

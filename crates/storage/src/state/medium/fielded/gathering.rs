@@ -77,6 +77,14 @@ impl Gathered {
         &self.merged
     }
 
+    /// Notes in `changed`, which held every key as the first fields were
+    /// written, which of them are gone since.
+    pub(super) fn bury(&self, changed: &mut CowMap<Versions>) {
+        for (key, _) in &self.taken {
+            changed.update(key, |_| {});
+        }
+    }
+
     /// Takes the keys out of `changed` that are as the fields took them.
     pub(super) fn settle(&self, changed: &mut CowMap<Versions>) {
         for (key, versions) in &self.taken {

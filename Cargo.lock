@@ -3062,6 +3062,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-storage",
  "proptest",
+ "tempfile",
  "thiserror",
 ]
 

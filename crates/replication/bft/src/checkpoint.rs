@@ -8,16 +8,16 @@
 //! which ledger they applied: the headers of more than `f` of them are
 //! the committee's word for the ledger, and so for the state it kept.
 //!
-//! A root names the state in chunks: a head, all that is not a key, then
-//! the shard's keys as [`oleaph_storage::KvState::chunks`] cuts them, by
-//! what the keys are, so that a write changes the chunk that holds it and
-//! no other far from it. Every replica holding the same state cuts it
-//! byte for byte alike. Each chunk is named by its hash, and the state by
-//! the root over its chunks' hashes, its [`Manifest`], so that a replica
-//! catching up can take each chunk from anyone and check it. A chunk the
-//! blocks since the last checkpoint did not write is the one that
-//! checkpoint named: a replica cuts and keeps only the chunks they wrote,
-//! and one catching up takes only those its own states lack.
+//! A root names the state by its [`Manifest`]: the hash of each chunk of
+//! all that is not a key, and the root of the tree over the shard's keys,
+//! which the shard's attested root covers too, so that a replica has it
+//! as it applies. It says nothing of how a replica keeps its keys, which
+//! each does its own way.
+//!
+//! A replica catching up can take each chunk from anyone and check it, and
+//! the keys a subtree at a time: the hash of a subtree checks its leaves,
+//! or those of the subtrees it is made of, whatever parts the one that
+//! hands it over cut it into. It takes only what its own states lack.
 
 use std::io::{self, Write};
 use std::num::NonZeroU64;
@@ -25,6 +25,7 @@ use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::merkle::{Digest, Path};
 use oleaph_shard::FieldedShard;
 
 use crate::attest::Certificate;
@@ -42,11 +43,8 @@ impl Interval {
     /// Two thousand blocks.
     ///
     /// A checkpoint stops a replica while it cuts and hashes the chunks
-    /// the blocks since the last one wrote, a millisecond or so a chunk;
-    /// writing them goes on behind. Writes spread over the whole state
-    /// make every chunk new: about 190 ms for a shard at the 128 MiB split
-    /// ceiling, which spread over two thousand blocks is about 2% of a
-    /// committee in one region deciding a block every 5 ms. The
+    /// of all but the keys; what the blocks since the last one wrote to
+    /// the keys is written behind, once each however often. The
     /// blocks since the last certified checkpoint are what a replica that
     /// fell behind can take one by one, at tens of microseconds each,
     /// rather than the whole state, which costs it seconds to rebuild;
@@ -288,13 +286,15 @@ const ROOT_CONTEXT: &str = "oleaph 2026-12 bft state root";
 
 /// A part of the state at a checkpoint, as a replica catching up asks for
 /// it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Part {
     /// Its manifest.
     Manifest,
     /// Its chunk of this index, from 0.
     Chunk(u32),
+    /// The subtree this leads to in the tree over its keys.
+    Keys(Path),
 }
 
 /// Names one chunk of a state: a hash of its bytes.
@@ -320,26 +320,24 @@ impl ChunkHash {
     }
 }
 
-/// A state at a checkpoint in chunks, framed as one run of bytes:
+/// All of a state at a checkpoint but its keys, in chunks, framed as one
+/// run of bytes:
 ///
 /// ```text
 /// chunks u32 | (length u64)* | chunk*
 /// ```
 ///
-/// Chunk 0 is the head, all that is not a key; the others are the shard's
-/// keys as [`oleaph_storage::KvState::chunks`] cuts them.
+/// Chunk 0 is the head.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Framed<'a> {
     lengths: &'a [u8],
     body: &'a [u8],
 }
 
-/// The chunks of `state`, from its head, as
-/// [`ShardState::chunks_after`] cuts them, each cut as it is taken.
+/// The chunks of `state`: its head, then its graph's pages, each cut as it
+/// is taken.
 pub(crate) fn cut(state: &FieldedShard) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
-    state
-        .chunks_after(None)
-        .map(|chunk| chunk.map(|(bytes, _)| bytes))
+    std::iter::once_with(|| state.head()).chain(state.pages().map(Ok))
 }
 
 impl<'a> Framed<'a> {
@@ -410,43 +408,31 @@ impl<'a> Framed<'a> {
     }
 }
 
-/// The hash of each chunk of a shard's state at a checkpoint.
+/// What names a shard's state at a checkpoint: the hash of each chunk of
+/// all but its keys, and the root of the tree over those.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     chunks: Vec<ChunkHash>,
+    keys: Digest,
 }
 
 impl Manifest {
-    /// The manifest of `state` alone, in its chunks as
-    /// [`FieldedShard::chunks_after`] cuts them from its head,
-    /// each hashed as it is cut.
-    ///
-    /// # Errors
-    ///
-    /// When a key or value is too long for its length prefix, which a
-    /// state that took it in never holds.
-    pub fn of(state: &FieldedShard) -> io::Result<Self> {
-        cut(state)
-            .map(|chunk| chunk.map(|bytes| ChunkHash::of(&bytes)))
-            .collect::<io::Result<_>>()
-            .map(Self::named)
+    /// The manifest of `chunks`, in order, and of keys whose tree has the
+    /// root `keys`.
+    pub(crate) fn over<'a>(chunks: impl IntoIterator<Item = &'a [u8]>, keys: Digest) -> Self {
+        Self::named(chunks.into_iter().map(ChunkHash::of).collect(), keys)
     }
 
-    /// The manifest of `chunks`, in order.
-    #[cfg(test)]
-    pub(crate) fn over<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Self {
-        Self::named(chunks.into_iter().map(ChunkHash::of).collect())
+    /// The manifest of the chunks `chunks` name, in order, and of keys
+    /// whose tree has the root `keys`.
+    pub(crate) const fn named(chunks: Vec<ChunkHash>, keys: Digest) -> Self {
+        Self { chunks, keys }
     }
 
-    /// The manifest of the chunks `chunks` name, in order.
-    pub(crate) const fn named(chunks: Vec<ChunkHash>) -> Self {
-        Self { chunks }
-    }
-
-    /// The manifest of the framed state `framed`.
-    #[cfg(test)]
-    pub(crate) fn of_framed(framed: &[u8]) -> Result<Self, DecodeError> {
-        Ok(Self::over(Framed::read(framed)?.chunks()))
+    /// The root of the tree over the keys alone.
+    #[must_use]
+    pub const fn keys(&self) -> Digest {
+        self.keys
     }
 
     /// The hash of each chunk, in order.
@@ -455,7 +441,7 @@ impl Manifest {
         &self.chunks
     }
 
-    /// How many chunks the state takes.
+    /// How many chunks the state takes besides its keys.
     #[must_use]
     pub const fn count(&self) -> usize {
         self.chunks.len()
@@ -474,7 +460,8 @@ impl Manifest {
         put_count(out, self.chunks.len())?;
         self.chunks
             .iter()
-            .try_for_each(|hash| out.write_all(hash.as_bytes()))
+            .try_for_each(|hash| out.write_all(hash.as_bytes()))?;
+        out.write_all(self.keys.as_bytes())
     }
 
     /// Reads a manifest, which names at least the head.
@@ -493,7 +480,8 @@ impl Manifest {
         let chunks = (0..count)
             .map(|_| reader.read().map(ChunkHash))
             .collect::<Result<_, _>>()?;
-        Ok(Self { chunks })
+        let keys = Digest::new(reader.read()?);
+        Ok(Self { chunks, keys })
     }
 
     /// The root that names the state.
@@ -505,6 +493,7 @@ impl Manifest {
         for chunk in &self.chunks {
             let _chunk = hasher.update(chunk.as_bytes());
         }
+        let _keys = hasher.update(self.keys.as_bytes());
         StateRoot::new(*hasher.finalize().as_bytes())
     }
 }
@@ -520,7 +509,7 @@ mod tests {
     use oleaph_shard::FieldedShard;
     use oleaph_storage::{Version, WriteBatch};
 
-    use super::{Framed, Height, Interval, Manifest, Succession};
+    use super::{Framed, Height, Interval, Manifest, Succession, cut};
     use crate::attest::Certificate;
     use crate::committee::{Domain, Vouchers};
     use crate::fixture::{DOMAIN, change_in, change_to, committee, key, vouchers};
@@ -528,6 +517,9 @@ mod tests {
     use crate::rejection::Rejection;
     use crate::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
     use crate::view::{Epoch, Time};
+
+    /// The root of the tree over some keys.
+    const KEYS: Digest = Digest::new([4; 32]);
 
     fn every(blocks: u64) -> Interval {
         Interval::new(NonZeroU64::new(blocks).unwrap())
@@ -664,42 +656,46 @@ mod tests {
 
     #[test]
     fn the_root_names_the_state() {
-        let empty = Manifest::of(&FieldedShard::default()).unwrap();
-        assert_eq!(
-            empty,
-            Manifest::of(&FieldedShard::default()).unwrap(),
-            "fixed"
-        );
-        assert_eq!(empty.chunks().len(), 1, "the head alone");
+        let of = |state: &FieldedShard, keys| {
+            let chunks: Vec<_> = cut(state).map(Result::unwrap).collect();
+            Manifest::over(chunks.iter().map(Vec::as_slice), keys)
+        };
+        let (no_keys, a_key) = (Digest::new([0; 32]), Digest::new([1; 32]));
+        let empty = of(&FieldedShard::default(), no_keys);
+        assert_eq!(empty, of(&FieldedShard::default(), no_keys), "fixed");
+        assert_eq!(empty.count(), 1, "the head alone");
+        assert_eq!(empty.keys(), no_keys, "and the keys");
+        let other = of(&FieldedShard::default(), a_key);
+        assert_ne!(other.root(), empty.root(), "other keys");
         let mut state = FieldedShard::default();
         let _applied = state.apply(
             Version::new(1),
             oleaph_storage::Command::Kv(WriteBatch::new().put("a", "1")),
         );
-        let written = Manifest::of(&state).unwrap();
-        assert_eq!(written.count(), 2, "the head and a chunk of keys");
-        assert_ne!(written.root(), empty.root(), "another state");
+        let written = of(&state, no_keys);
+        assert_eq!(written.count(), 1, "no chunk of keys");
+        assert_ne!(written.root(), empty.root(), "another version");
     }
 
     #[test]
     fn the_root_names_each_chunk_in_order() {
         let chunks: [&[u8]; 3] = [b"head", b"keys", b"keys"];
-        let manifest = Manifest::over(chunks);
+        let manifest = Manifest::over(chunks, KEYS);
         assert_eq!(manifest.count(), 3, "three");
         assert_eq!(manifest.chunks()[1], manifest.chunks()[2], "same bytes");
         assert_ne!(manifest.chunks()[0], manifest.chunks()[1], "other bytes");
         assert!(manifest.holds(0, b"head"), "holds the head");
         assert!(!manifest.holds(0, b"keys"), "not at that index");
         assert!(!manifest.holds(3, b"keys"), "past the end");
-        let shorter = Manifest::over(chunks.into_iter().take(2));
+        let shorter = Manifest::over(chunks.into_iter().take(2), KEYS);
         assert_ne!(shorter.root(), manifest.root(), "the count counts");
-        let reordered = Manifest::over(chunks.into_iter().rev());
+        let reordered = Manifest::over(chunks.into_iter().rev(), KEYS);
         assert_ne!(reordered.root(), manifest.root(), "the order counts");
     }
 
     #[test]
     fn a_manifest_names_its_head_at_least() {
-        let manifest = Manifest::over([b"head".as_slice(), b"keys"]);
+        let manifest = Manifest::over([b"head".as_slice(), b"keys"], KEYS);
         let mut encoded = Vec::new();
         manifest.encode(&mut encoded).unwrap();
         let mut reader = Reader::new(&encoded);
@@ -733,11 +729,6 @@ mod tests {
         let framed = Framed::frame(&chunks).unwrap();
         let read: Vec<&[u8]> = Framed::read(&framed).unwrap().chunks().collect();
         assert_eq!(read, [b"head".as_slice(), b"", b"keys"], "the chunks");
-        assert_eq!(
-            Manifest::of_framed(&framed),
-            Ok(Manifest::over(chunks.iter().map(Vec::as_slice))),
-            "its manifest"
-        );
         let mut long = framed.clone();
         long.push(0);
         assert_eq!(

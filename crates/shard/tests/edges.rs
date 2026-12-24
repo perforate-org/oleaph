@@ -25,6 +25,7 @@ use oleaph_storage::{
     KvState, Memory, Noted, Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
 };
 use proptest::prelude::*;
+use tempfile as _;
 use thiserror as _;
 
 const SPACE: NamespaceId = NamespaceId::DEFAULT;

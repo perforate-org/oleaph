@@ -110,6 +110,21 @@ impl Weight {
     pub(super) const fn bytes(self) -> u64 {
         self.bytes
     }
+
+    /// Its parts, in the order [`Weight::from`] takes them.
+    pub(super) const fn parts(self) -> [u64; 3] {
+        [self.keys, self.counted, self.bytes]
+    }
+}
+
+impl From<[u64; 3]> for Weight {
+    fn from([keys, counted, bytes]: [u64; 3]) -> Self {
+        Self {
+            keys,
+            counted,
+            bytes,
+        }
+    }
 }
 
 impl Part {

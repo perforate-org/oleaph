@@ -1,3 +1,5 @@
+//! A shard's state, on every medium.
+
 use oleaph_codec::DecodeError;
 use oleaph_storage::Sure as _;
 use std::sync::Arc;

@@ -304,6 +304,35 @@ fn a_tree_does_not_name_plots_of_something_else() {
 /// Splitting fields cuts the one the key is in, and links those after it:
 /// both sides hold all they are of, and both are of every key.
 #[test]
+fn fields_have_an_extent_and_go_when_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(dir.path(), Bounds::ALL);
+    assert!(state.fields.is_empty());
+    assert_eq!(state.fields.extent(b"", b"z"), 0, "nothing");
+    state.write(some(0..25_000, 1));
+    let _merged = state.merge(0..0, BTreeMap::new());
+    assert!(!state.fields.is_empty());
+    let keys: Vec<_> = state.model.keys().cloned().collect();
+    let extent = |from: usize, to: usize| state.fields.extent(&keys[from], &keys[to]);
+    // Each holds 400 bytes: a part of one field, and one over all of them.
+    for (from, to) in [(100_usize, 1_099_usize), (100, 20_099)] {
+        let about = u64::try_from(to.abs_diff(from))
+            .unwrap()
+            .saturating_mul(400);
+        let whole = about..about.saturating_add(about >> 2);
+        assert!(whole.contains(&extent(from, to)), "{}", extent(from, to));
+    }
+
+    let ids: Vec<FieldId> = state.fields.ids().collect();
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let before = files();
+    let mut left = state.fields.clone();
+    left.clear();
+    left.remove(&ids[1..3]).unwrap();
+    assert_eq!(files().abs_diff(before), 2, "the two");
+}
+
+#[test]
 fn split_fields_hold_what_each_side_does() {
     let (dir, right_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut state = State::new(dir.path(), Bounds::ALL);

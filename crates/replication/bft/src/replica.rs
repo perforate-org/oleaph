@@ -16,6 +16,7 @@ pub use self::imports::{
 };
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
+pub(crate) use self::pieces::{FAN, Helping};
 pub(crate) use self::rules::apps::Carried;
 pub use self::rules::apps::{Letter, Posted, Turn};
 pub(crate) use self::rules::apps::{given, statement};
@@ -24,7 +25,7 @@ pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};
 pub use self::rules::{Disallowed, Rules};
 pub(crate) use self::states::Snapshot;
-pub(crate) use self::states::{Depot, annals, start};
+pub(crate) use self::states::{Depot, Haul, Written, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;
