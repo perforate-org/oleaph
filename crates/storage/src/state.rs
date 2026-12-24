@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 use std::path::Path;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
 use oleaph_tree::TreeError;
@@ -27,6 +27,7 @@ use crate::lifetime::{Lifetime, Stored, alive};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::{Span, Spans};
 use crate::version::{Retention, Unreadable, Unsettled, Version};
+use crate::window::Window;
 
 pub use self::any::{AnyMedium, AnyRange};
 use self::chunks::cut_after;
@@ -1908,8 +1909,29 @@ impl<'a, M: Keys> View<'a, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
+        self.walk(Order::Ascending, start, end)
+    }
+
+    /// The entries `window` asks for, as [`View::range`] reads them.
+    pub fn window(
+        self,
+        window: &Window,
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a + use<'a, M> {
+        let span = window.span();
+        let start = Bound::Included(span.start());
+        self.walk(window.order(), start, span.end().bound())
+            .take(usize::try_from(window.most()).unwrap_or(usize::MAX))
+    }
+
+    /// The entries as [`View::range`] reads them, in `order`.
+    fn walk(
+        self,
+        order: Order,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a + use<'a, M> {
         let moment = self.seen.moment();
-        self.stored_range(start, end)
+        self.stored_in(order, start, end)
             .filter_map(move |record| match record {
                 Ok((key, stored)) => Some(Ok((key, alive(stored, moment)?))),
                 Err(error) => Some(Err(error)),
@@ -1923,8 +1945,19 @@ impl<'a, M: Keys> View<'a, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
+        self.stored_in(Order::Ascending, start, end)
+    }
+
+    /// The entries as [`View::stored_range`] reads them, in `order`.
+    fn stored_in(
+        self,
+        order: Order,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a + use<'a, M> {
         self.state
-            .histories(start, end)
+            .keys
+            .walk(order, (start, end), self.state.version)
             .filter_map(move |record| match record {
                 Ok((key, history)) => Some(Ok((key, self.shown(history)?))),
                 Err(error) => Some(Err(error)),

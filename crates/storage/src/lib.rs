@@ -50,6 +50,7 @@ mod outcome;
 mod span;
 mod state;
 mod version;
+mod window;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
@@ -102,6 +103,7 @@ pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale, Unhanded};
 
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
+pub use oleaph_codec::Order;
 pub use span::{End, NamespaceId, Reach, Span, Spans};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired,
@@ -113,3 +115,4 @@ pub use state::{
     Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};
+pub use window::Window;

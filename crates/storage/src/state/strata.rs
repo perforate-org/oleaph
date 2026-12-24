@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::ops::Bound;
 
+use oleaph_codec::Order;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
@@ -370,14 +371,15 @@ impl Keys for Strata {
         }
     }
 
-    fn range<'a>(
+    fn walk<'a>(
         &'a self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> StrataRange<'a> {
         StrataRange {
             strata: self,
+            order,
             newest,
             pieces: pieces(&self.resident, start, end).into_iter(),
             current: None,
@@ -603,6 +605,7 @@ fn pieces(resident: &Spans, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<Piece
 #[derive(Debug)]
 pub struct StrataRange<'a> {
     strata: &'a Strata,
+    order: Order,
     newest: Version,
     pieces: std::vec::IntoIter<Piece>,
     current: Option<Layer<'a>>,
@@ -628,15 +631,21 @@ impl<'a> Iterator for StrataRange<'a> {
             if record.is_some() {
                 return record;
             }
-            let piece = self.pieces.next()?;
+            let piece = match self.order {
+                Order::Ascending => self.pieces.next(),
+                Order::Descending => self.pieces.next_back(),
+            }?;
             let start = Bound::Included(piece.keys.start());
             let end = match piece.keys.end() {
                 End::Before(end) => Bound::Excluded(end.as_slice()),
                 End::Unbounded => Bound::Unbounded,
             };
+            let (bounds, newest) = ((start, end), self.newest);
             self.current = Some(match piece.from {
-                Source::Memory => Layer::Memory(self.strata.memory.range(start, end, self.newest)),
-                Source::Pages => Layer::Pages(self.strata.pages.range(start, end, self.newest)),
+                Source::Memory => {
+                    Layer::Memory(self.strata.memory.walk(self.order, bounds, newest))
+                }
+                Source::Pages => Layer::Pages(self.strata.pages.walk(self.order, bounds, newest)),
             });
         }
     }

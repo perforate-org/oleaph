@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::path::Path;
 
-use oleaph_codec::Reader;
+use oleaph_codec::{Order, Reader};
 use oleaph_crypto::merkle::Tree;
 use oleaph_field::{Bounds, plant, replant, tend};
 use proptest::prelude::*;
@@ -14,11 +14,13 @@ use super::{Step, batch, everything, retention, step, transaction};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
+use crate::span::{End, Span};
 use crate::state::medium::{
     Fielded, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
+use crate::window::Window;
 
 const HANDS: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -177,6 +179,13 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
             .map(Result::unwrap)
             .collect();
         assert_eq!(read, expected, "the view at {at}");
+        for (first, last) in [(0, 255), (40, 200), (3, 4)] {
+            let span = Span::new([first], End::Before(vec![last])).unwrap();
+            let window = Window::new(span.clone(), Order::Descending, 5);
+            let inside = expected.iter().rev().filter(|(key, _)| span.contains(key));
+            let read = view.window(&window).map(Result::unwrap);
+            assert!(read.eq(inside.take(5).cloned()), "{window:?} at {at}");
+        }
     }
 }
 

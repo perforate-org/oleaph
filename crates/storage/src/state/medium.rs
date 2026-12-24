@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::Bound;
 
+use oleaph_codec::Order;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
@@ -49,7 +50,7 @@ pub trait Keys: Sync {
     /// Why it could not read or keep a key.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Its keys between two bounds, in key order.
+    /// Its keys between two bounds, in an order.
     type Range<'a>: Iterator<Item = Result<Record<'a>, Self::Error>>
     where
         Self: 'a;
@@ -68,6 +69,16 @@ pub trait Keys: Sync {
         &'a self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
+        newest: Version,
+    ) -> Self::Range<'a> {
+        self.walk(Order::Ascending, (start, end), newest)
+    }
+
+    /// Its keys as [`Keys::range`] gives them, in `order`.
+    fn walk<'a>(
+        &'a self,
+        order: Order,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> Self::Range<'a>;
 
@@ -401,10 +412,15 @@ impl Keys for Memory {
         Ok(self.0.get(key).map(History::from))
     }
 
-    fn range<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>, _: Version) -> MemoryRange<'a> {
+    fn walk<'a>(
+        &'a self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        _: Version,
+    ) -> MemoryRange<'a> {
         MemoryRange(
             is_ordered(start, end)
-                .then(|| self.0.range(start, end))
+                .then(|| self.0.walk(order, start, end))
                 .into_iter()
                 .flatten(),
         )

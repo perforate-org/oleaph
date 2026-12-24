@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
+use oleaph_codec::Order;
 use proptest::prelude::*;
 
 use super::{CowMap, FEWEST, FILL, Keep, MOST, Pack, Parts, Weigh, Weight};
@@ -220,6 +221,11 @@ proptest! {
             } else {
                 Vec::new()
             };
+            if ordered(start, end) {
+                let mut back: Vec<_> = map.walk(Order::Descending, as_ref(start), as_ref(end)).map(|(key, value)| (key.to_vec(), value.whole().into_owned())).collect();
+                back.reverse();
+                prop_assert_eq!(&back, &wanted, "{:?}..{:?}, back", start, end);
+            }
             prop_assert_eq!(read, wanted, "{:?}..{:?}", start, end);
             prop_assert_eq!(map.weigh(as_ref(start), as_ref(end)).counted(), odd(&expected, start, end), "{:?}..{:?}", start, end);
             let ranked: Vec<&Vec<u8>> = expected
@@ -344,7 +350,7 @@ fn a_map_shows_as_its_entries() {
     let model = BTreeMap::from([(b"a".to_vec(), 1_u32)]);
     assert_eq!(format!("{map:?}"), format!("{model:?}"));
     let range = map.range(Unbounded, Excluded(&b"b"[..]));
-    assert_eq!(format!("{range:?}"), "Range { end: Excluded([98]), .. }");
+    assert_eq!(format!("{range:?}"), "Range { order: Ascending, last: Excluded([98]), .. }");
 }
 
 /// Checks the shape of `map`: its root is a leaf or has two children or
