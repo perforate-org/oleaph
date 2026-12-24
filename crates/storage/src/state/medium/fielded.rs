@@ -79,14 +79,16 @@ impl Kept {
         content.map(|bytes| decode(&bytes, newest)).transpose()
     }
 
-    /// What a lane goes by of it: the same fields, and all that the keys
-    /// weigh, so that what those of the lane weigh less since shows.
-    fn aside(&self) -> Self {
-        Self {
+    /// What each lane goes by of it, parted before each of `cuts`: the same
+    /// fields, and all that the keys weigh, so that what those of the lane
+    /// weigh less since shows.
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        let lane = |layers| Self {
             fields: self.fields.clone(),
             weight: self.weight,
-            layers: self.layers.aside(),
-        }
+            layers,
+        };
+        self.layers.part(cuts).into_iter().map(lane).collect()
     }
 
     /// Takes in what changed in `lane`, since the keys weighed `before`.
@@ -311,12 +313,13 @@ impl Gathers for Fielded {
 /// changed since.
 impl Lanes for Fielded {
     fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
-        let kept = self.kept.as_ref();
+        let kept = self.kept.as_mut().map(|kept| kept.part(cuts));
+        let mut kept = kept.into_iter().flatten();
         let lanes = self.changed.part(cuts).into_iter();
         lanes
             .map(|changed| Self {
                 changed,
-                kept: kept.map(Kept::aside),
+                kept: kept.next(),
             })
             .collect()
     }

@@ -3,7 +3,6 @@
 
 use std::borrow::Cow;
 use std::convert::Infallible;
-use std::mem;
 use std::ops::Bound;
 
 use oleaph_graph::Partitions;
@@ -538,11 +537,7 @@ impl Medium for Memory {
 
 impl Lanes for Memory {
     fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
-        let after = cuts.iter().rev().map(|at| self.0.split_off(at));
-        let mut lanes: Vec<_> = after.map(Self).collect();
-        lanes.push(mem::take(self));
-        lanes.reverse();
-        lanes
+        self.0.part(cuts).into_iter().map(Self).collect()
     }
 
     fn unite(&mut self, lanes: Vec<Self>) {

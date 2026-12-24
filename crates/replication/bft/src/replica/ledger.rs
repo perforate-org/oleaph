@@ -27,7 +27,7 @@ use self::group::{Becomes, Group};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
-use super::certified::{Claim, HANDS, Outline, Proof, StateTree, Summary, Touched};
+use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::GRAIN;
@@ -283,7 +283,7 @@ impl Ledger {
             origin: Origin::Chartered,
             touched: Touched::default(),
             group: Group::default(),
-            hands: *HANDS,
+            hands: oleaph_hands::most(),
             taken: None,
             kept: Milestone::NONE,
             keeping: None,

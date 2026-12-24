@@ -60,7 +60,7 @@ use oleaph_storage::{
     Outcalled, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
 };
 
-pub(crate) use self::tree::{HANDS, StateTree, Touched};
+pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
 use crate::checkpoint::Milestone;

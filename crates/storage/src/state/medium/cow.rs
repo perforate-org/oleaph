@@ -311,6 +311,16 @@ impl<V: Pack> CowMap<V> {
         Self::rooted(right)
     }
 
+    /// Moves its entries into maps of their own, parted before each of
+    /// `cuts`, which are in order: they [join](Self::join) again.
+    pub(super) fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        let after = cuts.iter().rev().map(|at| self.split_off(at));
+        let mut parts: Vec<_> = after.collect();
+        parts.push(mem::take(self));
+        parts.reverse();
+        parts
+    }
+
     /// Takes the keys of `right`, all past its own: the nodes on either
     /// side of where the two meet are filled up or merged, as after a
     /// removal, and the others shared, not copied.

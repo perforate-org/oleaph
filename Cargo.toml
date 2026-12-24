@@ -7,6 +7,7 @@ members = [
     "crates/consensus",
     "crates/crypto",
     "crates/disk/*",
+    "crates/hands",
     "crates/procedures/*",
     "crates/meta",
     "crates/metrics",
@@ -65,6 +66,7 @@ oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
+oleaph-hands = { path = "crates/hands" }
 oleaph-graph = { path = "crates/disk/graph" }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-field = { path = "crates/disk/field" }

@@ -2,10 +2,8 @@
 //! the state by its root and to prove what it holds.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::num::NonZeroUsize;
+use std::mem;
 use std::ops::Bound;
-use std::sync::LazyLock;
-use std::thread;
 
 use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness};
 use oleaph_field::{FieldError, Fields, plant, replant, tend};
@@ -59,6 +57,9 @@ impl Known {
 /// together once it applied, each once however often it changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Touched {
+    /// What was told of keys before those of `keys`, by other threads, the
+    /// earliest first.
+    before: Vec<BTreeMap<Vec<u8>, Known>>,
     keys: BTreeMap<Vec<u8>, Known>,
     pages: BTreeSet<Page>,
     txns: BTreeSet<TxnId>,
@@ -163,7 +164,9 @@ impl Notes for Touched {
     }
 
     fn join(&mut self, mut later: Self) {
-        self.keys.append(&mut later.keys);
+        // What `later` was told comes after all this was.
+        self.before.push(mem::replace(&mut self.keys, later.keys));
+        self.before.append(&mut later.before);
         self.pages.append(&mut later.pages);
         self.txns.append(&mut later.txns);
         self.moments.append(&mut later.moments);
@@ -174,6 +177,26 @@ impl Notes for Touched {
             self.files = Files::Others;
         }
     }
+}
+
+/// What was told last of each key in `before`, of which the earliest is first,
+/// and then in `keys`: in the order of the keys.
+fn latest(
+    before: Vec<BTreeMap<Vec<u8>, Known>>,
+    keys: BTreeMap<Vec<u8>, Known>,
+) -> Vec<(Vec<u8>, Known)> {
+    let all = before.into_iter().chain([keys]).flatten();
+    let mut all: Vec<_> = all.collect();
+    // Those of one key stay in their order.
+    all.sort_by(|(one, _), (other, _)| one.cmp(other));
+    all.dedup_by(|later, earlier| {
+        let is_same = later.0 == earlier.0;
+        if is_same {
+            earlier.1 = later.1;
+        }
+        is_same
+    });
+    all
 }
 
 /// Sets `label`'s leaf to `digest`, or takes it out.
@@ -196,16 +219,6 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
 /// How many of the last heights a ledger keeps the tree of, to prove
 /// reads against the state a committee certified while it applies more.
 pub(super) const RECENT: usize = 32;
-
-/// How many threads at most apply a height, and read the files of the keys it
-/// wrote.
-const MOST_HANDS: usize = 4;
-
-/// How many do.
-pub(crate) static HANDS: LazyLock<NonZeroUsize> = LazyLock::new(|| {
-    let most = NonZeroUsize::new(MOST_HANDS).unwrap_or(NonZeroUsize::MIN);
-    thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(most))
-});
 
 /// The tree a ledger keeps over its keys, its graph and its receipts,
 /// as they change.
@@ -290,7 +303,7 @@ impl StateTree {
         };
         let mut tree = Tree::new();
         let since = kv.ungathered(None);
-        plant(&mut tree, (fields, &since), *HANDS)?;
+        plant(&mut tree, (fields, &since), oleaph_hands::most())?;
         Ok(Self::over(tree, state, held, taken))
     }
 
@@ -383,7 +396,12 @@ impl StateTree {
         let merged = gathered.merged();
         let fields = kv.fields().ok_or(FieldError::Stale)?;
         let since = kv.ungathered(Some(merged.bounds()));
-        Ok(replant(&mut self.tree, merged, (fields, &since), *HANDS)?)
+        Ok(replant(
+            &mut self.tree,
+            merged,
+            (fields, &since),
+            oleaph_hands::most(),
+        )?)
     }
 
     /// Keeps the tree as it is now, the tree of `height`, which is that of
@@ -584,6 +602,7 @@ impl StateTree {
         (receipts, imports): (&Receipts, &Imports),
     ) -> Result<(), PagedError> {
         let Touched {
+            before,
             keys,
             pages,
             txns,
@@ -604,11 +623,11 @@ impl StateTree {
         };
         if let Some(fields) = kv.fields().filter(|_| files == Files::Others) {
             let since = kv.ungathered(None);
-            plant(&mut self.tree, (fields, &since), *HANDS)?;
+            plant(&mut self.tree, (fields, &since), oleaph_hands::most())?;
         }
         let mut written = Vec::new();
         if kv.fields().is_none() || files == Files::Same {
-            for (key, known) in keys {
+            for (key, known) in latest(before, keys) {
                 written.push((key_label(&key), digest(&key, known)?));
             }
         }
@@ -630,7 +649,7 @@ impl StateTree {
             set(taken_label(id), content);
         }
         // What an app asked for never changes: it is there until answered.
-        let mut answered = std::mem::take(&mut self.sent);
+        let mut answered = mem::take(&mut self.sent);
         for (id, message) in messages(kv) {
             if !answered.remove(&id) {
                 set(sent_label(id), Some(message_content(message)));
@@ -644,8 +663,8 @@ impl StateTree {
         written.extend(pages.map(|page| (page_label(page), receipts.digest(page))));
         written.sort_unstable();
         match kv.fields() {
-            Some(fields) => tend(&mut self.tree, &written, fields, *HANDS)?,
-            None => self.tree.write(&written, *HANDS),
+            Some(fields) => tend(&mut self.tree, &written, fields, oleaph_hands::most())?,
+            None => self.tree.write(&written, oleaph_hands::most()),
         }
         Ok(())
     }

@@ -12,9 +12,6 @@
 //! any batch. Which subtrees there are shows in no hash.
 
 use std::num::NonZeroUsize;
-use std::panic::resume_unwind;
-use std::sync::{Mutex, PoisonError};
-use std::thread;
 
 use super::aside::{Beside, Changed};
 use super::{Batch, Place, Root, Tree};
@@ -89,9 +86,8 @@ pub(super) fn tend<E: Send>(
     hands: NonZeroUsize,
     turn: &(impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E> + Sync),
 ) -> Result<(), E> {
-    let hands = hands.get();
-    let parted = Parted::of(tree, written, hands.saturating_mul(SHARES));
-    let Some(parted) = parted.filter(|parted| hands > 1 && parted.shares.len() > 1) else {
+    let parted = Parted::of(tree, written, hands.get().saturating_mul(SHARES));
+    let Some(parted) = parted.filter(|parted| hands.get() > 1 && parted.shares.len() > 1) else {
         return write(&mut tree.batch(), written, turn);
     };
     let grown = parted.grow(tree, hands, turn)?;
@@ -229,26 +225,13 @@ impl<'w> Parted<'w> {
     fn grow<E: Send>(
         &self,
         tree: &Tree,
-        hands: usize,
+        hands: NonZeroUsize,
         turn: &(impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E> + Sync),
     ) -> Result<Vec<Grown>, E> {
         let shares = self.shares.iter().enumerate();
-        let shares = Mutex::new(shares.filter(|(_, share)| !share.written.is_empty()));
-        let next = || {
-            let mut shares = shares.lock().unwrap_or_else(PoisonError::into_inner);
-            shares.next()
-        };
-        let work = || {
-            let grown = std::iter::from_fn(next).map(|(at, share)| share.grow(tree, at, turn));
-            grown.collect::<Result<Vec<_>, E>>()
-        };
-        thread::scope(|scope| {
-            let others: Vec<_> = (1..hands).map(|_| scope.spawn(work)).collect();
-            let mut grown = work()?;
-            for hand in others {
-                grown.extend(hand.join().unwrap_or_else(|panic| resume_unwind(panic))?);
-            }
-            Ok(grown)
+        let written = shares.filter(|(_, share)| !share.written.is_empty());
+        oleaph_hands::split(written.collect(), hands, |(at, share)| {
+            share.grow(tree, at, turn)
         })
     }
 

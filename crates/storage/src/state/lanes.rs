@@ -22,8 +22,6 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::ops::Bound;
-use std::panic::resume_unwind;
-use std::thread;
 
 use super::medium::{Due, Lanes};
 use super::{KvStateOn, Noted};
@@ -39,14 +37,13 @@ use crate::outcome::Outcome;
 use crate::span::{End, Span};
 use crate::version::Version;
 
-/// The fewest commands worth a thread of their own.
-const FEW: usize = 16;
-
-/// The fewest keys to forget versions of worth a thread of their own.
-const FEW_FORGOTTEN: usize = 32;
+/// The fewest commands worth a lane of their own, and the fewest keys to forget
+/// versions of: with fewer, parting the keys and making them one again takes
+/// as long as is won (`benches/lanes.rs`). Tests make do with less.
+const FEW: usize = if cfg!(test) { 16 } else { 160 };
 
 /// How many keys for each lane are looked at to part them.
-const SAMPLED: usize = 32;
+const SAMPLED: usize = 64;
 
 /// What is told of the changes commands make, by several threads each to its
 /// own.
@@ -146,14 +143,14 @@ impl<M: Lanes> KvStateOn<M> {
     ) -> Result<(), M::Error> {
         let forgetting = self.forgetting();
         let reached = if hands.get() > 1 {
-            self.due.take(forgetting, FEW_FORGOTTEN.saturating_mul(2))
+            self.due.take(forgetting, FEW.saturating_mul(2))
         } else {
             Vec::new()
         };
         if reached.is_empty() {
             return self.forget_owed(|change| notes.note(change));
         }
-        let lanes = hands.get().min(reached.len().div_ceil(FEW_FORGOTTEN));
+        let lanes = hands.get().min(reached.len().div_ceil(FEW));
         let cuts = cuts(sampled(&reached, lanes).map(Vec::as_slice), lanes);
         let mut parts = self.part(&cuts);
         for key in reached {
@@ -161,7 +158,7 @@ impl<M: Lanes> KvStateOn<M> {
                 lane.due.put(key, forgetting);
             }
         }
-        let ran = in_threads(parts, |mut state| {
+        let ran = oleaph_hands::split(parts, hands, |mut state| {
             let mut told = N::default();
             state.forget_owed(|change| told.note(change))?;
             Ok(Ran {
@@ -220,8 +217,9 @@ impl<M: Lanes> KvStateOn<M> {
             };
             queue.push((at, version, command));
         }
+        let hands = NonZeroUsize::new(lanes).unwrap_or(NonZeroUsize::MIN);
         let tasks = self.part(&cuts).into_iter().zip(of_lanes).collect();
-        let ran = in_threads(tasks, |(state, own)| state.run_lane(moment, own))?;
+        let ran = oleaph_hands::split(tasks, hands, |(state, own)| state.run_lane(moment, own))?;
         let mut outcomes = self.unite(ran, notes);
         if !waiting.is_empty() {
             let whole = self.part(&[]).into_iter();
@@ -229,7 +227,8 @@ impl<M: Lanes> KvStateOn<M> {
             let after = after.collect::<Result<_, _>>()?;
             outcomes.append(&mut self.unite(after, notes));
         }
-        outcomes.sort_unstable_by_key(|(at, _)| *at);
+        // Those of each lane are in order.
+        outcomes.sort_by_key(|(at, _)| *at);
         Ok(outcomes.into_iter().map(|(_, outcome)| outcome).collect())
     }
 
@@ -381,27 +380,6 @@ fn cuts<'k>(keys: impl Iterator<Item = &'k [u8]>, lanes: usize) -> Vec<Vec<u8>> 
     // Nothing would lie before the first.
     cuts.retain(|cut| keys.first().is_some_and(|first| first < cut));
     cuts.into_iter().map(<[u8]>::to_vec).collect()
-}
-
-/// Runs each of `tasks` in a thread of its own, the first in this one, and
-/// gives what they came to in their order.
-fn in_threads<T: Send, R: Send, E: Send>(
-    tasks: Vec<T>,
-    run: impl Fn(T) -> Result<R, E> + Sync,
-) -> Result<Vec<R>, E> {
-    let mut tasks = tasks.into_iter();
-    let Some(first) = tasks.next() else {
-        return Ok(Vec::new());
-    };
-    let run = &run;
-    thread::scope(|scope| {
-        let others: Vec<_> = tasks.map(|task| scope.spawn(move || run(task))).collect();
-        let first = run(first);
-        let others = others
-            .into_iter()
-            .map(|other| other.join().unwrap_or_else(|panic| resume_unwind(panic)));
-        std::iter::once(first).chain(others).collect()
-    })
 }
 
 /// `command`, if what becomes of it depends on nothing but the keys it names

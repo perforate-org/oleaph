@@ -25,6 +25,7 @@ base64.workspace = true
 blake3.workspace = true
 ed25519-dalek.workspace = true
 oleaph-codec.workspace = true
+oleaph-hands.workspace = true
 k256.workspace = true
 libcrux-ml-dsa.workspace = true
 ml-dsa.workspace = true

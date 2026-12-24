@@ -2595,6 +2595,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-field",
  "oleaph-graph",
+ "oleaph-hands",
  "oleaph-itf",
  "oleaph-shard",
  "oleaph-storage",
@@ -2698,6 +2699,7 @@ dependencies = [
  "libcrux-ml-dsa",
  "ml-dsa",
  "oleaph-codec",
+ "oleaph-hands",
  "p256",
  "pkcs8",
  "proptest",
@@ -2787,6 +2789,13 @@ dependencies = [
  "tempfile",
  "thiserror",
  "vstd",
+]
+
+[[package]]
+name = "oleaph-hands"
+version = "0.0.1"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
@@ -3254,10 +3263,12 @@ dependencies = [
  "blake3",
  "criterion",
  "lara-graph",
+ "mimalloc",
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-field",
  "oleaph-graph",
+ "oleaph-hands",
  "oleaph-itf",
  "oleaph-pages",
  "oleaph-tree",

@@ -132,13 +132,13 @@ fn ledger(kept: u64) -> Ledger {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
 
     #[test]
     fn threads_come_to_what_one_after_another_does(
         kept in prop_oneof![1..100_u64, Just(4096)],
         blocks in proptest::collection::vec(
-            (0..2_000_000_u64, proptest::collection::vec(ask(), 0..200)),
+            (0..2_000_000_u64, proptest::collection::vec(ask(), 0..600)),
             1..5,
         ),
     ) {
