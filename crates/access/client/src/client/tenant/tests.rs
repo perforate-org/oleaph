@@ -21,7 +21,7 @@ use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::{Ask, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Deadline, KvState, Limit, Span, Window, WriteBatch};
+use oleaph_storage::{Deadline, KvState, Limit, Span, Version, Window, WriteBatch};
 use parking_lot::Mutex;
 
 use super::{Home, Lodges, Lodging, MOST_STEPS, Unopened};
@@ -330,6 +330,41 @@ fn a_window_ends_where_the_namespace_s_own_keys_fill_it() {
         assert_eq!(read(Way::Ascending, limit), kept[..many], "{limit:?}");
         assert_eq!(read(Way::Descending, limit), backward[..many], "{limit:?}");
     }
+}
+
+#[test]
+fn a_shard_is_asked_on_only_where_it_stopped_too_soon() {
+    let tenant = Tenant::new(1);
+    let held = ["a", "b", "c"].map(|key| (tenant.key(key.as_bytes()), b"v".to_vec()));
+    // How often the shard is asked for a window that ends at `limit`, when
+    // it answers each time with as many of the keys as it counts within it.
+    let asks = |limit| {
+        let asked = Mutex::new(0_usize);
+        let shard = |call: Call| {
+            let Call::Scan { window, .. } = call else {
+                panic!("{call:?}");
+            };
+            *asked.lock() += 1;
+            let mut page = held.to_vec();
+            page.retain(|(key, _)| window.span().contains(key));
+            page.truncate(window.full(&page).unwrap_or(page.len()));
+            std::future::ready(Some(Reply::Entries(page)))
+        };
+        let scan = Call::Scan {
+            at: Version::new(1),
+            window: Window::new(Span::FULL, Way::Ascending, limit),
+        };
+        let own = Shard::whole(NamespaceId::DEFAULT, EAST);
+        let _read = ready(Home::new(tenant, EAST).call(own, scan, shard)).unwrap();
+        asked.into_inner()
+    };
+    assert_eq!(
+        asks(Limit::entries(2)),
+        1,
+        "it holds more than was asked for"
+    );
+    assert_eq!(asks(Limit::NONE), 1, "it holds no more");
+    assert_eq!(asks(Limit::bytes(3)), 2, "it counted the prefix too");
 }
 
 #[test]
