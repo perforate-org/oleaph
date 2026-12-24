@@ -257,6 +257,8 @@ impl<'q> Terms<'q> {
             | ExprKind::IsTruth { .. }
             | ExprKind::IsSourceOf { .. }
             | ExprKind::IsDestOf { .. }
+            | ExprKind::InList { .. }
+            | ExprKind::StringPredicate { .. }
             | ExprKind::IsDirected { .. } => self.test(&expr.kind, scope),
             kind => match called(kind) {
                 Some((function, arguments)) => self.apply(function, arguments, scope),
