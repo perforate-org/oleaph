@@ -266,6 +266,11 @@ impl Lookback {
         self.retention
     }
 
+    /// The most bytes of values written over that it lets keep, if any.
+    pub(crate) const fn limit(&self) -> Option<HistoryLimit> {
+        self.limit
+    }
+
     /// The oldest version the limit lets read: it only moves forward.
     pub(crate) const fn floor(&self) -> Version {
         self.floor
