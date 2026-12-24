@@ -240,6 +240,22 @@ fn an_index_beside_the_vertices_holds_what_was_there_and_what_comes() {
 }
 
 #[test]
+fn an_index_goes_whole_from_beside_a_vertex_of_many_edges() {
+    SimRuntime::with_seed(85).block_on(async {
+        let cluster = cluster(85).await;
+        let all: Vec<_> = (0..1100).collect();
+        let tie = format!("MATCH (a:Person) FOR i IN {all:?} INSERT (a)-[:TIED {{at: i}}]->(a)");
+        for text in ["INSERT (:Person {name: 'Ann'})", BESIDE[0], &tie] {
+            change(&cluster, text).await;
+        }
+        assert_eq!(entries_beside(&cluster).await.len(), 1100);
+        change(&cluster, "DROP INDEX leaving").await;
+        let left = entries_beside(&cluster).await.len();
+        assert_eq!(left, 0, "it goes in more than one part");
+    });
+}
+
+#[test]
 fn an_index_beside_the_vertices_is_made_and_dropped_while_others_write() {
     SimRuntime::with_seed(84).block_on(async {
         let cluster = cluster(84).await;
