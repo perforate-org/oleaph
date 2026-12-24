@@ -14,6 +14,7 @@ pub(crate) mod chunks;
 mod contents;
 pub(crate) mod draft;
 mod edges;
+pub(crate) mod ghosts;
 pub(crate) mod memory;
 pub(crate) mod past;
 pub(crate) mod reads;
@@ -29,6 +30,7 @@ use crate::id::{Ends, GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
+use crate::partitions::ghosts::{Ghosts, View};
 use crate::partitions::memory::SharedMemory;
 use crate::partitions::reads::{Ghost, Unread};
 use crate::partitions::removal::{Lost, MOST_EDGES, Side, Vanished};
@@ -79,7 +81,7 @@ pub struct Partitions<M: Memory = SharedMemory> {
 #[derive(Debug, Clone)]
 struct Partition<M: Memory> {
     graph: Graph<M>,
-    ghosts: BTreeMap<GlobalVertexId, NodeId>,
+    ghosts: Ghosts,
 }
 
 /// What applying a change did.
@@ -613,13 +615,10 @@ impl<M: Memory> Partitions<M> {
         let Entry::Vacant(place) = self.held.entry(vgp) else {
             return Err(Error::Held(vgp));
         };
-        let mut ghosts = BTreeMap::new();
+        let mut ghosts = Ghosts::default();
         for node in graph.nodes_with_label(GHOST) {
-            let bits = graph
-                .property(node, STANDS_FOR)
-                .map_err(|source| Error::Graph { vgp, source })?;
-            if let Some(vertex) = bits.and_then(GlobalVertexId::from_bits) {
-                let _: Option<NodeId> = ghosts.insert(vertex, node);
+            if let Some(vertex) = ghosts::stands_for(&graph, vgp, node)? {
+                ghosts.insert(vertex, node);
             }
         }
         let _: &mut Partition<M> = place.insert(Partition { graph, ghosts });
@@ -657,7 +656,7 @@ impl<M: Memory> Partitions<M> {
         label: EdgeLabel,
         direction: Direction,
     ) -> Result<Vec<GlobalVertexId>, Error> {
-        neighbors_in(self.graph_of(vertex)?, vertex, label, direction)
+        neighbors_in(self.view_of(vertex)?, vertex, label, direction)
     }
 
     /// What `vertex` has under `property`, if anything.
@@ -710,7 +709,7 @@ impl<M: Memory> Partitions<M> {
         direction: Direction,
     ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Error> {
         let edges = Neighbors::new(vertex, label, direction);
-        reads::edges_in(self.graph_of(vertex)?, &edges)
+        reads::edges_in(self.view_of(vertex)?, &edges)
     }
 
     /// How many vertices [`Self::neighbors`] reads.
@@ -738,9 +737,10 @@ impl<M: Memory> Partitions<M> {
     /// [`Self::node_labels`].
     pub fn read(&self, read: &GraphRead) -> Finding {
         let found = self
-            .graph(read.vgp())
+            .held
+            .get(&read.vgp())
             .ok_or_else(|| Error::Unheld(read.vgp()).into())
-            .and_then(|graph| reads::read_in(graph, read, self.ghost(read)));
+            .and_then(|partition| reads::read_in(partition.view(), read, self.ghost(read)));
         found.map_err(|unread| match unread {
             Unread::Refused(error) => error.into(),
             // This names its own ghosts, so it never says so of one.
@@ -756,14 +756,21 @@ impl<M: Memory> Partitions<M> {
         };
         self.held
             .get(&read.vgp())
-            .and_then(|partition| partition.ghosts.get(&ends.to()))
-            .map_or(Ghost::Absent, |&node| Ghost::Node(node))
+            .and_then(|partition| partition.ghosts.node(ends.to()))
+            .map_or(Ghost::Absent, Ghost::Node)
     }
 
     /// The graph of `vertex`'s partition.
     fn graph_of(&self, vertex: GlobalVertexId) -> Result<&Graph<M>, Error> {
         let vgp = vertex.vgp();
         self.graph(vgp).ok_or(Error::Unheld(vgp))
+    }
+
+    /// The graph of `vertex`'s partition, and its ghosts.
+    fn view_of(&self, vertex: GlobalVertexId) -> Result<View<'_, M>, Error> {
+        let vgp = vertex.vgp();
+        let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+        Ok(partition.view())
     }
 
     fn add_node(&mut self, vgp: Vgp, labels: &[NodeLabel]) -> Result<GlobalVertexId, Error> {
@@ -911,7 +918,8 @@ impl<M: Memory> Partitions<M> {
     /// [`Error::Crowded`] when it has more edges than [`MOST_EDGES`], and
     /// otherwise as [`Self::neighbors`].
     pub fn removal_of(&self, vertex: GlobalVertexId) -> Result<Removal, Error> {
-        let graph = self.graph_of(vertex)?;
+        let view = self.view_of(vertex)?;
+        let graph = view.graph();
         is_vertex(graph, vertex)?;
         let kinds = edges::kinds(graph, vertex.node());
         let edges = kinds.iter().fold(0_u32, |edges, (label, direction)| {
@@ -923,7 +931,7 @@ impl<M: Memory> Partitions<M> {
         let mut reach = BTreeSet::new();
         for (label, direction) in kinds {
             for node in &graph.neighbors_directed(vertex.node(), label, direction) {
-                let _new: bool = reach.insert(resolve(graph, vertex.vgp(), node)?.vgp());
+                let _new: bool = reach.insert(view.vertex(vertex.vgp(), node)?.vgp());
             }
         }
         Ok(Removal::new(vertex, reach))
@@ -997,19 +1005,19 @@ impl<M: Memory> Partitions<M> {
 }
 
 /// The vertices at the other end of `vertex`'s edges of `label` in
-/// `direction`, in `graph`, its partition's: what
-/// [`Partitions::neighbors`] reads, from the graph alone.
+/// `direction`, in `view`, its partition's: what
+/// [`Partitions::neighbors`] reads.
 fn neighbors_in<M: Memory>(
-    graph: &Graph<M>,
+    view: View<'_, M>,
     vertex: GlobalVertexId,
     label: EdgeLabel,
     direction: Direction,
 ) -> Result<Vec<GlobalVertexId>, Error> {
-    is_vertex(graph, vertex)?;
-    graph
+    is_vertex(view.graph(), vertex)?;
+    view.graph()
         .neighbors_directed(vertex.node(), label, direction)
         .iter()
-        .map(|node| resolve(graph, vertex.vgp(), node))
+        .map(|node| view.vertex(vertex.vgp(), node))
         .collect()
 }
 
@@ -1032,17 +1040,12 @@ fn is_vertex<M: Memory>(graph: &Graph<M>, vertex: GlobalVertexId) -> Result<(), 
     }
 }
 
-/// The vertex `node` of `graph`, partition `vgp`'s, is or stands for.
-fn resolve<M: Memory>(graph: &Graph<M>, vgp: Vgp, node: NodeId) -> Result<GlobalVertexId, Error> {
-    let bits = graph
-        .property(node, STANDS_FOR)
-        .map_err(|source| Error::Graph { vgp, source })?;
-    Ok(bits
-        .and_then(GlobalVertexId::from_bits)
-        .unwrap_or_else(|| GlobalVertexId::new(vgp, node)))
-}
-
 impl<M: Memory> Partition<M> {
+    /// Its graph, to read, with its ghosts.
+    const fn view(&self) -> View<'_, M> {
+        View::kept(&self.graph, &self.ghosts)
+    }
+
     /// Checks that `vertex` is a vertex of this partition, not a ghost.
     fn vertex(&self, vertex: GlobalVertexId) -> Result<(), Error> {
         is_vertex(&self.graph, vertex)
@@ -1061,7 +1064,7 @@ impl<M: Memory> Partition<M> {
 
     /// The ghost of `vertex` in this partition, `vgp`, made if it has none.
     fn ghost(&mut self, vgp: Vgp, vertex: GlobalVertexId) -> Result<NodeId, Error> {
-        if let Some(&node) = self.ghosts.get(&vertex) {
+        if let Some(node) = self.ghosts.node(vertex) {
             return Ok(node);
         }
         let graph = |source| Error::Graph { vgp, source };
@@ -1070,7 +1073,7 @@ impl<M: Memory> Partition<M> {
         self.graph
             .set_property(node, STANDS_FOR, vertex.to_bits())
             .map_err(graph)?;
-        let _: Option<NodeId> = self.ghosts.insert(vertex, node);
+        self.ghosts.insert(vertex, node);
         Ok(node)
     }
 
@@ -1080,7 +1083,7 @@ impl<M: Memory> Partition<M> {
         if vertex.vgp() == vgp {
             Some(vertex.node())
         } else {
-            self.ghosts.get(&vertex).copied()
+            self.ghosts.node(vertex)
         }
     }
 
@@ -1168,7 +1171,7 @@ impl<M: Memory> Partition<M> {
             self.graph
                 .remove_node(ghost)
                 .map_err(|source| Error::Graph { vgp, source })?;
-            let _: Option<NodeId> = self.ghosts.remove(&vertex);
+            self.ghosts.remove(vertex);
         }
         Ok(())
     }
@@ -1199,7 +1202,7 @@ impl<M: Memory> Partition<M> {
         self.graph
             .remove_node(node)
             .map_err(|source| Error::Graph { vgp, source })?;
-        let _: Option<NodeId> = self.ghosts.remove(&vertex);
+        self.ghosts.remove(vertex);
         for other in sides.iter().map(Side::other) {
             if other.vgp() != vgp
                 && let Some(ghost) = self.node(vgp, other)
@@ -1215,7 +1218,7 @@ impl<M: Memory> Partition<M> {
         let mut sides = Vec::new();
         for (label, direction) in edges::kinds(&self.graph, node) {
             for (other, value) in edges::directed(&self.graph, node, label, direction) {
-                let other = resolve(&self.graph, vgp, other)?;
+                let other = self.view().vertex(vgp, other)?;
                 sides.push(Side::new(label, direction, other).carrying(value));
             }
         }

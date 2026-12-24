@@ -21,6 +21,7 @@ use lara_graph::memory::{GrowFailed, Memory};
 use lara_graph::{Graph, NodeId};
 
 use crate::partitions::Partitions;
+use crate::partitions::ghosts::View;
 use crate::partitions::memory::{PAGE, SharedMemory};
 use crate::partitions::reads::{Ghost, Unread, read_in};
 use crate::read::GraphRead;
@@ -141,7 +142,11 @@ fn run<M: Memory>(read: &GraphRead, memory: M, ghost: Option<NodeId>) -> Result<
             failure: Failure::Damaged,
         }));
     };
-    match read_in(&graph, read, ghost.map_or(Ghost::Unknown, Ghost::Node)) {
+    match read_in(
+        View::alone(&graph),
+        read,
+        ghost.map_or(Ghost::Unknown, Ghost::Node),
+    ) {
         Ok(found) => Ok(Ok(found)),
         Err(Unread::Refused(error)) => Ok(Err(error.into())),
         Err(Unread::NotGhost(node)) => Err(Unshown::Ghost(node)),
