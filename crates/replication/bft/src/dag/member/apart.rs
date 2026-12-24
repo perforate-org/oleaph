@@ -54,11 +54,9 @@ impl Audience for Nobody {
 }
 
 /// When a member applies the heights its consensus commits.
-#[derive(Default)]
 #[non_exhaustive]
 pub enum Applying {
     /// As it commits them, before it goes on.
-    #[default]
     AtOnce,
     /// Once it is told [`Told::Applied`](super::Told::Applied), or many
     /// wait: the same whenever it is told the same, as a simulation tells

@@ -377,8 +377,13 @@ impl Seat {
         self.hears(events, now, patience, record)
     }
 
-    /// Tells the member at `now` what its node applied since the last event,
-    /// if anything: see [`Self::told`].
+    /// Whether its node applied something the member was not told of.
+    pub(super) const fn owes(&self) -> bool {
+        self.due.is_some()
+    }
+
+    /// Tells the member at `now` what its node applied since the last event:
+    /// see [`Self::told`].
     pub(super) fn caught_up(
         &mut self,
         now: u64,

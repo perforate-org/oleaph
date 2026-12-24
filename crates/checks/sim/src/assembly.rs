@@ -740,9 +740,10 @@ impl Assembly {
         Ok(())
     }
 
-    /// Tells the member in `seat` what its node applied.
+    /// Tells the member in `seat` what its node applied, if it did anything
+    /// since the last event: else nothing happens, and chance is not asked.
     fn catch_up(&mut self, seat: usize) -> Result<(), Discord> {
-        let Some(found) = self.seats.get_mut(seat) else {
+        let Some(found) = self.seats.get_mut(seat).filter(|found| found.owes()) else {
             return Ok(());
         };
         let did = found.caught_up(self.clock, self.weather.patience, &mut self.record)?;
