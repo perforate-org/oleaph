@@ -62,7 +62,8 @@ struct Gone {
     /// The partitions its edges led to before the call.
     reach: BTreeSet<Vgp>,
     /// The edges that went with it: of those there were before the call, the
-    /// ones it had not removed already.
+    /// ones it had not removed one by one. One between two vertices removed
+    /// is of both: no read tells how many edges either had.
     edges: Vec<Ends>,
 }
 
@@ -314,7 +315,7 @@ impl Apart {
         let mut cut: Vec<Ends> = self.cut.iter().map(|(ends, _)| *ends).collect();
         let edges = before.iter().copied().filter(|ends| {
             let already = cut.iter().position(|cut| cut == ends);
-            already.map(|at| cut.swap_remove(at)).is_none() && self.touched_by_gone(*ends).is_none()
+            already.map(|at| cut.swap_remove(at)).is_none()
         });
         let gone = Gone {
             reach,
@@ -952,6 +953,43 @@ mod tests {
         assert_eq!(answer(MOST_EDGES), Ok(Answer::Applied(Applied::Removed)));
         let crowded = Answer::Refused(Refusal::Crowded(here));
         assert_eq!(answer(MOST_EDGES + 1), Ok(crowded));
+    }
+
+    #[test]
+    fn the_edges_a_call_added_go_with_a_vertex_it_removes() {
+        let (here, away) = (vertex(1, 0), vertex(2, 0));
+        let base = graph(&[]);
+        let mut gathered = Gathered::default();
+        let mut run = |changes: &[Change]| {
+            let mut apart = Apart::default();
+            for change in changes {
+                let answer = made((&base, &mut gathered), &mut apart, change);
+                assert!(matches!(answer, Answer::Applied(_)), "{answer:?}");
+            }
+            apart.into_intents(&gathered).unwrap()
+        };
+        let remove = Change::RemoveNode(away);
+        let into = Change::AddEdge(Ends::new(here, LABEL, away));
+        let out = Change::AddEdge(Ends::new(away, LABEL, here));
+        let after = run(&[into, out, remove.clone()]);
+        assert_eq!(after, run(&[remove]), "as if it had added none");
+    }
+
+    #[test]
+    fn an_edge_removed_before_its_vertex_is_lost_once() {
+        let (here, away) = (vertex(1, 0), vertex(2, 0));
+        let edge = |to| Ends::new(here, LABEL, to);
+        let kept = Change::AddEdge(edge(vertex(2, 1)));
+        let base = graph(&[Change::AddEdge(edge(away)), kept]);
+        let mut gathered = Gathered::default();
+        let mut apart = Apart::default();
+        let degree = GraphRead::Degree(Neighbors::new(here, LABEL, Direction::Outgoing));
+        for change in [Change::RemoveEdge(edge(away)), Change::RemoveNode(away)] {
+            let answer = made((&base, &mut gathered), &mut apart, &change);
+            assert!(matches!(answer, Answer::Applied(_)), "{answer:?}");
+            let left = told(&base, &mut gathered, |known| apart.read(known, &degree));
+            assert_eq!(left, Ok(Found::Degree(1)), "after {change:?}");
+        }
     }
 
     #[test]

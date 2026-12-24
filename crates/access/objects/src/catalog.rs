@@ -429,9 +429,6 @@ impl<S: Store> Catalog<S> {
         when: When,
         now: SystemTime,
     ) -> Result<Entry, Refused> {
-        if upload.len() > MOST_BODY {
-            return Err(Refused::TooLarge);
-        }
         if upload.overnoted() == Overnoted::Over {
             return Err(Refused::MetadataTooLarge);
         }

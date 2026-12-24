@@ -44,7 +44,7 @@ impl Side {
     fn apply(&mut self, command: Command) -> Outcome {
         self.applied += 1;
         let version = Version::new(self.applied);
-        let moment = Deadline::new(self.clock);
+        let moment = Deadline::from_micros(self.clock);
         let applied = self.state.apply_noting(version, moment, command, |_| {});
         let Applied::Data(outcome) = applied.sure() else {
             panic!("the shard holds what it is told of");
@@ -76,7 +76,7 @@ impl Side {
         moment: u64,
     ) -> Option<Vec<GlobalVertexId>> {
         let read = GraphRead::Neighbors(Neighbors::new(vertex, FOLLOWS, way));
-        match Reading::from(&self.state).graph_as_of(Deadline::new(moment), &read) {
+        match Reading::from(&self.state).graph_as_of(Deadline::from_micros(moment), &read) {
             Ok(Ok(Found::Neighbors(mut found))) => {
                 found.sort_unstable();
                 Some(found)
@@ -241,7 +241,7 @@ impl Txn {
 
     /// Whether it committed by `moment`.
     const fn by(&self, moment: u64) -> bool {
-        matches!(self.fate, Fate::Decided(Decided::Committed(at)) if at.moment().millis() <= moment)
+        matches!(self.fate, Fate::Decided(Decided::Committed(at)) if at.moment().micros() <= moment)
     }
 
     fn primary(&self) -> Primary {
@@ -316,7 +316,7 @@ fn edges(txns: &[Txn], from: usize, to: usize, moment: u64) -> usize {
 fn check(two: &Two, txns: &[Txn], moment: u64) {
     for (vertex, &at) in two.vertices.iter().enumerate() {
         let side = &two.sides[side_of(vertex)];
-        if side.state.kv().closed().millis() < moment {
+        if side.state.kv().closed().micros() < moment {
             continue;
         }
         let expected = |edge: &dyn Fn(usize) -> (usize, usize)| {
@@ -429,7 +429,7 @@ proptest! {
                 Step::Tell(at) => tell(&mut two, &txns, at),
             }
             for side in 0..2 {
-                check(&two, &txns, two.sides[side].state.kv().closed().millis());
+                check(&two, &txns, two.sides[side].state.kv().closed().micros());
             }
         }
         // Once all is told, both ends agree to the end, and on every
@@ -618,7 +618,7 @@ fn leaving(two: &Two, txn: usize, edge: EdgeIntent) -> Command {
 
 /// Commits transaction `txn` on `side`.
 fn commit(side: &mut Side, txn: usize) {
-    let moment = Deadline::new(side.clock).next();
+    let moment = Deadline::from_micros(side.clock).next();
     let primary = Primary::new(SPACE, Vec::new());
     let decide = Decide::new(id(txn), primary, EXPIRES, Decision::Commit(moment));
     let decided = side.apply(Command::Decide(decide));

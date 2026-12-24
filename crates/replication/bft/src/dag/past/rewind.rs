@@ -3,7 +3,7 @@
 use std::iter::Peekable;
 
 use super::{Replay, Stretch, Unfounded};
-use crate::attest::Certificate;
+use crate::dag::Certificate;
 use crate::replica::Ledger;
 use crate::view::Time;
 

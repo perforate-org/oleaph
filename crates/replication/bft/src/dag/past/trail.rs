@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, VecDeque};
 use oleaph_storage::Version;
 
 use super::{Passed, Stretch};
-use crate::attest::Certificate;
 use crate::checkpoint::Height;
+use crate::dag::Certificate;
 use crate::view::Time;
 
 /// How many versions apart the certificates a trail keeps are at most, if

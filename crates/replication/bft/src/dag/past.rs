@@ -30,9 +30,9 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::attest::Certificate;
 use crate::checkpoint::{Height, Milestone, Succession};
 use crate::committee::Vouchers;
+use crate::dag::Certificate;
 use crate::rejection::Rejection;
 use crate::view::{Epoch, Time};
 use crate::wire::{put_count, read_count};

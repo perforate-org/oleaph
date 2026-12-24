@@ -1179,7 +1179,7 @@ impl Decisions {
     ///
     /// When there are too many or a key is too long for its prefix.
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.forgotten.millis().to_le_bytes())?;
+        out.write_all(&self.forgotten.micros().to_le_bytes())?;
         let count = u32::try_from(self.decided.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         for (id, record) in &self.decided {

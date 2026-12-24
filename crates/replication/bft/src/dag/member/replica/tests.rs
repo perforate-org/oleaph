@@ -29,7 +29,8 @@ use crate::committee::{
 };
 use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round};
 use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
-use crate::order::{Order, SignedBatch, SignedIngress};
+use crate::order::callers::Callers;
+use crate::order::{Forgery, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Keys,
@@ -320,6 +321,11 @@ impl Cluster {
         assert!(applied(&mut waited));
     }
 
+    /// The chains of keys the replica `node` knows by number.
+    fn callers(&self, node: u64) -> Callers {
+        self.replica(node).inner.lock().member.callers().clone()
+    }
+
     /// What the replica `node` holds at `key`.
     fn read(&self, node: u64, key: &str) -> Option<Vec<u8>> {
         let ledger = &self.replica(node).inner.lock().member;
@@ -405,9 +411,15 @@ fn write(key: &str, value: &[u8]) -> Vec<u8> {
     command.unwrap().payload().to_vec()
 }
 
+/// What `replica` handed its member that waits to run, as its blocks carry
+/// it.
+fn waiting(replica: &Replica<Bus>) -> Vec<Vec<u8>> {
+    replica.inner.lock().waiting.keys().cloned().collect()
+}
+
 /// The orders `replica` handed its member that wait to run.
 fn handed_in(replica: &Replica<Bus>) -> Vec<Order> {
-    let waiting: Vec<Vec<u8>> = replica.inner.lock().waiting.keys().cloned().collect();
+    let waiting = waiting(replica);
     let orders = waiting.iter().map(|order| Order::decode(order));
     orders.map(std::result::Result::unwrap).collect()
 }
@@ -616,6 +628,62 @@ fn a_replica_signs_what_its_node_issues_as_its_caller() {
     cluster.carry();
     assert!(applied(&mut waited));
     assert_eq!(cluster.read(1, "a"), Some(b"1".to_vec()));
+}
+
+#[test]
+fn a_block_names_a_caller_the_committee_heard_by_number() {
+    let cluster = Cluster::new();
+    // The order the client signs, and what the block is to carry.
+    let run = |nonce: u8, key: &str| {
+        let order = Order::Command(put(nonce, key, b"1")).encode();
+        let mut waited = cluster.give(2, order.clone());
+        let carried = waiting(cluster.replica(2)).remove(0);
+        cluster.carry();
+        assert!(applied(&mut waited), "every member makes it whole");
+        assert_eq!(cluster.read(1, key), Some(b"1".to_vec()));
+        (order, carried)
+    };
+    let (first, long) = run(1, "a");
+    assert_eq!(long, first, "nobody heard of the client yet");
+    let known = cluster.callers(1);
+    // What the replica checks orders by is as its member was when it last
+    // took one.
+    let _taken = run(3, "d");
+    let (second, short) = run(2, "b");
+    // The tag and the number take nine bytes.
+    let chain = put(2, "b", b"1").chain().len();
+    let length = second.len().saturating_sub(chain).saturating_add(9);
+    assert_eq!(short.len(), length);
+    assert_eq!(*known.whole(&short).unwrap(), *second);
+    // As is what a node issues itself, by the same key.
+    let node = cluster.replica(3);
+    let mut issued: Waited<'_> = Box::pin(node.issue(write("c", b"1")));
+    assert!(poll(&mut issued).is_none());
+    let own = waiting(node).remove(0);
+    assert!(known.whole(&own).unwrap().len() > own.len());
+    cluster.carry();
+    assert!(applied(&mut issued));
+    drop(issued);
+    // A member that starts again knows them as before.
+    let before = cluster.callers(4);
+    let restarted = cluster.again(PLAIN);
+    assert_eq!(restarted.callers(4), before);
+}
+
+#[test]
+fn a_number_that_stands_for_no_keys_makes_no_order() {
+    let cluster = Cluster::new();
+    cluster.run(1, put(1, "a", b"1"));
+    let order = put(2, "b", b"1");
+    let bytes = Order::Command(order.clone()).encode();
+    let mut short = cluster.callers(1).abridged(&Order::Command(order), bytes);
+    // The number follows the tag.
+    short[1] = 9;
+    let mut waited = cluster.give(2, short);
+    cluster.carry();
+    let became = poll(&mut waited).unwrap().unwrap();
+    assert_eq!(became, Settled::Forged(Forgery::Unknown));
+    assert_eq!(cluster.read(1, "b"), None);
 }
 
 #[test]
@@ -936,7 +1004,9 @@ fn a_replica_that_awaits_the_state_of_its_shard_takes_what_the_others_kept() {
     }
     assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
     assert_eq!(cluster.read(4, "1"), Some(b"1".to_vec()));
-    // It is a member like the others from there.
+    // It is a member like the others from there, and knows the callers.
+    assert_ne!(cluster.callers(4), Callers::default());
+    assert_eq!(cluster.callers(4), cluster.callers(1));
     cluster.run(4, put(91, "y", b"1"));
     assert_eq!(cluster.read(1, "y"), Some(b"1".to_vec()));
 }

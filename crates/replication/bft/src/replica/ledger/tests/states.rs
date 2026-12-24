@@ -457,7 +457,7 @@ mod handed {
     #[test]
     fn a_conveyance_shows_who_hands_what_to_whom() {
         let shown = conveyance().to_string();
-        let parties = " from s1 at e0 to s2 at e0 until 1000ms";
+        let parties = " from s1 at e0 to s2 at e0 until 1000000us";
         assert_eq!(shown, format!("{}{parties}", span()));
     }
 
@@ -497,10 +497,10 @@ mod handed {
         // None is recorded, or its moment passed.
         let mut bare = Side::new(1, None);
         assert_eq!(bare.settle(&still(passage(id)), None), unrecorded());
-        giver.now = Time::new(1_000_999_999);
+        giver.now = Time::new(1_000_000_999);
         let held = data(giver.settle(&still(passage(id)), None));
         assert!(matches!(held, Outcome::Committed(_)), "in time: {held:?}");
-        giver.now = Time::new(1_001_000_000);
+        giver.now = Time::new(1_000_001_000);
         assert_eq!(giver.settle(&still(passage(id)), None), unrecorded());
     }
 }

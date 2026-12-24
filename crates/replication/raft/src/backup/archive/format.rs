@@ -184,7 +184,7 @@ impl Verdict {
     /// Encodes it as that on the entries since the base at `from`.
     pub(super) fn encode(&self, from: Deadline) -> io::Result<Vec<u8>> {
         CHECK.write(Vec::new(), |out| {
-            out.write_all(&from.millis().to_le_bytes())?;
+            out.write_all(&from.micros().to_le_bytes())?;
             match self {
                 Self::Sound => out.write_all(&[SOUND]),
                 Self::Unsound(reason) => {
@@ -199,7 +199,7 @@ impl Verdict {
     /// Reads what [`Verdict::encode`] wrote.
     pub(super) fn decode(framed: &[u8]) -> Result<(Deadline, Self), DecodeError> {
         let mut reader = CHECK.read(framed)?;
-        let from = Deadline::new(reader.read()?);
+        let from = Deadline::from_micros(reader.read()?);
         let verdict = match reader.read::<u8>()? {
             SOUND => Self::Sound,
             UNSOUND => Self::Unsound(String::from_utf8_lossy(reader.bytes()?).into_owned()),
@@ -317,12 +317,12 @@ impl Mark {
     fn encode(&self, out: &mut dyn io::Write) -> io::Result<()> {
         out.write_all(&self.last.get().to_le_bytes())?;
         out.write_all(&self.term.get().to_le_bytes())?;
-        out.write_all(&self.closed.millis().to_le_bytes())?;
+        out.write_all(&self.closed.micros().to_le_bytes())?;
         let Some(base) = self.base else {
             return out.write_all(&[AFLOAT]);
         };
         out.write_all(&[GROUNDED])?;
-        [base.taken.millis(), base.bytes, base.since]
+        [base.taken.micros(), base.bytes, base.since]
             .iter()
             .try_for_each(|value| out.write_all(&value.to_le_bytes()))
     }
@@ -330,11 +330,11 @@ impl Mark {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let last = Index::new(reader.read()?);
         let term = Term::new(reader.read()?);
-        let closed = Deadline::new(reader.read()?);
+        let closed = Deadline::from_micros(reader.read()?);
         let base = match reader.read::<u8>()? {
             AFLOAT => None,
             GROUNDED => Some(Footing {
-                taken: Deadline::new(reader.read()?),
+                taken: Deadline::from_micros(reader.read()?),
                 bytes: reader.read()?,
                 since: reader.read()?,
             }),

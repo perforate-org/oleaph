@@ -40,6 +40,7 @@ pub use self::herald::Herald;
 pub(crate) use self::herald::Heralds;
 pub(crate) use self::nursery::{Ground, Nursery};
 use super::order::Order;
+use super::pledge::Pledge;
 
 mod feed;
 mod gates;
@@ -66,6 +67,8 @@ pub(crate) struct Held {
     founding: Option<Base>,
     /// The writes on the fast path it applied, by gateway.
     gates: Gates,
+    /// How far its leaders may answer past the shard's clock.
+    pledge: Pledge,
 }
 
 const UNFOUNDED: u8 = 0;
@@ -85,13 +88,23 @@ impl Held {
             peers,
             founding: Some(Base::new(last, Some((index, members)))),
             gates: Gates::new(),
+            pledge: Pledge::new(),
         }
     }
 
-    /// How far the state holds the log, and the writes on the fast path it
-    /// applied.
-    pub(crate) fn into_applied(self) -> (Index, Gates) {
-        (self.applied, self.gates)
+    /// As the first state of a shard that a split made of one whose leaders
+    /// may answer as `pledge` says.
+    fn split_off(self, pledge: Pledge) -> Self {
+        Self {
+            pledge: pledge.inherited(),
+            ..self
+        }
+    }
+
+    /// How far the state holds the log, the writes on the fast path it
+    /// applied, and how far its leaders may answer.
+    pub(crate) fn into_applied(self) -> (Index, Gates, Pledge) {
+        (self.applied, self.gates, self.pledge)
     }
 }
 
@@ -114,6 +127,7 @@ impl Meta for Held {
             }
         }
         self.gates.put(out);
+        self.pledge.put(out);
     }
 
     fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
@@ -135,6 +149,7 @@ impl Meta for Held {
             peers,
             founding,
             gates: Gates::read(reader)?,
+            pledge: Pledge::read(reader)?,
         })
     }
 }
@@ -160,6 +175,9 @@ struct Inner {
     feed: Feed,
     /// What the last command published.
     announcing: Announcing,
+    /// The term of the entries from the next one it applies on, if it has
+    /// been told since the last.
+    entering: Option<Term>,
 }
 
 /// What a copy of a shard's state is of: see [`ShardMachine::picture`].
@@ -252,6 +270,7 @@ impl ShardMachine {
             snapshots,
             feed: Feed::default(),
             announcing: Announcing::through(heralds),
+            entering: None,
         }))))
     }
 
@@ -330,6 +349,12 @@ impl ShardMachine {
         restrata
     }
 
+    /// How far its leaders may answer past the shard's clock, as far as it
+    /// applied.
+    pub(crate) fn pledge(&self) -> Pledge {
+        self.0.read().held.pledge
+    }
+
     /// Where the shard's members are reached, as far as it applied.
     pub(crate) fn peers(&self) -> BTreeMap<NodeId, Peer> {
         self.0.read().held.peers.clone()
@@ -370,6 +395,21 @@ const fn checkpointed(_kept: &Held, _stored: &Held) -> bool {
 }
 
 impl Inner {
+    /// The next entry begins.
+    fn begin(&mut self) {
+        self.announcing.begin();
+        if let Some(term) = self.entering.take() {
+            self.held.pledge.enter(term);
+        }
+    }
+
+    /// The entry at `index` is applied: an order that failed failed alike on
+    /// every replica.
+    fn end(&mut self, index: Index) {
+        self.held.applied = index;
+        self.held.founding = None;
+    }
+
     /// What a copy of the state as it is now is of.
     fn picture(&self) -> Picture {
         Picture {
@@ -384,6 +424,7 @@ impl Inner {
         let applied = match order {
             Order::Command(proposal) => match proposal.into_body() {
                 Body::Command(moment, encoded) => {
+                    let moment = self.held.pledge.applies_at(moment);
                     let (feed, announcing) = (&mut self.feed, &mut self.announcing);
                     self.state
                         .apply_noting(
@@ -407,6 +448,10 @@ impl Inner {
                 let _former = self.held.peers.insert(id, peer);
                 unchanged
             }
+            Order::Pledge(moment) => {
+                self.held.pledge.raise(moment);
+                unchanged
+            }
         };
         Ok(applied)
     }
@@ -418,7 +463,8 @@ impl Inner {
     fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
         self.feed.lose();
-        let seed = Held::founding(index, members, self.held.peers.clone());
+        let seed =
+            Held::founding(index, members, self.held.peers.clone()).split_off(self.held.pledge);
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
         let scratch = self
@@ -515,14 +561,15 @@ impl Machine for ShardMachine {
     type Stage = ShardStage;
     type Imaging = ShardImaging;
 
+    fn enter(&mut self, term: Term) {
+        self.0.write().entering = Some(term);
+    }
+
     fn apply(&mut self, index: Index, command: &[u8]) -> Result<Applied> {
         let mut inner = self.0.write();
-        inner.announcing.begin();
+        inner.begin();
         let applied = inner.apply(index, command);
-        // An order that failed failed alike on every replica: it is
-        // applied as far as the log goes, which a journal holds now.
-        inner.held.applied = index;
-        inner.held.founding = None;
+        inner.end(index);
         applied
     }
 
@@ -530,7 +577,7 @@ impl Machine for ShardMachine {
     /// ([`Gates::pass`]). One it withholds aborts so.
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
         let mut inner = self.0.write();
-        inner.announcing.begin();
+        inner.begin();
         let applied = match inner.held.gates.pass(fast) {
             Passage::Withheld => Ok(Applied::Data(Outcome::Aborted(Abort::Withheld))),
             Passage::Held => Ok(Applied::Data(Outcome::Committed(
@@ -544,8 +591,7 @@ impl Machine for ShardMachine {
                 applied
             }
         };
-        inner.held.applied = index;
-        inner.held.founding = None;
+        inner.end(index);
         applied
     }
 
@@ -557,9 +603,9 @@ impl Machine for ShardMachine {
 
     fn withhold(&mut self, index: Index, id: FastId) {
         let mut inner = self.0.write();
+        inner.begin();
         inner.held.gates.drop_write(id);
-        inner.held.applied = index;
-        inner.held.founding = None;
+        inner.end(index);
     }
 
     fn holds(&self, id: FastId) -> bool {

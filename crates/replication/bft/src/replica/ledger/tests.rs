@@ -659,7 +659,11 @@ fn a_checkpoint_keeps_the_chunks_no_block_wrote() {
     let second = decide(&mut ledger, 2, Vec::new());
     assert_eq!(second.fresh().len(), 2, "its own and the shard's head");
     let third = decide(&mut ledger, 3, vec![put("a", "1")]);
-    assert_eq!(third.fresh().len(), 3, "and the receipt");
+    assert_eq!(
+        third.fresh().len(),
+        4,
+        "and the receipt and its writer's keys"
+    );
     let _fourth = decide(&mut ledger, 4, Vec::new());
 }
 
