@@ -13,7 +13,7 @@ use std::ops::Bound;
 
 use oleaph_storage::{
     Access, Answer, AppName, Bounds, Call, Calling, Deadline, End, Ends, Failure, Lives, Method,
-    Op, Outcall, Published, Recipient, Unread, When,
+    Op, Order, Outcall, Published, Recipient, Unread, When,
 };
 
 use crate::host::{Asked, Message, Refusal, Request, Said, Timer, Unpublished, Unsent, Untold};
@@ -91,7 +91,7 @@ pub(crate) fn add(
     run(session, call, &op).map(|ran| ran.map(|sum| integer(&sum)))
 }
 
-/// Keys from `start` up to `end`, or past every key, the first `limit`
+/// Keys from `start` up to `end`, or past every key, at most `limit`
 /// of them.
 pub(crate) struct Within {
     start: Vec<u8>,
@@ -100,18 +100,18 @@ pub(crate) struct Within {
 }
 
 impl Within {
-    /// The first `limit` keys from `start` up to `end`.
+    /// At most `limit` keys from `start` up to `end`.
     pub(crate) const fn new(start: Vec<u8>, end: Option<Vec<u8>>, limit: u32) -> Self {
         Self { start, end, limit }
     }
 }
 
-/// The keys `within` asks for, with their values.
+/// The keys `within` asks for, the first in `order`, with their values.
 pub(crate) fn entries(
     session: &mut Calling<'_, '_>,
     call: &Call,
     naming: Naming,
-    within: &Within,
+    (order, within): (Order, &Within),
 ) -> Served<Vec<(Vec<u8>, Vec<u8>)>> {
     let Some(space) = Space::of(call, naming) else {
         return Ok(Err(Refusal::Undeclared));
@@ -122,7 +122,17 @@ pub(crate) fn entries(
     if !call.declares_between(start, end) {
         return Ok(Err(Refusal::Undeclared));
     }
-    let keys = session.keys(start, end, 0, u64::from(within.limit))?;
+    let most = u64::from(within.limit);
+    let mut keys = match order {
+        Order::Ascending => session.keys(start, end, 0, most)?,
+        Order::Descending => {
+            let before = session.count(start, end)?.saturating_sub(most);
+            session.keys(start, end, before, most)?
+        }
+    };
+    if order == Order::Descending {
+        keys.reverse();
+    }
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
         if let Some(value) = session.value(&key)? {

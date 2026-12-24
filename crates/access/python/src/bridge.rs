@@ -100,15 +100,15 @@ impl Namespace {
         self.answers.bytes(py, self.here.get_many(keys))
     }
 
-    /// The entries from `start` on, before `end` if there is one.
-    pub fn range<'py>(&self, py: Python<'py>, start: &[u8], end: Option<&[u8]>) -> Future<'py> {
-        self.answers.bytes(py, self.here.range(start, end))
+    /// The entries the window of the frame `asked` asks for.
+    pub fn range<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.range(asked))
     }
 
-    /// The first of the entries [`Namespace::range`] reads, and where the
-    /// next page starts.
-    pub fn page<'py>(&self, py: Python<'py>, start: &[u8], end: Option<&[u8]>) -> Future<'py> {
-        self.answers.bytes(py, self.here.page(start, end))
+    /// The first of the entries [`Namespace::range`] reads, and the frame
+    /// to ask for the next page with.
+    pub fn page<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.page(asked))
     }
 
     /// Applies the writes of the frame `writes`, all or none: what its adds

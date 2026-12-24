@@ -1,7 +1,7 @@
 /** Calls under way on the native side: the other side of `src/answers.rs`. */
 
 import { type ErrorCode, OleaphError } from "./error.ts";
-import { Reader } from "./frame.ts";
+import { Answer } from "./frame.ts";
 
 /** How often the timer that holds the program open fires: never, in effect. */
 const NEVER = 2 ** 31 - 1;
@@ -37,13 +37,13 @@ export class Calls {
   }
 
   /** The frame that answers the call `begin` makes. */
-  async read(begin: (id: number) => void): Promise<Reader> {
-    return new Reader((await this.answer(begin)) ?? new Uint8Array());
+  async read(begin: (id: number) => void): Promise<Answer> {
+    return new Answer((await this.answer(begin)) ?? new Uint8Array());
   }
 
   /** Settles the calls that `frame` answers. */
   readonly take = (frame: Uint8Array): void => {
-    const read = new Reader(frame);
+    const read = new Answer(frame);
     while (read.more) {
       this.#settle(read.unsigned(), read);
     }
@@ -54,7 +54,7 @@ export class Calls {
   };
 
   /** Settles the call `id` with the answer `read` is at. */
-  #settle(id: number, read: Reader): void {
+  #settle(id: number, read: Answer): void {
     const waiter = this.#waiters.get(id);
     this.#waiters.delete(id);
     if (read.failed()) {

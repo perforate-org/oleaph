@@ -67,7 +67,7 @@ fn ranges_read_their_options() {
         read("ZRANGE z 0 -1 REV WITHSCORES"),
         Ok(Command::Sorted(Sorted::Read {
             key: bytes("z"),
-            ask: window(Place::Ahead(0), Place::Behind(0), Order::Falling),
+            ask: window(Place::Ahead(0), Place::Behind(0), Order::Descending),
             reading: Reading::Window(Shown::Scores),
         }))
     );
@@ -80,7 +80,7 @@ fn ranges_read_their_options() {
                 high: Bound::Excluded(score(5.0)),
                 first: Place::Ahead(2),
                 last: Place::Ahead(4),
-                order: Order::Falling,
+                order: Order::Descending,
             },
             reading: Reading::Window(Shown::Names),
         }))

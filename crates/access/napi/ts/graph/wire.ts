@@ -6,9 +6,9 @@
  */
 
 import type { Fixed, Kind, NodeId } from "@oleaph/data";
+import { type Reader, Writer } from "@oleaph/data/wire";
 
 import { OleaphError } from "../error.ts";
-import { type Reader, Writer } from "../frame.ts";
 
 /** Which way edges are followed from a node: along them, or against. */
 export type Direction = "outgoing" | "incoming";

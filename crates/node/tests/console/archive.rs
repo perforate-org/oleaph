@@ -56,8 +56,10 @@ fn a_node_tells_how_its_archiving_goes() {
         value.trim().parse::<u64>().unwrap()
     };
     let sent = "oleaph_archive_sent_timestamp_seconds";
+    // A round before the node leads its shard has nothing to send, and sends
+    // all of it.
     assert!(
-        console.rounds_until("archive", |_| sample(sent) > 0),
+        console.rounds_until("archive", |_| archive.exists() && sample(sent) > 0),
         "a round sends"
     );
     // A file where the archive's folder was: nothing can be written.
