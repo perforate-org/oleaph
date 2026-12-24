@@ -85,3 +85,13 @@ fn the_nodes_carry_what_opens_and_erases_a_namespace() {
     );
     assert!(console.quit().is_empty(), "nothing more");
 }
+
+#[test]
+fn a_node_that_keeps_no_shared_shard_has_no_errands() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    let mut console = Console::start(&args, dir.path());
+    let answer = console.ask("after errand", 1);
+    assert_eq!(answer, "ok: nothing to errand", "no round to wait for");
+    assert!(console.quit().is_empty(), "nothing more");
+}
