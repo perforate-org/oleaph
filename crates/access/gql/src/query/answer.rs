@@ -10,7 +10,7 @@ use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::plan::Slot;
 use crate::row::Row;
-use crate::row::element::{Edge, Element, Walk};
+use crate::row::element::{Edge, Element, Owner, Walk};
 use crate::run::Broken;
 use crate::run::changed::is_new;
 use crate::run::eval::Sight;
@@ -25,8 +25,9 @@ pub(crate) type Placed = BTreeMap<GlobalVertexId, GlobalVertexId>;
 /// The rows that a query comes to.
 ///
 /// What a query returns of the graph is a record here. A node has the
-/// fields `id`, `labels` and `properties`; an edge `label`, `from` and `to`,
-/// the last two the ids of nodes; a path `nodes` and `edges`.
+/// fields `id`, `labels` and `properties`; an edge `label`, `from`, `to` and
+/// `properties`, where `from` and `to` are the ids of nodes; a path `nodes`
+/// and `edges`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     columns: Vec<String>,
@@ -99,19 +100,20 @@ impl Shown<'_> {
         let labels = labels
             .map(|label| self.name(self.catalog.node_label_name(*label), label.id()))
             .map(Value::Text);
-        let properties = self.sight.properties(vertex)?;
-        let properties = properties.map(|(number, value)| {
-            let name = self.name(self.catalog.property_name(number), number.get());
-            Ok((name, Value::from_binary_bytes(value)?))
-        });
         Ok(record([
             ("id", self.id(vertex)?),
             ("labels", Value::List(labels.collect())),
-            (
-                "properties",
-                Value::Record(properties.collect::<Result<_, Fault>>()?),
-            ),
+            ("properties", self.properties(Owner::Node(vertex))?),
         ]))
+    }
+
+    /// The properties of `owner`, by their names.
+    fn properties(&self, owner: Owner) -> Result<Value, Fault> {
+        let properties = self.sight.properties(owner)?.map(|(number, value)| {
+            let name = self.name(self.catalog.property_name(number), number.get());
+            Ok((name, Value::from_binary_bytes(value)?))
+        });
+        Ok(Value::Record(properties.collect::<Result<_, Fault>>()?))
     }
 
     /// What `vertex` goes by in the graph.
@@ -131,6 +133,7 @@ impl Shown<'_> {
             ("label", Value::Text(name)),
             ("from", self.id(edge.from())?),
             ("to", self.id(edge.to())?),
+            ("properties", self.properties(Owner::Edge(edge))?),
         ]))
     }
 

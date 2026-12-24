@@ -76,9 +76,6 @@ fn edge(terms: &mut Terms<'_>, op: &PlanOp, scope: &mut Scope) -> Result<Change,
     else {
         return Err(super::refused(op));
     };
-    if !properties.is_empty() {
-        return Err(Refused::unsupported("a property of an edge"));
-    }
     let [label] = labels.as_slice() else {
         return Err(Refused::unsupported("a new edge without just one label"));
     };
@@ -94,11 +91,14 @@ fn edge(terms: &mut Terms<'_>, op: &PlanOp, scope: &mut Scope) -> Result<Change,
             return Err(Refused::unsupported("an undirected edge"));
         }
     };
+    // What it is given is of the row before it has the edge.
+    let properties = assigned(terms, properties, scope)?;
     Ok(Change::Edge {
         slot: bound(variable.as_deref(), scope),
         from,
         label: terms.new_edge_label(label)?,
         to,
+        properties,
     })
 }
 

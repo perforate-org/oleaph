@@ -14,7 +14,7 @@ mod places;
 use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
-use oleaph_gql::{Changes, Graph, record_key};
+use oleaph_gql::{Changes, Graph, RecordOf};
 use oleaph_graph::{Ask, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Abort, Settling, Unsettled};
@@ -152,25 +152,25 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     ) -> Result<Across<'shards, S>, Error> {
         let noted = std::mem::take(&mut *self.noted.lock());
         let (keys, seen) = noted.into_parts()?;
-        let drawn = drawn::intents(changes, numbers)
+        let links = drawn::links(changes, numbers, self.shards.next_txn());
+        let drawn = drawn::intents(changes, numbers, &links)
             .ok_or_else(|| Error::Failed("a change to a vertex that goes".to_owned()))?;
         let drawn = drawn.having_seen(seen);
-        let writes = drawn::records(changes, numbers);
-        let beside = keys.iter().chain(writes.iter().map(|(vertex, _)| vertex));
+        let writes = drawn::records(changes, numbers, &links);
+        let beside = keys.iter().chain(writes.iter().map(|(record, _)| record));
         let reached = drawn.reached().map(|vgps| *vgps.start());
-        let reached = reached.chain(beside.map(|vertex| vertex.vgp()));
+        let reached = reached.chain(beside.map(RecordOf::vgp));
         let mut across = Coordinator::new(self.shards).begin(self.namespace);
         for (shard, at) in self.graph.starts(reached).await? {
             across.start(shard, at)?;
         }
-        for vertex in keys {
-            let key = record_key(vertex);
-            across.note_read(self.namespace, &key).await?;
+        for record in keys {
+            across.note_read(self.namespace, &record.key()).await?;
         }
-        for (vertex, record) in writes {
-            let key = record_key(vertex);
-            match record {
-                Some(record) => across.put_in(self.namespace, &key, record).await?,
+        for (record, bytes) in writes {
+            let key = record.key();
+            match bytes {
+                Some(bytes) => across.put_in(self.namespace, &key, bytes).await?,
                 None => across.delete_in(self.namespace, &key).await?,
             }
         }
@@ -252,9 +252,9 @@ impl<S: Shards> Graph for Basis<'_, S> {
         found.into_iter().map(answer_to::<A>).collect()
     }
 
-    async fn records(&self, vertices: &[GlobalVertexId]) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        self.noted.lock().records(vertices)?;
-        let keys: Vec<_> = vertices.iter().copied().map(record_key).collect();
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        self.noted.lock().records(records)?;
+        let keys: Vec<_> = records.iter().map(RecordOf::key).collect();
         self.graph.values(keys).await
     }
 

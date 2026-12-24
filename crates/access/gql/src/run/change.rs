@@ -18,16 +18,17 @@ use super::facts::Facts;
 use super::fault::Fault;
 use super::graph::Graph;
 use super::known::Known;
+use crate::catalog::numbers::with_properties;
 use crate::plan::change::{Change, Leaving, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
 use crate::row::Row;
-use crate::row::element::{Edge, Element};
+use crate::row::element::{Edge, Element, Owner};
 
 /// What properties are to be: the bytes of a value, or nothing.
 type Assigned = BTreeMap<PropertyId, Option<Vec<u8>>>;
 
-/// What is to be written of one vertex, by all rows together.
+/// What is to be written of one vertex or edge, by all rows together.
 #[derive(Debug, Default)]
 struct Rewriting {
     /// All of its properties, if they are written as a whole.
@@ -38,10 +39,11 @@ struct Rewriting {
     taken: BTreeSet<NodeLabel>,
 }
 
-/// What a vertex is to be, where that is written.
+/// What a vertex or an edge is to be, where that is written.
 #[derive(Debug)]
 struct Outcome {
-    vertex: GlobalVertexId,
+    owner: Owner,
+    /// Of a vertex.
     labels: Option<Vec<NodeLabel>>,
     record: Option<Record>,
 }
@@ -63,12 +65,8 @@ pub(super) async fn change<G: Graph>(
             from,
             label,
             to,
-        } => Ok(add_edges(
-            known.facts_mut(),
-            *slot,
-            (*from, *label, *to),
-            rows,
-        )?),
+            properties,
+        } => add_edges(known, *slot, (*from, *label, *to), properties, rows).await,
         Change::Rewrite(all) => {
             let outcomes = known.settle(|sight| outcomes(sight, all, &rows)).await?;
             for outcome in outcomes {
@@ -108,20 +106,28 @@ async fn add_nodes<G: Graph>(
 }
 
 /// A new edge in `slot` of each of `rows`, between the vertices it has in
-/// two places.
-fn add_edges(
-    facts: &mut Facts,
+/// two places, of these properties.
+async fn add_edges<G: Graph>(
+    known: &mut Known<'_, G>,
     slot: Slot,
     (from, label, to): (Slot, EdgeLabel, Slot),
+    properties: &[(PropertyId, Expr)],
     mut rows: Vec<Row>,
-) -> Result<Vec<Row>, Fault> {
-    for row in &mut rows {
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let records = known
+        .settle(|sight| {
+            let record = |row| of_edge(label, recorded(assigned(sight, properties, row)?)?);
+            rows.iter().map(record).collect::<Result<Vec<_>, _>>()
+        })
+        .await?;
+    let facts = known.facts_mut();
+    for (row, record) in rows.iter_mut().zip(records) {
         let end = |place| {
             let vertex = Element::node(row.get(place)).ok_or(Fault::NoEnd)?;
             facts.is_there(vertex).map(|()| vertex)
         };
         let ends = Ends::new(end(from)?, label, end(to)?);
-        let edge = facts.add_edge(ends);
+        let edge = facts.add_edge(ends, record);
         row.put(slot, Element::Edge(edge).into_value());
     }
     Ok(rows)
@@ -193,45 +199,45 @@ impl Doomed {
 
 impl Outcome {
     fn write(self, facts: &mut Facts) {
-        if let Some(labels) = self.labels {
-            facts.relabel(self.vertex, labels);
+        if let (Owner::Node(vertex), Some(labels)) = (self.owner, self.labels) {
+            facts.relabel(vertex, labels);
         }
         if let Some(record) = self.record {
-            facts.rewrite(self.vertex, record);
+            facts.rewrite(self.owner, record);
         }
     }
 }
 
-/// What the vertices that `all` writes something of are to be, for `rows`.
+/// What the vertices and edges that `all` writes something of are to be, for
+/// `rows`.
 fn outcomes(
     sight: &Sight<'_>,
     all: &[(Slot, Rewrite)],
     rows: &[Row],
 ) -> Result<Vec<Outcome>, Fault> {
-    let mut written: BTreeMap<GlobalVertexId, Rewriting> = BTreeMap::new();
+    let mut written: BTreeMap<Owner, Rewriting> = BTreeMap::new();
     for row in rows {
         for (slot, rewrite) in all {
-            if let Some(vertex) = target(row.get(*slot), rewrite)? {
-                let rewriting = written.entry(vertex).or_default();
+            if let Some(owner) = target(row.get(*slot), rewrite)? {
+                let rewriting = written.entry(owner).or_default();
                 rewriting.add(sight, rewrite, row)?;
             }
         }
     }
     let written = written.into_iter();
     written
-        .map(|(vertex, rewriting)| rewriting.outcome(sight, vertex))
+        .map(|(owner, rewriting)| rewriting.outcome(sight, owner))
         .collect()
 }
 
-/// The vertex that `rewrite` writes something of where `value` is what it
+/// The vertex or edge that `rewrite` writes something of where `value` is what it
 /// is written of; `None` for NULL, of which nothing is written.
-fn target(value: &Value, rewrite: &Rewrite) -> Result<Option<GlobalVertexId>, Fault> {
+fn target(value: &Value, rewrite: &Rewrite) -> Result<Option<Owner>, Fault> {
     let is_label = matches!(rewrite, Rewrite::Label(_) | Rewrite::Unlabel(_));
-    match (value, Element::of(value)) {
+    match (value, Element::owner(value)) {
         (Value::Null, _) => Ok(None),
-        (_, Some(Element::Node(vertex))) => Ok(Some(*vertex)),
-        (_, Some(Element::Edge(_))) if is_label => Err(Fault::EdgeLabels),
-        (_, Some(Element::Edge(_))) => Err(Fault::EdgeProperties),
+        (_, Some(Owner::Edge(_))) if is_label => Err(Fault::EdgeLabels),
+        (_, Some(owner)) => Ok(Some(owner)),
         _ if is_label => Err(Fault::NoLabels),
         _ => Err(Fault::NoProperties),
     }
@@ -261,19 +267,22 @@ impl Rewriting {
         Ok(())
     }
 
-    /// What `vertex` is to be.
-    fn outcome(self, sight: &Sight<'_>, vertex: GlobalVertexId) -> Result<Outcome, Fault> {
+    /// What `owner` is to be.
+    fn outcome(self, sight: &Sight<'_>, owner: Owner) -> Result<Outcome, Fault> {
         let is_labeled = !(self.given.is_empty() && self.taken.is_empty());
-        let labels = is_labeled.then(|| -> Result<Vec<_>, Fault> {
-            let labels = sight.labels(vertex)?.iter().copied();
-            let labels: BTreeSet<_> = labels.chain(self.given).collect();
-            Ok(labels.difference(&self.taken).copied().collect())
-        });
+        let labels = match owner {
+            Owner::Node(vertex) if is_labeled => {
+                let labels = sight.labels(vertex)?.iter().copied();
+                let labels: BTreeSet<_> = labels.chain(self.given).collect();
+                Some(labels.difference(&self.taken).copied().collect())
+            }
+            Owner::Node(_) | Owner::Edge(_) => None,
+        };
         let is_kept = self.whole.is_some() || !self.properties.is_empty();
         let record = is_kept.then(|| -> Result<_, Fault> {
             // What it kept is wanted even if none of it stays: a change says
             // what it changes from.
-            let before = sight.properties(vertex)?;
+            let before = sight.properties(owner)?;
             let before = before.map(|(id, value)| (id, Some(value.to_vec())));
             let before: Assigned = before.collect();
             let Some(mut whole) = self.whole else {
@@ -284,9 +293,13 @@ impl Rewriting {
             }
             recorded(whole)
         });
+        let record = record.transpose()?.map(|record| match owner {
+            Owner::Node(_) => Ok(record),
+            Owner::Edge(edge) => of_edge(edge.label(), record),
+        });
         Ok(Outcome {
-            vertex,
-            labels: labels.transpose()?,
+            owner,
+            labels,
             record: record.transpose()?,
         })
     }
@@ -339,6 +352,15 @@ fn holds_graph(value: &Value) -> bool {
         Value::List(entries) => entries.iter().any(holds_graph),
         Value::Record(fields) => fields.iter().any(|(_, field)| holds_graph(field)),
         other => Element::of(other).is_some(),
+    }
+}
+
+/// `record`, if an edge of `label` can keep it.
+fn of_edge(label: EdgeLabel, record: Record) -> Result<Record, Fault> {
+    if record.is_empty() || with_properties(label).is_some() {
+        Ok(record)
+    } else {
+        Err(Fault::EdgeProperties)
     }
 }
 

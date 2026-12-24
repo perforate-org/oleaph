@@ -42,7 +42,10 @@ pub(crate) enum Worth {
 pub(crate) enum Clause {
     /// A node of a label, whose `id` is 100.
     Node(&'static str, Worth),
-    Edge(At, &'static str, At),
+    /// An edge of a label, with an `x`.
+    Edge(At, &'static str, At, Worth),
+    /// The `x` of `e`.
+    Weigh(Worth),
     /// The `x` of one node, and that of another if it says so.
     Set(At, Worth, Option<(At, Worth)>),
     /// `x` and nothing else.
@@ -88,7 +91,13 @@ impl Display for Clause {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Node(label, x) => write!(f, "INSERT (c:{label} {{id: 100, x: {x}}})"),
-            Self::Edge(from, label, to) => write!(f, "INSERT ({from})-[:{label}]->({to})"),
+            Self::Edge(from, label, to, Worth::Null) => {
+                write!(f, "INSERT ({from})-[:{label}]->({to})")
+            }
+            Self::Edge(from, label, to, x) => {
+                write!(f, "INSERT ({from})-[:{label} {{x: {x}}}]->({to})")
+            }
+            Self::Weigh(x) => write!(f, "SET e.x = {x}"),
             Self::Set(at, x, None) => write!(f, "SET {at}.x = {x}"),
             Self::Set(at, x, Some((other, y))) => {
                 write!(f, "SET {at}.x = {x}, {other}.x = {y}")
@@ -132,7 +141,8 @@ impl Edit {
             let (named, is_new) = clause.names();
             let is_fine = named.iter().all(|at| bound.contains(at))
                 && !(is_new && bound.contains(&At::New))
-                && !(matches!(clause, Clause::Unlink) && self.found == Found::Nodes);
+                && !(matches!(clause, Clause::Unlink | Clause::Weigh(_))
+                    && self.found == Found::Nodes);
             bound.extend(is_new.then_some(At::New));
             is_fine
         })
@@ -152,7 +162,8 @@ impl Clause {
         };
         match self {
             Self::Node(_, x) => (of(x).into_iter().collect(), true),
-            Self::Edge(from, _, to) => (vec![*from, *to], false),
+            Self::Edge(from, _, to, x) => ([*from, *to].into_iter().chain(of(x)).collect(), false),
+            Self::Weigh(x) => (of(x).into_iter().collect(), false),
             Self::Set(at, x, more) => {
                 let mut named = vec![*at];
                 named.extend(of(x));
@@ -176,11 +187,14 @@ impl Clause {
 /// A node of the model: its labels, its `id` and its `x`.
 type Spot = (BTreeSet<&'static str>, Option<i64>, Option<i64>);
 
+/// An edge of the model: its ends, its label between them, and its `x`.
+type Line = (usize, &'static str, usize, Option<i64>);
+
 /// The graph of the model: nodes and edges, but for those that are gone.
 #[derive(Debug, Clone)]
 pub(crate) struct Model {
     spots: Vec<Option<Spot>>,
-    lines: Vec<Option<(usize, &'static str, usize)>>,
+    lines: Vec<Option<Line>>,
 }
 
 /// A row of the model: what each variable is.
@@ -205,7 +219,8 @@ impl Bound {
 impl Model {
     pub(crate) fn of(drawing: &Drawing) -> Self {
         let spots = drawing.spots.iter().zip(0_i64..);
-        let lines = drawing.lines.iter().copied().map(Some);
+        let lines = drawing.lines.iter().copied();
+        let lines = lines.map(|(from, label, to)| Some((from, label, to, None)));
         Self {
             spots: spots
                 .map(|(spot, id)| Some((spot.labels.clone(), Some(id), spot.x)))
@@ -246,8 +261,8 @@ impl Model {
             };
             let lines = self.lines.iter().enumerate();
             let leaving = lines.filter_map(|(line, ends)| Some((line, (*ends)?)));
-            let leaving = leaving.filter(|(_, (from, _, _))| *from == a);
-            let ends = leaving.map(|(line, (_, _, to))| Bound {
+            let leaving = leaving.filter(|(_, (from, ..))| *from == a);
+            let ends = leaving.map(|(line, (_, _, to, _))| Bound {
                 b: Some(to),
                 line: Some(line),
                 ..alone
@@ -284,13 +299,15 @@ impl Model {
     fn step(&mut self, clause: &Clause, rows: Vec<Bound>) -> Result<Vec<Bound>, Fault> {
         match clause {
             Clause::Node(label, x) => return self.add(label, *x, rows),
-            Clause::Edge(from, label, to) => {
+            Clause::Edge(from, label, to, x) => {
                 for row in &rows {
                     let from = self.end(row.at(*from))?;
                     let to = self.end(row.at(*to))?;
-                    self.lines.push(Some((from, label, to)));
+                    self.lines
+                        .push(Some((from, label, to, self.worth(row, *x)?)));
                 }
             }
+            Clause::Weigh(x) => self.weigh(&rows, *x)?,
             Clause::Set(at, x, more) => {
                 let all: Vec<_> = std::iter::once((*at, *x)).chain(*more).collect();
                 let _spots = self.write(&rows, &all)?;
@@ -366,16 +383,34 @@ impl Model {
             }
         }
         for line in &mut self.lines {
-            if line.is_some_and(|(from, _, to)| [from, to].iter().any(|at| detached.contains(at))) {
+            if line
+                .is_some_and(|(from, _, to, _)| [from, to].iter().any(|at| detached.contains(at)))
+            {
                 *line = None;
             }
         }
         let mut left = self.lines.iter().flatten();
-        if left.any(|(from, _, to)| gone.contains(from) || gone.contains(to)) {
+        if left.any(|(from, _, to, _)| gone.contains(from) || gone.contains(to)) {
             return Err(Fault::HasEdges);
         }
         for spot in gone.union(&detached) {
             self.spots[*spot] = None;
+        }
+        Ok(())
+    }
+
+    /// Writes the `x` of the edges of `rows`, all worked out before any is
+    /// written. What no edge is to have is not worked out.
+    fn weigh(&mut self, rows: &[Bound], x: Worth) -> Result<(), Fault> {
+        let mut written = BTreeMap::new();
+        for (row, line) in rows.iter().filter_map(|row| Some((row, row.line?))) {
+            let x = self.worth(row, x)?;
+            if *written.entry(line).or_insert(x) != x {
+                return Err(Fault::Clash);
+            }
+        }
+        for (line, worth) in written {
+            self.lines[line].as_mut().ok_or(Fault::Gone)?.3 = worth;
         }
         Ok(())
     }
@@ -412,10 +447,10 @@ impl Model {
         let mut nodes: Vec<Vec<_>> = self.spots.iter().flatten().map(node).collect();
         let lines = self.lines.iter().flatten();
         let mut edges: Vec<Vec<_>> = lines
-            .map(|(from, label, to)| {
+            .map(|(from, label, to, x)| {
                 let [from, to] = [from, to].map(|end| self.spots[*end].as_ref().unwrap());
                 let label = i64::from(*label == EDGE_LABELS[0]);
-                vec![from.1, from.2, Some(label), to.1, to.2]
+                vec![from.1, from.2, Some(label), *x, to.1, to.2]
             })
             .collect();
         nodes.sort();

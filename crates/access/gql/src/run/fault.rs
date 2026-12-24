@@ -24,8 +24,9 @@ pub enum Fault {
     /// A property of something that has none.
     #[error("only a node or a record has properties")]
     NoProperties,
-    /// A property of an edge.
-    #[error("the properties of an edge are not supported yet")]
+    /// A property for an edge that has a label a program numbered, whose
+    /// edges carry what the program says.
+    #[error("an edge whose label a program numbered keeps no properties")]
     EdgeProperties,
     /// Labels of something that has none.
     #[error("only a node or an edge has labels")]

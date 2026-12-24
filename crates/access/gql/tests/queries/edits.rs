@@ -160,6 +160,47 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "MATCH (n:Robot) RETURN count(*) AS n",
         "1",
     ),
+    // Properties of edges.
+    (
+        "MATCH (a:Admin), (b {name: 'Dan'}) INSERT (a)-[e:KNOWS {since: a.age + 1}]->(b) \
+         RETURN e, e.since",
+        "KNOWS(Ada Dan){since: 32}, 32",
+        "MATCH (a)-[e:KNOWS]->(b {name: 'Dan'}) RETURN a.name, e.since, e",
+        "Ada, 32, KNOWS(Ada Dan){since: 32}; Cyd, -, KNOWS(Cyd Dan)",
+    ),
+    (
+        "MATCH (a:Admin)-[e:KNOWS]->(b) SET e.since = b.age RETURN e.since",
+        "25; 40",
+        "MATCH (b)<-[e:KNOWS]-(a) WHERE e.since > 0 RETURN b.name, a.name, e.since",
+        "Bob, Ada, 25; Cyd, Ada, 40",
+    ),
+    (
+        "MATCH (a:Admin)-[e:KNOWS]->(b) SET e.since = 1 MATCH (a)-[e2:KNOWS {since: 1}]->(c) \
+         RETURN b.name, c.name",
+        "Bob, Bob; Bob, Cyd; Cyd, Bob; Cyd, Cyd",
+        "MATCH (a:Admin)-[e]-(b) RETURN b.name, e.since",
+        "Bob, 1; Cyd, -; Cyd, 1; Rome, -",
+    ),
+    (
+        "MATCH (a:Admin)-[e:KNOWS]->(b {name: 'Bob'}) INSERT (a)-[f:KNOWS]->(b) \
+         SET f.x = 1, f.y = 2 REMOVE f.x SET e.x = NULL",
+        "",
+        "MATCH (a:Admin)-[e:KNOWS]->(b {name: 'Bob'}) RETURN e",
+        "KNOWS(Ada Bob); KNOWS(Ada Bob){y: 2}",
+    ),
+    (
+        "INSERT (a:Robot)-[:MADE {at: 1}]->(a), (a)-[:MADE {at: 2}]->(a), (a)-[:MADE]->(a)",
+        "",
+        "MATCH (a:Robot)-[e]-(b) RETURN e.at",
+        "-; 1; 2",
+    ),
+    (
+        "MATCH (a:Admin)-[e:KNOWS]->(b) INSERT (b)-[:KNOWS {n: 7}]->(:Robot {name: 'R'})",
+        "",
+        "MATCH p = (a:Admin)-[:KNOWS]->{2}(r:Robot) RETURN p",
+        "{nodes: [(Ada) (Bob) (R)], edges: [KNOWS(Ada Bob) KNOWS(Bob R){n: 7}]}; \
+         {nodes: [(Ada) (Cyd) (R)], edges: [KNOWS(Ada Cyd) KNOWS(Cyd R){n: 7}]}",
+    ),
     // Without RETURN nothing is returned, whatever is last.
     (
         "MATCH (n:Admin) DETACH DELETE n FILTER 1 = 1",
@@ -228,10 +269,6 @@ const FAILING: &[(&str, &str)] = &[
         "it was deleted",
     ),
     (
-        "MATCH (n:Admin)-[e:LIVES]->(c) SET e.since = 1",
-        "the properties of an edge are not supported yet",
-    ),
-    (
         "MATCH (n:Admin)-[e:LIVES]->(c) SET e:Big",
         "an edge keeps the label it has",
     ),
@@ -259,10 +296,6 @@ const FAILING: &[(&str, &str)] = &[
 
 /// Edits that are refused, and what for.
 const REFUSED: &[(&str, &str)] = &[
-    (
-        "MATCH (a:Admin) INSERT (a)-[:KNOWS {since: 1}]->(a)",
-        "a property of an edge",
-    ),
     (
         "MATCH (a:Admin) INSERT (a)-[]->(a)",
         "a new edge without just one label",
@@ -399,4 +432,80 @@ fn a_deleted_node_is_a_fault_of_the_query() {
         failed,
         Err(Failed::Broken(Broken::Fault(Fault::Gone)))
     ));
+}
+
+/// Edits one after another of edges that have properties by then.
+#[test]
+fn edges_that_have_properties_are_edited() {
+    let (mut held, known) = people();
+    let nothing = BTreeMap::new();
+    let begin = "MATCH (a:Admin)-[e:KNOWS]->(b) SET e.since = b.age, e.kind = 'old'";
+    let seen = "MATCH (a:Admin)-[e:KNOWS]->(b) RETURN e.since, e.kind";
+    for (text, wanted, records) in [
+        (begin, "25, old; 40, old", 2),
+        (begin, "25, old; 40, old", 2),
+        (
+            "MATCH (a)-[e:KNOWS {since: 25}]->(b) SET e.since = e.since + 1",
+            "26, old; 40, old",
+            2,
+        ),
+        (
+            "MATCH (a)-[e {since: 26}]->(b) SET e = {kind: 'new'}",
+            "-, new; 40, old",
+            2,
+        ),
+        // One without properties any more is like one that never had any.
+        (
+            "MATCH (a)-[e:KNOWS {kind: 'new'}]->(b) REMOVE e.kind",
+            "-, -; 40, old",
+            2,
+        ),
+        (
+            "MATCH (a:Admin)-[e:KNOWS]->(b) FILTER e.kind IS NULL DELETE e",
+            "40, old",
+            1,
+        ),
+        ("MATCH (b)<-[e {kind: 'old'}]-(a) DETACH DELETE b", "", 0),
+    ] {
+        let (_answer, _changes) = held.edit(text, &nothing).unwrap();
+        for answer in [held.gql(seen, &nothing), held.spread(seen, &nothing)] {
+            assert_eq!(rows(&answer.unwrap(), &known), wanted, "{text}");
+        }
+        assert_eq!(held.revisions(), records, "{text}");
+    }
+}
+
+#[test]
+fn an_edge_of_a_label_that_a_program_numbered_keeps_no_properties() {
+    let sent = Named::EdgeLabel("SENT".parse().unwrap());
+    let (mut held, _known) = people();
+    held.call(3, &sent);
+    let nothing = BTreeMap::new();
+    let bare = "MATCH (a:Admin) INSERT (a)-[e:SENT {at: NULL}]->(a) SET e.at = NULL";
+    let (_answer, _changes) = held.edit(bare, &nothing).unwrap();
+    let read = "MATCH (a)-[e:SENT]->(b) RETURN e.at AS at";
+    assert_eq!(held.gql(read, &nothing).unwrap().rows(), [[Value::Null]]);
+    for text in [
+        "MATCH (a:Admin) INSERT (a)-[:SENT {at: 1}]->(a)",
+        "MATCH (a)-[e:SENT]->(b) SET e.at = 1",
+    ] {
+        let failed = held.edit(text, &nothing);
+        assert!(matches!(
+            failed,
+            Err(Failed::Broken(Broken::Fault(Fault::EdgeProperties)))
+        ));
+    }
+}
+
+#[test]
+fn an_edge_that_should_have_a_number_and_does_not_is_not_read() {
+    let (mut held, _known) = people();
+    held.link_unnumbered("KNOWS");
+    for text in [
+        "MATCH ()-[e:KNOWS]->() RETURN e",
+        "MATCH ()-[e]->() RETURN e",
+    ] {
+        let failed = held.gql(text, &BTreeMap::new());
+        assert!(matches!(failed, Err(Failed::Broken(Broken::Unnumbered))));
+    }
 }

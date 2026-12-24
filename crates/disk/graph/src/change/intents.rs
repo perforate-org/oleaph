@@ -402,7 +402,6 @@ mod tests {
 
     use super::*;
     use crate::id::Ends;
-    use crate::intent::Act;
 
     fn ends(from: u16, to: u16) -> Ends {
         let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4));
@@ -437,7 +436,7 @@ mod tests {
             let set: EdgeIntents = some.iter().copied().collect();
             let alike = set.iter().zip(set.iter().skip(1)).filter(|(one, next)| one.ends() == next.ends());
             for (one, next) in alike {
-                prop_assert!(one.act() == Act::Unlink || next.act() != Act::Unlink, "those removed first");
+                prop_assert!(one.pick().is_some() || next.pick().is_none(), "those removed first");
             }
             prop_assert_eq!(set.iter().count(), some.len(), "each kept");
             let mut out = Vec::new();

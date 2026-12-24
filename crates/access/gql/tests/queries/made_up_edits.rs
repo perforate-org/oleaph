@@ -22,7 +22,7 @@ fn sights() -> [String; 2] {
     let label = is(&format!("r IS LABELED {}", EDGE_LABELS[0]));
     [
         format!("MATCH (p) RETURN p.id, p.x, {a} AS one, {b} AS other"),
-        format!("MATCH (p)-[r]->(q) RETURN p.id, p.x, {label} AS label, q.id, q.x"),
+        format!("MATCH (p)-[r]->(q) RETURN p.id, p.x, {label} AS label, r.x AS weight, q.id, q.x"),
     ]
 }
 
@@ -46,7 +46,8 @@ fn edits() -> impl Strategy<Value = Edit> {
     let edge = prop::sample::select(EDGE_LABELS.to_vec());
     let clause = prop_oneof![
         3 => (label(), worth()).prop_map(|(label, x)| Clause::Node(label, x)),
-        3 => (at(), edge, at()).prop_map(|(from, of, to)| Clause::Edge(from, of, to)),
+        3 => (at(), edge, at(), worth()).prop_map(|(from, of, to, x)| Clause::Edge(from, of, to, x)),
+        3 => worth().prop_map(Clause::Weigh),
         3 => (at(), worth(), option::weighted(0.3, (at(), worth())))
             .prop_map(|(at, x, more)| Clause::Set(at, x, more)),
         1 => (at(), worth()).prop_map(|(at, x)| Clause::Whole(at, x)),

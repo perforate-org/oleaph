@@ -29,14 +29,16 @@ pub(crate) enum Change {
         label: EdgeLabel,
         /// The vertex it enters.
         to: Slot,
+        /// Its properties.
+        properties: Vec<(PropertyId, Expr)>,
     },
-    /// Other labels or properties for the vertices in these places.
+    /// Other labels or properties for the vertices and edges in these places.
     Rewrite(Vec<(Slot, Rewrite)>),
     /// The vertices and edges in these places are gone.
     Delete(Vec<(Slot, Leaving)>),
 }
 
-/// What is written of one vertex.
+/// What is written of one vertex or edge.
 #[derive(Debug, Clone)]
 pub(crate) enum Rewrite {
     /// A property; NULL takes it away.

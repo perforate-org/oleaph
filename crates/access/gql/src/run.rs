@@ -50,6 +50,9 @@ pub enum Broken<E> {
     /// What something was computed of does not have it.
     #[error(transparent)]
     Fault(#[from] Fault),
+    /// An edge with properties does not carry the number they go by.
+    #[error("an edge with properties has no number")]
+    Unnumbered,
     /// What a node keeps beside it is no record.
     #[error("a record does not decode: {0}")]
     Record(#[from] oleaph_data::Malformed),
