@@ -120,6 +120,14 @@ impl Encoded {
 }
 
 const VERSION: u8 = 1;
+/// A command [of keys alone](Command::is_of_keys).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OfKeys<'c> {
+    Writes(&'c WriteBatch),
+    Txn(&'c Transaction),
+    Script(&'c Script),
+}
+
 const KIND_KV: u8 = 1;
 const KIND_TXN: u8 = 2;
 const KIND_PREPARE: u8 = 3;
@@ -139,8 +147,15 @@ impl Command {
     /// itself: neither the graph, nor what is installed, prepared or awaited.
     #[must_use]
     pub const fn is_of_keys(&self) -> bool {
+        self.of_keys().is_some()
+    }
+
+    /// What it reads and changes, if that is [keys alone](Self::is_of_keys).
+    pub(crate) const fn of_keys(&self) -> Option<OfKeys<'_>> {
         match self {
-            Self::Kv(_) | Self::Txn(_) | Self::Script(_) => true,
+            Self::Kv(batch) => Some(OfKeys::Writes(batch)),
+            Self::Txn(transaction) => Some(OfKeys::Txn(transaction)),
+            Self::Script(script) => Some(OfKeys::Script(script)),
             Self::Prepare(_)
             | Self::Ahead(_)
             | Self::Decide(_)
@@ -150,7 +165,7 @@ impl Command {
             | Self::Outcalled(_)
             | Self::Graph(_)
             | Self::Hand(_)
-            | Self::Tick => false,
+            | Self::Tick => None,
         }
     }
 

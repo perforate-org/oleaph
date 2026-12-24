@@ -425,7 +425,7 @@ fn parts_joined_again_leave_no_node_small() {
         |keys: std::ops::Range<u32>| CowMap::<u32>::build(keys.map(|at| (key(at), at)).collect());
     for size in [1, 5, 40, 700, 5_000] {
         let whole = build(0..size);
-        for at in (0..=size).step_by(usize::try_from(size / 13 + 1).unwrap()) {
+        for at in (0..=size).step_by(usize::try_from(size.div_ceil(13)).unwrap()) {
             let mut left = whole.clone();
             let right = left.split_off(&key(at));
             left.join(right);

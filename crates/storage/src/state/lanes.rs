@@ -28,12 +28,12 @@ use std::thread;
 use super::medium::{Due, Lanes};
 use super::{KvStateOn, Noted};
 use crate::across::Deadline;
-use crate::command::Command;
 use crate::command::install::Writers;
 use crate::command::kept::Procedures;
 use crate::command::kept::charge::OBJECTS;
-use crate::command::script::Op;
-use crate::command::txn::{KvOp, Transaction, WriteBatch};
+use crate::command::script::{Op, Script, Watch};
+use crate::command::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
+use crate::command::{Command, OfKeys};
 use crate::group::APPS;
 use crate::outcome::Outcome;
 use crate::span::{End, Span};
@@ -113,13 +113,24 @@ impl<M: Lanes> KvStateOn<M> {
                 outcomes.append(&mut self.apply_in_lanes(moment, some, lanes, notes)?);
             } else {
                 // With the one that is to apply alone, if there is one.
-                for (version, command) in left.by_ref().take(apart.saturating_add(1)) {
-                    let noted = |noted: Noted<'_>| notes.note(noted);
-                    outcomes.push(self.apply_owing((version, moment), command, noted)?);
-                }
+                let some = left.by_ref().take(apart.saturating_add(1));
+                outcomes.append(&mut self.apply_in_turn(moment, some, notes)?);
             }
         }
         Ok(outcomes)
+    }
+
+    /// Applies `commands` one after another.
+    fn apply_in_turn<N: Notes>(
+        &mut self,
+        moment: Deadline,
+        commands: impl Iterator<Item = (Version, Command)>,
+        notes: &mut N,
+    ) -> Result<Vec<Outcome>, M::Error> {
+        let outcomes = commands.map(|(version, command)| {
+            self.apply_owing((version, moment), command, |change| notes.note(change))
+        });
+        outcomes.collect()
     }
 
     /// Forgets versions as [`KvState::forget_owed`](super::KvState::forget_owed)
@@ -140,24 +151,24 @@ impl<M: Lanes> KvStateOn<M> {
             Vec::new()
         };
         if reached.is_empty() {
-            return self.forget_owed(|noted| notes.note(noted));
+            return self.forget_owed(|change| notes.note(change));
         }
         let lanes = hands.get().min(reached.len().div_ceil(FEW_FORGOTTEN));
         let cuts = cuts(sampled(&reached, lanes).map(Vec::as_slice), lanes);
-        let mut lanes = self.part(&cuts);
+        let mut parts = self.part(&cuts);
         for key in reached {
-            if let Some(lane) = lanes.get_mut(lane_of(&cuts, &key)) {
+            if let Some(lane) = parts.get_mut(lane_of(&cuts, &key)) {
                 lane.due.put(key, forgetting);
             }
         }
-        let ran = in_threads(lanes, |mut state| {
-            let mut notes = N::default();
-            state.forget_owed(|noted| notes.note(noted))?;
+        let ran = in_threads(parts, |mut state| {
+            let mut told = N::default();
+            state.forget_owed(|change| told.note(change))?;
             Ok(Ran {
                 state,
                 made: None,
                 outcomes: Vec::new(),
-                notes,
+                notes: told,
             })
         })?;
         let _outcomes = self.unite(ran, notes);
@@ -176,11 +187,13 @@ impl<M: Lanes> KvStateOn<M> {
         let oldest = self.retention.horizon(last);
         // One readable, or not, whichever versions those before it make.
         let may = |command: &Command| {
-            let read_at = read_at(command);
-            is_apart(command) && read_at.is_none_or(|at| oldest <= at && at <= self.version)
+            let readable = |at| oldest <= at && at <= self.version;
+            apart(command).is_some_and(|command| command.read_at().is_none_or(readable))
         };
-        let apart = commands.iter().take_while(|(_, command)| may(command));
-        apart.count()
+        commands
+            .iter()
+            .take_while(|(_, command)| may(command))
+            .count()
     }
 
     /// Applies `commands` as [`KvStateOn::apply_apart`] does, all of which
@@ -208,13 +221,13 @@ impl<M: Lanes> KvStateOn<M> {
             queue.push((at, version, command));
         }
         let tasks = self.part(&cuts).into_iter().zip(of_lanes).collect();
-        let ran = in_threads(tasks, |(state, commands)| state.run_lane(moment, commands))?;
+        let ran = in_threads(tasks, |(state, own)| state.run_lane(moment, own))?;
         let mut outcomes = self.unite(ran, notes);
         if !waiting.is_empty() {
             let whole = self.part(&[]).into_iter();
-            let ran = whole.map(|state| state.run_lane(moment, waiting.split_off(0)));
-            let ran = ran.collect::<Result<_, _>>()?;
-            outcomes.append(&mut self.unite(ran, notes));
+            let after = whole.map(|state| state.run_lane(moment, waiting.split_off(0)));
+            let after = after.collect::<Result<_, _>>()?;
+            outcomes.append(&mut self.unite(after, notes));
         }
         outcomes.sort_unstable_by_key(|(at, _)| *at);
         Ok(outcomes.into_iter().map(|(_, outcome)| outcome).collect())
@@ -233,8 +246,9 @@ impl<M: Lanes> KvStateOn<M> {
             // What the commands before it made of its keys is not after this,
             // whichever lane made it.
             self.version = Version::new(version.get().saturating_sub(1));
-            let noted = |noted: Noted<'_>| notes.note(noted);
-            outcomes.push((at, self.apply_owing((version, moment), command, noted)?));
+            let stamp = (version, moment);
+            let outcome = self.apply_owing(stamp, command, |change| notes.note(change))?;
+            outcomes.push((at, outcome));
             if self.version == version {
                 made = Some(version);
             }
@@ -318,7 +332,7 @@ fn places(commands: &[(Version, Command)], cuts: &[Vec<u8>]) -> Vec<Place> {
     let mut waiting = Waiting::default();
     let mut placed = Vec::with_capacity(commands.len());
     for (_, command) in commands {
-        let spans = spans(command);
+        let spans = command.of_keys().map_or_else(Vec::new, OfKeys::spans);
         let place = match lane_for(command, &spans, cuts) {
             Some(lane) if !waiting.meets(command, &spans) => Place::Lane(lane),
             _ => {
@@ -390,55 +404,56 @@ fn in_threads<T: Send, R: Send, E: Send>(
     })
 }
 
-/// Whether what becomes of `command` depends on nothing but the keys it names
+/// `command`, if what becomes of it depends on nothing but the keys it names
 /// and the version it read them at, and it changes nothing else: not what an
 /// app is charged for.
-fn is_apart(command: &Command) -> bool {
+fn apart(command: &Command) -> Option<OfKeys<'_>> {
     let is_charged = |key: &[u8]| key.starts_with(APPS) || key.starts_with(OBJECTS);
-    command.is_of_keys()
-        && !points(command).any(is_charged)
-        && !spans(command)
-            .iter()
-            .any(|span| is_charged(span.start()) || span.contains(APPS) || span.contains(OBJECTS))
+    let spans_charged =
+        |span: &Span| is_charged(span.start()) || span.contains(APPS) || span.contains(OBJECTS);
+    let of_keys = command.of_keys()?;
+    let charged = of_keys.points().any(is_charged) || of_keys.spans().iter().any(spans_charged);
+    (!charged).then_some(of_keys)
 }
 
-/// The version `command` read keys at, if it goes by one.
-fn read_at(command: &Command) -> Option<Version> {
-    match command {
-        Command::Txn(transaction) => Some(transaction.read_at()),
-        Command::Script(script) => script.watch().map(|watch| watch.at()),
-        _ => None,
-    }
-}
-
-/// The keys `command` names one by one, if it is
-/// [of keys](Command::is_of_keys).
+/// The keys `command` names one by one.
 fn points(command: &Command) -> impl Iterator<Item = &[u8]> {
-    let (transaction, script) = match command {
-        Command::Txn(transaction) => (Some(transaction), None),
-        Command::Script(script) => (None, Some(script)),
-        _ => (None, None),
-    };
-    let batch = match command {
-        Command::Kv(batch) => Some(batch),
-        _ => transaction.map(Transaction::writes),
-    };
-    let written = batch.into_iter().flat_map(WriteBatch::ops).map(KvOp::key);
-    let read = transaction.into_iter().flat_map(|read| read.reads().keys());
-    let run = script.into_iter().flat_map(|script| script.keys());
-    written.chain(read.map(Vec::as_slice)).chain(run)
+    command.of_keys().into_iter().flat_map(OfKeys::points)
 }
 
-/// The spans whose every key `command` names, if it is
-/// [of keys](Command::is_of_keys).
-fn spans(command: &Command) -> Vec<Span> {
-    let of = |range: &crate::command::txn::KeyRange| Span::between(range.start(), range.end());
-    match command {
-        Command::Txn(transaction) => transaction.reads().ranges().iter().filter_map(of).collect(),
-        Command::Script(script) => {
-            let members = script.ops().iter().flat_map(Op::clears);
-            members.filter_map(|members| of(&members.range())).collect()
+impl<'c> OfKeys<'c> {
+    /// The version it read keys at, if it goes by one.
+    fn read_at(self) -> Option<Version> {
+        match self {
+            Self::Writes(_) => None,
+            Self::Txn(transaction) => Some(transaction.read_at()),
+            Self::Script(script) => script.watch().map(Watch::at),
         }
-        _ => Vec::new(),
+    }
+
+    /// The keys it names one by one.
+    fn points(self) -> impl Iterator<Item = &'c [u8]> {
+        let (batch, reads, script) = match self {
+            Self::Writes(batch) => (Some(batch), None, None),
+            Self::Txn(transaction) => (Some(transaction.writes()), Some(transaction.reads()), None),
+            Self::Script(script) => (None, None, Some(script)),
+        };
+        let written = batch.into_iter().flat_map(WriteBatch::ops).map(KvOp::key);
+        let read = reads.into_iter().flat_map(ReadSet::keys);
+        let run = script.into_iter().flat_map(Script::keys);
+        written.chain(read.map(Vec::as_slice)).chain(run)
+    }
+
+    /// The spans whose every key it names.
+    fn spans(self) -> Vec<Span> {
+        let of = |range: &KeyRange| Span::between(range.start(), range.end());
+        match self {
+            Self::Writes(_) => Vec::new(),
+            Self::Txn(transaction) => transaction.reads().ranges().iter().filter_map(of).collect(),
+            Self::Script(script) => {
+                let members = script.ops().iter().flat_map(Op::clears);
+                members.filter_map(|members| of(&members.range())).collect()
+            }
+        }
     }
 }

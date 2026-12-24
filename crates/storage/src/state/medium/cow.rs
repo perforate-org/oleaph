@@ -731,11 +731,11 @@ impl<V: Pack> Node<V> {
         };
         let seam = row.children.len();
         let depths = (before.min(below), after.min(below));
-        let (fused, split) = Self::fuse(last, first, depths);
+        let (fused, beside) = Self::fuse(last, first, depths);
         row.children.push(fused);
-        if let Some((low, right)) = split {
+        if let Some((low, node)) = beside {
             row.lows.push(&low);
-            row.children.push(right);
+            row.children.push(node);
         }
         // Each child left of `rest` has its low there.
         row.lows.append(&rest.lows);

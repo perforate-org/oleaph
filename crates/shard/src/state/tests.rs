@@ -266,9 +266,10 @@ struct Wrote(BTreeMap<Vec<u8>, String>);
 impl Notes for Wrote {
     fn note(&mut self, noted: Noted<'_>) {
         let told = format!("{noted:?}");
-        let about = match noted {
-            Noted::Key(key, _) => key.to_vec(),
-            _ => told.clone().into_bytes(),
+        let about = if let Noted::Key(key, _) = noted {
+            key.to_vec()
+        } else {
+            told.clone().into_bytes()
         };
         let _before = self.0.insert(about, told);
     }

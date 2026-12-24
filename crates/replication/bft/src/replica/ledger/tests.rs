@@ -3,6 +3,7 @@
 mod filed;
 mod outage;
 mod states;
+mod threads;
 
 use crate::rejection::Faulty as _;
 use oleaph_shard::{Applied, ShardState};

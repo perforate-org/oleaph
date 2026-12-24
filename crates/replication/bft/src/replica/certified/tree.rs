@@ -12,8 +12,8 @@ use oleaph_field::{FieldError, Fields, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    FieldedState, Gathered, History, KvStateOn, Medium, Message, MessageId, OutcallId, PagedError,
-    Span, TxnId, Version, Versions,
+    FieldedState, Gathered, History, KvStateOn, Medium, Message, MessageId, Noted, Notes,
+    OutcallId, PagedError, Span, TxnId, Version, Versions,
 };
 
 use super::{
@@ -149,6 +149,33 @@ impl Touched {
     }
 }
 
+impl Notes for Touched {
+    fn note(&mut self, noted: Noted<'_>) {
+        match noted {
+            Noted::Key(key, versions) => self.key(key, versions),
+            Noted::Txn(txn) => self.txn(txn),
+            Noted::Moment(version) => self.moment(version),
+            Noted::Partition(vgp) => self.partition(vgp),
+            // Keys that change hands keep their versions here, and what an app
+            // burned or published is in no leaf.
+            Noted::Burned(_) | Noted::Published(..) | Noted::Handed(_) | _ => {}
+        }
+    }
+
+    fn join(&mut self, mut later: Self) {
+        self.keys.append(&mut later.keys);
+        self.pages.append(&mut later.pages);
+        self.txns.append(&mut later.txns);
+        self.moments.append(&mut later.moments);
+        self.imports.append(&mut later.imports);
+        self.partitions.append(&mut later.partitions);
+        self.taken.append(&mut later.taken);
+        if later.files == Files::Others {
+            self.files = Files::Others;
+        }
+    }
+}
+
 /// Sets `label`'s leaf to `digest`, or takes it out.
 fn put(batch: &mut Batch<'_>, label: &[u8], digest: Option<Digest>) {
     let _old = match digest {
@@ -170,11 +197,12 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
 /// reads against the state a committee certified while it applies more.
 pub(super) const RECENT: usize = 32;
 
-/// How many threads at most read the files of the keys a height wrote.
+/// How many threads at most apply a height, and read the files of the keys it
+/// wrote.
 const MOST_HANDS: usize = 4;
 
 /// How many do.
-static HANDS: LazyLock<NonZeroUsize> = LazyLock::new(|| {
+pub(crate) static HANDS: LazyLock<NonZeroUsize> = LazyLock::new(|| {
     let most = NonZeroUsize::new(MOST_HANDS).unwrap_or(NonZeroUsize::MIN);
     thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(most))
 });

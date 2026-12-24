@@ -587,8 +587,8 @@ impl<M: Keys> ShardStateOn<M> {
         let mut left = commands.into_iter().peekable();
         while let Some((version, command)) = left.next() {
             if !command.is_of_keys() {
-                let noted = |noted: Noted<'_>| notes.note(noted);
-                applied.push(self.apply_owing((version, moment), command, noted)?);
+                let stamp = (version, moment);
+                applied.push(self.apply_owing(stamp, command, |change| notes.note(change))?);
                 continue;
             }
             let mut some = vec![(version, command)];
