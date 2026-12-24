@@ -1,6 +1,7 @@
 //! The keys of a database as one command sees them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::ops::Bound;
 
 use oleaph_client::{Error, Known, Page, Place, Shards, Slice, Sliced, Slicing};
@@ -15,6 +16,9 @@ const SLOTTED: usize = 3;
 
 /// The most keys read at once that a command did not ask for together.
 const MOST_READ: usize = 256;
+
+/// The most keys one call reads for a command that asked for more.
+const PAGE: u64 = 1024;
 
 /// The most keys of a turn that the shard is told of to count with them.
 const MOST_KNOWN: usize = 1024;
@@ -173,19 +177,18 @@ impl<'a, S: Shards + Send + 'static> View<'a, S> {
         let (start, end) = range.clone();
         let mut keys = BTreeSet::new();
         let mut from = start.clone();
-        while let Some(span) = Span::new(from, End::Before(end.clone())) {
-            let slice = self
-                .reached
-                .slice(span, Slicing::new(Place::Ahead(0), u64::MAX))?;
-            let count = slice.count();
+        // The first page tells how many are left.
+        let mut pages = u64::MAX;
+        while let Some(rest) = pages.checked_sub(1) {
+            let Some(span) = Span::new(from, End::Before(end.clone())) else {
+                break;
+            };
+            let slicing = Slicing::new(Place::Ahead(0), PAGE);
+            let slice = self.reached.slice(span, slicing)?;
+            pages = rest.min(slice.count().div_ceil(PAGE).saturating_sub(1));
             let found = self.take_in(slice);
-            let is_last = u64::try_from(found.len()).unwrap_or(u64::MAX) >= count;
-            let last = found.last().map(|last| past(last));
+            from = found.last().map(|last| past(last)).unwrap_or_default();
             keys.extend(found);
-            match last {
-                Some(last) if !is_last => from = last,
-                Some(_) | None => break,
-            }
         }
         for (key, left) in self.changed(&start, &End::Before(end)) {
             let _changed = match left {
@@ -333,23 +336,21 @@ impl<'a, S: Shards + Send + 'static> View<'a, S> {
                 return Ok(known.into_iter().map(|(_, key)| key.clone()).collect());
             }
         }
-        let mut found: Vec<Vec<u8>> = Vec::new();
-        let mut first = wanted.start;
-        loop {
-            let left = wanted.end.saturating_sub(first);
-            let Some((count, keys)) = self.slice(range, Place::Ahead(first), left)? else {
+        let mut found = Vec::new();
+        let (mut first, mut end) = (wanted.start, wanted.end);
+        while let Some(left) = NonZeroU64::new(end.saturating_sub(first)) {
+            let page = left.get().min(PAGE);
+            let Some((count, keys)) = self.slice(range, Place::Ahead(first), page)? else {
                 let skip = usize::try_from(skip).unwrap_or(usize::MAX);
                 let take = usize::try_from(take).unwrap_or(usize::MAX);
                 let keys = self.keys_inside(range)?;
                 return Ok(keys.into_iter().skip(skip).take(take).collect());
             };
-            let has = u64::try_from(keys.len()).unwrap_or(u64::MAX);
-            first = first.saturating_add(has);
             found.extend(keys);
-            if has == 0 || first >= wanted.end.min(count) {
-                return Ok(found);
-            }
+            end = end.min(count);
+            first = first.saturating_add(page);
         }
+        Ok(found)
     }
 
     /// Where the keys of the commands from `start` to `end` lie on the shard,

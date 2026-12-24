@@ -617,6 +617,93 @@ fn a_command_reads_no_more_than_it_needs() {
     assert_eq!(client.ask("LINDEX list -1"), one("990"));
 }
 
+/// Pushes the numbers from 0 to before `end` to the list `name`.
+fn push(client: &mut Client, name: &str, end: u32) {
+    let numbers: Vec<_> = (0..end).map(|number| number.to_string()).collect();
+    let mut command = vec!["RPUSH", name];
+    command.extend(numbers.iter().map(String::as_str));
+    client.send(&command);
+    assert_eq!(client.reply(), format!(":{end}\r\n").as_bytes(), "{name}");
+}
+
+/// The keys the shard told of, by their places, while `client` got the reply
+/// to `command`.
+fn told(cluster: &Cluster, client: &mut Client, command: &str) -> (String, u64) {
+    let before = cluster.shard.told.load(Ordering::Relaxed);
+    let reply = client.ask(command);
+    let after = cluster.shard.told.load(Ordering::Relaxed);
+    (reply, after.checked_sub(before).unwrap())
+}
+
+#[test]
+fn a_list_that_ends_soon_is_kept_whole_for_the_next_run() {
+    let cluster = Cluster::new();
+    let mut worker = Worker::new(&cluster);
+    let mut client = worker.client();
+    for (name, seconds) in [("soon", 60), ("late", 7_200)] {
+        push(&mut client, name, 2_500);
+        assert_eq!(client.ask(&format!("EXPIRE {name} {seconds}")), ":1\r\n");
+    }
+    let middle = "$4\r\n1200\r\n";
+    let mut index = |name: &str| {
+        let (reply, keys) = told(&cluster, &mut client, &format!("LINDEX {name} 1200"));
+        assert_eq!(reply, middle, "{name}");
+        keys
+    };
+    assert!(index("soon") < 10, "no turn runs again");
+    worker.open();
+    assert!(index("late") < 10, "it is there when the turn runs again");
+    let keys = index("soon");
+    assert!((2_500..2_510).contains(&keys), "all of them once: {keys}");
+    worker.send();
+
+    let _before = cluster.shard.now.fetch_add(61_000, Ordering::Relaxed);
+    client = worker.crash();
+    assert_eq!(client.ask("LLEN soon"), ":0\r\n", "no turn is open");
+    worker.open();
+    assert_eq!(client.ask("LINDEX soon 1200"), middle);
+    assert_eq!(client.ask("LINDEX soon -1"), "$4\r\n2499\r\n");
+    assert_eq!(client.ask("LLEN soon"), ":2500\r\n");
+}
+
+#[test]
+fn many_unsent_writes_are_counted_by_the_worker() {
+    for (writes, whole) in [(1_024, false), (1_025, true)] {
+        let cluster = Cluster::new();
+        let mut worker = Worker::new(&cluster);
+        let mut client = worker.client();
+        push(&mut client, "list", 1_100);
+        worker.open();
+        let more = vec!["x"; writes];
+        client.send(&[&["RPUSH", "list"], more.as_slice()].concat());
+        let _length = client.reply();
+        let (reply, keys) = told(&cluster, &mut client, "LINDEX list 700");
+        assert_eq!(reply, "$3\r\n700\r\n");
+        assert_eq!(keys >= 1_100, whole, "{writes} writes: {keys}");
+    }
+}
+
+#[test]
+fn a_long_list_is_read_a_page_at_a_time() {
+    let cluster = Cluster::new();
+    let mut worker = Worker::new(&cluster);
+    let mut client = worker.client();
+    push(&mut client, "list", 2_500);
+    worker.open();
+    let values = |numbers: std::ops::Range<u32>| {
+        let head = format!("*{}\r\n", numbers.len());
+        numbers.fold(head, |reply, number| {
+            let number = number.to_string();
+            format!("{reply}${}\r\n{number}\r\n", number.len())
+        })
+    };
+    for (last, numbers, count) in [("-1", 100..2_500, 2_400), ("2147", 100..2_148, 2_048)] {
+        let (reply, keys) = told(&cluster, &mut client, &format!("LRANGE list 100 {last}"));
+        assert_eq!(reply, values(numbers), "to {last}");
+        assert!((count..count + 10).contains(&keys), "each once: {keys}");
+    }
+}
+
 #[test]
 fn a_turn_that_runs_again_is_told_the_time_of_its_first_run() {
     let cluster = Cluster::new();
