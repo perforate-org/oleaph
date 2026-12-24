@@ -17,16 +17,16 @@ mod tries;
 use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
-use oleaph_gql::{Changes, Graph, RecordOf};
+use oleaph_gql::{Changes, Graph, Listing, RecordOf, Stretch};
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::{NamespaceId, Shard};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Abort, Settling, Version};
+use oleaph_storage::{Abort, Settling, Span, Version};
 use parking_lot::Mutex;
 
 pub use self::errand::{Errand, Fate, Returned};
 use self::indexed::Indexed;
-use self::noted::Noted;
+use self::noted::{Noted, Read};
 use self::places::{Newcomers, Numbers, Rooms};
 pub use self::tries::{Tries, Unmade};
 use super::placing::draw;
@@ -124,7 +124,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         numbers: &Numbers,
     ) -> Result<Across<'shards, S>, Unmade> {
         let noted = std::mem::take(&mut *self.noted.lock());
-        let (read, seen) = noted.into_parts()?;
+        let Read { keys, spans, seen } = noted.into_read()?;
         let links = drawn::links(changes, numbers, self.shards.next_txn());
         let drawn = drawn::intents(changes, numbers, &links)
             .ok_or_else(|| Error::Failed("a change to a vertex that goes".to_owned()))?;
@@ -134,7 +134,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             .map(|(record, bytes)| (record.key(), bytes))
             .collect();
         let indexed = Indexed::of(changes, numbers);
-        let mut keys: Vec<_> = read.iter().map(RecordOf::key).collect();
+        let mut keys = Vec::from_iter(keys);
         let doubted = indexed.doubted();
         keys.extend_from_slice(&doubted);
         let mut touched = drawn
@@ -143,19 +143,20 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             .collect::<Result<Vec<_>, _>>()?;
         touched.extend(writes.iter().map(|(key, _)| key.clone()));
         touched.extend(keys.iter().cloned().chain(indexed.touched()));
+        touched.extend(spans.iter().map(|span| span.start().to_vec()));
         let found = self.graph.starts(touched, doubted.iter().cloned()).await;
         let (starts, held) = found.map_err(unsent)?;
         writes.extend(indexed.writes(&doubted.into_iter().zip(held).collect())?);
-        let across = self.begun(starts, (keys, writes), &drawn).await;
+        let across = self.begun(starts, (keys, spans, writes), &drawn).await;
         across.map_err(unsent)
     }
 
-    /// A transaction from `starts` on that read `keys`, makes `writes` and
-    /// changes the graph as `drawn`.
+    /// A transaction from `starts` on that read `keys` and `spans`, makes
+    /// `writes` and changes the graph as `drawn`.
     async fn begun(
         &self,
         starts: Vec<(Shard, Version)>,
-        (keys, writes): (Vec<Vec<u8>>, Vec<Write>),
+        (keys, spans, writes): (Vec<Vec<u8>>, Vec<Span>, Vec<Write>),
         drawn: &EdgeIntents,
     ) -> Result<Across<'shards, S>, Error> {
         let mut across = Coordinator::new(self.shards).begin(self.namespace);
@@ -164,6 +165,9 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         }
         for key in keys {
             across.note_read(self.namespace, &key).await?;
+        }
+        for span in spans {
+            across.note_span(self.namespace, &span).await?;
         }
         for (key, bytes) in writes {
             match bytes {
@@ -262,6 +266,12 @@ impl<S: Shards> Graph for Basis<'_, S> {
         let mut listed: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
         listed.sort_unstable();
         Ok(listed)
+    }
+
+    async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Error> {
+        let entries = self.graph.indexed(stretches).await?;
+        self.noted.lock().entries(&entries)?;
+        entries.listing()
     }
 }
 

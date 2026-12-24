@@ -26,6 +26,8 @@ impl Clone for Held {
             trips: AtomicUsize::new(self.trips()),
             turns: self.turns,
             fetched: AtomicUsize::new(self.fetched()),
+            mark: self.mark,
+            looks: AtomicUsize::new(self.looks()),
             scans: AtomicUsize::new(self.scans()),
             sides: AtomicUsize::new(self.sides()),
         }

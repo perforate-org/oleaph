@@ -136,6 +136,7 @@ proptest! {
         for label in NODE_LABELS {
             held = held.indexed([label, "x"], Sharing::Many);
         }
+        held = held.ready();
         let mut model = Model::of(&drawing);
         for edit in edits.iter().filter(|edit| !edit.clauses.is_empty()) {
             // Edits of all there is make a graph large in no time.

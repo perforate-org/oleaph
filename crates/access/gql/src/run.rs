@@ -17,6 +17,7 @@ pub(crate) mod graph;
 pub(crate) mod group;
 pub(crate) mod heading;
 pub(crate) mod known;
+mod lookup;
 mod walk;
 pub(crate) mod wanted;
 
@@ -31,6 +32,7 @@ use self::facts::Facts;
 use self::fault::Fault;
 use self::known::Known;
 use crate::catalog::index::Indexes;
+use crate::catalog::mark::Mark;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Listed, Repeats, Slot, Step};
 use crate::row::Row;
@@ -137,6 +139,11 @@ impl<'run, G: Graph> Run<'run, G> {
         &mut self.known
     }
 
+    /// The newest mark of the graph that it met, if any.
+    pub(crate) const fn mark(&self) -> Option<Mark> {
+        self.known.facts().mark()
+    }
+
     /// What it has changed.
     pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.known.facts().changes()
@@ -169,6 +176,9 @@ impl<'run, G: Graph> Run<'run, G> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
             Step::Seek(slot, id) => self.seek(*slot, id, rows).await,
+            Step::Lookup(slot, lookup) => {
+                lookup::lookup(&mut self.known, *slot, lookup, rows).await
+            }
             Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
             Step::Filter(conditions) => self.filter(conditions, rows).await,
             Step::Let(slot, value) => {
@@ -286,7 +296,7 @@ impl<'run, G: Graph> Run<'run, G> {
 
     /// A row for each vertex `listed`, for each of `rows`.
     async fn scan(
-        &self,
+        &mut self,
         slot: Slot,
         listed: Listed,
         rows: &[Row],
@@ -299,9 +309,7 @@ impl<'run, G: Graph> Run<'run, G> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let (graph, facts) = self.known.parts();
-        let vertices = graph.vertices(label).await.map_err(Broken::Unread)?;
-        let vertices = facts.vertices(label, vertices);
+        let vertices = lookup::vertices(&mut self.known, label).await?;
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();

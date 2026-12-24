@@ -130,6 +130,10 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
             shard: part.shard().clone(),
             at: part.version()?,
         }),
+        Look::Sweep(sweep) => {
+            let swept = part.sweep(sweep)?.ok_or(Blind::Elsewhere)?;
+            Ok(Sight::Swept(swept))
+        }
         Look::Common(common) => Ok(Sight::Vertex(
             walk::common(part, common)?.map(Found::Neighbors),
         )),

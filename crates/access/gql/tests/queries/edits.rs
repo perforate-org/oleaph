@@ -613,7 +613,7 @@ fn an_edit_reads_the_labels_of_a_node_only_to_write_them() {
 fn indexed() -> Held {
     let (held, _known) = people();
     let held = held.indexed(["Person", "age"], Sharing::Many);
-    held.indexed(["Person", "name"], Sharing::One)
+    held.indexed(["Person", "name"], Sharing::One).ready()
 }
 
 #[test]

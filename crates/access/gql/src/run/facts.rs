@@ -15,10 +15,12 @@ use super::Broken;
 use super::changed::{Changed, Changes, is_new};
 use super::fault::Fault;
 use crate::catalog::index::Indexes;
+use crate::catalog::index::readable::Readable;
+use crate::catalog::mark::Mark;
 use crate::catalog::numbers::with_properties;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
-use crate::run::graph::{Graph, RecordOf};
+use crate::run::graph::{Graph, Listing, RecordOf};
 
 /// Something to know of a vertex or an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,6 +46,8 @@ pub(crate) struct Facts {
     changed: Changed,
     /// Whose entries the changes are to keep.
     indexes: Indexes,
+    /// What the graph says of its indexes, once that is read.
+    mark: Option<Mark>,
 }
 
 /// What was read of some vertices and edges, to be known from now on.
@@ -102,6 +106,11 @@ impl Facts {
             indexes,
             ..Self::default()
         }
+    }
+
+    /// What the graph says of its indexes, if that was read.
+    pub(super) const fn mark(&self) -> Option<Mark> {
+        self.mark
     }
 
     /// Whether changes keep the entries of indexes, so that all of a vertex
@@ -209,6 +218,53 @@ impl Facts {
         vertices
     }
 
+    /// The vertices that `index` tells of in each stretch of `listing`, and
+    /// maybe others with its label; `None` when the graph says that it is
+    /// not to go by, or no more.
+    pub(super) fn told_by(
+        &mut self,
+        index: &Readable,
+        listing: &Listing,
+    ) -> Option<Vec<Vec<GlobalVertexId>>> {
+        self.mark = Some(listing.mark);
+        if !index.is_whole_by(listing.mark) {
+            return None;
+        }
+        let entries = listing.entries.iter();
+        let told = entries.map(|entries| self.told(index.label(), index.vertices(entries)));
+        Some(told.collect())
+    }
+
+    /// The vertices that carry `label` where the graph lists `listed`, and
+    /// what it has of its indexes is `listing`.
+    pub(super) fn listed(
+        &mut self,
+        label: NodeLabel,
+        listed: Vec<GlobalVertexId>,
+        listing: &Listing,
+    ) -> Vec<GlobalVertexId> {
+        self.mark = Some(listing.mark);
+        self.vertices(Some(label), listed)
+    }
+
+    /// The vertices that carry `label` among those that an index `told` of
+    /// and those that were written, whose values may be others since.
+    fn told(
+        &self,
+        label: NodeLabel,
+        told: impl Iterator<Item = GlobalVertexId>,
+    ) -> Vec<GlobalVertexId> {
+        let carries = |vertex: &GlobalVertexId| {
+            let labels = self.labels(*vertex).unwrap_or_default();
+            labels.contains(&label)
+        };
+        let written = self.changed.rewritten_vertices().filter(carries);
+        let listed = told.chain(written).collect();
+        let mut vertices = self.vertices(Some(label), listed);
+        vertices.dedup();
+        vertices
+    }
+
     /// Whether there is such a vertex as `vertex`, if that is known.
     pub(super) fn has(&self, vertex: GlobalVertexId) -> Option<bool> {
         if self.changed.is_gone(vertex) || self.absent.contains(&vertex) {
@@ -257,7 +313,7 @@ impl Facts {
     /// What is not known of `vertices` and has to be, for the entries of
     /// indexes to be kept when they are gone.
     pub(super) fn unindexed(&self, vertices: &BTreeSet<GlobalVertexId>) -> BTreeSet<Want> {
-        if !self.indexes.are_kept() {
+        if !self.is_indexed() {
             return BTreeSet::new();
         }
         let wants = vertices.iter().flat_map(|vertex| {

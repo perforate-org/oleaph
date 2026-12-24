@@ -51,6 +51,9 @@ pub(crate) enum Mode {
 pub(crate) enum Condition {
     IsNull(usize),
     Less(usize, i64),
+    /// As `Less`, the number first.
+    Above(usize, i64),
+    Is(usize, i64),
     Equal(usize, usize),
     Not(Box<Self>),
     And(Box<Self>, Box<Self>),
@@ -134,6 +137,8 @@ impl Display for Condition {
         match self {
             Self::IsNull(node) => write!(f, "{}.x IS NULL", NODES[*node]),
             Self::Less(node, most) => write!(f, "{}.x < {most}", NODES[*node]),
+            Self::Above(node, least) => write!(f, "{least} < {}.x", NODES[*node]),
+            Self::Is(node, x) => write!(f, "{}.x = {x}", NODES[*node]),
             Self::Equal(one, other) => write!(f, "{}.x = {}.x", NODES[*one], NODES[*other]),
             Self::Not(not) => write!(f, "NOT ({not})"),
             Self::And(one, other) => write!(f, "({one}) AND ({other})"),
@@ -341,6 +346,8 @@ impl Condition {
         match self {
             Self::IsNull(node) => Some(x(*node).is_none()),
             Self::Less(node, most) => x(*node).map(|x| x < *most),
+            Self::Above(node, least) => x(*node).map(|x| x > *least),
+            Self::Is(node, wanted) => x(*node).map(|x| x == *wanted),
             Self::Equal(one, other) => Some(x(*one)? == x(*other)?),
             Self::Not(not) => not.holds(x).map(|holds| !holds),
             Self::And(one, other) => match (one.holds(x), other.holds(x)) {

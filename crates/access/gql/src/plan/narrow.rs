@@ -92,6 +92,7 @@ const fn is_widening(step: &Step) -> bool {
     matches!(
         step,
         Step::Scan(..)
+            | Step::Lookup(..)
             | Step::Hop(_)
             | Step::Unnest { .. }
             | Step::Optional(_)

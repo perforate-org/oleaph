@@ -9,7 +9,8 @@ use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 use super::fault::Fault;
 use super::graph::RecordOf;
 use crate::catalog::index::entry::{Place, Upkeep};
-use crate::catalog::index::{Indexes, Mark, Sharing};
+use crate::catalog::index::{Indexes, Sharing};
+use crate::catalog::mark::Mark;
 use crate::catalog::numbers::with_properties;
 use crate::row::element::{Edge, Owner};
 
@@ -317,14 +318,19 @@ impl Changed {
         vertices.filter(|vertex| !self.is_gone(*vertex))
     }
 
+    /// The vertices of the graph whose properties were written.
+    pub(super) fn rewritten_vertices(&self) -> impl Iterator<Item = GlobalVertexId> {
+        self.records.keys().filter_map(|owner| match owner {
+            Owner::Node(vertex) => Some(*vertex),
+            Owner::Edge(_) => None,
+        })
+    }
+
     /// The vertices of the graph some of which was written, those that are
     /// gone since among them.
     fn written_vertices(&self) -> BTreeSet<GlobalVertexId> {
-        let kept = self.records.keys().filter_map(|owner| match owner {
-            Owner::Node(vertex) => Some(*vertex),
-            Owner::Edge(_) => None,
-        });
-        self.labels.keys().copied().chain(kept).collect()
+        let relabeled = self.labels.keys().copied();
+        relabeled.chain(self.rewritten_vertices()).collect()
     }
 
     /// Whether what the graph says of the labels of `vertex` holds no more.

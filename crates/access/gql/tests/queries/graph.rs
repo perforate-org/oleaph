@@ -11,8 +11,8 @@ use futures_util::FutureExt as _;
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Catalog, Changes, Fault, Fragment, Graph, Name,
-    Named, Parsed, Parted, Query, RecordOf, Sharing, Unfit, Value,
+    Answer, Answered, Apart, Broken, Carried, Catalog, Changes, Fault, Fragment, Graph, Listing,
+    Mark, Name, Named, Parsed, Parted, Phase, Query, RecordOf, Sharing, Stretch, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, Ends, GlobalVertexId, GraphRead, NodeLabels, Partitions, Refusal,
@@ -81,6 +81,10 @@ pub(crate) struct Held {
     turns: usize,
     /// How many vertices and records were read from outside of their shard.
     fetched: AtomicUsize,
+    /// What it says of its indexes.
+    mark: Mark,
+    /// How many stretches of indexes were looked at.
+    looks: AtomicUsize,
     /// How often all vertices were looked at.
     scans: AtomicUsize,
     /// How often edges of a vertex were, whatever they lead to.
@@ -105,6 +109,8 @@ impl Held {
             trips: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
+            mark: Mark::default(),
+            looks: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
             sides: AtomicUsize::new(0),
         };
@@ -267,6 +273,27 @@ impl Held {
         self
     }
 
+    /// This graph with its indexes ready for queries, all of whose
+    /// partitions say so.
+    pub(crate) fn ready(mut self) -> Self {
+        let made: Vec<_> = self.catalog.indexes().iter().map(|(id, _)| id).collect();
+        for id in made {
+            self.catalog = self.catalog.advance(id, Phase::Ready).unwrap();
+        }
+        self.mark = self.catalog.mark();
+        self
+    }
+
+    /// This graph as it says `mark` of its indexes.
+    pub(crate) fn marked(self, mark: Mark) -> Self {
+        Self { mark, ..self }
+    }
+
+    /// How many stretches of indexes were looked at.
+    pub(crate) fn looks(&self) -> usize {
+        self.looks.load(Ordering::Relaxed)
+    }
+
     /// How many entries its indexes have.
     pub(crate) fn entries(&self) -> usize {
         self.entries.len()
@@ -357,6 +384,10 @@ impl Graph for Half<'_> {
     ) -> Result<Vec<GlobalVertexId>, Apart<Infallible>> {
         Err(Apart::Everywhere)
     }
+
+    async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Apart<Infallible>> {
+        Err(Apart::Everywhere)
+    }
 }
 
 impl Parted for Held {
@@ -412,5 +443,20 @@ impl Graph for Held {
         let mut listed: Vec<_> = self.nodes.iter().copied().filter(carries).collect();
         listed.sort_unstable();
         Ok(listed)
+    }
+
+    async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Infallible> {
+        let _before = self.looks.fetch_add(stretches.len(), Ordering::Relaxed);
+        let entries = stretches.iter().map(|stretch| {
+            let held = self
+                .entries
+                .range(stretch.start.clone()..stretch.end.clone());
+            held.map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        });
+        Ok(Listing {
+            mark: self.mark,
+            entries: entries.collect(),
+        })
     }
 }

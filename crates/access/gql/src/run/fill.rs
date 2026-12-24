@@ -27,7 +27,7 @@ pub async fn fill<G: Graph>(
     (catalog, id): (&Catalog, IndexId),
     vertices: &[GlobalVertexId],
 ) -> Result<Changes, Broken<G::Error>> {
-    let indexes = catalog.kept_indexes();
+    let indexes = catalog.indexes().clone();
     let wants = vertices.iter().flat_map(|vertex| {
         let record = Want::Record(Owner::Node(*vertex));
         [Want::Vertex(*vertex), record]

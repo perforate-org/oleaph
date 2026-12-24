@@ -91,7 +91,7 @@ fn known() -> (Held, impl Fn(&str) -> u64) {
     (held, id)
 }
 
-fn rows(answer: &Answer) -> String {
+pub(crate) fn rows(answer: &Answer) -> String {
     let rows = answer.rows().iter().map(|row| {
         let row = row.iter().map(|value| {
             let Value::Text(name) = value else {

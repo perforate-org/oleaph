@@ -7,21 +7,24 @@
 //!
 //! Nobody is told when the catalog says of an index that it is to be kept,
 //! or no more. Each partition keeps a mark beside its vertices instead, the
-//! version of the newest [`Indexes`] that anyone changed them by, which a
+//! [`Mark`] of the newest [`Indexes`] that anyone changed them by, which a
 //! transaction that changes one reads and raises. `specs/indexes` has the
 //! rules, and checks that an index is trusted only while it is whole.
 
 pub(crate) mod entry;
+pub(crate) mod readable;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_data::{PropertyId, Record, index_mark_key};
-use oleaph_graph::{GlobalVertexId, Vgp};
+use oleaph_data::{PropertyId, Record};
+use oleaph_graph::GlobalVertexId;
 
 use self::entry::{Place, Seen, Unordered, Upkeep};
+use self::readable::Readable;
+use super::mark::Mark;
 use super::name::Name;
 
 /// The number of an index: none has it again, for the entries of one that
@@ -62,8 +65,7 @@ pub enum Phase {
 
 impl Phase {
     /// Whether whoever changes a vertex changes its entry.
-    #[must_use]
-    pub const fn is_kept(self) -> bool {
+    const fn is_kept(self) -> bool {
         match self {
             Self::Building | Self::Ready | Self::Leaving => true,
             Self::Gone => false,
@@ -109,8 +111,8 @@ pub struct Index {
     property: PropertyId,
     sharing: Sharing,
     phase: Phase,
-    /// The version of the [`Indexes`] that first had it at its phase.
-    since: u64,
+    /// The mark of the [`Indexes`] that first had it at its phase.
+    since: Mark,
 }
 
 impl Index {
@@ -124,12 +126,6 @@ impl Index {
     #[must_use]
     pub const fn label(&self) -> NodeLabel {
         self.label
-    }
-
-    /// The property it orders them by.
-    #[must_use]
-    pub const fn property(&self) -> PropertyId {
-        self.property
     }
 
     /// How many may have one value.
@@ -146,9 +142,8 @@ impl Index {
 
     /// Whether whoever last changed a partition marked `mark` knew how far
     /// it has come. The next phase begins once that is so of them all.
-    #[must_use]
-    pub const fn is_known_by(&self, mark: Mark) -> bool {
-        self.since <= mark.0
+    fn is_known_by(&self, mark: Mark) -> bool {
+        self.since <= mark
     }
 
     /// The vertex that its entry at `key`, which keeps `value`, tells of.
@@ -161,41 +156,6 @@ impl Index {
     fn value_of<'r>(&self, labels: &[NodeLabel], record: &'r Record) -> Option<&'r [u8]> {
         let carries = labels.contains(&self.label);
         carries.then(|| record.get(self.property)).flatten()
-    }
-}
-
-/// The version of the newest [`Indexes`] that the vertices of a partition
-/// were changed by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Mark(u64);
-
-impl Mark {
-    /// The mark a partition keeps as `bytes`; that of none when it keeps
-    /// nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`DecodeError`] when `bytes` are no mark.
-    pub fn decode(bytes: Option<&[u8]>) -> Result<Self, DecodeError> {
-        let Some(bytes) = bytes else {
-            return Ok(Self::default());
-        };
-        let mut reader = Reader::new(bytes);
-        let version = reader.read()?;
-        reader.finish()?;
-        Ok(Self(version))
-    }
-
-    /// The key that `partition` keeps it under.
-    #[must_use]
-    pub fn key(partition: Vgp) -> Vec<u8> {
-        index_mark_key(partition.get())
-    }
-
-    /// Its bytes.
-    #[must_use]
-    pub fn encode(self) -> Vec<u8> {
-        self.0.to_le_bytes().to_vec()
     }
 }
 
@@ -230,8 +190,8 @@ pub enum Unindexed {
 /// The indexes of a graph, those on their way in and out among them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Indexes {
-    /// How many changes made them.
-    version: u64,
+    /// One for each change that made them.
+    mark: Mark,
     /// The number of the next.
     next: u32,
     held: BTreeMap<IndexId, Index>,
@@ -241,21 +201,7 @@ impl Indexes {
     /// The mark of a partition whose vertices are changed by these.
     #[must_use]
     pub const fn mark(&self) -> Mark {
-        Mark(self.version)
-    }
-
-    /// Whether they may change a vertex of a partition marked `mark`: there
-    /// may be an index that they do not know of otherwise.
-    #[must_use]
-    pub const fn may_change(&self, mark: Mark) -> bool {
-        mark.0 <= self.version
-    }
-
-    /// Whether `index` holds every vertex it is of, where a partition, any
-    /// one, is marked `mark`.
-    #[must_use]
-    pub fn may_read(&self, index: &Index, mark: Mark) -> bool {
-        index.phase == Phase::Ready && index.is_known_by(mark) && self.may_change(mark)
+        self.mark
     }
 
     /// Each index, by its number.
@@ -277,18 +223,11 @@ impl Indexes {
 
     /// The index that tells which vertices of `label` have a value under
     /// `property`, if queries read it.
-    #[must_use]
-    pub fn of(&self, label: NodeLabel, property: PropertyId) -> Option<(IndexId, &Index)> {
-        self.iter().find(|(_, index)| {
+    pub(crate) fn readable(&self, label: NodeLabel, property: PropertyId) -> Option<Readable> {
+        let (id, index) = self.iter().find(|(_, index)| {
             index.phase == Phase::Ready && index.label == label && index.property == property
-        })
-    }
-
-    /// Those among them whose entries writers keep.
-    pub(crate) fn kept(&self) -> Self {
-        let mut kept = self.clone();
-        kept.held.retain(|_, index| index.phase.is_kept());
-        kept
+        })?;
+        Some(Readable::new(id, index.clone(), self.mark))
     }
 
     /// Whether whoever changes a vertex is to know all of it, to keep the
@@ -341,34 +280,39 @@ impl Indexes {
     }
 
     /// These and an index `name` of the vertices of `label` by `property`,
-    /// which is to be built.
+    /// which is to be built: they alone, when it is being built already.
     pub(crate) fn with(
         &self,
         name: &Name,
         (label, property): (NodeLabel, PropertyId),
         sharing: Sharing,
     ) -> Result<(Self, IndexId), Unindexed> {
-        for index in self.held.values() {
+        for (id, index) in self.iter() {
+            let is_same = (index.label, index.property) == (label, property);
+            let is_begun = index.sharing == sharing && index.phase == Phase::Building;
+            if is_same && is_begun && index.name == *name {
+                return Ok((self.clone(), id));
+            }
             if index.name == *name {
                 return Err(Unindexed::Named(name.clone()));
             }
             // One that goes is no reason not to have another.
             let stays = index.phase < Phase::Leaving;
-            if stays && (index.label, index.property) == (label, property) {
+            if stays && is_same {
                 return Err(Unindexed::Alike(index.name.clone()));
             }
         }
         let id = IndexId(self.next);
         let mut with = self.clone();
         with.next = self.next.checked_add(1).ok_or(Unindexed::Full)?;
-        with.version = self.after();
+        with.mark = self.mark.next();
         let index = Index {
             name: name.clone(),
             label,
             property,
             sharing,
             phase: Phase::Building,
-            since: with.version,
+            since: with.mark,
         };
         let _none = with.held.insert(id, index);
         Ok((with, id))
@@ -381,9 +325,9 @@ impl Indexes {
         if !index.phase.leads_to(phase) {
             return Err(Unindexed::Untimely(index.name.clone()));
         }
-        next.version = self.after();
+        next.mark = self.mark.next();
         index.phase = phase;
-        index.since = next.version;
+        index.since = next.mark;
         Ok(next)
     }
 
@@ -394,22 +338,16 @@ impl Indexes {
         if index.phase != Phase::Gone {
             return Err(Unindexed::Untimely(index.name));
         }
-        next.version = self.after();
+        next.mark = self.mark.next();
         Ok(next)
     }
 
-    /// The version after this: one a change, of which there are fewer than
-    /// 2^35, eight for each index.
-    const fn after(&self) -> u64 {
-        self.version.saturating_add(1)
-    }
-
-    /// Appends `version u64 | next u32 | count u32 | (id u32 | name |
+    /// Appends `mark u64 | next u32 | count u32 | (id u32 | name |
     /// label u16 | property u16 | sharing u8 | phase u8 | since u64) *
     /// count`, the numbers ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         let count = u32::try_from(self.held.len()).map_err(std::io::Error::other)?;
-        out.extend_from_slice(&self.version.to_le_bytes());
+        out.extend_from_slice(&self.mark.encode());
         out.extend_from_slice(&self.next.to_le_bytes());
         out.extend_from_slice(&count.to_le_bytes());
         for (id, index) in self.iter() {
@@ -422,7 +360,7 @@ impl Indexes {
                 Sharing::One => 1,
             });
             out.push(index.phase.tag());
-            out.extend_from_slice(&index.since.to_le_bytes());
+            out.extend_from_slice(&index.since.encode());
         }
         Ok(())
     }
@@ -430,7 +368,7 @@ impl Indexes {
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut indexes = Self {
-            version: reader.read()?,
+            mark: Mark::read(reader)?,
             next: reader.read()?,
             held: BTreeMap::new(),
         };
@@ -447,11 +385,11 @@ impl Indexes {
                     _ => return Err(DecodeError::Invalid),
                 },
                 phase: Phase::of(reader.read()?).ok_or(DecodeError::Invalid)?,
-                since: reader.read()?,
+                since: Mark::read(reader)?,
             };
             let last = indexes.held.last_key_value();
             let ascends = last.is_none_or(|(last, _)| *last < id);
-            let was = id.0 < indexes.next && index.since <= indexes.version;
+            let was = id.0 < indexes.next && index.since <= indexes.mark;
             if !ascends || !was || indexes.named(&index.name).is_some() {
                 return Err(DecodeError::Invalid);
             }
@@ -466,12 +404,11 @@ mod tests {
     use lara_graph::NodeLabel;
     use leaph_gql::Value;
     use oleaph_codec::{DecodeError, Reader};
-    use oleaph_data::{PropertyId, Record, index_mark_key};
-    use oleaph_graph::Vgp;
+    use oleaph_data::{PropertyId, Record};
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{IndexId, Indexes, Mark, Name, Phase, Seen, Sharing, Unindexed};
+    use super::{IndexId, Indexes, Name, Phase, Seen, Sharing, Unindexed};
 
     const OF: (NodeLabel, PropertyId) = (NodeLabel::new(0x8000), PropertyId::new(0x8001));
 
@@ -523,9 +460,6 @@ mod tests {
             assert_eq!(at.advanced(id, phase), untimely, "it is there");
             assert_eq!(phase.is_kept(), phase != Phase::Gone);
             assert_eq!(at.are_kept(), phase != Phase::Gone);
-            let kept = at.kept();
-            assert_eq!(kept.mark(), at.mark());
-            assert_eq!(kept.get(id).is_some(), phase != Phase::Gone);
         }
         let [.., last] = &life;
         assert_eq!(last.iter().count(), 0);
@@ -536,12 +470,6 @@ mod tests {
         assert_ne!(other, id, "a number is given once");
         assert_eq!(again.named(&name("i")).unwrap().0, other);
         assert_eq!([id, other].map(|id| id.to_string()), ["0", "1"]);
-    }
-
-    #[test]
-    fn the_mark_of_a_partition_is_beside_its_vertices() {
-        let keys = [0, 7].map(|partition| Mark::key(Vgp::new(partition)));
-        assert_eq!(keys, [0, 7].map(index_mark_key));
     }
 
     #[test]
@@ -558,38 +486,6 @@ mod tests {
         let elsewhere = building.place(id, (&[], &record));
         assert_eq!(elsewhere.unwrap(), None, "without the label");
         assert_eq!(last.place(id, seen).unwrap(), None);
-    }
-
-    /// The rules of `specs/indexes`, with another index that comes later.
-    #[test]
-    fn an_index_is_read_where_the_partition_and_the_reader_know_it_is_ready() {
-        let (id, [building, ready, leaving, ..]) = life();
-        let more = (OF.0, PropertyId::new(0x8002));
-        let (other, _) = ready.with(&name("j"), more, Sharing::Many).unwrap();
-        let may_read = |by: &Indexes, at: &Indexes| {
-            let index = by.get(id).unwrap();
-            by.may_read(index, at.mark())
-        };
-        assert!(may_read(&ready, &ready));
-        assert!(may_read(&other, &ready), "nothing is new of this one");
-        assert!(!may_read(&ready, &building), "it may be building there");
-        assert!(!may_read(&ready, &other), "the reader's are old");
-        assert!(!may_read(&ready, &leaving));
-        assert!(!may_read(&leaving, &leaving));
-        assert!(!may_read(&building, &building));
-        let changes = [&building, &ready].map(|by| by.may_change(ready.mark()));
-        assert_eq!(changes, [false, true]);
-        assert!(ready.may_change(building.mark()), "it marks it anew");
-        let index = leaving.get(id).unwrap();
-        let known = [&ready, &leaving].map(|at| index.is_known_by(at.mark()));
-        assert_eq!(known, [false, true]);
-        assert!(ready.of(OF.0, OF.1).is_some());
-        for (label, property) in [more, (NodeLabel::new(0x8009), OF.1)] {
-            assert!(ready.of(label, property).is_none(), "of no such index");
-        }
-        for not_read in [&building, &leaving] {
-            assert!(not_read.of(OF.0, OF.1).is_none());
-        }
     }
 
     #[test]
@@ -612,16 +508,6 @@ mod tests {
             full.with(&name("i"), OF, Sharing::One),
             Err(Unindexed::Full)
         );
-    }
-
-    #[test]
-    fn a_mark_is_kept_as_bytes() {
-        let (_, [.., last]) = life();
-        let mark = last.mark();
-        assert_eq!(Mark::decode(Some(&mark.encode())), Ok(mark));
-        assert_eq!(Mark::decode(None), Ok(Indexes::default().mark()));
-        assert!(Mark::decode(Some(&[1])).is_err());
-        assert!(Mark::decode(Some(&[0; 9])).is_err());
     }
 
     /// Something to do to some indexes: to have another, or one go on.
@@ -672,7 +558,7 @@ mod tests {
         };
         assert_eq!(broken(&|_| {}), Ok(two.clone()));
         let invalid = Err(DecodeError::Invalid);
-        let late = |at: &mut Indexes| at.held.get_mut(&id).unwrap().since = 99;
+        let late = |at: &mut Indexes| at.held.get_mut(&id).unwrap().since = two.mark().next();
         assert_eq!(broken(&late), invalid);
         assert_eq!(broken(&|at| at.next = second.0), invalid);
         let alike = |at: &mut Indexes| at.held.get_mut(&id).unwrap().name = name("j");

@@ -890,6 +890,23 @@ impl<S: Shards> Across<'_, S> {
         Ok(())
     }
 
+    /// Notes that the keys of `span` in `namespace`, which one shard held,
+    /// were read, as [`Across::note_read`] does one: a write of any of them
+    /// since, a new one too, fails the commit.
+    pub(crate) async fn note_span(
+        &mut self,
+        namespace: NamespaceId,
+        span: &Span,
+    ) -> Result<(), Error> {
+        let part = self.part(namespace, span.start()).await?;
+        let (start, end) = bounds(span);
+        if !part.shard.keys().holds(start, end) {
+            return Err(Error::Misrouted(Box::new(part.shard.clone())));
+        }
+        part.draft.note_range(start, end);
+        Ok(())
+    }
+
     /// The part of the shard that holds `key` of `namespace`, started
     /// when the transaction first touches the shard.
     async fn part(&mut self, namespace: NamespaceId, key: &[u8]) -> Result<&mut Part, Error> {

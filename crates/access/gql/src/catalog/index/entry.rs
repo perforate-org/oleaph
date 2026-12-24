@@ -113,13 +113,28 @@ pub enum Sought {
 
 /// A stretch of the keys of an index, from the first through all before the
 /// other. It may hold a few that were not sought.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct Stretch {
     /// The first key.
     pub start: Vec<u8>,
     /// The first key after it.
     pub end: Vec<u8>,
+}
+
+impl Stretch {
+    /// What is in both, which may be nothing.
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            start: self.start.max(other.start),
+            end: self.end.min(other.end),
+        }
+    }
+
+    /// Whether nothing is in it.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.start >= self.end
+    }
 }
 
 impl Sought {

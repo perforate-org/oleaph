@@ -9,8 +9,8 @@ use futures_util::future::{Either, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, IndexChange, Parsed, Query, Refused, Unfit,
-    Unplaced, Value,
+    Answer, Answered, Catalog, Changes, Draft, Edit, IndexChange, Mark, Parsed, Query, Refused,
+    Unfit, Unplaced, Value,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
@@ -224,6 +224,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         catalog: &Catalog,
     ) -> Result<Answer, Unanswered> {
         let mut found = query.spread(&graph).await?;
+        self.heed(namespace, found.mark(), catalog).await;
         match found.answer(catalog).await? {
             Answered::Named(answer) => Ok(answer),
             Answered::Numbered(_) => {
@@ -424,6 +425,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             };
             // It is answered before anything changes, so that nothing can go
             // wrong with that any more once it has.
+            self.heed(basis.namespace(), edited.mark(), &catalog).await;
             let mut answered = edited.answer(&catalog).await?;
             if matches!(answered, Answered::Numbered(_)) {
                 catalog = self.catalog(basis.namespace()).await?;
@@ -435,6 +437,15 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             draft = edited.into_draft();
         }
         Ok(Ok((answers, changes)))
+    }
+
+    /// Has the next queries of `namespace` go by its newest indexes, when one
+    /// by `catalog` met the `mark` of a newer one.
+    async fn heed(&self, namespace: NamespaceId, mark: Option<Mark>, catalog: &Catalog) {
+        if mark > Some(catalog.mark()) {
+            // This one is as right without them.
+            let _newer = self.catalog(namespace).await;
+        }
     }
 
     /// The catalog of `namespace` as it is now.

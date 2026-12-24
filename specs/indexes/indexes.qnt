@@ -20,10 +20,10 @@
 /// The spec is about one index, over the values of vertices; the catalog
 /// changes for others too, which makes it newer and is no reason to trust
 /// this one less. The code is `crates/access/gql/src/catalog/index.rs`
-/// (`Indexes::may_change`, `Indexes::may_read`, `Indexes::upkeep`,
-/// `Index::is_known_by`); `Indexed::writes` of `crates/access/client` is
-/// `write`, and `Indexing` of `crates/access/query` whoever builds. A transaction is one step here: that it is as good
-/// as one is what `specs/txn` and `specs/snapshot` check.
+/// (`Readable::is_whole_by`, `Indexes::upkeep`, `Index::is_known_by`);
+/// `Indexed::writes` of `crates/access/client` is `write`, and `Indexing` of
+/// `crates/access/query` whoever builds. A transaction is one step here:
+/// that it is as good as one is what `specs/txn` and `specs/snapshot` check.
 module indexes {
   /// Those who read catalogs and go by them: nodes, and whoever builds.
   const Clients: Set[str]

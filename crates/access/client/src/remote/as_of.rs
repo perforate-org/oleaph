@@ -6,17 +6,23 @@
 //! as-of     = u64(moment) count u32 look*
 //! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
 //!           | 5 u16(vgp) | 6 walk | 7 common
+//!           | 8 sweep
 //! found     = count u32 sight*
 //! walk      = count u32 step* count u32 vertex*
 //! common    = vertex vertex step
 //! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
 //!           | 5 shard u64(version) | 6 walked
+//!           | 8 swept
 //! walked    = u32(taken) finding
+//! sweep     = u32(bytes) span
+//! swept     = count u32 (bytes(key) bytes(value))* value(next)
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
 //!
 //! `step` is as [`Step::encode`] writes it, and `finding` as
 //! [`found`](oleaph_graph::found) does.
+
+mod sweep;
 
 use std::io;
 
@@ -27,6 +33,7 @@ use oleaph_graph::{
 use oleaph_shard::Shard;
 use oleaph_storage::{Deadline, Unsettled, Version};
 
+pub use self::sweep::{Sweep, Swept};
 use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
 
 const VERTEX: u8 = 1;
@@ -36,6 +43,7 @@ const ROWS: u8 = 4;
 const START: u8 = 5;
 const WALK: u8 = 6;
 const COMMON: u8 = 7;
+const SWEEP: u8 = 8;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
@@ -63,6 +71,9 @@ pub enum Look {
     /// Of what one hop leads to from both of two vertices, which the shard
     /// holds: a [`Sight::Vertex`] of [`Neighbors`](oleaph_graph::Neighbors).
     Common(Common),
+    /// Of the entries of a span, the first of whose keys the shard holds: a
+    /// [`Sight::Swept`].
+    Sweep(Sweep),
 }
 
 /// Hops one after another, from some vertices on.
@@ -224,6 +235,8 @@ pub enum Sight {
     },
     /// How far the shard took the hops, and where to.
     Walked(Walked),
+    /// The entries, and where the rest is.
+    Swept(Swept),
 }
 
 impl Look {
@@ -257,6 +270,10 @@ impl Look {
                 out.push(COMMON);
                 common.encode(out);
             }
+            Self::Sweep(sweep) => {
+                out.push(SWEEP);
+                sweep.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -270,6 +287,7 @@ impl Look {
             START => Ok(Self::Start(reader.bytes()?.to_vec())),
             WALK => Ok(Self::Walk(Walk::decode(reader)?)),
             COMMON => Ok(Self::Common(Common::decode(reader)?)),
+            SWEEP => Ok(Self::Sweep(Sweep::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -304,6 +322,10 @@ impl Sight {
                 out.push(WALK);
                 walked.encode(out)
             }
+            Self::Swept(swept) => {
+                out.push(SWEEP);
+                swept.encode(out)
+            }
         }
     }
 
@@ -318,6 +340,7 @@ impl Sight {
                 at: Version::new(reader.read()?),
             }),
             WALK => Ok(Self::Walked(Walked::decode(reader)?)),
+            SWEEP => Ok(Self::Swept(Swept::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

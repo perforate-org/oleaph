@@ -1,6 +1,7 @@
 //! The names of a graph's labels and properties.
 
 pub(crate) mod index;
+pub(crate) mod mark;
 pub(crate) mod name;
 pub(crate) mod numbers;
 
@@ -10,7 +11,9 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
-use self::index::{Index, IndexId, Indexes, Mark, Phase, Sharing, Unindexed};
+use self::index::readable::Readable;
+use self::index::{Index, IndexId, Indexes, Phase, Sharing, Unindexed};
+use self::mark::Mark;
 use self::name::Name;
 use self::numbers::{Kind, Numbers, is_given};
 
@@ -181,11 +184,10 @@ impl Catalog {
         &self.indexes
     }
 
-    /// The indexes whose entries whoever changes a vertex is to keep, for it
-    /// to go by as long as it takes.
-    #[must_use]
-    pub(crate) fn kept_indexes(&self) -> Indexes {
-        self.indexes.kept()
+    /// The index that tells which vertices of `label` have a value under
+    /// `property`, if queries read it.
+    pub(crate) fn readable(&self, label: NodeLabel, property: PropertyId) -> Option<Readable> {
+        self.indexes.readable(label, property)
     }
 
     /// The mark of a partition whose vertices are changed by this catalog.
@@ -231,12 +233,6 @@ impl Catalog {
     ) -> Result<(Self, IndexId), Unindexed> {
         if !is_given(label.id()) {
             return Err(Unindexed::Foreign(label.id()));
-        }
-        if let Some((id, begun)) = self.indexes.named(name) {
-            let is_same = (begun.label(), begun.property()) == (label, property);
-            if is_same && begun.sharing() == sharing && begun.phase() == Phase::Building {
-                return Ok((self.clone(), id));
-            }
         }
         let (indexes, id) = self.indexes.with(name, (label, property), sharing)?;
         Ok((self.indexed(indexes), id))

@@ -9,6 +9,7 @@ use oleaph_graph::GlobalVertexId;
 use super::Found;
 use super::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
+use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
 use crate::run::changed::Changes;
@@ -93,7 +94,7 @@ impl<'q, G: Graph> Draft<'q, G> {
     #[must_use]
     pub fn of(graph: &'q G, catalog: &Catalog) -> Self {
         Self {
-            run: Run::changing(graph, catalog.kept_indexes()),
+            run: Run::changing(graph, catalog.indexes().clone()),
         }
     }
 }
@@ -127,6 +128,12 @@ impl<'q, G: Graph> Edited<'q, G> {
         catalog: &Catalog,
     ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
         self.found.unplaced(catalog).await
+    }
+
+    /// As [`Found::mark`].
+    #[must_use]
+    pub const fn mark(&self) -> Option<Mark> {
+        self.found.mark()
     }
 
     /// The graph as it leaves it, for the next edit.

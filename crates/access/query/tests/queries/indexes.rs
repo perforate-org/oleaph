@@ -100,14 +100,28 @@ async fn busy(cluster: &Cluster, who: usize) {
     }
 }
 
+/// Asks for Ann by her age, however the indexes stand.
+async fn sought(cluster: &Cluster) {
+    let queries = Queries::knowing(cluster, Arc::default());
+    let none = BTreeMap::new();
+    let text = "MATCH (n:Person) WHERE n.age = 3 AND n.name = 'Ann' RETURN n.name";
+    for turn in 0..40 {
+        let answer = queries.gql(HERE, text, &none).await;
+        let rows = answer.map(|answer| answer.rows().len());
+        assert!(matches!(rows, Ok(1)), "turn {turn}: {rows:?}");
+    }
+}
+
 fn made_while_busy(seed: u64) {
     SimRuntime::with_seed(seed).block_on(async {
         let cluster = cluster(seed).await;
         change(&cluster, "INSERT (:Person {name: 'Ann', age: 3})").await;
         let busy = |some: std::ops::Range<usize>| join_all(some.map(|who| busy(&cluster, who)));
-        let _made = join(busy(0..3), change(&cluster, MAKE)).await;
+        let made = join(busy(0..3), change(&cluster, MAKE));
+        let _made = join(made, sought(&cluster)).await;
         assert_whole(&cluster, "ages", "age", "it was made meanwhile").await;
-        let _dropped = join(busy(3..6), change(&cluster, DROP)).await;
+        let dropped = join(busy(3..6), change(&cluster, DROP));
+        let _dropped = join(dropped, sought(&cluster)).await;
         assert_eq!(
             entries(&cluster).await,
             [],
@@ -119,6 +133,60 @@ fn made_while_busy(seed: u64) {
 #[test]
 fn an_index_is_made_and_dropped_while_others_write() {
     (72..74).for_each(made_while_busy);
+}
+
+#[test]
+fn indexes_are_made_at_once() {
+    SimRuntime::with_seed(78).block_on(async {
+        let cluster = cluster(78).await;
+        change(&cluster, "INSERT (:Person {name: 'Ann', age: 3})").await;
+        let _both = join(change(&cluster, MAKE), change(&cluster, ONLY)).await;
+        for by in ["n.name = 'Ann'", "n.age = 3"] {
+            let text = format!("MATCH (n:Person) WHERE {by} RETURN n.age");
+            assert_eq!(ask(&cluster, &text).await, [[Value::Int64(3)]], "{by}");
+        }
+        assert_eq!(entries(&cluster).await.len(), 2);
+    });
+}
+
+#[test]
+fn what_an_index_did_not_tell_of_is_not_there_when_a_change_commits() {
+    SimRuntime::with_seed(76).block_on(async {
+        let cluster = cluster(76).await;
+        change(&cluster, "INSERT (:Person {name: 'Ann', age: 3})").await;
+        change(&cluster, MAKE).await;
+        // Each of them is to add the only one of that age.
+        let text = "MATCH (n:Person) WHERE n.age > 4 AND n.age < 9 RETURN count(*) AS some \
+                    NEXT FILTER some = 0 INSERT (:Person {age: 5})";
+        let _all = join_all((0..5).map(|_| change(&cluster, text))).await;
+        let there = ask(&cluster, "MATCH (n:Person) WHERE n.age = 5 RETURN n.age").await;
+        assert_eq!(there, [[Value::Int64(5)]]);
+    });
+}
+
+#[test]
+fn whoever_meets_a_newer_index_goes_by_it_from_then_on() {
+    SimRuntime::with_seed(77).block_on(async {
+        let cluster = cluster(77).await;
+        change(&cluster, "INSERT (:Person {name: 'Ann', age: 3})").await;
+        for text in [
+            "MATCH (n:Person) WHERE n.age = 3 RETURN n.name",
+            "MATCH (n:Person) WHERE n.age = 3 SET n.name = 'Bo'",
+        ] {
+            let known: Arc<Known> = Arc::default();
+            let queries = Queries::knowing(&cluster, Arc::clone(&known));
+            let none = BTreeMap::new();
+            let is_known = async || {
+                let _answer = queries.gql(HERE, text, &none).await.unwrap();
+                format!("{known:?}").contains("ages")
+            };
+            assert!(!is_known().await, "there is none");
+            change(&cluster, MAKE).await;
+            assert!(is_known().await, "{text}");
+            change(&cluster, DROP).await;
+            assert!(!is_known().await, "it is gone: {text}");
+        }
+    });
 }
 
 #[test]

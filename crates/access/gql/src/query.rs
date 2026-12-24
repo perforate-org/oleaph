@@ -11,6 +11,7 @@ use leaph_gql::Value;
 
 use self::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
+use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
 use crate::plan::{Plan, Slot};
@@ -112,6 +113,14 @@ impl<'q, G: Graph> Found<'q, G> {
             columns: &plan.columns,
             rows,
         })
+    }
+
+    /// The mark that the graph had for whoever queries it, if any was read:
+    /// a newer one than that of the catalog that the query goes by tells
+    /// that there are other indexes since.
+    #[must_use]
+    pub const fn mark(&self) -> Option<Mark> {
+        self.run.mark()
     }
 
     /// The graph as it is known now.

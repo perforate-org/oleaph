@@ -28,7 +28,8 @@ mod run;
 mod spread;
 
 pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep, all as entries};
-pub use catalog::index::{Index, IndexId, Indexes, Mark, Phase, Sharing, Unindexed};
+pub use catalog::index::{Index, IndexId, Indexes, Phase, Sharing, Unindexed};
+pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
@@ -44,6 +45,6 @@ pub use run::Broken;
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
 pub use run::fill::fill;
-pub use run::graph::{Graph, RecordOf};
+pub use run::graph::{Graph, Listing, RecordOf};
 pub use spread::Parted;
 pub use spread::fragment::{Apart, Carried, Fragment, Going, Stage};
