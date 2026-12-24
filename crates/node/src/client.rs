@@ -1297,8 +1297,8 @@ mod tests {
     /// its listener let go of it, as `let_go` hears.
     async fn refused_once(addr: SocketAddr, let_go: tokio::sync::oneshot::Receiver<()>) -> bool {
         // Nothing is ever sent: the channel closes as the task ends.
-        let _closed = let_go.await;
-        tokio::net::TcpStream::connect(addr).await.is_err()
+        let closed = tokio::time::timeout(Duration::from_secs(10), let_go).await;
+        closed.is_ok() && tokio::net::TcpStream::connect(addr).await.is_err()
     }
 
     #[tokio::test]

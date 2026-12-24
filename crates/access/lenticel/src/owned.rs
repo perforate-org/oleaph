@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use lenticel_core::{
-    Arrival, EffectRecord, EffectSlot, Generation, InputPos, OpenTurn, PlotError, PlotSnapshot,
-    PlotState, ReceivedEvent, SessionBootstrap, UpstreamCursor,
+    Arrival, EffectRecord, EffectSlot, Generation, Identity, InputPos, KnownEvent, OpenTurn,
+    PlotError, PlotSnapshot, PlotState, ReceivedEvent, SessionBootstrap, UpstreamCursor,
 };
 use oleaph_storage::{Deadline, Ends, KeyValue, Lives, Op, When};
 use serde::Serialize;
@@ -64,10 +64,12 @@ impl Owned {
                 current: found.generation,
             });
         }
+        found.known.sort_unstable();
         let (places, inbox) = found.inbox.into_iter().unzip();
         let snapshot = PlotSnapshot::new(generation, found.position, found.open_turn)
             .with_session_state(found.session, found.cursor)
-            .with_inbox(inbox);
+            .with_inbox(inbox)
+            .with_known(found.known);
         let owned = Self {
             state: PlotState::claimed(snapshot.clone(), found.journal),
             names,
@@ -140,11 +142,24 @@ impl Owned {
         Ok(vec![put(self.single(Single::Session), value)])
     }
 
-    /// Writes the cursor of `arrival`, and the event if it is one.
-    pub(crate) fn arrived(&mut self, arrival: &Arrival) -> Result<Vec<Op>, PlotError> {
+    /// Writes the cursor of `arrival`, the event if it is one, and by what to
+    /// recognize it, in place of those `forgotten`.
+    pub(crate) fn arrived(
+        &mut self,
+        arrival: &Arrival,
+        forgotten: &[KnownEvent],
+    ) -> Result<Vec<Op>, PlotError> {
         let cursor = encoded(arrival.cursor())?;
         let mut ops = vec![put(self.single(Single::Cursor), cursor)];
-        let Arrival::Event(event) = arrival else {
+        let gone = forgotten.iter().map(|event| Op::Take {
+            key: self.names.known(event.digest()),
+        });
+        ops.extend(gone);
+        if let Some(event) = arrival.identity().map(Identity::known) {
+            let key = self.names.known(event.digest());
+            ops.push(put(key, encoded(&event.until_ms())?));
+        }
+        let Some(event) = arrival.event() else {
             return Ok(ops);
         };
         let place = match self.places.back() {
@@ -193,6 +208,7 @@ struct Found {
     journal: BTreeMap<EffectSlot, EffectRecord>,
     began: Option<Deadline>,
     seen: Seen,
+    known: Vec<KnownEvent>,
     passing: BTreeSet<Vec<u8>>,
 }
 
@@ -216,6 +232,9 @@ impl Found {
                 let (seen, value, deadline) = decoded(value)?;
                 let _none = self.seen.insert(seen, (value, Deadline::new(deadline)));
                 let _new = self.passing.insert(key);
+            }
+            Part::Known(digest) => {
+                self.known.push(KnownEvent::new(digest, decoded(value)?));
             }
             Part::Event(place) => {
                 let _none = self.inbox.insert(place, decoded(value)?);

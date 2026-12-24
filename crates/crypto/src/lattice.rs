@@ -16,18 +16,16 @@
 //! public key = ML-DSA key [1952] | Ed25519 key [32]
 //! ```
 //!
-//! Both halves sign deterministically, as every algorithm here does.
-//! ML-DSA signs through its `μ`, computed here as FIPS 204's `ML-DSA.Sign`
-//! computes it, so that a context string costs no fallible call; checking
-//! goes through the crate's own `ML-DSA.Verify`, so a mistake in that `μ`
-//! would fail every check.
+//! ML-DSA signs through its `ML-DSA.Sign_internal`, given the message as
+//! FIPS 204's `ML-DSA.Sign` frames it, so that a context string costs no
+//! fallible call; checking goes through the crate's own `ML-DSA.Verify`,
+//! so a mistake in that frame would fail every check.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ml_dsa::{MlDsa65, MlDsaParams};
 use sha2::Digest as _;
-use shake::{ExtendableOutput as _, Shake256, Update as _, XofReader as _};
 #[cfg(not(feature = "verify"))]
 use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
@@ -35,6 +33,7 @@ use vstd::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::Algorithm;
+use crate::attempt::{Attempt, Maker};
 
 /// The length of an ML-DSA-65 signature.
 const LATTICE_SIGNATURE_LEN: usize = Algorithm::MlDsa65.signature_len();
@@ -48,7 +47,7 @@ const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
 /// The label of `id-MLDSA65-Ed25519-SHA512`.
 const LABEL: &[u8] = b"COMPSIG-MLDSA65-Ed25519-SHA512";
 
-/// The length of [`LABEL`], as `μ` encodes it. A test checks it.
+/// The length of [`LABEL`], as FIPS 204 encodes it. A test checks it.
 const LABEL_LEN: u8 = 30;
 
 /// The context string an ML-DSA signature is made under.
@@ -79,8 +78,7 @@ impl Context {
 }
 
 /// A parameter set the faster signer signs with too. Its signatures are
-/// those of `ml_dsa`, byte for byte: both make the deterministic
-/// `ML-DSA.Sign`.
+/// those of `ml_dsa`, byte for byte, given the same randomness.
 pub(crate) trait Swift: MlDsaParams {
     /// The signing key as FIPS 204 encodes it, which that signer reads.
     type Key: Clone + Zeroize;
@@ -88,9 +86,9 @@ pub(crate) trait Swift: MlDsaParams {
     /// The key whose seed is `seed`.
     fn key(seed: [u8; 32]) -> Self::Key;
 
-    /// The signature of `key` over `message` under `context`, unless the
-    /// signer gave up.
-    fn sign(key: &Self::Key, context: &[u8], message: &[u8]) -> Option<Box<[u8]>>;
+    /// The signature of `key` over `message` under `context`, with
+    /// `noise` as FIPS 204's `rnd`, unless the signer gave up.
+    fn sign(key: &Self::Key, context: &[u8], message: &[u8], noise: [u8; 32]) -> Option<Box<[u8]>>;
 }
 
 /// Makes `$params` [`Swift`] with the functions of `$module`, and `$key`
@@ -107,6 +105,13 @@ macro_rules! swift {
             }
         }
 
+        #[cfg(test)]
+        impl AsMut<[u8]> for $key {
+            fn as_mut(&mut self) -> &mut [u8] {
+                self.0.as_mut_slice()
+            }
+        }
+
         impl Swift for $params {
             type Key = $key;
 
@@ -114,10 +119,13 @@ macro_rules! swift {
                 $key(libcrux_ml_dsa::$module::generate_key_pair(seed).signing_key)
             }
 
-            fn sign(key: &$key, context: &[u8], message: &[u8]) -> Option<Box<[u8]>> {
-                // All zeroes for the randomness is the deterministic
-                // variant of FIPS 204.
-                libcrux_ml_dsa::$module::sign(&key.0, message, context, [0; 32])
+            fn sign(
+                key: &$key,
+                context: &[u8],
+                message: &[u8],
+                noise: [u8; 32],
+            ) -> Option<Box<[u8]>> {
+                libcrux_ml_dsa::$module::sign(&key.0, message, context, noise)
                     .ok()
                     .map(|signature| Box::from(signature.as_slice()))
             }
@@ -133,18 +141,15 @@ swift!(ml_dsa::MlDsa87, Key87, ml_dsa_87, MLDSA87SigningKey);
 /// whoever holds the secret keeps that, so that a composite does not hold
 /// the 30 KiB expanded key twice.
 ///
-/// It signs with the faster of two implementations, and checks
-/// signatures with the other ([`LatticePublic`]): a signature the first
-/// got wrong fails there.
+/// It signs with either of two implementations, the faster or the one that
+/// checks signatures ([`LatticePublic`]), each with its own copy of the
+/// key.
 #[derive(Clone)]
 pub(crate) struct LatticeSecret<P: Swift = MlDsa65> {
     seed: Zeroizing<[u8; 32]>,
     expanded: ml_dsa::ExpandedSigningKey<P>,
     /// The same key, as the faster signer reads it.
     swift: Zeroizing<P::Key>,
-    /// FIPS 204's `tr`: the hash of the public key that every `μ` starts
-    /// with.
-    tr: [u8; 64],
 }
 
 impl<P: Swift> LatticeSecret<P> {
@@ -152,18 +157,24 @@ impl<P: Swift> LatticeSecret<P> {
     pub(crate) fn from_seed(seed: [u8; 32]) -> (Self, LatticePublic<P>) {
         let expanded = ml_dsa::ExpandedSigningKey::<P>::from_seed(&seed.into());
         let public = LatticePublic::new(expanded.verifying_key());
-        let mut tr = [0; 64];
-        Shake256::default()
-            .chain(public.as_bytes())
-            .finalize_xof()
-            .read(&mut tr);
         let lattice = Self {
             seed: Zeroizing::new(seed),
             expanded,
             swift: Zeroizing::new(P::key(seed)),
-            tr,
         };
         (lattice, public)
+    }
+
+    /// Damages the faster signer's copy of the key, in FIPS 204's `tr`, so
+    /// that every signature it makes is wrong.
+    #[cfg(test)]
+    pub(crate) fn damage(&mut self)
+    where
+        P::Key: AsMut<[u8]>,
+    {
+        if let Some(byte) = self.swift.as_mut().get_mut(64) {
+            *byte ^= 1;
+        }
     }
 
     /// The seed, as PKCS #8 stores the key.
@@ -171,30 +182,25 @@ impl<P: Swift> LatticeSecret<P> {
         &self.seed
     }
 
-    /// A plain ML-DSA signature over `message`.
-    pub(crate) fn sign(&self, message: &[u8]) -> Box<[u8]> {
-        self.sign_in(Context::Bare, message)
+    /// `attempt`'s plain ML-DSA signature over `message`, unless its maker
+    /// gave up.
+    pub(crate) fn sign(&self, attempt: &Attempt, message: &[u8]) -> Option<Box<[u8]>> {
+        self.sign_in(Context::Bare, attempt, message)
     }
 
-    /// The deterministic `ML-DSA.Sign` of `message` under `context`: the
-    /// faster signer's, or this one's where that gave up.
-    fn sign_in(&self, context: Context, message: &[u8]) -> Box<[u8]> {
-        P::sign(&self.swift, context.bytes(), message)
-            .unwrap_or_else(|| self.steady(context, message))
-    }
-
-    /// That signature as `ml_dsa` makes it.
-    fn steady(&self, context: Context, message: &[u8]) -> Box<[u8]> {
-        let mut mu = [0; 64];
-        Shake256::default()
-            .chain(self.tr)
-            .chain([0, context.len()])
-            .chain(context.bytes())
-            .chain(message)
-            .finalize_xof()
-            .read(&mut mu);
-        let signature = self.expanded.sign_mu_deterministic(&mu.into());
-        Box::from(signature.encode().as_slice())
+    /// `ML-DSA.Sign` of `message` under `context`, as `attempt` has it.
+    fn sign_in(&self, context: Context, attempt: &Attempt, message: &[u8]) -> Option<Box<[u8]>> {
+        // All zeroes for the randomness is FIPS 204's deterministic
+        // variant.
+        let noise = attempt.noise().copied().unwrap_or_default();
+        match attempt.maker() {
+            Maker::Swift => P::sign(&self.swift, context.bytes(), message, noise),
+            Maker::Steady => {
+                let framed: [&[u8]; 3] = [&[0, context.len()], context.bytes(), message];
+                let signature = self.expanded.sign_internal(&framed, &noise.into());
+                Some(Box::from(signature.encode().as_slice()))
+            }
+        }
     }
 }
 
@@ -429,13 +435,16 @@ impl HybridSecret {
         Zeroizing::new([self.lattice.seed().as_slice(), self.classic.as_bytes()].concat())
     }
 
-    /// Both halves' signatures over `message`'s representative.
-    pub(crate) fn sign(&self, message: &[u8]) -> Box<[u8]> {
+    /// Both halves' signatures over `message`'s representative, as
+    /// `attempt` has them, unless its maker gave up.
+    pub(crate) fn sign(&self, attempt: &Attempt, message: &[u8]) -> Option<Box<[u8]>> {
         use ed25519_dalek::Signer as _;
         let represented = representative(message);
-        let lattice = self.lattice.sign_in(Context::Composite, &represented);
+        let lattice = self
+            .lattice
+            .sign_in(Context::Composite, attempt, &represented)?;
         let classic = self.classic.sign(&represented).to_bytes();
-        [&*lattice, classic.as_slice()].concat().into_boxed_slice()
+        Some([&*lattice, classic.as_slice()].concat().into_boxed_slice())
     }
 }
 
@@ -609,6 +618,7 @@ mod tests {
         RECALLED, REMEMBERED, Swift, remembered, representative,
     };
     use crate::Algorithm;
+    use crate::attempt::{Attempt, Hedge};
     use zeroize::Zeroize as _;
 
     #[test]
@@ -690,17 +700,23 @@ mod tests {
 
     #[test]
     fn a_bare_signature_is_the_crate_s_own() {
-        // The `μ` computed here matches the one `ml_dsa` computes when it
-        // signs with an empty context itself.
+        // The message framed here gives the signature `ml_dsa` makes when
+        // it signs with an empty context itself.
         let (secret, _) = LatticeSecret::<MlDsa65>::from_seed([3; 32]);
         let theirs = ml_dsa::SigningKey::<MlDsa65>::from_seed(&[3; 32].into());
         let signature: ml_dsa::Signature<MlDsa65> =
             ml_dsa::signature::Signer::sign(&theirs, b"message");
         assert_eq!(
-            &*secret.sign(b"message"),
-            signature.encode().as_slice(),
+            attempts(Hedge::Repeatable).map(|attempt| secret.sign(&attempt, b"message")),
+            [(); 2].map(|()| Some(Box::from(signature.encode().as_slice()))),
             "the same bytes"
         );
+    }
+
+    /// The two attempts a key has, of one randomness when `hedge` is
+    /// repeatable.
+    fn attempts(hedge: Hedge) -> [Attempt; 2] {
+        Attempt::all(hedge).collect::<Vec<_>>().try_into().unwrap()
     }
 
     /// Checks that the two signers of `P` make the same signatures under
@@ -709,11 +725,18 @@ mod tests {
         let (secret, public) = LatticeSecret::<P>::from_seed([5; 32]);
         for context in [Context::Bare, Context::Composite] {
             for message in 0_u8..16 {
-                let steady = secret.steady(context, &[message; 40]);
-                let swift = P::sign(&secret.swift, context.bytes(), &[message; 40]);
-                assert_eq!(swift.as_ref(), Some(&steady), "{context:?} {message}");
-                assert_eq!(secret.sign_in(context, &[message; 40]), steady, "signs so");
+                let [swift, steady] = attempts(Hedge::Repeatable)
+                    .map(|attempt| secret.sign_in(context, &attempt, &[message; 40]).unwrap());
+                assert_eq!(swift, steady, "{context:?} {message}");
                 assert!(public.verify_in(context, &[message; 40], &steady), "checks");
+                let [first, second] = attempts(Hedge::Fresh);
+                let hedged = secret.sign_in(context, &first, &[message; 40]).unwrap();
+                assert_ne!(hedged, steady, "the randomness counts");
+                assert_eq!(
+                    secret.sign_in(context, &first.by(second.maker()), &[message; 40]),
+                    Some(hedged),
+                    "both take it alike"
+                );
             }
         }
     }
@@ -807,7 +830,8 @@ mod tests {
     #[test]
     fn neither_half_of_a_composite_stands_alone() {
         let hybrid = HybridSecret::from_seed([4; 32]);
-        let signature = hybrid.sign(b"message");
+        let [first, _] = attempts(Hedge::Fresh);
+        let signature = hybrid.sign(&first, b"message").unwrap();
         assert_eq!(signature.len(), 3309 + 64, "length");
         assert!(hybrid.public().verify(b"message", &signature), "both");
         assert!(
@@ -841,7 +865,9 @@ mod tests {
                 "a damaged half at {half}"
             );
         }
-        let theirs = HybridSecret::from_seed([5; 32]).sign(b"message");
+        let theirs = HybridSecret::from_seed([5; 32])
+            .sign(&first, b"message")
+            .unwrap();
         let (_, their_classic) = theirs.split_at(3309);
         let swapped = [lattice, their_classic].concat();
         assert!(

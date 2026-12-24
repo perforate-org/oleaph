@@ -102,8 +102,8 @@ impl Signer {
         }
     }
 
-    /// Numbers its ingress from `origin` on, instead of at random: the
-    /// same in every run, as a deterministic simulation needs. No other
+    /// Numbers its ingress from `origin` on, instead of at random, and signs
+    /// it alike in every run, as a deterministic simulation needs. No other
     /// signer for the same sender may count from the same origin, or a
     /// write of one would stand for the other's.
     #[must_use]
@@ -113,6 +113,7 @@ impl Signer {
                 origin,
                 count: Arc::new(AtomicU64::new(0)),
             },
+            session: self.session.repeatable(),
             ..self
         }
     }

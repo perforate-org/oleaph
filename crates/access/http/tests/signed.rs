@@ -34,11 +34,12 @@ fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// The key of the file, and when what it signs expires.
+/// The key of the file, which signs as the file has it, and when what it
+/// signs expires.
 fn key(signed: &Json) -> (SigningKey, Deadline) {
     let seed = u8::try_from(signed["seed"].as_u64().unwrap()).unwrap();
     (
-        SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]),
+        SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]).repeatable(),
         Deadline::new(signed["expiry"].as_u64().unwrap()),
     )
 }

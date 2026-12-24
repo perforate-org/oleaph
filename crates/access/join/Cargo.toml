@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-getrandom = "0.4.3"
+getrandom.workspace = true
 oleaph-bft.workspace = true
 oleaph-charter.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }

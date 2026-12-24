@@ -166,6 +166,12 @@ impl Trail {
         Trailed::Heights(Stretch::new(passed, words))
     }
 
+    /// How many bytes the heights it holds take: those not recorded yet, as
+    /// far as it was told.
+    pub(in crate::dag) const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// Lets go of the heights up to `height`, and of the certificates of
     /// those up to `shown`, which the record has.
     fn release(&mut self, height: Height, shown: Height) {
