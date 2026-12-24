@@ -38,6 +38,8 @@
 //!           and the base as it encodes itself
 //! 4 epoch:  as a base, with the epoch the member sits in, as
 //!           [`Handover`] encodes itself, before the base
+//! 5 closing: the end of that epoch, as [`Closing`] encodes itself: the
+//!           member makes no block of it from there on
 //! ```
 //!
 //! A parcel comes before the block that names it. Of what comes before
@@ -53,7 +55,7 @@ use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
 use oleaph_codec::{DecodeError, Format, Reader};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
-use super::{Config, Core, Handover, Step};
+use super::{Closing, Config, Core, Handover, Step};
 use crate::dag::ledger::Base;
 use crate::dag::{Block, BlockId, Parcel, Round};
 
@@ -63,6 +65,7 @@ const BLOCK: u8 = 1;
 const PARCEL: u8 = 2;
 const BASE: u8 = 3;
 const EPOCH: u8 = 4;
+const CLOSING: u8 = 5;
 
 /// Things read back, in the order they were written, each with the
 /// position of its record.
@@ -102,6 +105,7 @@ impl<T> Written<T> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Kept {
     handover: Option<Handover>,
+    closing: Option<Closing>,
     base: Option<Base>,
     blocks: Written<Block>,
     parcels: Written<Parcel>,
@@ -126,6 +130,13 @@ impl Kept {
     #[must_use]
     pub const fn handover(&self) -> Option<&Handover> {
         self.handover.as_ref()
+    }
+
+    /// How the epoch the member sits in ended, if it closed that and
+    /// went on to no other.
+    #[must_use]
+    pub const fn closing(&self) -> Option<&Closing> {
+        self.closing.as_ref()
     }
 
     /// Where the member starts again, if not where the committee did.
@@ -160,10 +171,12 @@ impl Kept {
                 };
                 let base = Some(Base::decode(&mut reader)?);
                 self.handover = handover;
+                self.closing = None;
                 self.base = base;
                 self.blocks.since(from);
                 self.parcels.since(from);
             }
+            CLOSING => self.closing = Some(Closing::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         }
         reader.finish()
@@ -311,6 +324,18 @@ impl Journal {
     /// As [`Journal::keep`].
     pub fn rebase(&mut self, core: &Core, base: &Base) -> oleaph_wal::Result<()> {
         self.turn(core, base)
+    }
+
+    /// Writes down that the member closed its epoch, and syncs: call it
+    /// before anyone is shown `closing`, for the member makes no block of
+    /// that epoch after it, also once it starts again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Wal::append_batch`].
+    pub fn close(&mut self, closing: &Closing) -> oleaph_wal::Result<()> {
+        let closing = record(CLOSING, |out| closing.encode(out))?;
+        self.wal.append_batch(vec![closing]).map(drop)
     }
 
     /// Writes down that `core`'s member sits in the epoch of

@@ -388,11 +388,10 @@ impl VerifyingKey {
             })
             .map(|point| Self(Public::EcdsaSecp256k1(Box::new(point)))),
             Algorithm::MlDsa65 => {
-                LatticePublic::recalled(bytes).map(|key| Self(Public::MlDsa65(key)))
+                LatticePublic::from_bytes(bytes).map(|key| Self(Public::MlDsa65(Arc::new(key))))
             }
-            Algorithm::MlDsa65Ed25519 => {
-                HybridPublic::recalled(bytes).map(|key| Self(Public::MlDsa65Ed25519(key)))
-            }
+            Algorithm::MlDsa65Ed25519 => HybridPublic::from_bytes(bytes)
+                .map(|key| Self(Public::MlDsa65Ed25519(Arc::new(key)))),
             Algorithm::SlhDsaSha2_128f => HashedPublic::from_bytes(bytes)
                 .map(|key| Self(Public::SlhDsaSha2_128f(Box::new(key)))),
             Algorithm::MlDsa87 => {

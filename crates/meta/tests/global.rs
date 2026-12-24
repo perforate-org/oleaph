@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use oleaph_bft::dag::{Applied as Said, Track};
 use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Disallowed, Division, Domain, Endorsement, Epoch, Feed,
-    Feeds, Height, Ledger, Listed, Rejection, Setting, Settled, Signatures, Terms, Time, Vouchers,
+    Change, Committee, Disallowed, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Listed,
+    Rejection, Setting, Settled, Signatures, Terms, Time, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
@@ -30,7 +30,7 @@ use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 use proptest::prelude::*;
 
-use self::fixture::{Operator, certificate, change, committee, key, settle, signed};
+use self::fixture::{Operator, certificate, change, closed, committee, key, settle, signed};
 
 #[path = "global/conveying.rs"]
 mod conveying;
@@ -63,17 +63,13 @@ fn charter(shard: u64, members: &[u64], by_meta: &[u64], by_members: &[u64]) -> 
     Mutation::Charter(CharterCertificate::new(charter, meta, own))
 }
 
-/// The change of `shard` to `members` in `epoch`, endorsed by `signers`
-/// in `domain`.
+/// The change of `shard` to `members` in `epoch`, with which `signers`
+/// closed the epoch before, in `domain`.
 fn handover(shard: u64, domain: Domain, epoch: u64, members: &[u64], signers: &[u64]) -> Mutation {
     let next = change(epoch, members);
-    let endorsements: Vec<_> = signers
-        .iter()
-        .map(|node| Endorsement::sign(&key(*node), domain, NodeId::new(*node), &next))
-        .collect();
     Mutation::Change {
         shard: ShardId::new(shard),
-        certificate: ChangeCertificate::new(next, endorsements),
+        succession: closed(next, domain, signers),
     }
 }
 
@@ -551,10 +547,10 @@ fn a_committee_changes_with_a_quorum_of_today_s() {
     let domain = domain_of(7, &first);
     let next = handover(7, domain, 1, &[21, 22, 23, 24], &[11, 12, 13]);
     assert_eq!(meta.make(&next), meta.applied(2));
-    let Mutation::Change { certificate, .. } = &next else {
-        panic!("a change")
-    };
-    let today = Vouchers::new(committee(&[21, 22, 23, 24]), domain.next(certificate));
+    let today = Vouchers::new(
+        committee(&[21, 22, 23, 24]),
+        domain.next(&change(1, &[21, 22, 23, 24])),
+    );
     assert_eq!(
         meta.standing(7),
         Some(Standing::new(

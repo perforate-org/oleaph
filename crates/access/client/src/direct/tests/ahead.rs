@@ -8,8 +8,9 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Access, Command, Deadline, Delivery, Digest, End, Fuel, Install, Interpreted, MessageId,
-    Outcalled, Outcome, Span, TxnId, WriteBatch,
+    Abort, Access, Command, Deadline, Decide, Decision, Delivery, Digest, Draft, End, Fuel,
+    Install, Interpreted, MessageId, Outcalled, Outcome, Outline, Prepare, Primary, Span, TxnId,
+    Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -42,6 +43,10 @@ struct Pair {
     /// How often a shard was asked to run a call ahead.
     rehearsals: Mutex<usize>,
     next: Mutex<u128>,
+    /// What tells the second shard the end of a part it holds, once a
+    /// client paused that often.
+    ending: Mutex<Option<(usize, Command)>>,
+    pauses: Mutex<usize>,
 }
 
 impl Pair {
@@ -82,6 +87,8 @@ impl Pair {
             moved: Mutex::new(None),
             rehearsals: Mutex::new(0),
             next: Mutex::new(0),
+            ending: Mutex::new(None),
+            pauses: Mutex::new(0),
         }
     }
 
@@ -203,7 +210,16 @@ impl Shards for Pair {
         Deadline::new(NOW)
     }
 
-    async fn pause(&self, _length: std::time::Duration) {}
+    async fn pause(&self, _length: std::time::Duration) {
+        let mut pauses = self.pauses.lock();
+        *pauses = pauses.checked_add(1).unwrap();
+        let now = |(nth, _): &mut (usize, Command)| *nth == *pauses;
+        let ending = self.ending.lock().take_if(now);
+        drop(pauses);
+        if let Some((_, decide)) = ending {
+            let _decided = self.replica(ShardId::new(2)).apply(decide);
+        }
+    }
 
     fn next_txn(&self) -> TxnId {
         let mut next = self.next.lock();
@@ -283,6 +299,53 @@ fn a_call_whose_reads_changed_runs_again() {
     assert_eq!(copied, Ok(replied("1")), "the value it has since");
     assert_eq!(pair.value("b"), b"1");
     assert_eq!(pair.prepared().len(), 6, "three tries of two parts");
+}
+
+/// Prepares a part that writes the app's key `name` on the second shard, and
+/// has its end told there as a client pauses for the second time.
+fn hold(pair: &Pair, name: &str) {
+    let mut draft = Draft::new(Version::ZERO);
+    draft.put(format!("app/shop/{name}"), "9");
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let part = part.by(crate::fixture::shop(), Digest::component(b"shop"));
+    let outline = Outline::of([part.digest().unwrap()]).unwrap();
+    let (id, deadline) = (TxnId::new(99), Deadline::new(NOW + 10_000));
+    let primary = Primary::new(NamespaceId::DEFAULT, b"app/shop/a".to_vec());
+    let prepare = Prepare::new(id, primary.clone(), deadline, outline, part);
+    let replica = pair.replica(ShardId::new(2));
+    let prepared = replica.apply(Command::Prepare(prepare));
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    let abort = Decide::new(id, primary, deadline, Decision::Abort);
+    *pair.ending.lock() = Some((2, Command::Decide(abort)));
+}
+
+#[test]
+fn a_call_lets_who_holds_its_keys_finish_first() {
+    let pair = Pair::new();
+    hold(&pair, "y");
+    let copied = pair.run("copy", &["app/shop/a", "app/shop/y"]);
+    assert_eq!(copied, Ok(replied("1")));
+    assert_eq!(pair.value("y"), b"1");
+    assert_eq!(pair.prepared().len(), 2, "no shard refused its part");
+    assert_eq!(*pair.pauses.lock(), 2);
+}
+
+#[test]
+fn a_call_reads_what_who_holds_its_keys_left() {
+    let pair = Pair::new();
+    hold(&pair, "z");
+    let copied = pair.run("copy", &["app/shop/z", "app/shop/b"]);
+    assert_eq!(copied, Ok(replied("26")));
+    assert_eq!(pair.prepared().len(), 2, "no shard refused its part");
+}
+
+#[test]
+fn a_call_does_not_wait_for_a_key_it_does_not_touch() {
+    let pair = Pair::new();
+    hold(&pair, "x");
+    let copied = pair.run("copy", &["app/shop/a", "app/shop/y"]);
+    assert_eq!(copied, Ok(replied("1")));
+    assert_eq!(*pair.pauses.lock(), 0);
 }
 
 #[test]

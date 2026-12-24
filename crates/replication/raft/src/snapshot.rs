@@ -12,8 +12,8 @@
 //! and the directory synced, so a crash leaves the old snapshot or the new
 //! one. It goes to other replicas in chunks, as `crate::network` sends it.
 
-use std::fs;
-use std::io::{self, BufWriter, Write as _};
+use std::fs::{self, File};
+use std::io::{self, BufWriter};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,10 +21,11 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Format};
 use oleaph_shard::{Mark, ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
-use oleaph_wal::disk;
+use oleaph_wal::At as _;
+use oleaph_wal::disk::{self, Draft};
 
 use crate::error::{Error, Result, SnapshotDamage};
-use crate::snapshot::codec::{Meta, cut, put_state, state, state_chunks};
+use crate::snapshot::codec::{Meta, cut, put_state, state};
 
 pub(crate) mod codec;
 pub(crate) mod staging;
@@ -40,11 +41,9 @@ const TEMP_PREFIX: &str = ".snapshot-";
 /// each taken when it is asked for.
 #[derive(Debug)]
 pub(crate) enum Pieces {
-    /// Its encoded bytes, each chunk a range of them.
-    Encoded {
-        bytes: SnapshotBytes,
-        at: Vec<Range<usize>>,
-    },
+    /// The file that stores it, each chunk a range of its bytes. The file
+    /// stays, open, once a newer snapshot takes its place.
+    Stored { file: File, at: Vec<Range<u64>> },
     /// A checkpoint of pages, each chunk cut again after the last key of
     /// the chunk before it: `None` for the head and the first chunk of
     /// keys, which follows the head.
@@ -55,33 +54,6 @@ pub(crate) enum Pieces {
 }
 
 impl Pieces {
-    /// The chunks of `bytes`, and their meta. `name` sees each chunk, in
-    /// order.
-    ///
-    /// # Errors
-    ///
-    /// When the bytes do not decode.
-    pub(crate) fn encoded<T: Meta>(
-        bytes: &SnapshotBytes,
-        name: &mut impl FnMut(&[u8]),
-    ) -> io::Result<(T, Self)> {
-        let (meta, chunks) = bytes.chunks::<T>().map_err(io::Error::other)?;
-        let start = bytes.as_slice().as_ptr().addr();
-        let mut at = Vec::new();
-        for chunk in &chunks {
-            name(chunk);
-            let from = chunk.as_ptr().addr().saturating_sub(start);
-            at.push(from..from.saturating_add(chunk.len()));
-        }
-        Ok((
-            meta,
-            Self::Encoded {
-                bytes: bytes.clone(),
-                at,
-            },
-        ))
-    }
-
     /// The chunks of `checkpoint`, read once to find where each begins.
     /// `name` sees each chunk, in order.
     ///
@@ -108,7 +80,7 @@ impl Pieces {
     /// How many chunks there are.
     pub(crate) const fn count(&self) -> usize {
         match self {
-            Self::Encoded { at, .. } => at.len(),
+            Self::Stored { at, .. } => at.len(),
             Self::Checkpoint { after, .. } => after.len(),
         }
     }
@@ -117,13 +89,18 @@ impl Pieces {
     ///
     /// # Errors
     ///
-    /// When the checkpoint's pages cannot be read.
+    /// When the file or the checkpoint's pages cannot be read.
     pub(crate) fn part(&self, index: usize) -> io::Result<Option<Vec<u8>>> {
         Ok(match self {
-            Self::Encoded { bytes, at } => at
-                .get(index)
-                .and_then(|range| bytes.as_slice().get(range.clone()))
-                .map(<[u8]>::to_vec),
+            Self::Stored { file, at } => match at.get(index) {
+                Some(range) => {
+                    let len = range.end.saturating_sub(range.start);
+                    let mut bytes = vec![0; usize::try_from(len).map_err(io::Error::other)?];
+                    file.read_exact_at(&mut bytes, range.start)?;
+                    Some(bytes)
+                }
+                None => None,
+            },
             Self::Checkpoint { checkpoint, after } => match after.get(index) {
                 Some(None) => checkpoint.chunks_after(None).nth(index).transpose()?,
                 Some(Some(after)) => checkpoint.chunks_after(Some(after)).next().transpose()?,
@@ -185,51 +162,49 @@ impl SnapshotBytes {
         meta: &T,
         state: &ShardStateOn<M>,
     ) -> io::Result<Self> {
-        Self::of_chunks(meta, &cut(state)?)
-    }
-
-    /// Encodes the state in `chunks`, as [`ShardState::chunks_after`] cuts it,
-    /// with `meta`.
-    pub(crate) fn of_chunks<T: Meta>(meta: &T, chunks: &[Vec<u8>]) -> io::Result<Self> {
-        frame(Vec::new(), meta, chunks).map(Self::from_vec)
+        let mut head = Vec::new();
+        meta.put(&mut head);
+        Ok(Self::from_vec(encoded(Vec::new(), &head, cut(state))?.0))
     }
 
     /// Encodes the state in `chunks` with the meta that [`Meta::put`]
     /// encoded as `meta`.
     pub(crate) fn of_encoded(meta: &[u8], chunks: &[Vec<u8>]) -> io::Result<Self> {
-        encoded(Vec::new(), meta, chunks).map(Self::from_vec)
+        let (bytes, _) = encoded(Vec::new(), meta, chunks.iter().map(Ok))?;
+        Ok(Self::from_vec(bytes))
     }
 
     /// The metadata and the state.
     pub(crate) fn decode<T: Meta>(&self) -> Result<(T, ShardState), SnapshotDamage> {
         decode(&self.0).map_err(SnapshotDamage::Format)
     }
-
-    /// The metadata and the state's chunks, as [`ShardState::chunks_after`] cut
-    /// them, without putting the state together.
-    pub(crate) fn chunks<T: Meta>(&self) -> Result<(T, Vec<&[u8]>), DecodeError> {
-        let mut reader = FORMAT.read(&self.0)?;
-        let meta = T::read(&mut reader)?;
-        let chunks = state_chunks(&mut reader)?;
-        reader.finish()?;
-        Ok((meta, chunks))
-    }
-}
-
-/// Writes the snapshot of the state in `chunks` with `meta` to `out`.
-fn frame<W: io::Write, T: Meta>(out: W, meta: &T, chunks: &[Vec<u8>]) -> io::Result<W> {
-    let mut head = Vec::new();
-    meta.put(&mut head);
-    encoded(out, &head, chunks)
 }
 
 /// Writes the snapshot of the state in `chunks` with the encoded `meta` to
-/// `out`.
-fn encoded<W: io::Write>(out: W, meta: &[u8], chunks: &[Vec<u8>]) -> io::Result<W> {
-    FORMAT.write(out, |out| {
+/// `out`, and returns with it where each chunk lies.
+fn encoded<W: io::Write, C: AsRef<[u8]>>(
+    out: W,
+    meta: &[u8],
+    chunks: impl IntoIterator<Item = io::Result<C>>,
+) -> io::Result<(W, Vec<Range<u64>>)> {
+    let mut lens = Vec::new();
+    let out = FORMAT.write(out, |out| {
         out.write_all(meta)?;
-        put_state(out, chunks)
-    })
+        lens = put_state(out, chunks)?;
+        Ok(())
+    })?;
+    let mut end = offset(Format::HEADER_LEN.saturating_add(meta.len()));
+    let at = lens.into_iter().map(|len| {
+        let start = end.saturating_add(4);
+        end = start.saturating_add(offset(len));
+        start..end
+    });
+    Ok((out, at.collect()))
+}
+
+/// A length as an offset in a file.
+fn offset(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 fn decode<T: Meta>(framed: &[u8]) -> Result<(T, ShardState), DecodeError> {
@@ -240,8 +215,16 @@ fn decode<T: Meta>(framed: &[u8]) -> Result<(T, ShardState), DecodeError> {
     Ok((meta, state))
 }
 
-/// The directory that holds a replica's snapshot.
+/// A snapshot written, but not stored in place of the last one yet: see
+/// [`SnapshotDir::draft`].
 #[derive(Debug)]
+pub(crate) struct Drafted {
+    draft: Draft,
+    at: Vec<Range<u64>>,
+}
+
+/// The directory that holds a replica's snapshot.
+#[derive(Debug, Clone)]
 pub(crate) struct SnapshotDir {
     dir: PathBuf,
 }
@@ -276,9 +259,10 @@ impl SnapshotDir {
     }
 
     /// Replaces the stored snapshot with `snapshot`, durably.
+    #[cfg(test)]
     pub(crate) fn store(&self, snapshot: &SnapshotBytes) -> Result<()> {
         disk::replace(&self.dir, &self.path(), TEMP_PREFIX, |file| {
-            file.write_all(snapshot.as_slice())
+            io::Write::write_all(file, snapshot.as_slice())
         })?;
         Ok(())
     }
@@ -290,14 +274,38 @@ impl SnapshotDir {
         meta: &T,
         state: &ShardStateOn<M>,
     ) -> Result<()> {
-        let chunks = cut(state)?;
-        disk::replace(&self.dir, &self.path(), TEMP_PREFIX, |file| {
-            frame(BufWriter::new(file), meta, &chunks)?
-                .into_inner()
+        let _pieces = self.put(self.draft(meta, cut(state))?)?;
+        Ok(())
+    }
+
+    /// Writes the snapshot of the state in `chunks` with `meta` beside the
+    /// stored one, for [`SnapshotDir::put`]. It holds one chunk in memory
+    /// at a time.
+    pub(crate) fn draft<T: Meta, C: AsRef<[u8]>>(
+        &self,
+        meta: &T,
+        chunks: impl IntoIterator<Item = io::Result<C>>,
+    ) -> io::Result<Drafted> {
+        let mut head = Vec::new();
+        meta.put(&mut head);
+        let mut at = Vec::new();
+        let draft = Draft::write(&self.dir, TEMP_PREFIX, |file| {
+            let (out, chunks) = encoded(BufWriter::new(file), &head, chunks)?;
+            at = chunks;
+            out.into_inner()
                 .map_err(io::IntoInnerError::into_error)
                 .map(drop)
         })?;
-        Ok(())
+        Ok(Drafted { draft, at })
+    }
+
+    /// Replaces the stored snapshot with `drafted`, durably, and returns its
+    /// chunks.
+    pub(crate) fn put(&self, drafted: Drafted) -> io::Result<Pieces> {
+        let Drafted { draft, at } = drafted;
+        let file = draft.place(&self.path())?;
+        disk::sync_dir(&self.dir)?;
+        Ok(Pieces::Stored { file, at })
     }
 
     /// Removes the stored snapshot, if there is one: the replica's pages
@@ -367,6 +375,12 @@ mod tests {
             Ok((empty, ShardState::default())),
             "empty roundtrip"
         );
+    }
+
+    #[test]
+    fn a_state_has_no_empty_chunk() {
+        let chunks = [b"head".to_vec(), Vec::new()];
+        assert!(SnapshotBytes::of_encoded(&[], &chunks).is_err());
     }
 
     #[test]
