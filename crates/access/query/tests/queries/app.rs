@@ -71,7 +71,8 @@ async fn cluster(seed: u64, grants: &str) -> Cluster {
 
 /// The frame of the query `text`.
 fn asked(text: &str, parameters: &BTreeMap<String, Value>) -> Vec<u8> {
-    let mut frame = u32::try_from(text.len()).unwrap().to_le_bytes().to_vec();
+    let mut frame = vec![0];
+    frame.extend(u32::try_from(text.len()).unwrap().to_le_bytes());
     frame.extend_from_slice(text.as_bytes());
     let parameters = parameters.clone().into_iter().collect();
     frame.extend(Value::Record(parameters).to_binary_bytes().unwrap());

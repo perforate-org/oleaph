@@ -6,7 +6,7 @@
 //! compiles it once for all the apps that carry the same one, and runs it
 //! within the call that asks. `build.sh` builds it.
 
-use oleaph_gql::frame;
+use oleaph_gql::{Statement, frame};
 use oleaph_procedure::gql;
 
 #[expect(
@@ -31,8 +31,9 @@ struct Engine;
 
 impl bindings::exports::oleaph::db::gql::Guest for Engine {
     fn query(asked: Vec<u8>) -> Result<Vec<u8>, String> {
-        let asked = frame::Query::read(&asked).map_err(|error| error.to_string())?;
-        let answer = gql::read(asked.text(), asked.parameters());
+        let asked = Statement::decode(&asked).map_err(|error| error.to_string())?;
+        let (text, parameters) = asked.query();
+        let answer = gql::read(text, parameters);
         let answer = answer.map_err(|error| error.to_string())?;
         frame::answer(&answer).map_err(|error| error.to_string())
     }

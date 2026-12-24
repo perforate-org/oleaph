@@ -9,15 +9,14 @@ mod catalogs;
 mod indexing;
 mod queries;
 mod sent;
-mod statement;
 mod unanswered;
 
 pub use catalogs::{Catalogs, Error};
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
-    Answer, BadName, Catalog, Fault, Name, Named, Refused, Unfit, Unindexed, Unnamed, Value, frame,
+    Answer, BadName, Catalog, Fault, Hop, Misread, Missing, Name, Named, Refused, Statement, Unfit,
+    Unindexed, Unnamed, Value, Way, frame,
 };
 pub use queries::{Known, Queries};
-pub use statement::{Hop, Statement, Way};
 pub use unanswered::{Broken, Unanswered};

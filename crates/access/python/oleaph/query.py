@@ -1,16 +1,15 @@
-"""Queries and their results.
+"""The results of queries.
 
-A query goes as its text and a record of its parameters, a result comes as its
-columns and its rows. ``gql/src/query/frame.rs`` is the other side.
+One comes as its columns and its rows. ``gql/src/query/frame.rs`` is the other
+side.
 """
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ._frame import UNSIGNED, Reader, sized
+from ._frame import UNSIGNED, Reader
 from ._shape import row_reader
-from ._value import QueryParameter, QueryValue, decode_value, encode_record
+from ._value import QueryValue, decode_value
 from .nodes import NodeId
 
 
@@ -25,11 +24,12 @@ class Node:
 
 @dataclass(frozen=True, slots=True)
 class Edge:
-    """An edge: the name of its label, and the nodes it leads from and to."""
+    """An edge: its label, the nodes it leads from and to, and its properties."""
 
     label: str
     from_: NodeId
     to: NodeId
+    properties: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,11 +73,6 @@ class QueryResult:
         """
         read = row_reader(row)
         return [read(each) for each in self.rows]
-
-
-def encode_query(text: str, parameters: Mapping[str, QueryParameter]) -> bytes:
-    """Lays out the query ``text`` with ``parameters``."""
-    return sized(text.encode()) + encode_record(parameters)
 
 
 def decode_result(read: Reader) -> QueryResult:

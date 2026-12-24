@@ -5,6 +5,7 @@ pub(crate) mod edit;
 pub mod frame;
 #[cfg(feature = "json")]
 pub mod json;
+pub(crate) mod statement;
 
 use std::collections::BTreeMap;
 

@@ -1,7 +1,7 @@
 //! An app that asks GQL of the engine it links, as an app in Rust does, and
 //! of the one it carries, as an app in JavaScript does.
 
-use oleaph_gql::frame;
+use oleaph_gql::{Statement, frame};
 use oleaph_procedure::{Call, Failed, Procedures, Query};
 
 mod bindings {
@@ -19,9 +19,9 @@ struct Guest;
 
 /// What the engine linked here answers to the query of the frame `asked`.
 fn linked(query: &Query<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
-    let asked = frame::Query::read(asked).map_err(|error| error.to_string())?;
-    let parameters = asked.parameters().clone();
-    let answer = query.gql(asked.text(), parameters);
+    let asked = Statement::decode(asked).map_err(|error| error.to_string())?;
+    let (text, parameters) = asked.query();
+    let answer = query.gql(text, parameters.clone());
     let answer = answer.map_err(|error| error.to_string())?;
     frame::answer(&answer).map_err(|error| error.to_string())
 }

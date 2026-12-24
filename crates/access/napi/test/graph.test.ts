@@ -6,24 +6,16 @@ import {
   type ErrorCode,
   connect,
   defineMap,
-  EdgeLabel,
-  fixed,
+  type Edge,
   type Graph,
   type Namespace,
   NodeId,
-  NodeLabel,
   OleaphError,
-  Property,
   t,
 } from "../ts/index.ts";
 import { Node } from "./node.ts";
 
-const PERSON = new NodeLabel(0);
-const ADMIN = new NodeLabel(1);
-const FOLLOWS = new EdgeLabel(0);
-const RATED = new EdgeLabel(1, fixed.f32);
-const AGE = new Property(0, fixed.u32);
-const BALANCE = new Property(1, fixed.i64);
+const FOLLOWS = { label: "FOLLOWS" } as const;
 
 let node: Node;
 let cluster: Cluster;
@@ -46,11 +38,11 @@ after(async () => {
 const failing = (code: ErrorCode) => (error: unknown) =>
   error instanceof OleaphError && error.code === code;
 
-/** `count` new people, the first added first. */
+/** `count` new people. */
 async function people(graph: Graph, count: number): Promise<NodeId[]> {
   const added: NodeId[] = [];
   for (let at = 0; at < count; at += 1) {
-    added.push(await graph.addNode({ labels: [PERSON] }));
+    added.push(await graph.addNode({ labels: ["Person"], properties: { nth: at } }));
   }
   return added;
 }
@@ -60,86 +52,106 @@ const ascending = (nodes: readonly NodeId[]) => nodes.toSorted((a, b) => a - b);
 for (const kind of ["plain", "ledger"] as const) {
   const here = () => spaces[kind] as Namespace;
 
+  test(`${kind}: a node is what it was made`, async () => {
+    const graph = here().graph;
+    const alice = await graph.addNode({
+      labels: ["Person", "Admin"],
+      properties: { name: "Alice", age: 31, nick: null },
+    });
+    const made = { id: alice, labels: ["Admin", "Person"], properties: { age: 31n, name: "Alice" } };
+    const sorted = async () => {
+      const node = await graph.getNode(alice);
+      return node && { ...node, labels: node.labels.toSorted() };
+    };
+    assert.deepEqual(await sorted(), made);
+
+    await graph.setProperties(alice, { age: 32, name: null, city: "Oslo" });
+    await graph.setProperties(alice, {});
+    await graph.removeLabels(alice, ["Admin", "Robot"]);
+    await graph.addLabels(alice, ["Person", "Mayor", "Skier"]);
+    assert.deepEqual(await sorted(), {
+      id: alice,
+      labels: ["Mayor", "Person", "Skier"],
+      properties: { age: 32n, city: "Oslo" },
+    });
+    const beside = await graph.addNode({ near: [alice] });
+    assert.equal(NodeId.partition(beside), NodeId.partition(alice));
+    assert.deepEqual(await graph.getNode(beside), { id: beside, labels: [], properties: {} });
+
+    const { rows } = await here().gql("MATCH (m:Mayor) RETURN m.city AS city");
+    assert.deepEqual(rows, [{ city: "Oslo" }], "a query sees the same");
+
+    assert.equal(await graph.removeNode(alice), true);
+    assert.equal(await graph.removeNode(alice), false);
+    assert.equal(await graph.getNode(alice), undefined);
+    const nodes = await graph.getNodes([beside, alice, beside]);
+    assert.deepEqual(nodes.map((found) => found?.id), [beside, undefined, beside]);
+    const gone = failing("node-not-found");
+    await assert.rejects(graph.setProperties(alice, { age: 1 }), gone);
+    await assert.rejects(graph.addLabels(alice, ["Person"]), gone);
+    await assert.rejects(graph.removeLabels(alice, ["Person"]), gone);
+    await assert.rejects(graph.addEdge(beside, alice, "FOLLOWS"), gone);
+    await assert.rejects(graph.addLabels(beside, [""]), failing("invalid-argument"));
+  });
+
   test(`${kind}: edges lead where they were added`, async () => {
     const graph = here().graph;
     const [alice, bob, carol] = (await people(graph, 3)) as [NodeId, NodeId, NodeId];
-    await graph.addEdge(alice, bob, FOLLOWS);
-    await graph.addEdge(alice, carol, FOLLOWS);
-    await graph.addEdge(bob, carol, FOLLOWS);
-    assert.deepEqual(ascending(await graph.neighbors(alice, FOLLOWS)), ascending([bob, carol]));
-    const followers = await graph.neighborsDirected(carol, FOLLOWS, "incoming");
-    assert.deepEqual(ascending(followers), ascending([alice, bob]));
-    assert.equal(await graph.degree(carol, FOLLOWS, "incoming"), 2);
-    assert.equal(await graph.containsEdge(alice, bob, FOLLOWS), true);
-    assert.equal(await graph.containsEdge(bob, alice, FOLLOWS), false);
-    assert.equal(await graph.removeEdge(alice, bob, FOLLOWS), true);
-    assert.equal(await graph.removeEdge(alice, bob, FOLLOWS), false);
-    await graph.removeNode(carol);
-    assert.deepEqual(await graph.neighbors(bob, FOLLOWS), []);
-    await assert.rejects(graph.neighbors(carol, FOLLOWS), failing("node-not-found"));
-    await assert.rejects(graph.addEdge(alice, carol, FOLLOWS), failing("node-not-found"));
-  });
+    await graph.addEdge(alice, bob, "FOLLOWS", { since: 2020 });
+    await graph.addEdge(alice, bob, "FOLLOWS", { since: 2024 });
+    await graph.addEdge(alice, carol, "FOLLOWS");
+    await graph.addEdge(carol, alice, "KNOWS");
+    const follows = await graph.neighbors(alice, FOLLOWS);
+    assert.deepEqual(ascending(follows), ascending([bob, bob, carol]));
+    assert.deepEqual(await graph.neighbors(carol, { ...FOLLOWS, direction: "in" }), [alice]);
+    assert.deepEqual(await graph.neighbors(carol), [alice]);
+    assert.deepEqual(await graph.neighbors(carol, { direction: "both" }), [alice, alice]);
+    assert.deepEqual(await graph.neighbors(bob), []);
+    assert.equal(await graph.degree(alice), 3);
+    assert.equal(await graph.degree(alice, { direction: "both" }), 4);
+    assert.equal(await graph.degree(bob, { direction: "out" }), 0);
 
-  test(`${kind}: nodes and edges carry typed values`, async () => {
-    const graph = here().graph;
-    const [alice, bob] = (await people(graph, 2)) as [NodeId, NodeId];
-    assert.equal(await graph.property(alice, AGE), undefined);
-    await graph.setProperty(alice, AGE, 31);
-    await graph.setProperty(alice, BALANCE, -5n);
-    assert.equal(await graph.property(alice, AGE), 31);
-    assert.equal(await graph.property(alice, BALANCE), -5n);
-    const signed = new Property(AGE.id, fixed.i32);
-    await assert.rejects(graph.property(alice, signed), failing("type-mismatch"));
-    await assert.rejects(graph.setProperty(alice, signed, 1), failing("type-mismatch"));
-    assert.equal(await graph.removeProperty(alice, AGE), 31);
-    assert.equal(await graph.removeProperty(alice, AGE), undefined);
+    const since = ({ properties }: Edge) => Number(properties["since"] ?? 0);
+    const edges = (await graph.edges(alice, FOLLOWS)).toSorted((a, b) => since(a) - since(b));
+    const edge = (to: NodeId, properties: Edge["properties"]) =>
+      ({ label: "FOLLOWS", from: alice, to, properties });
+    const all = [edge(carol, {}), edge(bob, { since: 2020n }), edge(bob, { since: 2024n })];
+    assert.deepEqual(edges, all);
+    assert.deepEqual(await graph.edges(carol, { ...FOLLOWS, direction: "in" }), [edge(carol, {})]);
 
-    await graph.addEdgeWithValue(alice, bob, RATED, 4.5);
-    await graph.addEdgeWithValue(alice, bob, RATED, 0.5);
-    const rated = await graph.edgesDirected(alice, RATED, "outgoing");
-    assert.deepEqual(rated.toSorted((a, b) => a[1] - b[1]), [[bob, 0.5], [bob, 4.5]]);
-    // The bytes of 0.5 are less.
-    assert.equal(await graph.edgeValue(alice, bob, RATED), 0.5);
-    assert.equal(await graph.edgeValue(bob, alice, RATED), undefined);
-    const doubles = new EdgeLabel(RATED.id, fixed.f64);
-    await assert.rejects(graph.edgeValue(alice, bob, doubles), failing("type-mismatch"));
-  });
-
-  test(`${kind}: nodes have labels`, async () => {
-    const graph = here().graph;
-    const alice = await graph.addNode({ labels: [ADMIN, PERSON] });
-    assert.deepEqual(await graph.nodeLabels(alice), [PERSON, ADMIN]);
-    assert.equal(await graph.removeNodeLabel(alice, ADMIN), true);
-    assert.equal(await graph.removeNodeLabel(alice, ADMIN), false);
-    assert.equal(await graph.hasNodeLabel(alice, ADMIN), false);
-    assert.equal(await graph.addNodeLabel(alice, ADMIN), true);
-    assert.equal(await graph.addNodeLabel(alice, ADMIN), false);
-    const beside = await graph.addNode({ near: [alice] });
-    assert.equal(NodeId.partition(beside), NodeId.partition(alice));
-    assert.deepEqual(await graph.nodeLabels(beside), []);
+    assert.equal(await graph.hasEdge(alice, bob, "FOLLOWS"), true);
+    assert.equal(await graph.hasEdge(bob, alice, "FOLLOWS"), false);
+    assert.equal(await graph.hasEdge(alice, bob, "KNOWS"), false);
+    assert.equal(await graph.removeEdges(alice, bob, "FOLLOWS"), 2);
+    assert.equal(await graph.removeEdges(alice, bob, "FOLLOWS"), 0);
+    assert.equal(await graph.removeNode(carol), true);
+    assert.deepEqual(await graph.neighbors(alice, { direction: "both" }), []);
+    assert.deepEqual(await graph.neighbors(carol), []);
   });
 
   test(`${kind}: a snapshot sees one moment`, async () => {
     const graph = here().graph;
     const [a, b, c, d] = (await people(graph, 4)) as [NodeId, NodeId, NodeId, NodeId];
     for (const [from, to] of [[a, b], [a, c], [b, d], [c, d]] as const) {
-      await graph.addEdge(from, to, FOLLOWS);
+      await graph.addEdge(from, to, "FOLLOWS");
     }
-    await graph.setProperty(b, AGE, 40);
     const then = graph.snapshot();
     // Once read, the shard is past the snapshot's moment.
-    assert.deepEqual(await then.neighbors(d, FOLLOWS), []);
-    await graph.addEdge(d, a, FOLLOWS);
-    await graph.setProperty(b, AGE, 41);
-    const out = { label: FOLLOWS, direction: "outgoing" } as const;
-    assert.deepEqual(await then.neighborsEach([b, d], FOLLOWS, "outgoing"), [[d], []]);
-    assert.deepEqual(await then.neighborsEach([], FOLLOWS, "outgoing"), []);
-    assert.deepEqual(await then.propertyEach([a, b], AGE), [undefined, 40]);
-    assert.deepEqual(await then.commonNeighbors(b, c, FOLLOWS, "outgoing"), [d]);
-    assert.deepEqual(await then.follow([a], [out, out]), [d]);
-    assert.deepEqual(await then.follow([a], [out, out, out]), []);
-    assert.deepEqual(await then.follow([a], []), [a]);
-    assert.deepEqual(await graph.snapshot().follow([a], [out, out, out]), [a]);
+    assert.deepEqual(await then.neighbors(d), []);
+    await graph.addEdge(d, a, "FOLLOWS");
+    await graph.setProperties(b, { nth: 9 });
+    assert.deepEqual(await then.neighbors(d), []);
+    assert.deepEqual((await then.getNode(b))?.properties, { nth: 1n });
+    const nth = "MATCH (n) WHERE element_id(n) = $b RETURN n.nth AS nth";
+    assert.deepEqual((await then.gql(nth, { b })).rows, [{ nth: 1n }]);
+    assert.deepEqual((await graph.snapshot().gql(nth, { b })).rows, [{ nth: 9n }]);
+    await assert.rejects(then.gql("INSERT (:Person)"), failing("invalid-argument"));
+    assert.deepEqual(await then.traverse([a], [FOLLOWS, FOLLOWS]), [d]);
+    assert.deepEqual(await then.traverse([a], [FOLLOWS, {}, FOLLOWS]), []);
+    assert.deepEqual(await then.traverse([a], []), [a]);
+    const back = await then.traverse([d], [{ direction: "in" }]);
+    assert.deepEqual(ascending(back), ascending([b, c]));
+    assert.deepEqual(await graph.traverse([a], [FOLLOWS, FOLLOWS, FOLLOWS]), [a]);
   });
 }
 
@@ -151,21 +163,12 @@ test("what a program keeps about a node is a map of them", async () => {
   assert.deepEqual(await plain.range(names), [[alice, "Alice"]]);
 });
 
-test("a graph's labels are numbers of 16 bits, and an edge's value has a type", async () => {
-  assert.throws(() => new NodeLabel(-1), RangeError);
-  assert.throws(() => new EdgeLabel(2 ** 16), RangeError);
-  assert.throws(() => new Property(0.5, fixed.u8), RangeError);
-  const graph = (spaces.plain as Namespace).graph;
-  const [alice, bob] = (await people(graph, 2)) as [NodeId, NodeId];
-  await assert.rejects(graph.addEdgeWithValue(alice, bob, FOLLOWS, undefined), TypeError);
-});
-
 test("a graph cannot be read once the client left", async () => {
   const brief = await connect({ keyDir: node.client, peers: [node.peer] });
   const graph = (await brief.namespace()).graph;
   const then = graph.snapshot();
   brief.close();
   await assert.rejects(graph.addNode(), failing("closed"));
-  await assert.rejects(then.follow([], []), failing("closed"));
+  await assert.rejects(then.traverse([], []), failing("closed"));
   assert.throws(() => graph.snapshot(), failing("closed"));
 });

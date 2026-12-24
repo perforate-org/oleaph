@@ -1,56 +1,18 @@
-//! A query and its answer as the bytes that cross to a program in another
-//! language, a driver's or an app's.
+//! An answer as the bytes that cross to a program in another language, a
+//! driver's or an app's. What asks for one is [`Statement::decode`]'s to read.
 //!
-//! A query comes as its text and a record of its parameters, and its answer
-//! goes as its columns and its rows. A value lies as `leaph_gql` lays it
-//! out, which says what it is.
+//! It goes as its columns and its rows. A value lies as `leaph_gql` lays it
+//! out, which says what it is. `crates/access/data/js/src/query/value.ts` and
+//! `crates/access/python/oleaph/_value.py` are the other side.
+//!
+//! [`Statement::decode`]: crate::Statement::decode
 
-use std::collections::BTreeMap;
 use std::io;
 
-use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::put_bytes;
 
 use crate::query::answer::Answer;
 use crate::row::put_count;
-
-/// A query asked.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Query {
-    text: String,
-    parameters: BTreeMap<String, Value>,
-}
-
-impl Query {
-    /// The query `frame` holds.
-    ///
-    /// # Errors
-    ///
-    /// When it does not read.
-    pub fn read(frame: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(frame);
-        let text = str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-        let Ok(Value::Record(parameters)) = Value::from_binary_bytes(reader.rest()) else {
-            return Err(DecodeError::Invalid);
-        };
-        Ok(Self {
-            text: text.to_owned(),
-            parameters: parameters.into_iter().collect(),
-        })
-    }
-
-    /// What it asks, in GQL.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// Its parameters, by their names.
-    #[must_use]
-    pub const fn parameters(&self) -> &BTreeMap<String, Value> {
-        &self.parameters
-    }
-}
 
 /// How many columns `answer` has and what they are called, how many rows,
 /// then each value of each row.
@@ -74,41 +36,9 @@ pub fn answer(answer: &Answer) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
-    use oleaph_codec::put_bytes;
 
-    use super::{Query, answer};
+    use super::answer;
     use crate::query::answer::Answer;
-
-    fn query(text: &[u8], parameters: &Value) -> Vec<u8> {
-        let mut frame = Vec::new();
-        put_bytes(&mut frame, text).unwrap();
-        frame.extend(parameters.to_binary_bytes().unwrap());
-        frame
-    }
-
-    #[test]
-    fn a_query_reads_as_its_text_and_parameters() {
-        let parameters = Value::Record(vec![("a".to_owned(), Value::Int64(1))]);
-        let read = Query::read(&query(b"RETURN $a", &parameters)).unwrap();
-        assert_eq!(read.text(), "RETURN $a");
-        assert_eq!(read.parameters().get("a"), Some(&Value::Int64(1)));
-        assert_eq!(read.parameters().len(), 1);
-    }
-
-    #[test]
-    fn what_is_no_query_does_not_read() {
-        let none = Value::Record(Vec::new());
-        let mut long = query(b"RETURN 1", &none);
-        long.push(0);
-        for frame in [
-            Vec::new(),
-            query(b"\xff", &none),
-            query(b"RETURN 1", &Value::Null),
-            long,
-        ] {
-            assert!(Query::read(&frame).is_err(), "{frame:?}");
-        }
-    }
 
     #[test]
     fn an_answer_lies_as_its_columns_then_its_rows() {

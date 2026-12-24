@@ -6,7 +6,7 @@
 import { query as ask } from "oleaph:db/gql@0.1.0";
 
 import type { QueryParameter, QueryResult } from "@oleaph/data";
-import { putQuery, Reader, readResult } from "@oleaph/data/wire";
+import { asks, Reader } from "@oleaph/data/wire";
 
 /** Why a query has no answer, as its message says. */
 export class QueryFailed extends Error {
@@ -43,5 +43,6 @@ function answered(asked: Uint8Array): Uint8Array {
  * that has no answer throws `QueryFailed`.
  */
 export function gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
-  return readResult(new Reader(answered(putQuery(query, parameters).frame)));
+  const { frame, read } = asks.gql(query, parameters);
+  return read(new Reader(answered(frame)));
 }

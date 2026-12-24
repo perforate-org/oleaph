@@ -1,6 +1,7 @@
 //! Queries whose answers are written out.
 
 use std::collections::BTreeMap;
+use std::thread;
 
 use oleaph_gql::{Answer, Answered, Broken, Catalog, Named, Parsed, Query, Refused, Unfit, Value};
 use oleaph_graph::GlobalVertexId;
@@ -317,6 +318,9 @@ const VALUES: &[(&str, &str)] = &[
     ("TRIM(TRAILING 'x' FROM 'xxaxx')", "xxa"),
     ("TRIM(BOTH 'x' FROM 'xxaxx')", "a"),
     ("TRIM(BOTH NULL FROM 'xxaxx')", "NULL"),
+    ("btrim('xyaxx', 'xy')", "a"),
+    ("ltrim(' a ')", "a "),
+    ("rtrim('xxaxx', 'x')", "xxa"),
     ("left('héllo', 2)", "hé"),
     ("right('héllo', 4)", "éllo"),
     ("right('héllo', 9)", "héllo"),
@@ -334,6 +338,16 @@ const VALUES: &[(&str, &str)] = &[
     ("(RECORD {a: 1, b: 2}).c", "NULL"),
     ("floor(2.5)", "2"),
     ("ceil(2.5)", "3"),
+    (
+        "CAST('2020-01-02' AS DATE) < CAST('2020-01-03' AS DATE)",
+        "true",
+    ),
+    ("CAST(CAST('2020-01-02' AS DATE) AS STRING)", "2020-01-02"),
+    (
+        "CAST(CAST('2020-03-01' AS DATE) \
+          + (CAST('2020-02-29' AS DATE) - CAST('2020-02-28' AS DATE)) AS STRING)",
+        "2020-03-02",
+    ),
     ("sqrt(CAST(9 AS FLOAT64))", "3"),
     ("exp(CAST(0 AS FLOAT64))", "1"),
     ("ln(CAST(1 AS FLOAT64))", "0"),
@@ -754,6 +768,58 @@ fn expressions_are_computed_as_written() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What goes before an expression and after it, which is `true` or `1` as
+/// often as they are put around it.
+const AROUND: &[(&str, &str, &str)] = &[
+    ("1", "", " + 0"),
+    ("1", "-(-(", "))"),
+    ("1", "ABS(", ")"),
+    ("1", "CAST(", " AS INT64)"),
+    ("1", "COALESCE(NULL, ", ")"),
+    ("1", "CASE WHEN true THEN ", " END"),
+    ("1", "CASE 1 WHEN 1 THEN ", " END"),
+    ("1", "{x: ", "}.x"),
+    ("true", "NOT NOT ", ""),
+    ("true", "", " IS TRUE"),
+    ("true", "true AND ", ""),
+    ("true", "(", " OR false)"),
+    ("true", "(", " IS NOT NULL)"),
+];
+
+/// Half of what a thread that serves queries has: the rest is for what goes
+/// before a query is asked.
+const STACK: usize = 1 << 20;
+
+#[test]
+fn as_much_as_is_read_is_computed() {
+    let asked = thread::Builder::new().stack_size(STACK).spawn(|| {
+        let (held, _known) = people();
+        for around in AROUND {
+            nest(&held, *around);
+        }
+    });
+    asked.unwrap().join().unwrap();
+}
+
+/// Asks `held` for more and more of what goes `before` and `after` around
+/// `inner`, until it is told that this is too much.
+fn nest(held: &Held, (inner, before, after): (&str, &str, &str)) {
+    let mut most = 0;
+    for times in [4, 8, 16, 31, 60, 90, 126, 5000] {
+        let text = format!("{}{inner}{}", before.repeat(times), after.repeat(times));
+        match held.gql(&format!("RETURN {text} AS value"), &BTreeMap::new()) {
+            Ok(answer) => {
+                assert_eq!(answer.rows()[0][0].to_string(), *inner, "{text}");
+                most = times;
+            }
+            Err(error) => {
+                assert!(error.to_string().contains("nest"), "{text}: {error}");
+            }
+        }
+    }
+    assert!(most >= 4, "{before}{inner}{after}");
 }
 
 #[test]
