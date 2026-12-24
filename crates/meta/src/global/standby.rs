@@ -13,10 +13,12 @@ use std::ops::Bound;
 use oleaph_bft::dag::Track;
 use oleaph_bft::{Change, Entries, Epoch};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::VerifyingKey;
 use oleaph_shard::{Ceiling, ShardId};
 use oleaph_storage::{Command, FieldedState, KvState, Span, Sure as _, Version, WriteBatch};
 
-use super::registry::{Refusal, Registry, shard_key, standby_spans};
+use super::enrolment::Pledge;
+use super::registry::{Refusal, Registry, pledging_spans, shard_key, standby_spans};
 
 /// The registry's keys that say whom to seat in a member's place: every
 /// shard's standing, every node, where each listens and the key it votes
@@ -31,6 +33,24 @@ impl Standby {
     #[must_use]
     pub fn spans() -> Vec<Span> {
         standby_spans()
+    }
+
+    /// The spans of the registry's keys that [`Standby::awaits`] reads of
+    /// `pledge`, each to prove apart.
+    #[must_use]
+    pub fn pledging(pledge: &Pledge) -> Vec<Span> {
+        pledging_spans(pledge)
+    }
+
+    /// Whether the registry would take `pledge` of its node, which is
+    /// enrolled under `enrolment`: it records the node so, and the node
+    /// never pledged that key.
+    ///
+    /// # Errors
+    ///
+    /// When the registry's keys do not read.
+    pub fn awaits(&self, pledge: &Pledge, enrolment: &VerifyingKey) -> Result<bool, Refusal> {
+        Registry::awaits(&self.kv, pledge, enrolment)
     }
 
     /// The registry's keys `entries`, read in [`Standby::spans`].

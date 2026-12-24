@@ -178,6 +178,11 @@ impl Node {
         self.id
     }
 
+    /// Whether it is enrolled under `key`.
+    pub(super) fn enrolled(&self, key: &VerifyingKey) -> bool {
+        self.key == *key
+    }
+
     /// Whether `signature` is its own on `statement`.
     pub(super) fn signed(&self, statement: &[u8], signature: &Signature) -> bool {
         self.key.verify(statement, signature)

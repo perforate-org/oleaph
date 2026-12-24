@@ -599,7 +599,9 @@ mod tests {
 
     #[test]
     fn a_split_holds_when_a_quorum_of_the_committee_signs_it() {
-        let division = Reshaping::Split(Division::new(ShardId::new(40), Epoch::ZERO, "m"));
+        let heirs = vouchers().committee().clone();
+        let division = Division::new(ShardId::new(40), Epoch::ZERO, "m", heirs);
+        let division = Reshaping::Split(division);
         let signed = |members: &[u8]| {
             let statement = division.statement(DOMAIN);
             Signatures::new(members.iter().map(|member| {

@@ -32,6 +32,7 @@ keywords = ["database", "storage", "wal", "p2p"]
 categories = ["database-implementations"]
 
 [workspace.dependencies]
+getrandom = "0.4.3"
 oleaph-crypto = { path = "crates/crypto" }
 oleaph-wal = { path = "crates/disk/wal" }
 oleaph-codec = { path = "crates/codec" }

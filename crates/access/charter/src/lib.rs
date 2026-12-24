@@ -5,7 +5,7 @@
 //! # a comment
 //! shard <id>
 //! namespace <id> <name>
-//! member <id> <addr> <transport key> <consensus key> <operator>
+//! member <id> <addr> <transport key> <vote key> <operator>
 //! writer <principal>
 //! controller <principal>
 //! callers classical
@@ -14,6 +14,10 @@
 //! keys files
 //! restored <hash>
 //! ```
+//!
+//! A member's vote key is the one it votes with in the shard's first epoch,
+//! as `oleaph key <dir> --vote <shard>` prints it on the member's node:
+//! each epoch has others, which the committee agrees on by itself.
 //!
 //! A charter with a `registry` line charters the global meta shard: the
 //! shard keeps the registry of every BFT shard's committee, and takes
@@ -103,7 +107,7 @@ use oleaph_bft::{
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
-use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey, from_hex};
+use oleaph_crypto::{Callers, Principal, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_shard::{NamespaceId, ShardId};
@@ -160,8 +164,8 @@ pub enum CharterError {
     /// with the same key.
     #[error("the members make no committee: {0}")]
     Committee(#[from] Unfit),
-    /// The node's secret derives other keys than the charter lists for it.
-    #[error("the charter lists other keys for {0} than its secret derives")]
+    /// The charter lists another transport key for the node than its own.
+    #[error("the charter lists another transport key for {0} than its secret derives")]
     OtherKeys(NodeId),
     /// An `ic-root-key` line without `callers classical`: Internet
     /// Identity signs with classical keys.
@@ -266,22 +270,22 @@ impl std::fmt::Display for Form {
         f.write_str(match self {
             Self::Charter => {
                 "`shard <id>`, `registry`, `namespace <id> <name>`, \
-                 `member <id> <addr> <transport key> <consensus key> <operator>`, \
+                 `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
                  `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>`, \
                  `keys files` or `restored <hash>`"
             }
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
-                 `member <id> <addr> <transport key> <consensus key> <operator>` or \
+                 `member <id> <addr> <transport key> <vote key> <operator>` or \
                  `endorsement <id> <signature>`"
             }
             Self::Registration => {
                 "`registry <id>`, `shard <id>`, `operator <key>`, \
-                 `node <id> <consensus key> <operator>`, \
+                 `node <id> <enrolment key> <operator>`, \
                  `namespace <id> <name> [<operator>]`, `leave <namespace id> <operator>`, \
                  `region <operator> <serial>`, `entry <id> <addr> <transport key>`, `epoch <n>`, \
-                 `member <id> <addr> <transport key> <consensus key> <operator>`, \
+                 `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `endorsement <id> <signature>`, `vouch <id> <signature>` or \
                  `signature <signature>`"
             }
@@ -289,7 +293,7 @@ impl std::fmt::Display for Form {
                 "`shard <id>`, `serial <n>`, `prove`, `mix <namespace id>`, \
                  `peer <shard id> <domain>`, `follow <registry id>`, \
                  `control <principal>`, `relinquish <principal>`, \
-                 `voter <id> <consensus key>` or \
+                 `voter <id> <vote key>` or \
                  `endorsement <id> <signature>`"
             }
         })
@@ -341,7 +345,7 @@ pub struct Seats {
 
 impl Seats {
     /// Takes in the fields of a `member` line:
-    /// `<id> <addr> <transport key> <consensus key> <operator>`.
+    /// `<id> <addr> <transport key> <vote key> <operator>`.
     ///
     /// # Errors
     ///
@@ -560,12 +564,6 @@ impl Charter {
         Some(Chartered::new(name, namespace, self.shard, members))
     }
 
-    /// The committee that decides it.
-    #[must_use]
-    const fn committee(&self) -> &Committee {
-        self.first.committee()
-    }
-
     /// Where each member is reached, and its transport key.
     #[must_use]
     const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
@@ -619,20 +617,20 @@ impl Charter {
         self.keys_in
     }
 
-    /// Checks that `secret` signs for node `node` at the shard: it does
-    /// for one the charter does not name, which a later committee holds,
-    /// or will.
+    /// Checks that the others reach node `node` by `transport` at the
+    /// shard: they do reach one the charter does not name, which a later
+    /// committee holds, or will.
     ///
     /// # Errors
     ///
-    /// When the charter names the node under other keys than `secret`
-    /// derives.
-    pub fn check_keys(&self, node: NodeId, secret: &NodeSecret) -> Result<(), CharterError> {
-        let consensus = self.committee().key(node);
-        let transport = self.peers().get(&node).map(Peer::key);
-        let mine = consensus.is_none_or(|key| *key == secret.public_key(KeyPurpose::Consensus))
-            && transport.is_none_or(|key| *key == secret.public_key(KeyPurpose::Transport));
-        if mine {
+    /// When the charter names the node under another transport key.
+    pub fn check_transport(
+        &self,
+        node: NodeId,
+        transport: &VerifyingKey,
+    ) -> Result<(), CharterError> {
+        let named = self.peers().get(&node).map(Peer::key);
+        if named.is_none_or(|key| key == transport) {
             Ok(())
         } else {
             Err(CharterError::OtherKeys(node))
@@ -661,8 +659,8 @@ mod tests {
     /// The member line of node `id`, run by `operator`.
     fn member(id: u8, operator: &str) -> String {
         let transport = secret(id).public_key(KeyPurpose::Transport);
-        let consensus = secret(id).public_key(KeyPurpose::Consensus);
-        format!("member {id} 127.0.0.1:700{id} {transport} {consensus} {operator}")
+        let vote = secret(id).public_key(KeyPurpose::Enrolment);
+        format!("member {id} 127.0.0.1:700{id} {transport} {vote} {operator}")
     }
 
     #[test]
@@ -675,7 +673,7 @@ mod tests {
         let charter = Charter::parse(&text).unwrap();
         assert_eq!(charter.shard(), ShardId::new(40), "shard");
         assert_eq!(charter.chartered(), None, "no namespace");
-        assert_eq!(charter.committee().size(), 2, "members");
+        assert_eq!(charter.first().committee().size(), 2, "members");
         let peer = &charter.peers()[&NodeId::new(2)];
         assert_eq!(peer.addr().port(), 7002, "addr");
         assert_eq!(
@@ -684,32 +682,24 @@ mod tests {
             "transport key"
         );
         assert_eq!(
-            charter.committee().key(NodeId::new(1)),
-            Some(&secret(1).public_key(KeyPurpose::Consensus)),
-            "consensus key"
+            charter.first().committee().key(NodeId::new(1)),
+            Some(&secret(1).public_key(KeyPurpose::Enrolment)),
+            "vote key"
         );
-        let seated = |node, secret: &NodeSecret| charter.check_keys(NodeId::new(node), secret);
-        assert_eq!(seated(1, &secret(1)), Ok(()), "seated");
+        let reached = |node, secret: &NodeSecret| {
+            let transport = secret.public_key(KeyPurpose::Transport);
+            charter.check_transport(NodeId::new(node), &transport)
+        };
+        assert_eq!(reached(1, &secret(1)), Ok(()), "seated");
         assert_eq!(
-            seated(1, &secret(2)),
+            reached(1, &secret(2)),
             Err(CharterError::OtherKeys(NodeId::new(1))),
             "another's secret"
         );
         assert_eq!(
-            seated(3, &secret(3)),
+            reached(3, &secret(3)),
             Ok(()),
             "one to join a later committee"
-        );
-        // One key of its own is not enough.
-        let transport = secret(1).public_key(KeyPurpose::Transport);
-        let consensus = secret(2).public_key(KeyPurpose::Consensus);
-        let mixed = format!("shard 1\nmember 1 127.0.0.1:1 {transport} {consensus} a");
-        assert_eq!(
-            Charter::parse(&mixed)
-                .unwrap()
-                .check_keys(NodeId::new(1), &secret(1)),
-            Err(CharterError::OtherKeys(NodeId::new(1))),
-            "another's consensus key"
         );
     }
 

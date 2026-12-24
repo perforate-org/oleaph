@@ -366,8 +366,8 @@ async fn split_ahead(
 /// Waits until every member of `committee` would endorse a split of its
 /// shard at `at`, for 30 seconds at most.
 async fn endorsed(committee: &Committee, at: &[u8]) {
-    let asked = || {
-        let divisions = committee.divisions();
+    let asked = async || {
+        let divisions = committee.divisions().await.unwrap();
         divisions.len() == committee.members().len()
             && divisions.iter().all(|division| {
                 division
@@ -376,15 +376,15 @@ async fn endorsed(committee: &Committee, at: &[u8]) {
             })
     };
     for _ in 0..30 {
-        if asked() {
+        if asked().await {
             break;
         }
         SimRuntime::sleep(std::time::Duration::from_secs(1)).await;
     }
     assert!(
-        asked(),
+        asked().await,
         "every member endorses it: {:?}",
-        committee.divisions()
+        committee.divisions().await
     );
 }
 

@@ -44,8 +44,9 @@ use tokio::sync::mpsc;
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Lineage};
+use crate::charter::votes::{Credentials, Seating, Votes};
 use crate::charter::{Committees, Kin, Seat};
-use crate::chores::committees::{convey, endorse, follow, record};
+use crate::chores::committees::{convey, endorse, follow, pledge, record};
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
@@ -117,6 +118,12 @@ pub enum NodeError {
     /// A split made a shard whose committee the registry did not list.
     #[error("the registry lists no committee of {0}, which a split made")]
     Unlisted(ShardId),
+    /// A charter names this node under a key it is not to vote with.
+    #[error(
+        "the charter of {0} names this node under another key than `oleaph key <dir> --vote` \
+         prints for the shard"
+    )]
+    Unseated(ShardId),
     /// A split made a shard of one this node runs no replica of.
     #[error("{0} split from {1}, which this node runs no replica of")]
     Orphan(ShardId, ShardId),
@@ -161,6 +168,17 @@ pub enum NodeError {
 pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
     let (secret, _) = secret::load_or_create(dir)?;
     Ok(secret.public_key(purpose))
+}
+
+/// The key the node whose directory is `dir` is to vote with in `seating`,
+/// drawn if it has none yet.
+///
+/// # Errors
+///
+/// When the keys cannot be read or written, or the node runs and has them
+/// open.
+pub fn vote(dir: &Path, seating: Seating) -> io::Result<VerifyingKey> {
+    Votes::new(dir).next(seating)
 }
 
 /// The pair of keys of the operator whose secret is in the file `path`,
@@ -356,7 +374,7 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
 )]
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let (secret, _) = secret::load_or_create(settings.dir())?;
-    let caller = secret.signing_key(KeyPurpose::Caller);
+    let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
         store,
         quic,
@@ -368,7 +386,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         anchors,
         chunks,
         said: restored,
-    } = open(&settings, secret).await?;
+    } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
     announce(&mut out, &scrapes, &server).await?;
@@ -498,7 +516,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = replaces.tick() => {
-                endorse_all(&store, &replicas, &quic).await;
+                endorse_all(&store, &replicas, &quic, &credentials).await;
                 awaited.ran(Chore::Endorse, &mut out).await?;
                 continue;
             }
@@ -526,7 +544,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             (&store, &indexes),
             &replicas.all(),
             (&quic, &anchors),
-            &caller,
+            &credentials,
             &line,
         )
         .await
@@ -829,9 +847,12 @@ async fn follow_all(
 
 /// Has each BFT shard's committee endorse what it should: members to
 /// replace, splits, and the changes, splits and handovers its registry
-/// records.
-async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
+/// records; and has each registry hold the key the node, which is
+/// `credentials`', votes with where it is seated next.
+async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic, credentials: &Credentials) {
     let committees = replicas.all();
+    // A pledge a registry did not take is made again on the next round.
+    drop(pledge::pledge(store, &committees, quic, credentials).await);
     for shard in committees.keys() {
         // A member left unreplaced is looked at on the next round.
         drop(endorse::replace(store, &committees, quic, *shard).await);
@@ -901,7 +922,11 @@ struct Opened {
     said: Vec<String>,
 }
 
-async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeError> {
+async fn open(
+    settings: &Settings,
+    secret: NodeSecret,
+    credentials: &Credentials,
+) -> Result<Opened, NodeError> {
     speak_lua();
     speak_wasm(settings.dir())?;
     let member = Member::new(settings.id(), secret);
@@ -928,7 +953,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let mut said = Vec::new();
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
-        let started = bft(path, settings, member.secret(), quic.clone(), &tidings).await?;
+        let started = bft(path, settings, credentials.clone(), quic.clone(), &tidings).await?;
         let _taken = replicas.insert(started.shard, started.replica)?;
         drop(kin.insert(started.shard, started.kin));
         chartered.extend(started.chartered);
@@ -1023,7 +1048,7 @@ struct Started {
 async fn bft(
     path: &Path,
     settings: &Settings,
-    secret: &NodeSecret,
+    credentials: Credentials,
     quic: Quic,
     tidings: &Tidings,
 ) -> Result<Started, NodeError> {
@@ -1046,7 +1071,7 @@ async fn bft(
         }
         Some(_) | None => None,
     };
-    let seat = Seat::new(parsed, settings.id(), secret).map_err(charter)?;
+    let seat = Seat::new(parsed, credentials).map_err(charter)?;
     let seat = seat.from(founding).trailing(trail);
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
     Ok(Started {

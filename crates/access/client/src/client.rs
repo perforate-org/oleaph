@@ -886,6 +886,28 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
+    /// Has `registry`, which `members` keep, apply `command`, the bytes of
+    /// a change of what it records, signed as [`Client::signing`] says:
+    /// whether enough of them say it did.
+    #[cfg(feature = "bft")]
+    pub async fn enter(
+        &self,
+        registry: ShardId,
+        members: &BTreeSet<NodeId>,
+        command: Vec<u8>,
+    ) -> bool {
+        let Some(signer) = self.signer.as_ref() else {
+            return false;
+        };
+        // A registry never splits, and is no namespace's.
+        let target = Shard::whole(NamespaceId::DEFAULT, registry);
+        let told = self.batched(members, &target, signer, command).await;
+        matches!(
+            told,
+            Some(Reply::Applied(oleaph_storage::Outcome::Committed(_)))
+        )
+    }
+
     /// How `shard`, which `standing` says where it stands, went on past
     /// that epoch: the successions one of its members there tells, each
     /// checked against the committee before it. It asks one member after

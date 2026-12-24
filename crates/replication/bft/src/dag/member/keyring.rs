@@ -78,6 +78,26 @@ impl Keyring {
         self
     }
 
+    /// Whether the member may vote in `epoch` where the committee knows it
+    /// by `seat`: it holds that key, or went past the epoch and holds it no
+    /// more.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn fits(&self, epoch: Epoch, seat: &VerifyingKey) -> io::Result<bool> {
+        let held = &self.vault.held;
+        if held.epoch > epoch || held.knows(seat) {
+            return Ok(true);
+        }
+        for spare in self.spares.iter().filter(|spare| spare.exists()) {
+            if Vault::shared(spare)?.held.knows(seat) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Where the key for the shard that a split of the span as it is in
     /// `span` makes is, of the member whose keys of the shard split are at
     /// `path`.
@@ -303,6 +323,13 @@ impl Held {
     /// How long a slot is: the serial and the epoch, two keys with whether
     /// each is there, and the checksum of those.
     const LEN: usize = 2 * 8 + 2 * (1 + VoteSecret::LEN) + SUM;
+
+    /// Whether it holds the key a committee knows the member by as `seat`.
+    fn knows(&self, seat: &VerifyingKey) -> bool {
+        known(&self.seat, seat)
+            .or(known(&self.next, seat))
+            .is_some()
+    }
 
     /// It as a slot holds it.
     fn encode(&self) -> Zeroizing<Vec<u8>> {

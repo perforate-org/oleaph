@@ -13,8 +13,8 @@ use oleaph_bft::{Epoch, Height, Succession, Time, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::Discord;
 use super::record::{self, Record};
+use super::{Discord, vote};
 
 /// Whether a member went on to the next epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -494,7 +494,7 @@ impl Seat {
             // What the committee commits after the height that ends
             // its epoch is no height: the next committee goes on.
             if let Some((handover, opening)) = self.ended(subdag, record) {
-                self.config = handover.seat(self.config.clone());
+                self.config = self.seated(&handover);
                 self.core = Core::resume(self.config.clone(), opening.clone(), [], []);
                 self.enter(opening);
                 return Ok(Went::On);
@@ -540,7 +540,7 @@ impl Seat {
         let Ok(handover) = Handover::after(&self.config, succession, base.led_by().clone()) else {
             return false;
         };
-        self.config = handover.seat(self.config.clone());
+        self.config = self.seated(&handover);
         self.core = Core::resume(self.config.clone(), base.clone(), [], []);
         self.enter(base.clone());
         let before = |slot: Slot| slot <= base.slot();
@@ -558,6 +558,13 @@ impl Seat {
     /// first to show.
     pub(super) const fn succession(&self) -> Option<&Base> {
         self.base.as_ref()
+    }
+
+    /// Its settings in the epoch `handover` starts, where it votes with the
+    /// key the committee knows it by.
+    fn seated(&self, handover: &Handover) -> Config {
+        let key = vote(self.node(), handover.epoch());
+        handover.seat(self.config.clone(), Some(key))
     }
 
     /// Sits in the next epoch, which its settings are of already, with

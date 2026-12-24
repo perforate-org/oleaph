@@ -741,7 +741,7 @@ mod tests {
         let chronicle = chronicle(&Archive::new(root.path().to_owned()));
         assert_eq!(chronicle.told().unwrap(), None, "of a charter");
         assert_eq!(chronicle.born().unwrap(), None);
-        let key = |seed| NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Consensus);
+        let key = |seed| NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Enrolment);
         let of_one = |seed| Committee::new(BTreeMap::from([(NodeId::new(1), key(seed))])).unwrap();
         let (one, other) = (of_one(1), of_one(2));
         let of = |committee: &Committee| {

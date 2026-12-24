@@ -747,6 +747,23 @@ impl Registry {
             .map_err(Refusal::Unreadable)
     }
 
+    /// Whether the registry in `kv` would take `pledge` of its node, which
+    /// is enrolled under `enrolment`: it records the node so, and the node
+    /// never pledged that key.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of the node does not read.
+    pub(super) fn awaits(
+        kv: &FieldedState,
+        pledge: &Pledge,
+        enrolment: &VerifyingKey,
+    ) -> Result<bool, Refusal> {
+        let node = Self::node(kv, pledge.node())?;
+        let ever = kv.get(&pledged_key(pledge.node(), pledge.key()))?;
+        Ok(ever.is_none() && node.is_some_and(|node| node.enrolled(enrolment)))
+    }
+
     /// What the pledge `certificate` names writes, if the registry in
     /// `kv` allows it: it takes the place of the one the node made before.
     fn pledge(
@@ -1494,14 +1511,30 @@ fn leave_of(key: &[u8]) -> Result<(ShardId, NamespaceId), Refusal> {
 /// standing, every node, where each listens, the key each votes with next,
 /// and the requirements.
 pub(super) fn standby_spans() -> Vec<Span> {
-    // The requirements are one key, which no other key starts with.
-    let requirements = Span::new(REQUIREMENTS, End::Before([REQUIREMENTS, &[0]].concat()));
+    let requirements = alone(REQUIREMENTS.to_vec());
     let nodes = [NODES, LISTENINGS, PLEDGES].map(under);
     [under(SHARDS), requirements]
         .into_iter()
         .chain(nodes)
         .flatten()
         .collect()
+}
+
+/// The spans of the registry's keys that say whether it takes `pledge`, as
+/// [`Registry::awaits`] reads them: its node, and whether the node pledged
+/// the key before.
+pub(super) fn pledging_spans(pledge: &Pledge) -> Vec<Span> {
+    let node = pledge.node();
+    [node_key(node), pledged_key(node, pledge.key())]
+        .into_iter()
+        .filter_map(alone)
+        .collect()
+}
+
+/// The span of `key` alone.
+fn alone(key: Vec<u8>) -> Option<Span> {
+    let end = End::Before([key.as_slice(), &[0]].concat());
+    Span::new(key, end)
 }
 
 /// The span of every key that starts with `prefix`.

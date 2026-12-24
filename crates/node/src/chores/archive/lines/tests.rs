@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_bft::dag::{Cadence, Config, Member, Unfounded};
-use oleaph_bft::{Change, ChangeCertificate, Epoch, Height, Interval, Ledger, Time};
+use oleaph_bft::{Change, ChangeCertificate, Epoch, Height, Interval, Ledger, Tenure, Time};
 use oleaph_charter::Charter;
 use oleaph_consensus::{NodeId, Replicated as _};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
@@ -28,6 +28,7 @@ use crate::charter::Committees;
 use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
 use crate::charter::lineage::Adoption;
+use crate::charter::votes::{Seating, Votes};
 
 const SHARD: ShardId = ShardId::new(40);
 const KEPT: Duration = Duration::from_secs(7 * 86_400);
@@ -54,22 +55,30 @@ impl Alone {
         let endpoint =
             Endpoint::bind("127.0.0.1:0".parse().unwrap(), &secret, BTreeMap::new()).unwrap();
         let transport = secret.public_key(KeyPurpose::Transport);
-        let consensus = secret.public_key(KeyPurpose::Consensus);
+        let votes = Votes::new(dir.path());
+        let vote = votes.next(Seating::Charter(SHARD)).unwrap();
         let at = endpoint.local_addr().unwrap();
-        let line = format!("member 1 {at} {transport} {consensus} alice");
+        let line = format!("member 1 {at} {transport} {vote} alice");
         let charter = Charter::parse(&format!("shard 40\n{line}")).unwrap();
 
-        let key = secret.signing_key(KeyPurpose::Consensus);
+        let keyring = votes.of(SHARD).unwrap();
         let vouchers = founding::vouchers(&charter);
-        let config = Config::new(NodeId::new(1), key, vouchers, Epoch::FIRST)
+        let config = Config::follower(NodeId::new(1), vouchers, Epoch::FIRST)
             .led_by_all()
             .paced(Cadence::default());
         let pace = charter.pace();
         let options = oleaph_wal::Options::default();
         let home = dir.path().join("bft");
-        let member = Member::open(home, options, config, founded(&charter), pace.rank())
-            .unwrap()
-            .trailing(u64::try_from(trail).unwrap());
+        let member = Member::open(
+            home,
+            options,
+            config,
+            keyring,
+            founded(&charter),
+            pace.rank(),
+        )
+        .unwrap()
+        .trailing(u64::try_from(trail).unwrap());
         let (births, _none) = mpsc::unbounded_channel();
         let quic = endpoint.transport();
         let caller = secret.signing_key(KeyPurpose::Caller);
@@ -312,6 +321,8 @@ async fn a_record_tells_who_decided_each_epoch() {
     let vouchers = founding::vouchers(&alone.charter);
     let committee = vouchers.committee().clone();
     let change = Change::new(Epoch::new(1), committee, first.peers().clone()).unwrap();
+    alone.replica.renew(Tenure::Next).await.unwrap();
+    let change = alone.replica.renewed(&change).unwrap();
     let endorsed = alone.replica.endorse(&change).unwrap();
     let certificate = ChangeCertificate::new(change, vec![endorsed]);
     let epoch = alone.replica.change(certificate).await.unwrap();

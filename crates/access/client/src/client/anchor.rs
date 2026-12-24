@@ -552,7 +552,12 @@ mod tests {
             first.clone(),
             change(0, &committee).peers().clone(),
         );
-        let division = Division::new(GLOBAL, oleaph_shard::Epoch::ZERO, "m");
+        let division = Division::new(
+            GLOBAL,
+            oleaph_shard::Epoch::ZERO,
+            "m",
+            change(1, &committee).committee().clone(),
+        );
         let division = Reshaping::Split(division);
         let signed = |signers: &[u64]| {
             let statement = division.statement(first.domain());

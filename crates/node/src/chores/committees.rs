@@ -4,4 +4,5 @@
 pub mod convey;
 pub mod endorse;
 pub mod follow;
+pub mod pledge;
 pub mod record;

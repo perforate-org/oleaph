@@ -1,0 +1,245 @@
+//! The keys a node votes with, and those it is known by for good.
+//!
+//! A node votes in each epoch of each shard with a key of its own, which
+//! is gone once the epoch is ([`Keyring`]). They are drawn at random and
+//! kept in `votes`, in the node's directory: a file for each shard, named
+//! by its id, with one beside it for each shard its splits make, and
+//! `standby`, the key the node votes with where a committee seats it in a
+//! member's place, which it pledges to the registry beforehand. No backup
+//! holds them, and none should: whoever has a key of an epoch that ended
+//! may help to forge what its committee decided.
+//!
+//! The node's secret derives the others: the key it is enrolled under,
+//! which signs which keys it votes with, and the caller's.
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use oleaph_bft::Domain;
+use oleaph_bft::dag::Keyring;
+use oleaph_crypto::{KeyPurpose, NodeSecret, Signature, SigningKey, VerifyingKey};
+use oleaph_meta::global::{Pledge, PledgeCertificate};
+use oleaph_raft::NodeId;
+use oleaph_shard::ShardId;
+
+/// Where a node keeps the keys it votes with, in its directory.
+const VOTES: &str = "votes";
+
+/// The file of the key it votes with where it is seated next.
+const STANDBY: &str = "standby";
+
+/// A seat a node is to vote in with a key it drew already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Seating {
+    /// In the first committee of a shard a charter is to name.
+    Charter(ShardId),
+    /// In whichever committee seats it in a member's place next.
+    Standby,
+}
+
+/// A word that names no seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("expected a shard's id, or `standby`")]
+#[non_exhaustive]
+pub struct NoSeating;
+
+impl FromStr for Seating {
+    type Err = NoSeating;
+
+    fn from_str(word: &str) -> Result<Self, NoSeating> {
+        match word {
+            STANDBY => Ok(Self::Standby),
+            id => id
+                .parse()
+                .map(|id| Self::Charter(ShardId::new(id)))
+                .map_err(|_| NoSeating),
+        }
+    }
+}
+
+/// The keys a node votes with, on its disk.
+#[derive(Debug, Clone)]
+pub struct Votes {
+    dir: PathBuf,
+}
+
+impl Votes {
+    /// The keys of the node whose directory is `node`.
+    #[must_use]
+    pub fn new(node: &Path) -> Self {
+        Self {
+            dir: node.join(VOTES),
+        }
+    }
+
+    /// The keys the node votes with in `shard`. A key it drew for the
+    /// shard before the shard had an id, as one a split was to make, or as
+    /// one that would seat it, moves there once a committee knows it by
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// When the files cannot be read or written, or a replica of the shard
+    /// has them open.
+    pub fn of(&self, shard: ShardId) -> io::Result<Keyring> {
+        let ring = self.ring(&shard.get().to_string())?;
+        Ok(ring.sparing(self.spares()?))
+    }
+
+    /// The key the node votes with in `seating`, drawn if it has none yet:
+    /// the same until it is seated.
+    ///
+    /// # Errors
+    ///
+    /// As [`Votes::of`].
+    pub fn next(&self, seating: Seating) -> io::Result<VerifyingKey> {
+        let mut ring = match seating {
+            Seating::Charter(shard) => self.of(shard)?,
+            Seating::Standby => self.ring(STANDBY)?,
+        };
+        ring.next().map(|key| key.verifying_key())
+    }
+
+    /// The keys in the file `name`.
+    fn ring(&self, name: &str) -> io::Result<Keyring> {
+        Keyring::open(&self.dir.join(name), |bytes| {
+            getrandom::fill(bytes).map_err(io::Error::other)
+        })
+    }
+
+    /// The files that may hold a key drawn for a shard before it had an
+    /// id: the standby key's, and those beside each shard's.
+    fn spares(&self) -> io::Result<Vec<PathBuf>> {
+        let mut spares = vec![self.dir.join(STANDBY)];
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(spares),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            // A shard's own file has no extension.
+            if path.extension().is_some() {
+                spares.push(path);
+            }
+        }
+        Ok(spares)
+    }
+}
+
+/// Who a node is to the shards it holds: its id, the key it is enrolled
+/// under, the caller it writes as, and the keys it votes with.
+#[derive(Debug, Clone)]
+pub struct Credentials {
+    node: NodeId,
+    transport: VerifyingKey,
+    enrolment: SigningKey,
+    caller: SigningKey,
+    votes: Votes,
+}
+
+impl Credentials {
+    /// Node `node`, whose secret is `secret` and whose directory is `dir`.
+    #[must_use]
+    pub fn new(node: NodeId, secret: &NodeSecret, dir: &Path) -> Self {
+        Self {
+            node,
+            transport: secret.public_key(KeyPurpose::Transport),
+            enrolment: secret.signing_key(KeyPurpose::Enrolment),
+            caller: secret.signing_key(KeyPurpose::Caller),
+            votes: Votes::new(dir),
+        }
+    }
+
+    /// The node.
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// The key the others reach it by.
+    #[must_use]
+    pub const fn transport(&self) -> &VerifyingKey {
+        &self.transport
+    }
+
+    /// The caller it writes to a shard as.
+    #[must_use]
+    pub const fn caller(&self) -> &SigningKey {
+        &self.caller
+    }
+
+    /// The keys it votes with.
+    #[must_use]
+    pub const fn votes(&self) -> &Votes {
+        &self.votes
+    }
+
+    /// The key it is enrolled under.
+    #[must_use]
+    pub fn enrolment(&self) -> VerifyingKey {
+        self.enrolment.verifying_key()
+    }
+
+    /// Its signature on `statement`, by the key it is enrolled under.
+    #[must_use]
+    pub fn sign(&self, statement: &[u8]) -> Signature {
+        self.enrolment.sign(statement)
+    }
+
+    /// `pledge`, signed in `domain`, the registry's.
+    #[must_use]
+    pub fn certify(&self, pledge: Pledge, domain: Domain) -> PledgeCertificate {
+        let signature = self.sign(&pledge.statement(domain));
+        PledgeCertificate::new(pledge, signature)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_bft::Epoch;
+    use oleaph_shard::{Epoch as SpanEpoch, ShardId};
+
+    use super::{NoSeating, Seating, Votes};
+
+    #[test]
+    fn a_seating_is_a_shard_s_or_standby() {
+        let shard = Seating::Charter(ShardId::new(40));
+        assert_eq!("40".parse(), Ok(shard), "a shard's");
+        assert_eq!("standby".parse(), Ok(Seating::Standby), "standby");
+        assert_eq!("other".parse::<Seating>(), Err(NoSeating), "neither");
+    }
+
+    #[test]
+    fn a_key_is_the_same_until_the_node_is_seated() {
+        let dir = tempfile::tempdir().unwrap();
+        let votes = Votes::new(dir.path());
+        let shard = ShardId::new(40);
+        for seating in [Seating::Standby, Seating::Charter(shard)] {
+            let key = votes.next(seating).unwrap();
+            assert_eq!(votes.next(seating).unwrap(), key, "{seating:?}");
+            let mut ring = votes.of(shard).unwrap();
+            assert!(ring.fits(Epoch::FIRST, &key).unwrap(), "{seating:?}");
+            let seated = ring.enter(Epoch::FIRST, Some(&key)).unwrap();
+            assert_eq!(seated.map(|key| key.verifying_key()), Some(key.clone()));
+            drop(ring);
+            assert_ne!(votes.next(seating).unwrap(), key, "another: {seating:?}");
+        }
+    }
+
+    #[test]
+    fn a_shard_a_split_made_takes_the_key_drawn_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let votes = Votes::new(dir.path());
+        let mut parent = votes.of(ShardId::new(40)).unwrap();
+        let heir = parent.heir(SpanEpoch::new(3)).unwrap().verifying_key();
+        let mut child = votes.of(ShardId::new(41)).unwrap();
+        assert!(child.enter(Epoch::FIRST, Some(&heir)).unwrap().is_some());
+        drop(child);
+        let mut other = votes.of(ShardId::new(42)).unwrap();
+        assert_eq!(other.enter(Epoch::FIRST, Some(&heir)).unwrap(), None);
+    }
+}
