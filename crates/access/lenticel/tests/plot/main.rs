@@ -15,9 +15,9 @@ use std::time::Duration;
 use lenticel_conformance::{answers_like_memory, calls, keeps_a_lease};
 use lenticel_core::{
     Arrival, CursorAdvance, Draft, EffectKey, EffectOccurrence, EffectRecord, EffectSlot,
-    FencedCommand, Generation, Held, Holder, InputPos, KeyExpiry, Lease as _, PlotError,
-    PlotStore as _, ReceivedEvent, SessionBootstrap, TurnCommit, TurnId, TurnOrigin, TurnTrigger,
-    UpstreamCursor, WriteOp,
+    FencedCommand, Generation, Held, Holder, Identity, InputPos, KeyExpiry, Lease as _, PlotError,
+    PlotStore as _, ReceivedEvent, Reception, SessionBootstrap, TurnCommit, TurnId, TurnOrigin,
+    TurnTrigger, UpstreamCursor, WriteOp,
 };
 use oleaph_client::{Call, Reply, Shards};
 use oleaph_lenticel::{OleaphLease, OleaphPlot, WorkerName};
@@ -319,9 +319,9 @@ fn a_turn_that_ends_leaves_no_keys_of_its_own() {
     let cluster = Cluster::new();
     let mut plot = cluster.plot("bot");
     let g = plot.claim().unwrap().generation();
-    plot.receive(g, &Arrival::Passed(event(0))).unwrap();
+    let _passed = plot.receive(g, &Arrival::Passed(event(0))).unwrap();
     let before = cluster.shard.len();
-    plot.receive(g, &arrival(1)).unwrap();
+    let _event = plot.receive(g, &arrival(1)).unwrap();
     let trigger = TurnTrigger::Upstream(event(1));
     let _opened = plot.open_turn(g, InputPos::ZERO, trigger).unwrap();
     let _new = plot.record_intent(g, request()).unwrap();
@@ -335,15 +335,35 @@ fn a_turn_that_ends_leaves_no_keys_of_its_own() {
 }
 
 #[test]
+fn an_event_that_comes_again_is_known_to_the_next_owner() {
+    let named = |at: u16, name: u8, now: u64| {
+        let event = ReceivedEvent::new(event(at), vec![name]);
+        Arrival::Named(event, Identity::new([name; 32], now, now + 10))
+    };
+    let cluster = Cluster::new();
+    let mut plot = cluster.plot("bot");
+    let g1 = plot.claim().unwrap().generation();
+    assert_eq!(plot.receive(g1, &named(1, 1, 0)), Ok(Reception::New));
+    let g2 = plot.claim().unwrap().generation();
+    let before = cluster.shard.len();
+    assert_eq!(plot.receive(g2, &named(2, 1, 9)), Ok(Reception::Known));
+    assert_eq!(cluster.shard.len(), before, "nothing is written");
+    // Its time is over once the next one arrives, which takes its place.
+    assert_eq!(plot.receive(g2, &named(2, 2, 10)), Ok(Reception::New));
+    assert_eq!(cluster.shard.len(), before + 1, "one more event waits");
+    assert_eq!(plot.claim().unwrap().inbox().len(), 2, "both wait");
+}
+
+#[test]
 fn many_events_wait_in_the_order_they_came() {
     let cluster = Cluster::new();
     let mut plot = cluster.plot("bot");
     let g1 = plot.claim().unwrap().generation();
     for at in 1..=300 {
-        plot.receive(g1, &arrival(at)).unwrap();
+        let _new = plot.receive(g1, &arrival(at)).unwrap();
     }
     let g2 = plot.claim().unwrap().generation();
-    plot.receive(g2, &arrival(301)).unwrap();
+    let _new = plot.receive(g2, &arrival(301)).unwrap();
     let last = plot.claim().unwrap();
     let waiting: Vec<_> = last.inbox().iter().map(|e| e.cursor().clone()).collect();
     assert_eq!(waiting, (1..=301).map(event).collect::<Vec<_>>());
@@ -377,7 +397,7 @@ fn workers_do_not_see_each_other() {
     let cluster = Cluster::new();
     let (mut one, mut other) = (cluster.plot("one"), cluster.plot("other"));
     let g = one.claim().unwrap().generation();
-    one.receive(g, &arrival(1)).unwrap();
+    let _new = one.receive(g, &arrival(1)).unwrap();
     let write = WriteOp::put(b"k".to_vec(), b"v".to_vec());
     let _applied = one.execute_fenced(g, &FencedCommand::Write(write)).unwrap();
     let claimed = other.claim().unwrap();

@@ -91,6 +91,7 @@ impl Single {
 const INBOX: &str = "inbox";
 const EFFECTS: &str = "fx";
 const SEEN: &str = "seen";
+const KNOWN: &str = "known";
 
 /// What a key of a Plot holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +102,8 @@ pub(crate) enum Part {
     Effect,
     /// What the open turn read of a key that expires soon.
     Seen,
+    /// Until when an event with this digest of its name may come again.
+    Known([u8; 32]),
 }
 
 /// Names the keys of one worker.
@@ -140,6 +143,12 @@ impl Names {
         self.key(SEEN, blake3::hash(key).as_bytes())
     }
 
+    /// Where it is kept until when the event with this digest of its name
+    /// may come again.
+    pub(crate) fn known(&self, digest: &[u8; 32]) -> Vec<u8> {
+        self.key(KNOWN, digest)
+    }
+
     /// The key of what the program stored under `key`.
     pub(crate) fn data(&self, key: &[u8]) -> Vec<u8> {
         group::key(&[self.data.as_slice(), key].concat(), VALUE)
@@ -174,6 +183,9 @@ impl Names {
         }
         if label == SEEN.as_bytes() {
             return Some(Part::Seen);
+        }
+        if label == KNOWN.as_bytes() {
+            return Some(Part::Known(rest.try_into().ok()?));
         }
         Single::ALL
             .into_iter()
@@ -217,6 +229,7 @@ mod tests {
             names.event(1),
             names.effect(b"x"),
             names.seen(b"x"),
+            names.known(&[7; 32]),
             names.data(b"any\0{key}"),
         ] {
             assert_eq!(group::slot(&key), slot, "{key:?}");
@@ -238,6 +251,11 @@ mod tests {
         assert_eq!(names.part(&names.effect(b"x")), Some(Part::Effect));
         assert!(span.contains(&names.seen(b"x")), "read");
         assert_eq!(names.part(&names.seen(b"x")), Some(Part::Seen));
+        assert!(span.contains(&names.known(&[7; 32])), "known");
+        assert_eq!(
+            names.part(&names.known(&[7; 32])),
+            Some(Part::Known([7; 32]))
+        );
 
         assert!(!span.contains(&names.data(b"k")), "the program's");
         assert_eq!(names.part(&names.data(b"k")), None);

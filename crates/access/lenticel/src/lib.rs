@@ -41,6 +41,7 @@
 //! | `{w}:__lenticel:sess` | `s` | the session the events arrive in |
 //! | `{w}:__lenticel:lease` | `s` | the number of the runner that holds the lease, in decimal |
 //! | `{w}:__lenticel:inbox` | place, 8 bytes | an event that waits |
+//! | `{w}:__lenticel:known` | digest of its name | until when an event may come again |
 //! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
 //! | `{w}:kv:<key>` | as for any Redis key | what the program stored under `key` |
 //! | `{w}:kv<n>:<key>` | the same | the same in database `n` of its Redis server |

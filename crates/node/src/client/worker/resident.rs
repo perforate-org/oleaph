@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lenticel_core::AmbiguousPolicy;
-use lenticel_runner::{DiscordWorker, Hooks, Program, Stopped, keep};
+use lenticel_runner::{Discord, Hooks, Platform, Program, Slack, Stopped, Worker, keep};
 use oleaph_client::Shards as _;
 use oleaph_join::resolve;
 use oleaph_lenticel::{OleaphLease, OleaphPlot};
@@ -16,6 +16,7 @@ use tracing_subscriber::filter::LevelFilter;
 
 use crate::NodeError;
 use crate::args::Working;
+use crate::args::platform::{self, Platform as Named};
 
 /// How long after a worker's last sign of life another may take its place.
 const LEASE: Duration = Duration::from_secs(6);
@@ -26,7 +27,7 @@ const LEASE: Duration = Duration::from_secs(6);
 /// # Errors
 ///
 /// When it cannot join the cluster, the cluster has no such CFT
-/// namespace, the token cannot be read, or the program cannot go on
+/// namespace, a token cannot be read, or the program cannot go on
 /// without its operator.
 pub async fn run(working: &Working) -> Result<(), NodeError> {
     tracing_subscriber::fmt()
@@ -46,14 +47,11 @@ pub async fn run(working: &Working) -> Result<(), NodeError> {
         crate::speak_lua();
         program = program.env("REDIS_URL", format!("redis://{}", listener.local_addr()?));
     }
-    let token = std::fs::read_to_string(working.token())?;
-    let mut bot = DiscordWorker::new(program.hooked(&hooks)?, token.trim())
+    let worker = Worker::new(program.hooked(&hooks)?, connected(working.platform())?)
         // Discord knows a second message by its nonce, and its other
-        // requests change nothing the second time.
+        // requests change nothing the second time. Slack posts a message
+        // twice, which is better than an app that no longer answers.
         .on_ambiguity(AmbiguousPolicy::RetrySend);
-    if let Some(discord) = working.discord() {
-        bot = bot.at(discord.gateway(), discord.api());
-    }
 
     let (_endpoint, client) = joining.entry().join().await?;
     let namespace = resolve(&client, joining.namespace()).await?;
@@ -74,10 +72,42 @@ pub async fn run(working: &Working) -> Result<(), NodeError> {
             _ = ctrl_c() => {}
         }
     };
-    let stopped = keep(&mut plot, &bot, lease, LEASE, asked).await;
+    let stopped = keep(&mut plot, &worker, lease, LEASE, asked).await;
     if stopped == Stopped::Asked {
         Ok(())
     } else {
         Err(stopped.into())
     }
+}
+
+/// `named` with the tokens in its file.
+fn connected(named: &Named) -> std::io::Result<Platform> {
+    Ok(match named {
+        Named::Discord(bot) => discord(bot)?.into(),
+        Named::Slack(app) => slack(app)?.into(),
+    })
+}
+
+fn discord(named: &platform::Discord) -> std::io::Result<Discord> {
+    let bot = Discord::new(std::fs::read_to_string(named.token())?.trim());
+    Ok(match named.at() {
+        Some((gateway, api)) => bot.at(gateway, api),
+        None => bot,
+    })
+}
+
+fn slack(named: &platform::Slack) -> std::io::Result<Slack> {
+    let text = std::fs::read_to_string(named.tokens())?;
+    let mut tokens = text.split_whitespace();
+    let (Some(app), Some(bot), None) = (tokens.next(), tokens.next(), tokens.next()) else {
+        return Err(std::io::Error::other(format!(
+            "{} needs two tokens, the app's and the bot's",
+            named.tokens().display()
+        )));
+    };
+    let app = Slack::new(app, bot);
+    Ok(match named.at() {
+        Some(url) => app.at(url),
+        None => app,
+    })
 }
