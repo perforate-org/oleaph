@@ -303,3 +303,25 @@ impl Changed {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::hash::Hasher as _;
+
+    use super::Spread;
+
+    #[test]
+    fn places_are_hashed_apart() {
+        let hash = |places: [u32; 2]| {
+            let mut spread = Spread::default();
+            for place in places {
+                spread.write_u32(place);
+            }
+            spread.finish()
+        };
+        let pairs = (0..64).flat_map(|first| (0..64).map(move |then| [first, then]));
+        let hashes: BTreeSet<u64> = pairs.map(hash).collect();
+        assert_eq!(hashes.len(), 4096);
+    }
+}
