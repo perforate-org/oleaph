@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::Digest;
 
+use super::packed::{pack, unpack};
 use super::payload::{Carried, Payload};
 
 /// Derives the hash of a batch from its bytes.
@@ -61,14 +62,16 @@ impl Command {
     }
 }
 
-/// The commands of one block, in the order to apply them.
+/// The commands of one block, in the order to apply them, with the bytes
+/// its author packed them in: none for no commands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Batch {
     commands: Vec<Command>,
+    packed: Vec<u8>,
 }
 
 impl Batch {
-    /// How many bytes a batch is at most: 256 KiB. A batch of 64 KiB
+    /// How many bytes a batch is at most before it is packed: 256 KiB. A batch of 64 KiB
     /// held a member's share of a round's writes only while its peers
     /// were near: with 25 ms between them, 3,200 clients filled blocks
     /// of 64 KiB and waited rounds for room (4,700 writes a second), while
@@ -78,6 +81,7 @@ impl Batch {
     /// No commands.
     pub const EMPTY: Self = Self {
         commands: Vec::new(),
+        packed: Vec::new(),
     };
 
     /// The batch of the first commands of `waiting` that fit, which it
@@ -93,9 +97,12 @@ impl Batch {
             room = left;
             count = count.saturating_add(1);
         }
-        Self {
-            commands: waiting.drain(..count).collect(),
+        let commands: Vec<Command> = waiting.drain(..count).collect();
+        if commands.is_empty() {
+            return Self::EMPTY;
         }
+        let packed = pack(&plain(&commands));
+        Self { commands, packed }
     }
 
     /// The commands.
@@ -104,46 +111,43 @@ impl Batch {
         &self.commands
     }
 
-    /// What a header says of this batch: its length and its hash, or that
-    /// there is none.
+    /// What a header says of this batch: its length before it is packed and
+    /// the hash of its packed bytes, or that there is none.
     #[must_use]
     pub fn payload(&self) -> Payload {
         if self.commands.is_empty() {
             return Payload::Empty;
         }
-        let bytes = self.encode();
-        let digest = Digest::new(blake3::derive_key(BATCH_CONTEXT, &bytes));
+        let digest = Digest::new(blake3::derive_key(BATCH_CONTEXT, &self.packed));
+        let len = self.commands.iter().map(Command::framed);
         // A batch is no longer than `LIMIT`, which a `u32` holds.
-        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let len = u32::try_from(len.sum::<usize>()).unwrap_or(u32::MAX);
         Payload::Inline(Carried::new(len, digest))
     }
 
-    /// The commands one after another, the length of each, `u32`, before
-    /// it.
+    /// Its bytes as its author packed them: the commands one after
+    /// another, the length of each, `u32`, before it.
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for command in &self.commands {
-            // A command is no longer than `LIMIT`.
-            let len = u32::try_from(command.0.len()).unwrap_or(u32::MAX);
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&command.0);
-        }
-        out
+    pub fn packed(&self) -> &[u8] {
+        &self.packed
     }
 
-    /// Reads a batch written by [`Batch::encode`], all of `bytes`.
+    /// The batch of the bytes `packed`, all of them.
     ///
     /// # Errors
     ///
-    /// When the bytes are more than [`Batch::LIMIT`], or end within a
-    /// command.
-    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        if bytes.len() > Self::LIMIT {
-            return Err(DecodeError::Invalid);
+    /// When they hold more than [`Batch::LIMIT`], or no command, or end
+    /// within one.
+    pub fn unpack(packed: &[u8]) -> Result<Self, DecodeError> {
+        if packed.is_empty() {
+            return Ok(Self::EMPTY);
+        }
+        let bytes = unpack(packed, Self::LIMIT)?;
+        if bytes.is_empty() {
+            return Err(DecodeError::Truncated);
         }
         let mut commands = Vec::new();
-        let mut rest = bytes;
+        let mut rest = bytes.as_slice();
         while !rest.is_empty() {
             let len = framed(rest).ok_or(DecodeError::Truncated)?;
             let (command, after) = rest
@@ -153,8 +157,23 @@ impl Batch {
             commands.push(Command(command.to_vec()));
             rest = after;
         }
-        Ok(Self { commands })
+        Ok(Self {
+            commands,
+            packed: packed.to_vec(),
+        })
     }
+}
+
+/// `commands` one after another, the length of each, `u32`, before it.
+fn plain(commands: &[Command]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for command in commands {
+        // A command is no longer than `LIMIT`.
+        let len = u32::try_from(command.0.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&command.0);
+    }
+    out
 }
 
 /// How long the first command of `bytes` is, after the length before it:
@@ -171,7 +190,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Batch, Command, PREFIX, TooLong};
+    use super::{Batch, Command, PREFIX, TooLong, pack, plain};
     use crate::vertex::Payload;
 
     fn command(len: usize, fill: u8) -> Command {
@@ -198,7 +217,8 @@ mod tests {
         .into();
         let first = Batch::fill(&mut waiting);
         assert_eq!(first.commands(), [command(half, 1), command(half, 2)]);
-        assert_eq!(first.encode().len(), Batch::LIMIT, "full to the last byte");
+        let bytes = plain(first.commands()).len();
+        assert_eq!(bytes, Batch::LIMIT, "full to the last byte");
         let second = Batch::fill(&mut waiting);
         assert_eq!(second.commands(), [command(1, 3), command(0, 4)]);
         assert!(waiting.is_empty());
@@ -217,7 +237,7 @@ mod tests {
         assert_ne!(one.payload(), other.payload());
         assert_eq!(
             one.payload(),
-            Batch::decode(&one.encode()).unwrap().payload()
+            Batch::unpack(one.packed()).unwrap().payload()
         );
         assert_eq!(Batch::EMPTY.payload(), Payload::Empty);
         // An empty command is a command.
@@ -227,13 +247,15 @@ mod tests {
 
     #[test]
     fn bytes_that_are_no_batch_are_refused() {
-        assert_eq!(Batch::decode(&[]).unwrap(), Batch::EMPTY);
-        assert!(Batch::decode(&[1, 0, 0]).is_err(), "half a length");
-        assert!(Batch::decode(&[2, 0, 0, 0, 9]).is_err(), "half a command");
-        let two = Batch::decode(&[1, 0, 0, 0, 7, 2, 0, 0, 0, 8, 9]).unwrap();
+        let read = |bytes: &[u8]| Batch::unpack(&pack(bytes));
+        assert_eq!(Batch::unpack(&[]).unwrap(), Batch::EMPTY);
+        assert!(read(&[]).is_err(), "no commands take no bytes");
+        assert!(read(&[1, 0, 0]).is_err(), "half a length");
+        assert!(read(&[2, 0, 0, 0, 9]).is_err(), "half a command");
+        let two = read(&[1, 0, 0, 0, 7, 2, 0, 0, 0, 8, 9]).unwrap();
         assert_eq!(two.commands(), [command(1, 7), Command(vec![8, 9])]);
-        assert!(Batch::decode(&vec![0; Batch::LIMIT]).is_ok());
-        assert!(Batch::decode(&vec![0; Batch::LIMIT + PREFIX]).is_err());
+        assert!(read(&vec![0; Batch::LIMIT]).is_ok());
+        assert!(read(&vec![0; Batch::LIMIT + PREFIX]).is_err());
     }
 
     proptest! {
@@ -247,13 +269,17 @@ mod tests {
                 .collect();
             let batch = Batch::fill(&mut waiting);
             prop_assert!(waiting.is_empty());
-            prop_assert_eq!(Batch::decode(&batch.encode()).unwrap(), batch);
+            prop_assert_eq!(Batch::unpack(batch.packed()).unwrap(), batch);
         }
 
         #[test]
         fn decoding_any_bytes_is_total_and_exact(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
-            if let Ok(batch) = Batch::decode(&bytes) {
-                prop_assert_eq!(batch.encode(), bytes);
+            if let Ok(batch) = Batch::unpack(&bytes) {
+                prop_assert_eq!(batch.packed(), &bytes);
+            }
+            // What is packed well may be no commands all the same.
+            if let Ok(batch) = Batch::unpack(&pack(&bytes)) {
+                prop_assert_eq!(plain(batch.commands()), bytes);
             }
         }
     }

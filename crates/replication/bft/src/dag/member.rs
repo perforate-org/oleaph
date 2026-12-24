@@ -24,6 +24,7 @@
 //! [`Attesting::WINDOW`] of the ledger's time, until the next: more
 //! than `f` say the same, and that ledger is certified.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::iter;
@@ -1208,8 +1209,8 @@ impl Member {
         named: &BTreeSet<Height>,
     ) -> io::Result<(Vec<Ran>, Option<Handover>)> {
         let prior = self.ledger.now();
-        let commands: Vec<&[u8]> = self.core.commands(subdag).collect();
-        let advanced = commands.iter().copied();
+        let commands: Vec<Cow<'_, [u8]>> = self.core.commands(subdag).collect();
+        let advanced = commands.iter().map(Cow::as_ref);
         let mut settled = self.ledger.pass(time, advanced, &self.vouchers)?;
         let mut ended = None;
         let changes = commands.iter().zip(&mut settled);

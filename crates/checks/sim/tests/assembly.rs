@@ -209,7 +209,7 @@ mod dag {
             // Each a few bytes longer than a block carries, to a member
             // of the seed's choice, with a command before it.
             let given: Vec<Parcel> = (1..=4_u8)
-                .map(|tag| Parcel::new(vec![tag; Batch::LIMIT + usize::from(tag)]).unwrap())
+                .map(|tag| Parcel::new(&vec![tag; Batch::LIMIT + usize::from(tag)]).unwrap())
                 .collect();
             for (count, parcel) in (0..).zip(&given) {
                 let member = NodeId::new(rng.between(1, members));
@@ -222,7 +222,7 @@ mod dag {
             });
             // Each once.
             let mut ran = assembly.parcels();
-            ran.sort_by_key(|parcel| parcel.as_bytes().len());
+            ran.sort_by_key(|parcel| parcel.bytes().len());
             assert_eq!(ran, given, "seed {seed}");
             let mut commands = assembly.commands();
             commands.sort();
@@ -238,7 +238,7 @@ mod dag {
         let mut assembly = Assembly::new(0, 4, Weather::default()).unwrap();
         assembly.run(10).unwrap();
         assembly.isolate(away);
-        let parcel = Parcel::new(vec![7; Batch::LIMIT + 1]).unwrap();
+        let parcel = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
         assembly.consign(NodeId::new(1), parcel.clone()).unwrap();
         assembly.run(40).unwrap();
         assert_eq!(assembly.parcels(), [parcel]);

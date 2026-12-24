@@ -8,9 +8,11 @@
 //!
 //! To the consensus a parcel is bytes: what they mean is the ledger's.
 
+use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::Digest;
 
 use super::batch::Command;
+use super::packed::{pack, unpack};
 use super::payload::{Carried, Payload};
 
 /// Derives the hash of a parcel from its bytes.
@@ -42,7 +44,7 @@ impl Given {
     pub fn new(bytes: Vec<u8>) -> Result<Self, NoParcel> {
         let len = bytes.len();
         if len > Command::LIMIT {
-            return Parcel::new(bytes).map(Self::Long);
+            return Parcel::new(&bytes).map(Self::Long);
         }
         let short = Command::new(bytes).map_err(|_long| NoParcel(len))?;
         Ok(Self::Short(short))
@@ -61,18 +63,19 @@ impl From<Parcel> for Given {
     }
 }
 
-/// Commands that travel apart from the block that names them.
+/// Commands that travel apart from the block that names them, in the bytes
+/// their author packed them in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parcel {
-    bytes: Vec<u8>,
+    packed: Vec<u8>,
     named: Carried,
 }
 
 impl Parcel {
-    /// How many bytes a parcel is at most: 4 MiB, the bytes of commands
-    /// a member may have waiting to commit by default, so that the
-    /// largest goes when none of its others wait. It holds a chunk of
-    /// keys a shard hands another, with what proves it.
+    /// How many bytes a parcel is at most before it is packed: 4 MiB, the
+    /// bytes of commands a member may have waiting to commit by default, so
+    /// that the largest goes when none of its others wait. It holds a chunk
+    /// of keys a shard hands another, with what proves it.
     pub const LIMIT: usize = 4 * 1024 * 1024;
 
     /// The parcel of `bytes`.
@@ -81,15 +84,28 @@ impl Parcel {
     ///
     /// When the bytes are no more than [`Command::LIMIT`], which travel
     /// with a block, or more than [`Parcel::LIMIT`].
-    pub fn new(bytes: Vec<u8>) -> Result<Self, NoParcel> {
-        let len = u32::try_from(bytes.len())
-            .ok()
-            .filter(|len| Self::fits(*len))
-            .ok_or(NoParcel(bytes.len()))?;
-        let digest = Digest::new(blake3::derive_key(PARCEL_CONTEXT, &bytes));
+    pub fn new(bytes: &[u8]) -> Result<Self, NoParcel> {
+        Self::of(pack(bytes), bytes.len())
+    }
+
+    /// The parcel of the bytes `packed`, as [`Parcel::packed`] has them.
+    ///
+    /// # Errors
+    ///
+    /// When they are not packed, or as for [`Parcel::new`].
+    pub fn unpack(packed: Vec<u8>) -> Result<Self, DecodeError> {
+        let len = unpack(&packed, Self::LIMIT)?.len();
+        Self::of(packed, len).map_err(|_| DecodeError::Invalid)
+    }
+
+    /// The parcel of `packed`, which holds `len` bytes.
+    fn of(packed: Vec<u8>, len: usize) -> Result<Self, NoParcel> {
+        let size = u32::try_from(len).ok().filter(|len| Self::fits(*len));
+        let size = size.ok_or(NoParcel(len))?;
+        let digest = Digest::new(blake3::derive_key(PARCEL_CONTEXT, &packed));
         Ok(Self {
-            bytes,
-            named: Carried::new(len, digest),
+            packed,
+            named: Carried::new(size, digest),
         })
     }
 
@@ -100,13 +116,20 @@ impl Parcel {
             .is_ok_and(|len| (Command::LIMIT.saturating_add(1)..=Self::LIMIT).contains(&len))
     }
 
-    /// Its bytes.
+    /// Its bytes, unpacked anew: it keeps them packed alone.
     #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
+    pub fn bytes(&self) -> Vec<u8> {
+        // It was unpacked when it was made of packed bytes.
+        unpack(&self.packed, Self::LIMIT).unwrap_or_default()
     }
 
-    /// How a header names it: its length and its hash.
+    /// Its bytes as its author packed them.
+    #[must_use]
+    pub fn packed(&self) -> &[u8] {
+        &self.packed
+    }
+
+    /// How a header names it: its length, and the hash of its packed bytes.
     #[must_use]
     pub const fn named(&self) -> Carried {
         self.named
@@ -130,25 +153,25 @@ mod tests {
     fn a_parcel_is_longer_than_a_batch_and_four_mebibytes_at_most() {
         assert_eq!(Parcel::LIMIT, 4_194_304, "4 MiB");
         let short = vec![7; Command::LIMIT];
-        assert_eq!(Parcel::new(short), Err(NoParcel(Command::LIMIT)));
-        let least = Parcel::new(vec![7; Command::LIMIT + 1]).unwrap();
-        assert_eq!(least.as_bytes().len(), Command::LIMIT + 1);
-        let most = Parcel::new(vec![7; Parcel::LIMIT]).unwrap();
+        assert_eq!(Parcel::new(&short), Err(NoParcel(Command::LIMIT)));
+        let least = Parcel::new(&vec![7; Command::LIMIT + 1]).unwrap();
+        assert_eq!(least.bytes().len(), Command::LIMIT + 1);
+        let most = Parcel::new(&vec![7; Parcel::LIMIT]).unwrap();
         assert_eq!(most.named().size(), 4_194_304);
         let long = vec![7; Parcel::LIMIT + 1];
-        assert_eq!(Parcel::new(long), Err(NoParcel(Parcel::LIMIT + 1)));
+        assert_eq!(Parcel::new(&long), Err(NoParcel(Parcel::LIMIT + 1)));
     }
 
     #[test]
     fn a_header_tells_parcels_apart() {
-        let one = Parcel::new(vec![1; Batch::LIMIT + 1]).unwrap();
-        let other = Parcel::new(vec![2; Batch::LIMIT + 1]).unwrap();
-        let longer = Parcel::new(vec![1; Batch::LIMIT + 2]).unwrap();
+        let one = Parcel::new(&vec![1; Batch::LIMIT + 1]).unwrap();
+        let other = Parcel::new(&vec![2; Batch::LIMIT + 1]).unwrap();
+        let longer = Parcel::new(&vec![1; Batch::LIMIT + 2]).unwrap();
         assert_eq!(one.payload(), Payload::External(one.named()));
         assert_ne!(one.named().digest(), other.named().digest());
         assert_ne!(one.named().digest(), longer.named().digest());
         assert_eq!(one.named().size() + 1, longer.named().size());
-        let again = Parcel::new(vec![1; Batch::LIMIT + 1]).unwrap();
+        let again = Parcel::new(&vec![1; Batch::LIMIT + 1]).unwrap();
         assert_eq!(one.named(), again.named());
     }
 
@@ -159,11 +182,12 @@ mod tests {
             panic!("it fills a batch and no more");
         };
         let batch = Batch::fill(&mut VecDeque::from([command]));
-        assert_eq!(batch.encode().len(), Batch::LIMIT);
+        let limit = u32::try_from(Batch::LIMIT).unwrap();
+        assert!(matches!(batch.payload(), Payload::Inline(all) if all.size() == limit));
         let long = Given::new(vec![7; Command::LIMIT + 1]).unwrap();
         assert_eq!(
             long,
-            Given::Long(Parcel::new(vec![7; Command::LIMIT + 1]).unwrap())
+            Given::Long(Parcel::new(&vec![7; Command::LIMIT + 1]).unwrap())
         );
         let most = Given::new(vec![7; Parcel::LIMIT]);
         assert!(matches!(most, Ok(Given::Long(_))));

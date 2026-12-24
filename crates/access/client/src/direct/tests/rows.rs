@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::{EdgeLabel, NodeLabel};
@@ -18,7 +19,7 @@ use oleaph_storage::group::Slot;
 use oleaph_storage::{Command, Deadline, End, Outcome, Span, TxnId, WriteBatch};
 use parking_lot::Mutex;
 
-use crate::direct::Moment;
+use crate::direct::{Direct, Moment};
 use crate::remote::tests::Fake;
 use crate::remote::{AsOf, Call, Look, Reply, Sight, answer};
 use crate::shards::{Error, Shards};
@@ -36,17 +37,19 @@ fn name(text: &str) -> Name {
 }
 
 /// Two shards of a graph, each with a replica that leads it.
-struct Halves {
+pub(super) struct Halves {
     replicas: [Fake; 2],
     catalog: Catalog,
     /// Whether the client knows of the second yet.
     known: Mutex<bool>,
-    /// How many rows each call on a shard took on.
+    /// The shard of each call that had it go on by itself.
     trips: Mutex<Vec<ShardId>>,
+    /// How many transactions began.
+    txns: AtomicU64,
 }
 
 impl Halves {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let middle = middle();
         let replica = |id, start: Vec<u8>, end| {
             let span = Span::new(start, end).unwrap();
@@ -67,6 +70,7 @@ impl Halves {
             catalog: Catalog::default().learn(&names).unwrap(),
             known: Mutex::new(true),
             trips: Mutex::default(),
+            txns: AtomicU64::new(0),
         }
     }
 
@@ -87,7 +91,7 @@ impl Halves {
     }
 
     /// Adds a node to partition `vgp`, whose `x` is `held`.
-    fn node(&self, vgp: u16, held: i64) -> GlobalVertexId {
+    pub(super) fn node(&self, vgp: u16, held: i64) -> GlobalVertexId {
         let vgp = Vgp::new(vgp);
         let label: NodeLabel = self.catalog.node_label(&name("N")).unwrap();
         let labels = vec![label];
@@ -102,15 +106,37 @@ impl Halves {
         vertex
     }
 
-    /// Adds an edge between two nodes of one shard.
-    fn edge(&self, from: GlobalVertexId, to: GlobalVertexId) {
-        let label: EdgeLabel = self.catalog.edge_label(&name("R")).unwrap();
-        let ends = Ends::new(from, label, to);
-        let _added = self.change(from.vgp(), Change::AddEdge(ends));
+    /// Adds an edge between two nodes.
+    pub(super) fn edge(&self, from: GlobalVertexId, to: GlobalVertexId) {
+        let edge = Change::AddEdge(Ends::new(from, self.related(), to));
+        let added = Direct::new(self).change_graph(NamespaceId::DEFAULT, edge);
+        let added = added.now_or_never().unwrap().unwrap();
+        assert_eq!(added, Answer::Applied(Applied::Linked));
+    }
+
+    /// The label of the edges.
+    pub(super) fn related(&self) -> EdgeLabel {
+        self.catalog.edge_label(&name("R")).unwrap()
+    }
+
+    /// What the first shard answers to `call`.
+    pub(super) fn first(&self, call: Call) -> Reply {
+        answer(&self.replicas[0], call).now_or_never().unwrap()
+    }
+
+    /// The shards that went on by themselves, since last asked.
+    pub(super) fn trips(&self) -> Vec<u64> {
+        let trips = std::mem::take(&mut *self.trips.lock());
+        trips.into_iter().map(ShardId::get).collect()
+    }
+
+    /// Has the client know of the first shard only.
+    pub(super) fn forget(&self) {
+        *self.known.lock() = false;
     }
 
     /// Has the moment that queries read pass on both shards.
-    fn pass(&self) {
+    pub(super) fn pass(&self) {
         for replica in &self.replicas {
             replica.tick(200);
         }
@@ -149,7 +175,8 @@ impl Shards for Halves {
     }
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        if matches!(&call, Call::AsOf(asked) if matches!(asked.looks(), [Look::Rows(_)])) {
+        if matches!(&call, Call::AsOf(asked) if matches!(asked.looks(), [Look::Rows(_) | Look::Walk(_) | Look::Common(_)]))
+        {
             self.trips.lock().push(shard);
         }
         let replica = &self.replicas[usize::from(shard == ShardId::new(2))];
@@ -165,7 +192,7 @@ impl Shards for Halves {
     }
 
     fn next_txn(&self) -> TxnId {
-        TxnId::new(1)
+        TxnId::new(self.txns.fetch_add(1, Ordering::Relaxed).into())
     }
 }
 
@@ -203,7 +230,7 @@ fn a_shard_hands_rows_back_that_want_every_node() {
 fn rows_go_where_what_they_want_moved_to() {
     let halves = pairs();
     let fragment = sent(&halves.query(SUM), vec![1, 9]);
-    *halves.known.lock() = false;
+    halves.forget();
     let graph = Moment::now(&halves, NamespaceId::DEFAULT);
     let carried = graph.carry(fragment.clone()).now_or_never().unwrap();
     let trips = [1, 1, 2].map(ShardId::new);
