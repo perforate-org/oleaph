@@ -26,3 +26,16 @@ DISCORD_TOKEN_FILE=~/.config/lenticel/discord-token node trial.mjs
 
 `DISCORD_API` and `DISCORD_GATEWAY` point it at a simulated Discord. The logs and the data stay in a
 temporary directory, whose path is printed.
+
+## Results
+
+At the real Discord on 2026-12-24: three nodes and three workers on one Mac, debug build, one run each.
+
+| `MODE` | Handled once | Bot's own counts | Strikes | Takeover, median (range) |
+|---|---|---|---|---|
+| `kill` | 40 of 40 | all 40 | 13 | 6.1 s (4.4–6.5) |
+| `stop` | 30 of 30 | all 30 | 9 | 1.4 s (0.4–1.5) |
+| `pause` | 30 of 30 | all 30 | 6 | 6.0 s (5.0–6.7) |
+
+Takeover is from the strike until the bot of the next worker is ready. Machines apart from each other
+and a network that splits are not covered.
