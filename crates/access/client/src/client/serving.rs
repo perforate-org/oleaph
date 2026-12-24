@@ -4,16 +4,17 @@
 use std::collections::BTreeSet;
 
 use oleaph_bft::{Grounds, Listed};
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
 use oleaph_shard::{NamespaceId, ShardId, ShardMap};
 use oleaph_storage::{Span, Version};
 
+use super::canvass::Asks;
 use super::carry::{Carries, Lands};
 use super::tenant::{At, Home, Lodges};
-use super::{Client, Time, Unresolved};
-use crate::remote::{Call, Reach, Reply};
+use super::{Client, Missed, Time, Unresolved};
+use crate::remote::{Call, Reach, Reply, Request};
 use crate::signed::Signer;
 
 impl<R: Reach, T: Time> Lands for Client<R, T> {
@@ -113,5 +114,37 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         let housed = known.house(name, home);
         drop(known);
         housed.ok_or(Unresolved::Unnamed)
+    }
+}
+
+impl<R: Reach, T: Time> Asks for Client<R, T> {
+    /// From the node this client runs in on, if it sits there, and else from
+    /// the first on, with those that went away last.
+    fn in_turn(&self, committee: &BTreeSet<NodeId>, shard: ShardId) -> Vec<(NodeId, Peer)> {
+        let first = self.beside.filter(|me| committee.contains(me));
+        let first = first.or_else(|| committee.first().copied());
+        let present = self.present(committee);
+        let mut members: Vec<_> = committee
+            .iter()
+            .map(|id| (!present(id), Some(*id) < first, *id))
+            .collect();
+        members.sort_unstable();
+        members
+            .into_iter()
+            .filter_map(|(.., id)| self.keeper(shard, id))
+            .collect()
+    }
+
+    async fn answer(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
+        let answer = self.ask_once(id, peer, request).await;
+        self.note(id, &answer);
+        answer
+    }
+
+    fn missed(&self, members: &BTreeSet<NodeId>) {
+        let now = self.time.now();
+        for id in members {
+            self.absent.missed(*id, now);
+        }
     }
 }

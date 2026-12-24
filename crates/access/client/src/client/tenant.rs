@@ -30,7 +30,8 @@ use oleaph_storage::{End, KeyValue, Outcome, Prefix, Span, Version};
 
 use super::Unresolved;
 use crate::remote::{Call, Reply};
-use crate::shards::{Pauses, Shards, pauses};
+use crate::shards::Shards;
+use crate::shards::pauses::{Pauses, pauses};
 
 /// The most steps of errands a client brings a shard before the one that
 /// opens its own namespace: those of others may come first.
@@ -45,7 +46,7 @@ pub(super) struct Home {
 }
 
 /// What a client is told of a call that such a namespace does not take.
-pub(super) const KEYS_ALONE: &str = "a namespace that shares a shard holds keys alone: it takes no part in \
+const KEYS_ALONE: &str = "a namespace that shares a shard holds keys alone: it takes no part in \
                           a transaction across shards, runs no app and keeps no graph";
 
 impl Home {
@@ -66,17 +67,31 @@ impl Home {
 
     /// `call`, as the shard that holds the namespace takes it; `None` when a
     /// namespace that shares a shard takes no such call.
-    pub(super) fn ask(self, call: Call) -> Option<Call> {
+    fn ask(self, call: Call) -> Option<Call> {
         placed(&self.tenant.prefix(), call)
     }
 
     /// `reply`, which that shard gave, as the namespace's own shard, `own`,
     /// would.
-    pub(super) fn tell(self, reply: Reply, own: Shard) -> Reply {
+    fn tell(self, reply: Reply, own: Shard) -> Reply {
         let prefix = self.tenant.prefix();
         told(&prefix, reply, own).unwrap_or_else(|| {
             Reply::Failed("the shard answered about keys not the namespace's".to_owned())
         })
+    }
+
+    /// What `call` comes to on `own`, by which the client alone routes the
+    /// namespace, when `ask` asks the shard that holds it.
+    pub(super) async fn call<F: Future<Output = Option<Reply>>>(
+        self,
+        own: Shard,
+        call: Call,
+        ask: impl FnOnce(Call) -> F,
+    ) -> Option<Reply> {
+        let Some(asked) = self.ask(call) else {
+            return Some(Reply::Failed(KEYS_ALONE.to_owned()));
+        };
+        Some(self.tell(ask(asked).await?, own))
     }
 }
 

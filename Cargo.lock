@@ -3074,6 +3074,7 @@ name = "oleaph-node"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "futures-util",
  "hmac",
  "lenticel-core",
  "lenticel-runner",

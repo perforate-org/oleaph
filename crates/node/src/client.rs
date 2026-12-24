@@ -5,6 +5,7 @@
 //! or serves one namespace to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
+mod faces;
 pub mod worker;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,8 +15,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use oleaph_bft::Posted;
-use oleaph_client::{Across, Client, Controller, Coordinator, Direct, Shards as _, Transacted};
+use oleaph_client::{
+    Across, Client, Controller, Coordinator, Direct, Shards as _, Time as _, Transacted,
+};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_http::Channels;
 use oleaph_join::resolve;
@@ -36,6 +40,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use self::faces::{Faces, Named};
 use crate::NodeError;
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
 
@@ -251,6 +256,7 @@ impl Web {
             tokio::select! {
                 () = broadcasting.serve(listener, apps) => {}
                 () = look(&looks.client, |_| {}) => {}
+                () = looks.keep_faces() => {}
                 () = broadcasting.believing(&looks.client) => {}
             }
         });
@@ -468,6 +474,8 @@ struct Apps {
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
     faces: Mutex<BTreeMap<Digest, Face>>,
+    /// How the apps meet the web whose digests the registry does not tell.
+    told: Faces,
 }
 
 /// Runs the queries that clients send this node, near the shards it leads.
@@ -506,6 +514,27 @@ impl Apps {
             serving,
             known: Arc::default(),
             faces: Mutex::new(BTreeMap::new()),
+            told: Faces::default(),
+        }
+    }
+
+    /// The face of `app`, which its shards tell of.
+    async fn ask_face(&self, app: Named) -> Option<Face> {
+        let now = Wall::default().now();
+        let face = Direct::new(&self.client).face(app.0, &app.1).await.ok()?;
+        self.told.tell(app, face, now);
+        Some(face)
+    }
+
+    /// Asks the shards of the apps requests come for how they meet the web
+    /// again, every [`LOOK_EVERY`], for good.
+    async fn keep_faces(&self) {
+        let mut every = tokio::time::interval(LOOK_EVERY);
+        loop {
+            let _at = every.tick().await;
+            let wanted = self.told.wanted(Wall::default().now()).into_iter();
+            // What was told of one whose shards do not answer lapses.
+            let _faces = join_all(wanted.map(|app| self.ask_face(app))).await;
         }
     }
 }
@@ -555,10 +584,11 @@ impl oleaph_http::Apps for Apps {
         let Some((digest, fuel)) = self.client.installed(namespace, app) else {
             // The registry tells of the apps of crash fault tolerant
             // namespaces: the shards of others tell of theirs.
-            return Direct::new(&self.client)
-                .face(namespace, app)
-                .await
-                .unwrap_or(Face::Procedures);
+            let app = (namespace, app.clone());
+            if let Some(face) = self.told.get(&app, Wall::default().now()) {
+                return face;
+            }
+            return self.ask_face(app).await.unwrap_or(Face::Procedures);
         };
         let known = self
             .faces

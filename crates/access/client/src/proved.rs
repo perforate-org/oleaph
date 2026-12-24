@@ -44,7 +44,7 @@ pub(crate) fn answer(
     now: Time,
     floor: Version,
 ) -> Option<Reply> {
-    let fresh = vouched.time().after(FRESHNESS) >= now;
+    let fresh = is_fresh(vouched, now);
     match call {
         Call::Begin => {
             let summary = vouched.state().ok()?;
@@ -123,6 +123,11 @@ pub(crate) fn answer(
     }
 }
 
+/// Whether the committee attested the state of `vouched` lately, at `now`.
+pub(crate) fn is_fresh(vouched: &Vouched<'_>, now: Time) -> bool {
+    vouched.time().after(FRESHNESS) >= now
+}
+
 /// The reply to a read that came out as `keys`, with `entries` making the
 /// reply to what it read. A state behind the version read says nothing
 /// of it.
@@ -133,6 +138,15 @@ fn read(keys: Keys, entries: impl FnOnce(Vec<(Vec<u8>, Vec<u8>)>) -> Reply) -> O
         Keys::Unreadable(unreadable) => Some(Reply::Refused(Abort::Unreadable(unreadable))),
         Keys::Misrouted(shard) => Some(Reply::Misrouted(shard)),
         _ => None,
+    }
+}
+
+/// The proof `reply` holds, if it is one.
+pub(crate) fn shown(reply: Reply) -> Option<Certified> {
+    if let Reply::Certified(bytes) = reply {
+        decode(&bytes)
+    } else {
+        None
     }
 }
 
@@ -195,13 +209,19 @@ pub(crate) struct Provers {
 }
 
 impl Provers {
-    /// The member of `committee` to ask for a proof of `shard`.
-    pub(crate) fn member(&self, shard: ShardId, committee: &BTreeSet<NodeId>) -> Option<NodeId> {
-        self.next
-            .get(&shard)
-            .filter(|id| committee.contains(id))
-            .or_else(|| committee.first())
-            .copied()
+    /// The member of `committee` to ask for a proof of `shard`: `first`, if
+    /// it sits there, unless one before proved nothing.
+    pub(crate) fn member(
+        &self,
+        shard: ShardId,
+        committee: &BTreeSet<NodeId>,
+        first: Option<NodeId>,
+    ) -> Option<NodeId> {
+        let next = self.next.get(&shard).copied();
+        let sits = |id: &NodeId| committee.contains(id);
+        next.filter(sits)
+            .or_else(|| first.filter(sits))
+            .or_else(|| committee.first().copied())
     }
 
     /// Asks the member after `id` in `committee` next: `id` proved
@@ -550,39 +570,56 @@ mod tests {
         let committee = members(&[1, 2, 3]);
         let mut provers = Provers::default();
         assert_eq!(
-            provers.member(shard, &committee),
+            provers.member(shard, &committee, None),
             Some(NodeId::new(1)),
             "first"
         );
         provers.pass(shard, &committee, NodeId::new(1));
         assert_eq!(
-            provers.member(shard, &committee),
+            provers.member(shard, &committee, None),
             Some(NodeId::new(2)),
             "next"
         );
         assert_eq!(
-            provers.member(ShardId::new(6), &committee),
+            provers.member(ShardId::new(6), &committee, None),
             Some(NodeId::new(1)),
             "each shard its own"
         );
         provers.pass(shard, &committee, NodeId::new(3));
         assert_eq!(
-            provers.member(shard, &committee),
+            provers.member(shard, &committee, None),
             Some(NodeId::new(1)),
             "round"
         );
         provers.pass(shard, &committee, NodeId::new(1));
         assert_eq!(
-            provers.member(shard, &members(&[1, 3])),
+            provers.member(shard, &members(&[1, 3]), None),
             Some(NodeId::new(1)),
             "one no longer a member"
         );
-        assert_eq!(provers.member(shard, &members(&[])), None, "no one");
+        assert_eq!(provers.member(shard, &members(&[]), None), None, "no one");
         provers.pass(shard, &members(&[]), NodeId::new(1));
         assert_eq!(
-            provers.member(shard, &committee),
+            provers.member(shard, &committee, None),
             Some(NodeId::new(2)),
             "kept"
+        );
+    }
+
+    #[test]
+    fn the_node_the_client_runs_in_is_asked_first_if_it_sits_there() {
+        let shard = ShardId::new(5);
+        let committee = members(&[1, 2, 3]);
+        let mut provers = Provers::default();
+        let asked =
+            |asking: &Provers, first| asking.member(shard, &committee, Some(NodeId::new(first)));
+        assert_eq!(asked(&provers, 2), Some(NodeId::new(2)));
+        assert_eq!(asked(&provers, 9), Some(NodeId::new(1)), "not a member");
+        provers.pass(shard, &committee, NodeId::new(2));
+        assert_eq!(
+            asked(&provers, 2),
+            Some(NodeId::new(3)),
+            "it proved nothing"
         );
     }
 

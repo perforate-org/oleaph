@@ -20,7 +20,8 @@ use oleaph_storage::{Fate, Lock, Span};
 
 use super::resolve::settle;
 use crate::remote::{Call, Reply};
-use crate::shards::{Shards, pauses};
+use crate::shards::Shards;
+use crate::shards::pauses::pauses;
 
 /// The most shards asked about one span.
 const MOST_SHARDS: usize = 1 << 4;
