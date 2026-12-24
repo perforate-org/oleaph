@@ -6,7 +6,7 @@ use proptest::prelude::*;
 
 use super::{
     Body, Call, Callee, Calling, Digest, Fuel, Incoming, Interpret, Interpreted, Kept, Language,
-    Readiness, Response, Unadmitted, admit, interpret_with,
+    Ran, Readiness, Response, Unadmitted, admit, interpret_with,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
@@ -14,9 +14,10 @@ use crate::command::Command;
 use crate::command::install::Sizes;
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, Recipient};
-use crate::command::script::asked::{Published, Said};
+use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
+use crate::command::txn::WriteBatch;
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Outcome};
 use crate::span::{End, Span, Spans};
@@ -782,4 +783,24 @@ fn what_a_call_runs_with_reaches_the_graph_as_it_is_told() {
     assert_ne!(none, reads);
     assert_ne!(reads, writes);
     assert_eq!(writes.reaching(None), none);
+}
+
+/// A transaction that holds what it read beside the graph holds it back.
+#[test]
+fn what_a_call_read_beside_the_graph_is_among_its_reads() {
+    let ran = Ran {
+        reply: Interpreted::Replied(Vec::new()),
+        writes: WriteBatch::new(),
+        keeps: None,
+        stopped: None,
+        asked: Asked::default(),
+        burned: 0,
+        beside: [b"b".to_vec(), b"c".to_vec()].into(),
+    };
+    let declared = call(&["a"], None).reads();
+    let mut reads = declared.clone();
+    ran.add_reads(&mut reads);
+    let found: Vec<_> = reads.keys().difference(declared.keys()).collect();
+    assert_eq!(found, [b"b", b"c"]);
+    assert_eq!(reads.ranges(), declared.ranges());
 }
