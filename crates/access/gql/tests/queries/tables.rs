@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Unfit, Value};
+use oleaph_gql::{Answer, Text, Unfit, Value};
 
 use crate::graph::{Failed, Held};
 
@@ -244,4 +244,14 @@ fn sql_calls_columns_the_same() {
     let [answer, _] = held.sql(text, &BTreeMap::new()).unwrap();
     assert_eq!(answer.columns(), ["name", "name"]);
     assert_eq!(told(&answer), "Ada, Bob");
+}
+
+#[test]
+fn sql_among_edits_sees_what_they_changed() {
+    let mut held = towns();
+    let insert = "INSERT INTO person (name, age) VALUES ('Zed', 99)";
+    let texts = [insert, "SELECT name FROM person WHERE age = 99"].map(Text::sql);
+    let answers = held.edits_of(&texts).unwrap();
+    let answers: Vec<_> = answers.iter().map(told).collect();
+    assert_eq!(answers, ["", "Zed"]);
 }
