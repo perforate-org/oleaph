@@ -185,6 +185,13 @@ impl Clock {
         marked
     }
 
+    /// Whether a command at `moment` finds the clock as it is, marked
+    /// already: commands at that moment then only forget marks.
+    pub(super) fn is_settled(&self, moment: Deadline) -> bool {
+        let marked = self.marks.back().map_or(Deadline::new(0), |&(_, at)| at);
+        moment <= self.now && marked == self.now
+    }
+
     /// The moment of mark `version`, if there is one.
     pub(super) fn mark_of(&self, version: Version) -> Option<Deadline> {
         let index = self
@@ -338,6 +345,17 @@ mod tests {
             noted.push(version.get());
         });
         (stamped, marked, noted)
+    }
+
+    #[test]
+    fn a_clock_is_settled_once_its_moment_is_marked() {
+        let mut clock = Clock::default();
+        let settled = |now: &Clock| [0, 5, 6].map(|at| now.is_settled(Deadline::new(at)));
+        assert_eq!(settled(&clock), [true, false, false]);
+        let _moved = clock.stamp(Deadline::new(5));
+        assert_eq!(settled(&clock), [false; 3], "not marked yet");
+        let _made = make(&mut clock, 1, 5, 0);
+        assert_eq!(settled(&clock), [true, true, false]);
     }
 
     #[test]

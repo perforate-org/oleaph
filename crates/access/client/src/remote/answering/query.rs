@@ -53,6 +53,12 @@ impl Query {
         answers.then_some(Self { at, now, call })
     }
 
+    /// The version it reads.
+    #[cfg(feature = "bft")]
+    pub(crate) const fn at(&self) -> Version {
+        self.at
+    }
+
     /// Checks with `vouch` that whoever its call names as its caller made
     /// it, if it names one: whoever hands a member a query may name any.
     ///

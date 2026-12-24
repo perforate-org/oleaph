@@ -47,6 +47,7 @@ oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
+futures-util.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net", "signal"] }
 tracing-subscriber.workspace = true
 zeroize.workspace = true

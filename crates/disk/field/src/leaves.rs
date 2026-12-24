@@ -58,16 +58,6 @@ impl Leaves {
         }
     }
 
-    /// The next leaf of the plot read last, from the first key on.
-    fn leaf(&mut self) -> Option<Leaf> {
-        let (order, first) = (self.order, self.first.as_ref().map(Vec::as_slice));
-        let reached = |(key, _): &Leaf| !order.is_ahead(key, first);
-        match order {
-            Order::Ascending => self.read.find(reached),
-            Order::Descending => self.read.rfind(reached),
-        }
-    }
-
     /// The next plot to read, and the field it is of.
     fn plot(&mut self) -> Option<(&Field, usize)> {
         loop {
@@ -96,7 +86,13 @@ impl Iterator for Leaves {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(leaf) = self.leaf() {
+            let (order, first) = (self.order, self.first.as_ref().map(Vec::as_slice));
+            let reached = |(key, _): &Leaf| !order.is_ahead(key, first);
+            let leaf = match order {
+                Order::Ascending => self.read.find(reached),
+                Order::Descending => self.read.rfind(reached),
+            };
+            if let Some(leaf) = leaf {
                 return Some(Ok(leaf));
             }
             let (field, plot) = self.plot()?;
