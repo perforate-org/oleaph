@@ -39,39 +39,34 @@ await db.write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2]
 cluster.close();
 ```
 
-A namespace has a graph as well, of nodes and labeled edges between them:
+A namespace has a graph as well: nodes with labels and properties, and edges
+between them, each with a label and properties of its own.
 
 ```ts
-import { EdgeLabel, fixed, NodeLabel, Property } from "@oleaph/client";
-
-const PERSON = new NodeLabel(0);
-const FOLLOWS = new EdgeLabel(0);
-const RATED = new EdgeLabel(1, fixed.f32); // edges that carry a float
-const AGE = new Property(0, fixed.u32);
-
 const graph = db.graph;
-const alice = await graph.addNode({ labels: [PERSON] });
-const bob = await graph.addNode({ labels: [PERSON], near: [alice] });
-await graph.addEdge(alice, bob, FOLLOWS);
-await graph.addEdgeWithValue(alice, bob, RATED, 4.5);
-await graph.setProperty(alice, AGE, 31);
-await graph.neighbors(alice, FOLLOWS); // [bob]
+const alice = await graph.addNode({ labels: ["Person"], properties: { name: "Alice", age: 31 } });
+const bob = await graph.addNode({ labels: ["Person"], near: [alice] });
+await graph.setProperties(bob, { name: "Bob", nick: null }); // null takes one away
+await graph.addEdge(alice, bob, "FOLLOWS", { since: 2020 });
 
-// Reads that agree with each other, and a walk of two hops made of them.
+await graph.getNode(alice); // { id: alice, labels: ["Person"], properties: { ... } }
+await graph.neighbors(alice, { label: "FOLLOWS" }); // [bob]
+await graph.edges(bob, { direction: "in" }); // [{ label: "FOLLOWS", from: alice, ... }]
+
+// Two hops from Alice.
+await graph.traverse([alice], [{ label: "FOLLOWS" }, { label: "FOLLOWS" }]);
+
+// Reads that agree with each other.
 const now = graph.snapshot();
-const out = { label: FOLLOWS, direction: "outgoing" } as const;
-await now.follow([alice], [out, out]);
+await Promise.all([now.getNode(alice), now.degree(alice)]);
 ```
 
-A node is a plain number, so a `Set` of nodes works, and `t.nodeId` makes it
-the key of a map: what a program keeps about its nodes.
+A node's id is a plain number, so a `Set` of nodes works, and `t.nodeId` makes
+it the key of a map: what a program keeps about its nodes.
 
-Queries in GQL ask the graph by names, so its labels are given some first:
+Queries in GQL ask the same graph, by the same names:
 
 ```ts
-await graph.nameLabel(PERSON, "Person");
-await graph.nameLabel(FOLLOWS, "FOLLOWS");
-
 const query = "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n";
 const result = await db.gql(query, { a: alice });
 result.rows; // [{ b: { id: bob, ... }, n: 1n }]
@@ -109,9 +104,9 @@ TypeScript programs read each other's.
 
 Keys and values become bytes in TypeScript, and a call hands the native half
 one buffer and takes one back. `../data/js/src/frame.ts` and `driver/src/frame.rs` are the two
-sides of those bytes. The graph's reads and changes cross as they travel
-between nodes, which `ts/graph/wire.ts` and `crates/disk/graph` lay out, and
-the values of queries as `leaph-gql` lays them out (`../data/js/src/query/value.ts`).
+sides of those bytes. What is asked of the graph lies as
+`../data/js/src/query/ask.ts` and `../gql/src/query/statement/frame.rs` say, and the
+values of queries as `leaph-gql` lays them out (`../data/js/src/query/value.ts`).
 
 ```sh
 npm ci --prefix ../data/js && npm ci

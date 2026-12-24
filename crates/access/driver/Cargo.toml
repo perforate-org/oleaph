@@ -12,8 +12,6 @@ categories.workspace = true
 publish = false
 
 [dependencies]
-lara-graph.workspace = true
-leaph-gql.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true

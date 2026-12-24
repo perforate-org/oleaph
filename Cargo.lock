@@ -2785,8 +2785,6 @@ dependencies = [
 name = "oleaph-driver"
 version = "0.0.1"
 dependencies = [
- "lara-graph",
- "leaph-gql",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
