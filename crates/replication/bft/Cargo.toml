@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 blake3.workspace = true
 futures-channel.workspace = true
+lz4_flex.workspace = true
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 # Callers who sign in with Internet Identity need its canister signatures.
