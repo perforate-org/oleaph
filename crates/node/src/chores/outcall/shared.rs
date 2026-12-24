@@ -111,7 +111,10 @@ pub(super) async fn fetch(
 pub(super) struct Bags(BTreeMap<(ShardId, Option<ShardId>), (Arc<BftReplica>, Bag)>);
 
 /// Messages of one shard to carry to another together.
-type Bag = Vec<(Letter, Flight)>;
+type Bag = Vec<Carrying>;
+
+/// A message on its way, with its flight.
+type Carrying = (Letter, Flight);
 
 impl Bags {
     /// Adds `letter`, which an app of `replica`'s shard sent, to those for the
@@ -147,33 +150,68 @@ impl Bags {
 /// the shard of their keys with `client`, and what they came to there back.
 /// Each lands once it did, and the others go again together. When none of
 /// them got there and back, they are carried again on a later look.
-async fn carry(client: Arc<Client<Near, Wall>>, replica: Arc<BftReplica>, mut bag: Bag) {
-    while let Some((first, _)) = bag.first() {
-        let to = (replica.shard().namespace(), first.home().to_vec());
-        let Some((vouched, proof)) = replica.sent(bag.iter().map(|(each, _)| each.id()).collect())
-        else {
-            // Too few members vouch for the height they were sent at yet.
-            return;
-        };
-        // So it is with the others: they land here.
-        bag.retain(|(letter, _)| vouched.contains(&letter.id()));
-        let ids = bag.iter().map(|(letter, _)| letter.message()).collect();
-        let Some(came) = client.deliver((to.0, &to.1), &ids, proof).await else {
-            break;
-        };
-        let shown = came.clone();
-        if replica.hand(ids, came).await.is_err() {
-            break;
-        }
-        let before = bag.len();
-        bag.retain(|(letter, _)| !shown.claims_taken(letter.message()));
-        if bag.len() == before {
-            break;
-        }
-    }
-    if !bag.is_empty() {
+async fn carry(client: Arc<Client<Near, Wall>>, replica: Arc<BftReplica>, bag: Bag) {
+    let (by, from) = (&*client, &*replica);
+    if let Trip::Vain(left) = empty(bag, |bag| trip(by, from, bag)).await {
         tokio::time::sleep(AGAIN).await;
+        drop(left);
     }
+}
+
+/// What a trip with a bag of messages came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Trip<T> {
+    /// Too few members vouch yet for the height they were sent at.
+    Early,
+    /// None of these got there and back.
+    Vain(Vec<T>),
+    /// All but these got there and back, and one at least.
+    Made(Vec<T>),
+}
+
+/// Goes on `trip` after trip, first with `bag` and then with what the last
+/// left, until nothing is left or one was not made: what the last came to.
+async fn empty<T, F>(bag: Vec<T>, mut trip: impl FnMut(Vec<T>) -> F) -> Trip<T>
+where
+    F: Future<Output = Trip<T>>,
+{
+    let mut last = trip(bag).await;
+    while let Trip::Made(left) = last {
+        if left.is_empty() {
+            return Trip::Made(left);
+        }
+        last = trip(left).await;
+    }
+    last
+}
+
+/// Carries the messages of `bag` once, as [`carry`] says.
+async fn trip(client: &Client<Near, Wall>, replica: &BftReplica, mut bag: Bag) -> Trip<Carrying> {
+    let Some((first, _)) = bag.first() else {
+        return Trip::Vain(bag);
+    };
+    let (namespace, home) = (replica.shard().namespace(), first.home().to_vec());
+    let Some((vouched, proof)) = replica.sent(bag.iter().map(|(each, _)| each.id()).collect())
+    else {
+        return Trip::Early;
+    };
+    // So it is with the others: they land here.
+    bag.retain(|(letter, _)| vouched.contains(&letter.id()));
+    let ids = bag.iter().map(|(letter, _)| letter.message()).collect();
+    let Some(came) = client.deliver((namespace, &home), &ids, proof).await else {
+        return Trip::Vain(bag);
+    };
+    let shown = came.clone();
+    if replica.hand(ids, came).await.is_err() {
+        return Trip::Vain(bag);
+    }
+    let landed: Bag = bag
+        .extract_if(.., |(letter, _)| shown.claims_taken(letter.message()))
+        .collect();
+    if landed.is_empty() {
+        return Trip::Vain(bag);
+    }
+    Trip::Made(bag)
 }
 
 /// Runs `handler`, which an app of a shard of `namespace` has take an answer or
@@ -205,6 +243,7 @@ fn plain(response: Response) -> Response {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::future::ready;
     use std::num::NonZeroUsize;
 
     use oleaph_bft::{Due, Turn};
@@ -214,7 +253,27 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted};
 
-    use super::{AGAIN, HOLDS, Late, RARELY, STEP, holds, pause, plain};
+    use super::{AGAIN, HOLDS, Late, RARELY, STEP, Trip, empty, holds, pause, plain};
+
+    #[tokio::test]
+    async fn a_bag_goes_again_with_what_did_not_get_there() {
+        let mut carried = Vec::new();
+        let two = |bag: Vec<u8>| {
+            let left = bag.get(2..).unwrap_or_default().to_vec();
+            carried.push(bag);
+            ready(Trip::Made(left))
+        };
+        assert_eq!(empty(vec![1, 2, 3], two).await, Trip::Made(Vec::new()));
+        assert_eq!(carried, [vec![1, 2, 3], vec![3]]);
+    }
+
+    #[tokio::test]
+    async fn a_bag_that_was_not_carried_does_not_go_again_at_once() {
+        let vain = |bag| ready(Trip::Vain(bag));
+        assert_eq!(empty(vec![1, 2], vain).await, Trip::Vain(vec![1, 2]));
+        let early = |_: Vec<u8>| ready(Trip::Early);
+        assert_eq!(empty(vec![1, 2], early).await, Trip::Early);
+    }
 
     #[test]
     fn a_handler_that_met_another_call_runs_again_soon() {

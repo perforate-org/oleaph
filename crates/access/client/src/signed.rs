@@ -429,22 +429,56 @@ async fn brought<H: Host>(
     claim: &Claim,
     (ids, proof): (&BTreeSet<MessageId>, &[u8]),
 ) -> Result<Option<Certified>, Astray> {
-    let every = |shown: &Certified| ids.iter().all(|id| shown.claims_taken(*id));
-    if let Some(known) = replica.certify(claim).filter(every) {
+    let every = Awaited::Each(ids.clone());
+    let known = replica.certify(claim);
+    if let Some(known) = known.filter(|shown| every.is_among(|id| shown.claims_taken(id))) {
         return Ok(Some(known));
     }
     let carried = replica.carry(proof.to_vec()).await;
-    let took = replica.took(ids);
-    if !took.is_empty() {
-        let shows = |shown: &Certified| took.iter().all(|id| shown.claims_taken(*id));
-        return Ok(once(replica, claim, shows).await);
-    }
-    match carried {
-        Ok(()) => {
-            let any = |shown: &Certified| ids.iter().any(|id| shown.claims_taken(*id));
-            Ok(once(replica, claim, any).await)
+    let Some(awaited) = Awaited::of(ids, carried, replica.took(ids))? else {
+        return Ok(None);
+    };
+    let shows = |shown: &Certified| awaited.is_among(|id| shown.claims_taken(id));
+    Ok(once(replica, claim, shows).await)
+}
+
+/// The messages that a proof is to show what they came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Awaited {
+    /// Every one of these.
+    Each(BTreeSet<MessageId>),
+    /// One of these at least.
+    Any(BTreeSet<MessageId>),
+}
+
+impl Awaited {
+    /// Which of the messages `ids` to wait for, once bringing them
+    /// `carried` so and the shard `took` some of them: `None` when nothing is
+    /// to come of any.
+    ///
+    /// # Errors
+    ///
+    /// As [`brought`].
+    fn of(
+        ids: &BTreeSet<MessageId>,
+        carried: Result<(), Error>,
+        took: BTreeSet<MessageId>,
+    ) -> Result<Option<Self>, Astray> {
+        if took.is_empty() {
+            return match carried {
+                Ok(()) => Ok(Some(Self::Any(ids.clone()))),
+                Err(why) => Astray::of(why).map_or(Ok(None), Err),
+            };
         }
-        Err(why) => Astray::of(why).map_or(Ok(None), Err),
+        Ok(Some(Self::Each(took)))
+    }
+
+    /// Whether they are among those that `came` to something.
+    fn is_among(&self, came: impl Fn(MessageId) -> bool) -> bool {
+        match self {
+            Self::Each(ids) => ids.iter().all(|id| came(*id)),
+            Self::Any(ids) => ids.iter().any(|id| came(*id)),
+        }
     }
 }
 
@@ -554,11 +588,12 @@ mod tests {
     use oleaph_bft::{Grounds, Order, Time};
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Command, Deadline, Outcome, Unsettled, Version, WriteBatch};
+    use oleaph_storage::{Command, Deadline, MessageId, Outcome, Unsettled, Version, WriteBatch};
 
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
-    use super::{Astray, Error, Signer, patience, settled};
+    use super::{Astray, Awaited, Error, Signer, patience, settled};
     use crate::remote::{AsOf, Call, Reply, Status};
 
     fn key(seed: u8) -> SigningKey {
@@ -573,6 +608,48 @@ mod tests {
         };
         assert_eq!(Astray::of(misrouted), Some(Astray(held)));
         assert_eq!(Astray::of(Error::Failed("no proof".into())), None);
+    }
+
+    fn messages(ids: &[u8]) -> BTreeSet<MessageId> {
+        ids.iter().map(|id| MessageId::new([*id; 20])).collect()
+    }
+
+    #[test]
+    fn a_member_waits_for_the_messages_its_shard_took_and_no_others() {
+        let ids = messages(&[1, 2, 3]);
+        let failed = || Err(Error::Failed("another brought them".into()));
+        let held = Shard::first();
+        let astray = || {
+            Err(Error::Misrouted {
+                shard: Box::new(held.clone()),
+            })
+        };
+        for carried in [Ok(()), failed(), astray()] {
+            let awaited = Awaited::of(&ids, carried, messages(&[1, 3]));
+            assert_eq!(awaited, Ok(Some(Awaited::Each(messages(&[1, 3])))));
+        }
+        let none = BTreeSet::new;
+        assert_eq!(
+            Awaited::of(&ids, Ok(()), none()),
+            Ok(Some(Awaited::Any(ids.clone()))),
+            "for the first that comes to something"
+        );
+        assert_eq!(Awaited::of(&ids, failed(), none()), Ok(None));
+        assert_eq!(Awaited::of(&ids, astray(), none()), Err(Astray(held)));
+    }
+
+    #[test]
+    fn a_proof_shows_each_message_awaited_or_any() {
+        let came = |ids: &[u8]| {
+            let came = messages(ids);
+            move |id| came.contains(&id)
+        };
+        let each = Awaited::Each(messages(&[1, 2]));
+        assert!(each.is_among(came(&[1, 2, 3])));
+        assert!(!each.is_among(came(&[1, 3])));
+        let any = Awaited::Any(messages(&[1, 2]));
+        assert!(any.is_among(came(&[2])));
+        assert!(!any.is_among(came(&[3])));
     }
 
     #[test]
