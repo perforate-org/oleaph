@@ -4,6 +4,7 @@
 //! each part, so whoever has part of the rows can leave the others out.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 
 use leaph_gql_eval::sort_order::{compare_sort_keys, try_sort_by};
 
@@ -56,13 +57,15 @@ impl<'s> Wanted<'s> {
     }
 
     /// How many rows to go on with at first: some may be found in vain
-    /// once there are as many as are wanted.
-    pub(crate) fn at_once(self) -> usize {
-        if let Self::Any(most) = self {
+    /// once there are as many as are wanted. Never none, which would lead
+    /// nowhere.
+    pub(crate) fn at_once(self) -> NonZeroUsize {
+        let rows = if let Self::Any(most) = self {
             most.max(FEW)
         } else {
             usize::MAX
-        }
+        };
+        NonZeroUsize::new(rows).unwrap_or(NonZeroUsize::MIN)
     }
 
     /// Those of `rows` that are wanted.
@@ -180,6 +183,8 @@ mod tests {
 
     use leaph_gql::Value;
 
+    use std::num::NonZeroUsize;
+
     use super::{Kept, Wanted};
     use crate::plan::expr::{Expr, Order};
     use crate::plan::{Repeats, Slot, Step};
@@ -296,9 +301,9 @@ mod tests {
             [1, 2, 3].map(|rows| any.is_met_by(rows)),
             [false, true, true]
         );
-        assert_eq!(any.at_once(), 1024);
-        assert_eq!(Wanted::Any(5000).at_once(), 5000);
-        assert_eq!(Wanted::All.at_once(), usize::MAX);
+        assert_eq!(any.at_once().get(), 1024);
+        assert_eq!(Wanted::Any(5000).at_once().get(), 5000);
+        assert_eq!(Wanted::All.at_once(), NonZeroUsize::MAX);
         let first = [sort(), slice(None, Some(2))];
         assert!(!Wanted::by(&first).is_met_by(3));
     }

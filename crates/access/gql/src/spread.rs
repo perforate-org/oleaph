@@ -206,9 +206,9 @@ impl<G: Parted> Trip<'_, G> {
             let here = advance(&nowhere, self.steps, ahead);
             sorted.add(here.await.map_err(Broken::Unread)?);
             let mut wanting = std::mem::take(&mut sorted.wanting);
-            sorted.wanting = wanting.split_off(at_once.min(wanting.len()));
+            sorted.wanting = wanting.split_off(at_once.get().min(wanting.len()));
             if !wanting.is_empty() {
-                at_once = at_once.saturating_mul(2);
+                at_once = at_once.saturating_add(at_once.get());
                 sorted.add(self.carry(wanting).await?);
             }
             done.add(sorted.done)?;

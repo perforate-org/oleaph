@@ -665,7 +665,15 @@ fn paths_that_meet_go_on_as_one() {
         })
     });
     let links: Vec<_> = links.collect();
-    for (hops, paths) in [(2, 11 * 6_i64.pow(3)), (9, 4 * 6_i64.pow(10))] {
+    // Six hops make just more paths than a query may hold rows: were the
+    // bound broken, a list of the paths of nine would take all the memory
+    // there is before the test could fail.
+    let listed = [(2, true), (6, false)];
+    for (hops, paths) in [
+        (2, 11 * 6_i64.pow(3)),
+        (6, 7 * 6_i64.pow(7)),
+        (9, 4 * 6_i64.pow(10)),
+    ] {
         let path = "-[:R]->()".repeat(hops);
         let held = Held::new(&names, &vec![node.clone(); LONG * WIDE], &links);
         let text = format!("MATCH (:N){path} RETURN count(*) AS n");
@@ -673,8 +681,10 @@ fn paths_that_meet_go_on_as_one() {
         assert_eq!(answer.unwrap().rows(), [[Value::Int64(paths)]]);
         assert!(held.trips() < links.len() * hops, "{}", held.trips());
         // A list would hold them all.
-        let list = format!("MATCH (:N){path} RETURN collect_list(1) AS list");
-        assert_eq!(held.spread(&list, &BTreeMap::new()).is_ok(), hops == 2);
+        if let Some((_, fits)) = listed.iter().find(|(at, _)| *at == hops) {
+            let list = format!("MATCH (:N){path} RETURN collect_list(1) AS list");
+            assert_eq!(held.spread(&list, &BTreeMap::new()).is_ok(), *fits);
+        }
         let path = path.trim_end_matches("()");
         let distinct = format!("MATCH (:N){path}(b) RETURN DISTINCT ELEMENT_ID(b) AS b");
         let ends = held.spread(&distinct, &BTreeMap::new()).unwrap();
