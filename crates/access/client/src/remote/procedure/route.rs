@@ -13,7 +13,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{Access, AppName, Call};
 
-use super::{ROUTED, put_count};
+use crate::remote::{ROUTED, put_count};
 
 /// The tag of [`Routed::Abstained`].
 const ABSTAINED: u8 = 0;
@@ -26,9 +26,9 @@ const NEEDS_INPUT: u8 = 2;
 /// carries.
 const MOST_PARTS: u32 = 64;
 
-/// Reads [`Call::Route`](super::Call::Route) after its tag: the
+/// Reads [`Call::Route`](crate::Call::Route) after its tag: the
 /// question, `bytes(question)`.
-pub(super) fn read_route(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
+pub(in crate::remote) fn read_route(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
     utf8(reader)
 }
 
@@ -45,9 +45,9 @@ pub enum Routed {
 }
 
 impl Routed {
-    /// Writes [`Reply::Routed`](super::Reply::Routed): its tag, then
+    /// Writes [`Reply::Routed`](crate::Reply::Routed): its tag, then
     /// `routed`.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(ROUTED);
         match self {
             Self::Abstained => out.push(ABSTAINED),
@@ -67,7 +67,7 @@ impl Routed {
     }
 
     /// Reads what [`Routed::encode`] wrote after its tag.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             ABSTAINED => Ok(Self::Abstained),
             CALL => {
@@ -233,7 +233,7 @@ pub(super) fn read_all<T>(
 }
 
 /// Length-prefixed bytes that are UTF-8.
-pub(super) fn utf8(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
+pub(in crate::remote) fn utf8(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
     text(reader.bytes()?)
 }
 
@@ -247,8 +247,8 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_storage::Access;
 
-    use super::super::{Call, ROUTE};
     use super::{Asking, Chosen, MOST_PARTS, Routed, read_route};
+    use crate::remote::{Call, ROUTE};
 
     /// What follows the tag `out` starts with.
     fn after_tag(out: &[u8]) -> &[u8] {
