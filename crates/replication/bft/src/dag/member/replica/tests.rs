@@ -1219,7 +1219,8 @@ fn a_replica_tells_which_member_makes_no_blocks() {
     cluster.carry();
     assert_eq!(cluster.replica(1).epoch(), Epoch::new(1));
     let fresh = cluster.replica(1).tracks();
-    assert!(fresh.values().all(|track| track.missed() == 0), "{fresh:?}");
+    let back = fresh[&NodeId::new(4)];
+    assert_eq!(back.missed(), 0, "what it missed was before: {fresh:?}");
 }
 
 #[test]

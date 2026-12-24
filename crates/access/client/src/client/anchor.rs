@@ -168,17 +168,14 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
-    use oleaph_bft::dag::{
-        Applied, Attested, Block, BlockHeader, Certificate as HeaderCertificate, Claims, Origin,
-        Payload, Round,
-    };
+
     use oleaph_bft::{
-        Change, ChangeCertificate, Committee, Consented, Division, Domain, Endorsement, Epoch,
-        Height, Reshaping, Signatures, Succession, Vouchers,
+        Change, Committee, Consented, Division, Domain, Epoch, Reshaping, Signatures, Succession,
+        Vouchers,
     };
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
-    use oleaph_crypto::merkle::Digest;
+
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_meta::global::{Finding, Found, Region, Standing, Step};
     use oleaph_meta::{Assurance, Namespace, NamespaceName, Registry};
@@ -218,33 +215,12 @@ mod tests {
         Change::new(Epoch::new(epoch), Committee::new(keys).unwrap(), peers).unwrap()
     }
 
-    /// How `to` succeeds the epoch before, which `signers` decide in
-    /// `domain`: its members show they went on to it.
+    /// How `to` succeeds the epoch before, which `signers` closed with it
+    /// in `domain`.
     fn succession(domain: Domain, to: Change, signers: &[u64]) -> Succession {
-        let endorsements: Vec<_> = signers
-            .iter()
-            .map(|node| Endorsement::sign(&key(*node), domain, NodeId::new(*node), &to))
-            .collect();
-        let certificate = ChangeCertificate::new(to, endorsements);
-        let next = domain.next(&certificate);
-        let applied = Applied::new(Height::new(1), Digest::new([6; 32]));
-        let none = BTreeSet::new();
-        let entered: Vec<Block> = certificate
-            .committee()
-            .members()
-            .map(|member| {
-                let origin = Origin::new(
-                    member,
-                    certificate.epoch(),
-                    Round::FIRST,
-                    oleaph_bft::Time::ZERO,
-                );
-                let said = Attested::new(applied, applied);
-                let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
-                Block::sign(&key(member.get()), next, header, none.clone())
-            })
-            .collect();
-        Succession::new(certificate, next, HeaderCertificate::of(applied, &entered))
+        let keys: Vec<_> = signers.iter().map(|node| key(*node)).collect();
+        let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
+        Succession::sign(to, domain, signers)
     }
 
     /// The members of the global meta shard: each answers from one
@@ -430,7 +406,7 @@ mod tests {
         let global = client.anchor(GLOBAL).unwrap();
         assert_eq!(
             (global.standing().epoch(), global.vouchers().clone()),
-            (Epoch::new(1), next.vouchers()),
+            (Epoch::new(1), next.follow(&first, Epoch::FIRST).unwrap()),
             "the committee a forger, one down and an honest member led to"
         );
         assert!(
@@ -590,7 +566,7 @@ mod tests {
         assert_eq!(standing.epoch(), Epoch::new(1), "followed on");
         assert_eq!(
             standing.vouchers(),
-            &next.vouchers(),
+            &next.follow(charter().vouchers(), Epoch::FIRST).unwrap(),
             "to the new committee"
         );
 
@@ -840,11 +816,11 @@ mod tests {
 
     #[test]
     fn a_member_that_knows_more_than_one_reply_holds_is_asked_again() {
-        let mut domain = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4])).domain();
+        let mut deciding = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4]));
         let mut chain = Vec::new();
         for epoch in 1..=65 {
-            let next = succession(domain, change(epoch, &[1, 2, 3, 4]), &[1, 2, 3]);
-            domain = next.domain();
+            let next = succession(deciding.domain(), change(epoch, &[1, 2, 3, 4]), &[1, 2, 3]);
+            deciding = next.follow(&deciding, Epoch::new(epoch - 1)).unwrap();
             chain.push(next);
         }
         let members = Members {
