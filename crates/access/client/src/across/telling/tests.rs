@@ -14,7 +14,7 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use crate::across::telling::caught_up;
+use crate::across::telling::{caught_up, caught_up_on};
 use crate::across::{Coordinator, Transacted};
 use crate::direct::Direct;
 use crate::remote::tests::Fake;
@@ -247,6 +247,39 @@ fn a_transaction_begins_on_a_shard_once_it_is_told() {
     assert_eq!(run(), 1);
     let read = read.now_or_never().unwrap();
     assert_eq!(read, (Some(b"new".to_vec()), None));
+}
+
+#[test]
+fn a_page_is_read_from_a_shard_once_it_is_told_of_what_changed_in_it() {
+    let late = Late::new(Runs::Later);
+    assert!(matches!(write(&late), Transacted::Committed(_)));
+    let page = |start: &str, end| {
+        let span = Span::new(start, end).unwrap();
+        let late = Arc::clone(&late);
+        Box::pin(async move {
+            let page = Direct::new(&late).page_of(SPACE, &span).await.unwrap();
+            page.into_parts().0.len()
+        })
+    };
+    let first = page("a", End::Before("b".into())).now_or_never();
+    assert_eq!(first, Some(1), "the first shard is told");
+    let mut second = page("z", End::Unbounded);
+    assert_eq!(second.as_mut().now_or_never(), None, "it waits");
+    assert_eq!(run(), 1);
+    assert_eq!(second.now_or_never(), Some(1));
+}
+
+#[test]
+fn a_shard_is_caught_up_once_it_is_told_of_all() {
+    let late = Late::new(Runs::Later);
+    let changed = Arc::new(Changed::from_iter([b"z".to_vec()]));
+    let owed = late.untold.owe(SECOND, &changed).unwrap();
+    let first = caught_up_on(&late, ShardId::FIRST).now_or_never();
+    assert_eq!(first, Some(()), "another shard");
+    let mut second = Box::pin(caught_up_on(&late, SECOND));
+    assert_eq!(second.as_mut().now_or_never(), None);
+    drop(owed);
+    assert_eq!(second.now_or_never(), Some(()));
 }
 
 /// Whether what `matters` waits while `z` on the second shard is untold.

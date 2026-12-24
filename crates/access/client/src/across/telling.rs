@@ -111,5 +111,10 @@ pub(crate) async fn caught_up(
     }
 }
 
+/// [`caught_up`] for all that changed on `shard`.
+pub(crate) async fn caught_up_on(shards: &impl Shards, shard: ShardId) {
+    caught_up(shards, |on, _| on == shard).await;
+}
+
 #[cfg(test)]
 pub(super) mod tests;

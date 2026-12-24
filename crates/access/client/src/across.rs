@@ -52,7 +52,7 @@ use oleaph_storage::{
 use self::ahead::too_many;
 use self::glance::glance;
 use self::resolve::{clear, decide, decision, grounded, proving};
-use self::telling::{Telling, caught_up};
+use self::telling::{Telling, caught_up, caught_up_on};
 use crate::remote::{Call, Progress, Reply, bounds};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
@@ -899,7 +899,7 @@ impl<S: Shards> Across<'_, S> {
             Entry::Occupied(part) => part.into_mut(),
             Entry::Vacant(vacant) => {
                 if self.waits == Waits::ForAll {
-                    caught_up(shards, |on, _| on == shard).await;
+                    caught_up_on(shards, shard).await;
                 }
                 let (held, read_at) = match shards.call(shard, Call::Begin).await {
                     Some(Reply::Begun { shard, at }) => (shard, at),
