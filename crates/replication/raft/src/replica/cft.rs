@@ -25,6 +25,7 @@ use oleaph_cft::{
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
 };
+use oleaph_crypto::VerifyingKey;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
@@ -811,6 +812,13 @@ impl<C: Config> Replica<C> {
             .members()
             .map(|members| members.everyone())
             .unwrap_or_default()
+    }
+
+    /// Whether its log names `id` a member, committed or not, and its node
+    /// reaches it by `key`.
+    pub(crate) fn lists(&self, id: NodeId, key: &VerifyingKey) -> bool {
+        let member = self.handle.members().is_some_and(|all| all.includes(id));
+        member && self.peer(id).is_some_and(|peer| peer.key() == key)
     }
 
     /// The members of the shard as this replica's log names them, unless

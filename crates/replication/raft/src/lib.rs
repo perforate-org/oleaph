@@ -69,7 +69,7 @@ pub use backup::rewind::{Played, Rewind, Unplayable};
 pub use backup::{Backup, Writing};
 pub use config::{BadSettings, Clock, Config, Drive, Settings, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
-pub use network::rpc::{Card, Message, Refusal, Request, Response};
+pub use network::rpc::{Card, Message, Refusal, Request, Response, Said};
 pub use network::{Connection, Failure, Transport};
 pub use oleaph_cft::{Compaction, Waiting};
 pub use oleaph_consensus::Role;

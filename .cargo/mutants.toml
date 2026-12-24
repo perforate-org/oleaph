@@ -327,6 +327,10 @@ exclude_re = [
     "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
     # So does a trail that says it dropped a height and still holds it.
     "replace Trail::drop_first -> bool with true",
+    # A node that a replica's membership still lists is found without going
+    # through every member of every replica; going through them finds the
+    # same node, slower.
+    "replace match guard self.memberships.lists\\(id, key\\) with false in Roster::identify_again",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

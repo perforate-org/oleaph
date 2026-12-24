@@ -80,6 +80,17 @@ impl Roster {
             .or_else(|| self.clients.contains(key).then_some(Caller::Client))
     }
 
+    /// Who holds `key`, as [`Roster::identify`] tells, which said `last`
+    /// when it was asked before. A node that one replica's membership still
+    /// lists, as nearly every caller is, it finds without going through
+    /// every member of every replica.
+    pub(crate) fn identify_again(&self, last: Caller, key: &VerifyingKey) -> Option<Caller> {
+        match last {
+            Caller::Node(id) if self.memberships.lists(id, key) => Some(last),
+            Caller::Node(_) | Caller::Member(_) | Caller::Client => self.identify(key),
+        }
+    }
+
     /// The node that holds `key`, if it is trusted.
     fn node(&self, key: &VerifyingKey) -> Option<NodeId> {
         let members = self.memberships.nodes();

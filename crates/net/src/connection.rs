@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request};
 use oleaph_meta::{Answer, Ask, Call};
-use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Transport};
+use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Said, Transport};
 use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
 use tokio::time::{Instant, timeout};
@@ -219,11 +219,45 @@ pub struct QuicLink {
     /// configuration for one only when it opens a connection.
     peer: Peer,
     connection: Option<quinn::Connection>,
-    /// The stream it posts Raft messages on, in order, over `connection`.
-    posting: Option<quinn::SendStream>,
+    /// The stream it posts on, in order, over `connection`.
+    posting: Option<Posting>,
     /// When a post last failed on it other than by running out of time:
     /// the peer went away, or turned the stream down.
     broke: Option<Instant>,
+}
+
+/// A stream a link posts on.
+#[derive(Debug)]
+struct Posting {
+    stream: quinn::SendStream,
+    /// What the Raft messages on it said before, and the next leave out.
+    said: Said,
+}
+
+/// Something to post, on the channel it goes out on.
+#[derive(Debug, Clone, Copy)]
+enum Post<'a> {
+    /// A Raft message.
+    Mail(&'a Message),
+    /// The bytes of a message of another channel.
+    Bytes(Channel, &'a [u8]),
+}
+
+impl Post<'_> {
+    const fn channel(self) -> Channel {
+        match self {
+            Self::Mail(_) => Channel::Raft,
+            Self::Bytes(channel, _) => channel,
+        }
+    }
+
+    /// It as the next frame on a stream that said `said` before.
+    fn framed(self, said: &mut Said) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Mail(message) => frame::framed(&message.encode_after(said)?),
+            Self::Bytes(_, bytes) => frame::framed(bytes),
+        }
+    }
 }
 
 impl QuicLink {
@@ -259,45 +293,47 @@ impl QuicLink {
             .map_err(io::Error::other)
     }
 
-    /// Writes `message` to the stream it posts on, opening one on
-    /// `channel` first.
-    async fn write_posted(&mut self, channel: Channel, message: &[u8]) -> io::Result<()> {
-        let frame = frame::framed(message)?;
+    /// Writes `post` to the stream it posts on, opening one on its
+    /// channel first.
+    async fn write_posted(&mut self, post: Post<'_>) -> io::Result<()> {
         if self.posting.is_none() {
             let connection = self.connection().await?;
             let mut opened = connection.open_uni().await.map_err(io::Error::other)?;
             opened
-                .write_all(&[channel.tag()])
+                .write_all(&[post.channel().tag()])
                 .await
                 .map_err(io::Error::other)?;
-            self.posting = Some(opened);
+            self.posting = Some(Posting {
+                stream: opened,
+                said: Said::default(),
+            });
         }
         let posting = self
             .posting
             .as_mut()
             .ok_or_else(|| io::Error::other("no stream to post on"))?;
-        posting.write_all(&frame).await.map_err(io::Error::other)
+        let frame = post.framed(&mut posting.said)?;
+        posting
+            .stream
+            .write_all(&frame)
+            .await
+            .map_err(io::Error::other)
     }
 
-    /// Writes `message` after those posted on `channel` before it, within
-    /// `deadline`. One it could not write in time breaks the stream, and
-    /// the connection with it: the next opens new ones, as a peer may have
-    /// gone away or come back. One that failed otherwise does too, but
-    /// those posted within [`REDIAL`] after it are lost, as the network
-    /// may lose them. A link posts on one channel only.
-    async fn posted(
-        &mut self,
-        channel: Channel,
-        message: &[u8],
-        deadline: Duration,
-    ) -> io::Result<()> {
+    /// Writes `post` after those posted before it, within `deadline`. One
+    /// it could not write in time breaks the stream, and the connection
+    /// with it: the next opens new ones, as a peer may have gone away or
+    /// come back. One that failed otherwise does too, but those posted
+    /// within [`REDIAL`] after it are lost, as the network may lose them. A
+    /// link posts on one channel only.
+    async fn posted(&mut self, post: Post<'_>, deadline: Duration) -> io::Result<()> {
         // A peer that turned the last stream down, as one that does not
         // know this node yet does, would turn the next down too: the link
         // does not shake hands again for every message, only once a while.
         if self.posting.is_none() && resting(self.broke.map(|broke| broke.elapsed())) {
             return Err(io::Error::from(io::ErrorKind::NotConnected));
         }
-        let written = timeout(deadline, self.write_posted(channel, message)).await;
+        let written = timeout(deadline, self.write_posted(post)).await;
         match written {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
@@ -320,13 +356,15 @@ impl QuicLink {
         published: &[u8],
         deadline: Duration,
     ) -> io::Result<()> {
-        self.posted(Channel::Publish, published, deadline).await
+        self.posted(Post::Bytes(Channel::Publish, published), deadline)
+            .await
     }
 
     /// Writes a BFT frame after those before it, within `deadline`.
     #[cfg(feature = "bft")]
     pub(crate) async fn post_bft(&mut self, frame: &[u8], deadline: Duration) -> io::Result<()> {
-        self.posted(Channel::Bft, frame, deadline).await
+        self.posted(Post::Bytes(Channel::Bft, frame), deadline)
+            .await
     }
 
     /// Sends `request` on `channel` and reads the answer within
@@ -365,10 +403,7 @@ impl Connection for QuicLink {
     /// breaks the stream, and the connection with it: the next opens new
     /// ones, as a peer may have gone away or come back.
     async fn post(&mut self, message: Message, deadline: Duration) {
-        let Ok(bytes) = message.encode() else {
-            return;
-        };
-        let _broken = self.posted(Channel::Raft, &bytes, deadline).await;
+        let _broken = self.posted(Post::Mail(&message), deadline).await;
     }
 }
 
