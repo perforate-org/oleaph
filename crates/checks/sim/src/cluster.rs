@@ -1355,7 +1355,6 @@ impl Cluster {
         let Ok(Some(replica)) = store.replica(shard) else {
             return Err(Retry::To(self.next_up(id)));
         };
-        let splits = matches!(op, Op::Split { .. });
         let result = match op {
             Op::Write(_, batch) => replica.write(batch).await.map(drop),
             Op::Split { at, right } => match store.split(shard, &at, right).await {
@@ -1388,10 +1387,6 @@ impl Cluster {
             // A write that conflicts with a transaction across shards, or
             // a split while one holds locks, is refused, not lost.
             Err(Error::NotCaughtUp { .. } | Error::Storage(_) | Error::Locked) => {
-                Ok(Outcome::Rejected)
-            }
-            Err(Error::Misrouted { .. }) if splits => {
-                self.learn().await;
                 Ok(Outcome::Rejected)
             }
             Err(Error::Misrouted { .. }) => Err(Retry::Reroute),
