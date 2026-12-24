@@ -507,7 +507,7 @@ fn an_archive_gives_back_the_moments_within_the_millisecond_of_a_base() {
             let one = value(&backup, ShardId::FIRST, "b");
             assert_eq!(one, Some(b"one".to_vec()), "{to}");
         }
-        let trimmed = Trim::of(archive.clone()).before(kept, SystemTime::now());
+        let trimmed = Trim::of(archive.clone()).before(kept, SystemTime::UNIX_EPOCH);
         assert_eq!(trimmed.unwrap().bases, 0, "the first serves it still");
         assert!(archive.rewind(kept).is_ok());
         for store in stores {
