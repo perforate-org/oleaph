@@ -46,7 +46,7 @@ use crate::command::script::scout::{Missing, Scout, Settling, put_len};
 use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, Part, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
-use crate::group::{Slot, holds_partition};
+use crate::group::{Slot, holds_partition, holds_reached};
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{NamespaceId, Spans};
 use crate::version::Version;
@@ -309,7 +309,7 @@ impl Claim {
             return Ok(None);
         };
         let all = self.keys();
-        let reaches = drawn.reached().all(|vgp| holds_partition(&all, vgp));
+        let reaches = holds_reached(&all, drawn);
         if !self.read.lies_in(&all) || !writes.fits(&all) || !reaches || !left.fits(&all) {
             return Ok(None);
         }

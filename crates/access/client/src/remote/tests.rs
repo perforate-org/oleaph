@@ -471,6 +471,7 @@ fn look() -> impl Strategy<Value = Look> {
         )
             .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most)),
         bytes().prop_map(Look::Value),
+        any::<u16>().prop_map(|vgp| Look::Start(oleaph_graph::Vgp::new(vgp))),
     ]
 }
 
@@ -487,6 +488,15 @@ fn sight() -> impl Strategy<Value = Sight> {
             )
         }),
         proptest::option::of(bytes()).prop_map(Sight::Value),
+        (any::<u64>(), any::<u64>()).prop_map(|(epoch, at)| Sight::Start {
+            shard: Shard::new(
+                NamespaceId::DEFAULT,
+                ShardId::new(2),
+                Span::new("a", End::Unbounded).unwrap(),
+                Epoch::new(epoch),
+            ),
+            at: Version::new(at),
+        }),
     ]
 }
 
@@ -558,24 +568,39 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
         let value = |key: &str| Look::Value(key.into());
         Call::AsOf(AsOf::new(
             moment,
-            vec![value("k"), list(0, 9), value("none")],
+            vec![
+                value("k"),
+                list(0, 9),
+                Look::Start(oleaph_graph::Vgp::new(7)),
+            ],
         ))
     };
-    let found = |value: Option<&str>, listed| {
+    let found = |value: Option<&str>, listed, at| {
         Reply::AsOf(vec![
             Sight::Value(value.map(Into::into)),
             Sight::Vertices(listed),
-            Sight::Value(None),
+            Sight::Start {
+                shard: Shard::whole(NamespaceId::DEFAULT, ShardId::new(5)),
+                at: Version::new(at),
+            },
         ])
     };
-    assert_eq!(ask(&replica, looks(9)), found(None, vec![]), "before both");
+    assert_eq!(
+        ask(&replica, looks(9)),
+        found(None, vec![], 0),
+        "before both"
+    );
     let vertices = vec![vertex(7, 0)];
-    assert_eq!(ask(&replica, looks(15)), found(Some("v"), vertices.clone()));
-    assert_eq!(ask(&replica, looks(25)), found(Some("w"), vertices));
+    assert_eq!(
+        ask(&replica, looks(15)),
+        found(Some("v"), vertices.clone(), 2)
+    );
+    assert_eq!(ask(&replica, looks(25)), found(Some("w"), vertices, 3));
     let half = Fake::new(Route::Here);
     half.tick(20);
     let alone = |look| Call::AsOf(AsOf::new(Deadline::new(10), vec![look]));
-    for unheld in [Look::Value("z".into()), list(0, 9)] {
+    let start = Look::Start(oleaph_graph::Vgp::new(9));
+    for unheld in [Look::Value("z".into()), list(0, 9), start] {
         assert_eq!(
             ask(&half, alone(unheld)),
             Reply::Misrouted(left()),

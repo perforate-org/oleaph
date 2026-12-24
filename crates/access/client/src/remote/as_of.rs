@@ -5,16 +5,19 @@
 //! ```text
 //! as-of     = u64(moment) count u32 look*
 //! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
+//!           | 5 u16(vgp)
 //! found     = count u32 sight*
 //! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
+//!           | 5 shard u64(version)
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
 
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, roster};
-use oleaph_storage::{Deadline, Unsettled};
+use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, Vgp};
+use oleaph_shard::Shard;
+use oleaph_storage::{Deadline, Unsettled, Version};
 
 use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
 
@@ -22,6 +25,7 @@ const VERTEX: u8 = 1;
 const VERTICES: u8 = 2;
 const VALUE: u8 = 3;
 const ROWS: u8 = 4;
+const START: u8 = 5;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
@@ -40,6 +44,9 @@ pub enum Look {
     /// The bytes are of a [`Fragment`](oleaph_gql::Fragment) whose rows all
     /// want partitions that the shard holds.
     Rows(Vec<u8>),
+    /// Of where a transaction starts that read the shard, which holds this
+    /// partition, as of the moment: a [`Sight::Start`].
+    Start(Vgp),
 }
 
 /// What a [`Look`] finds.
@@ -55,6 +62,14 @@ pub enum Sight {
     /// Where the rows came to: the bytes of a
     /// [`Carried`](oleaph_gql::Carried).
     Rows(Vec<u8>),
+    /// The shard, and the last version of which all was read: what was
+    /// read stands if nothing past that wrote it.
+    Start {
+        /// The shard as it is now.
+        shard: Shard,
+        /// The version.
+        at: Version,
+    },
 }
 
 impl Look {
@@ -76,6 +91,10 @@ impl Look {
                 out.push(ROWS);
                 put_bytes(out, fragment)?;
             }
+            Self::Start(vgp) => {
+                out.push(START);
+                out.extend_from_slice(&vgp.get().to_le_bytes());
+            }
         }
         Ok(())
     }
@@ -86,6 +105,7 @@ impl Look {
             VERTICES => Ok(Self::Vertices(Roster::decode(reader)?)),
             VALUE => Ok(Self::Value(reader.bytes()?.to_vec())),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
+            START => Ok(Self::Start(Vgp::new(reader.read()?))),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -100,7 +120,7 @@ impl Sight {
             }
             Self::Vertices(page) => {
                 out.push(VERTICES);
-                roster::encode_page(page, out).map_err(io::Error::other)
+                oleaph_graph::found::encode_page(page, out).map_err(io::Error::other)
             }
             Self::Value(value) => {
                 out.push(VALUE);
@@ -110,15 +130,25 @@ impl Sight {
                 out.push(ROWS);
                 put_bytes(out, carried)
             }
+            Self::Start { shard, at } => {
+                out.push(START);
+                shard.encode(out)?;
+                out.extend_from_slice(&at.get().to_le_bytes());
+                Ok(())
+            }
         }
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             VERTEX => Ok(Self::Vertex(oleaph_graph::found::decode(reader)?)),
-            VERTICES => Ok(Self::Vertices(roster::decode_page(reader)?)),
+            VERTICES => Ok(Self::Vertices(oleaph_graph::found::decode_page(reader)?)),
             VALUE => Ok(Self::Value(read_value(reader)?)),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
+            START => Ok(Self::Start {
+                shard: Shard::decode(reader)?,
+                at: Version::new(reader.read()?),
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }

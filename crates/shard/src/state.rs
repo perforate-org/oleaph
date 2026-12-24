@@ -631,11 +631,12 @@ impl<M: Keys> ShardStateOn<M> {
             .chain(beyond)
             .filter_map(|vgp| Slot::new(vgp.get()))
             .find_map(|slot| self.kv.shuts(&slot.start()));
-        shut.or_else(|| {
-            let changes = EdgeIntents::of(change);
-            let changes = changes.or_else(|| removal.map(EdgeIntents::from))?;
-            self.kv.blocks_edges(&changes)
-        })
+        shut.or_else(|| self.kv.blocks_addition(change))
+            .or_else(|| {
+                let changes = EdgeIntents::of(change);
+                let changes = changes.or_else(|| removal.map(EdgeIntents::from))?;
+                self.kv.blocks_edges(&changes)
+            })
     }
 
     /// The parts prepared here that add vertices.

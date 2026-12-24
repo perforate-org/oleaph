@@ -10,7 +10,7 @@ use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_field::{Bounds, Fields};
-use oleaph_graph::EdgeIntents;
+use oleaph_graph::{Change, EdgeIntents};
 use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
@@ -893,6 +893,14 @@ impl<M: Keys> KvStateOn<M> {
     #[must_use]
     pub fn blocks_edges(&self, edges: &EdgeIntents) -> Option<Abort> {
         self.locks.holds_edges(edges)
+    }
+
+    /// The abort of `addition`, of a vertex to the shard's graph, that would
+    /// add to a list that a part prepared here read
+    /// ([`EdgeIntents::listed_before`]).
+    #[must_use]
+    pub fn blocks_addition(&self, addition: &Change) -> Option<Abort> {
+        self.locks.holds_lists(addition)
     }
 
     /// Whether `prepare` is one the state would look at anew: it neither

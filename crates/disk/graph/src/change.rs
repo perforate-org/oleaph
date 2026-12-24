@@ -4,6 +4,7 @@
 pub(crate) mod intents;
 pub(crate) mod own;
 pub(crate) mod place;
+pub(crate) mod seen;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
@@ -119,6 +120,22 @@ impl Change {
         let ends = self.intent().into_iter().flat_map(|edge| edge.vgps());
         let places = place.into_iter().flat_map(|place| place.vgps());
         places.chain(ends)
+    }
+
+    /// The labels of the vertex it adds, if it adds one.
+    #[must_use]
+    pub(crate) fn newcomer(&self) -> Option<&[NodeLabel]> {
+        match self {
+            Self::AddNode { labels, .. } | Self::PlaceNode { labels, .. } => Some(labels),
+            Self::SetProperty { .. }
+            | Self::RemoveProperty { .. }
+            | Self::AddNodeLabel { .. }
+            | Self::RemoveNodeLabel { .. }
+            | Self::RemoveNode(_)
+            | Self::AddEdge(_)
+            | Self::AddEdgeWithValue { .. }
+            | Self::RemoveEdge(_) => None,
+        }
     }
 
     /// What it means to do to an edge, on a shard that holds both ends;

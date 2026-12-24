@@ -4,9 +4,9 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, Vgp};
-use oleaph_shard::Reading;
+use oleaph_shard::{Reading, Shard};
 use oleaph_storage::group::{holds_partition, holds_partitions};
-use oleaph_storage::{Deadline, Keys, Unsettled};
+use oleaph_storage::{Deadline, Keys, Unsettled, Version};
 
 /// Why a shard cannot tell what it held.
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +39,16 @@ impl<'s, M: Keys> Part<'s, M> {
     /// What `state` was at `moment`.
     pub(super) const fn new(state: Reading<'s, M>, moment: Deadline) -> Self {
         Self { state, moment }
+    }
+
+    /// The shard as it is now.
+    pub(super) const fn shard(&self) -> &Shard {
+        self.state.shard()
+    }
+
+    /// The last version of which the moment sees all.
+    pub(super) fn version(&self) -> Result<Version, Unread<M::Error>> {
+        Ok(self.state.kv().as_of(self.moment)?.at())
     }
 
     /// Whether the shard holds partition `vgp`.

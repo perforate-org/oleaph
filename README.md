@@ -90,8 +90,8 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/access/driver` | 他の言語のドライバが共有する部品(`oleaph-driver`): クラスタへの参加から KV・グラフ・GQL の呼び出しまでを、バイト列を受けてバイト列で答える形にまとめる。失敗の種類の名前もここで決める |
 | `crates/access/napi` | TypeScript のドライバ `@oleaph/client`(Node.js): `oleaph-driver` を Node-API で呼ぶ。キーと値の並びは TypeScript 側(`crates/access/data/js` の `@oleaph/data`)が決めるので、境界を越えるのはバイト列だけ |
 | `crates/access/python` | Python のドライバ `oleaph`(asyncio): `oleaph-driver` を PyO3 で呼ぶ。終わった呼び出しの答えは、イベントループのスレッドがまとめて受け取る |
-| `crates/access/gql` | GQL の解析から答えまで(`oleaph-gql`)。構文解析と計画は [leaph](https://github.com/perforate-org/leaph) に任せ、計画をグラフの上で 1 段ずつ動かす。グラフの読み方は trait `Graph` で受け取るので、シャードにもクライアントにも依存しない。読むだけで、書き込み・最短路・式の中の問い合わせ・辺のプロパティはまだ断る。名前と番号の対応 `Catalog` もここにある。配る番号は 32768 以上で、一度付いた番号は変わらない |
-| `crates/access/query` | 名前空間への問い合わせ(`oleaph-query`)。`Queries::gql` は、どのシャードにあるグラフにも、1 つの時点の答えを返す。`Catalog` は名前空間の中の 1 つのキーにある(`Catalogs`)。型つきグラフの番号にも後から名前を付けられる |
+| `crates/access/gql` | GQL の解析から答えまで(`oleaph-gql`)。構文解析と計画は [leaph](https://github.com/perforate-org/leaph) に任せ、計画をグラフの上で 1 段ずつ動かす。グラフの読み方は trait `Graph` で受け取るので、シャードにもクライアントにも依存しない。グラフを変える問い合わせは、元のグラフの上に変更を重ねて実行し、最後に何を変えるかを言うだけで、確定は呼び手がする。`MERGE`・最短路・式の中の問い合わせ・辺のプロパティはまだ断る。名前と番号の対応 `Catalog` もここにある。配る番号は 32768 以上で、一度付いた番号は変わらない |
+| `crates/access/query` | 名前空間への問い合わせ(`oleaph-query`)。`Queries::gql` は、どのシャードにあるグラフにも、1 つの時点の答えを返し、変更は、読んだものが確定のときにも同じなら全部のシャードで一度に確定する。`Catalog` は名前空間の中の 1 つのキーにある(`Catalogs`)。型つきグラフの番号にも後から名前を付けられる |
 | `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
 | `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ |
@@ -380,7 +380,7 @@ HTTP(outcall)と publish はまだできない。
 
 ノードは `--http <addr> --http-gql <名前空間>` で、その名前空間のグラフへの GQL の問い合わせに HTTP で答える。
 `--http-gql` は名前空間ごとに 1 回ずつ書く。問い合わせはグラフの全部を読めて、だれが聞いたかは確かめないので、
-書かなければ 403 で断る。値は `parameters` に分けて渡し、問い合わせの中では `$` を付けて呼ぶ。
+書かなければ 403 で断る。グラフを変える問い合わせ(`INSERT`・`SET`・`DELETE` など)は、開いていても 400 で断る。値は `parameters` に分けて渡し、問い合わせの中では `$` を付けて呼ぶ。
 
 ```sh
 curl -X POST 'http://127.0.0.1:8080/default/_gql' \

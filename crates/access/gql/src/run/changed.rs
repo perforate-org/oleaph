@@ -42,6 +42,18 @@ pub struct Changes {
     pub unlinked: Vec<Ends>,
 }
 
+impl Changes {
+    /// Whether there are none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.added.is_empty()
+            && self.rewritten.is_empty()
+            && self.removed.is_empty()
+            && self.linked.is_empty()
+            && self.unlinked.is_empty()
+    }
+}
+
 /// A vertex that a query adds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -249,4 +261,56 @@ fn ascending(labels: &[NodeLabel]) -> Vec<NodeLabel> {
     let mut labels = labels.to_vec();
     labels.sort_unstable();
     labels
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::EdgeLabel;
+    use oleaph_data::Record;
+    use oleaph_graph::Ends;
+
+    use super::{Added, Changes, Rewritten, new_vertex};
+
+    #[test]
+    fn there_are_changes_as_soon_as_there_is_one_of_any_kind() {
+        let vertex = new_vertex(0).unwrap();
+        let ends = Ends::new(vertex, EdgeLabel::new(1), vertex);
+        let none = Changes::default;
+        assert!(none().is_empty());
+        let added = Added {
+            vertex,
+            labels: Vec::new(),
+            record: Record::default(),
+        };
+        let rewritten = Rewritten {
+            vertex,
+            labels: None,
+            record: None,
+        };
+        let some = [
+            Changes {
+                added: vec![added],
+                ..none()
+            },
+            Changes {
+                rewritten: vec![rewritten],
+                ..none()
+            },
+            Changes {
+                removed: vec![vertex],
+                ..none()
+            },
+            Changes {
+                linked: vec![ends],
+                ..none()
+            },
+            Changes {
+                unlinked: vec![ends],
+                ..none()
+            },
+        ];
+        for changes in some {
+            assert!(!changes.is_empty(), "{changes:?}");
+        }
+    }
 }
