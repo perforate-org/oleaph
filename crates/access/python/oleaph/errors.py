@@ -1,11 +1,16 @@
 """What goes wrong between a client and its cluster.
 
 Every call that fails raises an :class:`OleaphError`, of the class here that
-says how: ``except errors.Taken`` is an insert that found its key taken.
+says how: ``except errors.AlreadyExistsError`` is an insert that found its key
+holding a value.
 ``oleaph-driver``'s ``Code`` lists the same.
 """
 
 from typing import ClassVar
+
+
+class DecodeError(ValueError):
+    """Bytes that do not read as the key or the value a map says they are."""
 
 
 class OleaphError(Exception):
@@ -14,140 +19,128 @@ class OleaphError(Exception):
     code: ClassVar[str]
 
 
-class Invalid(OleaphError):
+class InvalidArgumentError(OleaphError):
     """What was asked for makes no sense.
 
     An address or a name that does not read, a charter that leads nowhere, or
     a query that is not valid or not supported.
     """
 
-    code = "invalid"
+    code = "invalid-argument"
 
 
-class Closed(OleaphError):
+class ClosedError(OleaphError):
     """The client was closed."""
 
     code = "closed"
 
 
-class Io(OleaphError):
+class IoError(OleaphError):
     """A file could not be read or written, or no socket opened."""
 
     code = "io"
 
 
-class Unanswered(OleaphError):
+class UnavailableError(OleaphError):
     """No node, or no leader of the shard, answered in time: nothing was written."""
 
-    code = "unanswered"
+    code = "unavailable"
 
 
-class NoNamespace(OleaphError):
+class NamespaceNotFoundError(OleaphError):
     """The cluster has no such namespace."""
 
-    code = "no-namespace"
+    code = "namespace-not-found"
 
 
-class Unanchored(OleaphError):
+class MissingCharterError(OleaphError):
     """The namespace is Byzantine fault tolerant, and no charter given leads to it."""
 
-    code = "unanchored"
+    code = "missing-charter"
 
 
-class Taken(OleaphError):
+class AlreadyExistsError(OleaphError):
     """An insert found its key taken, or a label its name or its number."""
 
-    code = "taken"
+    code = "already-exists"
 
 
-class NotAnInteger(OleaphError):
+class NotAnIntegerError(OleaphError):
     """A counter does not hold an integer."""
 
     code = "not-an-integer"
 
 
-class Overflow(OleaphError):
-    """A sum would not fit in 64 bits."""
+class OutOfRangeError(OleaphError):
+    """A sum would leave its bounds, or not fit in 64 bits."""
 
-    code = "overflow"
-
-
-class OutOfBounds(OleaphError):
-    """A sum would leave its bounds."""
-
-    code = "out-of-bounds"
+    code = "out-of-range"
 
 
-class Outdated(OleaphError):
-    """What was read changed before the write came."""
+class ConflictError(OleaphError):
+    """Another write came first, every time it was tried."""
 
-    code = "outdated"
-
-
-class Contended(OleaphError):
-    """Other writes came first, every time it was tried."""
-
-    code = "contended"
+    code = "conflict"
 
 
-class Scattered(OleaphError):
+class CrossShardError(OleaphError):
     """The keys lie on several shards, and must lie on one."""
 
-    code = "scattered"
+    code = "cross-shard"
 
 
-class NoNode(OleaphError):
+class NodeNotFoundError(OleaphError):
     """A node of the graph is not there."""
 
-    code = "no-node"
+    code = "node-not-found"
 
 
-class Mistyped(OleaphError):
+class TypeMismatchError(OleaphError):
     """A property, the edges of a label or a query's answer hold another type."""
 
-    code = "mistyped"
+    code = "type-mismatch"
 
 
-class Full(OleaphError):
+class LimitExceededError(OleaphError):
     """The part of the graph a node lies in, or the node, holds no more."""
 
-    code = "full"
+    code = "limit-exceeded"
 
 
-class Unsettled(OleaphError):
+class SnapshotExpiredError(OleaphError):
     """A shard forgot what it held at a snapshot's moment: a new one may do."""
 
-    code = "unsettled"
+    code = "snapshot-expired"
 
 
-class Faulted(OleaphError):
+class QueryFailedError(OleaphError):
     """A query failed over the values it found, or came to too many rows."""
 
-    code = "faulted"
+    code = "query-failed"
 
 
-class Uncertain(OleaphError):
+class UnknownResultError(OleaphError):
     """The write may or may not have applied: read before writing it again."""
 
-    code = "uncertain"
+    code = "unknown-result"
 
 
-class Unheard(OleaphError):
+class ResultLostError(OleaphError):
     """The query's changes are made, and its answer was lost: do not run it again."""
 
-    code = "unheard"
+    code = "result-lost"
 
 
-class Refused(OleaphError):
+class RejectedError(OleaphError):
     """The shard refused, as it does a client that may not write."""
 
-    code = "refused"
+    code = "rejected"
 
 
-class Failed(OleaphError):
+class InternalError(OleaphError):
     """The shard failed, or answered what it should not."""
 
-    code = "failed"
+    code = "internal"
 
 
 _BY_CODE = {kind.code: kind for kind in OleaphError.__subclasses__()}
@@ -155,4 +148,4 @@ _BY_CODE = {kind.code: kind for kind in OleaphError.__subclasses__()}
 
 def failure(code: str, message: str) -> OleaphError:
     """The error of kind ``code``: what the native side raises."""
-    return _BY_CODE.get(code, Failed)(message)
+    return _BY_CODE.get(code, InternalError)(message)

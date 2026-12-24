@@ -83,7 +83,7 @@ export function counted<T>(
 export function expect(read: Reader, tag: number): Reader {
   const said = read.byte();
   if (said !== tag) {
-    throw new OleaphError("failed", `answered as ${said}, not ${tag}`);
+    throw new OleaphError("internal", `answered as ${said}, not ${tag}`);
   }
   return read;
 }
@@ -119,5 +119,5 @@ export function maybe<V>(read: Reader, type: Fixed<V>, as: Spelling): V | undefi
 
 /** What an edge carries is of another type than its label says, or nothing. */
 export function mistyped(): OleaphError {
-  return new OleaphError("mistyped", "its values there are of another type");
+  return new OleaphError("type-mismatch", "its values there are of another type");
 }

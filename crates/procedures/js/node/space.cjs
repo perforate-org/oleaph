@@ -2,9 +2,9 @@
 // app's space, a record by path.
 "use strict";
 
-const { Map, db, keys, values } = require("../src/index.ts");
+const { db, defineMap, t } = require("../src/index.ts");
 
-const FILES = Map.named("oleaph.fs", keys.text, values.bytes);
+const FILES = defineMap("oleaph.fs", t.text, t.bytes);
 
 /** At most this many records lie under a directory that is listed. */
 const MOST_LISTED = 100_000;
@@ -18,13 +18,13 @@ module.exports = {
   },
   /** Removes the record at `at`. */
   remove: (at) => {
-    db.remove(FILES, at);
+    db.delete(FILES, at);
   },
   /** The records under the directory `at` (which ends in `/`), deep. */
   under: (at) =>
     db.range(
       FILES,
-      { from: { key: at, inclusive: false }, to: { key: `${at.slice(0, -1)}0`, inclusive: false } },
+      { gt: at, lt: `${at.slice(0, -1)}0` },
       MOST_LISTED,
     ),
   /** Whether `error` is the host's refusal to write in a read-only call. */

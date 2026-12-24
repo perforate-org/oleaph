@@ -32,8 +32,8 @@ export function unsorted(bytes: Iterable<number>, shape: Shape): bigint {
 }
 
 /** `value` as a big integer, if it is an integer. */
-export function whole(value: number): bigint {
-  if (!Number.isInteger(value)) {
+export function whole(value: number | bigint): bigint {
+  if (typeof value !== "bigint" && !Number.isInteger(value)) {
     throw new RangeError(`${value} is no integer`);
   }
   return BigInt(value);

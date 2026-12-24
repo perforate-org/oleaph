@@ -63,7 +63,7 @@ impl Tcp {
 }
 
 impl Link for Tcp {
-    fn send(&mut self, to: NodeId, mail: &Mail) {
+    fn send(&mut self, to: NodeId, mail: Mail) {
         let mut frame = std::mem::take(&mut self.frame);
         frame.clear();
         mail.encode(&mut frame).unwrap();

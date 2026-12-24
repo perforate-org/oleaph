@@ -13,10 +13,9 @@ use crate::failure::Failure;
 
 /// The tags of [`Act`]s.
 const PUT: u8 = 0;
-const REMOVE: u8 = 1;
+const DELETE: u8 = 1;
 const INSERT: u8 = 2;
 const ADD: u8 = 3;
-const ADD_WITHIN: u8 = 4;
 
 /// What says whether a value follows, or a failure.
 const NONE: u8 = 0;
@@ -30,10 +29,9 @@ pub type Answer = Result<Option<Vec<u8>>, Failure>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Act {
     Put { key: Raw, value: Vec<u8> },
-    Remove { key: Raw },
+    Delete { key: Raw },
     Insert { key: Raw, value: Vec<u8> },
-    Add { key: Raw, by: i64 },
-    AddWithin { key: Raw, by: i64, within: Bounds },
+    Add { key: Raw, by: i64, within: Bounds },
 }
 
 impl Act {
@@ -45,20 +43,16 @@ impl Act {
                 key,
                 value: reader.bytes()?.to_vec(),
             },
-            REMOVE => Self::Remove { key },
+            DELETE => Self::Delete { key },
             INSERT => Self::Insert {
                 key,
                 value: reader.bytes()?.to_vec(),
             },
-            ADD => Self::Add {
-                key,
-                by: signed(reader)?,
-            },
-            ADD_WITHIN => {
+            ADD => {
                 let by = signed(reader)?;
                 let (least, most) = (signed(reader)?, signed(reader)?);
                 let within = Bounds::new(least, most).ok_or(DecodeError::Invalid)?;
-                Self::AddWithin { key, by, within }
+                Self::Add { key, by, within }
             }
             other => return Err(DecodeError::Tag(other)),
         })
@@ -88,37 +82,61 @@ pub(crate) fn span(start: &[u8], end: Option<&[u8]>) -> Option<Span> {
     Span::new(start, end)
 }
 
-/// The puts and removes `frame` holds, on `namespace`.
+/// The writes a frame holds, by what may apply them.
+#[derive(Debug)]
+pub(crate) enum Writes {
+    /// Puts and deletes alone: their keys may lie on any shards.
+    Plain(Batch),
+    /// Some has a condition, which the one shard that holds all the keys
+    /// checks.
+    Guarded(Guarded),
+}
+
+/// The writes `frame` holds, on `namespace`.
 ///
 /// # Errors
 ///
-/// When the frame does not read, or holds a write with a condition.
-pub(crate) fn batch(namespace: NamespaceId, frame: &[u8]) -> Result<Batch, DecodeError> {
+/// When the frame does not read.
+pub(crate) fn writes(namespace: NamespaceId, frame: &[u8]) -> Result<Writes, DecodeError> {
     let map = whole(namespace);
-    acts(frame).try_fold(Batch::new(), |batch, act| match act? {
-        Act::Put { key, value } => Ok(batch.put(&map, &key, &value)),
-        Act::Remove { key } => Ok(batch.remove(&map, &key)),
-        Act::Insert { .. } | Act::Add { .. } | Act::AddWithin { .. } => Err(DecodeError::Invalid),
-    })
+    let acts: Vec<Act> = acts(frame).collect::<Result<_, _>>()?;
+    let plain = acts.iter().try_fold(Batch::new(), |batch, act| match act {
+        Act::Put { key, value } => Some(batch.put(&map, key, value)),
+        Act::Delete { key } => Some(batch.remove(&map, key)),
+        Act::Insert { .. } | Act::Add { .. } => None,
+    });
+    Ok(plain.map_or_else(
+        || Writes::Guarded(together(namespace, &acts)),
+        Writes::Plain,
+    ))
 }
 
-/// The writes `frame` holds, on `namespace`, to run as one.
+/// The writes `frame` holds, on `namespace`, for one shard to apply
+/// whether or not they have conditions.
 ///
 /// # Errors
 ///
 /// When the frame does not read.
 pub(crate) fn guarded(namespace: NamespaceId, frame: &[u8]) -> Result<Guarded, DecodeError> {
+    let acts: Vec<Act> = acts(frame).collect::<Result<_, _>>()?;
+    Ok(together(namespace, &acts))
+}
+
+/// `acts`, on `namespace`, to run as one.
+fn together(namespace: NamespaceId, acts: &[Act]) -> Guarded {
     let map = whole(namespace);
     let counters: Map<Raw, i64> = Map::whole(namespace);
-    acts(frame).try_fold(Guarded::new(), |guarded, act| {
-        Ok(match act? {
-            Act::Put { key, value } => guarded.put(&map, &key, &value),
-            Act::Remove { key } => guarded.remove(&map, &key),
-            Act::Insert { key, value } => guarded.insert(&map, &key, &value),
-            Act::Add { key, by } => guarded.add(&counters, &key, by),
-            Act::AddWithin { key, by, within } => guarded.add_within(&counters, &key, by, within),
-        })
+    acts.iter().fold(Guarded::new(), |guarded, act| match act {
+        Act::Put { key, value } => guarded.put(&map, key, value),
+        Act::Delete { key } => guarded.remove(&map, key),
+        Act::Insert { key, value } => guarded.insert(&map, key, value),
+        Act::Add { key, by, within } => guarded.add_within(&counters, key, *by, *within),
     })
+}
+
+/// What the adds of some writes came to, in order.
+pub(crate) fn sums(sums: &[i64]) -> Vec<u8> {
+    sums.iter().flat_map(|sum| sum.to_le_bytes()).collect()
 }
 
 /// `held`, or nothing: a byte that says which, then its bytes.
@@ -221,7 +239,10 @@ mod tests {
     use proptest::prelude::{Strategy, any, prop_oneof, proptest};
     use proptest::prop_assert_eq;
 
-    use super::{Act, acts, batch, entries, guarded, keys, page, put_answer, span, values, whole};
+    use super::{
+        Act, Writes, acts, entries, guarded, keys, page, put_answer, span, sums, values, whole,
+        writes,
+    };
     use crate::failure::{Code, Failure};
 
     const HERE: NamespaceId = NamespaceId::DEFAULT;
@@ -250,10 +271,10 @@ mod tests {
         (Act::Put { key, value }, bytes)
     }
 
-    fn remove(key: &[u8]) -> Laid {
+    fn delete(key: &[u8]) -> Laid {
         let key = Raw::new(key);
         let bytes = lay(1, &key, &[]);
-        (Act::Remove { key }, bytes)
+        (Act::Delete { key }, bytes)
     }
 
     fn insert(key: &[u8], value: &[u8]) -> Laid {
@@ -263,18 +284,12 @@ mod tests {
         (Act::Insert { key, value }, bytes)
     }
 
-    fn add(key: &[u8], by: i64) -> Laid {
-        let key = Raw::new(key);
-        let bytes = lay(3, &key, &by.to_le_bytes());
-        (Act::Add { key, by }, bytes)
-    }
-
-    fn add_within(key: &[u8], by: i64, [least, most]: [i64; 2]) -> Laid {
+    fn add(key: &[u8], by: i64, [least, most]: [i64; 2]) -> Laid {
         let key = Raw::new(key);
         let numbers = [by, least, most].map(i64::to_le_bytes).concat();
-        let bytes = lay(4, &key, &numbers);
+        let bytes = lay(3, &key, &numbers);
         let within = Bounds::new(least, most).unwrap();
-        (Act::AddWithin { key, by, within }, bytes)
+        (Act::Add { key, by, within }, bytes)
     }
 
     fn some_bytes() -> impl Strategy<Value = Vec<u8>> {
@@ -285,11 +300,13 @@ mod tests {
         let number = any::<i64>();
         prop_oneof![
             (some_bytes(), some_bytes()).prop_map(|(key, value)| put(&key, &value)),
-            some_bytes().prop_map(|key| remove(&key)),
+            some_bytes().prop_map(|key| delete(&key)),
             (some_bytes(), some_bytes()).prop_map(|(key, value)| insert(&key, &value)),
-            (some_bytes(), number).prop_map(|(key, by)| add(&key, by)),
-            (some_bytes(), number, any::<[i64; 2]>())
-                .prop_map(|(key, by, [a, b])| { add_within(&key, by, [a.min(b), a.max(b)]) }),
+            (some_bytes(), number, any::<[i64; 2]>()).prop_map(|(key, by, [a, b])| add(
+                &key,
+                by,
+                [a.min(b), a.max(b)]
+            )),
         ]
     }
 
@@ -319,61 +336,68 @@ mod tests {
         }
     }
 
-    /// Writes a shard checks something for.
-    fn conditional() -> [Laid; 3] {
-        [
-            insert(b"c", b"2"),
-            add(b"c", 3),
-            add_within(b"c", 4, [0, 9]),
-        ]
-    }
-
     #[test]
-    fn a_batch_holds_the_puts_and_removes_of_its_frame() {
-        let frame = [put(b"a", b"1").1, remove(b"b").1].concat();
+    fn puts_and_deletes_alone_may_lie_on_any_shards() {
+        let frame = [put(b"a", b"1").1, delete(b"b").1].concat();
         let map = whole(HERE);
         let expected = Batch::new()
             .put(&map, &Raw::new("a"), &b"1".to_vec())
             .remove(&map, &Raw::new("b"));
-        let read = batch(HERE, &frame).unwrap();
+        let read = writes(HERE, &frame).unwrap();
+        let expected = Writes::Plain(expected);
         assert_eq!(format!("{read:?}"), format!("{expected:?}"));
-        for (act, laid) in conditional() {
-            let refused = batch(HERE, &laid).unwrap_err();
-            assert_eq!(refused, DecodeError::Invalid, "{act:?}");
-        }
     }
 
     #[test]
-    fn a_guarded_batch_holds_every_write_of_its_frame() {
-        let writes = [put(b"a", b"1"), remove(b"b")];
-        let laid = writes.into_iter().chain(conditional());
-        let frame: Vec<u8> = laid.flat_map(|(_, bytes)| bytes).collect();
+    fn a_condition_has_one_shard_apply_every_write() {
+        let plain = || [put(b"a", b"1").1, delete(b"b").1].concat();
         let (map, key) = (whole(HERE), Raw::new("c"));
         let counters: Map<Raw, i64> = Map::whole(HERE);
-        let expected = Guarded::new()
-            .put(&map, &Raw::new("a"), &b"1".to_vec())
-            .remove(&map, &Raw::new("b"))
-            .insert(&map, &key, &b"2".to_vec())
-            .add(&counters, &key, 3)
-            .add_within(&counters, &key, 4, Bounds::new(0, 9).unwrap());
-        let read = guarded(HERE, &frame).unwrap();
-        assert_eq!(format!("{read:?}"), format!("{expected:?}"));
+        let expected = || {
+            Guarded::new()
+                .put(&map, &Raw::new("a"), &b"1".to_vec())
+                .remove(&map, &Raw::new("b"))
+        };
+        let within = Bounds::new(0, 9).unwrap();
+        for (laid, whole) in [
+            (
+                insert(b"c", b"2").1,
+                expected().insert(&map, &key, &b"2".to_vec()),
+            ),
+            (
+                add(b"c", 4, [0, 9]).1,
+                expected().add_within(&counters, &key, 4, within),
+            ),
+        ] {
+            let read = writes(HERE, &[plain(), laid].concat()).unwrap();
+            let whole = Writes::Guarded(whole);
+            assert_eq!(format!("{read:?}"), format!("{whole:?}"));
+        }
+        let read = guarded(HERE, &plain()).unwrap();
+        assert_eq!(format!("{read:?}"), format!("{:?}", expected()));
     }
 
     #[test]
     fn a_write_that_means_nothing_is_refused() {
         let backwards = [
-            &[4, 0, 0, 0, 0][..],
+            &[3, 0, 0, 0, 0][..],
             &1_i64.to_le_bytes(),
             &2_i64.to_le_bytes(),
             &1_i64.to_le_bytes(),
         ]
         .concat();
-        let refused = guarded(HERE, &backwards).unwrap_err();
+        let refused = writes(HERE, &backwards).unwrap_err();
         assert_eq!(refused, DecodeError::Invalid, "bounds the wrong way round");
         let unknown = guarded(HERE, &[9, 0, 0, 0, 0]).unwrap_err();
         assert_eq!(unknown, DecodeError::Tag(9), "no such write");
-        assert!(guarded(HERE, &[0, 1]).is_err(), "cut short");
+        assert!(writes(HERE, &[0, 1]).is_err(), "cut short");
+    }
+
+    #[test]
+    fn sums_lie_one_after_another() {
+        assert_eq!(sums(&[]), Vec::<u8>::new(), "none");
+        let laid = [&1_i64.to_le_bytes()[..], &(-2_i64).to_le_bytes()].concat();
+        assert_eq!(sums(&[1, -2]), laid, "in order");
     }
 
     #[test]

@@ -7,9 +7,10 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request};
+use oleaph_codec::DecodeError;
 use oleaph_crypto::{NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
-use oleaph_raft::{Message, NodeId, Peer, Refusal, Response};
+use oleaph_raft::{Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{NamespaceId, ShardId};
 use quinn::crypto::rustls::QuicServerConfig;
 
@@ -345,6 +346,7 @@ async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Ser
                     connection: connection.clone(),
                     roster: Arc::clone(&roster),
                     key: key.clone(),
+                    caller,
                 };
                 drop(tokio::spawn(posted(posting, recv, serving.clone())));
             }
@@ -365,6 +367,16 @@ struct Posting {
     connection: quinn::Connection,
     roster: Arc<Roster>,
     key: VerifyingKey,
+    /// Whom the key identified last.
+    caller: Caller,
+}
+
+impl Posting {
+    /// Whom its key identifies now, if anyone.
+    fn identify(&mut self) -> Option<Caller> {
+        self.caller = self.roster.identify_again(self.caller, &self.key)?;
+        Some(self.caller)
+    }
 }
 
 fn cut_off(connection: &quinn::Connection) {
@@ -394,13 +406,16 @@ async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving)
 /// replica refuses is dropped, as the network may drop one. A message
 /// that does not decode, or claims another sender, ends the stream: the
 /// rest of it cannot be trusted either.
-async fn mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+async fn mail(mut posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+    let mut said = Said::default();
     while let Ok(Some(message)) = frame::next(&mut recv).await {
-        match posting.roster.identify(&posting.key) {
+        match posting.identify() {
             Some(Caller::Node(sender)) => {
-                if let Response::Refused(Refusal::Malformed | Refusal::Forged) =
-                    handled(sender, &message, &serving.inbox)
-                {
+                if let Response::Refused(Refusal::Malformed | Refusal::Forged) = handled(
+                    sender,
+                    Message::decode_after(&message, &mut said),
+                    &serving.inbox,
+                ) {
                     return;
                 }
             }
@@ -417,9 +432,9 @@ async fn mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
 /// has room for it: until then it waits with the sender, whose stream
 /// stops.
 #[cfg(feature = "bft")]
-async fn committee_mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+async fn committee_mail(mut posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     while let Ok(Some(length)) = frame::coming(&mut recv, Share::BYTES).await {
-        let sender = match posting.roster.identify(&posting.key) {
+        let sender = match posting.identify() {
             Some(Caller::Node(sender) | Caller::Member(sender)) => sender,
             Some(Caller::Client) => return,
             None => return cut_off(&posting.connection),
@@ -437,9 +452,9 @@ async fn committee_mail(posting: Posting, mut recv: quinn::RecvStream, serving: 
 /// Hands the messages a node publishes on `recv` to whoever hears them
 /// here, for as long as it stays a member. One that does not decode ends
 /// the stream.
-async fn heard(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+async fn heard(mut posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     while let Ok(Some(published)) = frame::next(&mut recv).await {
-        let Some(caller) = posting.roster.identify(&posting.key) else {
+        let Some(caller) = posting.identify() else {
             return cut_off(&posting.connection);
         };
         let Some((plane, channel, message)) = publish::decode(&published) else {
@@ -502,12 +517,12 @@ async fn stream(
 /// Delivers the Raft message `bytes` from `sender` to its replica, and
 /// encodes the response.
 fn raft(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
-    handled(sender, bytes, inbox).encode()
+    handled(sender, Message::decode(bytes), inbox).encode()
 }
 
 /// What becomes of the Raft message `bytes` from `sender`.
-fn handled(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Response {
-    match Message::decode(bytes) {
+fn handled(sender: NodeId, message: Result<Message, DecodeError>, inbox: &Inbox) -> Response {
+    match message {
         Ok(message) if message.sender() == sender => inbox.handle(message),
         Ok(_) => Response::Refused(Refusal::Forged),
         Err(_) => Response::Refused(Refusal::Malformed),

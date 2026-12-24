@@ -16,6 +16,7 @@ use oleaph_crypto::Principal;
 use oleaph_storage::{Call, Collect, Command, Deadline, Encoded, FieldedState, Hand};
 
 pub(crate) use self::credence::Credence;
+pub use self::proofs::Proofs;
 use super::terms::Terms;
 use crate::committee::Passing;
 
@@ -25,6 +26,8 @@ mod credence;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod grounds;
+mod proofs;
+pub(crate) mod shared;
 pub(crate) mod writers;
 
 /// How long past the deadline of its transaction a decision is kept, in
@@ -55,6 +58,22 @@ pub trait Rules: fmt::Debug + Send + Sync {
         sender: Principal,
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>>;
+
+    /// What `command`, which came with `proofs` of what other shards hold,
+    /// does to `kv`: whoever signed it, since the proofs speak for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Rules::read`], and always for rules that take no proofs, which
+    /// do not say otherwise.
+    fn shown(
+        &self,
+        _kv: &FieldedState,
+        _proofs: &Proofs<'_>,
+        _command: &[u8],
+    ) -> Result<Command, Undone<Disallowed>> {
+        Err(Disallowed::new("the shard's rules take no proofs").into())
+    }
 }
 
 /// Why a shard's rules do not allow a command.
@@ -130,12 +149,13 @@ impl Asker {
 impl Commands {
     /// What `command`, which `asker` signed, does to `kv` at `now`,
     /// where only what `passing` lets moves keys between shards, and
-    /// `credence` tells whose word on a call's caller to take.
+    /// `credence` tells whose word on a call's caller to take. The `proofs`
+    /// that came with it are for the shard's rules, if it has any.
     pub(crate) fn read(
         &self,
         (kv, passing, credence): (&FieldedState, Option<Passing<'_>>, Credence<'_>),
         (asker, now): (Asker, Deadline),
-        command: Vec<u8>,
+        (command, proofs): (Vec<u8>, &Proofs<'_>),
     ) -> Result<Command, Unread> {
         match self {
             Self::KeyValue => Encoded::decode(command)
@@ -156,9 +176,12 @@ impl Commands {
                     }
                     .map_err(Unread::Disallowed)
                 }),
-            Self::Ruled(rules) => rules
-                .read(kv, asker.principal(), &command)
-                .map_err(Unread::from),
+            Self::Ruled(rules) => if proofs.is_empty() {
+                rules.read(kv, asker.principal(), &command)
+            } else {
+                rules.shown(kv, proofs, &command)
+            }
+            .map_err(Unread::from),
         }
     }
 }
@@ -231,7 +254,10 @@ mod tests {
         TxnId, Version, Way, Whole, WriteBatch, Writers,
     };
 
-    use super::{Asker, Commands, Credence, DECISIONS_KEPT, Unread};
+    use oleaph_shard::ShardId;
+
+    use super::grounds::Grounds;
+    use super::{Asker, Commands, Credence, DECISIONS_KEPT, Proofs, Unread};
     use crate::replica::terms::{Setting, Terms};
 
     fn sender() -> Principal {
@@ -256,7 +282,10 @@ mod tests {
                 Credence::new(&Trust::keys_only(), None),
             ),
             signed,
-            bytes,
+            (
+                bytes,
+                &Proofs::new((ShardId::new(1), terms), &Grounds::default()),
+            ),
         ) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");
