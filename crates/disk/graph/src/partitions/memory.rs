@@ -1,6 +1,7 @@
 //! A graph's bytes in memory, in pages that copies share until one of
 //! them writes.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use lara_graph::memory::{GrowFailed, Memory, PAGE_SIZE};
@@ -94,6 +95,31 @@ impl SharedMemory {
         }
     }
 
+    /// The page number and the bounds within it of `offset..offset + len`,
+    /// if that lies on one page, as most of what a graph reads does.
+    #[inline]
+    fn within(offset: u64, len: usize) -> Option<(usize, Range<usize>)> {
+        let page = usize::try_from(offset.div_euclid(PAGE_LEN)).ok()?;
+        let start = usize::try_from(offset.rem_euclid(PAGE_LEN)).ok()?;
+        let end = start.checked_add(len).filter(|end| *end <= PAGE)?;
+        Some((page, start..end))
+    }
+
+    /// Writes `bytes` at `bounds` of page `page`, if it holds one. Zeros
+    /// change nothing on the page of zeros, as when a page never written is
+    /// read back from a chunk.
+    fn put(&mut self, page: usize, bounds: Range<usize>, bytes: &[u8]) {
+        let Some(page) = self.pages.get_mut(page) else {
+            return;
+        };
+        if Arc::ptr_eq(page, &self.zeros) && bytes.iter().all(|byte| *byte == 0) {
+            return;
+        }
+        if let Some(to) = Arc::make_mut(page).get_mut(bounds) {
+            to.copy_from_slice(bytes);
+        }
+    }
+
     /// The pages `offset..offset + len` spans, as page number, the offset
     /// within it and the length within it, in order.
     pub(crate) fn spans(offset: u64, len: usize) -> impl Iterator<Item = (usize, usize, usize)> {
@@ -168,6 +194,10 @@ impl Memory for SharedMemory {
     }
 
     fn read(&self, offset: u64, buf: &mut [u8]) {
+        if let Some(from) = self.slice(offset, buf.len()) {
+            buf.copy_from_slice(from);
+            return;
+        }
         let mut done = 0_usize;
         for (page, within, len) in Self::spans(offset, buf.len()) {
             let from = self
@@ -183,33 +213,24 @@ impl Memory for SharedMemory {
     }
 
     fn write(&mut self, offset: u64, buf: &[u8]) {
-        let mut done = 0_usize;
-        for (page, within, len) in Self::spans(offset, buf.len()) {
-            let from = buf.get(done..done.saturating_add(len));
-            // Zeros change nothing on the page of zeros, as when a page
-            // never written is read back from a chunk.
-            let to = self
-                .pages
-                .get_mut(page)
-                .filter(|page| {
-                    !Arc::ptr_eq(page, &self.zeros)
-                        || from.is_some_and(|from| from.iter().any(|byte| *byte != 0))
-                })
-                .and_then(|page| Arc::make_mut(page).get_mut(within..within.saturating_add(len)));
-            if let (Some(from), Some(to)) = (from, to) {
-                to.copy_from_slice(from);
-            }
-            done = done.saturating_add(len);
+        if let Some((page, bounds)) = Self::within(offset, buf.len()) {
+            self.put(page, bounds, buf);
+            return;
+        }
+        let mut rest = buf;
+        for (page, start, len) in Self::spans(offset, buf.len()) {
+            let Some((here, after)) = rest.split_at_checked(len) else {
+                return;
+            };
+            self.put(page, start..start.saturating_add(len), here);
+            rest = after;
         }
     }
 
+    #[inline]
     fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
-        let mut spans = Self::spans(offset, len);
-        let (page, within, here) = spans.next()?;
-        if spans.next().is_some() {
-            return None;
-        }
-        self.pages.get(page)?.get(within..within.checked_add(here)?)
+        let (page, bounds) = Self::within(offset, len)?;
+        self.pages.get(page)?.get(bounds)
     }
 }
 

@@ -1,5 +1,5 @@
-//! A read of a vertex, from its partition's graph alone: what a replica
-//! runs on its own pages, and a client on those it is shown.
+//! A read of a vertex, from its partition's graph: what a replica runs on
+//! its own pages, and a client on those it is shown.
 
 use std::ops::ControlFlow;
 
@@ -8,8 +8,9 @@ use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, Graph, NodeId};
 
 use super::edges::Joined;
+use super::ghosts::View;
 use super::removal::Side;
-use super::{Error, GHOST, contents, edges, is_vertex, neighbors_in, resolve};
+use super::{Error, GHOST, contents, edges, is_vertex, neighbors_in};
 use crate::id::{Ends, GlobalVertexId, Vgp, number};
 use crate::partitions::roster::Roster;
 use crate::read::found::Found;
@@ -44,27 +45,28 @@ impl From<Error> for Unread {
     }
 }
 
-/// Runs `read` in `graph`, that of its vertex's partition, where `ghost` is
+/// Runs `read` in `view`, that of its vertex's partition, where `ghost` is
 /// that of the vertex it names in another.
 pub(crate) fn read_in<M: Memory>(
-    graph: &Graph<M>,
+    view: View<'_, M>,
     read: &GraphRead,
     ghost: Ghost,
 ) -> Result<Found, Unread> {
+    let graph = view.graph();
     Ok(match read {
         GraphRead::Neighbors(of) => {
             let (vertex, label) = (of.vertex(), of.label());
-            Found::Neighbors(neighbors_in(graph, vertex, label, of.direction())?)
+            Found::Neighbors(neighbors_in(view, vertex, label, of.direction())?)
         }
-        GraphRead::Edges(of) => Found::Edges(edges_in(graph, of)?),
+        GraphRead::Edges(of) => Found::Edges(edges_in(view, of)?),
         GraphRead::Degree(of) => Found::Degree(degree_in(graph, of)?),
-        GraphRead::Between(ends) => Found::Between(between(graph, *ends, ghost)?),
+        GraphRead::Between(ends) => Found::Between(between(view, *ends, ghost)?),
         GraphRead::Property(vertex, property) => {
             Found::Property(contents::property_of(graph, *vertex, *property)?)
         }
         GraphRead::Incident(vertex, most) => {
             let most = usize::try_from(*most).unwrap_or(usize::MAX);
-            Found::Incident(incident(graph, *vertex, most)?)
+            Found::Incident(incident(view, *vertex, most)?)
         }
         GraphRead::Labels(vertex) => Found::Labels(contents::node_labels(graph, *vertex)?),
         GraphRead::Room(_) => Found::Room {
@@ -123,16 +125,16 @@ pub(super) fn grown<M: Memory>(graph: &Graph<M>) -> u64 {
     pages.saturating_mul(PAGE_SIZE)
 }
 
-/// What [`Partitions::edges_directed`] reads, from the graph alone.
+/// What [`Partitions::edges_directed`] reads.
 pub(super) fn edges_in<M: Memory>(
-    graph: &Graph<M>,
+    view: View<'_, M>,
     of: &Neighbors,
 ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Error> {
     let vertex = of.vertex();
-    is_vertex(graph, vertex)?;
-    edges::directed(graph, vertex.node(), of.label(), of.direction())
+    is_vertex(view.graph(), vertex)?;
+    edges::directed(view.graph(), vertex.node(), of.label(), of.direction())
         .into_iter()
-        .map(|(node, value)| Ok((resolve(graph, vertex.vgp(), node)?, value)))
+        .map(|(node, value)| Ok((view.vertex(vertex.vgp(), node)?, value)))
         .collect()
 }
 
@@ -142,13 +144,14 @@ pub(super) fn degree_in<M: Memory>(graph: &Graph<M>, of: &Neighbors) -> Result<u
     Ok(graph.degree(of.vertex().node(), of.label(), of.direction()))
 }
 
-/// Some of the edges of `vertex` in `graph`, its partition's: `most` of
+/// Some of the edges of `vertex` in `view`, its partition's: `most` of
 /// them, or all it has, each once.
 fn incident<M: Memory>(
-    graph: &Graph<M>,
+    view: View<'_, M>,
     vertex: GlobalVertexId,
     most: usize,
 ) -> Result<Vec<Ends>, Error> {
+    let graph = view.graph();
     is_vertex(graph, vertex)?;
     let node = vertex.node();
     let mut found = Vec::new();
@@ -157,7 +160,7 @@ fn incident<M: Memory>(
         while found.len() < most
             && let Some((other, _)) = edges.next_edge()
         {
-            let side = Side::new(label, direction, resolve(graph, vertex.vgp(), other)?);
+            let side = Side::new(label, direction, view.vertex(vertex.vgp(), other)?);
             // A loop is one edge, though its vertex has both ends.
             found.extend(side.is_first(vertex).then(|| side.ends(vertex)));
         }
@@ -165,13 +168,14 @@ fn incident<M: Memory>(
     Ok(found)
 }
 
-/// What [`Partitions::edges_between`] reads, from the graph and `ghost`, that
+/// What [`Partitions::edges_between`] reads, from `view` and `ghost`, that
 /// of the vertex the edges enter if it is of another partition.
 fn between<M: Memory>(
-    graph: &Graph<M>,
+    view: View<'_, M>,
     ends: Ends,
     ghost: Ghost,
 ) -> Result<Vec<Option<EdgeValue>>, Unread> {
+    let graph = view.graph();
     let (from, to) = (ends.from(), ends.to());
     is_vertex(graph, from)?;
     let node = match ghost {
@@ -184,7 +188,7 @@ fn between<M: Memory>(
             // A vertex has one ghost in a partition, so its edges are all of
             // those there are. A node that is not there is not it either:
             // that says nothing of the edges.
-            if resolve(graph, from.vgp(), node) != Ok(to) {
+            if view.vertex(from.vgp(), node) != Ok(to) {
                 return Err(Unread::NotGhost(node));
             }
             node
@@ -192,7 +196,7 @@ fn between<M: Memory>(
         Ghost::Absent => return Ok(Vec::new()),
         Ghost::Unknown => {
             let leaving = Neighbors::new(from, ends.label(), Direction::Outgoing);
-            let edges = edges_in(graph, &leaving)?.into_iter();
+            let edges = edges_in(view, &leaving)?.into_iter();
             let between = edges.filter(|(other, _)| *other == to);
             let mut values: Vec<_> = between.map(|(_, value)| value).collect();
             values.sort_unstable();
