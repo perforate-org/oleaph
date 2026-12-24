@@ -34,6 +34,8 @@ struct Pair {
     told: Mutex<String>,
     /// The commands sent, with the shard of each.
     sent: Mutex<Vec<(ShardId, Command)>>,
+    /// The shards sent a part to prepare with proofs.
+    shown: Mutex<Vec<ShardId>>,
     /// The shard the client believes to hold the keys, before it learns the
     /// shards afresh: the shard that does, unless set.
     moved: Mutex<Option<Shard>>,
@@ -76,6 +78,7 @@ impl Pair {
             late: Mutex::new(None),
             told: Mutex::new("ok".to_owned()),
             sent: Mutex::new(Vec::new()),
+            shown: Mutex::new(Vec::new()),
             moved: Mutex::new(None),
             rehearsals: Mutex::new(0),
             next: Mutex::new(0),
@@ -185,6 +188,12 @@ impl Shards for Pair {
                     assert_eq!(self.run_call(&late), Ok(replied(&self.told.lock())));
                 }
                 answer(replica, Call::Propose(command)).await
+            }
+            Call::Grounded(command, proofs) => {
+                if matches!(*command, Command::Ahead(_)) {
+                    self.shown.lock().push(shard);
+                }
+                answer(replica, Call::Grounded(command, proofs)).await
             }
             other @ (Call::Begin | _) => answer(replica, other).await,
         })
@@ -544,7 +553,15 @@ fn a_message_delivered_twice_at_once_is_taken_once() {
 /// once, and is awaited no longer.
 #[test]
 fn a_handler_runs_across_shards_once() {
-    for assurance in [Assurance::Cft, Assurance::Bft] {
+    let [first, second] = [ShardId::FIRST, ShardId::new(2)];
+    // Only the first knows a timer fired: a committee does not take the
+    // client's word for it, and is shown that the first prepared its part. A
+    // crash fault tolerant shard takes the client's word for what it wrote.
+    let kept = [
+        (Assurance::Cft, vec![], vec![]),
+        (Assurance::Bft, vec![first], vec![second]),
+    ];
+    for (assurance, told, shown) in kept {
         let pair = Pair::halved(HALF, assurance);
         assert_eq!(pair.run("both", &["b", "y"]), Ok(replied("ok")));
         assert_eq!(pair.awaiting(), [1, 0], "with the handler's first key");
@@ -554,7 +571,10 @@ fn a_handler_runs_across_shards_once() {
         });
         let (id, sent) = outbox.now_or_never().unwrap().unwrap().remove(0);
         let handler = oleaph_storage::Call::answering(&Outcalled::fired(id), sent);
+        pair.sent.lock().clear();
         assert_eq!(pair.run_call(&handler), Ok(replied("ok")), "{assurance:?}");
+        assert_eq!(pair.prepared(), told, "{assurance:?}");
+        assert_eq!(*pair.shown.lock(), shown, "{assurance:?}");
         assert_eq!(pair.awaiting(), [0, 0], "{assurance:?}");
         for name in ["b", "y"] {
             assert_eq!(pair.value(name), b"rang", "{assurance:?}: {name}");
@@ -562,6 +582,7 @@ fn a_handler_runs_across_shards_once() {
         let _changed = pair.run("put", &["app/shop/b"]).unwrap();
         let again = pair.run_call(&handler);
         assert_eq!(again, Err(Error::Refused(Abort::Unawaited)));
+        assert_eq!(*pair.shown.lock(), shown, "{assurance:?}: nothing to show");
         assert_eq!(pair.value("b"), b"1", "{assurance:?}: it ran once");
     }
 }

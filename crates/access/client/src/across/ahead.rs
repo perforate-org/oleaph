@@ -9,7 +9,6 @@ use oleaph_storage::{
     Scout, Settling, Spans, Version,
 };
 
-use super::resolve::proving;
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
 use crate::remote::{Call, Rehearsal, Rehearse, Rehearsed, Reply};
 use crate::shards::{Error, Shards};
@@ -158,16 +157,16 @@ async fn claim<S: Shards>(
 }
 
 /// The shard of `touched` that awaits the answer `call` hands to its
-/// handler, if it does, among Byzantine fault tolerant ones: it alone knows
-/// the answer, and the others prepare their parts once shown that it did.
+/// handler, if it does: it alone knows the answer, and the others prepare
+/// their parts once shown that it did.
 fn awaiting(call: &oleaph_storage::Call, touched: &[Touched]) -> Option<ShardId> {
     let Some(Cause::Answer(_)) = call.cause() else {
         return None;
     };
     let home = call.home();
     let mut touched = touched.iter();
-    let (id, part) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
-    proving(Some(part.assurance), &[*id]).first().copied()
+    let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
+    Some(*id)
 }
 
 /// Why a call that makes more reads than one may was not run.
