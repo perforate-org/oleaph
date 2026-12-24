@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::ops::Bound;
 use std::path::Path;
 
-use oleaph_codec as _;
+use oleaph_codec::Order;
 use oleaph_crypto::merkle::{Digest, Sealed, Tree};
 use oleaph_field::{
     Bounds, FieldError, FieldId, Fields, Merged, Written, leaves, plant, replant, tend,
@@ -36,6 +36,19 @@ impl Delta {
             .map(|(key, held)| (key.clone(), held.as_ref().map(|held| Digest::of(held))))
             .collect()
     }
+}
+
+/// What `fields` hold, read leaf by leaf, each after the one before it: a
+/// walk that goes round fails here and does not fill the memory.
+fn held(fields: &Fields) -> Model {
+    let mut held = Model::new();
+    for leaf in fields.leaves(Bound::Unbounded) {
+        let (key, content) = leaf.unwrap();
+        let last = held.last_key_value().map(|(last, _)| last);
+        assert!(last.is_none_or(|last| *last < key), "after {last:?}");
+        let _none = held.insert(key, content);
+    }
+    held
 }
 
 /// A state whose keys within some bounds are in fields, but for the changes
@@ -154,11 +167,7 @@ impl State {
             };
             assert_eq!(read.as_ref(), Some(held), "{key:?}");
         }
-        let mut merged: Model = self
-            .fields
-            .leaves(Bound::Unbounded)
-            .map(Result::unwrap)
-            .collect();
+        let mut merged = held(&self.fields);
         for (key, held) in &self.delta.0 {
             let _was = match held {
                 Some(held) => merged.insert(key.clone(), held.clone()),
@@ -297,10 +306,7 @@ fn fields_are_merged_one_at_a_time() {
         .take(2)
         .map(|leaf| leaf.unwrap().0)
         .collect();
-    let model = state
-        .fields
-        .leaves(Bound::Unbounded)
-        .map(|leaf| leaf.unwrap().0);
+    let model = held(&state.fields).into_keys();
     let expected: Vec<_> = model.skip_while(|held| *held <= key).take(2).collect();
     assert_eq!(from, expected);
 }
@@ -375,13 +381,21 @@ fn split_fields_hold_what_each_side_does() {
     state.fields.split_off(&at, &mut right).unwrap();
     let again = state.fields.split_off(&at, &mut right);
     assert!(matches!(again, Err(FieldError::Order)), "it has fields now");
-    let held = |fields: &Fields| -> Model {
-        let leaves = fields.leaves(Bound::Unbounded);
-        leaves.map(Result::unwrap).collect()
-    };
     let right_model = state.model.split_off(&at);
     assert_eq!(held(&state.fields), state.model, "the keys before");
     assert_eq!(held(&right), right_model, "the keys from there on");
+    let all: Option<Vec<_>> = right
+        .walk(Order::Descending, Bound::Unbounded)
+        // One more than there are, so that a walk without an end fails.
+        .take(right_model.len() + 1)
+        .map(Result::ok)
+        .collect();
+    assert!(
+        all.unwrap().into_iter().rev().eq(right_model.clone()),
+        "from the last"
+    );
+    let least = Bound::Included(&[][..]);
+    assert!(right.walk(Order::Descending, least).next().is_none());
     for from in right_model.keys().step_by(5_000) {
         for (start, given) in [
             (Bound::Included(from.as_slice()), 0),
@@ -393,6 +407,10 @@ fn split_fields_hold_what_each_side_does() {
                 .next()
                 .map(|(key, content)| (key.clone(), content.clone()));
             assert_eq!(first, expected, "from there on");
+            let back = right.walk(Order::Descending, start).map(Result::unwrap);
+            let before = right_model.range(..=from.clone()).rev().skip(given);
+            let before = before.map(|(key, content)| (key.clone(), content.clone()));
+            assert!(back.eq(before), "from there back");
         }
     }
     assert_eq!(state.fields.ids().next(), Some(ids[0]), "left as it was");

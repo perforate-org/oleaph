@@ -1,12 +1,12 @@
 /**
  * Queries and their results: a query goes as its text and a record of its
  * parameters, a result comes as its columns and its rows.
- * `driver/src/query.rs` is the other side.
+ * `crates/access/driver/src/query.rs` is the other side.
  */
 
-import { type Reader, Writer } from "./frame.ts";
-import { row, type Row, type Shape } from "./t.ts";
-import { type QueryParameter, putRecord, type QueryValue, readValue } from "./query/value.ts";
+import { type Reader, Writer } from "../frame.ts";
+import { row, type Row, type Shape } from "./column.ts";
+import { type QueryParameter, putRecord, type QueryValue, readValue } from "./value.ts";
 
 /** What a query answers: rows, each an object of its columns by their names. */
 export class QueryResult {
@@ -23,7 +23,7 @@ export class QueryResult {
   /**
    * The rows with the columns that `shape` names, each value checked to be of
    * its type, and typed so: `result.as({ name: t.text, age: t.number })`. It
-   * fails as `"type-mismatch"` when there is no such column or a value is of
+   * fails with a `DecodeError` when there is no such column or a value is of
    * another type; `t.nullable` lets one be `null`.
    */
   as<const S extends Shape>(shape: S): Array<Row<S>> {

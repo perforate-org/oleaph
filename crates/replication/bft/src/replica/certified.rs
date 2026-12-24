@@ -51,13 +51,14 @@
 use std::io::{self, Write};
 use std::ops::Bound;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
-    Call, Command, Deadline, End, Fielded, FieldedState, History, Message, MessageId, OutcallId,
-    Outcalled, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
+    Call, Command, Deadline, End, Fielded, FieldedState, History, Limit, Message, MessageId,
+    OutcallId, Outcalled, PagedError, Retention, Span, Standing, Stored, TxnId, Unreadable,
+    Version, Versions, Window,
 };
 
 pub(crate) use self::tree::{StateTree, Touched};
@@ -202,6 +203,15 @@ fn span_labels(span: &Span) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
         End::Unbounded | _ => Bound::Excluded(vec![RECEIPT]),
     };
     (Bound::Included(key_label(span.start())), end)
+}
+
+/// The labels of the keys of `window` up to `cut`, the one it is full with,
+/// or of all of its span without one.
+fn window_labels(window: &Window, cut: Option<&[u8]>) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+    cut.map_or_else(
+        || span_labels(window.span()),
+        |key| span_labels(&window.up_to(key)),
+    )
 }
 
 /// The content of a moment's leaf.
@@ -448,15 +458,77 @@ pub struct Proof {
 /// leaves of moments start from, and those leaves.
 type Clock = (Version, Shown);
 
+/// What a proof of keys shows besides them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reading {
+    clock: Clock,
+    /// The last key of a [`Window`] that the keys shown end with, when the
+    /// window is full there: the reader checks that it is.
+    cut: Option<Vec<u8>>,
+}
+
+impl Reading {
+    /// Writes the version the moments start from, `u64`, and their witness
+    /// and contents, then `0`, or `1` and the cut, length prefixed.
+    fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        let (from, moments) = &self.clock;
+        out.write_all(&from.get().to_le_bytes())?;
+        moments.encode(out)?;
+        match &self.cut {
+            None => out.write_all(&[0]),
+            Some(key) => {
+                out.write_all(&[1])?;
+                put_bytes(out, key)
+            }
+        }
+    }
+
+    /// Reads what [`Reading::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let clock = (Version::new(reader.read()?), Shown::decode(reader)?);
+        let cut = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(reader.bytes()?.to_vec()),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self { clock, cut })
+    }
+}
+
+/// The key `window` is full with at version `at` of `kv`, as whoever reads
+/// a proof against `summary` counts its entries, if it is.
+fn cut(
+    kv: &FieldedState,
+    summary: &Summary,
+    window: &Window,
+    at: Version,
+) -> Result<Option<Vec<u8>>, PagedError> {
+    if window.limit() == Limit::NONE {
+        return Ok(None);
+    }
+    let now = if at == summary.version {
+        summary.moment()
+    } else {
+        Deadline::new(0)
+    };
+    let Ok(view) = kv.view_by(at, now) else {
+        return Ok(None);
+    };
+    let entries = view.window(window).collect::<Result<Vec<_>, _>>()?;
+    let full = window.full(&entries).is_some();
+    let last = entries.into_iter().next_back().filter(|_| full);
+    Ok(last.map(|(key, _)| key.into_owned()))
+}
+
 /// What a proof shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shows {
     /// Leaves of the tree of keys, receipts and the rest.
     Leaves {
         shown: Shown,
-        /// For a proof of keys, the moment of the version read: the
-        /// leaves of moments from this version on to the one read.
-        clock: Option<Clock>,
+        /// For a proof of keys, the moment of the version read and where the
+        /// keys end.
+        reading: Option<Reading>,
     },
     /// Pages of the graph a read reads.
     Graph(Paged),
@@ -465,9 +537,9 @@ enum Shows {
 impl Shows {
     /// What it shows of the tree of keys and the rest: none for a read
     /// of the graph.
-    const fn leaves(&self) -> Result<(&Shown, Option<&Clock>), Unproved> {
+    const fn leaves(&self) -> Result<(&Shown, Option<&Reading>), Unproved> {
         match self {
-            Self::Leaves { shown, clock } => Ok((shown, clock.as_ref())),
+            Self::Leaves { shown, reading } => Ok((shown, reading.as_ref())),
             Self::Graph(_) => Err(Unproved::Content),
         }
     }
@@ -539,7 +611,7 @@ type Leaf<'proof> = (Vec<u8>, &'proof [u8]);
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Keys {
-    /// The entries at the version read, in key order.
+    /// The entries at the version read, in the order asked for.
     Read(Vec<(Vec<u8>, Vec<u8>)>),
     /// The version cannot be read.
     Unreadable(Unreadable),
@@ -579,6 +651,11 @@ impl Proof {
         self.shows.leaves()?.0.leaves(self.roots.tree, range)
     }
 
+    /// What it shows of a read of keys.
+    fn reading(&self) -> Result<&Reading, Unproved> {
+        self.shows.leaves()?.1.ok_or(Unproved::Content)
+    }
+
     /// The moment a read at `at` judges deadlines at, after checking it
     /// against `root`: that of the last version at or before `at` whose
     /// moment the state keeps, the one version the range shows, or the
@@ -587,7 +664,7 @@ impl Proof {
     /// newest version holds until the next command.
     fn moment(&self, root: Digest, at: Version) -> Result<Deadline, Unproved> {
         let summary = self.state(root)?;
-        let (from, shown) = self.shows.leaves()?.1.ok_or(Unproved::Content)?;
+        let (from, shown) = &self.reading()?.clock;
         let (first, last) = (moment_label(*from), moment_label(at));
         let range = (
             Bound::Included(first.as_slice()),
@@ -612,24 +689,26 @@ impl Proof {
         })
     }
 
-    /// What the shard held in `span` at version `at`, as the state whose
-    /// attested root is `root` shows.
+    /// What the shard held at version `at` of what `window` asks for, as
+    /// the state whose attested root is `root` shows.
     ///
     /// # Errors
     ///
     /// [`Unproved`] when the proof is not of that state, or does not show
-    /// all of `span`.
-    pub fn keys(&self, root: Digest, at: Version, span: &Span) -> Result<Keys, Unproved> {
-        let (start, end) = span_labels(span);
+    /// every key of the window: up to the one it is full with, or all of
+    /// its span.
+    pub fn keys(&self, root: Digest, at: Version, window: &Window) -> Result<Keys, Unproved> {
+        let summary = self.state(root)?;
+        if let Some(refused) = summary.refuses(window.span(), at) {
+            return Ok(refused);
+        }
+        let cut = self.reading()?.cut.as_deref();
+        let (start, end) = window_labels(window, cut);
         let range = (
             start.as_ref().map(Vec::as_slice),
             end.as_ref().map(Vec::as_slice),
         );
         let leaves = self.leaves(root, range)?;
-        let summary = &self.summary;
-        if let Some(refused) = summary.refuses(span, at) {
-            return Ok(refused);
-        }
         let now = self.moment(root, at)?;
         let mut entries = Vec::new();
         for (label, content) in leaves {
@@ -645,6 +724,15 @@ impl Proof {
             if let Some(value) = stored.and_then(|stored| stored.at(now)) {
                 entries.push((key, value.to_vec()));
             }
+        }
+        if window.order() == Order::Descending {
+            entries.reverse();
+        }
+        match (window.full(&entries), cut) {
+            (Some(all), _) => entries.truncate(all),
+            // It was cut, and there may be more.
+            (None, Some(_)) => return Err(Unproved::Content),
+            (None, None) => {}
         }
         Ok(Keys::Read(entries))
     }
@@ -745,8 +833,9 @@ impl Proof {
     /// for leaves of the tree of keys and the rest: the witness, the count
     /// of contents, `u32`, and each length prefixed, then `0`, or `1` for
     /// a proof of keys with the version the moments start from, `u64`,
-    /// and their witness and contents as before; or `1` for pages of the
-    /// graph, as their own encoding writes them.
+    /// their witness and contents as before, and `0`, or `1` and the key
+    /// it ends with, length prefixed; or `1` for pages of the graph, as
+    /// their own encoding writes them.
     ///
     /// # Errors
     ///
@@ -755,15 +844,14 @@ impl Proof {
         self.summary.encode(out)?;
         self.roots.encode(out)?;
         match &self.shows {
-            Shows::Leaves { shown, clock } => {
+            Shows::Leaves { shown, reading } => {
                 out.write_all(&[0])?;
                 shown.encode(out)?;
-                match clock {
+                match reading {
                     None => out.write_all(&[0]),
-                    Some((from, moments)) => {
+                    Some(reading) => {
                         out.write_all(&[1])?;
-                        out.write_all(&from.get().to_le_bytes())?;
-                        moments.encode(out)
+                        reading.encode(out)
                     }
                 }
             }
@@ -785,12 +873,12 @@ impl Proof {
         let shows = match reader.read::<u8>()? {
             0 => {
                 let shown = Shown::decode(reader)?;
-                let clock = match reader.read::<u8>()? {
+                let reading = match reader.read::<u8>()? {
                     0 => None,
-                    1 => Some((Version::new(reader.read()?), Shown::decode(reader)?)),
+                    1 => Some(Reading::decode(reader)?),
                     other => return Err(DecodeError::Tag(other)),
                 };
-                Shows::Leaves { shown, clock }
+                Shows::Leaves { shown, reading }
             }
             1 => Shows::Graph(Paged::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
@@ -814,9 +902,9 @@ impl Proof {
     }
 
     /// What it shows of the tree of keys and the rest, to change.
-    fn leaves_mut(&mut self) -> (&mut Shown, &mut Option<Clock>) {
+    fn leaves_mut(&mut self) -> (&mut Shown, &mut Option<Reading>) {
         match &mut self.shows {
-            Shows::Leaves { shown, clock } => (shown, clock),
+            Shows::Leaves { shown, reading } => (shown, reading),
             Shows::Graph(_) => panic!("no leaves"),
         }
     }
@@ -838,8 +926,8 @@ pub enum Claim {
     State,
     /// What the shard holds in a span at its newest version.
     Keys(Span),
-    /// What the shard held in a span at a version.
-    KeysAt(Span, Version),
+    /// What the shard held of a window at a version.
+    KeysAt(Window, Version),
     /// What became of an ingress, which expires at the time given.
     Receipt(IngressId, Time),
     /// Where a transaction across shards stands.
@@ -960,13 +1048,14 @@ impl Vouched<'_> {
         self.proof.state(self.root)
     }
 
-    /// What the shard held in `span` at `at`, as [`Proof::keys`].
+    /// What the shard held at `at` of what `window` asks for, as
+    /// [`Proof::keys`].
     ///
     /// # Errors
     ///
     /// As [`Proof::keys`].
-    pub fn keys(&self, at: Version, span: &Span) -> Result<Keys, Unproved> {
-        self.proof.keys(self.root, at, span)
+    pub fn keys(&self, at: Version, window: &Window) -> Result<Keys, Unproved> {
+        self.proof.keys(self.root, at, window)
     }
 
     /// What became of ingress `id`, as [`Proof::status`].
@@ -1020,12 +1109,12 @@ impl Vouched<'_> {
 mod tests {
     use std::num::NonZeroU64;
 
-    use oleaph_codec::Reader;
+    use oleaph_codec::{Order, Reader};
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
     use oleaph_storage::{
         Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, Lifetime,
-        NamespaceId, Prepare, Primary, Retention, Span, Stage, Stamp, Standing, TxnId, Unreadable,
-        Version, WriteBatch,
+        Limit, NamespaceId, Prepare, Primary, Retention, Span, Stage, Stamp, Standing, TxnId,
+        Unreadable, Version, Window, WriteBatch,
     };
 
     use std::ops::Bound;
@@ -1054,6 +1143,16 @@ mod tests {
     /// The key `key` alone.
     fn one(key: &[u8]) -> Span {
         Span::new(key, End::Before([key, &[0]].concat())).unwrap()
+    }
+
+    /// Every entry.
+    fn every() -> Window {
+        Window::from(Span::FULL)
+    }
+
+    /// The entry of `key` alone.
+    fn only(key: &[u8]) -> Window {
+        Window::from(one(key))
     }
 
     fn round_trip(proof: &Proof) -> Proof {
@@ -1165,18 +1264,18 @@ mod tests {
             ledger
                 .prove_keys(&Span::FULL)
                 .unwrap()
-                .keys(root, newest, &Span::FULL),
+                .keys(root, newest, &every()),
             Ok(entries(&["a", "b", "c"])),
             "the newest version reads at the clock, past the deadline"
         );
-        let older = ledger.prove_keys_at(&Span::FULL, second).unwrap();
+        let older = ledger.prove_keys_at(&every(), second).unwrap();
         assert_eq!(
-            older.keys(root, second, &Span::FULL),
+            older.keys(root, second, &every()),
             Ok(entries(&["a", "c", "e"])),
             "an older one at the moment of the version before it"
         );
         assert_eq!(
-            round_trip(&older).keys(root, second, &Span::FULL),
+            round_trip(&older).keys(root, second, &every()),
             Ok(entries(&["a", "c", "e"])),
             "the moment travels with the proof"
         );
@@ -1186,7 +1285,7 @@ mod tests {
         let tree =
             StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []).unwrap();
         let mut forged = tree
-            .prove_keys(older.summary().clone(), kv, &Span::FULL, second)
+            .prove_keys(older.summary().clone(), kv, &every(), second)
             .unwrap();
         let label = moment_label(second);
         let range = (
@@ -1194,10 +1293,10 @@ mod tests {
             Bound::Included(label.as_slice()),
         );
         let shown = tree.show(kv, range, |_| Ok(None));
-        *forged.leaves_mut().1 = Some((second, shown.unwrap()));
+        forged.leaves_mut().1.as_mut().unwrap().clock = (second, shown.unwrap());
         let rebuilt = tree.attested(older.summary());
         assert_eq!(
-            forged.keys(rebuilt, second, &Span::FULL),
+            forged.keys(rebuilt, second, &every()),
             Err(Unproved::Content),
             "a range that skips the version's moment"
         );
@@ -1215,7 +1314,7 @@ mod tests {
             tree.seal(Height::new(height), summary.clone(), kv);
         }
         let proved = |height| {
-            tree.prove_keys_back(Height::new(height), kv, &Span::FULL, None)
+            tree.prove_keys_back(Height::new(height), kv, &every(), None)
                 .unwrap()
         };
         assert!(proved(newest).is_some(), "the newest height");
@@ -1223,7 +1322,7 @@ mod tests {
         assert!(proved(1).is_none(), "one older than those");
         let then = summary.version();
         let at = |version| {
-            tree.prove_keys_back(Height::new(newest), kv, &Span::FULL, Some(version))
+            tree.prove_keys_back(Height::new(newest), kv, &every(), Some(version))
                 .unwrap()
         };
         assert!(
@@ -1250,28 +1349,28 @@ mod tests {
         );
         assert_eq!(all.summary().shard(), &shard(), "the shard");
         assert_eq!(
-            all.keys(root, Version::new(4), &Span::FULL),
+            all.keys(root, Version::new(4), &every()),
             Ok(entries(&["a", "c"])),
             "now"
         );
         assert_eq!(
-            all.keys(root, Version::new(2), &Span::FULL),
+            all.keys(root, Version::new(2), &every()),
             Ok(entries(&["a", "b"])),
             "before c"
         );
         let b = ledger.prove_keys(&one(b"b")).unwrap();
         assert_eq!(
-            b.keys(root, Version::new(3), &one(b"b")),
+            b.keys(root, Version::new(3), &only(b"b")),
             Ok(entries(&["b"])),
             "b then"
         );
         assert_eq!(
-            b.keys(root, Version::new(4), &one(b"b")),
+            b.keys(root, Version::new(4), &only(b"b")),
             Ok(entries(&[])),
             "b gone"
         );
         assert_eq!(
-            b.keys(root, Version::new(5), &one(b"b")),
+            b.keys(root, Version::new(5), &only(b"b")),
             Ok(Keys::Unreadable(Unreadable::Ahead {
                 at: Version::new(5),
                 newest: Version::new(4)
@@ -1280,18 +1379,78 @@ mod tests {
         );
         let none = ledger.prove_keys(&one(b"bb")).unwrap();
         assert_eq!(
-            none.keys(root, Version::new(4), &one(b"bb")),
+            none.keys(root, Version::new(4), &only(b"bb")),
             Ok(entries(&[])),
             "never held"
         );
         assert!(
-            b.keys(root, Version::new(4), &one(b"a")).is_err(),
+            b.keys(root, Version::new(4), &only(b"a")).is_err(),
             "a proof of b, which shows a only as its neighbour, proves nothing of a"
         );
         assert!(
-            b.keys(root, Version::new(4), &one(b"x")).is_err(),
+            b.keys(root, Version::new(4), &only(b"x")).is_err(),
             "nor of x"
         );
+    }
+
+    #[test]
+    fn a_proof_of_a_window_shows_no_more_than_it_asks_for() {
+        let ledger = ledger();
+        let (root, at) = (ledger.attested(), Version::new(3));
+        let window = |order, most| Window::new(Span::FULL, order, Limit::entries(most));
+        let proved = |asked: &Window| round_trip(&ledger.prove_keys_at(asked, at).unwrap());
+        for (order, most, expected) in [
+            (Order::Ascending, 0, &[][..]),
+            (Order::Ascending, 2, &["a", "b"]),
+            (Order::Ascending, 4, &["a", "b", "c"]),
+            (Order::Descending, 1, &["c"]),
+            (Order::Descending, 2, &["c", "b"]),
+            (Order::Descending, 9, &["c", "b", "a"]),
+        ] {
+            let asked = window(order, most);
+            assert_eq!(proved(&asked).keys(root, at, &asked), Ok(entries(expected)));
+        }
+        let few = proved(&window(Order::Descending, 1));
+        assert!(
+            few.keys(root, at, &window(Order::Descending, 2)).is_err(),
+            "one that shows fewer than asked"
+        );
+        assert!(few.keys(root, at, &every()).is_err(), "or not all");
+        assert_eq!(
+            proved(&every()).keys(root, at, &window(Order::Descending, 2)),
+            Ok(entries(&["c", "b"])),
+            "one that shows more shows those asked for"
+        );
+        // A member that says the window is full where it is not.
+        let mut short = proved(&window(Order::Ascending, 1));
+        assert_eq!(
+            short.keys(root, at, &window(Order::Ascending, 2)),
+            Err(Unproved::Content),
+            "and hides what comes after"
+        );
+        short.leaves_mut().1.as_mut().unwrap().cut = None;
+        assert!(short.keys(root, at, &window(Order::Ascending, 1)).is_err());
+    }
+
+    #[test]
+    fn a_window_is_full_with_what_is_alive_at_the_clock_it_is_read_by() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let lifetime = Lifetime::Until(Deadline::new(2_500));
+        let batch = WriteBatch::new()
+            .put_for("a", "a", lifetime)
+            .put("b", "b")
+            .put("c", "c");
+        let _put = ledger.apply(&at_second(1, 1, vec![batch]), &vouchers());
+        let first = Window::new(Span::FULL, Order::Ascending, Limit::entries(1));
+        let at = Version::new(1);
+        let read = |held: &Ledger| {
+            let proof = held.prove_keys_at(&first, at).unwrap();
+            proof.keys(held.attested(), at, &first)
+        };
+        assert_eq!(read(&ledger), Ok(entries(&["a"])));
+        // The clock moves on, and no version comes.
+        let _empty = ledger.apply(&at_second(2, 3, Vec::new()), &vouchers());
+        assert_eq!(read(&ledger), Ok(entries(&["b"])), "a is gone");
     }
 
     #[test]
@@ -1300,28 +1459,28 @@ mod tests {
         let proof = ledger.prove_keys(&Span::FULL).unwrap();
         let other = Ledger::new(ShardState::default()).attested();
         assert_eq!(
-            proof.keys(other, Version::new(4), &Span::FULL),
+            proof.keys(other, Version::new(4), &every()),
             Err(Unproved::Witness(oleaph_crypto::merkle::Invalid::Root)),
             "another root"
         );
         let mut forged = proof.clone();
         forged.leaves_mut().0.contents[0] = b"forged".to_vec();
         assert_eq!(
-            forged.keys(ledger.attested(), Version::new(4), &Span::FULL),
+            forged.keys(ledger.attested(), Version::new(4), &every()),
             Err(Unproved::Content),
             "forged content"
         );
         let mut short = proof.clone();
         let _dropped = short.leaves_mut().0.contents.pop();
         assert_eq!(
-            short.keys(ledger.attested(), Version::new(4), &Span::FULL),
+            short.keys(ledger.attested(), Version::new(4), &every()),
             Err(Unproved::Content),
             "a content missing"
         );
         let mut later = proof;
         later.summary.version = Version::new(5);
         assert_eq!(
-            later.keys(ledger.attested(), Version::new(4), &Span::FULL),
+            later.keys(ledger.attested(), Version::new(4), &every()),
             Err(Unproved::Witness(oleaph_crypto::merkle::Invalid::Root)),
             "a forged summary"
         );
@@ -1599,7 +1758,7 @@ mod tests {
         );
         assert!(
             proof
-                .keys(ledger.attested(), Version::new(4), &Span::FULL)
+                .keys(ledger.attested(), Version::new(4), &every())
                 .is_err(),
             "a proof of a transaction shows no keys"
         );
@@ -1611,7 +1770,7 @@ mod tests {
             ledger.prove_keys(&Span::FULL).unwrap().keys(
                 ledger.attested(),
                 Version::new(4),
-                &Span::FULL
+                &every()
             ),
             Ok(entries(&["a", "c"])),
             "the transaction is not a key"
@@ -1681,7 +1840,7 @@ mod tests {
         let ledger = Ledger::new(state);
         let proof = ledger.prove_keys(&one(b"x")).unwrap();
         assert_eq!(
-            proof.keys(ledger.attested(), Version::ZERO, &one(b"x")),
+            proof.keys(ledger.attested(), Version::ZERO, &only(b"x")),
             Ok(Keys::Misrouted(halves.left().clone())),
             "outside the left half"
         );

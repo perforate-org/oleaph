@@ -12,7 +12,7 @@ mod ranking;
 mod slicing;
 
 pub use self::indexing::{Indexed, Indexing};
-pub use self::ranking::{Ask, Order, Ranked, Ranking, Sorted, Standing};
+pub use self::ranking::{Ask, Ranked, Ranking, Sorted, Standing};
 pub use self::slicing::{Known, Slice, Sliced, Slicing};
 
 /// A read by place, or what it found, as it is sent after its tag.

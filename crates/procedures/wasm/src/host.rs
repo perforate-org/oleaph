@@ -1,7 +1,7 @@
 //! What a store holds for a call, and the host side of the `oleaph:db`
 //! world.
 
-use oleaph_storage::{Caller, Deadline};
+use oleaph_storage::{Caller, Deadline, Order};
 use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
 use crate::limits::Limits;
@@ -102,10 +102,11 @@ impl Host {
     async fn entries_as(
         &self,
         naming: Naming,
+        order: Order,
         within: Within,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
         self.mailbox
-            .ask(move |session, call| serve::entries(session, call, naming, &within))
+            .ask(move |session, call| serve::entries(session, call, naming, (order, &within)))
             .await
     }
 }
@@ -136,7 +137,18 @@ impl oleaph::db::keys::Host for Host {
         end: Option<Vec<u8>>,
         limit: u32,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
-        self.entries_as(Naming::Own, Within::new(start, end, limit))
+        let within = Within::new(start, end, limit);
+        self.entries_as(Naming::Own, Order::Ascending, within).await
+    }
+
+    async fn entries_back(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
+        let within = Within::new(start, end, limit);
+        self.entries_as(Naming::Own, Order::Descending, within)
             .await
     }
 }
@@ -164,7 +176,19 @@ impl oleaph::db::shared::Host for Host {
         end: Option<Vec<u8>>,
         limit: u32,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
-        self.entries_as(Naming::Shared, Within::new(start, end, limit))
+        let within = Within::new(start, end, limit);
+        self.entries_as(Naming::Shared, Order::Ascending, within)
+            .await
+    }
+
+    async fn entries_back(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
+        let within = Within::new(start, end, limit);
+        self.entries_as(Naming::Shared, Order::Descending, within)
             .await
     }
 }

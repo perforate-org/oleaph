@@ -84,7 +84,8 @@ impl Changed {
     pub(crate) fn meets_any(&self, call: &Call) -> bool {
         match call {
             Call::Latest(keys) | Call::Await { keys, .. } => keys.iter().any(|key| self.has(key)),
-            Call::LatestRange(span) | Call::LatestSlice(span, _) => self.meets(span),
+            Call::LatestRange(window) => self.meets(window.span()),
+            Call::LatestSlice(span, _) => self.meets(span),
             Call::LatestRanking(ranking) => self.within(&ranking.span()),
             Call::LatestIndexing(indexing) => self.within(&indexing.span()),
             Call::LatestGraph(read) => self.has_partition(GraphRead::vgp(read)),

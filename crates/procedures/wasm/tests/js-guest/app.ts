@@ -41,6 +41,14 @@ app.get("/empty", (c) => c.body(null, 204));
 app.post("/room", (c) => room(c.req.raw));
 app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));
 app.post("/count", (c) => c.text(String(db.add(counts, "count", 1n))));
+app.post("/list", (c) => {
+  for (const [at, name] of ["ann", "bob", "cat"].entries()) {
+    db.put(counts, name, BigInt(at));
+  }
+  const options = c.req.query("reverse") === undefined ? {} : { reverse: true };
+  const names = db.range(counts, { ...options, limit: 2 }).map(([name]) => name);
+  return c.text(names.join(" "));
+});
 app.get("/add", (c) => {
   try {
     return c.text(String(db.add(counts, "count", 1n)));

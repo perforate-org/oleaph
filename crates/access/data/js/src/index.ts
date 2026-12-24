@@ -1,15 +1,21 @@
 /**
- * How typed keys, values and maps lie as bytes, as `oleaph-data` lays them
- * out: what an app (`@oleaph/app`) and a client (`@oleaph/client`) share,
- * so that one declares a map and both read it.
+ * What an app (`@oleaph/app`) and a client (`@oleaph/client`) share: maps and
+ * how their typed keys and values lie as bytes, as `oleaph-data` lays them
+ * out, so that one declares a map and both read it; and the values and the
+ * results of queries.
  */
 
 export * as fixed from "./fixed.ts";
-export * as t from "./type.ts";
+export * as t from "./query/column.ts";
 export type { Fixed, Kind } from "./fixed.ts";
 export type { DataType, KeyPartType, KeyType, ValueType } from "./type.ts";
-export { defineMap, TypedMap, wholeMap, type Bounds, type Span } from "./map.ts";
+export { defineMap, TypedMap, readLimit, wholeMap, type Bounds, type RangeOptions, type Span } from "./map.ts";
 export { DecodeError } from "./decode-error.ts";
 export { whole } from "./integer.ts";
 export { NodeId } from "./node.ts";
 export { IntegerLayout } from "./value.ts";
+export { Decimal } from "./query/decimal.ts";
+export { QueryResult } from "./query/result.ts";
+export { TemporalValue, type TemporalParts } from "./query/temporal.ts";
+export type { ColumnType, Edge, Node, Path, Row, Shape } from "./query/column.ts";
+export type { QueryParameter, QueryValue } from "./query/value.ts";

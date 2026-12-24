@@ -29,6 +29,24 @@ export type Bounds<K> =
       readonly lt?: never;
     };
 
+/**
+ * Which entries of a map a range reads: those within the {@link Bounds}, in key
+ * order, or against it when `reverse` is true; the first `limit` of them in
+ * that order, or all.
+ */
+export type RangeOptions<K> = Bounds<K> & {
+  readonly limit?: number;
+  readonly reverse?: boolean;
+};
+
+/** The limit `options` give, once it is checked to be one. */
+export function readLimit({ limit }: { readonly limit?: number }): number | undefined {
+  if (limit !== undefined && !(Number.isSafeInteger(limit) && limit >= 0)) {
+    throw new RangeError(`the limit is ${limit}, not a whole number`);
+  }
+  return limit;
+}
+
 /** The keys a range covers, as bytes: `end` absent past the last key. */
 export type Span = { start: Uint8Array; end: Uint8Array | undefined };
 

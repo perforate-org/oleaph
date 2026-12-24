@@ -1,7 +1,7 @@
 //! What other shards hold, as the proofs that come with a command show it.
 
 use oleaph_shard::ShardId;
-use oleaph_storage::{End, Span};
+use oleaph_storage::{End, Span, Window};
 
 use super::grounds::Grounds;
 use crate::committee::Weight;
@@ -51,7 +51,7 @@ impl<'order> Proofs<'order> {
     /// or that says itself when it is from.
     #[must_use]
     pub fn value(&self, shard: ShardId, key: &[u8]) -> Option<Vec<u8>> {
-        let alone = Span::new(key, End::Before([key, &[0]].concat()))?;
+        let alone = Window::from(Span::new(key, End::Before([key, &[0]].concat()))?);
         let vouchers = self.terms.believes(shard)?;
         self.grounds.proofs().iter().find_map(|certified| {
             if certified.claimed() != shard {

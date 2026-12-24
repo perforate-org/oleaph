@@ -1,9 +1,10 @@
 # @oleaph/data
 
-The types of keys and values, and the maps they make, that an app
-(`@oleaph/app`) and a client (`@oleaph/client`) share. They lie as the
-crate `oleaph-data` lays them out: `../tests/layout.json` holds the bytes
-both check.
+What an app (`@oleaph/app`) and a client (`@oleaph/client`) share: the types
+of keys and values, the maps they make, and the values and results of queries.
+
+Keys and values lie as the crate `oleaph-data` lays them out:
+`../tests/layout.json` holds the bytes both check.
 
 ```ts
 import { defineMap, t } from "@oleaph/data";
@@ -28,3 +29,14 @@ export const users = defineMap("users", t.text, t.json<User>());
 
 Keys sort as their values do, a tuple by its first part, then its second, and
 on.
+
+## Queries
+
+`QueryResult` holds the rows a query answers, each an object of its columns.
+`as` checks and types them, by the same `t` and a few types that only a query's
+values have: `t.number`, `t.bigint`, `t.decimal`, `t.temporal`, `t.date`,
+`t.node`, `t.edge`, `t.path`, `t.list(...)`, `t.record(...)`, `t.nullable(...)`
+and `t.any`. A value of another type fails as a `DecodeError`.
+
+`@oleaph/data/wire` holds how queries and results lie as bytes, for the two
+packages alone.
