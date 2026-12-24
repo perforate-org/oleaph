@@ -83,6 +83,7 @@ mod fixture {
 
     use crate::order::{Ingress, Nonce, Order, SignedIngress};
 
+    use crate::checkpoint::Succession;
     use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
     use crate::view::{Epoch, Time};
 
@@ -242,5 +243,25 @@ mod fixture {
             .map(|node| Endorsement::sign(&key(node), domain, NodeId::new(node), &change))
             .collect();
         ChangeCertificate::new(change, endorsements)
+    }
+
+    /// The end of the epoch that decided in `domain`, on the word of
+    /// `signers`, with the change of [`change_in`].
+    pub(crate) fn closed_in(
+        domain: Domain,
+        epoch: u64,
+        members: &[u64],
+        signers: &[u64],
+    ) -> Succession {
+        let change = change_in(domain, epoch, members).change().clone();
+        let keys: Vec<_> = signers.iter().map(|node| key(*node)).collect();
+        let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
+        Succession::sign(change, domain, signers)
+    }
+
+    /// The end of the epoch that decided in [`DOMAIN`], on the word of
+    /// nodes 1 to 3, with the change of [`change_to`].
+    pub(crate) fn closed_to(epoch: u64, members: &[u64]) -> Succession {
+        closed_in(DOMAIN, epoch, members, &[1, 2, 3])
     }
 }

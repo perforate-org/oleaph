@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 
-use oleaph_bft::{Certified, Change, ChangeCertificate, Domain, Epoch, Signatures, Vouchers};
+use oleaph_bft::{Certified, Change, Domain, Epoch, Signatures, Succession, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 
@@ -217,13 +217,14 @@ impl CharterCertificate {
 pub enum Mutation {
     /// Charters a new shard.
     Charter(CharterCertificate),
-    /// Hands `shard` on to the committee `certificate` names, with the
-    /// consent of a quorum of its committee of today.
+    /// Hands `shard` on to the committee that `succession` starts, on
+    /// the word of a quorum of its committee of today that its epoch ended
+    /// so: a change it consented to it may never have made.
     Change {
         /// The shard.
         shard: ShardId,
-        /// The change, and its endorsements.
-        certificate: ChangeCertificate,
+        /// The change, and who closed the epoch before with it.
+        succession: Succession,
     },
     /// Admits an operator, with the consent of a quorum of the meta
     /// shard's committee of today and of the operator.
@@ -275,10 +276,10 @@ impl Mutation {
                 out.push(CHARTER_TAG);
                 certificate.encode(&mut out)?;
             }
-            Self::Change { shard, certificate } => {
+            Self::Change { shard, succession } => {
                 out.push(CHANGE_TAG);
                 out.write_all(&shard.get().to_le_bytes())?;
-                certificate.encode(&mut out)?;
+                succession.encode(&mut out)?;
             }
             Self::Operator(certificate) => {
                 out.push(OPERATOR_TAG);
@@ -344,7 +345,7 @@ impl Mutation {
             CHARTER_TAG => Self::Charter(CharterCertificate::decode(&mut reader)?),
             CHANGE_TAG => Self::Change {
                 shard: ShardId::new(reader.read()?),
-                certificate: ChangeCertificate::decode(&mut reader)?,
+                succession: Succession::decode(&mut reader)?,
             },
             OPERATOR_TAG => Self::Operator(OperatorCertificate::decode(&mut reader)?),
             NODE_TAG => Self::Node(NodeCertificate::decode(&mut reader)?),

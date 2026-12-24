@@ -22,8 +22,8 @@ use oleaph_crypto::merkle::Twig;
 
 use self::catchup::Catchup;
 use super::Message;
-use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone};
-use crate::committee::{ChangeCertificate, Vouchers};
+use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
+use crate::committee::Vouchers;
 use crate::dag::Certificate;
 use crate::replica::{Haul, Outline, Summary};
 
@@ -102,7 +102,7 @@ const SAID: usize = 1024;
 pub(in crate::dag) struct Namer {
     /// The change that seats the committee, if it is not the member's
     /// own.
-    change: Option<ChangeCertificate>,
+    change: Option<Succession>,
     vouchers: Vouchers,
     /// Its members, the one that takes the state apart: they hold it.
     others: Vec<NodeId>,
@@ -113,7 +113,7 @@ impl Namer {
     /// the member's own, and whose members beside that one are
     /// `others`.
     pub(in crate::dag) const fn new(
-        change: Option<ChangeCertificate>,
+        change: Option<Succession>,
         vouchers: Vouchers,
         others: Vec<NodeId>,
     ) -> Self {
@@ -128,7 +128,7 @@ impl Namer {
 /// A state a member took: where it was kept, the state, and
 /// the change that seats the committee that named it, if that is not
 /// the member's own.
-pub(in crate::dag) type Taken = (Milestone, Haul, Option<ChangeCertificate>);
+pub(in crate::dag) type Taken = (Milestone, Haul, Option<Succession>);
 
 /// What a member shows one that is behind, and what it takes of a state
 /// when it is behind itself.

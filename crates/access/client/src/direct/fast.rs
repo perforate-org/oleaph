@@ -176,6 +176,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Moved(_)
         | Reply::Beside(..)
         | Reply::Fate(_)
+        | Reply::Locked(_)
         | Reply::Unsettled(_)
         | Reply::Found(..)
         | Reply::Judged(_)

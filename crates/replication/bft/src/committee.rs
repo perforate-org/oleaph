@@ -71,10 +71,10 @@ impl Domain {
     /// hash of this domain and the change, so that the domains of a
     /// shard's epochs are all different, even when a committee returns.
     #[must_use]
-    pub fn next(&self, change: &ChangeCertificate) -> Self {
+    pub fn next(&self, change: &Change) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key(NEXT_DOMAIN_CONTEXT);
         let _domain = hasher.update(&self.0);
-        let _change = hasher.update(&change.change.statement());
+        let _change = hasher.update(&change.statement());
         Self(*hasher.finalize().as_bytes())
     }
 }
@@ -130,9 +130,9 @@ impl Vouchers {
     /// Who vouches for the shard in the epoch `change` starts, after
     /// this one: its committee, signing in the next domain.
     #[must_use]
-    pub fn after(&self, change: &ChangeCertificate) -> Self {
+    pub fn after(&self, change: &Change) -> Self {
         Self {
-            committee: change.change.committee.clone(),
+            committee: change.committee.clone(),
             domain: self.domain.next(change),
         }
     }
@@ -338,6 +338,10 @@ impl Committee {
 /// What a signature on a change is over, after the domain.
 const CHANGE: &[u8] = b"oleaph-bft change";
 
+/// What a signature that a change ended an epoch is over, after the
+/// domain.
+const CLOSING: &[u8] = b"oleaph-bft closing";
+
 /// The committee that decides a shard from `epoch` on, and where its
 /// members are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,9 +395,16 @@ impl Change {
         bytes
     }
 
-    /// What a member of the committee before signs, in `domain`.
+    /// What a member of the committee before signs, in `domain`, to
+    /// consent to it.
     fn signed(&self, domain: Domain) -> Vec<u8> {
         [domain.as_bytes().as_slice(), CHANGE, &self.statement()].concat()
+    }
+
+    /// What a member of the committee before signs, in `domain`, once it
+    /// ended that committee's epoch.
+    pub(crate) fn closed(&self, domain: Domain) -> Vec<u8> {
+        [domain.as_bytes().as_slice(), CLOSING, &self.statement()].concat()
     }
 
     /// Writes the epoch, `u64`, the committee, then each member's peer,
@@ -1030,6 +1041,28 @@ impl Signatures {
             .try_for_each(|(signer, signature)| committee.check(*signer, statement, signature))
     }
 
+    /// Takes in those of `others` it has none of the signer of, and that
+    /// members of `committee` made on `statement`.
+    pub(crate) fn gather(&mut self, others: &Self, committee: &Committee, statement: &[u8]) {
+        for (signer, signature) in &others.0 {
+            if !self.0.contains_key(signer)
+                && committee.check(*signer, statement, signature).is_ok()
+            {
+                drop(self.0.insert(*signer, signature.clone()));
+            }
+        }
+    }
+
+    /// Whether it has fewer signatures than `others`.
+    pub(crate) fn fewer(&self, others: &Self) -> bool {
+        self.0.len() < others.0.len()
+    }
+
+    /// Whether it has a signature of every signer of `others`.
+    pub(crate) fn covers(&self, others: &Self) -> bool {
+        others.0.keys().all(|signer| self.0.contains_key(signer))
+    }
+
     /// Writes the count, `u32`, then each signer and signature, in
     /// signer order.
     ///
@@ -1269,10 +1302,10 @@ mod tests {
     fn every_epoch_signs_in_a_domain_of_its_own() {
         let one = change_to(1, &[1, 2, 3]);
         let other = change_to(1, &[1, 2, 4]);
-        let next = DOMAIN.next(&one);
+        let next = DOMAIN.next(one.change());
         assert_ne!(next, DOMAIN, "not the one before");
-        assert_ne!(next, DOMAIN.next(&other), "another committee");
-        assert_ne!(next, next.next(&one), "the same change again");
+        assert_ne!(next, DOMAIN.next(other.change()), "another committee");
+        assert_ne!(next, next.next(one.change()), "the same change again");
     }
 
     #[test]

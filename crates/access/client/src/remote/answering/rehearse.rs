@@ -246,6 +246,11 @@ impl Rehearsal {
         &self.written
     }
 
+    /// All it read.
+    pub(crate) const fn read(&self) -> &Scout {
+        &self.read
+    }
+
     /// The version of the app that ran, what it replied, and all it read.
     #[must_use]
     pub fn into_parts(self) -> (Digest, Interpreted, Scout) {

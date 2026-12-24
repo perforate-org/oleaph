@@ -1,7 +1,10 @@
 //! What the coordinator of a transaction needs of the shards: where a key
 //! is, and a way to the leader of each.
 
+pub(crate) mod untold;
+
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::future::Future;
 use std::iter::{Successors, Take, successors};
 use std::ops::RangeInclusive;
@@ -15,6 +18,7 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled};
 
+use self::untold::Untold;
 use crate::remote::{Call, Judging, Placed, Reply};
 
 /// The shards, as a client reaches them. [`Client`](crate::Client)
@@ -123,6 +127,18 @@ pub trait Shards: Sync {
         None
     }
 
+    /// The shards this client has yet to tell of the transactions it
+    /// committed: `None` when it tells them before it goes on.
+    fn untold(&self) -> Option<&Untold> {
+        None
+    }
+
+    /// The shards as what runs apart from the caller, and may outlive it,
+    /// reaches them: `None` unless they are shared (an [`Arc`]).
+    fn shared(&self) -> Option<impl Shards + Send + 'static> {
+        None::<Infallible>
+    }
+
     /// Has a node that runs a judge order `judging`'s passages: as the
     /// first judge that answered placed them, best first, or `None` when
     /// no judge did.
@@ -159,7 +175,7 @@ pub(crate) fn pauses() -> Pauses {
 
 /// Shards shared, as when several namespaces are reached through one
 /// client.
-impl<S: Shards + Send> Shards for Arc<S> {
+impl<S: Shards + Send + 'static> Shards for Arc<S> {
     fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
         S::locate(self, namespace, key)
     }
@@ -227,6 +243,45 @@ impl<S: Shards + Send> Shards for Arc<S> {
 
     fn judge(&self, judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {
         S::judge(self, judging)
+    }
+
+    fn untold(&self) -> Option<&Untold> {
+        S::untold(self)
+    }
+
+    fn shared(&self) -> Option<impl Shards + Send + 'static> {
+        Some(Self::clone(self))
+    }
+}
+
+/// No shards at all: those of a client that shares none.
+#[expect(
+    clippy::uninhabited_references,
+    reason = "there is no such client to call these on"
+)]
+impl Shards for Infallible {
+    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        match *self {}
+    }
+
+    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        match *self {}
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        match *self {}
+    }
+
+    async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+        match *self {}
+    }
+
+    fn now(&self) -> Deadline {
+        match *self {}
+    }
+
+    fn next_txn(&self) -> TxnId {
+        match *self {}
     }
 }
 
@@ -380,6 +435,7 @@ impl Error {
             | Reply::Moved(_)
             | Reply::Beside(..)
             | Reply::Fate(_)
+            | Reply::Locked(_)
             | Reply::Found(..)
             | Reply::Judged(_)
             | Reply::Routed(_)
@@ -424,6 +480,7 @@ mod tests {
     use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
+    use super::untold::Untold;
     use super::{Ended, Error, Shards, Witnesses};
     use crate::remote::{Call, Reply};
 
@@ -444,8 +501,8 @@ mod tests {
 
     /// Shards that note each method called on them, and answer with
     /// what no default would.
-    #[derive(Debug, Default)]
-    struct Noted(Mutex<Vec<&'static str>>);
+    #[derive(Debug)]
+    struct Noted(Mutex<Vec<&'static str>>, Untold);
 
     impl Noted {
         fn note(&self, method: &'static str) {
@@ -520,11 +577,16 @@ mod tests {
         fn finished(&self, _write: &Witnesses, _end: Ended) {
             self.note("finished");
         }
+
+        fn untold(&self) -> Option<&Untold> {
+            self.note("untold");
+            Some(&self.1)
+        }
     }
 
     #[test]
     fn shared_shards_are_the_shards_they_share() {
-        let noted = Arc::new(Noted::default());
+        let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err)));
         let (namespace, shard) = (NamespaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(namespace, b"k"), Some(ShardId::new(3)));
@@ -548,6 +610,9 @@ mod tests {
         let on = noted.call_on(shard, NodeId::new(2), call()).now_or_never();
         assert_eq!(on, Some(Some(Reply::NoReplica)));
         noted.finished(&witnesses(), Ended::Applied);
+        assert!(noted.untold().is_some());
+        let told = noted.shared().map(|shards| shards.now());
+        assert_eq!(told, Some(Deadline::new(100)));
         assert_eq!(
             *noted.0.lock(),
             [
@@ -564,6 +629,8 @@ mod tests {
                 "holders",
                 "call_on",
                 "finished",
+                "untold",
+                "now",
             ]
         );
     }

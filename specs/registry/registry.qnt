@@ -20,7 +20,8 @@
 ///   a correct one signs only what it consented to (`consent`), and may
 ///   consent to anything.
 /// - Who must sign is the side that bears the risk (D1 of the plan): a
-///   shard's committee changes with a quorum of its committee of today; a
+///   shard's committee changes once a quorum of its committee of today
+///   closed its epoch with the change (`specs/tenure/tenure.qnt`); a
 ///   new shard is chartered with a quorum of s0's committee and of its own
 ///   first one; a shard takes a namespace's word with a quorum of its
 ///   committee and the namespace's operator; a shard takes the keys a

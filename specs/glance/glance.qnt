@@ -19,9 +19,10 @@
 /// - One that waits, on a Byzantine fault tolerant shard, where one member proves the
 ///   value, which may be a little behind for anybody but the client that
 ///   wrote it: the client looks only once it told the shard of every
-///   transaction it was answered of that writes the key. The coordinator
-///   (`Coordinator::conclude`) tells every shard before it answers, so its
-///   client always has.
+///   transaction it was answered of that writes the key. It notes each
+///   shard it has yet to tell, and what changed there, before it answers,
+///   and a read of those keys waits (`caught_up` in
+///   `crates/access/client/src/across/telling.rs`).
 ///
 /// The model is at the level of the protocol, as `specs/txn` is, whose
 /// locks, deadlines and grounds it takes as given:
