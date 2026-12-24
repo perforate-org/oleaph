@@ -21,11 +21,29 @@ DISCORD_TOKEN_FILE=~/.config/lenticel/discord-token node trial.mjs
 | `COUNT` | messages sent | `30` |
 | `PACE` | milliseconds between two messages (Discord takes 30 a minute from a channel's webhooks) | `2100` |
 | `LIFE` | how long a worker runs the bot before the next blow, in milliseconds | `4000-10000` |
-| `MODE` | `kill` (worker and node), `stop` (SIGTERM to the worker) or `pause` (SIGSTOP until replaced) | `kill` |
-| `PORT` | the nodes listen on the three ports after it | `7100` |
+| `MODE` | `kill` (worker and node), `stop` (SIGTERM to the worker), `pause` (SIGSTOP until replaced), or, on separate machines, `cut` (from the network) or `crash` (reset of the machine) | `kill` |
+| `CUT` | what `cut` keeps the machine from: `cluster` (the other machines), `discord` or `all` | `cluster` |
+| `HOLD` | how long `cut` lasts, in milliseconds | `12000` |
+| `PORT` | the nodes listen on the three ports after it, or on it on separate machines | `7100` |
+| `HOSTS` | the addresses of three machines, separated by commas | none: all on this machine |
+| `SSH_KEY` | the key for them | what `ssh` picks |
 
 `DISCORD_API` and `DISCORD_GATEWAY` point it at a simulated Discord. The logs and the data stay in a
 temporary directory, whose path is printed.
+
+## On separate machines
+
+With `HOSTS`, each node and its worker run on a Linux machine of their own (Ubuntu 24.04, x86-64),
+reached as root over SSH from the one that runs `trial.mjs`. `machines.sh` puts Node.js, the bot and
+a Linux build of `oleaph` there. Use machines that serve nothing else: the trial kills every
+`oleaph` it finds, `cut` drops their traffic other than SSH, and `crash` resets them through
+`/proc/sysrq-trigger`. The token is kept in their memory only and removed at the end.
+
+```sh
+export HOSTS=192.0.2.1,192.0.2.2,192.0.2.3
+OLEAPH=/path/to/oleaph ./machines.sh
+MODE=crash LIFE=8000-15000 node trial.mjs
+```
 
 ## Results
 
