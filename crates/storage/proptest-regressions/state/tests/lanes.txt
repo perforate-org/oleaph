@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b7b252f45b44a7bd9fc5d49e93dfa956a6bdd994a6f1135b0564ec0ef925d3f7 # shrinks to kept = 4096, heights = [(0, [Put([(0, None)]), Put([(0, None)]), Put([(0, None)]), Put([(0, None)]), Watching(8, 103, 83), Put([(113, None), (46, None)]), Put([(29, Some(5)), (50, Some(183))]), Put([(68, Some(221))]), Put([(139, Some(169)), (0, Some(82))]), Txn(9, [136], None, [(32, None), (133, Some(151))]), Put([(37, None)]), Member(98, 141), Clear(133), Member(151, 106), Put([(56, Some(127))]), Put([(100, None)]), Add([68]), Txn(51, [183, 39], None, [(162, Some(38))]), Put([(17, Some(79)), (122, Some(113))]), Add([144]), Append(70, 243), Member(170, 1), Add([134, 68]), Add([124, 146]), Put([(46, Some(91))]), Put([(43, Some(224))]), Put([(167, Some(136)), (172, None)]), Add([172, 126]), Put([(119, None)]), Put([(84, Some(210)), (94, None)]), Expiring(53, 31), Put([(100, Some(181))]), Add([162, 93]), Add([79, 40]), Put([(77, None)]), Member(79, 230), Watching(115, 10, 176), Expiring(20, 9), Add([52]), Put([(138, Some(4))]), Put([(29, None), (58, None)]), Watching(187, 86, 121), Txn(2, [], None, [(19, Some(41))])], false)], hands = 3

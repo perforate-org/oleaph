@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Bound;
 
-use oleaph_codec::{DecodeError, Way};
+use oleaph_codec::{DecodeError, Order};
 use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
@@ -81,12 +81,12 @@ impl Checkpointed {
 
     /// The entries from `from` up to `to`, in key order.
     pub fn range(&self, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
-        self.walk(Way::Up, from, to)
+        self.walk(Order::Ascending, from, to)
     }
 
-    /// The entries from `from` up to `to`, `way` round.
-    pub fn walk(&self, way: Way, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
-        Range::new(&self.space, way, from, to)
+    /// The entries from `from` up to `to`, in `order`.
+    pub fn walk(&self, order: Order, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
+        Range::new(&self.space, order, (from, to))
     }
 
     /// The key of the first entry at which the entries up to it, in key
@@ -190,12 +190,12 @@ impl Tree {
 
     /// The entries from `from` up to `to`, in key order.
     pub fn range(&self, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
-        self.walk(Way::Up, from, to)
+        self.walk(Order::Ascending, from, to)
     }
 
-    /// The entries from `from` up to `to`, `way` round.
-    pub fn walk(&self, way: Way, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
-        Range::new(&self.space, way, from, to)
+    /// The entries from `from` up to `to`, in `order`.
+    pub fn walk(&self, order: Order, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
+        Range::new(&self.space, order, (from, to))
     }
 
     /// The key of the first entry at which the entries up to it, in key

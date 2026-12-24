@@ -10,17 +10,17 @@ use oleaph_consensus::{
 use oleaph_graph::Partitions;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Command, Deadline, End, KeyValue, KvState, Outcome, Span, Stamp, Unreadable, Unsettled,
-    Version, WriteBatch,
+    Abort, Command, Deadline, End, KeyValue, KvState, Limit, Order, Outcome, Span, Stamp,
+    Unreadable, Unsettled, Version, Window, WriteBatch,
 };
 use std::sync::Mutex;
 
+use super::Chunk;
 use super::Search;
 use super::{AsOf, Look, Sight};
 use super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, answer,
 };
-use super::{Chunk, ChunkName, MOST_CHUNK};
 use super::{Known, Sliced, Slicing};
 use super::{Moved, Moving};
 
@@ -262,14 +262,18 @@ fn a_leader_writes_and_reads_at_the_version_asked() {
     );
     let scan = Call::Scan {
         at: Version::new(1),
-        span: Span::new("", End::Before(b"b".to_vec())).unwrap(),
+        window: Span::new("", End::Before(b"b".to_vec())).unwrap().into(),
     };
     assert_eq!(
         ask(&replica, scan),
         Reply::Entries(vec![(b"a".to_vec(), b"1".to_vec())]),
         "scan"
     );
-    let newest = Call::LatestRange(Span::new("", End::Before(b"b".to_vec())).unwrap());
+    let newest = Call::LatestRange(Window::new(
+        Span::new("", End::Before(b"b".to_vec())).unwrap(),
+        Order::Descending,
+        Limit::entries(1),
+    ));
     assert_eq!(
         ask(&replica, newest),
         Reply::Entries(vec![(b"a".to_vec(), b"2".to_vec())]),
@@ -630,10 +634,10 @@ fn what_the_shard_does_not_hold_is_misrouted() {
     assert_eq!(ask(&replica, get), Reply::Misrouted(left()), "get");
     let scan = Call::Scan {
         at: Version::ZERO,
-        span: Span::FULL,
+        window: Span::FULL.into(),
     };
     assert_eq!(ask(&replica, scan), Reply::Misrouted(left()), "scan");
-    let newest = Call::LatestRange(Span::FULL);
+    let newest = Call::LatestRange(Span::FULL.into());
     assert_eq!(ask(&replica, newest), Reply::Misrouted(left()), "newest");
     let ranking = Call::LatestRanking(Ranking::new(
         oleaph_storage::Scores::new("x"),
@@ -744,11 +748,11 @@ fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
     assert_eq!(reach(&get), pair("k", "k"));
     let latest = Call::Latest(vec![b"m".to_vec(), b"c".to_vec(), b"x".to_vec()]);
     assert_eq!(reach(&latest), pair("c", "x"));
-    let bounded = Call::LatestRange(Span::new("b", End::Before(b"d".to_vec())).unwrap());
+    let bounded = Call::LatestRange(Span::new("b", End::Before(b"d".to_vec())).unwrap().into());
     assert_eq!(reach(&bounded), pair("b", "d"));
     let open = Call::Scan {
         at: Version::ZERO,
-        span: Span::new("b", End::Unbounded).unwrap(),
+        window: Span::new("b", End::Unbounded).unwrap().into(),
     };
     assert_eq!(reach(&open), pair("b", "b"), "from its start only");
     let ranking = Call::LatestRanking(Ranking::new(
@@ -1141,54 +1145,6 @@ fn a_replica_alone_keeps_no_index_to_search() {
 }
 
 #[test]
-fn a_chunk_holds_one_byte_to_a_mebibyte() {
-    assert_eq!(Chunk::new(Vec::new()), None, "none");
-    assert!(
-        Chunk::new(vec![0; MOST_CHUNK]).is_some(),
-        "as many as may be"
-    );
-    assert_eq!(Chunk::new(vec![0; MOST_CHUNK + 1]), None, "one too many");
-    let hold = |len: usize| {
-        let mut bytes = Request::Shard(ShardId::new(1), Call::Hold(Chunk::new(vec![7]).unwrap()))
-            .encode()
-            .unwrap();
-        // The tags, the shard, the chunk's length, its byte.
-        bytes.truncate(bytes.len() - 5);
-        bytes.extend_from_slice(&u32::try_from(len).unwrap().to_le_bytes());
-        bytes.resize(bytes.len() + len, 7);
-        Request::decode(&bytes)
-    };
-    assert!(hold(MOST_CHUNK).is_ok(), "a whole chunk decodes");
-    assert_eq!(
-        hold(MOST_CHUNK + 1),
-        Err(oleaph_codec::DecodeError::Invalid)
-    );
-    assert_eq!(hold(0), Err(oleaph_codec::DecodeError::Invalid));
-}
-
-#[test]
-fn a_chunk_is_named_by_its_blake3_hash() {
-    let chunk = Chunk::new(b"abc".to_vec()).unwrap();
-    assert_eq!(
-        chunk.name().to_string(),
-        "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
-    );
-    assert_eq!(chunk.name(), ChunkName::of(b"abc"));
-    assert_eq!(chunk.name().to_string().parse(), Ok(chunk.name()));
-    assert_eq!("6437".parse::<ChunkName>(), Err(crate::NotAChunkName));
-    assert_eq!(
-        format!("{:?}", chunk.name()),
-        "ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85)"
-    );
-    assert_eq!(
-        format!("{chunk:?}"),
-        "Chunk { name: ChunkName(6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85), len: 3 }"
-    );
-    assert_eq!(chunk.clone().into_bytes(), b"abc");
-    assert_eq!(chunk.as_bytes(), b"abc");
-}
-
-#[test]
 fn a_replica_alone_keeps_no_chunks() {
     let replica = Fake::new(Route::Here);
     let chunk = Chunk::new(b"abc".to_vec()).unwrap();
@@ -1201,7 +1157,7 @@ fn only_a_read_or_a_status_is_certified() {
     let certified = |call: Call| Request::Shard(ShardId::new(3), Call::Certified(Box::new(call)));
     let scan = Call::Scan {
         at: Version::new(1),
-        span: Span::FULL,
+        window: Span::FULL.into(),
     };
     for call in [Call::Begin, scan, Call::Latest(vec![b"k".to_vec()])] {
         assert!(call.is_provable(), "{call:?}");

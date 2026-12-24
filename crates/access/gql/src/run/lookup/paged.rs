@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use futures_util::future::try_join;
 use leaph_gql::Value;
-use oleaph_codec::Way;
+use oleaph_codec::Order as Way;
 use oleaph_graph::GlobalVertexId;
 
 use super::near::{held, page};
@@ -71,8 +71,8 @@ impl Cursor {
             return true;
         };
         let ordering = match way {
-            Way::Up => value_near(&self.key).cmp(&last),
-            Way::Down => last.as_slice().cmp(value_near(&self.key)),
+            Way::Ascending => value_near(&self.key).cmp(&last),
+            Way::Descending => last.as_slice().cmp(value_near(&self.key)),
         };
         match ordering {
             Ordering::Less => true,
@@ -114,7 +114,11 @@ fn direction(order: Order) -> (Way, Nulls) {
     let is_first = is(Ordering::Less, Value::Null, less.clone());
     let is_down = is(Ordering::Greater, less, more);
     (
-        if is_down { Way::Down } else { Way::Up },
+        if is_down {
+            Way::Descending
+        } else {
+            Way::Ascending
+        },
         if is_first { Nulls::Now } else { Nulls::Last },
     )
 }
@@ -144,8 +148,8 @@ fn turn(
     if let Some(cursor) = Cursor::of(row.get(paging.rest)) {
         most = cursor.most;
         match way {
-            Way::Up => stretch.start = [&cursor.key[..], &[0]].concat(),
-            Way::Down => stretch.end = cursor.key,
+            Way::Ascending => stretch.start = [&cursor.key[..], &[0]].concat(),
+            Way::Descending => stretch.end = cursor.key,
         }
         if nulls == Nulls::Now {
             nulls = Nulls::Never;
@@ -253,7 +257,7 @@ async fn nulls<G: Graph>(
     let (graph, _) = known.parts();
     let pages = vertices.iter().filter_map(|vertex| {
         let stretch = index.at(*vertex).nulls()?;
-        Some(page(*vertex, stretch, Way::Up, u32::MAX))
+        Some(page(*vertex, stretch, Way::Ascending, u32::MAX))
     });
     let pages: Vec<_> = pages.collect();
     let read = async { graph.paged(&pages).await.map_err(Broken::Unread) };

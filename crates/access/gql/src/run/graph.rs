@@ -4,7 +4,7 @@ use std::error::Error;
 use std::future::Future;
 
 use lara_graph::NodeLabel;
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
@@ -80,7 +80,7 @@ pub struct Page {
     /// Where they lie, all of it in the partition's slot.
     pub stretch: Stretch,
     /// From which end on.
-    pub way: Way,
+    pub order: Order,
     /// How many there are at most.
     pub most: u32,
 }
@@ -91,7 +91,7 @@ pub struct Page {
 pub struct Paged {
     /// What [`Mark::key`] of the partition holds.
     pub mark: Mark,
-    /// The entries, their keys and what they keep, the way round that was
+    /// The entries, their keys and what they keep, in the order that was
     /// asked for. Fewer than asked for are all there are.
     pub entries: Vec<(Vec<u8>, Vec<u8>)>,
 }

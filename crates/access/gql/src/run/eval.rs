@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
+use leaph_gql::ast::ValueType;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
@@ -12,7 +13,8 @@ use oleaph_graph::GlobalVertexId;
 use super::facts::{Facts, Want};
 use super::fault::Fault;
 use super::function;
-use crate::plan::expr::{Expr, Labels, Property};
+use crate::plan::Slot;
+use crate::plan::expr::{Expr, Function, Labels, Property};
 use crate::row::Row;
 use crate::row::element::{Edge, Element, Owner};
 
@@ -125,46 +127,82 @@ impl<'f> Sight<'f> {
     }
 
     /// What `expr` is for `row`.
+    ///
+    /// Expressions nest as deep as a query may, so this keeps next to
+    /// nothing of its own on the stack: each kind that has more to it is
+    /// a function by itself, and none of them goes on to a part of it from
+    /// within an iterator.
     pub(super) fn eval(&self, expr: &Expr, row: &Row) -> Result<Value, Fault> {
         match expr {
             Expr::Constant(value) => Ok(value.clone()),
             Expr::Bound(slot) => Ok(row.get(*slot).clone()),
-            Expr::Property(of, property) => self.property(&self.eval(of, row)?, property),
-            Expr::Labeled(of, labels) => self.labeled(&self.eval(of, row)?, labels),
+            Expr::Property(of, property) => self.property(of, property, row),
+            Expr::Labeled(of, labels) => self.labeled(of, labels, row),
             Expr::And(both) => self.either(both, scalar::eval_and_expr, row),
             Expr::Or(either) => self.either(either, scalar::eval_or_expr, row),
-            Expr::Apply(function, arguments) => {
-                let arguments = arguments.iter().map(|argument| self.eval(argument, row));
-                function::apply(*function, arguments.collect::<Result<_, _>>()?)
-            }
-            Expr::Cast(of, target) => function::cast(self.eval(of, row)?, target),
-            Expr::Case(cases, otherwise) => {
-                let chosen =
-                    cases
-                        .iter()
-                        .find_map(|(condition, result)| match self.holds(condition, row) {
-                            Ok(Some(true)) => Some(Ok(result)),
-                            Ok(Some(false) | None) => None,
-                            Err(fault) => Some(Err(fault)),
-                        });
-                self.eval(chosen.unwrap_or(Ok(otherwise))?, row)
-            }
-            Expr::Coalesce(of) => {
-                let mut values = of.iter().map(|part| self.eval(part, row));
-                let first = values.find(|value| !matches!(value, Ok(Value::Null)));
-                first.unwrap_or(Ok(Value::Null))
-            }
-            Expr::Record(fields) => {
-                let fields = fields
-                    .iter()
-                    .map(|(name, value)| Ok((name.clone(), self.eval(value, row)?)));
-                Ok(Value::Record(fields.collect::<Result<_, Fault>>()?))
-            }
-            Expr::Let(slot, parts) => {
-                let [value, body] = &**parts;
-                self.eval(body, &row.with(*slot, self.eval(value, row)?))
+            Expr::Apply(function, arguments) => self.applied(*function, arguments, row),
+            Expr::Cast(of, target) => self.cast(of, target, row),
+            Expr::Case(cases, otherwise) => self.case(cases, otherwise, row),
+            Expr::Coalesce(of) => self.first(of, row),
+            Expr::Record(fields) => self.fields(fields, row),
+            Expr::Let(slot, parts) => self.within(*slot, parts, row),
+        }
+    }
+
+    /// What each of `exprs` is for `row`.
+    fn each(&self, exprs: &[Expr], row: &Row) -> Result<Vec<Value>, Fault> {
+        let mut values = Vec::with_capacity(exprs.len());
+        for expr in exprs {
+            values.push(self.eval(expr, row)?);
+        }
+        Ok(values)
+    }
+
+    /// `function` of `arguments`.
+    fn applied(&self, function: Function, arguments: &[Expr], row: &Row) -> Result<Value, Fault> {
+        function::apply(function, self.each(arguments, row)?)
+    }
+
+    /// `of` as a `target`.
+    fn cast(&self, of: &Expr, target: &ValueType, row: &Row) -> Result<Value, Fault> {
+        function::cast(self.eval(of, row)?, target)
+    }
+
+    /// The result of the first of `cases` whose condition is true, or what it
+    /// is `otherwise`.
+    fn case(&self, cases: &[(Expr, Expr)], otherwise: &Expr, row: &Row) -> Result<Value, Fault> {
+        for (condition, result) in cases {
+            if self.holds(condition, row)? == Some(true) {
+                return self.eval(result, row);
             }
         }
+        self.eval(otherwise, row)
+    }
+
+    /// The first of `exprs` that is not NULL.
+    fn first(&self, exprs: &[Expr], row: &Row) -> Result<Value, Fault> {
+        for expr in exprs {
+            let value = self.eval(expr, row)?;
+            if value != Value::Null {
+                return Ok(value);
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    /// The record of `fields`.
+    fn fields(&self, fields: &[(String, Expr)], row: &Row) -> Result<Value, Fault> {
+        let mut record = Vec::with_capacity(fields.len());
+        for (name, value) in fields {
+            record.push((name.clone(), self.eval(value, row)?));
+        }
+        Ok(Value::Record(record))
+    }
+
+    /// The second of `parts` where `slot` is the first.
+    fn within(&self, slot: Slot, parts: &[Expr; 2], row: &Row) -> Result<Value, Fault> {
+        let [value, body] = parts;
+        self.eval(body, &row.with(slot, self.eval(value, row)?))
     }
 
     /// What `join`, an `AND` or an `OR`, makes of `parts`. The second is
@@ -180,8 +218,9 @@ impl<'f> Sight<'f> {
     }
 
     /// The `property` of `of`.
-    fn property(&self, of: &Value, property: &Property) -> Result<Value, Fault> {
-        match (of, Element::owner(of)) {
+    fn property(&self, of: &Expr, property: &Property, row: &Row) -> Result<Value, Fault> {
+        let of = self.eval(of, row)?;
+        match (&of, Element::owner(&of)) {
             (Value::Null, _) => Ok(Value::Null),
             (Value::Record(fields), _) => {
                 let named = fields.iter().find(|(name, _)| **name == *property.name);
@@ -202,8 +241,9 @@ impl<'f> Sight<'f> {
     }
 
     /// Whether `of` has `labels`.
-    fn labeled(&self, of: &Value, labels: &Labels) -> Result<Value, Fault> {
-        match (of, Element::of(of)) {
+    fn labeled(&self, of: &Expr, labels: &Labels, row: &Row) -> Result<Value, Fault> {
+        let of = self.eval(of, row)?;
+        match (&of, Element::of(&of)) {
             (Value::Null, _) => Ok(Value::Null),
             (_, Some(Element::Node(vertex))) => {
                 Ok(Value::Bool(labels.fit_node(self.labels(*vertex)?)))

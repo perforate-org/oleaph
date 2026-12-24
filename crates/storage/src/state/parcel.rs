@@ -22,8 +22,6 @@
 
 use std::ops::Bound;
 
-use oleaph_codec::Way;
-
 use super::{Cut, Footprint, KvStateOn, Medium};
 use crate::lifetime::Parcel;
 use crate::lifetime::Stored;
@@ -96,7 +94,7 @@ impl Export {
         let alive = |stored: &[u8]| {
             Stored::read(stored).is_some_and(|stored| stored.at(view.moment()).is_some())
         };
-        for record in view.stored_walk(Way::Up, start, end) {
+        for record in view.stored_range(start, end) {
             let (key, value) = record?;
             if !alive(&value) {
                 continue;

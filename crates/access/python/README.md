@@ -28,6 +28,7 @@ async def main() -> None:
         # Entries in key order.
         await db.range(scores, prefix=("alice",))
         await db.range(scores, ge=("alice", 1), lt=("alice", 10))
+        await db.range(scores, prefix=("alice",), reverse=True, limit=1)  # the last
 
         # The shard adds, and only if what is left is enough.
         await db.add(scores, ("alice", 1), 120)  # 120
@@ -45,33 +46,34 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-A namespace has a graph as well, of nodes and labeled edges between them:
+A namespace has a graph as well: nodes with labels and properties, and edges
+between them, each with a label and properties of its own.
 
 ```python
-from oleaph import EdgeLabel, NodeLabel, Property, Step, fixed
-
-PERSON = NodeLabel(0)
-FOLLOWS = EdgeLabel(0)
-RATED = EdgeLabel(1, fixed.f32)  # edges that carry a float
-AGE = Property(0, fixed.u32)
+from oleaph import Step
 
 graph = db.graph
-alice = await graph.add_node(labels=[PERSON])
-bob = await graph.add_node(labels=[PERSON], near=[alice])
-await graph.add_edge(alice, bob, FOLLOWS)
-await graph.add_edge_with_value(alice, bob, RATED, 4.5)
-await graph.set_property(alice, AGE, 31)
-await graph.neighbors(alice, FOLLOWS)  # [bob]
+alice = await graph.add_node(["Person"], {"name": "Alice", "age": 31})
+bob = await graph.add_node(["Person"], near=[alice])
+await graph.set_properties(bob, {"name": "Bob", "nick": None})  # None takes one away
+await graph.add_edge(alice, bob, "FOLLOWS", {"since": 2020})
 
-# Reads that agree with each other, and a walk of two hops made of them.
+await graph.get_node(alice)  # Node(id=alice, labels=["Person"], properties={...})
+await graph.neighbors(alice, "FOLLOWS")  # [bob]
+await graph.edges(bob, direction="in")  # [Edge(label="FOLLOWS", from_=alice, ...)]
+
+# Two hops from Alice.
+await graph.traverse([alice], [Step("FOLLOWS"), Step("FOLLOWS")])
+
+# Reads that agree with each other.
 now = graph.snapshot()
-await now.follow([alice], [Step(FOLLOWS), Step(FOLLOWS)])
+await now.get_node(alice), await now.degree(alice)
 ```
 
-A node is a plain integer, and `t.node_id` makes it the key of a `Map`: what a
-program keeps about its nodes.
+A node's id is a plain integer, and `t.node_id` makes it the key of a `Map`:
+what a program keeps about its nodes.
 
-Queries in GQL ask the graph by names, so its labels are given some first:
+Queries in GQL ask the same graph, by the same names:
 
 ```python
 from dataclasses import dataclass
@@ -84,9 +86,6 @@ class Followed:
     b: Node
     n: int
 
-
-await graph.name_label(PERSON, "Person")
-await graph.name_label(FOLLOWS, "FOLLOWS")
 
 query = (
     "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n"

@@ -1,41 +1,47 @@
-//! Which chains are kept, and what an order looks like without its own.
+//! What an order looks like without its chains, and made whole again.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::borrow::Cow;
 use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::Principal;
+use oleaph_codec::Reader;
+use oleaph_crypto::{Chain, Delegation, Principal, SignedDelegation, SigningKey};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use proptest::prelude::*;
+use oleaph_storage::{Command, Deadline, Face, RequestHead};
 
-use super::{ABRIDGED, CHUNK, Callers, IDLE, LAG, ROOM, Unknown};
+use super::shelf::{IDLE, Number};
+use super::{ABRIDGED, APART, Abridging, Callers, USERS_LONGEST, Unknown};
 use crate::fixture::key;
-use crate::order::{Ingress, Nonce, Order, SignedBatch, SignedIngress};
+use crate::order::{Ingress, Nonce, Order, SignedBatch, SignedIngress, encoded};
 use crate::view::Time;
 
 fn at(seconds: u64) -> Time {
     Time::ZERO.after(Duration::from_secs(seconds))
 }
 
-/// A chain that takes `len` bytes, told apart by `mark`.
-fn chain(mark: u8, len: usize) -> Vec<u8> {
-    vec![mark; len]
+fn shard() -> Shard {
+    Shard::whole(NamespaceId::new(7), ShardId::new(40))
 }
 
-/// An order of a batch that carries `chain`.
-fn order(chain: &[u8]) -> Vec<u8> {
-    [&[super::BATCH], chain, b"rest"].concat()
+/// An ingress of [`key`] 1 that expires at `expiry`, with `command`.
+fn ingress(expiry: Time, command: Vec<u8>) -> Ingress {
+    let sender = Principal::of(&key(1).verifying_key());
+    Ingress::new(expiry, Nonce::fresh(), sender, command)
 }
 
-/// Whether `callers` abridge an order of `chain` that expires at `expiry`.
-fn known(callers: &Callers, chain: &[u8], expiry: Time) -> bool {
-    let order = order(chain);
-    let abridged = callers.abridge(&order, chain, expiry);
-    if let Some(abridged) = &abridged {
-        assert_eq!(callers.whole(abridged).unwrap(), order, "whole again");
-    }
-    abridged.is_some()
+/// The command that carries a request `by` signed.
+fn asking(by: &SigningKey) -> Vec<u8> {
+    let post = ("POST", "node", "/games/shop/buy?arg=1");
+    let request = RequestHead::new(post, Vec::new(), Deadline::new(9))
+        .sign(b"", Chain::direct(by.verifying_key()), by)
+        .unwrap();
+    let app = "shop".parse().unwrap();
+    let call = oleaph_web::proven(request, b"", ("games", &app), Face::Procedures).unwrap();
+    Command::Call(call).encode().unwrap().payload().to_vec()
+}
+
+/// The chain of `by`'s key alone, as it encodes.
+fn direct(by: &SigningKey) -> Vec<u8> {
+    encoded(&Chain::direct(by.verifying_key()))
 }
 
 fn there_and_back(callers: &Callers) -> Callers {
@@ -50,29 +56,52 @@ fn there_and_back(callers: &Callers) -> Callers {
 }
 
 #[test]
-fn an_order_of_a_caller_heard_before_travels_by_its_number() {
-    let shard = Shard::whole(NamespaceId::new(7), ShardId::new(40));
-    let key = key(1);
-    let sender = Principal::of(&key.verifying_key());
-    let ingress = |number| Ingress::new(at(60), Nonce::new([number; 16]), sender, vec![number; 9]);
-    let alone = SignedIngress::sign(&key, &shard, ingress(1));
+fn an_order_of_callers_heard_before_travels_by_their_numbers() {
+    let alone = SignedIngress::sign(&key(1), &shard(), ingress(at(60), vec![1; 9]));
     let chain = alone.chain();
-    let batch = SignedBatch::sign(&key, &shard, vec![ingress(2), ingress(3)]).unwrap();
-    assert_eq!(batch.chain(), chain);
-    let mut callers = Callers::default();
-    for order in [Order::Command(alone.clone()), Order::Batch(batch)] {
+    let commands = [
+        vec![2; 9],
+        asking(&key(2)),
+        asking(&key(3)),
+        asking(&key(2)),
+    ];
+    let ingresses = commands.map(|command| ingress(at(60), command)).to_vec();
+    let batch = SignedBatch::sign(&key(1), &shard(), ingresses).unwrap();
+    let request = SignedIngress::sign(&key(1), &shard(), ingress(at(60), asking(&key(2))));
+    // Which orders carry how many chains of the writer and of the user that
+    // the callers get to know.
+    for (order, users) in [
+        (Order::Command(alone.clone()), 0),
+        (Order::Batch(batch), 2),
+        (Order::Command(request), 1),
+    ] {
         let bytes = order.encode();
-        let fresh = Callers::default();
-        assert_eq!(fresh.abridged(&order, bytes.clone()), bytes, "not heard");
-        callers.hear(&chain, at(0));
+        let mut callers = Callers::default();
+        assert_eq!(callers.abridged(&order, bytes.clone()), bytes, "not heard");
+        // Five bytes for the tag and the count, and twelve for each number.
+        callers.hear_user(&direct(&key(2)), at(0));
+        let user = direct(&key(2)).len();
         let abridged = callers.abridged(&order, bytes.clone());
-        assert_eq!(abridged.len(), bytes.len() - chain.len() + 9);
-        assert_eq!(callers.whole(&abridged).unwrap(), bytes);
+        if users > 0 {
+            assert_eq!(abridged.len(), bytes.len() + 5 - users * (user - 12));
+        } else {
+            assert_eq!(abridged, bytes);
+        }
+        assert_eq!(callers.whole(&abridged).unwrap(), bytes, "users alone");
+        callers.hear(&chain, at(0));
+        let shorter = callers.abridged(&order, bytes.clone());
+        let left = bytes.len() + 5 - (chain.len() - 12) - users * (user - 12);
+        assert_eq!(shorter.len(), left);
+        assert_eq!(callers.whole(&shorter).unwrap(), bytes);
         assert_eq!(callers.whole(&bytes).unwrap(), bytes, "whole already");
-        assert_eq!(fresh.whole(&abridged), Err(Unknown));
-        assert!(Order::decode(&abridged).is_err(), "no order by itself");
+        assert_eq!(there_and_back(&callers), callers);
+        assert_eq!(there_and_back(&callers).whole(&shorter).unwrap(), bytes);
+        assert_eq!(Callers::default().whole(&shorter), Err(Unknown));
+        assert!(Order::decode(&shorter).is_err(), "no order by itself");
     }
     // Grounds come before the chain: such an order travels whole.
+    let mut callers = Callers::default();
+    callers.hear(&chain, at(0));
     let grounded = Order::Grounded(alone, vec![1]);
     assert_eq!(
         callers.abridged(&grounded, grounded.encode()),
@@ -82,158 +111,118 @@ fn an_order_of_a_caller_heard_before_travels_by_its_number() {
 
 #[test]
 fn a_batch_travels_by_number_only_if_its_last_ingress_expires_in_time() {
-    let shard = Shard::whole(NamespaceId::new(7), ShardId::new(40));
-    let key = key(1);
-    let sender = Principal::of(&key.verifying_key());
     let late = Time::ZERO.after(IDLE).after(Duration::from_nanos(1));
-    let ingress = |expiry| Ingress::new(expiry, Nonce::fresh(), sender, vec![1]);
-    let batch = SignedBatch::sign(&key, &shard, vec![ingress(late), ingress(at(1))]).unwrap();
+    let ingresses = vec![ingress(late, asking(&key(2))), ingress(at(1), vec![1])];
+    let batch = SignedBatch::sign(&key(1), &shard(), ingresses).unwrap();
     let mut callers = Callers::default();
     callers.hear(&batch.chain(), at(0));
+    callers.hear_user(&direct(&key(2)), at(0));
     let order = Order::Batch(batch);
     assert_eq!(callers.abridged(&order, order.encode()), order.encode());
 }
 
 #[test]
-fn what_is_no_abridged_order_is_not_made_whole() {
+fn a_user_s_long_chain_is_not_kept() {
+    let now = at(0);
+    let spoken = |links: u64| {
+        let delegated = (1..links).map(|by| {
+            let next = Delegation::new(key(by + 1).verifying_key(), 9);
+            SignedDelegation::sign(&key(by), next)
+        });
+        Chain::new(key(1).verifying_key(), delegated.collect())
+    };
     let mut callers = Callers::default();
-    callers.hear(b"chain", at(0));
-    let abridged = |tag| [&[ABRIDGED][..], &[0; 8], &[tag], b"rest"].concat();
+    let kept = [1, 2, 3].map(|links| {
+        let chain = encoded(&spoken(links));
+        callers.hear_user(&chain, now);
+        let kept = callers.users.lasting(&chain, now).is_some();
+        assert_eq!(kept, chain.len() <= USERS_LONGEST, "{}", chain.len());
+        kept
+    });
+    assert_eq!(kept, [true, true, false], "a key that speaks for another");
+    assert_eq!(callers.writers, super::Shelf::default(), "no writer's");
+}
+
+/// An abridged order of `rest`, with the chain of the number given at each
+/// of `places`.
+fn abridged(places: &[(u32, u64)], rest: &[u8]) -> Vec<u8> {
+    let mut out = vec![ABRIDGED];
+    out.extend(u32::try_from(places.len()).unwrap().to_le_bytes());
+    for (at, number) in places {
+        out.extend(at.to_le_bytes());
+        out.extend(number.to_le_bytes());
+    }
+    out.extend(rest);
+    out
+}
+
+/// Callers that know the writer and the user of [`WRITER`] and [`user`].
+fn knowing() -> Callers {
+    let mut callers = Callers::default();
+    callers.hear(WRITER, at(0));
+    callers.hear_user(&direct(&key(2)), at(0));
+    callers
+}
+
+const WRITER: &[u8] = b"the writer's";
+
+fn user() -> Vec<u8> {
+    direct(&key(2))
+}
+
+#[test]
+fn chains_go_back_where_they_were_and_nowhere_else() {
+    let callers = knowing();
+    let whole = |places: &[(u32, u64)], rest: &[u8]| {
+        let short = abridged(places, rest);
+        callers.whole(&short).map(Cow::into_owned)
+    };
+    let rest = [7; 200];
+    let (user, apart) = (user(), u32::try_from(APART).unwrap());
+    assert_eq!(whole(&[], &rest).unwrap(), rest);
     assert_eq!(
-        callers.whole(&abridged(super::COMMAND)).unwrap().as_ref(),
-        [&[super::COMMAND], &b"chainrest"[..]].concat()
+        whole(&[(1, 0), (1 + apart, 0)], &rest).unwrap(),
+        [&[7], WRITER, &[7; APART], &user, &[7; 199 - APART]].concat()
     );
-    assert_eq!(callers.whole(&abridged(1)), Err(Unknown), "of another kind");
-    assert_eq!(callers.whole(&[ABRIDGED, 0]), Err(Unknown), "cut short");
     assert_eq!(
-        callers.whole(&[&[ABRIDGED][..], &[0; 8]].concat()),
-        Err(Unknown)
+        whole(&[(200, 0)], &rest).unwrap(),
+        [&rest[..], &user].concat(),
+        "at the end"
     );
+    assert_eq!(whole(&[(201, 0)], &rest), Err(Unknown), "past the end");
+    assert_eq!(whole(&[(0, 0)], &rest), Err(Unknown), "before the tag");
+    assert_eq!(
+        whole(&[(1, 0), (apart, 0)], &rest),
+        Err(Unknown),
+        "too near"
+    );
+    assert_eq!(whole(&[(100, 0), (1, 0)], &rest), Err(Unknown), "backwards");
+    assert_eq!(whole(&[(1, 1)], &rest), Err(Unknown), "no such writer");
+    assert_eq!(whole(&[(2, 1)], &rest), Err(Unknown), "no such user");
+    let cut = abridged(&[(1, 0)], b"");
+    for length in 1..cut.len() {
+        assert_eq!(callers.whole(&cut[..length]), Err(Unknown), "{length}");
+    }
     assert_eq!(callers.whole(&[]).unwrap().as_ref(), b"", "nothing");
 }
 
 #[test]
-fn the_longest_unheard_go_when_a_new_one_finds_no_room() {
-    let mut callers = Callers::default();
-    let quarter = ROOM.div_euclid(4);
-    for mark in 0..4 {
-        callers.hear(&chain(mark, quarter), at(u64::from(mark)));
+fn chains_nearer_than_they_may_be_stay() {
+    let callers = knowing();
+    let user = user();
+    for (gap, places) in [(APART - 1, 1), (APART, 2)] {
+        let whole = [&[7], WRITER, &vec![8; gap], &user, b"rest"].concat();
+        let mut short = Abridging::new(&whole);
+        short.leave_out(WRITER, Number::default());
+        short.leave_out(b"not in it", Number::default());
+        short.leave_out(&user, Number::default());
+        assert_eq!(short.places.len(), places, "{gap}");
+        assert_eq!(callers.whole(&short.finish().unwrap()).unwrap(), whole);
     }
-    assert!((0..4).all(|mark| known(&callers, &chain(mark, quarter), at(60))));
-    // The first is heard again, later than its number says.
-    callers.hear(&chain(0, quarter), at(100));
-    let soon = Time::ZERO.after(IDLE).after(Duration::from_secs(1));
-    callers.hear(&chain(8, 1), soon);
-    assert!(!known(&callers, &chain(8, 1), soon), "none was idle yet");
-    let later = soon.after(Duration::from_nanos(1));
-    callers.hear(&chain(8, 1), later);
-    assert!(known(&callers, &chain(8, 1), later));
-    let kept = |mark| {
-        let name = *blake3::hash(&chain(mark, quarter)).as_bytes();
-        callers.numbers.contains_key(&name)
-    };
-    assert_eq!([0, 1, 2, 3].map(kept), [true, false, true, true]);
-    assert_eq!(callers.taken, 3 * quarter + 1);
-}
-
-#[test]
-fn as_many_go_as_a_new_one_needs_and_none_for_one_too_long() {
-    let mut callers = Callers::default();
-    let quarter = ROOM.div_euclid(4);
-    for mark in 0..4 {
-        callers.hear(&chain(mark, quarter), at(0));
-    }
-    let later = at(1).after(IDLE);
-    let before = callers.clone();
-    callers.hear(&chain(9, ROOM + 1), later);
-    assert_eq!(callers, before, "it would not fit alone");
-    callers.hear(&chain(9, 2 * quarter), later);
-    assert_eq!(callers.known.len(), 3);
-    assert_eq!(callers.taken, ROOM);
-    assert_eq!(before.known.len(), 4, "a copy stays as it was");
-}
-
-#[test]
-fn when_a_caller_was_heard_is_not_written_down_with_every_order() {
-    let mut callers = Callers::default();
-    let own = chain(1, 10);
-    callers.hear(&own, at(0));
-    let first = callers.clone();
-    callers.hear(&own, Time::ZERO.after(LAG));
-    assert!(
-        Arc::ptr_eq(&callers.known, &first.known),
-        "a minute at most"
-    );
-    callers.hear(&own, at(61));
-    assert!(known(&callers, &own, at(61).after(IDLE)));
-    assert!(!known(&callers, &own, at(62).after(IDLE)));
-    assert_eq!(callers.known.len(), 1);
-}
-
-#[test]
-fn the_chains_go_in_chunks_and_what_does_not_add_up_is_refused() {
-    let mut callers = Callers::default();
-    assert_eq!(there_and_back(&callers), callers, "none");
-    for mark in 0..5 {
-        callers.hear(&chain(mark, CHUNK.div_euclid(2)), at(u64::from(mark)));
-    }
-    let mut own = Vec::new();
-    assert_eq!(callers.encode(&mut own).unwrap().len(), 3);
-    assert_eq!(there_and_back(&callers), callers);
-    let mut full = Callers::default();
-    full.hear(&chain(0, CHUNK.saturating_sub(4)), at(0));
-    full.hear(&chain(1, 1), at(1));
-    assert_eq!(full.encode(&mut own).unwrap().len(), 2, "a chunk is full");
-    let read = |next: u64, numbers: &[u64], chunk: &[u8]| {
-        let mut listed = next.to_le_bytes().to_vec();
-        listed.extend(u32::try_from(numbers.len()).unwrap().to_le_bytes());
-        for number in numbers {
-            listed.extend(number.to_le_bytes());
-            listed.extend([0; 8]);
-        }
-        Callers::decode(&mut Reader::new(&listed), &mut std::iter::once(chunk)).map(drop)
-    };
-    let two = [1, 0, 0, 0, 5, 1, 0, 0, 0, 6];
-    assert_eq!(read(2, &[0, 1], &two), Ok(()));
-    assert_eq!(read(1, &[0, 1], &two), Err(DecodeError::Invalid), "ahead");
-    assert_eq!(read(2, &[1, 1], &two), Err(DecodeError::Invalid), "twice");
-    assert_eq!(read(3, &[0], &two), Err(DecodeError::Trailing), "one more");
-    assert_eq!(read(3, &[0, 1, 2], &two), Err(DecodeError::Truncated));
-}
-
-proptest! {
-    /// However callers come and go, an order that was abridged is made
-    /// whole for as long as it may apply, no number is given twice, and a
-    /// ledger that starts from a checkpoint goes on alike.
-    #[test]
-    fn an_abridged_order_is_made_whole_until_it_expires(
-        heard in proptest::collection::vec((0_u8..12, 0_u64..600), 1..40),
-        lifetime in 1_u64..1200,
-    ) {
-        let len = ROOM.div_euclid(5);
-        let mut callers = Callers::default();
-        let mut now = 0_u64;
-        let mut pending: Vec<(u64, Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut given: BTreeMap<super::Number, u8> = BTreeMap::new();
-        for (mark, passed) in heard {
-            now = now.saturating_add(passed);
-            callers.hear(&chain(mark, len), at(now));
-            callers = there_and_back(&callers);
-            prop_assert!(callers.taken <= ROOM);
-            for (number, caller) in &*callers.known {
-                let its = caller.chain[0];
-                prop_assert_eq!(*given.entry(*number).or_insert(its), its);
-            }
-            pending.retain(|(expiry, ..)| *expiry >= now);
-            for (_, abridged, whole) in &pending {
-                prop_assert!(callers.whole(abridged).unwrap() == whole.as_slice());
-            }
-            let own = chain(mark, len);
-            let whole = order(&own);
-            let expiry = now.saturating_add(lifetime);
-            if let Some(abridged) = callers.abridge(&whole, &own, at(expiry)) {
-                pending.push((expiry, abridged, whole));
-            }
-        }
-    }
+    // The first may be anywhere.
+    let whole = [&[7, 7], &user[..]].concat();
+    let mut short = Abridging::new(&whole);
+    short.leave_out(&user, Number::default());
+    assert_eq!(callers.whole(&short.finish().unwrap()).unwrap(), whole);
+    assert_eq!(Abridging::new(&whole).finish(), None, "nothing left out");
 }

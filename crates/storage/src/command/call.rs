@@ -38,7 +38,7 @@ use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Reach, Spans};
+use crate::span::{End, Reach, Span, Spans};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -575,6 +575,12 @@ impl Call {
     #[must_use]
     pub fn space(&self) -> Option<Vec<u8>> {
         self.app_name().map(AppName::space)
+    }
+
+    /// The keys it may touch: those of each name or prefix it declares.
+    pub fn spans(&self) -> impl Iterator<Item = Span> + '_ {
+        let groups = self.groups();
+        groups.filter_map(|(start, end)| Span::new(start, end))
     }
 
     /// Whether `key` is one it may touch.

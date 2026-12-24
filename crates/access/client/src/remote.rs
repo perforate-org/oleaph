@@ -52,7 +52,8 @@ use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
     Abort, AppName, Command, Digest, End, Face, Fate, KeyValue, Lock, MAX_PARTS, MessageId,
-    Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
+    Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, Window,
+    WriteBatch,
 };
 
 mod answering;
@@ -60,11 +61,12 @@ mod as_of;
 mod chunk;
 #[cfg(feature = "json")]
 pub mod json;
+mod locked;
 mod moving;
 mod places;
 mod procedure;
-mod route;
 mod search;
+mod swept;
 
 pub use self::answering::answer;
 use self::answering::query;
@@ -72,20 +74,20 @@ pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub(crate) use self::as_of::Reached;
-pub use self::as_of::{AsOf, Common, Look, Sight, Sweep, Swept, Walk, Walked};
+pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
 pub use self::places::{
-    Ask, Indexed, Indexing, Known, MOST_RANKED, Order, Place, Ranked, Ranking, Slice, Sliced,
-    Slicing, Sorted, Standing,
+    Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
+    Sorted, Standing,
 };
-pub use self::procedure::{MOST_PROCEDURES, Procedure};
-pub use self::route::{Asking, Chosen, Routed};
+pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
 };
+pub use self::swept::Swept;
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
@@ -129,6 +131,7 @@ const READINESS: u8 = 36;
 const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
+pub(in crate::remote) const LOCKED: u8 = 40;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -172,6 +175,7 @@ const SLICE: u8 = 40;
 const RAN: u8 = 41;
 const BESIDE: u8 = 42;
 const FATED: u8 = 43;
+pub(in crate::remote) const LOCKS: u8 = 44;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -202,14 +206,13 @@ const _: () = assert!(
 /// The most keys a [`Call::Latest`] reads.
 pub const MOST_LATEST: usize = 1 << 10;
 
+/// The most bytes of entries that one shard answers a call's [`Look::Sweep`]
+/// with, but for the entry that comes to more.
+pub(crate) const MOST_SWEPT: u64 = 1 << 18;
+
 /// The most digests a [`Reply::Digests`] lists: a shard that holds more
 /// parcels of a span lists the first.
 const MAX_DIGESTS: usize = 1024;
-
-/// The most successions one [`Reply::Successions`] holds: a client that
-/// gets as many asks again, from the last.
-#[cfg(feature = "bft")]
-pub(crate) const MAX_SUCCESSIONS: usize = 64;
 
 const SETTLED_APPLIED: u8 = 0;
 const SETTLED_MISROUTED: u8 = 1;
@@ -264,14 +267,14 @@ pub enum Call {
     /// may each have applied another version, so a client reads such a
     /// shard with the other two.
     Latest(Vec<Vec<u8>>),
-    /// The entries in a span as of the newest version the replica
-    /// applied, in key order: [`Call::Scan`] at the version
+    /// The entries a window asks for as of the newest version the replica
+    /// applied, in its order: [`Call::Scan`] at the version
     /// [`Call::Begin`] gives, in one round, as [`Call::Latest`] reads
     /// keys. A [`Reply::Entries`]. A crash fault tolerant shard's leader
     /// answers it.
-    LatestRange(Span),
+    LatestRange(Window),
     /// A read of a sorted set as of the newest version the replica
-    /// applied, as [`Call::LatestRange`] reads a span. A
+    /// applied, as [`Call::LatestRange`] reads a window. A
     /// [`Reply::Ranked`]. A crash fault tolerant shard's leader answers it.
     LatestRanking(Ranking),
     /// A read of a list as of the newest version the replica applied, as
@@ -279,7 +282,7 @@ pub enum Call {
     /// A crash fault tolerant shard's leader answers it.
     LatestIndexing(Indexing),
     /// A read of the keys of a span by their places as of the newest
-    /// version the replica applied, as [`Call::LatestRange`] reads all of
+    /// version the replica applied, as [`Call::LatestRange`] reads
     /// them. A [`Reply::Slice`]. A crash fault tolerant shard's leader
     /// answers it.
     LatestSlice(Span, Slicing),
@@ -300,6 +303,10 @@ pub enum Call {
     /// leader answers it; one of a committee proves as much
     /// ([`Call::Txn`]).
     Fate(Lock),
+    /// The keys in these spans that transactions across shards prepared
+    /// here are to change: a [`Reply::Locked`]. Any replica answers it, and
+    /// proves nothing.
+    Locked(Vec<Span>),
     /// What [`Call::Latest`] reads of `keys`, once one of them holds a
     /// value, or once `within` passed: a [`Reply::Values`]. The leader
     /// keeps the caller waiting outside the shard's history, so a new
@@ -311,12 +318,12 @@ pub enum Call {
         /// How long the leader waits, at most.
         within: Duration,
     },
-    /// The entries in a span at a version, in key order.
+    /// The entries a window asks for at a version, in its order.
     Scan {
         /// The version to read.
         at: Version,
-        /// The keys to read.
-        span: Span,
+        /// The entries to read.
+        window: Window,
     },
     /// Replicate and apply a command.
     Propose(Command),
@@ -548,6 +555,8 @@ pub enum Reply {
     Beside(Box<Self>, Vec<Lock>),
     /// The answer to [`Call::Fate`].
     Fate(Fate),
+    /// The answer to [`Call::Locked`]: each key, with the lock on it.
+    Locked(Vec<(Vec<u8>, Lock)>),
     /// The answer to [`Call::Moving`].
     Moved(Box<Moved>),
     /// What [`Call::Propose`] did, an abort among them.
@@ -604,8 +613,9 @@ pub enum Reply {
     Uncertified,
     /// The answer to [`Call::Listed`]: the proofs, as a listing's bytes.
     Listed(Vec<u8>),
-    /// The answer to [`Call::Successions`]: their count, `u32`, then each
-    /// succession's bytes.
+    /// The answer to [`Call::Successions`]: their count, `u32`, each
+    /// succession's bytes, then, unless there are more, the member's
+    /// signed word that it sits in the epoch they lead to, if it does.
     Successions(Vec<u8>),
     /// The answer to [`Call::Reshaped`]: how many there are, `u32`, then
     /// each split or handover and the signatures.
@@ -731,9 +741,8 @@ impl Call {
             Self::Latest(keys) | Self::Await { keys, .. } => {
                 oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice))
             }
-            Self::LatestRange(span) | Self::LatestSlice(span, _) | Self::Scan { span, .. } => {
-                spanned(span)
-            }
+            Self::LatestRange(window) | Self::Scan { window, .. } => spanned(window.span()),
+            Self::LatestSlice(span, _) => spanned(span),
             Self::LatestRanking(ranking) => oleaph_storage::Reach::of([ranking.key()]),
             Self::LatestIndexing(indexing) => oleaph_storage::Reach::of([indexing.key()]),
             // A graph's partitions are not keys.
@@ -741,6 +750,7 @@ impl Call {
             | Self::AsOf(_)
             | Self::Moving(_)
             | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Begin
             | Self::Propose(_)
             | Self::Submit(_)
@@ -797,7 +807,10 @@ impl Call {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
             }
-            Self::LatestRange(span) => put_span(out, LATEST_RANGE, span)?,
+            Self::LatestRange(window) => {
+                out.push(LATEST_RANGE);
+                window.encode(out)?;
+            }
             Self::LatestRanking(ranking) => put_body(out, LATEST_RANKING, ranking)?,
             Self::LatestSlice(span, slicing) => {
                 put_span(out, LATEST_SLICE, span)?;
@@ -808,6 +821,7 @@ impl Call {
             Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
             Self::Fate(lock) => put_lock(out, lock)?,
+            Self::Locked(spans) => locked::put_spans(out, spans)?,
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
@@ -818,7 +832,11 @@ impl Call {
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
             Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
-            Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
+            Self::Scan { at, window } => {
+                out.push(SCAN);
+                out.extend_from_slice(&at.get().to_le_bytes());
+                window.encode(out)?;
+            }
             Self::Propose(command) => {
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
                 put_tagged(out, PROPOSE, encoded.payload())?;
@@ -895,6 +913,7 @@ impl Call {
             | Self::AsOf(_)
             | Self::Moving(_)
             | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Await { .. }
             | Self::Propose(_)
             | Self::Submit(_)
@@ -933,7 +952,7 @@ impl Call {
                 keys: read_keys(reader)?,
                 within: Duration::from_millis(reader.read()?),
             }),
-            LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
+            LATEST_RANGE => Ok(Self::LatestRange(Window::decode(reader)?)),
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_SLICE => read_latest_slice(reader),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
@@ -941,8 +960,9 @@ impl Call {
             AS_OF => Ok(Self::AsOf(AsOf::decode(reader)?)),
             MOVING => Ok(Self::Moving(Moving::decode(reader)?)),
             FATE => Ok(Self::Fate(Lock::decode(reader)?)),
+            LOCKED => Ok(Self::Locked(locked::read_spans(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
-            ROUTE => Ok(Self::Route(route::read_route(reader)?)),
+            ROUTE => Ok(Self::Route(procedure::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
@@ -953,7 +973,7 @@ impl Call {
             CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
-                span: Span::decode(reader)?,
+                window: Window::decode(reader)?,
             }),
             PROPOSE => Ok(Self::Propose(Command::decode(reader.bytes()?)?)),
             SUBMIT => Ok(Self::Submit(reader.bytes()?.to_vec())),
@@ -1039,6 +1059,7 @@ impl Reply {
             | Self::Moved(_)
             | Self::Beside(..)
             | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Unsettled(_)
             | Self::Parcel(_)
             | Self::Digests(_)
@@ -1141,6 +1162,7 @@ impl Reply {
             Self::Moved(moved) => moved.encode(&mut out)?,
             Self::Beside(found, locks) => put_beside(&mut out, found, locks)?,
             Self::Fate(fate) => put_fate(&mut out, *fate),
+            Self::Locked(keys) => locked::put_locked(&mut out, keys)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
             Self::Discarded(leader) => put_node(&mut out, DISCARDED, *leader),
@@ -1225,6 +1247,7 @@ impl Reply {
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
             BESIDE => read_beside(&mut reader)?,
             FATED => Self::Fate(Fate::decode(&mut reader)?),
+            LOCKS => Self::Locked(locked::read_locked(&mut reader)?),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
             DISCARDED => Self::Discarded(read_node(&mut reader)?),

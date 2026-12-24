@@ -15,7 +15,7 @@ use oleaph_graph::Vgp;
 
 use self::index::entry::Stretch;
 use self::index::readable::Readable;
-use self::index::{Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
+use self::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
 use self::mark::Mark;
 use self::name::{BadName, Name};
 use self::numbers::{Kind, Numbers, is_given};
@@ -221,18 +221,13 @@ impl Catalog {
         (index.sharing() == sharing).then_some(id)
     }
 
-    /// Whether index `id` is still being built, rather than whole.
+    /// Index `id` as it is being built; `None` when it is whole.
     ///
     /// # Errors
     ///
     /// [`Unindexed::Missing`], and [`Unindexed::Untimely`] when it goes.
-    pub fn is_building(&self, id: IndexId) -> Result<bool, Unindexed> {
-        let index = self.indexes.get(id).ok_or(Unindexed::Missing(id))?;
-        match index.phase() {
-            Phase::Building => Ok(true),
-            Phase::Ready => Ok(false),
-            Phase::Leaving | Phase::Gone => Err(Unindexed::Untimely(index.name().clone())),
-        }
+    pub fn building(&self, id: IndexId) -> Result<Option<Building<'_>>, Unindexed> {
+        self.indexes.building(id)
     }
 
     /// The next catalog, with an index `name` of what carries a label, `of`, by
@@ -812,7 +807,7 @@ mod tests {
         let [age, size] = [1, 2].map(|number| (label, PropertyId::new(number)));
         let i = name("i");
         let (begun, id) = catalog.index(&i, age, Sharing::Many).unwrap();
-        assert_eq!(begun.is_building(id), Ok(true));
+        assert!(matches!(begun.building(id), Ok(Some(_))));
         assert_eq!(begun.index(&i, age, Sharing::Many), Ok((begun.clone(), id)));
         let named = Err(Unindexed::Named(i.clone()));
         assert_eq!(begun.index(&i, size, Sharing::Many), named);
@@ -822,11 +817,13 @@ mod tests {
         assert_eq!(begun.index_called(&name("j"), Sharing::Many), None);
 
         let ready = begun.advance(id, Phase::Ready).unwrap();
-        assert_eq!(ready.is_building(id), Ok(false));
+        assert!(matches!(ready.building(id), Ok(None)));
         assert_eq!(ready.index(&i, age, Sharing::Many), named);
         let leaving = ready.advance(id, Phase::Leaving).unwrap();
-        assert_eq!(leaving.is_building(id), Err(Unindexed::Untimely(i)));
-        assert_eq!(catalog.is_building(id), Err(Unindexed::Missing(id)));
+        let untimely = leaving.building(id).unwrap_err();
+        assert_eq!(untimely, Unindexed::Untimely(i));
+        let missing = catalog.building(id).unwrap_err();
+        assert_eq!(missing, Unindexed::Missing(id));
         assert_eq!(
             catalog.advance(id, Phase::Ready),
             Err(Unindexed::Missing(id))

@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::path::Path;
 
-use oleaph_codec::{Reader, Way};
+use oleaph_codec::{Order, Reader};
 use oleaph_crypto::merkle::Tree;
 use oleaph_field::{Bounds, plant, replant, tend};
 use proptest::prelude::*;
@@ -14,10 +14,12 @@ use super::{Step, batch, everything, retention, step, transaction};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
+use crate::span::{End, Span};
 use crate::state::medium::{
     Fielded, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
+use crate::state::{Limit, Window};
 use crate::version::Version;
 
 const HANDS: NonZeroUsize = NonZeroUsize::MIN;
@@ -166,15 +168,6 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
             memory.latest().count_stored(from, all).sure(),
             "how many hold a value from {key:?} on"
         );
-        for end in [from, Excluded(key.as_slice())] {
-            for (start, end) in [(Unbounded, end), (end, Unbounded)] {
-                let read = fielded.latest().walk(Way::Down, start, end);
-                let read: Vec<Entry<'_>> = read.take(3).map(Result::unwrap).collect();
-                let kept = memory.latest().walk(Way::Down, start, end);
-                let kept: Vec<Entry<'_>> = kept.take(3).map(Sure::sure).collect();
-                assert_eq!(read, kept, "the last of {start:?}..{end:?}");
-            }
-        }
     }
     for read in memory.horizon().get()..=memory.version().get() {
         let at = Version::new(read);
@@ -186,12 +179,13 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
             .map(Result::unwrap)
             .collect();
         assert_eq!(read, expected, "the view at {at}");
-        let back = view.walk(Way::Down, Unbounded, Unbounded);
-        let back: Vec<Entry<'_>> = back.map(Result::unwrap).collect();
-        assert!(
-            back.iter().rev().eq(&expected),
-            "back over the view at {at}"
-        );
+        for (first, last) in [(0, 255), (40, 200), (3, 4)] {
+            let span = Span::new([first], End::Before(vec![last])).unwrap();
+            let window = Window::new(span.clone(), Order::Descending, Limit::entries(5));
+            let inside = expected.iter().rev().filter(|(key, _)| span.contains(key));
+            let read = view.window(&window).map(Result::unwrap);
+            assert!(read.eq(inside.take(5).cloned()), "{window:?} at {at}");
+        }
     }
 }
 

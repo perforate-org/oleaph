@@ -124,10 +124,10 @@ mod tests {
         let knows = "CREATE EDGE TABLE knows (FROM person TO person, since DATE)";
         let both = declare(&person, knows);
         let named = Named::new(&both);
-        let person = || "person".to_owned();
-        assert_eq!(PropertySchema::node_labels(&named), [person()]);
+        let label = || "person".to_owned();
+        assert_eq!(PropertySchema::node_labels(&named), [label()]);
         assert_eq!(PropertySchema::edge_labels(&named), ["knows"]);
-        let columns = named.node_property_types(&[person()]);
+        let columns = named.node_property_types(&[label()]);
         let columns: Vec<_> = columns.iter().map(|(name, ..)| name.as_str()).collect();
         assert_eq!(columns, ["id", "name"]);
         let since = ("since".to_owned(), ValueType::Date, false);
@@ -135,7 +135,7 @@ mod tests {
         assert_eq!(named.edge_property_types("person"), []);
         assert_eq!(named.edge_is_undirected("knows"), Some(false));
         assert_eq!(named.edge_is_undirected("likes"), None);
-        let ends = (vec![person()], vec![person()]);
+        let ends = (vec![label()], vec![label()]);
         assert_eq!(named.edge_endpoint_types("knows"), [ends]);
         assert_eq!(named.node_key("person").as_deref(), Some("id"));
         assert_eq!(named.node_key("knows"), None);

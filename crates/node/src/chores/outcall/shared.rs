@@ -13,7 +13,8 @@
 //! its `content-type` alone.
 //!
 //! A message is carried by one member first, as its shards take it on
-//! proof, whoever brings it; the others hold back the same way. So is a
+//! proof, whoever brings it; the others hold back, each [`STEP`] longer than
+//! the one before it, for no longer than [`HOLDS`]. So is a
 //! handler whose keys lie on several shards: they take no answer or message
 //! for it but the one its shard keeps.
 
@@ -25,13 +26,17 @@ use oleaph_bft::{Due, Letter, Turn};
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::Replicated as _;
 use oleaph_http::Sender;
-use oleaph_net::{BftReplica, Quic, Wall};
+use oleaph_net::{BftReplica, Near, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Call, Deadline, Interpreted, OutcallId, Outcalled, Request, Response};
 
 /// How long a member that is not among the first to send a request waits
 /// for those that are, in milliseconds.
 const HOLDS: u64 = 3_000;
+
+/// How much longer each member waits than the one before it with what one
+/// member does alone, in milliseconds.
+const STEP: u64 = 1_000;
 
 /// How long a member waits before it carries a message again that did not
 /// get there and back.
@@ -48,16 +53,35 @@ pub(super) struct Late(BTreeMap<(ShardId, Due), Deadline>);
 impl Late {
     /// Whether to send the request `asked` at `now`, on this `turn`.
     pub(super) fn sends(&mut self, asked: (ShardId, Due), turn: Turn, now: Deadline) -> bool {
-        if turn == Turn::Now {
+        let Some(holds) = holds(turn) else {
             return true;
-        }
+        };
         let since = *self.0.entry(asked).or_insert(now);
-        now.millis() >= since.millis().saturating_add(HOLDS)
+        now.millis() >= since.millis().saturating_add(holds)
     }
 
-    /// Forgets the requests that are none of `awaited`.
-    pub(super) fn clear_but(&mut self, awaited: &BTreeSet<(ShardId, Due)>) {
-        self.0.retain(|asked, _| awaited.contains(asked));
+    /// Forgets the requests of the shards `looked` at that are none of
+    /// `awaited`.
+    pub(super) fn clear_but(
+        &mut self,
+        awaited: &BTreeSet<(ShardId, Due)>,
+        looked: impl Fn(ShardId) -> bool,
+    ) {
+        self.0
+            .retain(|asked, _| awaited.contains(asked) || !looked(asked.0));
+    }
+}
+
+/// How long a member whose turn is `turn` holds back, in milliseconds, if
+/// it does.
+fn holds(turn: Turn) -> Option<u64> {
+    match turn {
+        Turn::Now => None,
+        Turn::After(before) => {
+            let before = u64::try_from(before.get()).unwrap_or(u64::MAX);
+            Some(STEP.saturating_mul(before).min(HOLDS))
+        }
+        Turn::Later | _ => Some(HOLDS),
     }
 }
 
@@ -80,7 +104,7 @@ pub(super) async fn fetch(
 /// Carries `letter`, which an app of `replica`'s shard sent, to the shard
 /// of its keys with `client`, and what it came to there back. A letter that
 /// did not get there and back is carried again on a later look.
-pub(super) async fn carry(client: &Client<Quic, Wall>, replica: &BftReplica, letter: &Letter) {
+pub(super) async fn carry(client: &Client<Near, Wall>, replica: &BftReplica, letter: &Letter) {
     // Too few members vouch for the height it was sent at yet.
     let Some(proof) = replica.sent(letter.id()) else {
         return;
@@ -97,7 +121,7 @@ pub(super) async fn carry(client: &Client<Quic, Wall>, replica: &BftReplica, let
 /// Runs `handler`, which an app of a shard of `namespace` has take an answer or
 /// a message, across the shards its keys lie on with `client`. One that did not run is
 /// run again on a later look, while the shard owes it that.
-pub(super) async fn run(client: &Client<Quic, Wall>, namespace: NamespaceId, handler: &Call) {
+pub(super) async fn run(client: &Client<Near, Wall>, namespace: NamespaceId, handler: &Call) {
     let _learned = client.learn().await;
     let ran = Direct::new(client).run_call(namespace, handler).await;
     tokio::time::sleep(pause(&ran)).await;
@@ -123,6 +147,7 @@ fn plain(response: Response) -> Response {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::num::NonZeroUsize;
 
     use oleaph_bft::{Due, Turn};
     use oleaph_shard::ShardId;
@@ -131,7 +156,7 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted};
 
-    use super::{AGAIN, HOLDS, Late, RARELY, pause, plain};
+    use super::{AGAIN, HOLDS, Late, RARELY, STEP, holds, pause, plain};
 
     #[test]
     fn a_handler_that_met_another_call_runs_again_soon() {
@@ -170,9 +195,21 @@ mod tests {
             "another since then"
         );
         assert!(late.sends(asked(1), Turn::Later, held));
-        late.clear_but(&BTreeSet::from([asked(2)]));
+        late.clear_but(&BTreeSet::from([asked(2)]), |_| true);
         assert!(!late.sends(asked(1), Turn::Later, held), "forgotten");
         let twice = Deadline::new(10 + 2 * HOLDS);
         assert!(late.sends(asked(2), Turn::Later, twice), "kept");
+        late.clear_but(&BTreeSet::new(), |shard| shard == ShardId::new(1));
+        assert!(late.sends(asked(2), Turn::Later, twice), "not looked at");
+    }
+
+    #[test]
+    fn those_who_would_do_it_alone_go_one_after_another() {
+        let after = |before| Turn::After(NonZeroUsize::new(before).expect("some"));
+        assert_eq!(holds(Turn::Now), None);
+        assert_eq!(holds(after(1)), Some(STEP));
+        assert_eq!(holds(after(2)), Some(2 * STEP));
+        assert_eq!(holds(after(9)), Some(HOLDS), "no longer than the rest");
+        assert_eq!(holds(Turn::Later), Some(HOLDS));
     }
 }

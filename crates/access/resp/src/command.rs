@@ -1,7 +1,8 @@
 //! Commands: what each request asks, typed. [`crate::grammar`] reads
 //! them from a request's words.
 
-pub use oleaph_client::{Ask, Order, Place};
+pub use oleaph_client::{Ask, Place};
+pub use oleaph_storage::Order;
 pub use oleaph_storage::{Beat, Bounds, Ends, Lives, Renew, Score, Side, When};
 
 pub use oleaph_storage::Access;

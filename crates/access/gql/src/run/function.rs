@@ -2,6 +2,7 @@
 
 use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, Keyword, StringPredicateKind, TrimSpec, TruthValue, ValueType};
+use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -167,7 +168,7 @@ fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> 
 }
 
 /// The vertex whose `ELEMENT_ID` equals `id`, if there can be one.
-pub(super) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
+pub(crate) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
     // As the id of any vertex would be: this is a fault where that is one.
     if scalar::eval_compare_expr(Value::Uint64(0), CmpOp::Eq, id.clone())? == Value::Null {
         return Ok(None);
@@ -175,7 +176,7 @@ pub(super) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
     let whole = ValueType::Uint64 {
         keyword: Keyword::new("UINT64"),
     };
-    let Ok(number @ Value::Uint64(bits)) = scalar::eval_cast_expr(id.clone(), &whole) else {
+    let Ok(number @ Value::Uint64(bits)) = eval_cast_expr(id.clone(), &whole) else {
         return Ok(None);
     };
     let is_whole = is_equal(&number, id)?;
@@ -183,12 +184,9 @@ pub(super) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
     Ok(vertex.filter(|vertex| vertex.vgp().get() < Vgp::COUNT))
 }
 
-/// `value` as a number of `target`, or as the text of one.
+/// `value` as `target`.
 pub(super) fn cast(value: Value, target: &ValueType) -> Result<Value, Fault> {
-    if let (Value::Text(_), ValueType::String { .. }) = (&value, target) {
-        return Ok(value);
-    }
-    Ok(scalar::eval_cast_expr(value, target)?)
+    Ok(eval_cast_expr(value, target)?)
 }
 
 /// `length`, as a value.

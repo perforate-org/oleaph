@@ -310,10 +310,7 @@ impl Handlers {
             Word::Message(..) => true,
         });
         let turns = trying.filter_map(|(due, owed)| {
-            let turn = match due.place(member, committee)? {
-                0 => Turn::Now,
-                _ => Turn::Later,
-            };
+            let turn = Turn::alone(due.place(member, committee)?);
             let call = owed.word.call(kv)?;
             Some(Handler {
                 due: *due,

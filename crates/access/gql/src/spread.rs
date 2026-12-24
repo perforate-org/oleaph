@@ -2,7 +2,9 @@
 //! hold what they want next, and come back only when no part can take them
 //! on.
 
+pub(crate) mod apart;
 pub(crate) mod asked;
+mod details;
 pub(crate) mod fragment;
 pub(crate) mod list;
 
@@ -21,8 +23,9 @@ use crate::row::Row;
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
 use crate::run::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};
+use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
-use crate::spread::fragment::{Apart, Carried, Fragment, Placed, Standing, advance};
+use crate::spread::fragment::{Carried, Fragment, Placed, Standing, advance};
 use crate::spread::list::Place;
 
 /// A graph in parts, each of which can carry out part of a query.
@@ -221,8 +224,10 @@ impl<G: Parted> Trip<'_, G> {
             sorted.wanting = wanting.split_off(at_once.get().min(wanting.len()));
             if !wanting.is_empty() {
                 at_once = at_once.saturating_add(at_once.get());
-                let carried = self.carry(wanting).await?;
+                let mut carried = self.carry(wanting).await?;
                 run.known().meet(carried.indexes());
+                let (labels, records) = carried.take_details().into_parts();
+                run.known().hear(labels, records)?;
                 sorted.add(carried);
             }
             done.add(sorted.done)?;

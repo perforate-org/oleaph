@@ -1953,9 +1953,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kem"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
+dependencies = [
+ "crypto-common 0.2.2",
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=7a1a0fed18f2a86abdabaad2cc865b0f1c11e3da#7a1a0fed18f2a86abdabaad2cc865b0f1c11e3da"
+source = "git+https://github.com/perforate-org/lara?rev=d0975405f18c6ef49a0fccad200a14b5d6d96f28#d0975405f18c6ef49a0fccad200a14b5d6d96f28"
 dependencies = [
  "vstd",
 ]
@@ -1969,7 +1979,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=9ca7a0615aad5a3d303deed4eab81e3e970a06d4#9ca7a0615aad5a3d303deed4eab81e3e970a06d4"
+source = "git+https://github.com/perforate-org/leaph?rev=a17777684c4c6259aa280b23b0a735af256cc90d#a17777684c4c6259aa280b23b0a735af256cc90d"
 dependencies = [
  "ethnum",
  "half",
@@ -1986,7 +1996,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=9ca7a0615aad5a3d303deed4eab81e3e970a06d4#9ca7a0615aad5a3d303deed4eab81e3e970a06d4"
+source = "git+https://github.com/perforate-org/leaph?rev=a17777684c4c6259aa280b23b0a735af256cc90d#a17777684c4c6259aa280b23b0a735af256cc90d"
 dependencies = [
  "half",
  "leaph-gql",
@@ -1995,12 +2005,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=9ca7a0615aad5a3d303deed4eab81e3e970a06d4#9ca7a0615aad5a3d303deed4eab81e3e970a06d4"
+source = "git+https://github.com/perforate-org/leaph?rev=a17777684c4c6259aa280b23b0a735af256cc90d#a17777684c4c6259aa280b23b0a735af256cc90d"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=9ca7a0615aad5a3d303deed4eab81e3e970a06d4#9ca7a0615aad5a3d303deed4eab81e3e970a06d4"
+source = "git+https://github.com/perforate-org/leaph?rev=a17777684c4c6259aa280b23b0a735af256cc90d#a17777684c4c6259aa280b23b0a735af256cc90d"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2011,7 +2021,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=9ca7a0615aad5a3d303deed4eab81e3e970a06d4#9ca7a0615aad5a3d303deed4eab81e3e970a06d4"
+source = "git+https://github.com/perforate-org/leaph?rev=a17777684c4c6259aa280b23b0a735af256cc90d#a17777684c4c6259aa280b23b0a735af256cc90d"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2020,7 +2030,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=9ca7a0615aad5a3d303deed4eab81e3e970a06d4#9ca7a0615aad5a3d303deed4eab81e3e970a06d4"
+source = "git+https://github.com/perforate-org/leaph?rev=a17777684c4c6259aa280b23b0a735af256cc90d#a17777684c4c6259aa280b23b0a735af256cc90d"
 dependencies = [
  "ethnum",
  "half",
@@ -2034,7 +2044,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=9ca7a0615aad5a3d303deed4eab81e3e970a06d4#9ca7a0615aad5a3d303deed4eab81e3e970a06d4"
+source = "git+https://github.com/perforate-org/leaph?rev=a17777684c4c6259aa280b23b0a735af256cc90d#a17777684c4c6259aa280b23b0a735af256cc90d"
 dependencies = [
  "leaph-gql",
  "leaph-gql-planner",
@@ -2164,6 +2174,20 @@ name = "libcrux-ml-dsa"
 version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b00332309ea847bf528a0676c6115b506711fa755a9546949d72291d849b1c5"
+dependencies = [
+ "core-models",
+ "hax-lib 0.4.2",
+ "libcrux-intrinsics",
+ "libcrux-macros",
+ "libcrux-platform",
+ "libcrux-secrets",
+ "libcrux-sha3",
+ "tls_codec",
+]
+
+[[package]]
+name = "libcrux-ml-dsa"
+version = "0.0.13+oleaph.1"
 dependencies = [
  "core-models",
  "hax-lib 0.4.2",
@@ -2412,6 +2436,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ml-kem"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db23cb70644d33429056b818d723b97a1c4f830086d8240a6650c6e87331f7f1"
+dependencies = [
+ "hybrid-array",
+ "kem",
+ "module-lattice",
+ "rand_core 0.10.1",
+ "sha3",
+ "shake",
+ "zeroize",
+]
+
+[[package]]
 name = "mlua"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2621,6 +2660,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-field",
  "oleaph-graph",
+ "oleaph-hands",
  "oleaph-itf",
  "oleaph-shard",
  "oleaph-storage",
@@ -2722,15 +2762,18 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
  "k256",
- "libcrux-ml-dsa",
+ "libcrux-ml-dsa 0.0.13",
+ "libcrux-ml-dsa 0.0.13+oleaph.1",
  "ml-dsa",
  "oleaph-codec",
+ "oleaph-hands",
  "p256",
  "pkcs8",
  "proptest",
  "serde_json",
  "sha2 0.10.9",
  "sha2 0.11.2",
+ "shake",
  "slh-dsa",
  "thiserror",
  "verus_builtin_macros",
@@ -2752,8 +2795,6 @@ dependencies = [
 name = "oleaph-driver"
 version = "0.0.1"
 dependencies = [
- "lara-graph",
- "leaph-gql",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
@@ -2817,6 +2858,13 @@ dependencies = [
  "tempfile",
  "thiserror",
  "vstd",
+]
+
+[[package]]
+name = "oleaph-hands"
+version = "0.0.1"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
@@ -3044,6 +3092,8 @@ dependencies = [
 name = "oleaph-node"
 version = "0.0.1"
 dependencies = [
+ "blake3",
+ "futures-util",
  "hmac",
  "lenticel-core",
  "lenticel-runner",
@@ -3070,6 +3120,7 @@ dependencies = [
  "oleaph-raft",
  "oleaph-resp",
  "oleaph-route",
+ "oleaph-seal",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
@@ -3079,6 +3130,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -3240,6 +3292,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-seal"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "proptest",
+ "thiserror",
+ "x-wing",
+ "zeroize",
+]
+
+[[package]]
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
@@ -3285,10 +3348,12 @@ dependencies = [
  "blake3",
  "criterion",
  "lara-graph",
+ "mimalloc",
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-field",
  "oleaph-graph",
+ "oleaph-hands",
  "oleaph-itf",
  "oleaph-pages",
  "oleaph-tree",
@@ -4321,6 +4386,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
+ "sponge-cursor",
 ]
 
 [[package]]
@@ -5758,6 +5834,31 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
+]
+
+[[package]]
+name = "x-wing"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
+dependencies = [
+ "kem",
+ "ml-kem",
+ "sha3",
+ "shake",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+dependencies = [
+ "curve25519-dalek",
+ "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]

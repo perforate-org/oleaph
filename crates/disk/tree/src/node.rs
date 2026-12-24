@@ -202,7 +202,7 @@ impl Branch {
         })
     }
 
-    /// How many children it has.
+    /// How many children it has: one for each cell, and the last.
     pub(crate) const fn children(&self) -> usize {
         self.cells.len().saturating_add(1)
     }
