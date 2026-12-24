@@ -256,18 +256,14 @@ fn a_page_is_read_from_a_shard_once_it_is_told_of_what_changed_in_it() {
     let page = |start: &'static str| {
         let late = Arc::clone(&late);
         Box::pin(async move {
-            let page = Direct::new(&late)
-                .page(SPACE, start.as_bytes())
-                .await
-                .unwrap();
-            page.into_parts().0.len()
+            let page = Direct::new(&late).page(SPACE, start.as_bytes()).await;
+            page.unwrap().into_parts().0.len()
         })
     };
     let first = page("a").now_or_never();
     assert_eq!(first, Some(1), "the first shard is told");
-    let before = Span::new("y", End::Before("z".into())).unwrap();
-    let before = Direct::new(&late).range(SPACE, &before).now_or_never();
-    assert_eq!(before.unwrap().unwrap(), [], "nothing changed there");
+    let past = page("zz").now_or_never();
+    assert_eq!(past, Some(0), "nothing changed there");
     let mut second = page("z");
     assert_eq!(second.as_mut().now_or_never(), None, "it waits");
     assert_eq!(run(), 1);

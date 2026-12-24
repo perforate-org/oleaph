@@ -627,8 +627,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let reply = match self.shards.assurance(namespace) {
             Some(Assurance::Cft) => self.call(shard, Call::LatestRange(window)).await?,
             Some(Assurance::Bft | _) => {
-                let matters = |changed: &Changed| changed.meets(window.span());
-                let (held, at) = self.begin(shard, matters).await?;
+                let begun = self.begin(shard, |changed| changed.meets(window.span()));
+                let (held, at) = begun.await?;
                 self.call(held.id(), Call::Scan { at, window }).await?
             }
             None => return Err(Error::Unmapped(namespace)),
@@ -1968,7 +1968,6 @@ mod placing;
 mod readying;
 mod removing;
 mod snapshot;
-mod swept;
 #[cfg(test)]
 mod tests;
 mod watched;
