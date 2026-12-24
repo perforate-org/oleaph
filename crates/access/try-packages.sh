@@ -28,13 +28,12 @@ echo '{ "private": true, "type": "module" }' > package.json
 programs=bin
 libc=gnu
 if [ -f /etc/alpine-release ]; then libc=musl; fi
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) here=linux-x64-$libc ;;
-  Linux-aarch64) here=linux-arm64-$libc ;;
-  Darwin-arm64) here=darwin-arm64 ;;
-  Darwin-x86_64) here=darwin-x64 ;;
-  MINGW*-x86_64) here=win32-x64-msvc programs=Scripts ;;
-  MINGW*-aarch64 | MINGW*-arm64) here=win32-arm64-msvc programs=Scripts ;;
+# As Node says, since a shell on Windows may itself be emulated.
+here=$(node -p 'process.platform + "-" + process.arch')
+case "$here" in
+  linux-*) here+=-$libc ;;
+  win32-*) here+=-msvc programs=Scripts ;;
+  darwin-*) ;;
   *) echo "no package for this machine" >&2; exit 1 ;;
 esac
 # Of the platforms' packages the registry would offer, the one that fits: npm
