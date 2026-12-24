@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 
-use crate::attest::Certificate;
 use crate::checkpoint::Succession;
 use crate::dag::Handover;
+use crate::vertex::attest::Certificate;
 use crate::view::Epoch;
 use crate::wire::{put_count, read_count};
 
@@ -239,10 +239,10 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::{Eras, KEPT, OWN_TURNS, Track, Tracks};
-    use crate::attest::Certificate;
     use crate::checkpoint::Succession;
     use crate::dag::{Applied, Config, Handover, Scores};
     use crate::fixture::{change_in, key, vouchers};
+    use crate::vertex::attest::Certificate;
     use crate::view::Epoch;
 
     #[test]

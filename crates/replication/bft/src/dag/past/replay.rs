@@ -5,8 +5,8 @@ use std::io;
 use oleaph_storage::Version;
 
 use super::{Lineage, Passed};
-use crate::attest::Certificate;
 use crate::checkpoint::{ChunkHash, Height, Milestone};
+use crate::dag::Certificate;
 use crate::dag::Inventory;
 use crate::rejection::{Fault, Rejection};
 use crate::replica::Ledger;

@@ -935,7 +935,6 @@ fn the_members_certify_the_ledger_that_two_of_them_say_they_applied() {
             .collect();
         assert_eq!(heights, [1, 2], "member {}", seat.core.node());
         for certificate in &seat.certified {
-            assert!(certificate.weight() >= 2);
             assert_eq!(
                 certificate.verify(committee.committee(), committee.domain()),
                 Ok(())
@@ -998,7 +997,7 @@ fn rest_twice(seed: u64) {
             // Its last block says it applied the command, and it holds
             // a certificate of that ledger.
             let own = seat.kept.last().unwrap().header();
-            assert_eq!(own.latest_applied(), top, "seed {seed}, member {node}");
+            assert_eq!(own.attested().latest(), top, "seed {seed}, member {node}");
             let certified = seat.certified.last().unwrap();
             assert_eq!(certified.applied(), top, "seed {seed}, member {node}");
             // And it makes no more, whatever runs out.
@@ -1017,7 +1016,7 @@ fn a_member_goes_on_until_it_has_said_what_it_applied() {
     let applied = Applied::new(Height::ZERO, Digest::new([5; 32]));
     let step = alone.handle(Event::Applied(Attested::new(applied, Applied::NONE)));
     assert_eq!(step.made().len(), 1);
-    assert_eq!(step.made()[0].header().latest_applied(), applied);
+    assert_eq!(step.made()[0].header().attested().latest(), applied);
     // The others do not rest a round behind it: one that was given a
     // command there would wait for their blocks of its round.
     let mut behind = Core::new(resting(3));

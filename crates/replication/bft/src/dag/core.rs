@@ -1270,10 +1270,7 @@ impl Core {
     fn said(&self) -> Attested {
         self.blocks
             .vertex(self.own)
-            .map(Vertex::header)
-            .map_or(Attested::NONE, |own| {
-                Attested::new(own.latest_applied(), own.pinned_applied())
-            })
+            .map_or(Attested::NONE, |own| own.header().attested())
     }
 
     /// How long it holds back the block after `round`, which would carry
