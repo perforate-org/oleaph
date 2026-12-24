@@ -16,7 +16,7 @@ use std::thread;
 
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
-use oleaph_storage::{Call, Command};
+use oleaph_storage::Call;
 use oleaph_web::is_signed;
 use parking_lot::Mutex;
 
@@ -104,7 +104,7 @@ impl Foresight {
     /// Checks the signatures `due`, on several threads when there are many,
     /// and counts the good ones.
     pub(super) fn check(&self, due: Vec<Due<'_>>) -> usize {
-        let threads = due.len().div_ceil(SHARE).min(cores());
+        let threads = threads(due.len(), cores());
         let due = Mutex::new(due.into_iter());
         let good = AtomicUsize::new(0);
         let work = || -> usize {
@@ -194,30 +194,10 @@ pub(super) enum Due<'m> {
 impl Due<'_> {
     /// Those that `order` carries, to check as of `time`.
     fn of(order: Order, time: Time) -> Vec<Self> {
-        let ingresses = match &order {
-            Order::Command(signed) => std::slice::from_ref(signed.ingress()),
-            Order::Batch(batch) => batch.ingresses(),
-            Order::Grounded(..)
-            | Order::Import(..)
-            | Order::Change(_)
-            | Order::Amend(_)
-            | Order::List(_)
-            | Order::Endorse(..)
-            | Order::Reshape(..)
-            | Order::Answer(..)
-            | Order::Carry(_)
-            | Order::Tick => &[],
-        };
-        let requests = ingresses.iter().filter_map(|ingress| {
-            let call = match Command::decode(ingress.command()) {
-                Ok(Command::Call(call)) => call,
-                Ok(Command::Ahead(ahead)) => ahead.call().clone(),
-                _ => return None,
-            };
-            let call = call.proof().is_some().then(|| Box::new(call));
-            call.map(|call| Self::Request(call, time))
-        });
-        let mut due: Vec<_> = requests.collect();
+        let requests = order.requests().into_iter();
+        let mut due: Vec<_> = requests
+            .map(|call| Self::Request(Box::new(call), time))
+            .collect();
         due.push(Self::Order(Box::new(order), time));
         due
     }
@@ -227,6 +207,11 @@ impl Due<'_> {
 /// millisecond to check, and a thread a few hundredths to start.
 const SHARE: usize = 4;
 
+/// How many threads check `due` signatures where `cores` run at once.
+fn threads(due: usize, cores: usize) -> usize {
+    due.div_ceil(SHARE).min(cores)
+}
+
 /// How many threads run at once here.
 fn cores() -> usize {
     thread::available_parallelism().map_or(1, NonZero::get)
@@ -235,9 +220,12 @@ fn cores() -> usize {
 #[cfg(test)]
 mod tests {
     use oleaph_crypto::{Chain, SigningKey, Trust};
-    use oleaph_storage::{Command, Deadline, Face, RequestHead};
+    use oleaph_storage::{
+        Ahead, Call, Claim, Command, Deadline, Digest, Face, NamespaceId, Primary, RequestHead,
+        Scout, Span, TxnId, Version,
+    };
 
-    use super::{Due, Foresight};
+    use super::{Due, Foresight, SHARE, cores, threads};
     use crate::fixture::{caller, ingress, key, shard, vouchers};
     use crate::order::callers::Callers;
     use crate::order::{Ingress, Order, SignedBatch, SignedIngress};
@@ -257,14 +245,31 @@ mod tests {
 
     /// An ingress that carries a request `by` signed, to buy `what`.
     fn asking(by: &SigningKey, what: u8) -> Ingress {
+        let command = Command::Call(called(by, what)).encode().unwrap();
+        ingress(1, what, command.payload().to_vec())
+    }
+
+    /// The first phase of [`asking`]'s call, which runs across shards.
+    fn ahead(by: &SigningKey, what: u8) -> Ingress {
+        let made = (NamespaceId::DEFAULT, called(by, what));
+        let ran = (Digest::component(b"asks"), Deadline::new(1));
+        let shards = vec![(Span::FULL.into(), Version::new(1))];
+        let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
+        let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/n");
+        let txn = (TxnId::new(7), primary, Deadline::new(1_000));
+        let ahead = Ahead::new(txn, claim, 0).unwrap();
+        let command = Command::Ahead(Box::new(ahead)).encode().unwrap();
+        ingress(1, what, command.payload().to_vec())
+    }
+
+    /// The call of a request `by` signed, to buy `what`.
+    fn called(by: &SigningKey, what: u8) -> Call {
         let target = format!("/games/shop/buy?arg={what}");
         let request = RequestHead::new(("POST", "node", &target), Vec::new(), Deadline::new(9))
             .sign(b"", Chain::direct(key(1).verifying_key()), by)
             .unwrap();
         let app = "shop".parse().unwrap();
-        let call = oleaph_web::proven(request, b"", ("games", &app), Face::Procedures).unwrap();
-        let command = Command::Call(call).encode().unwrap();
-        ingress(1, what, command.payload().to_vec())
+        oleaph_web::proven(request, b"", ("games", &app), Face::Procedures).unwrap()
     }
 
     #[test]
@@ -274,6 +279,8 @@ mod tests {
         assert_eq!(good(Order::Command(alone)), 2, "its own and the request's");
         let stolen = SignedIngress::sign(&caller(), &shard(), asking(&key(2), 1));
         assert_eq!(good(Order::Command(stolen)), 1, "another signed it");
+        let across = SignedIngress::sign(&caller(), &shard(), ahead(&key(1), 1));
+        assert_eq!(good(Order::Command(across)), 2, "of a call across shards");
         // More than one thread's share.
         let many = (1..=20).map(|what| asking(&key(1), what)).collect();
         let batch = SignedBatch::sign(&caller(), &shard(), many).unwrap();
@@ -281,5 +288,17 @@ mod tests {
         let plain = SignedIngress::sign(&caller(), &shard(), ingress(1, 1, b"put".to_vec()));
         assert_eq!(good(Order::Command(plain)), 1, "no request");
         assert_eq!(foresight().check(Vec::new()), 0);
+    }
+
+    #[test]
+    fn as_many_threads_check_as_have_a_share_to_do() {
+        assert_eq!([0, 1, SHARE].map(|due| threads(due, 8)), [0, 1, 1]);
+        assert_eq!(threads(SHARE + 1, 8), 2);
+        assert_eq!(threads(SHARE * 100, 8), 8, "no more than there are cores");
+        assert_eq!(
+            cores(),
+            std::thread::available_parallelism().unwrap().get(),
+            "as the system says"
+        );
     }
 }
