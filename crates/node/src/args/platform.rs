@@ -15,6 +15,8 @@ pub enum Platform {
     Slack(Slack),
     /// Telegram, as a bot that asks for its updates.
     Telegram(Telegram),
+    /// Twitch, as a bot that gets its events over a WebSocket.
+    Twitch(Twitch),
 }
 
 impl Platform {
@@ -24,6 +26,7 @@ impl Platform {
             Self::Discord(_) => DISCORD_TOKEN,
             Self::Slack(_) => SLACK_TOKENS,
             Self::Telegram(_) => TELEGRAM_TOKEN,
+            Self::Twitch(_) => TWITCH_CREDENTIALS,
         }
     }
 }
@@ -91,6 +94,27 @@ impl Telegram {
     }
 }
 
+/// A bot on Twitch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Twitch {
+    credentials: PathBuf,
+    at: Option<String>,
+}
+
+impl Twitch {
+    /// The file of the app's id, its secret and the refresh token.
+    #[must_use]
+    pub fn credentials(&self) -> &Path {
+        &self.credentials
+    }
+
+    /// The URL that stands for all of its hosts, unless the real ones.
+    #[must_use]
+    pub fn at(&self) -> Option<&str> {
+        self.at.as_deref()
+    }
+}
+
 /// The options that say the platform, as far as they were read.
 #[derive(Debug, Default)]
 pub(super) struct Given {
@@ -100,6 +124,8 @@ pub(super) struct Given {
     slack: Option<String>,
     telegram_token: Option<PathBuf>,
     telegram: Option<String>,
+    twitch_credentials: Option<PathBuf>,
+    twitch: Option<String>,
 }
 
 const DISCORD_TOKEN: &str = "--discord-token";
@@ -108,6 +134,8 @@ const SLACK_TOKENS: &str = "--slack-tokens";
 const SLACK: &str = "--slack";
 const TELEGRAM_TOKEN: &str = "--telegram-token";
 const TELEGRAM: &str = "--telegram";
+const TWITCH_CREDENTIALS: &str = "--twitch-credentials";
+const TWITCH: &str = "--twitch";
 
 impl Given {
     /// Takes `arg` and its value from `args`, if it is one of these options.
@@ -130,6 +158,10 @@ impl Given {
             SLACK => self.slack = Some(value(SLACK)?),
             TELEGRAM_TOKEN => self.telegram_token = Some(value(TELEGRAM_TOKEN)?.into()),
             TELEGRAM => self.telegram = Some(value(TELEGRAM)?),
+            TWITCH_CREDENTIALS => {
+                self.twitch_credentials = Some(value(TWITCH_CREDENTIALS)?.into());
+            }
+            TWITCH => self.twitch = Some(value(TWITCH)?),
             _ => return Ok(Taken::Other),
         }
         Ok(Taken::Taken)
@@ -152,9 +184,14 @@ impl Given {
             (TELEGRAM, self.telegram),
             |token, at| Platform::Telegram(Telegram { token, at }),
         )?;
-        let mut named = [discord, slack, telegram].into_iter().flatten();
+        let twitch = with(
+            (TWITCH_CREDENTIALS, self.twitch_credentials),
+            (TWITCH, self.twitch),
+            |credentials, at| Platform::Twitch(Twitch { credentials, at }),
+        )?;
+        let mut named = [discord, slack, telegram, twitch].into_iter().flatten();
         let first = named.next().ok_or(UsageError::Missing(
-            "--discord-token, --slack-tokens or --telegram-token",
+            "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
         ))?;
         match named.next() {
             Some(second) => Err(UsageError::Both(first.option(), second.option())),

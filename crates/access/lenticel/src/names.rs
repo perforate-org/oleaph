@@ -112,6 +112,8 @@ pub(crate) struct Names {
     worker: WorkerName,
     /// What the names of the Plot's own keys start with.
     plot: String,
+    /// What the names of the keys next to the Plot start with.
+    board: String,
     /// What the names of the program's keys start with.
     data: Vec<u8>,
 }
@@ -121,6 +123,7 @@ impl Names {
         Self {
             worker: worker.clone(),
             plot: format!("{{{worker}}}:__lenticel:"),
+            board: format!("{{{worker}}}:__board:"),
             data: format!("{{{worker}}}:kv:").into_bytes(),
         }
     }
@@ -147,6 +150,27 @@ impl Names {
     /// may come again.
     pub(crate) fn known(&self, digest: &[u8; 32]) -> Vec<u8> {
         self.key(KNOWN, digest)
+    }
+
+    /// Where an event with this digest of its name waits for the owner.
+    pub(crate) fn offer(&self, digest: &[u8; 32]) -> Vec<u8> {
+        group::key(self.offered().as_bytes(), digest)
+    }
+
+    /// Every event that waits for the owner.
+    pub(crate) fn offers(&self) -> Option<Span> {
+        let start = group::key(self.offered().as_bytes(), b"");
+        let end = End::past_prefix(&start);
+        Span::new(start, end)
+    }
+
+    /// What the runners listen to.
+    pub(crate) fn notice(&self) -> Vec<u8> {
+        group::key(format!("{}notice", self.board).as_bytes(), VALUE)
+    }
+
+    fn offered(&self) -> String {
+        format!("{}offer", self.board)
     }
 
     /// The key of what the program stored under `key`.
@@ -230,6 +254,8 @@ mod tests {
             names.effect(b"x"),
             names.seen(b"x"),
             names.known(&[7; 32]),
+            names.offer(&[7; 32]),
+            names.notice(),
             names.data(b"any\0{key}"),
         ] {
             assert_eq!(group::slot(&key), slot, "{key:?}");
@@ -257,6 +283,12 @@ mod tests {
             Some(Part::Known([7; 32]))
         );
 
+        let offers = names.offers().unwrap();
+        assert!(offers.contains(&names.offer(&[7; 32])), "offered");
+        assert!(!offers.contains(&names.notice()), "no offer");
+        for beside in [names.offer(&[7; 32]), names.notice()] {
+            assert!(!span.contains(&beside), "not the Plot's");
+        }
         assert!(!span.contains(&names.data(b"k")), "the program's");
         assert_eq!(names.part(&names.data(b"k")), None);
         let other = self::names("bot2").single(Single::Generation);

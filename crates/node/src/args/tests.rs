@@ -525,7 +525,9 @@ fn a_worker_line_parses() {
         ),
         (
             "worker bot --dir c --charter r -- node".to_owned(),
-            UsageError::Missing("--discord-token, --slack-tokens or --telegram-token"),
+            UsageError::Missing(
+                "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
+            ),
         ),
         (
             format!("{line} --discord ws://g -- node"),
@@ -592,6 +594,21 @@ fn a_worker_line_for_telegram_parses() {
     let alone = "worker bot --dir c --charter r --slack-tokens s --telegram http://t -- node";
     let without = UsageError::Without("--telegram", "--telegram-token");
     assert_eq!(parse(args(alone)), Err(without), "Slack with a Telegram");
+}
+
+#[test]
+fn a_worker_line_for_twitch_parses() {
+    let line = "worker bot --dir c --charter r --twitch-credentials t";
+    for (more, at) in [("", None), ("--twitch http://t", Some("http://t"))] {
+        let Ok(Invocation::Worker(working)) = parse(args(&format!("{line} {more} -- node"))) else {
+            panic!("parses");
+        };
+        let Platform::Twitch(twitch) = working.platform() else {
+            panic!("a bot on Twitch");
+        };
+        assert_eq!(twitch.credentials(), Path::new("t"), "credentials");
+        assert_eq!(twitch.at(), at, "where");
+    }
 }
 
 #[test]

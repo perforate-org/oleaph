@@ -25,6 +25,12 @@
 //! [`OleaphPlot::claimed_with`] such a runner cannot claim the Plot either: a
 //! claim applies only while the shard says that its runner holds the lease.
 //!
+//! # The board
+//!
+//! A service such as Twitch sends an event once. So every runner listens to it,
+//! and those that do not own the Plot leave what it misses on the
+//! [`OleaphBoard`], where the owner finds it.
+//!
 //! # The keys
 //!
 //! All keys of a worker named `w` lie in one slot, which no shard splits, so
@@ -43,6 +49,8 @@
 //! | `{w}:__lenticel:inbox` | place, 8 bytes | an event that waits |
 //! | `{w}:__lenticel:known` | digest of its name | until when an event may come again |
 //! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
+//! | `{w}:__board:offer` | digest of its name | an event that the Plot may not have |
+//! | `{w}:__board:notice` | `s` | what the runners listen to |
 //! | `{w}:kv:<key>` | as for any Redis key | what the program stored under `key` |
 //! | `{w}:kv<n>:<key>` | the same | the same in database `n` of its Redis server |
 //!
@@ -54,6 +62,7 @@
 //!
 //! [`PlotStore`]: lenticel_core::PlotStore
 
+mod board;
 mod guard;
 mod lease;
 mod names;
@@ -63,6 +72,7 @@ mod reached;
 mod redis;
 mod space;
 
+pub use board::OleaphBoard;
 pub use lease::OleaphLease;
 pub use names::{InvalidName, WorkerName};
 pub use plot::OleaphPlot;

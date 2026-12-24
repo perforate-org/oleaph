@@ -4,10 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lenticel_core::AmbiguousPolicy;
-use lenticel_runner::{Discord, Hooks, Platform, Program, Slack, Stopped, Telegram, Worker, keep};
+use lenticel_core::Board;
+use lenticel_runner::{
+    Discord, Hooks, Platform, Program, Slack, Stopped, Telegram, Twitch, TwitchCredentials, Worker,
+    keep,
+};
 use oleaph_client::Shards as _;
 use oleaph_join::resolve;
-use oleaph_lenticel::{OleaphLease, OleaphPlot};
+use oleaph_lenticel::{OleaphBoard, OleaphLease, OleaphPlot};
 use oleaph_meta::Assurance;
 use tokio::runtime::Handle;
 use tokio::signal::ctrl_c;
@@ -47,13 +51,6 @@ pub async fn run(working: &Working) -> Result<(), NodeError> {
         crate::speak_lua();
         program = program.env("REDIS_URL", format!("redis://{}", listener.local_addr()?));
     }
-    let worker = Worker::new(program.hooked(&hooks)?, connected(working.platform())?)
-        // Discord knows a second message by its nonce, and its other
-        // requests change nothing the second time. Slack and Telegram
-        // post a message twice, which is better than a program that no longer
-        // answers.
-        .on_ambiguity(AmbiguousPolicy::RetrySend);
-
     let (_endpoint, client) = joining.entry().join().await?;
     let namespace = resolve(&client, joining.namespace()).await?;
     if client.assurance(namespace) != Some(Assurance::Cft) {
@@ -61,6 +58,16 @@ pub async fn run(working: &Working) -> Result<(), NodeError> {
     }
     let (shards, runtime) = (Arc::new(client), Handle::current());
     let name = working.worker();
+    let board = OleaphBoard::new(Arc::clone(&shards), namespace, name, runtime.clone());
+    let worker = Worker::new(
+        program.hooked(&hooks)?,
+        connected(working.platform(), board)?,
+    )
+    // Discord knows a second message by its nonce, and its other
+    // requests change nothing the second time. Slack and Telegram
+    // post a message twice, which is better than a program that no longer
+    // answers.
+    .on_ambiguity(AmbiguousPolicy::RetrySend);
     let lease = OleaphLease::new(Arc::clone(&shards), namespace, name, runtime.clone());
     let mut plot = OleaphPlot::new(shards, namespace, name, runtime).claimed_with(&lease);
     if let Some(listener) = redis {
@@ -81,12 +88,14 @@ pub async fn run(working: &Working) -> Result<(), NodeError> {
     }
 }
 
-/// `named` with the tokens in its file.
-fn connected(named: &Named) -> std::io::Result<Platform> {
+/// `named` with the tokens in its file. Runners tell each other over `board`
+/// what a service sends only once.
+fn connected(named: &Named, board: impl Board + Send + 'static) -> std::io::Result<Platform> {
     Ok(match named {
         Named::Discord(bot) => discord(bot)?.into(),
         Named::Slack(app) => slack(app)?.into(),
         Named::Telegram(bot) => telegram(bot)?.into(),
+        Named::Twitch(bot) => twitch(bot)?.with_board(board).into(),
     })
 }
 
@@ -100,6 +109,24 @@ fn discord(named: &platform::Discord) -> std::io::Result<Discord> {
 
 fn telegram(named: &platform::Telegram) -> std::io::Result<Telegram> {
     let bot = Telegram::new(std::fs::read_to_string(named.token())?.trim());
+    Ok(match named.at() {
+        Some(url) => bot.at(url),
+        None => bot,
+    })
+}
+
+fn twitch(named: &platform::Twitch) -> std::io::Result<Twitch> {
+    let text = std::fs::read_to_string(named.credentials())?;
+    let mut words = text.split_whitespace();
+    let (Some(id), Some(secret), Some(token), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return Err(std::io::Error::other(format!(
+            "{} needs the app's id, its secret and a refresh token",
+            named.credentials().display()
+        )));
+    };
+    let bot = Twitch::new(TwitchCredentials::new(id, secret, token));
     Ok(match named.at() {
         Some(url) => bot.at(url),
         None => bot,

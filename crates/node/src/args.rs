@@ -8,7 +8,7 @@
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
-//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>]) [--redis <addr>] -- <program> [<argument>]...
+//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -36,15 +36,17 @@
 //! with its caller key, so it is run by whoever owns the writes.
 //!
 //! `oleaph worker` runs a resident program, an unmodified Discord bot,
-//! Slack app or Telegram bot in Node.js or Python, whose state a CFT namespace keeps under
+//! Slack app, Telegram or Twitch bot in Node.js or Python, whose state a CFT namespace keeps under
 //! the name `<worker>`: see [`oleaph_lenticel`]. Run it beside every node
 //! that may run the program. One of them starts it; when that one dies, another
 //! goes on within seconds, and each message is still handled. The bot's
 //! token is in the file `--discord-token` or `--telegram-token` names, or those
 //! of a Slack app that uses Socket Mode in the file `--slack-tokens` names: the
-//! app's, which starts with `xapp-`, then the bot's. The program itself never
-//! sees them. `--discord`, `--slack` and `--telegram` name another Discord,
-//! Slack or Telegram, such as a simulated one.
+//! app's, which starts with `xapp-`, then the bot's. For Twitch the file
+//! `--twitch-credentials` has the app's id, its secret and a refresh token of
+//! the bot's user. The program itself never sees them. `--discord`, `--slack`,
+//! `--telegram` and `--twitch` name another of these services, such as a
+//! simulated one.
 //! `--redis` keeps the program's data in the cluster too: the program finds
 //! a Redis server at `<addr>`, port 0 standing for any free one, and its URL
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,

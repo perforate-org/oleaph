@@ -12,15 +12,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use lenticel_conformance::{answers_like_memory, calls, keeps_a_lease};
+use lenticel_conformance::{
+    answers_like_memory, calls, claim_and_keep, keeps_a_lease, passes_on_offers,
+};
 use lenticel_core::{
-    Arrival, CursorAdvance, Draft, EffectKey, EffectOccurrence, EffectRecord, EffectSlot,
-    FencedCommand, Generation, Held, Holder, Identity, InputPos, KeyExpiry, Lease as _, PlotError,
-    PlotStore as _, ReceivedEvent, Reception, SessionBootstrap, TurnCommit, TurnId, TurnOrigin,
-    TurnTrigger, UpstreamCursor, WriteOp,
+    Arrival, Board as _, CursorAdvance, Draft, EffectKey, EffectOccurrence, EffectRecord,
+    EffectSlot, FencedCommand, Generation, Held, Holder, Identity, InputPos, KeyExpiry, Lease as _,
+    PlotError, PlotStore as _, ReceivedEvent, Reception, SessionBootstrap, TurnCommit, TurnId,
+    TurnOrigin, TurnTrigger, UpstreamCursor, WriteOp,
 };
 use oleaph_client::{Call, Reply, Shards};
-use oleaph_lenticel::{OleaphLease, OleaphPlot, WorkerName};
+use oleaph_lenticel::{OleaphBoard, OleaphLease, OleaphPlot, WorkerName};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -418,6 +420,22 @@ fn a_plot_of_another_version_is_not_claimed() {
         matches!(&refused, Err(PlotError::Backend(why)) if why.contains("format 2")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_board_passes_events_to_the_owner() {
+    let cluster = Cluster::new();
+    let worker = "bot".parse::<WorkerName>().unwrap();
+    let runtime = cluster.runtime.handle().clone();
+    let shard = Arc::clone(&cluster.shard);
+    let mut board = OleaphBoard::new(shard, NamespaceId::DEFAULT, &worker, runtime);
+    passes_on_offers(&mut board, |_, arrival| {
+        claim_and_keep(&mut cluster.plot("bot"), arrival);
+    });
+    let offers = |left: &mut OleaphBoard<_>| left.offers().unwrap().len();
+    assert!(offers(&mut board) > 0, "some are left");
+    cluster.pass(Duration::from_secs(1));
+    assert_eq!(offers(&mut board), 0, "too old by now");
 }
 
 #[test]
