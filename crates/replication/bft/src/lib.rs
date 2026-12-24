@@ -51,7 +51,7 @@ pub use committee::{
     Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
     InvalidDomain, Reshaping, Signatures, Unfit, Vouchers,
 };
-pub use dag::Attesting;
+pub use dag::{Attesting, Presence};
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{

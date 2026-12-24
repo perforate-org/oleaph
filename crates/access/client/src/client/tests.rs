@@ -231,6 +231,10 @@ struct Nodes {
     named: Vec<u8>,
     registry: Registry,
     asked: Mutex<Vec<(NodeId, Request)>>,
+    /// When, by their clocks, the members of [`committee`]'s say that
+    /// they sit in its epoch.
+    #[cfg(feature = "bft")]
+    sit: Mutex<oleaph_bft::Time>,
 }
 
 impl Nodes {
@@ -245,7 +249,31 @@ impl Nodes {
             registry,
             named: vec![1, 2, 3],
             asked: Mutex::new(Vec::new()),
+            #[cfg(feature = "bft")]
+            sit: Mutex::new(oleaph_bft::Time::ZERO),
         }
+    }
+
+    /// What `node` answers that is asked what came after the first epoch:
+    /// nothing, and that it sits there.
+    #[cfg(feature = "bft")]
+    fn sits(&self, node: NodeId) -> io::Result<Reply> {
+        use crate::proved::fixture::{DOMAIN, key};
+        let key = key(u8::try_from(node.get()).map_err(io::Error::other)?);
+        let word = oleaph_bft::Presence::sign(&key, DOMAIN, *self.sit.lock());
+        let onward = crate::remote::onward::Onward::new(Vec::new(), Some(word));
+        Ok(Reply::Successions(onward.encode()?))
+    }
+
+    /// The nodes asked, in order, how the shard went on.
+    #[cfg(feature = "bft")]
+    fn checked(&self) -> Vec<u64> {
+        self.asked
+            .lock()
+            .iter()
+            .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Successions(_))))
+            .map(|(id, _)| id.get())
+            .collect()
     }
 
     /// Nodes whose maps name `named`.
@@ -284,6 +312,8 @@ impl Reach for Nodes {
         match (behaviour.unwrap_or(Node::Down), request) {
             (Node::Down, _) => Err(io::ErrorKind::NotConnected.into()),
             (Node::Loses, _) => Err(io::Error::other("lost")),
+            #[cfg(feature = "bft")]
+            (_, Request::Shard(_, Call::Successions(_))) => self.sits(node),
             (_, Request::Map) => Ok(Reply::Map {
                 registry: self.registry.clone(),
                 peers: peers(&self.named),
@@ -1032,12 +1062,12 @@ fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
         shard: ledger(),
         at: Version::new(4),
     });
-    let client = committee(&[
-        (1, Node::Down),
-        (2, Node::Down),
-        (3, begun.clone()),
-        (4, begun),
-    ]);
+    let client = committee(&[1, 2, 3, 4].map(|id| (id, begun.clone())));
+    assert!(agreed(&client, Call::Begin).is_some(), "all up");
+    client.reach.asked.lock().clear();
+    for id in [1, 2] {
+        let _up = client.reach.behaviour.lock().insert(node(id), Node::Down);
+    }
     assert_eq!(
         agreed(&client, Call::Begin),
         None,
@@ -1331,7 +1361,7 @@ fn a_write_the_committee_refuses_is_told_as_it_is() {
     let client = signing(&[
         (1, Node::says(failed.clone())),
         (2, Node::says(failed.clone())),
-        (3, Node::Down),
+        (3, Node::says(failed.clone())),
         (4, Node::Down),
     ]);
     assert_eq!(agreed(&client, write()), Some(failed), "failed");
@@ -1611,14 +1641,30 @@ fn a_proof_of_another_committee_makes_the_client_ask_how_the_shard_went_on() {
     ]);
     let three = Some(Reply::Value(Some(b"3".to_vec())));
     assert_eq!(agreed(&client, get_a()), three, "f + 1 alike");
-    let asked = client.reach.asked.lock().clone();
-    let successions = Request::Shard(ledger().id(), Call::Successions(0));
-    let on: Vec<_> = asked
-        .into_iter()
-        .filter(|(_, request)| *request == successions)
-        .map(|(id, _)| id.get())
-        .collect();
-    assert_eq!(on, [1, 2, 3, 4], "each member, as none told");
+    let asked = client.reach.checked();
+    assert_eq!(asked, [1, 2, 3, 1, 2, 3], "before the read, and again");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_asks_a_quorum_whether_it_sits_still_now_and_then() {
+    let says = || Node::says(value(1));
+    let client = committee(&[(1, says()), (2, says()), (3, says()), (4, says())]);
+    for _ in 0..3 {
+        assert_eq!(agreed(&client, read()), Some(value(1)), "agreed");
+    }
+    assert_eq!(client.reach.checked(), [1, 2, 3], "once");
+    // The clock's millisecond is a microsecond of the client's.
+    client.time.move_on(Duration::from_secs(601_000));
+    let asked = client.reach.asked.lock().len();
+    assert_eq!(agreed(&client, read()), None, "they said it long ago");
+    let after = client.reach.asked.lock().split_off(asked);
+    let asks_on = |(_, request): &(NodeId, Request)| {
+        matches!(request, Request::Shard(_, Call::Successions(_)))
+    };
+    assert!(after.iter().all(asks_on), "nothing else is asked meanwhile");
+    *client.reach.sit.lock() = crate::signed::moment(client.now());
+    assert_eq!(agreed(&client, read()), Some(value(1)), "they sit still");
 }
 
 #[test]
