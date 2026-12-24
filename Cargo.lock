@@ -2712,6 +2712,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-driver"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+ "leaph-gql",
+ "oleaph-client",
+ "oleaph-codec",
+ "oleaph-crypto",
+ "oleaph-graph",
+ "oleaph-join",
+ "oleaph-meta",
+ "oleaph-net",
+ "oleaph-query",
+ "oleaph-sdk",
+ "oleaph-shard",
+ "oleaph-storage",
+ "parking_lot",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-field"
 version = "0.0.1"
 dependencies = [
@@ -2927,24 +2948,11 @@ dependencies = [
 name = "oleaph-napi"
 version = "0.0.1"
 dependencies = [
- "lara-graph",
- "leaph-gql",
  "napi",
  "napi-build",
  "napi-derive",
- "oleaph-client",
- "oleaph-codec",
- "oleaph-crypto",
- "oleaph-graph",
- "oleaph-join",
- "oleaph-meta",
- "oleaph-net",
- "oleaph-query",
- "oleaph-sdk",
- "oleaph-shard",
- "oleaph-storage",
+ "oleaph-driver",
  "parking_lot",
- "proptest",
 ]
 
 [[package]]
@@ -3061,6 +3069,16 @@ dependencies = [
  "oleaph-data",
  "thiserror",
  "wit-bindgen 0.64.1",
+]
+
+[[package]]
+name = "oleaph-python"
+version = "0.0.1"
+dependencies = [
+ "oleaph-driver",
+ "parking_lot",
+ "pyo3",
+ "tokio",
 ]
 
 [[package]]
@@ -3632,6 +3650,63 @@ version = "51.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7daf07875138903e599374224a5114653b908dbd5f1fc5471511f4876ef73218"
 dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "pyo3"
+version = "0.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4"
+dependencies = [
+ "libc",
+ "once_cell",
+ "portable-atomic",
+ "pyo3-build-config",
+ "pyo3-ffi",
+ "pyo3-macros",
+]
+
+[[package]]
+name = "pyo3-build-config"
+version = "0.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70130e2b6dd1ee589a8788026a429561ca5c40fa7a2fa7914c2282eddae24700"
+dependencies = [
+ "target-lexicon",
+]
+
+[[package]]
+name = "pyo3-ffi"
+version = "0.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e7ff73c555c286d212d4ce7e5fbda845a973c4f61bd5f160f5f2c3c2a04d1c4"
+dependencies = [
+ "libc",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "pyo3-macros"
+version = "0.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c46d2e5862c7bb8207e3b639f713dda3c499933444784154c11d013c5a691b60"
+dependencies = [
+ "proc-macro2",
+ "pyo3-macros-backend",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "pyo3-macros-backend"
+version = "0.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38b89f066f2ae72a2aef52d1537ca2fcd104440ebfadee06e97aa90738a25b9b"
+dependencies = [
+ "heck",
  "proc-macro2",
  "quote",
  "syn 3.0.10",

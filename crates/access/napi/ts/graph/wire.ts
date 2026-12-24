@@ -2,7 +2,7 @@
  * How reads and changes of a graph, and what they come to, lie as bytes: as
  * they travel between a client and a shard (`crates/disk/graph/src`, whose
  * `read.rs`, `change.rs`, `read/found.rs` and `partitions/answer.rs` say it).
- * `src/graph.rs` is the other side.
+ * `driver/src/graph.rs` is the other side.
  */
 
 import type { Fixed, Kind, NodeId } from "@oleaph/data";

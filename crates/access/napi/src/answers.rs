@@ -14,9 +14,8 @@ use std::sync::Arc;
 use napi::Status;
 use napi::bindgen_prelude::{Buffer, Function, spawn};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use oleaph_driver::{Answer, put_answer};
 use parking_lot::Mutex;
-
-use crate::frame::{Answer, put_answer};
 
 /// JavaScript's function that takes a frame of answers. It holds no
 /// program open: `ts/calls.ts` does while a call is under way.

@@ -52,6 +52,7 @@ oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/access/resp" }
 oleaph-http = { path = "crates/access/http" }
+oleaph-driver = { path = "crates/access/driver" }
 oleaph-charter = { path = "crates/access/charter" }
 oleaph-join = { path = "crates/access/join" }
 oleaph-mcp = { path = "crates/access/mcp" }
