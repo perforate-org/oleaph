@@ -5,6 +5,8 @@
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
+//! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
+//! oleaph recover <archive> --recovery <file>... --to <file> [--archive-keys <file>]
 //! oleaph reseal <archive> --archive-seal <file> [--archive-keys <file>]
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
@@ -151,6 +153,13 @@
 //! node has it and it is moved to the front; `oleaph reseal` then seals
 //! with it what the others had sealed.
 //!
+//! `oleaph recovery` makes a key to keep offline, whole or, with `--split
+//! 2/3`, in three files of which any two will do. It adds that key's closing
+//! half to the file of `--archive-seal`, whose nodes then leave copies of
+//! the sealing keys in the archive that the recovery key alone opens:
+//! `oleaph recover` writes them to a new such file. The recovery key stays
+//! the same as the sealing keys change.
+//!
 //! A member of a BFT shard's committee archives what the committee decided
 //! too, for itself: no other member need archive, or be believed.
 //! `oleaph rewind` checks such an archive against the shard's `--charter`,
@@ -177,6 +186,7 @@ use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
+use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Installation;
 use crate::args::moment::Moment;
@@ -208,6 +218,10 @@ pub enum Invocation {
     Archive(Place),
     /// Add a new key to the file of those that seal an archive.
     Seal(PathBuf),
+    /// Make a recovery key for the keys that seal an archive.
+    Recovery(Making),
+    /// Bring back the keys that seal an archive.
+    Recover(Recovering),
     /// Seal the archive at a place with the first of its keys alone.
     Reseal(Place),
     /// Write a BFT shard's state at a moment, from what a member archived,
@@ -799,6 +813,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
+        Some("recovery") => Making::parse(args).map(Invocation::Recovery),
+        Some("recover") => Recovering::parse(args).map(Invocation::Recover),
         Some("reseal") => match alone("reseal", args)? {
             place @ Place::Sealed(..) => Ok(Invocation::Reseal(place)),
             Place::Directory(_) | Place::Bucket(..) => {

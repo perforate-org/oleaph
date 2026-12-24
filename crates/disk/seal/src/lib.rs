@@ -23,7 +23,44 @@
 //! What stays seen: how long a file is, when it was put, and all of its
 //! place but the hash. Whoever keeps the files can also put back an older
 //! one at the same place, or remove them.
+//!
+//! Secrets that are lost leave every file closed for good. A
+//! [`RecoveryKey`], kept offline whole or in shares, guards against that:
+//! the ring holds the half of it that only closes, and with that seals
+//! [copies](Keyring::copies) of its secrets, which can lie beside the files.
 
+mod hex;
 mod keyring;
+mod recovery;
+mod split;
 
-pub use keyring::{Hidden, Keyring, Malformed, Unopened, Unsealable, new_key};
+pub use keyring::{Hidden, Keyring, Malformed, new_key};
+pub use recovery::{Copy, RecoveryKey, Unrecovered};
+pub use split::{Split, Unsplit};
+
+/// How long every secret is.
+const SECRET: usize = 32;
+
+/// What the line of a recovery key's closing half starts with.
+const RECOVERY: &str = "recovery";
+
+/// The system gave no randomness, or the contents are too long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("could not be sealed")]
+#[non_exhaustive]
+pub struct Unsealable;
+
+/// Why a file does not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unopened {
+    /// It does not start as a sealed file does.
+    #[error("not a sealed file")]
+    Unsealed,
+    /// No secret of the ring sealed it at this place.
+    #[error("sealed with another key, or for another place")]
+    Foreign,
+    /// It is not as it was sealed.
+    #[error("changed since it was sealed")]
+    Changed,
+}

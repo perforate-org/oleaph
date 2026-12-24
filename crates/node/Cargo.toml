@@ -49,6 +49,7 @@ oleaph-wal.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net", "signal"] }
 tracing-subscriber.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 lenticel-core.workspace = true

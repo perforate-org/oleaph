@@ -688,6 +688,43 @@ fn an_archive_may_be_sealed() {
 }
 
 #[test]
+fn a_recovery_key_is_made_and_used() {
+    for good in [
+        "recovery r --archive-seal s",
+        "recovery r --split 2/3 --archive-seal s",
+    ] {
+        let parsed = parse(args(good));
+        assert!(matches!(parsed, Ok(Invocation::Recovery(_))), "{good}");
+    }
+    for good in [
+        "recover a --recovery r.1 --recovery r.3 --to s",
+        "recover https://h/b/c --archive-keys k --recovery r --to s",
+    ] {
+        let parsed = parse(args(good));
+        assert!(matches!(parsed, Ok(Invocation::Recover(_))), "{good}");
+    }
+    let misread = UsageError::Value {
+        option: "--split",
+        value: "1/3".to_owned(),
+    };
+    for (bad, error) in [
+        ("recovery", UsageError::Missing("recovery")),
+        (
+            "recovery r",
+            UsageError::Without("recovery", "--archive-seal"),
+        ),
+        ("recovery r --archive-seal s --split 1/3", misread),
+        ("recovery r x", UsageError::Option("x".to_owned())),
+        ("recover", UsageError::Missing("recover")),
+        ("recover a --to s", UsageError::Missing("--recovery")),
+        ("recover a --recovery r", UsageError::Missing("--to")),
+        ("recover a x", UsageError::Option("x".to_owned())),
+    ] {
+        assert_eq!(parse(args(bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
 fn an_archive_is_looked_at_alone() {
     assert_eq!(
         parse(args("archive a")),

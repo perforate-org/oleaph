@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::io;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use oleaph_raft::{Archive, Vault};
@@ -13,7 +14,12 @@ use oleaph_seal::{Hidden, Keyring};
 pub(super) struct Sealed {
     files: Archive,
     ring: Keyring,
+    /// Set once the keys have their copies in [`RECOVERY`].
+    copied: OnceLock<()>,
 }
+
+/// The folder of the copies of the keys, which recovery keys open.
+pub(super) const RECOVERY: &str = "recovery";
 
 /// What became of the files of an archive that the first key was to seal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -115,7 +121,27 @@ fn at(folder: &str, name: &str) -> String {
 
 impl Sealed {
     pub(super) const fn new(files: Archive, ring: Keyring) -> Self {
-        Self { files, ring }
+        Self {
+            files,
+            ring,
+            copied: OnceLock::new(),
+        }
+    }
+
+    /// Leaves a copy of each key for each recovery key, unless it is there.
+    fn copy(&self) -> io::Result<()> {
+        if self.copied.get().is_some() {
+            return Ok(());
+        }
+        let vault = self.files.vault();
+        for copy in self.ring.copies() {
+            if !vault.holds(RECOVERY, copy.name())? {
+                let sealed = copy.seal().map_err(io::Error::other)?;
+                vault.put(RECOVERY, copy.name(), &sealed)?;
+            }
+        }
+        let _set = self.copied.set(());
+        Ok(())
     }
 
     /// The name that a file called `name` is put under.
@@ -160,13 +186,15 @@ impl Sealed {
     ///
     /// When a file cannot be read or written, or no key opens it.
     pub(super) fn reseal(&self, now: SystemTime) -> io::Result<Resealed> {
+        self.copy()?;
         let mut resealed = Resealed::default();
         let mut folders = vec![String::new()];
         while let Some(folder) = folders.pop() {
             let files = self.files.vault().dated(&folder)?;
             let names = self.files.vault().names(&folder)?.into_iter();
             let inner = names.filter(|name| !files.iter().any(|(file, _)| file == name));
-            folders.extend(inner.map(|name| at(&folder, &name)));
+            let inner = inner.map(|name| at(&folder, &name));
+            folders.extend(inner.filter(|name| name != RECOVERY));
             for file in &files {
                 resealed.count(self.renew(&folder, file, now)?);
             }
@@ -209,6 +237,8 @@ impl Sealed {
 
 impl Vault for Sealed {
     fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+        // Before the first file: nothing is there that no copy opens.
+        self.copy()?;
         let sealed = self.ring.seal(&at(folder, name), bytes);
         let sealed = sealed.map_err(io::Error::other)?;
         self.files

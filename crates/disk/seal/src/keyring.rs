@@ -1,6 +1,6 @@
 //! The secrets, and what they seal.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::str::FromStr;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -11,14 +11,17 @@ use aws_lc_rs::key_wrap::{AES_256, AesKek, KeyWrap as _};
 use aws_lc_rs::rand;
 use zeroize::Zeroizing;
 
+use crate::recovery::{Closing, Copy};
+use crate::{RECOVERY, SECRET, Unopened, Unsealable, hex};
+
 /// What every sealed file starts with: `OLSE`, version 1.
 const HEAD: [u8; 6] = *b"OLSE\x01\x00";
 
 /// What each derivation is for. Never changed: doing so changes the keys.
 const FILE: &[u8] = b"oleaph 2026-12 sealed file";
 const NAME: &[u8] = b"oleaph 2026-12 sealed name";
+const ID: &[u8] = b"oleaph 2026-12 sealed id";
 
-const SECRET: usize = 32;
 const SALT: usize = 32;
 const COMMITMENT: usize = 32;
 
@@ -30,7 +33,9 @@ pub type Hidden = [u8; 40];
 /// As text, each is a line of 64 hex digits, and empty lines and those that
 /// start with `#` say nothing. To change the secret, add one at the end
 /// everywhere, then move it to the front, then drop the old one once
-/// nothing it sealed is left.
+/// nothing it sealed is left. A line that starts with `recovery` is the
+/// closing half of a [`RecoveryKey`](crate::RecoveryKey), which the secrets
+/// can be [copied](Keyring::copies) for.
 ///
 /// `Debug` shows nothing of them.
 ///
@@ -46,27 +51,7 @@ pub type Hidden = [u8; 40];
 pub struct Keyring {
     first: Secret,
     others: Vec<Secret>,
-}
-
-/// The system gave no randomness, or the contents are too long.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("could not be sealed")]
-#[non_exhaustive]
-pub struct Unsealable;
-
-/// Why a file does not open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unopened {
-    /// It does not start as a sealed file does.
-    #[error("not a sealed file")]
-    Unsealed,
-    /// No secret of the ring sealed it at this place.
-    #[error("sealed with another key, or for another place")]
-    Foreign,
-    /// It is not as it was sealed.
-    #[error("changed since it was sealed")]
-    Changed,
+    recoveries: Vec<Closing>,
 }
 
 /// Why a text is not a keyring. It shows nothing of the text.
@@ -77,7 +62,7 @@ pub enum Malformed {
     #[error("no key")]
     Empty,
     /// A line, counted from 1, is no key.
-    #[error("line {0} is not 64 hex digits")]
+    #[error("line {0} is not 64 hex digits, nor `recovery` and a recovery key's")]
     Line(usize),
 }
 
@@ -89,12 +74,7 @@ pub enum Malformed {
 pub fn new_key() -> Result<Zeroizing<String>, Unsealable> {
     let mut secret = Zeroizing::new([0; SECRET]);
     rand::fill(&mut *secret).map_err(|_| Unsealable)?;
-    // Room for all of it: a string that grows leaves copies behind.
-    let mut line = Zeroizing::new(String::with_capacity(SECRET * 2));
-    for byte in secret.iter() {
-        write!(line, "{byte:02x}").map_err(|_| Unsealable)?;
-    }
-    Ok(line)
+    Ok(hex::write(&*secret))
 }
 
 impl Keyring {
@@ -171,6 +151,16 @@ impl Keyring {
             .find_map(|secret| secret.find(place, hidden).ok())
     }
 
+    /// Each secret, to be sealed for each recovery key the ring names.
+    pub fn copies(&self) -> impl Iterator<Item = Copy<'_>> {
+        self.recoveries.iter().flat_map(|closing| {
+            let named = self
+                .secrets()
+                .filter_map(|secret| Some((secret.id().ok()?, secret)));
+            named.map(|(id, Secret(secret))| closing.copy(&id, secret))
+        })
+    }
+
     fn secrets(&self) -> impl Iterator<Item = &Secret> {
         std::iter::once(&self.first).chain(&self.others)
     }
@@ -186,13 +176,23 @@ impl FromStr for Keyring {
     type Err = Malformed;
 
     fn from_str(text: &str) -> Result<Self, Malformed> {
-        let lines = text.lines().map(str::trim).zip(1..);
-        let mut secrets = lines
-            .filter(|(line, _)| !line.is_empty() && !line.starts_with('#'))
-            .map(|(line, number)| Secret::read(line).ok_or(Malformed::Line(number)));
+        let (mut secrets, mut recoveries) = (Vec::new(), Vec::new());
+        for (line, number) in text.lines().map(str::trim).zip(1..) {
+            let malformed = Malformed::Line(number);
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(closing) = line.strip_prefix(RECOVERY) {
+                recoveries.push(Closing::read(closing.trim_start()).ok_or(malformed)?);
+            } else {
+                secrets.push(Secret(hex::read(line).ok_or(malformed)?));
+            }
+        }
+        let mut secrets = secrets.into_iter();
         Ok(Self {
-            first: secrets.next().ok_or(Malformed::Empty)??,
-            others: secrets.collect::<Result<_, _>>()?,
+            first: secrets.next().ok_or(Malformed::Empty)?,
+            others: secrets.collect(),
+            recoveries,
         })
     }
 }
@@ -206,15 +206,10 @@ struct Once {
 }
 
 impl Secret {
-    /// The secret that the hex digits of `line` write.
-    fn read(line: &str) -> Option<Self> {
-        let mut digits = line.chars().map(|digit| digit.to_digit(16));
-        let mut bytes = Zeroizing::new([0; SECRET]);
-        for byte in bytes.iter_mut() {
-            let (high, low) = (digits.next()??, digits.next()??);
-            *byte = u8::try_from(high << 4 | low).ok()?;
-        }
-        digits.next().is_none().then_some(Self(bytes))
+    /// What tells this secret from others, and nothing of it: 32 digits.
+    fn id(&self) -> Result<String, Unspecified> {
+        let id = self.derive::<16>(&[], ID, "")?;
+        Ok(hex::write(&*id).to_string())
     }
 
     /// `N` bytes for the use `of` at `place`.
@@ -300,7 +295,8 @@ fn only() -> Nonce {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{HEAD, Keyring, Malformed, Unopened, new_key};
+    use super::{HEAD, Keyring, Malformed, new_key};
+    use crate::{RecoveryKey, Unopened};
 
     fn ring(secrets: &[&str]) -> Keyring {
         let lines: Vec<String> = secrets.iter().map(|digits| digits.repeat(32)).collect();
@@ -318,6 +314,13 @@ mod tests {
             assert_eq!(read(&format!("\n{wrong}")), Err(Malformed::Line(2)));
             assert_eq!(read(&format!("{key}\n{wrong}")), Err(Malformed::Line(2)));
         }
+        let recovery = RecoveryKey::new().unwrap().line().unwrap();
+        let copies = |text: &str| text.parse::<Keyring>().map(|ring| ring.copies().count());
+        assert_eq!(copies(&format!("{}\n{key}", *recovery)), Ok(1));
+        assert_eq!(copies(&key), Ok(0));
+        assert_eq!(copies(&recovery), Err(Malformed::Empty));
+        let (cut, _) = recovery.split_at(recovery.len() - 2);
+        assert_eq!(copies(&format!("{key}\n{cut}")), Err(Malformed::Line(2)));
         let known: Keyring = "a1".repeat(32).parse().unwrap();
         assert_eq!(*known.first.0, [0xa1; 32]);
         assert_eq!(format!("{known:?}"), "Keyring { .. }");
@@ -398,5 +401,18 @@ mod tests {
         let ring = ring(&["01"]);
         assert_eq!(ring.open("a", b"OLAR"), Err(Unopened::Unsealed));
         assert_eq!(ring.open("a", &HEAD), Err(Unopened::Changed));
+    }
+
+    /// Archives are kept for years: what opens them must not change unseen.
+    #[test]
+    fn a_file_sealed_before_opens() {
+        let sealed = include_bytes!("../testdata/file.olse");
+        let opened = ring(&["0a"]).open("log/1", sealed);
+        assert_eq!(opened.unwrap(), b"what was written");
+        let hidden = ring(&["0a"]).hide("held/1", &[7; 32]).unwrap();
+        assert_eq!(
+            *crate::hex::write(&hidden),
+            "166077b85983735344b4e3e2ed0704cad596d880e54c99e12b7d05903c4dff519fe245731b261cb5"
+        );
     }
 }

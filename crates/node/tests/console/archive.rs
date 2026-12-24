@@ -513,7 +513,7 @@ fn tells(dir: &Path, text: &str) -> bool {
 }
 
 #[test]
-fn a_sealed_archive_restores_with_its_key_alone() {
+fn a_sealed_archive_restores_with_its_key_alone_even_once_lost() {
     let (old, new, archives) = (
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
@@ -526,10 +526,19 @@ fn a_sealed_archive_restores_with_its_key_alone() {
         let told = [ran.stdout, ran.stderr].concat();
         (ran.status.success(), String::from_utf8(told).unwrap())
     };
+    let does = |args: &[&str], word: &str| {
+        let (is_done, told) = oleaph(args);
+        assert!(is_done && told.contains(word), "{told}");
+    };
     for path in [&seal, &other] {
-        let (is_made, told) = oleaph(&["seal", path.to_str().unwrap()]);
-        assert!(is_made && told.contains("keep a copy"), "{told}");
+        does(&["seal", path.to_str().unwrap()], "keep a copy");
     }
+    let safe = archives.path().join("safe");
+    let made = ["recovery", safe.to_str().unwrap(), "--split", "2/3"];
+    does(
+        &[&made[..], &["--archive-seal", seal.to_str().unwrap()]].concat(),
+        "safe.3",
+    );
     let place = archive.to_str().unwrap();
     let opened_by = ["--archive-seal", seal.to_str().unwrap()];
     let found = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
@@ -556,8 +565,18 @@ fn a_sealed_archive_restores_with_its_key_alone() {
         let (is_shown, told) = oleaph(args);
         assert!(!is_shown && told.contains(why), "{told}");
     }
-    let (is_done, told) = oleaph(&[&["reseal", place], &opened_by[..]].concat());
-    assert!(is_done && told.contains("the other keys can go"), "{told}");
+    does(
+        &[&["reseal", place], &opened_by[..]].concat(),
+        "the other keys can go",
+    );
+
+    std::fs::remove_file(&seal).unwrap();
+    let shares = [1, 3].map(|number| format!("{}.{number}", safe.display()));
+    let with = ["--recovery", &shares[0], "--recovery", &shares[1]];
+    does(
+        &[&["recover", place], &with[..], &["--to", opened_by[1]]].concat(),
+        "1 of 1 copies",
+    );
 
     let own = ["--id", "1", "--listen", "127.0.0.1:0", "--restore", place];
     let rewinding = [&own[..], &["--at", then], &opened_by].concat();
