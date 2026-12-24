@@ -434,6 +434,12 @@ impl Member {
         self.ledger.height()
     }
 
+    /// The last moment that nothing its ledger is yet to run is of: every
+    /// height is later than the one before, if by less than a moment.
+    pub(super) const fn closed(&self) -> Deadline {
+        moment(self.ledger.now()).before()
+    }
+
     /// The ledger it is at, as its blocks say it: the height, and the
     /// attested root of the state there.
     #[must_use]

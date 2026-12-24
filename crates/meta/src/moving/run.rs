@@ -161,7 +161,7 @@ mod tests {
     };
     use oleaph_shard::{Shard, ShardState};
     use oleaph_storage::{
-        Command, End, KeyValue, KvState, Outcome, Span, Sure as _, Version, WriteBatch,
+        Command, Deadline, End, KeyValue, KvState, Outcome, Span, Sure as _, Version, WriteBatch,
     };
     use parking_lot::Mutex;
     use std::collections::{BTreeMap, BTreeSet};
@@ -254,6 +254,10 @@ mod tests {
             read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send,
         ) -> oleaph_consensus::Result<R> {
             Ok(read(oleaph_shard::Reading::from(&*self.0.lock())))
+        }
+
+        async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
+            Ok(moment)
         }
 
         async fn propose(&self, _command: Command) -> oleaph_consensus::Result<Outcome> {
