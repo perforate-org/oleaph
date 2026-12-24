@@ -770,10 +770,7 @@ fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
         panic!("one message: {sent:?}");
     };
     assert_eq!(*id, OutcallId::new(Version::new(3), 0));
-    let Some(Recipient::App(message)) = sent.outcall().sending(Deadline::new(0)) else {
-        panic!("a message to an app: {sent:?}");
-    };
-    let delivered = Call::delivered(&message).expect("stamped as it was kept");
+    let delivered = Call::delivered(sent).expect("stamped as it was kept");
     assert_eq!(delivered.app_name(), Some(&cart));
     assert_eq!(
         command(&mut state, 4, Command::Call(delivered.clone())),

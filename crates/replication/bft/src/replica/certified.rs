@@ -57,8 +57,8 @@ use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
-    Call, Command, Deadline, End, Fielded, FieldedState, History, Message, MessageId, OutcallId,
-    Outcalled, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
+    Call, Command, Deadline, End, Fielded, FieldedState, History, MessageId, OutcallId, Outcalled,
+    Retention, Sent, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
 };
 
 pub(crate) use self::tree::{StateTree, Touched};
@@ -152,8 +152,8 @@ fn taken_label(id: MessageId) -> Vec<u8> {
 }
 
 /// The content of the leaf of a message sent: the call it makes.
-fn message_content(message: &Message) -> Vec<u8> {
-    Call::delivered(message).map_or_else(Vec::new, call_content)
+fn message_content(sent: &Sent) -> Option<Vec<u8>> {
+    Call::delivered(sent).map(call_content)
 }
 
 /// `call`, which a message makes, as it encodes.

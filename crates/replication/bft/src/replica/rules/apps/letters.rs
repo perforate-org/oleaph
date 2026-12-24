@@ -252,8 +252,7 @@ pub(super) fn awaiting(kv: &FieldedState, id: MessageId) -> Option<OutcallId> {
 
 /// How the message `sent` is delivered, if it is one.
 fn delivers(sent: &Sent) -> Option<Delivery> {
-    let call = sent.outcall().message().and_then(Call::delivered)?;
-    call.delivery()
+    Call::delivered(sent)?.delivery()
 }
 
 /// The messages the apps of `kv` sent from `here`, on `terms`, to keys of
@@ -264,7 +263,7 @@ pub(super) fn letters(
     sitting: Sitting<'_>,
 ) -> Vec<Letter> {
     let sent = kv.outbox().filter_map(|(id, sent)| {
-        let call = Call::delivered(sent.outcall().message()?)?;
+        let call = Call::delivered(sent)?;
         let turn = Turn::alone(sitting.place(run(id))?);
         is_away(&call, on).then_some(Letter {
             id,

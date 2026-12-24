@@ -12,8 +12,8 @@ use oleaph_field::{FieldError, Fields, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    FieldedState, Gathered, History, KvStateOn, Medium, Message, MessageId, OutcallId, PagedError,
-    Span, TxnId, Version, Versions,
+    FieldedState, Gathered, History, KvStateOn, Medium, MessageId, OutcallId, PagedError, Span,
+    TxnId, Version, Versions,
 };
 
 use super::{
@@ -292,8 +292,8 @@ impl StateTree {
             set(&mut batch, &taken_label(id), Some(content));
         }
         let mut sent = BTreeSet::new();
-        for (id, message) in messages(kv) {
-            set(&mut batch, &sent_label(id), Some(message_content(message)));
+        for (id, content) in messages(kv) {
+            set(&mut batch, &sent_label(id), Some(content));
             let _new = sent.insert(id);
         }
         drop(batch);
@@ -644,11 +644,13 @@ impl StateTree {
         }
         // What an app asked for never changes: it is there until answered.
         let mut answered = std::mem::take(&mut self.sent);
-        for (id, message) in messages(kv) {
-            if !answered.remove(&id) {
-                set(&mut batch, &sent_label(id), Some(message_content(message)));
+        for (id, sent) in kv.outbox() {
+            if answered.remove(&id) {
+                let _new = self.sent.insert(id);
+            } else if let Some(content) = message_content(sent) {
+                set(&mut batch, &sent_label(id), Some(content));
+                let _new = self.sent.insert(id);
             }
-            let _new = self.sent.insert(id);
         }
         for id in answered {
             let _old = batch.remove(&sent_label(id));
@@ -879,10 +881,11 @@ impl<'f> Opening<'f> {
     }
 }
 
-/// The messages the apps of `kv` sent and await the replies to.
-fn messages<M: Medium>(kv: &KvStateOn<M>) -> impl Iterator<Item = (OutcallId, &Message)> {
+/// The messages the apps of `kv` sent and await the replies to: the
+/// content of the leaf of each.
+fn messages<M: Medium>(kv: &KvStateOn<M>) -> impl Iterator<Item = (OutcallId, Vec<u8>)> {
     kv.outbox()
-        .filter_map(|(id, sent)| Some((id, sent.outcall().message()?)))
+        .filter_map(|(id, sent)| Some((id, message_content(sent)?)))
 }
 
 /// The versions `kv` holds of the key whose leaf `label` labels.
@@ -894,8 +897,8 @@ fn versions_of<'k>(kv: &'k FieldedState, label: &[u8]) -> Result<Option<History<
 /// the replies to: the label and the content of each.
 fn sent_leaves(kv: &FieldedState, ids: &BTreeSet<OutcallId>) -> Vec<(Vec<u8>, Vec<u8>)> {
     let sent = ids.iter().filter_map(|id| {
-        let message = kv.awaited(*id)?.outcall().message()?;
-        Some((sent_label(*id), message_content(message)))
+        let content = message_content(kv.awaited(*id)?)?;
+        Some((sent_label(*id), content))
     });
     sent.collect()
 }

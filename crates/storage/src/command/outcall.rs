@@ -23,7 +23,7 @@ pub(crate) mod inbound;
 pub(crate) mod message;
 pub(crate) mod signed;
 
-use self::message::Message;
+use self::message::{Delivery, Message};
 use crate::across::Deadline;
 use crate::command::install::AppName;
 use crate::error::{Error, Result};
@@ -285,15 +285,6 @@ impl Outcall {
         }
     }
 
-    /// The message it sends to another app, if it sends one.
-    #[must_use]
-    pub const fn message(&self) -> Option<&Message> {
-        match &self.to {
-            Recipient::App(message) => Some(message),
-            Recipient::Web(_) | Recipient::Later(_) => None,
-        }
-    }
-
     /// The moment it is due at, if it is a timer: no answer to it applies
     /// before the shard's clock reaches it.
     #[must_use]
@@ -301,6 +292,15 @@ impl Outcall {
         match &self.to {
             Recipient::Later(due) => Some(*due),
             Recipient::Web(_) | Recipient::App(_) => None,
+        }
+    }
+
+    /// How it is delivered and its call's parts, as
+    /// [`Message::delivering`] says, if it is a message to an app.
+    fn delivering(&self) -> Option<(Delivery, Handing)> {
+        match &self.to {
+            Recipient::App(message) => message.delivering(),
+            Recipient::Web(_) | Recipient::Later(_) => None,
         }
     }
 
@@ -780,6 +780,12 @@ impl Sent {
     #[must_use]
     pub const fn outcall(&self) -> &Outcall {
         &self.outcall
+    }
+
+    /// How it is delivered and its call's parts, if it is a message to an
+    /// app that a shard keeps.
+    pub(crate) fn delivering(&self) -> Option<(Delivery, Handing)> {
+        self.outcall.delivering()
     }
 
     /// What a call of its handler is, given nothing: its app, the

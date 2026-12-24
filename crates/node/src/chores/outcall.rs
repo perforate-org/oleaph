@@ -37,8 +37,8 @@ use oleaph_http::Sender;
 use oleaph_net::{Inbox, Near, Replica, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled,
-    Outcome, Recipient, Replied, Request, Sent, Unanswered,
+    Abort, Call, Command, Deadline, Destinations, Interpreted, OutcallId, Outcalled, Outcome,
+    Recipient, Replied, Request, Sent, Unanswered,
 };
 
 use crate::charter::Committees;
@@ -173,10 +173,11 @@ impl Sending {
                 ))
                 .map(|answer| (answer, None))
             })
-        } else if let Recipient::App(message) = awaited {
+        } else if let Recipient::App(_) = awaited {
             let client = Arc::clone(&self.client);
+            let call = Call::delivered(&sent);
             tokio::spawn(async move {
-                let (reply, at) = deliver(&client, namespace, &message).await?;
+                let (reply, at) = deliver(&client, namespace, &call?).await?;
                 Some((Outcalled::replied(id, reply), at))
             })
         } else {
@@ -356,18 +357,17 @@ const fn ran_across(ran: &Result<Interpreted, Error>) -> Handed {
     }
 }
 
-/// Delivers `message`, kept by a shard of `namespace`, through `client`:
-/// what it came to, and what the clock of the shard that took it showed, or
+/// Delivers a message that a shard of `namespace` keeps through `client`,
+/// by making `call`: what it came to, and what the clock of the shard that took it showed, or
 /// `None` when it is to be delivered again.
 async fn deliver(
     client: &Client<Near, Wall>,
     namespace: NamespaceId,
-    message: &Message,
+    call: &Call,
 ) -> Option<(Replied, Option<Deadline>)> {
-    let call = Call::delivered(message)?;
     // A client that learned nothing new routes as it knew.
     let _learned = client.learn().await;
-    let ran = Direct::new(client).run_seen(namespace, &call).await;
+    let ran = Direct::new(client).run_seen(namespace, call).await;
     let at = ran.as_ref().ok().map(|(_, at)| *at);
     Some((replied(ran.map(|(reply, _)| reply))?, at))
 }
