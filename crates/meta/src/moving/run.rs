@@ -156,7 +156,9 @@ pub async fn moves(meta: &impl Replicated) -> Result<Moves> {
 #[cfg(test)]
 mod tests {
     use futures_util::FutureExt as _;
-    use oleaph_consensus::{Duty, Members, NodeId, Reads, Replicated, Route, Transaction};
+    use oleaph_consensus::{
+        Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction,
+    };
     use oleaph_shard::{Shard, ShardState};
     use oleaph_storage::{
         Command, End, KeyValue, KvState, Outcome, Span, Sure as _, Version, WriteBatch,
@@ -211,6 +213,8 @@ mod tests {
             Ok(next)
         }
     }
+
+    impl FastPath for Alone {}
 
     impl Replicated for Alone {
         type Medium = oleaph_storage::Memory;

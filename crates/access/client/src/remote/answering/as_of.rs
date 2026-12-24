@@ -18,7 +18,7 @@ use self::rows::Rows;
 use crate::remote::{AsOf, Look, Reply, Sight, failed};
 
 /// The most times a leader moves its shard's clock on for one call: more
-/// than it can within a moment, a millisecond, where each reaches a disk.
+/// than a moment, a microsecond, takes to pass.
 const MOST_TICKS: usize = 32;
 
 /// Why a [`Look`] finds nothing in a shard.
@@ -97,14 +97,23 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
 }
 
 /// The answer to `asked` of `replica`, which leads its shard: when only
-/// the shard's clock is short of the moment, it moves it on with a
-/// [`Command::Tick`] and reads again, so an idle shard is read in one call.
+/// the shard's clock is short of the moment, it pledges that nothing more
+/// commits by then ([`Replicated::pledge`]) and reads again. A replica that
+/// makes no such pledge moves the clock on with a [`Command::Tick`] instead,
+/// so an idle shard is read in one call either way.
 /// A moment that is the clock's own closes once the next one begins, sooner
 /// than the caller would ask again: it ticks until then.
 pub(super) async fn lead(replica: &impl Replicated, asked: &AsOf) -> Reply {
     let mut reply = answer(replica, asked).await;
     if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
         return reply;
+    }
+    match replica.pledge(asked.moment()).await {
+        Ok(pledged) if pledged >= asked.moment() => {
+            return answer_by(replica, asked, pledged).await;
+        }
+        Ok(_) => {}
+        Err(error) => return failed(error),
     }
     for _ in 0..MOST_TICKS {
         if let Err(error) = replica.propose(Command::Tick).await {
@@ -128,9 +137,15 @@ fn is_next(moment: Deadline, reply: &Reply) -> bool {
 /// What it finds is of one moment, however often others have a turn in
 /// between.
 pub(crate) async fn answer<R: Replicated>(replica: &R, asked: &AsOf) -> Reply {
+    answer_by(replica, asked, Deadline::new(0)).await
+}
+
+/// As [`answer`], of a replica that pledged that nothing more commits by
+/// `pledged`.
+async fn answer_by<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> Reply {
     let mut sights = Sights::new(asked.looks());
     loop {
-        let turn = replica.read(|state| turn(state, asked.moment(), &mut sights));
+        let turn = replica.read(|state| turn(state.pledged(pledged), asked.moment(), &mut sights));
         match turn.await {
             Ok(Ok(Poll::Pending)) => {}
             Ok(Ok(Poll::Ready(reply))) => return reply,
