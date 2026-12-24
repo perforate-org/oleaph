@@ -119,7 +119,8 @@ impl<'s, M: Keys> Part<'s, M> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_gql::{Page, Stretch};
+    use futures_util::FutureExt as _;
+    use oleaph_gql::{Graph as _, Page, Stretch};
     use oleaph_graph::Vgp;
     use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
     use oleaph_storage::{Command, Deadline, KvState, Order, Sure as _, Version, WriteBatch};
@@ -133,8 +134,8 @@ mod tests {
         let batch = ["a", "b", "c", "d"].into_iter();
         let batch = batch.fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
         let now = Deadline::new(10);
-        for (at, moment, batch) in [(1, now, batch), (2, Deadline::new(20), WriteBatch::new())] {
-            let command = Command::Kv(batch);
+        for (at, moment, some) in [(1, now, batch), (2, Deadline::new(20), WriteBatch::new())] {
+            let command = Command::Kv(some);
             let _put = state
                 .apply_noting(Version::new(at), moment, command, |_| {})
                 .sure();
@@ -150,7 +151,8 @@ mod tests {
                 most,
             };
             let part = Part::new((&state).into(), now);
-            let entries = part.entries(&page).unwrap().into_iter();
+            let paged = part.paged(&[page]).now_or_never().unwrap().unwrap();
+            let entries = paged.into_iter().flat_map(|paged| paged.entries);
             entries.flat_map(|(key, _)| key).collect::<Vec<_>>()
         };
         assert_eq!(keys("d", Order::Ascending, 9), b"bc");
