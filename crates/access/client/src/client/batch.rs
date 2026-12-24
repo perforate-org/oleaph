@@ -407,7 +407,7 @@ mod tests {
         let mut flights = few(&batching, shard);
         // As many writes as a batch holds, or as many bytes.
         let small = vec![vec![7]; SignedBatch::MAX];
-        let long = vec![vec![7; SignedBatch::ROOM / 2 + 1]; 2];
+        let long = vec![vec![7], vec![7; SignedBatch::ROOM]];
         for full in [small, long].into_iter().cycle().take(FLYING - FEW) {
             let mut turns: Vec<_> = full
                 .into_iter()
