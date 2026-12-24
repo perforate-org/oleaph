@@ -164,7 +164,7 @@ impl Audit {
         }
         if !replay.is_there() {
             early.missing(|section| play(&mut replay, section))?;
-            let (_, _, state) = replay.at();
+            let (_, state) = replay.at();
             let clock = state.kv().now();
             return Err(Unplayable::Short { shard, clock }.into());
         }
@@ -192,9 +192,9 @@ fn play(replay: &mut Replay, section: &Section) -> Result<Played, Unplayable> {
 /// Whether `replay` is at the state the base `wanted` is of. Equal states
 /// are cut into equal chunks.
 fn gave(replay: &Replay, wanted: &Manifest) -> Result<bool> {
-    let (seen, gates, state) = replay.at();
+    let (at, state) = replay.at();
     let held = Held::read(&mut Reader::new(wanted.meta())).map(Held::into_applied);
-    let same = held.is_ok_and(|(applied, passed)| (applied, &passed) == (seen, gates));
+    let same = held.is_ok_and(|(applied, gates, pledge)| (applied, &gates, pledge) == at);
     if !same {
         return Ok(false);
     }

@@ -178,12 +178,10 @@ impl From<Unanswered> for Failure {
     fn from(unanswered: Unanswered) -> Self {
         let code = match unanswered {
             Unanswered::Catalog(error) => return error.into(),
-            Unanswered::Broken(Broken::Client(error)) => return error.into(),
+            Unanswered::Broken(Broken::Unread(error)) => return error.into(),
             Unanswered::Broken(Broken::Graph(refusal)) => return refusal.into(),
             Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::Faulted,
-            Unanswered::Invalid(_) | Unanswered::Unplanned(_) | Unanswered::Refused(_) => {
-                Code::Invalid
-            }
+            Unanswered::Unfit(_) => Code::Invalid,
             Unanswered::Broken(_) | _ => Code::Failed,
         };
         Self::new(code, &unanswered)
@@ -267,7 +265,7 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_graph::{Failure as Unapplied, GlobalVertexId, Refusal, Vgp};
     use oleaph_join::Error as JoinError;
-    use oleaph_query::{Broken, Error as CatalogError, Fault, Refused, Unanswered, Unnamed};
+    use oleaph_query::{Broken, Error as CatalogError, Fault, Refused, Unanswered, Unfit, Unnamed};
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Failure as Held, Unsettled};
 
@@ -319,12 +317,15 @@ mod tests {
         };
         let refusal = Refusal::Unheld(Vgp::new(1));
         for (unanswered, code) in [
-            (Broken::Client(client()).into(), Code::Unanswered),
+            (Broken::Unread(client()).into(), Code::Unanswered),
             (Broken::Graph(refusal).into(), Code::NoNode),
             (Broken::Fault(Fault::NotAList).into(), Code::Faulted),
             (Broken::TooMany.into(), Code::Faulted),
             (Broken::Lost.into(), Code::Failed),
-            (Refused::Unsupported("it".to_owned()).into(), Code::Invalid),
+            (
+                Unfit::Refused(Refused::Unsupported("it".to_owned())).into(),
+                Code::Invalid,
+            ),
             (CatalogError::Client(client()).into(), Code::Unanswered),
             (CatalogError::Unnamed(taken).into(), Code::Taken),
             (CatalogError::Unnamed(Unnamed::Full).into(), Code::Full),

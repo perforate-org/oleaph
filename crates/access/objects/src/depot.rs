@@ -431,7 +431,7 @@ mod tests {
         fs::write(&stray, b"someone else's").unwrap();
         age(&stray, then);
 
-        let marks: Marks = std::iter::once(named.name()).collect();
+        let marks: Marks = std::iter::once((named.name(), Vec::new())).collect();
         let hour_before = then.checked_sub(Duration::from_secs(60 * 60)).unwrap();
         assert_eq!(
             depot.sweep(notes, &marks, hour_before).unwrap(),

@@ -4,10 +4,13 @@ build-backend = "maturin"
 
 [project]
 name = "oleaph"
-version = "0.0.0"
+# The crate's, which is the workspace's.
+dynamic = ["version"]
 description = "OleaphDB's client for Python: typed maps, a graph and queries over it, in as few round trips as each operation allows"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
+# The last is made where wheels are, of all that is linked into them.
+license-files = ["LICENSE-*", "THIRD-PARTY-LICENSES.txt"]
 requires-python = ">=3.12"
 # Never published yet: PyPI refuses what is private.
 classifiers = [
@@ -17,6 +20,9 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Typing :: Typed",
 ]
+
+[project.urls]
+Repository = "https://github.com/perforate-org/oleaph"
 
 [dependency-groups]
 dev = ["maturin==1.17.0", "pyright==1.1.414", "pytest>=9", "ruff>=0.15"]

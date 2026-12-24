@@ -19,8 +19,8 @@ use tempfile as _;
 
 const DEADLINE: Deadline = Deadline::new(1_000_000);
 
-const fn moment(millis: u64) -> Deadline {
-    Deadline::new(millis)
+const fn moment(micros: u64) -> Deadline {
+    Deadline::from_micros(micros)
 }
 
 /// A shard, the versions its commands applied at and the time they carry.
@@ -110,7 +110,7 @@ impl Across {
 
 fn stamped(outcome: &Outcome) -> u64 {
     match outcome {
-        Outcome::Prepared(at) | Outcome::Decided(at) => at.moment().millis(),
+        Outcome::Prepared(at) | Outcome::Decided(at) => at.moment().micros(),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => {
             panic!("neither prepared nor committed: {other:?}")
         }
@@ -236,23 +236,25 @@ fn a_read_as_of_a_moment_judges_deadlines_at_it() {
 
 #[test]
 fn a_commit_far_past_the_clock_is_refused_and_stays_prepared() {
+    // Ten seconds, in microseconds, past a clock at one.
+    let furthest = 10_000_001;
     let skewed = |id| Outcome::Aborted(Abort::Skewed(TxnId::new(id)));
     let across = Across::new(1, "a");
     for far in [Decision::Commit, Decision::Committed] {
         let mut shard = Shard::new();
         let _prepared = across.prepare(&mut shard, 0);
         assert_eq!(
-            across.decide(&mut shard, far(moment(10_002))),
+            across.decide(&mut shard, far(moment(furthest + 1))),
             skewed(1),
             "too far"
         );
         assert!(shard.state.is_locked(), "still prepared");
         assert_eq!(shard.state.now(), moment(1), "the clock stands");
-        let near = across.decide(&mut shard, far(moment(10_001)));
-        assert_eq!(stamped(&near), 10_001, "as far as a clock follows");
+        let near = across.decide(&mut shard, far(moment(furthest)));
+        assert_eq!(stamped(&near), furthest, "as far as a clock follows");
         let next = Across::new(2, "b");
         let _next = next.prepare(&mut shard, 0);
-        let again = next.decide(&mut shard, far(moment(10_002)));
+        let again = next.decide(&mut shard, far(moment(furthest + 1)));
         assert_eq!(again, skewed(2), "one commit does not let the next further");
     }
 }
@@ -321,7 +323,7 @@ proptest! {
             match (step, &mut running) {
                 (Step::Put(shard, key), _) => {
                     let value = format!("p{index}");
-                    let now = shards[shard].now.max(shards[shard].state.now().millis());
+                    let now = shards[shard].now.max(shards[shard].state.now().micros());
                     if matches!(shards[shard].put(KEYS[key], &value), Outcome::Committed(_)) {
                         commits.push((now, (shard, key), value));
                     }
@@ -353,7 +355,7 @@ proptest! {
                 }
                 (Step::Read(behind), _) => {
                     for (on, shard) in shards.iter().enumerate() {
-                        let at = shard.state.closed().millis().saturating_sub(behind);
+                        let at = shard.state.closed().micros().saturating_sub(behind);
                         for (key, name) in KEYS.iter().enumerate() {
                             reads.push((at, on, key, shard.as_of(at, name)));
                         }
@@ -363,7 +365,7 @@ proptest! {
             }
         }
         for (on, shard) in shards.iter().enumerate() {
-            for at in 0..=shard.state.closed().millis() {
+            for at in 0..=shard.state.closed().micros() {
                 for (key, name) in KEYS.iter().enumerate() {
                     reads.push((at, on, key, shard.as_of(at, name)));
                 }

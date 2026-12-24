@@ -1149,7 +1149,13 @@ impl<M: Keys> KvStateOn<M> {
     /// which commits past the moment it was prepared at.
     #[must_use]
     pub fn closed(&self) -> Deadline {
-        let before = self.clock.now().before();
+        self.closed_by(Deadline::new(0))
+    }
+
+    /// As [`KvState::closed`], where every command from now on applies past
+    /// `pledged` too.
+    fn closed_by(&self, pledged: Deadline) -> Deadline {
+        let before = self.clock.now().before().max(pledged);
         self.locks
             .earliest()
             .map_or(before, |prepared| prepared.min(before))
@@ -1175,7 +1181,18 @@ impl<M: Keys> KvStateOn<M> {
     /// When `moment` is past [`KvState::closed`], or behind the
     /// [`KvState::horizon`].
     pub fn as_of(&self, moment: Deadline) -> Result<View<'_, M>, Unsettled> {
-        let closed = self.closed();
+        self.as_of_by(moment, Deadline::new(0))
+    }
+
+    /// As [`KvState::as_of`], where the shard's leader sees to it that every
+    /// command from now on applies past `pledged`, however far the clock is.
+    ///
+    /// # Errors
+    ///
+    /// As [`KvState::as_of`], but up to `pledged` no moment is past the
+    /// clock's.
+    pub fn as_of_by(&self, moment: Deadline, pledged: Deadline) -> Result<View<'_, M>, Unsettled> {
+        let closed = self.closed_by(pledged);
         if moment > closed {
             return Err(Unsettled::Open { closed });
         }

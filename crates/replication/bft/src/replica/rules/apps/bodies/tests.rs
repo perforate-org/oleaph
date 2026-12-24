@@ -246,6 +246,9 @@ fn a_checkpoint_hands_each_piece_over_once() {
     let mut right = bodies.split_off();
     assert!(right.loose.is_empty(), "no part goes with a split");
     assert_eq!(right.kept, bodies.kept, "every body does");
+    let mut joined = Bodies::new();
+    joined.join(bodies.split_off());
+    assert_eq!(joined.kept.keys().len(), 1, "and comes back with the shard");
     let pieces = right.cut(&mut Vec::new()).unwrap();
     assert_eq!(pieces, [Piece::fresh(b"body".to_vec())], "to a new store");
 }

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
 use oleaph_consensus::{
-    Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
+    Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
@@ -912,7 +912,8 @@ impl<H: Host> Replica<H> {
             return;
         }
         // The first that comes to the desk from here on draws again.
-        let signed = self.desk.sign(self.host.caller(), &inner.member.shard());
+        let (shard, foresight) = (inner.member.shard(), Foresight::of(&inner.member));
+        let signed = self.desk.sign(self.host.caller(), &shard, &foresight);
         if good && !signed.is_empty() {
             self.give(inner, signed);
         }
@@ -1031,10 +1032,10 @@ impl<H: Host> Replica<H> {
     /// block and writes it down, and is the same work for one command as
     /// for many.
     fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
+        let foresight = self.intake.foresight();
+        let command = foresight.abridged(command, self.host.now());
         let given = Given::new(command.clone());
         let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
-        let foresight = self.intake.foresight();
-        let _good = foresight.order(&command, self.host.now());
         match self.intake.put(Handed::new(command, given, waiter)) {
             Charge::First => self.take_in(&mut self.inner.lock()),
             // Who put the first is yet to take them all in.
@@ -1149,6 +1150,10 @@ impl<H: Host> Replica<H> {
 fn is_news(time: Time, now: Time) -> bool {
     now <= time.after(NEWS)
 }
+
+/// It takes no writes on the fast path: its blocks have a fast path of
+/// their own.
+impl<H: Host> FastPath for Replica<H> {}
 
 impl<H: Host> Replicated for Replica<H> {
     type Medium = Fielded;

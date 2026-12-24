@@ -429,9 +429,6 @@ impl<S: Store> Catalog<S> {
         when: When,
         now: SystemTime,
     ) -> Result<Entry, Refused> {
-        if upload.len() > MOST_BODY {
-            return Err(Refused::TooLarge);
-        }
         if upload.overnoted() == Overnoted::Over {
             return Err(Refused::MetadataTooLarge);
         }
@@ -523,7 +520,8 @@ impl<S: Store> Catalog<S> {
     }
 
     /// The store the catalog lies in.
-    pub(crate) const fn store(&self) -> &S {
+    #[must_use]
+    pub const fn store(&self) -> &S {
         &self.store
     }
 

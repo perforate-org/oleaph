@@ -270,7 +270,7 @@ impl Handlers {
         messages
             .filter_map(|incoming| {
                 let until = incoming.delivery().until();
-                let late = Deadline::new(until.millis().saturating_add(1));
+                let late = until.next();
                 kv.became(incoming.delivery(), late).map(|_| late)
             })
             .min()
@@ -333,7 +333,7 @@ impl Handlers {
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.0.len())?;
         for owed in self.0.values() {
-            out.extend_from_slice(&owed.until.millis().to_le_bytes());
+            out.extend_from_slice(&owed.until.micros().to_le_bytes());
         }
         let owed = self.0.values_mut();
         Ok(owed
@@ -354,7 +354,7 @@ impl Handlers {
     ) -> Result<Self, DecodeError> {
         let mut handlers = Self::new();
         for _ in 0..read_count(reader)? {
-            let until = Deadline::new(reader.read()?);
+            let until = Deadline::from_micros(reader.read()?);
             let word = Word::read(chunks.next().ok_or(DecodeError::Truncated)?)?;
             let due = word.due().ok_or(DecodeError::Invalid)?;
             let last = handlers.0.last_key_value();

@@ -69,17 +69,13 @@ impl Error {
         }
     }
 
-    /// Whether the transaction aborted, so that running it again may
-    /// succeed.
-    #[must_use]
-    pub const fn is_aborted(&self) -> bool {
-        matches!(self, Self::Storage(oleaph_storage::Error::Aborted(_)))
-    }
-
     /// Whether the write surely did not take effect and running it again
     /// may succeed: it aborted, or a leader change lost it.
     #[must_use]
     pub const fn may_run_again(&self) -> bool {
-        self.is_aborted() || matches!(self, Self::Lost { .. })
+        matches!(
+            self,
+            Self::Storage(oleaph_storage::Error::Aborted(_)) | Self::Lost { .. }
+        )
     }
 }

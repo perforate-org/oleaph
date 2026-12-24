@@ -312,11 +312,9 @@ const fn status(error: &Error) -> StatusCode {
 const fn unqueried(unanswered: &Unanswered) -> StatusCode {
     match unanswered {
         Unanswered::Catalog(oleaph_query::Error::Client(error))
-        | Unanswered::Broken(Broken::Client(error)) => status(error),
+        | Unanswered::Broken(Broken::Unread(error)) => status(error),
         Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => StatusCode::UNPROCESSABLE_ENTITY,
-        Unanswered::Invalid(_) | Unanswered::Unplanned(_) | Unanswered::Refused(_) => {
-            StatusCode::BAD_REQUEST
-        }
+        Unanswered::Unfit(_) => StatusCode::BAD_REQUEST,
         Unanswered::Catalog(_) | Unanswered::Broken(_) | _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

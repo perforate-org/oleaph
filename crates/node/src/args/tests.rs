@@ -254,14 +254,13 @@ fn a_run_line_parses() {
         "charters"
     );
     assert_eq!(settings.trusted(), [PathBuf::from("s50")], "trusted");
+    let heat = Heat::new(NonZeroU64::new(10).unwrap(), NonZeroU64::new(20).unwrap());
     assert_eq!(
         settings.ceilings(),
-        Ceilings::new(ceiling(4096), ceiling(8192)).heated(Heat::new(
-            NonZeroU64::new(10).unwrap(),
-            NonZeroU64::new(20).unwrap()
-        )),
+        Ceilings::new(ceiling(4096), ceiling(8192)).heated(heat),
         "ceilings"
     );
+    assert_eq!(settings.ceilings().heat(), heat, "how busy");
     assert_eq!(
         settings.metrics().map(|addr| addr.port()),
         Some(9100),
@@ -589,7 +588,7 @@ fn a_bft_shard_is_rewound_against_its_charter() {
     let Ok(Invocation::Rewind(rewinding)) = parse(args(line)) else {
         panic!("parses");
     };
-    assert_eq!(rewinding.from(), &Place::Directory("a".into()));
+    assert_eq!(rewinding.from(), [Place::Directory("a".into())]);
     assert_eq!(
         (rewinding.charter(), rewinding.to()),
         (Path::new("c"), Path::new("d"))
@@ -600,7 +599,13 @@ fn a_bft_shard_is_rewound_against_its_charter() {
         panic!("parses");
     };
     let place = Place::Bucket("https://h/b/c".parse().unwrap(), "k".into());
-    assert_eq!(keyed.from(), &place);
+    assert_eq!(keyed.from(), [place]);
+    let several = "rewind a --charter c b --at 1970-01-01T00:00Z --to d";
+    let Ok(Invocation::Rewind(several)) = parse(args(several)) else {
+        panic!("parses");
+    };
+    let places = ["a", "b"].map(|name| Place::Directory(name.into()));
+    assert_eq!(several.from(), places);
     let at = "--at 1970-01-01T00:00Z";
     for (bad, error) in [
         ("rewind".to_owned(), UsageError::Missing("archive")),

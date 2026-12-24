@@ -173,7 +173,7 @@ impl Tally {
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
     ) -> Result<(OutcallId, Self), DecodeError> {
-        let until = Deadline::new(reader.read()?);
+        let until = Deadline::from_micros(reader.read()?);
         let count = read_count(reader)?;
         // Which of the answers each member gave, by its place.
         let mut which = Vec::new();
@@ -316,7 +316,7 @@ impl Answers {
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.0.len())?;
         for tally in self.0.values() {
-            out.extend_from_slice(&tally.until.millis().to_le_bytes());
+            out.extend_from_slice(&tally.until.micros().to_le_bytes());
             put_count(out, tally.held.len())?;
             put_count(out, tally.given.len())?;
             for (member, answer) in &tally.given {

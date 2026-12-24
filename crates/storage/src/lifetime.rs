@@ -307,7 +307,7 @@ mod tests {
             [0, b'v'],
             "lasting"
         );
-        let until = Stored::new(b"v", Lifetime::Until(Deadline::new(2))).encode();
+        let until = Stored::new(b"v", Lifetime::Until(Deadline::from_micros(2))).encode();
         assert_eq!(until, [1, 2, 0, 0, 0, 0, 0, 0, 0, b'v'], "until");
         for bad in [&[][..], &[2, b'v'], &[1, 2, 0, 0]] {
             assert_eq!(Stored::read(bad), None, "{bad:?}");

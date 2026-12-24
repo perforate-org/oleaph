@@ -243,10 +243,7 @@ fn a_handler_no_member_could_run_for_an_hour_is_dropped() {
     };
     let sent: Vec<_> = here.kv().outbox().map(|(sent, _)| sent).collect();
     assert_eq!(sent, [id]);
-    assert_eq!(
-        here.errand(&committee()),
-        Some(Deadline::new(TRIES.saturating_add(1)))
-    );
+    assert_eq!(here.errand(&committee()), Some(Deadline::new(TRIES).next()));
     empty(&mut here, TRIES);
     assert_eq!(handlers(&here).len(), 1, "until just then");
     empty(&mut here, TRIES.saturating_add(1));
@@ -424,7 +421,7 @@ fn a_message_no_member_could_run_in_time_came_too_late() {
     let until = handler(&here).into_call().delivery().unwrap().until();
     let late = until.millis().checked_add(1).unwrap();
     assert!(late > LIFE);
-    assert_eq!(here.errand(&committee()), Some(Deadline::new(late)));
+    assert_eq!(here.errand(&committee()), Some(until.next()));
     empty(&mut here, until.millis());
     assert_eq!(handlers(&here).len(), 1, "until just then");
     empty(&mut here, late);

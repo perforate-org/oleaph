@@ -78,6 +78,14 @@ impl Apps {
         }
     }
 
+    /// Takes over what `other`, of a shard whose keys came here, keeps for the
+    /// same apps. The outcalls it awaits come under ids of this shard, so the
+    /// members bring their answers and messages again, also those owed a handler.
+    pub(crate) fn join(&mut self, other: &Self) {
+        self.bodies.join(other.bodies.split_off());
+        self.letters.join(&other.letters);
+    }
+
     /// Starts a height at `now`, on `here` with the keys `kv`: drops what
     /// nothing awaits any more, and gives the calls the height's fuel. Tells
     /// which messages it forgot what they came to.

@@ -13,13 +13,17 @@ use crate::committee::{Change, ChangeCertificate, Endorsement, Reshaping};
 use crate::view::Time;
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
+pub(crate) mod callers;
+
 /// What one command of a block asks: a command for the shard, alone or
 /// with the grounds for it, the change of committee that ends the epoch,
 /// or an amendment to the shard's terms.
 ///
 /// It encodes as a tag byte, then the [`SignedIngress`]; the change
 /// certificate; the grounds, `u32` length prefixed, and the signed
-/// ingress; or the amendment's bytes, to the end.
+/// ingress; or the amendment's bytes, to the end. A block may carry the
+/// first and a batch with a number in place of the keys, one the ledger
+/// gave them when it heard from the caller before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Order {
@@ -439,6 +443,10 @@ pub enum Forgery {
     /// made.
     #[error("the delegations let no key speak: {0}")]
     Delegation(Broken),
+    /// A member put a number in place of the keys, and the ledger keeps
+    /// none by it.
+    #[error("the number stands for no keys")]
+    Unknown,
 }
 
 impl SignedIngress {
@@ -483,6 +491,16 @@ impl SignedIngress {
         Ok(&self.ingress)
     }
 
+    /// The chain of keys it came with, as it encodes.
+    pub(crate) fn chain(&self) -> Vec<u8> {
+        encoded(&self.chain)
+    }
+
+    /// When it expires.
+    const fn expiry(&self) -> Time {
+        self.ingress.expiry()
+    }
+
     /// The ingress, whether or not it is signed.
     #[must_use]
     pub const fn ingress(&self) -> &Ingress {
@@ -514,6 +532,14 @@ impl SignedIngress {
             ingress,
         })
     }
+}
+
+/// `chain` as it encodes.
+fn encoded(chain: &Chain) -> Vec<u8> {
+    let mut out = Vec::new();
+    // As in [`SignedIngress::encode`].
+    let _chain = chain.encode(&mut out);
+    out
 }
 
 /// What the signature of `ingress` for `shard` is over.
@@ -631,6 +657,16 @@ impl SignedBatch {
             return Err(Forgery::Signature);
         }
         Ok(self.ingresses)
+    }
+
+    /// The chain of keys it came with, as it encodes.
+    pub(crate) fn chain(&self) -> Vec<u8> {
+        encoded(&self.chain)
+    }
+
+    /// When the last of its ingresses expires.
+    fn expiry(&self) -> Option<Time> {
+        self.ingresses.iter().map(Ingress::expiry).max()
     }
 
     /// The ingresses, whether or not they are signed.

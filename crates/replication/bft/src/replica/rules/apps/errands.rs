@@ -93,7 +93,7 @@ pub(super) fn next(
             let carried = sent.outcall().message().and_then(Call::delivered);
             let until = handlers.until(Due::Answer(id));
             if until.is_some() {
-                until.map(|until| Deadline::new(until.millis().saturating_add(1)))
+                until.map(Deadline::next)
             } else if carried.is_some_and(|call| is_away(&call, (shard, terms)) || is_theirs(&call))
             {
                 None

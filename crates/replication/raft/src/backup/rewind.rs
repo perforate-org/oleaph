@@ -34,6 +34,7 @@ use crate::error::SnapshotDamage;
 use crate::proposal::Body;
 use crate::replica::cft::machine::{Gates, Held, Passage};
 use crate::replica::cft::order::Order;
+use crate::replica::cft::pledge::Pledge;
 use crate::snapshot::SnapshotBytes;
 
 /// The shards of a cluster on their way to one moment.
@@ -48,6 +49,7 @@ pub struct Rewind {
 struct Track {
     state: ShardState,
     gates: Gates,
+    pledge: Pledge,
     /// The last entry it saw.
     seen: Index,
     reach: Reach,
@@ -149,8 +151,7 @@ impl Rewind {
         if clock > self.to {
             return Err(Unplayable::Late { shard, clock });
         }
-        let (seen, gates) = held.into_applied();
-        let track = Track::new(state, gates, seen);
+        let track = Track::new(state, held.into_applied());
         drop(self.tracks.insert(shard, track));
         Ok(())
     }
@@ -160,7 +161,7 @@ impl Rewind {
     pub fn found(&mut self, shard: Shard, founded: Index) {
         let id = shard.id();
         let state = ShardState::new(shard, KvState::default());
-        let track = Track::new(state, Gates::new(), founded);
+        let track = Track::new(state, (founded, Gates::new(), Pledge::new()));
         drop(self.tracks.insert(id, track));
     }
 
@@ -234,9 +235,8 @@ impl Replay {
     /// [`Unplayable::Damaged`] when the image does not decode.
     pub(super) fn of(image: &SnapshotBytes, until: Index) -> Result<Self, Unplayable> {
         let (held, state) = image.decode::<Held>()?;
-        let (seen, gates) = held.into_applied();
         Ok(Self {
-            track: Track::new(state, gates, seen),
+            track: Track::new(state, held.into_applied()),
             until,
         })
     }
@@ -260,19 +260,22 @@ impl Replay {
         self.track.seen >= self.until
     }
 
-    /// The last entry it played, and the writes on the fast path and the
-    /// state as of it.
-    pub(super) const fn at(&self) -> (Index, &Gates, &ShardState) {
-        (self.track.seen, &self.track.gates, &self.track.state)
+    /// The last entry it played, and the writes on the fast path, how far
+    /// the shard's leaders may answer, and the state, as of it.
+    pub(super) const fn at(&self) -> ((Index, &Gates, Pledge), &ShardState) {
+        let track = &self.track;
+        ((track.seen, &track.gates, track.pledge), &track.state)
     }
 }
 
 impl Track {
-    /// A shard whose state holds its log up to `seen`.
-    const fn new(state: ShardState, gates: Gates, seen: Index) -> Self {
+    /// A shard whose state holds its log up to `seen`, with the writes on the
+    /// fast path and how far its leaders may answer as of it.
+    fn new(state: ShardState, (seen, gates, pledge): (Index, Gates, Pledge)) -> Self {
         Self {
             state,
             gates,
+            pledge,
             seen,
             reach: Reach::Under,
         }
@@ -302,6 +305,7 @@ impl Track {
             });
         }
         self.seen = index;
+        self.pledge.enter(entry.term());
         let right = self
             .next(to, index, entry)
             .map_err(|_: DecodeError| Unplayable::Garbled { shard, index })?;
@@ -368,6 +372,10 @@ impl Track {
                 Ok(self.split(index, &split))
             }
             Order::Meet(..) => Ok(None),
+            Order::Pledge(moment) => {
+                self.pledge.raise(moment);
+                Ok(None)
+            }
         }
     }
 
@@ -382,6 +390,7 @@ impl Track {
         let Body::Command(moment, encoded) = body else {
             return Err(DecodeError::Invalid);
         };
+        let moment = self.pledge.applies_at(moment);
         let command = encoded.into_command();
         if self.state.now_after(moment, &command) > to {
             self.reach = Reach::There;
@@ -399,7 +408,10 @@ impl Track {
     /// log starts there, when it applies.
     fn split(&mut self, index: Index, split: &Split) -> Option<Self> {
         let (_, right) = self.state.split(split, Memory::default()).sure().ok()?;
-        Some(Self::new(right, Gates::new(), index))
+        Some(Self::new(
+            right,
+            (index, Gates::new(), self.pledge.inherited()),
+        ))
     }
 }
 

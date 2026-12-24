@@ -1,0 +1,92 @@
+//! What patterns within a pattern find: ones that need not match, and ones
+//! that match side by side.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use leaph_gql::Value;
+
+use super::{Broken, within_bounds};
+use crate::plan::{Slot, Unmatched};
+use crate::row::Row;
+
+/// `rows`, each marked in `mark` with its place among them.
+pub(super) fn mark(mark: Slot, rows: &[Row]) -> Vec<Row> {
+    let marked = (0_u64..).zip(rows);
+    marked
+        .map(|(at, row)| row.with(mark, Value::Uint64(at)))
+        .collect()
+}
+
+/// `row` with each of `found`, whose `fills` it takes, or what becomes of
+/// it when there are none.
+pub(super) fn beside(row: Row, found: &[Row], fills: &[Slot], unmatched: Unmatched) -> Vec<Row> {
+    if found.is_empty() && unmatched == Unmatched::Kept {
+        vec![row]
+    } else {
+        let found = found.iter();
+        found.map(|other| filled(&row, fills, other)).collect()
+    }
+}
+
+/// `row` and what `other` holds in `fills`.
+fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
+    let mut row = row.clone();
+    for slot in fills {
+        row.put(*slot, other.get(*slot).clone());
+    }
+    row
+}
+
+/// What a branch found for rows, marked with the places of these.
+pub(super) struct Marked {
+    mark: Slot,
+    rows: Vec<Row>,
+}
+
+impl Marked {
+    /// The rows `found`, with the places they came of in `mark`.
+    pub(super) const fn new(mark: Slot, found: Vec<Row>) -> Self {
+        Self { mark, rows: found }
+    }
+
+    /// The place that `row` came of.
+    fn origin(&self, row: &Row) -> Option<u64> {
+        if let Value::Uint64(mark) = row.get(self.mark) {
+            Some(*mark)
+        } else {
+            None
+        }
+    }
+
+    /// What was found, and those of `rows`, which it was found for, that
+    /// have nothing.
+    pub(super) fn or_unmatched(self, rows: Vec<Row>) -> Vec<Row> {
+        let matched: BTreeSet<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| self.origin(row))
+            .collect();
+        let unmatched = (0_u64..).zip(rows);
+        let unmatched = unmatched.filter(|(at, _)| !matched.contains(at));
+        self.rows
+            .into_iter()
+            .chain(unmatched.map(|(_, row)| row))
+            .collect()
+    }
+
+    /// Each row of this with each of `right` that came of the same row,
+    /// whose `fills` it takes.
+    pub(super) fn pair<E>(self, right: &Self, fills: &[Slot]) -> Result<Vec<Row>, Broken<E>> {
+        let mut others: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for row in &right.rows {
+            others.entry(right.origin(row)).or_default().push(row);
+        }
+        let mut out = Vec::new();
+        for row in &self.rows {
+            let beside = others.get(&self.origin(row)).into_iter().flatten();
+            out.extend(beside.map(|other| filled(row, fills, other)));
+            out = within_bounds(out)?;
+        }
+        Ok(out)
+    }
+}
