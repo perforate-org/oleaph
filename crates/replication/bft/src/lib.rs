@@ -49,7 +49,7 @@ mod wire;
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
     Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
-    InvalidDomain, NextKey, Reshaping, Signatures, Unfit, Vouchers,
+    InvalidDomain, NextKey, Reshaping, Signatures, Tenure, Unfit, Vouchers,
 };
 pub use dag::{Attesting, Presence};
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
@@ -233,6 +233,15 @@ mod fixture {
     pub(crate) fn committee() -> Committee {
         let members = (1..=4)
             .map(|node| (NodeId::new(node), key(node).verifying_key()))
+            .collect();
+        Committee::new(members).unwrap()
+    }
+
+    /// Nodes 1 to 4 as they decide a shard split from theirs, each under a
+    /// key of its own there.
+    pub(crate) fn heirs() -> Committee {
+        let members = (1..=4)
+            .map(|node| (NodeId::new(node), key_in(2, node).verifying_key()))
             .collect();
         Committee::new(members).unwrap()
     }

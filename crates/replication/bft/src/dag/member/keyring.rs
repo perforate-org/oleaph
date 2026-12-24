@@ -20,10 +20,11 @@
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{SigningKey, VerifyingKey, VoteSecret};
+use oleaph_shard::Epoch as SpanEpoch;
 use zeroize::Zeroizing;
 
 use crate::view::Epoch;
@@ -34,9 +35,148 @@ type Source = Box<dyn FnMut(&mut [u8; VoteSecret::LEN]) -> io::Result<()> + Send
 /// The keys of one member in one shard: the one it votes with in the epoch
 /// it sits in, and the one it is to vote with in the epoch after, once it
 /// drew it.
+///
+/// Beside them, in files of their own, are the keys it drew for the shards
+/// that splits of this one make ([`Keyring::heir`]), until the keyring of
+/// such a shard takes its own over.
 pub struct Keyring {
-    file: File,
+    vault: Vault,
     source: Source,
+    path: PathBuf,
+    /// Files that may hold a key it is to vote with here.
+    spares: Vec<PathBuf>,
+}
+
+impl Keyring {
+    /// The keys in the file at `path`, which it creates when there is
+    /// none; new ones are drawn from `source`, which must be a
+    /// cryptographically secure one. No other may be open meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be made, read or written, or is open already.
+    pub fn open(
+        path: &Path,
+        source: impl FnMut(&mut [u8; VoteSecret::LEN]) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        let file = file(path)?;
+        file.try_lock()?;
+        Ok(Self {
+            vault: Vault::open(file)?,
+            source: Box::new(source),
+            path: path.to_owned(),
+            spares: Vec::new(),
+        })
+    }
+
+    /// The same, which takes a key a committee knows the member by over
+    /// from the file at any of `spares` that holds it as the next: one
+    /// drawn before it was known which shard it is for.
+    #[must_use]
+    pub fn sparing(mut self, spares: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.spares.extend(spares);
+        self
+    }
+
+    /// Where the key for the shard that a split of the span as it is in
+    /// `span` makes is, of the member whose keys of the shard split are at
+    /// `path`.
+    #[must_use]
+    pub fn heirs(path: &Path, span: SpanEpoch) -> PathBuf {
+        path.with_extension(format!("heir-{}", span.get()))
+    }
+
+    /// Goes to `epoch`, where the committee knows the member by `seat`,
+    /// if it holds it, and returns the key it votes with there: none if
+    /// it does not hold that key, or went to a later epoch already. The
+    /// key it voted with before is gone from the disk then, unless it is
+    /// the same.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read or written.
+    pub fn enter(
+        &mut self,
+        epoch: Epoch,
+        seat: Option<&VerifyingKey>,
+    ) -> io::Result<Option<SigningKey>> {
+        if epoch < self.vault.held.epoch {
+            return Ok(None);
+        }
+        let Some(seat) = seat else {
+            self.vault.seat(epoch, None)?;
+            return Ok(None);
+        };
+        if let Some(now) = known(&self.vault.held.seat, seat) {
+            if epoch > self.vault.held.epoch {
+                self.vault.held.epoch = epoch;
+                self.vault.write()?;
+            }
+            return Ok(Some(now));
+        }
+        if let Some(next) = known(&self.vault.held.next, seat) {
+            let secret = self.vault.held.next.take();
+            self.vault.seat(epoch, secret)?;
+            return Ok(Some(next));
+        }
+        for spare in self.spares.clone() {
+            if !spare.exists() {
+                continue;
+            }
+            let mut spare = Vault::shared(&spare)?;
+            if let Some(key) = known(&spare.held.next, seat) {
+                // It is in this file before it leaves the other.
+                self.vault.seat(epoch, spare.held.next.take())?;
+                spare.write()?;
+                return Ok(Some(key));
+            }
+        }
+        self.vault.seat(epoch, None)?;
+        Ok(None)
+    }
+
+    /// The key the member is to vote with in the epoch after the one it
+    /// is in, on its disk: the same until it goes there.
+    ///
+    /// # Errors
+    ///
+    /// When there is no randomness to draw it from, or the file cannot be
+    /// written.
+    pub fn next(&mut self) -> io::Result<SigningKey> {
+        self.vault.next(&mut self.source)
+    }
+
+    /// The key the member is to vote with in the shard that a split of the
+    /// span as it is in `span` makes, on its disk: the same until that
+    /// shard's keyring takes it over.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keyring::next`].
+    pub fn heir(&mut self, span: SpanEpoch) -> io::Result<SigningKey> {
+        Vault::shared(&Self::heirs(&self.path, span))?.next(&mut self.source)
+    }
+}
+
+impl fmt::Debug for Keyring {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Keyring")
+            .field("path", &self.path)
+            .field("held", &self.vault.held)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The key of `secret`, if a committee knows it by `seat`.
+fn known(secret: &Option<VoteSecret>, seat: &VerifyingKey) -> Option<SigningKey> {
+    let key = secret.as_ref()?.signing_key();
+    (key.verifying_key() == *seat).then_some(key)
+}
+
+/// A file of keys, and what it holds.
+#[derive(Debug)]
+struct Vault {
+    file: File,
     held: Held,
     place: Place,
 }
@@ -77,19 +217,9 @@ impl Place {
     }
 }
 
-impl Keyring {
-    /// The keys in the file at `path`, which it creates when there is
-    /// none; new ones are drawn from `source`, which must be a
-    /// cryptographically secure one.
-    ///
-    /// # Errors
-    ///
-    /// When the file cannot be made, read or written.
-    pub fn open(
-        path: &Path,
-        source: impl FnMut(&mut [u8; VoteSecret::LEN]) -> io::Result<()> + Send + 'static,
-    ) -> io::Result<Self> {
-        let mut file = file(path)?;
+impl Vault {
+    /// What `file` holds.
+    fn open(mut file: File) -> io::Result<Self> {
         let mut slot = |place: Place| -> io::Result<Option<Held>> {
             let mut bytes = Zeroizing::new(Vec::with_capacity(Held::LEN));
             let _at = file.seek(place.at())?;
@@ -103,66 +233,40 @@ impl Keyring {
         } else {
             (second, Place::Second)
         };
-        let mut ring = Self {
+        let mut vault = Self {
             file,
-            source: Box::new(source),
             held: held.unwrap_or_default(),
             place,
         };
         // It may have stopped before it zeroed what no longer counts.
-        ring.wipe(place.other())?;
-        Ok(ring)
+        vault.wipe(place.other())?;
+        Ok(vault)
     }
 
-    /// Goes to `epoch`, where the committee knows the member by `seat`,
-    /// if it holds it, and returns the key it votes with there: none if
-    /// it does not hold that key, or went to a later epoch already. The
-    /// key it voted with before is gone from the disk then, unless it is
-    /// the same.
-    ///
-    /// # Errors
-    ///
-    /// When the file cannot be written.
-    pub fn enter(
-        &mut self,
-        epoch: Epoch,
-        seat: Option<&VerifyingKey>,
-    ) -> io::Result<Option<SigningKey>> {
-        if epoch < self.held.epoch {
-            return Ok(None);
-        }
-        let key = |held: &Option<VoteSecret>| held.as_ref().map(VoteSecret::signing_key);
-        let known = |key: &SigningKey| seat.is_some_and(|seat| key.verifying_key() == *seat);
-        if let Some(next) = key(&self.held.next).filter(known) {
-            self.held.seat = self.held.next.take();
-            self.held.epoch = epoch;
-            self.write()?;
-            return Ok(Some(next));
-        }
-        let now = key(&self.held.seat).filter(known);
-        let spent = now.is_none() && self.held.seat.is_some();
-        if spent {
-            self.held.seat = None;
-        }
-        if spent || epoch > self.held.epoch {
-            self.held.epoch = epoch;
-            self.write()?;
-        }
-        Ok(now)
+    /// The file at `path`, once whoever else has it open is done.
+    fn shared(path: &Path) -> io::Result<Self> {
+        let file = file(path)?;
+        file.lock()?;
+        Self::open(file)
     }
 
-    /// The key the member is to vote with in the epoch after the one it
-    /// is in, on its disk: the same until it goes there.
-    ///
-    /// # Errors
-    ///
-    /// When there is no randomness to draw it from, or the file cannot be
-    /// written.
-    pub fn next(&mut self) -> io::Result<SigningKey> {
+    /// Goes to `epoch` with `secret` to vote with, and without the one
+    /// before.
+    fn seat(&mut self, epoch: Epoch, secret: Option<VoteSecret>) -> io::Result<()> {
+        if self.held.epoch == epoch && self.held.seat.is_none() && secret.is_none() {
+            return Ok(());
+        }
+        self.held.epoch = epoch;
+        self.held.seat = secret;
+        self.write()
+    }
+
+    /// The next key, drawn from `source` if there is none.
+    fn next(&mut self, source: &mut Source) -> io::Result<SigningKey> {
         if let Some(next) = &self.held.next {
             return Ok(next.signing_key());
         }
-        let drawn = VoteSecret::draw(&mut self.source)?;
+        let drawn = VoteSecret::draw(source)?;
         let key = drawn.signing_key();
         self.held.next = Some(drawn);
         self.write()?;
@@ -186,14 +290,6 @@ impl Keyring {
         let _at = self.file.seek(place.at())?;
         self.file.write_all(&[0; Held::LEN])?;
         self.file.sync_all()
-    }
-}
-
-impl fmt::Debug for Keyring {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Keyring")
-            .field("held", &self.held)
-            .finish_non_exhaustive()
     }
 }
 
@@ -288,6 +384,7 @@ mod tests {
 
     use super::{Held, Keyring};
     use crate::view::Epoch;
+    use oleaph_shard::Epoch as SpanEpoch;
 
     /// The keys in `path`; the `n`th drawn since is all `from + n`.
     fn open(path: &Path, from: u8) -> Keyring {
@@ -358,6 +455,44 @@ mod tests {
         let stranger = SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [7; 32]);
         assert_eq!(enter(&mut ring, 4, &stranger), None, "not its key");
         assert!(!holds(&path, 2), "gone too");
+    }
+
+    #[test]
+    fn a_keyring_takes_over_the_key_drawn_for_its_shard() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, child) = (dir.path().join("7"), dir.path().join("8"));
+        let mut ring = open(&parent, 1);
+        let span = SpanEpoch::new(3);
+        let heir = ring.heir(span).unwrap();
+        assert_eq!(ring.heir(span).unwrap(), heir, "drawn once");
+        assert_ne!(ring.heir(SpanEpoch::new(4)).unwrap(), heir, "of one split");
+        assert_ne!(ring.next().unwrap(), heir, "nor its own next");
+        let spare = Keyring::heirs(&parent, span);
+        assert!(holds(&spare, 1), "beside the parent's");
+        assert!(!holds(&parent, 1), "and not in its file");
+
+        let missing = dir.path().join("none");
+        let spares = [
+            missing.clone(),
+            Keyring::heirs(&parent, SpanEpoch::new(4)),
+            spare.clone(),
+        ];
+        let mut born = open(&child, 9).sparing(spares);
+        assert_eq!(enter(&mut born, 0, &heir), Some(heir.clone()), "taken over");
+        assert!(holds(&child, 1) && !holds(&spare, 1), "moved");
+        assert!(!missing.exists(), "none made");
+        drop(born);
+        assert_eq!(enter(&mut open(&child, 9), 0, &heir), Some(heir), "kept");
+    }
+
+    #[test]
+    fn a_file_of_keys_is_open_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("7");
+        let ring = open(&path, 1);
+        assert!(Keyring::open(&path, |_| Ok(())).is_err(), "in use");
+        drop(ring);
+        assert!(Keyring::open(&path, |_| Ok(())).is_ok(), "let go");
     }
 
     #[test]

@@ -51,7 +51,7 @@ use super::{
     asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
-use crate::committee::{Change, ChangeCertificate, Domain, Vouchers};
+use crate::committee::{Change, ChangeCertificate, Domain, Tenure, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{IngressId, Order};
 use crate::rejection::{Fault, Rejection};
@@ -658,16 +658,16 @@ impl Member {
         self.config.epoch()
     }
 
-    /// The order that posts the key it votes with in the epoch after, the
-    /// same until then: once a height holds one member's, each of the
+    /// The order that posts the key it votes with in `tenure`, the same
+    /// until then: once a height holds one member's, each of the
     /// others posts its own.
     ///
     /// # Errors
     ///
     /// When it cannot draw or keep the key. [`Rejection::Stranger`] when
     /// it does not vote in its epoch.
-    pub fn renewal(&mut self) -> io::Result<Result<Order, Rejection>> {
-        let next = consents::renewal(&self.config, &mut self.keyring)?;
+    pub fn renewal(&mut self, tenure: Tenure) -> io::Result<Result<Order, Rejection>> {
+        let next = consents::renewal(&self.config, tenure, &mut self.keyring)?;
         Ok(next
             .map(Order::Next)
             .ok_or_else(|| Rejection::Stranger(self.config.node())))
@@ -1438,7 +1438,8 @@ impl Member {
         if ended.is_none() {
             let urged = self.consents.urge(&self.config);
             self.due.extend(urged);
-            let renewed = self.consents.renew(&self.config, &mut self.keyring)?;
+            let span = self.ledger.shard().epoch();
+            let renewed = self.consents.renew(&self.config, span, &mut self.keyring)?;
             self.due.extend(renewed);
         }
         let ran = commands.iter().zip(settled);

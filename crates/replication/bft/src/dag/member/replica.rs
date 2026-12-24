@@ -29,7 +29,8 @@ use super::Track;
 use super::{Done, Member, Settling, Told};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
-    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
+    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Tenure,
+    Vouchers,
 };
 use crate::dag::{Certificate, Given, Message, Picture, Presence, Round, Standing, Trailed, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
@@ -486,22 +487,23 @@ impl<H: Host> Replica<H> {
         self.endorsed(&Order::Endorse(change, endorsement)).await
     }
 
-    /// Posts the key this replica votes with in the epoch after through
-    /// the shard's blocks, unless a height holds it, and waits until one
-    /// does. Every other member that sees it posts its own: the change
-    /// that ends the epoch is to name them ([`Replica::renewed`]).
+    /// Posts the key this replica votes with in `tenure` through the
+    /// shard's blocks, unless a height holds it, and waits until one does.
+    /// Every other member that sees it posts its own: the change that ends
+    /// the epoch ([`Replica::renewed`]), or the split
+    /// ([`Replica::division`]), is to name them.
     ///
     /// # Errors
     ///
     /// When the key cannot be drawn or kept, the committee does not hold
     /// this replica, or as [`Replica::offer`].
-    pub async fn renew(&self) -> Result<()> {
+    pub async fn renew(&self, tenure: Tenure) -> Result<()> {
         let renewal = {
             let mut inner = self.inner.lock();
-            if inner.member.consent().posted() {
+            if inner.member.consent().renewed_for(tenure) {
                 return Ok(());
             }
-            inner.member.renewal()
+            inner.member.renewal(tenure)
         };
         let order = renewal.map_err(|error| Error::Failed(error.into()))?;
         self.endorsed(&order.map_err(refused)?).await
@@ -533,18 +535,27 @@ impl<H: Host> Replica<H> {
         member.consent().reshaped(&member.shard())
     }
 
+    /// Whether the shard, as this replica applied it, is to split: an
+    /// import's sender asked so, or its state is above `ceiling`.
+    #[must_use]
+    pub fn outgrows(&self, ceiling: Ceiling) -> bool {
+        let point = self.inner.lock().member.split_point(ceiling);
+        matches!(point, Ok(Some(_)))
+    }
+
     /// The split of the shard to endorse, as this replica applied it,
     /// if an import's sender asked one or its state is above `ceiling`:
     /// the one the most members endorse already, if any does, so that
     /// the members' endorsements gather into one, or else at the key
-    /// the sender asked, or else at the key that halves the state.
+    /// the sender asked, or else at the key that halves the state. `None`
+    /// also until enough members posted the keys they vote with in the new
+    /// shard ([`Replica::renew`]).
     #[must_use]
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
         let member = &self.inner.lock().member;
         let at = member.split_point(ceiling).ok()??;
         let shard = member.shard();
-        let ours = || Division::new(shard.id(), shard.epoch(), at);
-        Some(member.consent().division(&shard).unwrap_or_else(ours))
+        member.consent().division(&shard, at)
     }
 
     /// The first moment a height would do something the shard's apps asked

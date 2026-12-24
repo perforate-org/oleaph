@@ -7,15 +7,16 @@
 //! change, each member offers the change with their signatures, and
 //! the first that commits ends the epoch.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Signature;
-use oleaph_shard::Shard;
+use oleaph_shard::{Epoch as SpanEpoch, Shard};
 
 use crate::committee::{
     Change, ChangeCertificate, Committee, Consented, Division, Domain, Endorsement, NextKey,
-    Reshaping,
+    Reshaping, Tenure,
 };
 use crate::dag::{Config, Event, Given, Keyring};
 use crate::order::Order;
@@ -31,8 +32,8 @@ pub(super) struct Consents {
     /// The order it offered last, a change with a quorum's consent, to
     /// offer it once.
     urged: Option<Vec<u8>>,
-    /// The key for the epoch after that it offered, to offer it once.
-    offered: Option<NextKey>,
+    /// The tenures it offered a key for, to offer each once.
+    offered: BTreeSet<Tenure>,
 }
 
 impl Consents {
@@ -42,7 +43,7 @@ impl Consents {
         Self {
             annals: annals(state).unwrap_or_default(),
             urged: None,
-            offered: None,
+            offered: BTreeSet::new(),
         }
     }
 
@@ -88,43 +89,55 @@ impl Consents {
         Given::new(order).ok().map(Event::given)
     }
 
-    /// The member's key for the epoch after, for it to give its consensus
-    /// as a client would, once a height holds another member's and none
-    /// holds its own, if it has not given it yet.
+    /// The member's key for each tenure that a height holds another
+    /// member's for and none its own, for it to give its consensus as a
+    /// client would, if it has not given it yet: for the epoch after, and
+    /// for the shard that a split of the span as it is in `span` makes.
     ///
     /// # Errors
     ///
-    /// When `keyring` cannot draw or keep the key.
+    /// When `keyring` cannot draw or keep a key.
     pub(super) fn renew(
         &mut self,
         config: &Config,
+        span: SpanEpoch,
         keyring: &mut Keyring,
-    ) -> io::Result<Option<Event>> {
-        let posted = self.annals.next(config.node()).is_some();
-        if posted || self.offered.is_some() || !self.annals.renewing() {
-            return Ok(None);
+    ) -> io::Result<Vec<Event>> {
+        let mut given = Vec::new();
+        for tenure in [Tenure::Next, Tenure::Heir(span)] {
+            let posted = self.annals.next(config.node(), tenure).is_some();
+            if posted || !self.annals.renews(tenure) || !self.offered.insert(tenure) {
+                continue;
+            }
+            let next = renewal(config, tenure, keyring)?;
+            let order = next.map(|next| Order::Next(next).encode());
+            given.extend(order.and_then(|order| Given::new(order).ok()));
         }
-        self.offered = renewal(config, keyring)?;
-        let order = self.offered.clone().map(|next| Order::Next(next).encode());
-        Ok(order
-            .and_then(|order| Given::new(order).ok())
-            .map(Event::given))
+        Ok(given.into_iter().map(Event::given).collect())
     }
 }
 
-/// The key the member of `config` votes with in the epoch after, from
-/// `keyring`, signed with the one it votes with now, if it votes.
+/// The key the member of `config` votes with in `tenure`, from `keyring`,
+/// signed with the one it votes with now, if it votes.
 ///
 /// # Errors
 ///
 /// When `keyring` cannot draw or keep it.
-pub(super) fn renewal(config: &Config, keyring: &mut Keyring) -> io::Result<Option<NextKey>> {
+pub(super) fn renewal(
+    config: &Config,
+    tenure: Tenure,
+    keyring: &mut Keyring,
+) -> io::Result<Option<NextKey>> {
     let Some(now) = config.key() else {
         return Ok(None);
     };
     let domain = config.vouchers().domain();
-    let next = keyring.next()?;
-    Ok(Some(NextKey::sign(now, domain, config.node(), &next)))
+    let next = match tenure {
+        Tenure::Next => keyring.next()?,
+        Tenure::Heir(span) => keyring.heir(span)?,
+    };
+    let next = NextKey::sign(now, domain, config.node(), (tenure, &next));
+    Ok(Some(next))
 }
 
 /// What a member consents to, and what the heights it applied in its
@@ -149,14 +162,7 @@ impl Consent<'_> {
         let endorsement = self.sign(|domain| change.signed(domain))?;
         let committee = self.config.vouchers().committee();
         change.renews(committee, self.config.epoch())?;
-        let unposted = |member: &NodeId| {
-            let named = change.committee().key(*member);
-            let now = committee.key(*member);
-            now.is_some() && named != now && named != self.annals.next(*member)
-        };
-        if let Some(member) = change.committee().members().find(unposted) {
-            return Err(Rejection::Unposted(member));
-        }
+        self.posted(change.committee(), Tenure::Next)?;
         Ok(endorsement)
     }
 
@@ -167,31 +173,61 @@ impl Consent<'_> {
     /// share a key.
     #[must_use]
     pub fn renewed(&self, change: &Change) -> Option<Change> {
-        let committee = self.config.vouchers().committee();
-        let members = change.committee().members().filter_map(|member| {
-            let now = committee.key(member);
-            let kept = now.and_then(|now| self.annals.next(member).or(Some(now)));
-            let key = kept.or_else(|| change.committee().key(member))?;
-            Some((member, key.clone()))
-        });
-        let next = Committee::new(members.collect()).ok()?;
+        let next = self.renews(change.committee(), Tenure::Next)?;
         Change::new(change.epoch(), next, change.peers().clone())
     }
 
-    /// Whether the heights hold the member's own key for the epoch after.
+    /// `next` with each member of the committee of now under the key it
+    /// posted in the heights for `tenure`, or, if it posted none, under the
+    /// one it votes with. `None` if two would share a key.
+    fn renews(&self, next: &Committee, tenure: Tenure) -> Option<Committee> {
+        let committee = self.config.vouchers().committee();
+        let members = next.members().filter_map(|member| {
+            let posted = self.annals.next(member, tenure);
+            let theirs = committee.key(member).map(|now| posted.unwrap_or(now));
+            let key = theirs.or_else(|| next.key(member))?;
+            Some((member, key.clone()))
+        });
+        Committee::new(members.collect()).ok()
+    }
+
+    /// Checks that `next` names each member of the committee of now by the
+    /// key it posted in the heights for `tenure`, or by the one it votes
+    /// with.
+    fn posted(&self, next: &Committee, tenure: Tenure) -> Result<(), Rejection> {
+        let committee = self.config.vouchers().committee();
+        let unposted = |member: &NodeId| {
+            let named = next.key(*member);
+            let now = committee.key(*member);
+            now.is_some() && named != now && named != self.annals.next(*member, tenure)
+        };
+        match next.members().find(unposted) {
+            Some(member) => Err(Rejection::Unposted(member)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the heights hold the member's own key for `tenure`.
     #[must_use]
-    pub fn posted(&self) -> bool {
-        self.annals.next(self.config.node()).is_some()
+    pub fn renewed_for(&self, tenure: Tenure) -> bool {
+        self.annals.next(self.config.node(), tenure).is_some()
     }
 
     /// The member's consent to `reshaping`, a change of the shard's span.
     ///
     /// # Errors
     ///
+    /// Of a split, as [`Division::seats`], and [`Rejection::Unposted`] when
+    /// it names a key for a member that it neither votes with nor posted in
+    /// the heights for the new shard.
     /// [`Rejection::Stranger`] when the committee does not hold the
     /// member.
     pub fn reshape(&self, reshaping: &Reshaping) -> Result<Endorsement, Rejection> {
-        self.sign(|domain| reshaping.statement(domain))
+        let endorsement = self.sign(|domain| reshaping.statement(domain))?;
+        if let Reshaping::Split(division) = reshaping {
+            self.seats(division)?;
+        }
+        Ok(endorsement)
     }
 
     /// Checks that the committee of the member's epoch can make
@@ -263,10 +299,26 @@ impl Consent<'_> {
     }
 
     /// The split of `shard`, as it is, that the most members endorse
-    /// in the heights, if any does.
+    /// in the heights, if any does, or else the one at `at`: with the keys
+    /// the members posted in the heights for the new shard. `None` until
+    /// enough did ([`Division::seats`]).
     #[must_use]
-    pub fn division(&self, shard: &Shard) -> Option<Division> {
-        self.annals.division(shard)
+    pub fn division(&self, shard: &Shard, at: Vec<u8>) -> Option<Division> {
+        let committee = self.config.vouchers().committee();
+        let ours = || {
+            let heirs = self.renews(committee, Tenure::Heir(shard.epoch()))?;
+            Some(Division::new(shard.id(), shard.epoch(), at, heirs))
+        };
+        let sound = |division: &Division| self.seats(division).is_ok();
+        let theirs = self.annals.division(shard, sound);
+        theirs.or_else(|| ours().filter(sound))
+    }
+
+    /// Checks that `division` hands the new shard on to the members of the
+    /// committee, each under a key it posted for that.
+    fn seats(&self, division: &Division) -> Result<(), Rejection> {
+        division.seats(self.config.vouchers().committee())?;
+        self.posted(division.heirs(), Tenure::Heir(division.epoch()))
     }
 }
 

@@ -25,11 +25,12 @@ use super::intake::{Charge, Handed, Waiter};
 use super::{Host, LONGEST_WAIT, Replica};
 use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Vouchers,
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Tenure,
+    Vouchers,
 };
 use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round};
 use crate::fixture::{
-    caller, change_in, change_to, ingress, key, key_in, keyring, peers, shard, vouchers,
+    caller, change_in, change_to, committee, ingress, key, key_in, keyring, peers, shard, vouchers,
 };
 use crate::order::callers::Callers;
 use crate::order::{Forgery, Order, SignedBatch, SignedIngress};
@@ -224,8 +225,15 @@ impl Cluster {
     /// first of the replicas having posted the key it votes with then: each
     /// of the others that sees so posts its own.
     fn renewed(&self, members: &[u64]) -> Change {
+        self.posted(Tenure::Next);
+        self.replica(1).renewed(&change(members)).unwrap()
+    }
+
+    /// Has the first of the replicas post the key it votes with in
+    /// `tenure`, and the others that see so post theirs.
+    fn posted(&self, tenure: Tenure) {
         let mut posted: Waited<'_> = Box::pin(async {
-            let posted = self.replica(1).renew().await;
+            let posted = self.replica(1).renew(tenure).await;
             posted.map(|()| Settled::Endorsed)
         });
         assert_eq!(self.settle(&mut posted, &[1, 2, 3]), Settled::Endorsed);
@@ -233,7 +241,6 @@ impl Cluster {
             self.carry();
             self.expire(&[1, 2, 3]);
         }
-        self.replica(1).renewed(&change(members)).unwrap()
     }
 
     /// Carries the messages until none is on its way.
@@ -985,7 +992,7 @@ fn the_members_go_on_to_the_change_a_quorum_of_them_seconded() {
     let fifth = open(&dir, 5, &cluster.net, PLAIN);
     let stranger = Rejection::Stranger(NodeId::new(5));
     assert_eq!(fifth.endorse(&next), Err(stranger));
-    let split = Reshaping::Split(division(b"m"));
+    let split = Reshaping::Split(division(&cluster, b"m"));
     let divided = fifth.inner.lock().member.consent().reshape(&split);
     assert_eq!(divided, Err(stranger));
     drop((fifth, first));
@@ -1366,9 +1373,14 @@ fn what_was_published_is_news_for_so_long() {
     assert!(!super::is_news(time, past));
 }
 
-/// The split of the fixture's shard at `at`.
-fn division(at: &[u8]) -> Division {
-    Division::new(shard().id(), shard().epoch(), at)
+/// The split of the fixture's shard at `at`, the first of the replicas of
+/// `cluster` having posted the key it votes with in the new shard: each of
+/// the others that sees so posts its own.
+fn division(cluster: &Cluster, at: &[u8]) -> Division {
+    cluster.posted(Tenure::Heir(shard().epoch()));
+    let member = &cluster.replica(1).inner.lock().member;
+    let division = member.consent().division(&shard(), at.to_vec());
+    division.unwrap()
 }
 
 /// Has the replica `node` of `cluster` endorse `reshaping` through the
@@ -1387,7 +1399,7 @@ fn divide(cluster: &Cluster, node: u64, reshaping: &Reshaping) {
 fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_the_state() {
     let cluster = Cluster::shaped(SHEDDING);
     cluster.cut(&[4]);
-    let split = Reshaping::Split(division(b"m"));
+    let split = Reshaping::Split(division(&cluster, b"m"));
     assert_eq!(cluster.replica(1).reshaped(), []);
     assert_eq!(
         cluster.replica(1).division(Ceiling::BFT),
@@ -1396,14 +1408,22 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
     );
     let tiny = Ceiling::new(NonZeroU64::MIN);
     assert_eq!(cluster.replica(1).division(tiny), None, "no keys to split");
+    assert!(!cluster.replica(1).outgrows(tiny), "none");
     for (nonce, key) in [(90, "a"), (91, "z")] {
         let mut waited = cluster.put(1, put(nonce, key, b"1"));
         let became = cluster.settle(&mut waited, &[1, 2, 3]);
         assert!(matches!(became, Settled::Applied(_)), "{key}");
     }
-    let halved = division(b"z");
+    let halved = division(&cluster, b"z");
     assert_eq!(cluster.replica(3).division(tiny), Some(halved), "its own");
     assert_eq!(cluster.replica(3).division(Ceiling::BFT), None, "small yet");
+    assert!(cluster.replica(3).outgrows(tiny));
+    assert!(!cluster.replica(3).outgrows(Ceiling::BFT));
+    // It hands the new shard on to members it holds the keys of there.
+    let known = Division::new(shard().id(), shard().epoch(), b"m", committee());
+    let known = cluster.replica(1).reshape(Reshaping::Split(known));
+    let refused = cluster.finish(known).unwrap_err().to_string();
+    assert!(refused.contains("keep an old key"), "{refused}");
     for node in [1, 2] {
         divide(&cluster, node, &split);
     }
@@ -1442,7 +1462,7 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
 #[test]
 fn a_member_that_starts_again_holds_the_consent_it_ran_before() {
     let cluster = Cluster::shaped(SHEDDING);
-    let split = Reshaping::Split(division(b"m"));
+    let split = Reshaping::Split(division(&cluster, b"m"));
     for node in 1..=3 {
         divide(&cluster, node, &split);
     }
@@ -1467,7 +1487,7 @@ fn a_member_that_went_on_without_the_blocks_holds_what_the_next_committee_consen
     let mut changed = cluster.give(1, change);
     let became = cluster.settle(&mut changed, &[1, 2, 3]);
     assert_eq!(became, Settled::Change(Epoch::new(1)));
-    let split = Reshaping::Split(division(b"m"));
+    let split = Reshaping::Split(division(&cluster, b"m"));
     for node in 1..=3 {
         divide(&cluster, node, &split);
     }

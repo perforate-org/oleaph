@@ -25,7 +25,7 @@ use oleaph_crypto::VerifyingKey;
 
 use crate::committee::{
     Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
-    NextKey, Reshaping, Signatures,
+    NextKey, Reshaping, Signatures, Tenure,
 };
 use crate::order::Order;
 use crate::view::Epoch;
@@ -42,12 +42,29 @@ pub struct Annals {
     divided: Latest<Division>,
     /// Each member's latest endorsement, of the handover it endorses.
     conveyed: Latest<Conveyance>,
-    /// Each member's first key for the epoch after.
-    next: BTreeMap<NodeId, NextKey>,
+    /// Each member's first key for the epoch after, and for the shard a
+    /// split makes, of the last epoch of the span it posted one for.
+    next: BTreeMap<(NodeId, Posted), NextKey>,
 }
 
 /// Each member's latest endorsement, of what it endorses.
 type Latest<T> = BTreeMap<NodeId, (T, Endorsement)>;
+
+/// Which of a member's two keys for another tenure one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Posted {
+    Next,
+    Heir,
+}
+
+/// Whose key `next` is, and which.
+const fn place(next: &NextKey) -> (NodeId, Posted) {
+    let posted = match next.tenure() {
+        Tenure::Next => Posted::Next,
+        Tenure::Heir(_) => Posted::Heir,
+    };
+    (next.member(), posted)
+}
 
 impl Annals {
     /// Records the endorsement `command` holds, if it is one a member
@@ -86,22 +103,27 @@ impl Annals {
             Ok(Order::Next(next)) if next.verify(committee, domain).is_ok() => {
                 // The first counts: whoever steals the key a member votes
                 // with now cannot put another in its next one's place.
-                let _first = self.next.entry(next.member()).or_insert(next);
+                let place = place(&next);
+                let later = |held: &NextKey| next.tenure() > held.tenure();
+                if self.next.get(&place).is_none_or(later) {
+                    let _last = self.next.insert(place, next);
+                }
             }
             Ok(_) | Err(_) => {}
         }
     }
 
-    /// The key `member` posted for the epoch after, if it did.
+    /// The key `member` posted for `tenure`, if it did.
     #[must_use]
-    pub fn next(&self, member: NodeId) -> Option<&VerifyingKey> {
-        self.next.get(&member).map(NextKey::key)
+    pub fn next(&self, member: NodeId, tenure: Tenure) -> Option<&VerifyingKey> {
+        let theirs = |next: &&NextKey| next.member() == member && next.tenure() == tenure;
+        self.next.values().find(theirs).map(NextKey::key)
     }
 
-    /// Whether any member posted its key for the epoch after.
+    /// Whether any member posted its key for `tenure`.
     #[must_use]
-    pub fn renewing(&self) -> bool {
-        !self.next.is_empty()
+    pub fn renews(&self, tenure: Tenure) -> bool {
+        self.next.values().any(|next| next.tenure() == tenure)
     }
 
     /// The change a quorum of `committee` endorses, with their
@@ -127,12 +149,17 @@ impl Annals {
     /// The split of `shard`, as it is, that the most members endorse,
     /// and of those the one at the least key, if any member endorses one:
     /// what a member that finds the shard too large endorses too, so that
-    /// the members' endorsements gather into one.
+    /// the members' endorsements gather into one. Those that are not
+    /// `sound` count for nothing: a faulty member's.
     #[must_use]
-    pub fn division(&self, shard: &oleaph_shard::Shard) -> Option<Division> {
+    pub fn division(
+        &self,
+        shard: &oleaph_shard::Shard,
+        sound: impl Fn(&Division) -> bool,
+    ) -> Option<Division> {
         let mut counted: Vec<(&Division, usize)> = Vec::new();
         for (division, _) in self.divided.values() {
-            if !division.splits(shard) {
+            if !division.splits(shard) || !sound(division) {
                 continue;
             }
             match counted.iter_mut().find(|(other, _)| *other == division) {
@@ -166,7 +193,7 @@ impl Annals {
 
     /// Writes the count of endorsements of a change, `u32`, and each
     /// change and its endorsement, in signer order; then the splits' and
-    /// the handovers' likewise; then the count of keys for the epoch after,
+    /// the handovers' likewise; then the count of keys for other tenures,
     /// `u32`, and each, in their members' order.
     ///
     /// # Errors
@@ -284,24 +311,24 @@ fn read_latest<T>(
     Ok(latest)
 }
 
-/// Reads the keys for the epoch after that [`Annals::encode`] wrote.
+/// Reads the keys for other tenures that [`Annals::encode`] wrote.
 ///
 /// # Errors
 ///
 /// When the bytes end early, a part does not parse, or the members are
 /// out of order or repeat.
-fn read_next(reader: &mut Reader<'_>) -> Result<BTreeMap<NodeId, NextKey>, DecodeError> {
+fn read_next(reader: &mut Reader<'_>) -> Result<BTreeMap<(NodeId, Posted), NextKey>, DecodeError> {
     let mut next = BTreeMap::new();
     for _ in 0..read_count(reader)? {
         let one = NextKey::decode(reader)?;
-        let member = one.member();
+        let place = place(&one);
         if next
             .last_key_value()
-            .is_some_and(|(last, _): (&NodeId, _)| *last >= member)
+            .is_some_and(|(last, _): (&(NodeId, Posted), _)| *last >= place)
         {
             return Err(DecodeError::Invalid);
         }
-        let _first = next.insert(member, one);
+        let _first = next.insert(place, one);
     }
     Ok(next)
 }
@@ -310,14 +337,16 @@ fn read_next(reader: &mut Reader<'_>) -> Result<BTreeMap<NodeId, NextKey>, Decod
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
+    use oleaph_crypto::SigningKey;
     use oleaph_shard::{Shard, ShardId};
     use oleaph_storage::{Deadline, End, NamespaceId, Span};
 
     use super::Annals;
     use crate::committee::{
-        Change, Consented, Conveyance, Division, Domain, Endorsement, Reshaping, Signatures,
+        Change, Consented, Conveyance, Division, Domain, Endorsement, NextKey, Reshaping,
+        Signatures, Tenure,
     };
-    use crate::fixture::{DOMAIN, change_to, committee, key, vouchers};
+    use crate::fixture::{DOMAIN, change_to, committee, heirs, key, key_in, vouchers};
     use crate::order::Order;
     use crate::view::Epoch;
 
@@ -348,7 +377,7 @@ mod tests {
 
     /// Shard 7, in its first span, split at `at`.
     fn division(at: &str) -> Division {
-        Division::new(ShardId::new(7), oleaph_shard::Epoch::ZERO, at)
+        Division::new(ShardId::new(7), oleaph_shard::Epoch::ZERO, at, heirs())
     }
 
     /// `annals` after `commands` ran in the first epoch.
@@ -421,15 +450,26 @@ mod tests {
         let seven = seven();
         assert_eq!(annals.reshaped(&committee(), &seven), [], "two and one");
         assert_eq!(annals.endorsed(&committee()), None, "no change");
-        assert_eq!(annals.division(&seven), Some(at_m.clone()), "the most");
+        assert_eq!(
+            annals.division(&seven, |_| true),
+            Some(at_m.clone()),
+            "the most"
+        );
+        let elsewhere = |division: &Division| *division != at_m;
+        let sound = annals.division(&seven, elsewhere);
+        assert_eq!(sound, Some(at_n.clone()), "the most of the sound");
         recorded(&mut annals, &[divide(2, 2, DOMAIN, &at_n)]);
         assert_eq!(
-            annals.division(&seven),
+            annals.division(&seven, |_| true),
             Some(at_n.clone()),
             "the most again"
         );
         recorded(&mut annals, &[divide(3, 3, DOMAIN, &division("o"))]);
-        assert_eq!(annals.division(&seven), Some(at_m.clone()), "the least key");
+        assert_eq!(
+            annals.division(&seven, |_| true),
+            Some(at_m.clone()),
+            "the least key"
+        );
         recorded(
             &mut annals,
             &[divide(1, 1, DOMAIN, &at_m), divide(2, 2, DOMAIN, &at_m)],
@@ -455,16 +495,16 @@ mod tests {
             .left()
             .clone();
         assert_eq!(annals.reshaped(&committee(), &split), [], "made");
-        assert_eq!(annals.division(&split), None, "none to join");
+        assert_eq!(annals.division(&split, |_| true), None, "none to join");
         let other = Shard::whole(NamespaceId::DEFAULT, ShardId::new(9));
-        assert_eq!(annals.division(&other), None, "another shard's");
+        assert_eq!(annals.division(&other, |_| true), None, "another shard's");
         let narrow = Shard::new(
             NamespaceId::DEFAULT,
             ShardId::new(7),
             Span::new(b"a".to_vec(), End::Before(b"m".to_vec())).expect("a span"),
             oleaph_shard::Epoch::ZERO,
         );
-        assert_eq!(annals.division(&narrow), None, "outside its span");
+        assert_eq!(annals.division(&narrow, |_| true), None, "outside its span");
         assert!(
             annals.reshapes(NodeId::new(3), &Reshaping::Split(at_m.clone())),
             "its latest"
@@ -502,7 +542,7 @@ mod tests {
     fn endorsements_of_a_handover_gather_apart_from_those_of_a_split() {
         let (giver, first) = conveyance(9);
         let (_, later) = conveyance(10);
-        let split = Division::new(giver.id(), giver.epoch(), "f");
+        let split = Division::new(giver.id(), giver.epoch(), "f", heirs());
         let mut annals = Annals::default();
         for node in [1, 2, 3] {
             let commands = [convey(node, &first), divide(node, node, DOMAIN, &split)];
@@ -551,6 +591,52 @@ mod tests {
         assert_eq!(unknown, Err(DecodeError::Tag(2)));
     }
 
+    /// How long `next` is as it encodes.
+    fn length(next: &NextKey) -> usize {
+        let mut bytes = Vec::new();
+        next.encode(&mut bytes).unwrap();
+        bytes.len()
+    }
+
+    /// Node `node`'s key for `tenure`, `next`, signed with node `signer`'s,
+    /// as a block orders it.
+    fn post(node: u64, signer: u64, tenure: Tenure, next: &SigningKey) -> Vec<u8> {
+        let next = NextKey::sign(&key(signer), DOMAIN, NodeId::new(node), (tenure, next));
+        Order::Next(next).encode()
+    }
+
+    #[test]
+    fn a_member_s_first_key_for_a_tenure_counts() {
+        let span = |epoch| Tenure::Heir(oleaph_shard::Epoch::new(epoch));
+        let mut annals = Annals::default();
+        let (first, second) = (key_in(1, 1), key_in(2, 1));
+        let refused = [
+            // Not its signer's, not a member's, or one a member votes with.
+            post(1, 2, Tenure::Next, &second),
+            post(5, 5, Tenure::Next, &second),
+            post(1, 1, Tenure::Next, &key(3)),
+        ];
+        recorded(&mut annals, &refused);
+        assert!(!annals.renews(Tenure::Next), "none counts");
+        let one = NodeId::new(1);
+        recorded(&mut annals, &[post(1, 1, Tenure::Next, &first)]);
+        recorded(&mut annals, &[post(1, 1, Tenure::Next, &second)]);
+        let public = |key: &SigningKey| Some(key.verifying_key());
+        assert_eq!(annals.next(one, Tenure::Next).cloned(), public(&first));
+        assert!(annals.renews(Tenure::Next) && !annals.renews(span(1)));
+        assert_eq!(annals.next(NodeId::new(2), Tenure::Next), None);
+        // The one for the shard a split makes goes with the span: a later
+        // takes its place, an earlier or another of the same does not.
+        recorded(&mut annals, &[post(1, 1, span(1), &first)]);
+        recorded(&mut annals, &[post(1, 1, span(1), &second)]);
+        assert_eq!(annals.next(one, span(1)).cloned(), public(&first));
+        recorded(&mut annals, &[post(1, 1, span(2), &second)]);
+        recorded(&mut annals, &[post(1, 1, span(1), &first)]);
+        assert_eq!(annals.next(one, span(1)), None, "the span is another");
+        assert_eq!(annals.next(one, span(2)).cloned(), public(&second));
+        assert_eq!(annals.next(one, Tenure::Next).cloned(), public(&first));
+    }
+
     #[test]
     fn annals_round_trip() {
         let mut annals = Annals::default();
@@ -562,6 +648,9 @@ mod tests {
                 endorse(1, 1, DOMAIN, &ends),
                 divide(3, 3, DOMAIN, &division("m")),
                 convey(2, &conveyance(9).1),
+                post(2, 2, Tenure::Next, &key_in(1, 2)),
+                post(1, 1, Tenure::Heir(oleaph_shard::Epoch::ZERO), &key_in(2, 1)),
+                post(1, 1, Tenure::Next, &key_in(1, 1)),
             ],
         );
         let mut bytes = Vec::new();
@@ -569,6 +658,21 @@ mod tests {
         let mut reader = Reader::new(&bytes);
         assert_eq!(Annals::decode(&mut reader), Ok(annals.clone()));
         assert_eq!(reader.finish(), Ok(()), "all of it");
+
+        // One key written twice.
+        let mut twice = Vec::new();
+        let keys = Annals {
+            next: annals.next.clone(),
+            ..Annals::default()
+        };
+        keys.encode(&mut twice).unwrap();
+        let count = twice.len() - keys.next.values().map(length).sum::<usize>() - 4;
+        let (head, one) = (&twice[..count], keys.next.values().next().unwrap());
+        let mut twice = [head, 2_u32.to_le_bytes().as_slice()].concat();
+        one.encode(&mut twice).unwrap();
+        one.encode(&mut twice).unwrap();
+        let read = Annals::decode(&mut Reader::new(&twice));
+        assert_eq!(read, Err(DecodeError::Invalid), "out of order");
 
         // Node 2's endorsement written before node 1's.
         let mut swapped = Vec::new();

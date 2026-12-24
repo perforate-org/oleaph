@@ -81,9 +81,10 @@ pub enum Order {
     /// record of a shard nobody writes to shows that nothing is missing. A
     /// member asks for it; it changes nothing, and nobody need sign it.
     Tick,
-    /// The key a member votes with in the next epoch. The core gathers
-    /// them, each member's first in the epoch, for the change that ends it
-    /// to name; one member's post has every other post its own.
+    /// The key a member votes with in the next epoch, or in the shard a
+    /// split makes. The core gathers them, each member's first for either,
+    /// for the change or the split to name; one member's post has every
+    /// other post its own.
     Next(NextKey),
 }
 
@@ -758,7 +759,7 @@ mod orders {
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
-    use crate::committee::{Endorsement, NextKey};
+    use crate::committee::{Endorsement, NextKey, Tenure};
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::view::Time;
 
@@ -980,7 +981,7 @@ mod orders {
             Ok(change.clone()),
             "change"
         );
-        let next = NextKey::sign(&key(1), DOMAIN, NodeId::new(1), &key(5));
+        let next = NextKey::sign(&key(1), DOMAIN, NodeId::new(1), (Tenure::Next, &key(5)));
         let next = Order::Next(next);
         assert_eq!(Order::decode(&next.encode()), Ok(next.clone()), "next key");
         for order in [change, next] {
