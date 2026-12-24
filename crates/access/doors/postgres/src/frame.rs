@@ -292,6 +292,8 @@ impl Body<'_> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::{First, Format, Kept, Key, Malformed, Message, first, message};
 
     /// `body` after its length.
@@ -424,6 +426,35 @@ mod tests {
             vec![b'Q', 0xFF, 0, 0, 0],
         ] {
             assert_eq!(message(&other), Err(Malformed), "{other:?}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn whatever_comes_is_a_message_or_malformed(
+            tag in prop::sample::select(&b"QPBDECHSXd"[..]),
+            parts in prop::collection::vec(
+                prop_oneof![
+                    Just(b"k\0".to_vec()),
+                    prop::collection::vec(0_u8..3, 0..6),
+                    any::<Vec<u8>>(),
+                ],
+                0..6,
+            ),
+            more: Vec<u8>,
+        ) {
+            let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+            let whole = told(tag, &parts);
+            if let Ok(read) = message(&[&whole[..], &more].concat()) {
+                let (_message, taken) = read.unwrap();
+                prop_assert_eq!(taken, whole.len());
+            }
+            let opening = framed(&parts.concat());
+            if let Ok(read) = first(&[&opening[..], &more].concat()) {
+                let (_first, taken) = read.unwrap();
+                prop_assert_eq!(taken, opening.len());
+            }
+            let _read = (message(&more), first(&more));
         }
     }
 }
