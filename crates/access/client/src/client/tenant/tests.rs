@@ -14,13 +14,14 @@ use oleaph_bft::{
     Claim, Epoch, IngressId, Ledger, Listed as Proofs, Onward, Order, Presence, Setting, Shared,
     SignedIngress, Tenant, Terms, Time as Moment,
 };
+use oleaph_codec::Order as Way;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::{Ask, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Deadline, KvState, Span, WriteBatch};
+use oleaph_storage::{Deadline, KvState, Limit, Span, Window, WriteBatch};
 use parking_lot::Mutex;
 
 use super::{Home, Lodges, Lodging, MOST_STEPS, Unopened};
@@ -300,6 +301,35 @@ fn a_namespace_is_written_and_read_as_soon_as_it_is_open() {
     let kept = [("a", "axe"), ("b", "bow")];
     let kept = kept.map(|(key, value)| (key.as_bytes().to_vec(), value.as_bytes().to_vec()));
     assert_eq!(all, kept, "its keys, as it named them, and no more");
+}
+
+#[test]
+fn a_window_ends_where_the_namespace_s_own_keys_fill_it() {
+    let town = Town::new();
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    let kept = ["a", "b", "c", "d"].map(|key| (key.as_bytes().to_vec(), b"v".to_vec()));
+    for (key, _) in &kept {
+        put(&ann, shop, std::str::from_utf8(key).unwrap(), "v").unwrap();
+    }
+    let read = |order, limit| {
+        let window = Window::new(Span::FULL, order, limit);
+        ready(Direct::new(&ann).window(shop, &window)).unwrap()
+    };
+    let backward: Vec<_> = kept.iter().rev().cloned().collect();
+    // An entry takes two bytes, and more on the shard.
+    for (limit, many) in [
+        (Limit::bytes(1), 1),
+        (Limit::bytes(5), 3),
+        (Limit::bytes(6), 3),
+        (Limit::bytes(9), 4),
+        (Limit::entries(2), 2),
+        (Limit::entries(3).within(4), 2),
+        (Limit::NONE, 4),
+    ] {
+        assert_eq!(read(Way::Ascending, limit), kept[..many], "{limit:?}");
+        assert_eq!(read(Way::Descending, limit), backward[..many], "{limit:?}");
+    }
 }
 
 #[test]

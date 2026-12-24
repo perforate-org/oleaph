@@ -26,7 +26,7 @@ use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{End, KeyValue, Outcome, Prefix, Span, Version};
+use oleaph_storage::{End, KeyValue, Outcome, Prefix, Span, Version, Window};
 
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
@@ -85,12 +85,51 @@ impl Home {
         self,
         own: Shard,
         call: Call,
-        ask: impl FnOnce(Call) -> F,
+        ask: impl Fn(Call) -> F,
     ) -> Option<Reply> {
+        if let Call::Scan { at, window } = call {
+            return self.scan(own, (at, window), ask).await;
+        }
         let Some(asked) = self.ask(call) else {
             return Some(Reply::Failed(KEYS_ALONE.to_owned()));
         };
         Some(self.tell(ask(asked).await?, own))
+    }
+
+    /// The entries of `window` as of the version `at`. The shard counts the
+    /// namespace's prefix in how long a key is, so where `window` ends at so
+    /// many bytes it may stop too soon: it is then asked for what is left.
+    async fn scan<F: Future<Output = Option<Reply>>>(
+        self,
+        own: Shard,
+        (at, window): (Version, Window),
+        ask: impl Fn(Call) -> F,
+    ) -> Option<Reply> {
+        let prefix = self.tenant.prefix();
+        let mut found = Vec::new();
+        let mut rest = Some(window);
+        while let Some(asked) = rest.take() {
+            let placed = Window::new(prefix.span(asked.span())?, asked.order(), asked.limit());
+            let asking = Call::Scan {
+                at,
+                window: placed.clone(),
+            };
+            let reply = ask(asking).await?;
+            let is_cut = matches!(&reply, Reply::Entries(raw) if placed.full(raw).is_some());
+            let reply = self.tell(reply, own.clone());
+            let Reply::Entries(page) = reply else {
+                return Some(reply);
+            };
+            let left = page
+                .iter()
+                .fold(asked.limit(), |left, (key, value)| left.after(key, value));
+            if is_cut && !left.is_reached() {
+                let span = page.last().and_then(|(last, _)| asked.past(last));
+                rest = span.map(|span| Window::new(span, asked.order(), left));
+            }
+            found.extend(page);
+        }
+        Some(Reply::Entries(found))
     }
 }
 
@@ -104,11 +143,6 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
             key: prefix.key(&key),
         },
         Call::Latest(keys) => Call::Latest(keys.iter().map(|key| prefix.key(key)).collect()),
-        Call::LatestRange(span) => Call::LatestRange(prefix.span(&span)?),
-        Call::Scan { at, span } => Call::Scan {
-            at,
-            span: prefix.span(&span)?,
-        },
         Call::Parcel { at, span } => Call::Parcel {
             at,
             span: prefix.span(&span)?,
@@ -120,7 +154,11 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
                 .collect::<Option<_>>()?,
         ),
         Call::Propose(command) => Call::Propose(prefix.command(command)?),
-        Call::LatestRanking(_)
+        // The first reads the newest of a crash fault tolerant shard, and
+        // `Home::scan` places the second.
+        Call::LatestRange(_)
+        | Call::Scan { .. }
+        | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
         | Call::LatestSlice(..)
         | Call::LatestGraph(_)
