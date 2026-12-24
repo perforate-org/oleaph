@@ -166,6 +166,12 @@ impl Archiving {
         self.tally.page()
     }
 
+    /// Whether no round is to begin while the archive may lack `unsent`
+    /// bytes: one is going on, or none is due.
+    fn is_busy(&self, unsent: u64) -> bool {
+        self.round.as_ref().is_some_and(Round::goes_on) || !self.pace.is_due(self.health, unsent)
+    }
+
     /// Begins a round of what `store` and `committees`, this node's replicas
     /// of BFT shards, hold, unless one is going on, or none is due. To be
     /// called every [`LOOKS`].
@@ -173,8 +179,7 @@ impl Archiving {
         let replicas = store.replicas();
         let unsent = unsent(&replicas, committees);
         self.pace.look();
-        if self.round.as_ref().is_some_and(Round::goes_on) || !self.pace.is_due(self.health, unsent)
-        {
+        if self.is_busy(unsent) {
             return Looked::Busy;
         }
         self.pace.begin();
@@ -567,13 +572,20 @@ mod tests {
                 (lines, Ok(Sent::default()))
             }),
         };
+        let mut archiving =
+            Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO, PathBuf::new());
+        assert!(!archiving.is_busy(0), "the first is due at once");
+        archiving.round = Some(round);
         tokio::task::yield_now().await;
-        assert!(round.goes_on());
+        assert!(archiving.is_busy(u64::MAX), "however much waits");
         end.send(()).unwrap();
-        while round.goes_on() {
+        while archiving.is_busy(0) {
             tokio::task::yield_now().await;
         }
-        assert!(round.going.await.unwrap().1.is_ok());
+        archiving.pace.begin();
+        assert!(archiving.is_busy(0), "the next is not due yet");
+        archiving.round = None;
+        assert!(archiving.is_busy(0), "nor with none before it");
     }
 
     #[test]
