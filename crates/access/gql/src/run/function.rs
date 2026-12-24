@@ -98,6 +98,9 @@ fn of_one(function: Function, value: &Value) -> Result<Value, Fault> {
         (Function::ElementId, _, Some(Element::Node(vertex))) => {
             Ok(Value::Uint64(vertex.to_bits()))
         }
+        (Function::VertexOf, id, _) => {
+            Ok(vertex(id)?.map_or(Value::Null, |vertex| Element::Node(vertex).into_value()))
+        }
         (Function::IsDirected, _, Some(Element::Edge(_))) => Ok(Value::Bool(true)),
         _ => Err(INVALID),
     }

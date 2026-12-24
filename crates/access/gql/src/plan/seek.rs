@@ -2,7 +2,9 @@
 //!
 //! `MATCH (a) WHERE ELEMENT_ID(a) = $id` is planned as a look at every
 //! vertex there is and then a condition. An id says where its vertex is, so
-//! one read does.
+//! one read does. Of a hop to such a vertex, only the edges between the two
+//! are read, which neither the other edges of a vertex slow down nor a change
+//! to them outruns.
 
 use std::collections::BTreeSet;
 
@@ -10,10 +12,11 @@ use leaph_gql::ast::CmpOp;
 
 use super::early::reads;
 use super::expr::{Expr, Function, Labels};
-use super::{Listed, Slot, Step};
+use super::{Along, Hop, Landing, Listed, Reach, Slot, Step};
 
 /// `steps`, with a [`Step::Seek`] for each [`Step::Scan`] of which only the
-/// vertex of an id is kept, that the rows before it have.
+/// vertex of an id is kept, that the rows before it have, and each hop to one
+/// told where it leads before.
 ///
 /// The condition stays: a vertex is only found sooner.
 pub(super) fn seek(steps: Vec<Step>) -> Vec<Step> {
@@ -42,6 +45,13 @@ fn within(steps: Vec<Step>, outer: &BTreeSet<Slot>, after: &[&Expr]) -> Vec<Step
             && let Some(id) = wanted(&met, slot, &held)
         {
             out.extend(found(slot, listed, id));
+        } else if let Step::Hop(hop) = step {
+            let to = if let (Landing::Fill(slot), Reach::One) = (hop.to, &hop.reach) {
+                wanted(&met, slot, &held).map(|id| (slot, id))
+            } else {
+                None
+            };
+            out.extend(led(hop, to));
         } else {
             out.push(step);
         }
@@ -93,6 +103,21 @@ fn found(slot: Slot, listed: Listed, id: Expr) -> Vec<Step> {
         }
         Listed::None => vec![Step::Scan(slot, listed)],
     }
+}
+
+/// `hop`, to the vertex of the id `to` if it says one, which `hop` was to
+/// put in a place. It sets out from where the edges leave if both ends are
+/// known: they are kept there.
+fn led(mut hop: Hop, to: Option<(Slot, Expr)>) -> impl Iterator<Item = Step> {
+    let known = to.map(|(slot, id)| {
+        hop.to = Landing::Meet(slot);
+        Step::Let(slot, Expr::Apply(Function::VertexOf, vec![id]))
+    });
+    if let (Landing::Meet(slot), Along::In, Reach::One) = (hop.to, hop.along, &hop.reach) {
+        hop.to = Landing::Meet(std::mem::replace(&mut hop.from, slot));
+        hop.along = Along::Out;
+    }
+    known.into_iter().chain([Step::Hop(hop)])
 }
 
 /// The id that the vertex in `slot` has where all of `met` is true, if that

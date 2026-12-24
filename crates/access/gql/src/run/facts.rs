@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
-use oleaph_graph::{EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels, Refusal};
+use oleaph_graph::{
+    EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels,
+    Refusal,
+};
 
 use super::Broken;
 use super::changed::{Changed, Changes, is_new};
@@ -298,6 +301,30 @@ impl Facts {
         }
         Ok(edges)
     }
+
+    /// The edges between each two that `all` say, by their label, whatever
+    /// they have for properties.
+    pub(super) async fn between<G: Graph>(
+        &self,
+        graph: &G,
+        all: &BTreeSet<Ends>,
+    ) -> Result<BTreeMap<Ends, Vec<Edge>>, Broken<G::Error>> {
+        let old = all
+            .iter()
+            .copied()
+            .filter(|ends| !is_new(ends.from()) && !is_new(ends.to()));
+        let mut edges = between(graph, old).await?;
+        for found in edges.values_mut() {
+            found.retain(|edge| !self.changed.is_unlinked(*edge));
+        }
+        for ends in all {
+            let linked = self.changed.linked(ends.from());
+            let linked =
+                linked.filter(|edge| edge.to() == ends.to() && edge.label() == ends.label());
+            edges.entry(*ends).or_default().extend(linked);
+        }
+        Ok(edges)
+    }
 }
 
 /// One way to take an edge.
@@ -452,6 +479,44 @@ async fn numbered<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<
             let ends = way.edge(vertex, label, other);
             edges.extend(ends.map(|ends| (vertex, Edge::new(ends, number))));
         }
+    }
+    Ok(edges)
+}
+
+/// The edges of `graph` between each two that `all` say, by their label, as
+/// what they have for properties. None leave a vertex that is not there,
+/// which only an id may have named.
+async fn between<G: Graph>(
+    graph: &G,
+    all: impl Iterator<Item = Ends>,
+) -> Result<BTreeMap<Ends, Vec<Edge>>, Broken<G::Error>> {
+    let asked = all.flat_map(|ends| {
+        let labels = [Some(ends.label()), with_properties(ends.label())];
+        let labels = labels.into_iter().flatten();
+        labels.map(move |label| (ends, Ends::new(ends.from(), label, ends.to())))
+    });
+    let asked: Vec<_> = asked.collect();
+    let asks: Vec<_> = asked
+        .iter()
+        .map(|(_, held)| EdgesBetween::new(*held))
+        .collect();
+    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
+    let mut edges: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for ((ends, held), carried) in asked.into_iter().zip(found) {
+        let carried = match carried {
+            Err(refusal) if refusal.is_no_vertex() => Vec::new(),
+            carried => carried?,
+        };
+        // Those without properties are told apart by their place.
+        let number_of = |(nth, value): (u64, Option<EdgeValue>)| match value {
+            None if held == ends => Some(nth),
+            value => value.and_then(|value| value.read::<u64>()),
+        };
+        let numbers = (0..).zip(carried).map(number_of);
+        let between = numbers.map(|number| Some(Edge::new(held, number?)));
+        let between: Option<Vec<_>> = between.collect();
+        let between = between.ok_or(Broken::Unnumbered)?;
+        edges.entry(ends).or_default().extend(between);
     }
     Ok(edges)
 }

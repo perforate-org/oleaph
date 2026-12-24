@@ -15,7 +15,8 @@ use oleaph_gql::{
     Named, Parsed, Parted, Query, RecordOf, Sharing, Unfit, Value,
 };
 use oleaph_graph::{
-    Applied, Ask, Change, Ends, GlobalVertexId, NodeLabels, Partitions, Refusal, SharedMemory, Vgp,
+    Applied, Ask, Change, Ends, GlobalVertexId, GraphRead, NodeLabels, Partitions, Refusal,
+    SharedMemory, Vgp,
 };
 
 /// The partitions of the nodes, one after another.
@@ -82,6 +83,8 @@ pub(crate) struct Held {
     fetched: AtomicUsize,
     /// How often all vertices were looked at.
     scans: AtomicUsize,
+    /// How often edges of a vertex were, whatever they lead to.
+    sides: AtomicUsize,
 }
 
 pub(crate) fn name(text: &str) -> Name {
@@ -103,6 +106,7 @@ impl Held {
             turns: TURNS,
             fetched: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
+            sides: AtomicUsize::new(0),
         };
         for vgp in PARTITIONS {
             held.partitions.hold_new(Vgp::new(vgp)).unwrap();
@@ -172,10 +176,20 @@ impl Held {
         self.scans.load(Ordering::Relaxed)
     }
 
+    /// How often edges of a vertex were looked at, whatever they lead to.
+    pub(crate) fn sides(&self) -> usize {
+        self.sides.load(Ordering::Relaxed)
+    }
+
     /// What there is of each of `asks`.
     fn found<A: Ask>(&self, asks: &[A]) -> Vec<Result<A::Found, Refusal>> {
         let found = asks.iter().map(|ask| {
-            let found = self.partitions.read(&ask.read())?;
+            let read = ask.read();
+            let is_side = !matches!(read, GraphRead::Between(_) | GraphRead::Labels(_));
+            let _before = self
+                .sides
+                .fetch_add(usize::from(is_side), Ordering::Relaxed);
+            let found = self.partitions.read(&read)?;
             Ok(A::found(found).unwrap())
         });
         found.collect()

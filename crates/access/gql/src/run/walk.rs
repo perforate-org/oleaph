@@ -3,11 +3,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use lara_graph::EdgeLabel;
 use leaph_gql::Value;
+use oleaph_graph::Ends;
 
 use super::facts::Facts;
 use super::{Broken, within_bounds};
-use crate::plan::{Hop, Landing, Reach, Repeats, Walks};
+use crate::plan::{Along, Hop, Landing, Reach, Repeats, Slot, Taken, Walks};
 use crate::row::Row;
 use crate::row::element::{Element, Walk};
 use crate::run::graph::Graph;
@@ -32,6 +34,9 @@ pub(super) async fn hop<G: Graph>(
     });
     let starts: Vec<_> = starts.collect();
     let taken = match &hop.reach {
+        Reach::One if let Some((to, label)) = straight(hop) => {
+            across((graph, facts), (rows, to), label, starts).await?
+        }
         Reach::One => longer((graph, facts), hop, Repeats::Kept, &starts).await?,
         Reach::Many(many) => walks((graph, facts), hop, many, starts).await?,
     };
@@ -40,6 +45,42 @@ pub(super) async fn hop<G: Graph>(
         landed(hop, row, taking.walk)
     });
     Ok(landed.collect())
+}
+
+/// The place of the vertex that `hop` leads to and the label of its edges, if
+/// it wants only those that leave the one it sets out from for that.
+const fn straight(hop: &Hop) -> Option<(Slot, EdgeLabel)> {
+    match (hop.to, hop.along, &hop.taken) {
+        (Landing::Meet(to), Along::Out, Taken::Of(label)) => Some((to, *label)),
+        _ => None,
+    }
+}
+
+/// `starts`, each longer by every edge of `label` to the vertex in the place
+/// `to` of its row.
+async fn across<G: Graph>(
+    (graph, facts): (&G, &Facts),
+    (rows, to): (&[Row], Slot),
+    label: EdgeLabel,
+    starts: Vec<Taking>,
+) -> Result<Vec<Taking>, Broken<G::Error>> {
+    let aims = starts.into_iter().filter_map(|taking| {
+        let to = Element::node(rows.get(taking.row)?.get(to))?;
+        Some((Ends::new(taking.walk.end(), label, to), taking))
+    });
+    let aims: Vec<_> = aims.collect();
+    let asked = aims.iter().map(|(ends, _)| *ends).collect();
+    let edges = facts.between(graph, &asked).await?;
+    let mut longer = Vec::new();
+    for (ends, Taking { row, walk }) in aims {
+        let edges = edges.get(&ends).into_iter().flatten();
+        longer.extend(edges.map(|edge| Taking {
+            row,
+            walk: walk.along(*edge),
+        }));
+        longer = within_bounds(longer)?;
+    }
+    Ok(longer)
 }
 
 /// The walks of `many` that go on from `starts`.
