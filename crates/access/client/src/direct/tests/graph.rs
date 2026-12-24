@@ -529,25 +529,6 @@ fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
 }
 
 #[test]
-fn a_snapshot_moves_the_clock_of_a_byzantine_shard_on() {
-    let a = vertex(1, 1);
-    let open = Unsettled::Open {
-        closed: Deadline::new(99),
-    };
-    let shards = Scripted {
-        assurance: Some(Assurance::Bft),
-        ..Scripted::new([
-            Reply::Unsettled(open),
-            Reply::Applied(Outcome::Committed(Version::new(4))),
-            came(2, Vec::new()),
-        ])
-    };
-    assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
-    let tick = Call::Propose(Command::Tick);
-    assert_eq!(*shards.calls.lock(), [both(&[a]), tick, both(&[a])]);
-}
-
-#[test]
 fn a_snapshot_a_shard_forgot_or_answers_wrongly_fails() {
     let a = vertex(1, 1);
     let forgotten = Scripted::new([Reply::Unsettled(Unsettled::Forgotten)]);
@@ -807,4 +788,22 @@ fn a_snapshot_reads_values_in_the_order_asked_for() {
     let found = snapshot.values(keys).now_or_never().expect("ready");
     let wanted = ["1", "2", "3"].map(|value| Some(value.as_bytes().to_vec()));
     assert_eq!(found.ok(), Some(wanted.to_vec()));
+}
+
+#[test]
+fn a_query_that_was_outrun_runs_again_so_often() {
+    let shards = Scripted::new([]);
+    let mut tries = crate::Tries::default();
+    let mut again = |unmade| {
+        let again = tries.again(&shards, unmade).now_or_never();
+        again.expect("ready")
+    };
+    let failed = again(crate::Unmade::Failed(Error::Uncertain));
+    assert_eq!(failed, Err(Error::Uncertain), "at once");
+    for _ in 1..TRIES {
+        assert_eq!(again(crate::Unmade::Outrun(Error::Contended)), Ok(()));
+    }
+    let last = again(crate::Unmade::Outrun(Error::Contended));
+    assert_eq!(last, Err(Error::Contended));
+    assert_eq!(shards.pauses.lock().len(), TRIES - 1, "after a pause each");
 }

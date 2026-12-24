@@ -5,8 +5,8 @@
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Cause, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary,
-    Scout, Settling, Spans, Version,
+    Abort, Access, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout,
+    Settling, Spans, Version,
 };
 
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
@@ -156,13 +156,13 @@ async fn claim<S: Shards>(
     }
 }
 
-/// The shard of `touched` that awaits the answer `call` hands to its
-/// handler, if it does: it alone knows the answer, and the others prepare
-/// their parts once shown that it did.
+/// The shard of `touched` that holds the first key of `call`, if a shard makes
+/// the call itself, of an answer or a message: it alone knows that, and the
+/// others prepare their parts once shown that it did.
 fn awaiting(call: &oleaph_storage::Call, touched: &[Touched]) -> Option<ShardId> {
-    let Some(Cause::Answer(_)) = call.cause() else {
+    if !call.is_by_shard() {
         return None;
-    };
+    }
     let home = call.home();
     let mut touched = touched.iter();
     let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;

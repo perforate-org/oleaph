@@ -82,7 +82,7 @@ use crate::command::kept::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
-use crate::group::holds_partition;
+use crate::group::{holds_reached, meets};
 use crate::span::{NamespaceId, Span, Spans};
 use crate::version::Version;
 
@@ -176,10 +176,9 @@ impl Prepare {
         let decided =
             self.primary.namespace() == self.part.namespace() && span.contains(self.primary.key());
         let mut vgps = self.part.edges().reached();
-        let spans = Spans::from(span);
         decided
             || self.transaction().touches(span)
-            || vgps.any(|vgp| holds_partition(&spans, vgp))
+            || vgps.any(|vgps| meets(span, &vgps))
             || self.part.leaves().is_some_and(|left| left.touches(span))
             || self.part.gives().is_some_and(|given| given.overlaps(span))
     }
@@ -323,10 +322,9 @@ impl Part {
     /// leaves goes with.
     /// A span it hands on the shard holds, and one it takes it does not.
     pub(crate) fn fits(&self, held: &Spans) -> bool {
-        let mut vgps = self.edges.reached();
         let hands = self.hands().is_none_or(|handing| handing.fits(held));
         let leaves = self.leaves().is_none_or(|left| left.fits(held));
-        self.transaction.fits(held) && vgps.all(|vgp| holds_partition(held, vgp)) && hands && leaves
+        self.transaction.fits(held) && holds_reached(held, &self.edges) && hands && leaves
     }
 
     /// The part as a call of `app`, at the version of `digest`, wrote it:
@@ -1256,10 +1254,13 @@ pub(crate) fn split_off<V>(
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
-    use oleaph_graph::{EdgeIntent, EdgeIntents};
+    use oleaph_graph::{EdgeIntent, EdgeIntents, GlobalVertexId, Vgp};
     use proptest::prelude::*;
 
-    use super::{Contents, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest, Way};
+    use super::{
+        Contents, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest, Prepare, Way,
+    };
+    use crate::across::{Deadline, Primary, TxnId};
     use crate::command::txn::{ReadSet, Transaction, WriteBatch};
     use crate::span::{End, NamespaceId, Span, Spans};
     use crate::version::Version;
@@ -1279,6 +1280,27 @@ mod tests {
         let outline = Outline::decode(&mut reader)?;
         reader.finish()?;
         Ok(outline)
+    }
+
+    #[test]
+    fn a_part_touches_what_it_decides_writes_or_reaches_in_the_graph() {
+        let slot = |at: u16| crate::group::Slot::new(at).unwrap().start();
+        let span = Span::new(slot(10), End::Before(slot(20).into())).unwrap();
+        let within = [slot(10).to_vec(), b"k".to_vec()].concat();
+        let touches = |decided: &[u8], written: &[u8], vgp: u16| {
+            let writes = WriteBatch::new().put(written, "v");
+            let transaction = Transaction::new(Version::new(1), ReadSet::default(), writes);
+            let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());
+            let part = Part::new(NamespaceId::DEFAULT, transaction)
+                .changing(EdgeIntents::default().adding(vertex));
+            let primary = Primary::new(NamespaceId::DEFAULT, decided);
+            let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(1), part);
+            prepare.unwrap().touches(&span)
+        };
+        assert!(touches(&within, b"a", 1), "decided there");
+        assert!(touches(b"a", &within, 1), "written there");
+        assert!(touches(b"a", b"a", 12), "a vertex added there");
+        assert!(!touches(b"a", b"a", 1), "nothing there");
     }
 
     #[test]
@@ -1351,7 +1373,7 @@ mod tests {
 
     #[test]
     fn the_edges_a_part_changes_are_part_of_it() {
-        let vertex = |vgp| oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(vgp), 1.into());
+        let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), 1.into());
         let ends = oleaph_graph::Ends::new(vertex(1), lara_graph::EdgeLabel::new(0), vertex(2));
         let removal = oleaph_graph::Removal::new(vertex(1), [ends.to().vgp()]);
         for edges in [

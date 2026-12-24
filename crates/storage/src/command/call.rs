@@ -350,6 +350,13 @@ impl Call {
         self.beyond.as_ref().and_then(|beyond| beyond.cause)
     }
 
+    /// Whether a shard makes it, of a message or an answer it holds: no
+    /// caller signed a request that tells another shard so.
+    #[must_use]
+    pub fn is_by_shard(&self) -> bool {
+        self.cause().is_some() && self.proof().is_none()
+    }
+
     /// That it ran and replied `reply`, if it is to run once.
     pub(crate) fn once(&self, reply: &Interpreted) -> Option<Once> {
         Some(match self.cause()? {
@@ -1418,6 +1425,20 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
             return self.stray(start);
         }
         let read = self.holding.count_between(start, end);
+        self.kept(read)
+    }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Unread> {
+        if !self.call.declares_between(start, end) {
+            return self.stray(start);
+        }
+        let read = self.holding.some_between(start, end, skip, take);
         self.kept(read)
     }
 }

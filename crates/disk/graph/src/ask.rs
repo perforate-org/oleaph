@@ -3,8 +3,8 @@
 
 use lara_graph::NodeLabel;
 
+use crate::found::Found;
 use crate::id::{Ends, GlobalVertexId};
-use crate::read::found::Found;
 use crate::read::{GraphRead, Neighbors};
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
@@ -176,9 +176,9 @@ impl Incident {
 #[cfg(test)]
 mod tests {
     use super::{AnyRead, Ask as _, Degree};
+    use crate::found::Found;
     use crate::id::GlobalVertexId;
     use crate::read::GraphRead;
-    use crate::read::found::Found;
 
     #[test]
     fn any_read_takes_whatever_was_found() {

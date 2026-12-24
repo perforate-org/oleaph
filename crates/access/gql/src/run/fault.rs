@@ -36,6 +36,30 @@ pub enum Fault {
     /// A number of rows that is none.
     #[error("LIMIT and OFFSET want a number of rows")]
     NotACount,
+    /// Something of a vertex or an edge that the query deleted.
+    #[error("it was deleted")]
+    Gone,
+    /// The id of a vertex that the query itself adds.
+    #[error("a new node has no id before its query is over")]
+    NoId,
+    /// Two values for one property.
+    #[error("a property is set to two values at once")]
+    Clash,
+    /// A label for an edge, or one off it.
+    #[error("an edge keeps the label it has")]
+    EdgeLabels,
+    /// An edge from or to what is no vertex.
+    #[error("an edge wants a node at each end")]
+    NoEnd,
+    /// A vertex that would leave its edges behind.
+    #[error("a node that has edges is only deleted by DETACH DELETE")]
+    HasEdges,
+    /// What is neither a vertex nor an edge.
+    #[error("only a node or an edge can be deleted")]
+    NotDeleted,
+    /// A property that is a part of the graph, or too large.
+    #[error("a property cannot keep this value")]
+    NotKept,
 }
 
 impl From<ExprEvaluationError> for Fault {

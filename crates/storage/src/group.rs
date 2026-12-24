@@ -144,6 +144,21 @@ pub fn holds_partitions(held: &Spans, vgps: &RangeInclusive<oleaph_graph::Vgp>) 
     first.zip(last).is_some_and(holds)
 }
 
+/// Whether the slot of any graph partition from one to another begins in
+/// `span`.
+pub(crate) fn meets(span: &Span, vgps: &RangeInclusive<oleaph_graph::Vgp>) -> bool {
+    Slots::of(span).is_some_and(|slots| {
+        slots.first().get() <= vgps.end().get() && vgps.start().get() <= slots.last().get()
+    })
+}
+
+/// Whether a shard of `held` holds every graph partition that `part` changes
+/// or read.
+#[must_use]
+pub fn holds_reached(held: &Spans, part: &oleaph_graph::EdgeIntents) -> bool {
+    part.reached().all(|vgps| holds_partitions(held, &vgps))
+}
+
 /// The slots a span of keys holds whole: those whose keys begin in it, as
 /// the slots of a shard that splits only where slots begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,6 +420,24 @@ mod tests {
     /// The mark and the slot of `name`, as its keys start.
     fn slotted(name: &[u8]) -> Vec<u8> {
         Slot::of(name).start().to_vec()
+    }
+
+    #[test]
+    fn a_span_meets_the_partitions_whose_slots_begin_in_it() {
+        let at = |slot: u16| Slot::new(slot).unwrap().start();
+        let span = Span::new(at(10), End::Before(at(20).into())).unwrap();
+        let vgps = |first, last| oleaph_graph::Vgp::new(first)..=oleaph_graph::Vgp::new(last);
+        for (first, last) in [(10, 10), (19, 19), (3, 10), (19, 30), (3, 30), (12, 13)] {
+            assert!(super::meets(&span, &vgps(first, last)), "{first} to {last}");
+        }
+        for (first, last) in [(3, 9), (20, 30)] {
+            assert!(
+                !super::meets(&span, &vgps(first, last)),
+                "{first} to {last}"
+            );
+        }
+        let none = Span::new("a", End::Before("b".into())).unwrap();
+        assert!(!super::meets(&none, &vgps(0, 30)), "no slot begins there");
     }
 
     #[test]

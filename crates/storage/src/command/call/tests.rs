@@ -476,6 +476,11 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
             .unwrap(),
         Some(group::key(b"a", b"y"))
     );
+    assert_eq!(
+        keys.some_between(Included(&first), Excluded(&past), 1, 1)
+            .unwrap(),
+        [group::key(b"a", b"y")]
+    );
     let (ok, strayed) = keys.into_parts();
     assert!(ok.is_none() && strayed.is_none(), "nothing strayed");
 
@@ -493,6 +498,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         );
         assert!(outside.count_between(start, end).is_err());
         assert!(outside.nth_between(start, end, 0).is_err());
+        assert!(outside.some_between(start, end, 0, 1).is_err());
         assert!(outside.into_parts().1.is_some(), "strayed");
     }
     let mut past_it = super::Declared::new(&declaring, &mut held);

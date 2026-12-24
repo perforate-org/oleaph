@@ -635,7 +635,7 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
 
 #[test]
 fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
-    let asked = |flags: &[&str], wanted: &str| {
+    let asked = |flags: &[&str], query: &str, wanted: &str| {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0"];
         args.extend(["--http", "127.0.0.1:0", "--found"]);
@@ -646,7 +646,6 @@ fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
             .strip_prefix("calling apps over HTTP at http://")
             .unwrap_or_else(|| panic!("calling: {calling:?}"))
             .to_owned();
-        let query = r#"{"query": "MATCH (n) RETURN count(*) + $x AS n", "parameters": {"x": 1}}"#;
         let mut answer = String::new();
         assert!(
             console.rounds_until("keep", |_| {
@@ -658,12 +657,16 @@ fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
         drop(console.quit());
         answer
     };
-    let answer = asked(&["--http-gql", "default"], "HTTP/1.1 200 ");
+    let open = ["--http-gql", "default"];
+    let query = r#"{"query": "MATCH (n) RETURN count(*) + $x AS n", "parameters": {"x": 1}}"#;
+    let answer = asked(&open, query, "HTTP/1.1 200 ");
     assert!(
         answer.ends_with(r#"{"columns":["n"],"rows":[[1]]}"#),
         "{answer}"
     );
-    let _closed = asked(&[], "HTTP/1.1 403 ");
+    let _closed = asked(&[], query, "HTTP/1.1 403 ");
+    let change = r#"{"query": "INSERT (:Person)"}"#;
+    let _refused = asked(&open, change, "HTTP/1.1 400 ");
 }
 
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the
@@ -1129,8 +1132,8 @@ fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
     let keeps = (dir.path(), client_dir.path());
     let (mut console, addr, [registry, file]) = registered_committee(keeps);
     let installed = (true, "ok: ledger's shards installed it".to_owned());
+    let ours = ("apps", client_dir.path(), registry.as_str());
     for app in ["cart", "shop"] {
-        let ours = ("apps", client_dir.path(), registry.as_str());
         assert_eq!(on_ledger(ours, &["install", app, GUEST]), installed);
         let target = format!("/ledger/{app}/set-get?key=k&arg=v");
         let set = http(&addr, "POST", &target, "");
@@ -1138,19 +1141,25 @@ fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
     }
     split_ledger(&mut console, dir.path(), (&file, "app/shop/k"));
 
-    let mut told = |from: &str, to: &str| {
-        let target = format!("/ledger/{from}/tell?key=k&arg={to}&arg=echo&arg=hi");
+    assert_eq!(on_ledger(ours, &["install", "till", GUEST]), installed);
+
+    let mut told = |from: &str, to: &str, keys: &str| {
+        let target = format!("/ledger/{from}/tell?{keys}&arg={to}&arg=echo&arg=hi");
         let sent = http(&addr, "POST", &target, "");
         assert!(sent.ends_with("\r\n\r\nsent"), "{sent}");
         let mut taken = String::new();
         let took = console.rounds_within("send", 100, |_| {
-            taken = http(&addr, "POST", &format!("/ledger/{from}/take?key=k"), "");
+            taken = http(&addr, "POST", &format!("/ledger/{from}/take?{keys}"), "");
             taken.ends_with("\r\n\r\nctx ok hi")
         });
         assert!(took, "{from} to {to}: {taken}");
     };
-    told("shop", "cart");
-    told("cart", "shop");
+    told("shop", "cart", "key=k");
+    told("cart", "shop", "key=k");
+    // One for keys on both shards runs across them, whether the shard of the
+    // first of them sent it or the other did.
+    told("cart", "shop", "key=a&key=z");
+    told("till", "shop", "key=a&key=z");
     // A timer's handler that writes on both shards of an app runs across
     // them, though only one knows that it fired.
     let both = http(&addr, "POST", "/ledger/shop/ring?key=a&key=z&arg=1", "");

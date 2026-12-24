@@ -1,6 +1,7 @@
 //! What a query answers, once the graph is out of it.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
@@ -10,10 +11,16 @@ use crate::catalog::name::Name;
 use crate::plan::Slot;
 use crate::row::Row;
 use crate::row::element::{Edge, Element, Walk};
+use crate::run::Broken;
+use crate::run::changed::is_new;
 use crate::run::eval::Sight;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::{Broken, Run};
+use crate::run::known::Known;
+
+/// The places in the graph of the vertices that a query added, by what they
+/// went by before.
+pub(crate) type Placed = BTreeMap<GlobalVertexId, GlobalVertexId>;
 
 /// The rows that a query comes to.
 ///
@@ -50,6 +57,7 @@ impl Answer {
 struct Shown<'a> {
     sight: &'a Sight<'a>,
     catalog: &'a Catalog,
+    placed: &'a Placed,
     /// Whether the catalog had no name for something.
     is_strange: Cell<bool>,
 }
@@ -80,24 +88,24 @@ impl Shown<'_> {
                 Ok(Value::Record(fields.collect::<Result<_, Fault>>()?))
             }
             (_, Some(Element::Node(vertex))) => self.node(*vertex),
-            (_, Some(Element::Edge(edge))) => Ok(self.edge(*edge)),
+            (_, Some(Element::Edge(edge))) => self.edge(*edge),
             (_, Some(Element::Walk(walk))) => self.walk(walk),
             _ => Ok(value.clone()),
         }
     }
 
     fn node(&self, vertex: GlobalVertexId) -> Result<Value, Fault> {
-        let labels = self.sight.labels(vertex).iter();
+        let labels = self.sight.labels(vertex)?.iter();
         let labels = labels
             .map(|label| self.name(self.catalog.node_label_name(*label), label.id()))
             .map(Value::Text);
-        let properties = self.sight.properties(vertex);
+        let properties = self.sight.properties(vertex)?;
         let properties = properties.map(|(number, value)| {
             let name = self.name(self.catalog.property_name(number), number.get());
             Ok((name, Value::from_binary_bytes(value)?))
         });
         Ok(record([
-            ("id", Value::Uint64(vertex.to_bits())),
+            ("id", self.id(vertex)?),
             ("labels", Value::List(labels.collect())),
             (
                 "properties",
@@ -106,14 +114,24 @@ impl Shown<'_> {
         ]))
     }
 
-    fn edge(&self, edge: Edge) -> Value {
-        let label = edge.label();
+    /// What `vertex` goes by in the graph.
+    fn id(&self, vertex: GlobalVertexId) -> Result<Value, Fault> {
+        let vertex = if is_new(vertex) {
+            *self.placed.get(&vertex).ok_or(Fault::NoId)?
+        } else {
+            vertex
+        };
+        Ok(Value::Uint64(vertex.to_bits()))
+    }
+
+    fn edge(&self, edge: Edge) -> Result<Value, Fault> {
+        let label = self.sight.label(edge)?;
         let name = self.name(self.catalog.edge_label_name(label), label.id());
-        record([
+        Ok(record([
             ("label", Value::Text(name)),
-            ("from", Value::Uint64(edge.from().to_bits())),
-            ("to", Value::Uint64(edge.to().to_bits())),
-        ])
+            ("from", self.id(edge.from())?),
+            ("to", self.id(edge.to())?),
+        ]))
     }
 
     fn walk(&self, walk: &Walk) -> Result<Value, Fault> {
@@ -121,7 +139,7 @@ impl Shown<'_> {
         let edges = walk.edges().map(|edge| self.edge(edge));
         Ok(record([
             ("nodes", Value::List(nodes.collect::<Result<_, _>>()?)),
-            ("edges", Value::List(edges.collect())),
+            ("edges", Value::List(edges.collect::<Result<_, _>>()?)),
         ]))
     }
 }
@@ -150,18 +168,19 @@ pub enum Answered {
 }
 
 /// The answer of `rows`, whose `columns` are in these places, by the
-/// names in `catalog`.
+/// names in `catalog`, the vertices the query added where they are `placed`.
 pub(crate) async fn answer<G: Graph>(
-    run: &mut Run<'_, G>,
+    known: &mut Known<'_, G>,
     columns: &[(String, Slot)],
     rows: &[Row],
-    catalog: &Catalog,
+    (catalog, placed): (&Catalog, &Placed),
 ) -> Result<Answered, Broken<G::Error>> {
-    let (shown, is_strange) = run
+    let (shown, is_strange) = known
         .settle(|sight| {
             let shown = Shown {
                 sight,
                 catalog,
+                placed,
                 is_strange: Cell::new(false),
             };
             let show = |row: &Row| -> Result<Vec<_>, _> {

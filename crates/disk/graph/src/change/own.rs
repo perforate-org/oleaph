@@ -4,6 +4,8 @@
 //! It lies in one partition whatever the vertex's edges lead to, so a
 //! transaction across shards has it made whole on one of them.
 
+use lara_graph::NodeLabel;
+
 use crate::change::Change;
 use crate::id::GlobalVertexId;
 use crate::read::GraphRead;
@@ -105,6 +107,11 @@ impl OwnChange {
             && self.vertex.vgp() == other.vertex.vgp()
             && types.is_some_and(|(mine, theirs)| mine != theirs);
         clash || (alike && self.vertex == other.vertex)
+    }
+
+    /// Whether it gives or takes `label`.
+    pub(super) fn is_of_label(&self, label: NodeLabel) -> bool {
+        self.what == What::Label(label.id())
     }
 
     /// Whether `read` may find something else once it is made.

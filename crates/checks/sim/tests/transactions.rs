@@ -282,6 +282,7 @@ impl Interpret for Adding {
         let Ok(keys) = session.keys(
             Bound::Included(b"count/"),
             Bound::Excluded(b"count0"),
+            0,
             u64::MAX,
         ) else {
             return Interpreted::Failed(b"unread".to_vec());

@@ -51,6 +51,12 @@ fn a_script_reads_a_view_as_the_keys_of_its_version() {
             assert_eq!(nth.as_ref(), Some(key), "at {at}, {index}");
         }
         assert_eq!(view.nth_between(all.0, all.1, count).sure(), None);
+        for skip in 0..=count {
+            let some = view.some_between(all.0, all.1, skip, 2).sure();
+            let skip = usize::try_from(skip).unwrap();
+            let expected: Vec<_> = keys.iter().skip(skip).take(2).cloned().collect();
+            assert_eq!(some, expected, "at {at}, after {skip}");
+        }
     }
 }
 
@@ -1633,6 +1639,31 @@ fn a_clear_removes_what_the_state_holds_of_its_members() {
         [b"f".to_vec(), b"g".to_vec()],
         "only what lies outside"
     );
+}
+
+#[test]
+fn a_vertex_waits_for_a_prepared_part_that_read_a_list_it_joins() {
+    use crate::across::{Primary, TxnId};
+    use crate::command::two_phase::{Part, Prepare};
+    use oleaph_graph::{Change, EdgeIntents, Roster, Sightings, Vgp};
+    let mut state = KvState::default();
+    let adding = |vgp| Change::AddNode {
+        vgp: Vgp::new(vgp),
+        labels: Vec::new(),
+    };
+    assert_eq!(state.blocks_addition(&adding(2)), None);
+    let all = Roster::new(None, Vgp::new(1)..=Vgp::new(3), Roster::MOST);
+    let seen = Sightings::default().listing(all, &[]);
+    let nothing = Transaction::new(Version::ZERO, ReadSet::default(), WriteBatch::new());
+    let part =
+        Part::new(NamespaceId::DEFAULT, nothing).changing(EdgeIntents::default().having_seen(seen));
+    let primary = Primary::new(NamespaceId::DEFAULT, "p");
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(9), part).unwrap();
+    let listed = prepare.listed().unwrap();
+    // As the shard's graph, which this state lacks, would let it.
+    state.locks.lock(prepare, listed, Deadline::new(1));
+    assert!(state.blocks_addition(&adding(2)).is_some());
+    assert_eq!(state.blocks_addition(&adding(4)), None, "not in the list");
 }
 
 #[test]

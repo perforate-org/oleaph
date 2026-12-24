@@ -1,0 +1,133 @@
+//! Changes of a graph held in memory.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicUsize;
+
+use futures_util::FutureExt as _;
+use oleaph_data::Value as _;
+use oleaph_gql::{Answer, Changes, Edit, Named, Parsed, Refused, Unfit, Value};
+use oleaph_graph::{
+    Applied, Ask as _, Change, Ends, GlobalVertexId, Incident, Partitions, SharedMemory, Vgp,
+};
+
+use super::{Failed, Held, PARTITIONS, named};
+
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        Self {
+            partitions: self.partitions.clone(),
+            records: self.records.clone(),
+            nodes: self.nodes.clone(),
+            catalog: self.catalog.clone(),
+            trips: AtomicUsize::new(self.trips()),
+            turns: self.turns,
+            fetched: AtomicUsize::new(self.fetched()),
+        }
+    }
+}
+
+/// Where the new nodes are, by what they went by before.
+type Placed = BTreeMap<GlobalVertexId, GlobalVertexId>;
+
+/// Carries out the edit `text`, and says what it answers and what it
+/// changed. When it fails, the graph is as it was.
+pub(super) fn edit(
+    held: &mut Held,
+    text: &str,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<(Answer, Changes), Failed> {
+    let parsed = Parsed::of(text)?;
+    let edit = match Edit::new(&parsed, &held.catalog, parameters) {
+        Err(Unfit::Refused(Refused::Unlearned(names))) => {
+            learn(held, &names);
+            Edit::new(&parsed, &held.catalog, parameters)
+        }
+        edit => edit,
+    };
+    let edit = edit?;
+    let mut edited = now(edit.run(held))?;
+    let changes = edited.changes();
+    let (partitions, placed) = changed(held, &changes);
+    let answer = named(now(edited.answer(&held.catalog, &placed))?)?;
+    held.partitions = partitions;
+    for (vertex, record) in kept(&changes) {
+        let vertex = placed.get(&vertex).copied().unwrap_or(vertex);
+        let _before = held.records.insert(vertex, record);
+    }
+    held.nodes.extend(placed.values());
+    held.nodes
+        .retain(|vertex| !changes.removed.contains(vertex));
+    Ok((answer, changes))
+}
+
+fn learn(held: &mut Held, names: &[Named]) {
+    held.catalog = held.catalog.learn(names).unwrap();
+}
+
+/// The graph after `changes`, each made as a shard makes it.
+fn changed(held: &Held, changes: &Changes) -> (Partitions<SharedMemory>, Placed) {
+    let mut partitions = held.partitions.clone();
+    let mut placed = Placed::new();
+    for (added, vgp) in changes.added.iter().zip(PARTITIONS.iter().cycle()) {
+        let add = Change::AddNode {
+            vgp: Vgp::new(*vgp),
+            labels: added.labels.clone(),
+        };
+        let Applied::Added(vertex) = partitions.apply(&add).unwrap() else {
+            panic!("a node is added")
+        };
+        let _none = placed.insert(added.vertex, vertex);
+    }
+    let place = |vertex| placed.get(&vertex).copied().unwrap_or(vertex);
+    let between = |ends: &Ends| Ends::new(place(ends.from()), ends.label(), place(ends.to()));
+    let unlinked = changes.unlinked.iter().copied().map(Change::RemoveEdge);
+    let linked = changes.linked.iter().map(between).map(Change::AddEdge);
+    for change in unlinked.chain(linked).chain(labels(changes)) {
+        let _applied = partitions.apply(&change).unwrap();
+    }
+    for vertex in &changes.removed {
+        let left = partitions.read(&Incident::new(*vertex, u32::MAX).read());
+        let left = Incident::found(left.unwrap()).unwrap();
+        assert!(left.is_empty(), "it names every edge that goes: {left:?}");
+        let _applied = partitions.apply(&Change::RemoveNode(*vertex)).unwrap();
+    }
+    (partitions, placed)
+}
+
+/// The changes of the labels of old nodes in `changes`.
+fn labels(changes: &Changes) -> Vec<Change> {
+    let mut all = Vec::new();
+    for rewritten in &changes.rewritten {
+        let vertex = rewritten.vertex;
+        let Some(shift) = &rewritten.labels else {
+            continue;
+        };
+        let given = shift.to.iter().filter(|label| !shift.from.contains(label));
+        all.extend(given.map(|label| Change::AddNodeLabel {
+            vertex,
+            label: *label,
+        }));
+        let taken = shift.from.iter().filter(|label| !shift.to.contains(label));
+        all.extend(taken.map(|label| Change::RemoveNodeLabel {
+            vertex,
+            label: *label,
+        }));
+    }
+    all
+}
+
+/// What the nodes that `changes` writes something beside keep from now on.
+fn kept(changes: &Changes) -> Vec<(GlobalVertexId, Vec<u8>)> {
+    let added = changes.added.iter();
+    let added = added.map(|added| (added.vertex, added.record.to_bytes()));
+    let rewritten = changes.rewritten.iter().filter_map(|rewritten| {
+        let record = rewritten.record.as_ref()?;
+        Some((rewritten.vertex, record.to.to_bytes()))
+    });
+    added.chain(rewritten).collect()
+}
+
+/// What `work` comes to, which waits for nothing.
+fn now<T>(work: impl Future<Output = T>) -> T {
+    work.now_or_never().unwrap()
+}

@@ -189,6 +189,38 @@ async def test_a_query_sees_nodes_edges_and_paths_by_their_names(
         assert count.into(Count) == [Count(1)]
 
 
+@dataclass
+class Made:
+    r: GraphNode
+
+
+@pytest.mark.parametrize("name", ["default", "ledger"])
+async def test_a_query_changes_the_graph_all_of_it_or_not_at_all(
+    node: Node, name: str
+) -> None:
+    async with opened(node, name) as db:
+
+        async def names() -> list[Any]:
+            found = await db.gql("MATCH (r:Robot) RETURN r.name AS name ORDER BY name")
+            return [name for (name,) in found.rows]
+
+        made = await db.gql(
+            "INSERT (r:Robot {name: $name})-[:MADE]->(:Robot {name: 'R2'}) RETURN r",
+            name="R1",
+        )
+        (row,) = made.into(Made)
+        assert (row.r.labels, row.r.properties) == (["Robot"], {"name": "R1"})
+        await db.gql(
+            "MATCH (r:Robot) WHERE element_id(r) = $id SET r.name = 'R3'", id=row.r.id
+        )
+        assert await names() == ["R2", "R3"]
+        with pytest.raises(errors.Faulted):
+            await db.gql("MATCH (r:Robot) SET r.name = 1 / 0")
+        assert await names() == ["R2", "R3"]
+        await db.gql("MATCH (r:Robot) DETACH DELETE r")
+        assert await names() == []
+
+
 async def test_a_label_has_one_name_and_a_name_one_label(node: Node) -> None:
     async with opened(node) as db:
         graph = db.graph()

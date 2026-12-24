@@ -1,6 +1,6 @@
 //! GQL over a graph held in memory: queries whose answers are written out,
 //! and made-up queries over made-up graphs, whose answers a plain model
-//! gives.
+//! gives. Likewise for queries that change the graph.
 
 #![expect(
     clippy::unwrap_used,
@@ -10,7 +10,10 @@
     reason = "test code: a failure should panic with context"
 )]
 
+mod edits;
 mod graph;
 mod made_up;
+mod made_up_edits;
 mod model;
+mod model_of_edits;
 mod written;

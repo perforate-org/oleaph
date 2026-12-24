@@ -1,0 +1,68 @@
+//! The graph as a query knows it.
+
+use std::collections::BTreeSet;
+
+use super::Broken;
+use super::eval::Sight;
+use super::facts::Facts;
+use super::fault::Fault;
+use super::graph::Graph;
+
+/// The graph as of the moment of a query, and what the query has read of it
+/// and changed.
+#[derive(Debug)]
+pub(crate) struct Known<'run, G> {
+    graph: &'run G,
+    facts: Facts,
+}
+
+impl<'run, G: Graph> Known<'run, G> {
+    /// `graph`, of which nothing is known.
+    pub(super) fn new(graph: &'run G) -> Self {
+        Self {
+            graph,
+            facts: Facts::default(),
+        }
+    }
+
+    /// What is known.
+    pub(super) const fn facts(&self) -> &Facts {
+        &self.facts
+    }
+
+    /// What is known, to change it.
+    pub(super) const fn facts_mut(&mut self) -> &mut Facts {
+        &mut self.facts
+    }
+
+    /// Where to read, and what is known already.
+    pub(super) const fn parts(&self) -> (&'run G, &Facts) {
+        (self.graph, &self.facts)
+    }
+
+    /// What `work` makes of what is known, once all it looks at is: it is
+    /// done again after each time that something had to be read for it.
+    pub(crate) async fn settle<T: Send>(
+        &mut self,
+        work: impl Fn(&Sight<'_>) -> Result<T, Fault> + Send + Sync,
+    ) -> Result<T, Broken<G::Error>> {
+        let mut asked = BTreeSet::new();
+        loop {
+            let (done, missing) = {
+                let sight = Sight::new(&self.facts);
+                let done = work(&sight);
+                (done, sight.into_missing())
+            };
+            if missing.is_empty() {
+                return Ok(done?);
+            }
+            // What it made without them is nothing to go by, a fault too.
+            drop(done);
+            if asked.is_superset(&missing) {
+                return Err(Broken::Lost);
+            }
+            asked.extend(missing.iter().copied());
+            self.facts.read(self.graph, missing).await?;
+        }
+    }
+}

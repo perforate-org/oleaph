@@ -33,6 +33,7 @@
 
 mod ask;
 mod change;
+pub mod found;
 mod id;
 mod intent;
 mod partitions;
@@ -47,22 +48,22 @@ pub use ask::{
 };
 pub use change::intents::EdgeIntents;
 pub use change::place::Place;
+pub use change::seen::Sightings;
 pub use change::{Change, TooManyLabels};
+pub use found::{Finding, Found, TooMany};
 pub use id::{Ends, GlobalVertexId, Step, Vgp};
 pub use intent::EdgeIntent;
 pub use partitions::answer::Answer;
 pub use partitions::apart::Apart;
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
 pub use partitions::draft::{Draft, Drafted, Touched};
+pub use partitions::gathered::Gathered;
 pub use partitions::memory::{PAGE, SharedMemory};
 pub use partitions::past::Past;
 pub use partitions::removal::MOST_EDGES;
-pub use partitions::roster::{self, Roster};
 pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
-pub use read::found::{self, Finding, Found, TooMany};
-pub use read::gathered::{Gathered, Sightings};
-pub use read::{GraphRead, Neighbors};
+pub use read::{GraphRead, Neighbors, Roster};
 pub use refusal::{Failure, Refusal};
 pub use removal::Removal;
 pub use roots::{Paged, Roots, Unpaged};

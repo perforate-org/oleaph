@@ -6,11 +6,11 @@ use std::convert::Infallible;
 
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
+use crate::found::Finding;
 use crate::id::Vgp;
 use crate::intent::EdgeIntent;
 use crate::partitions::{Applied, Effect, Error, Partitions};
 use crate::read::GraphRead;
-use crate::read::found::Finding;
 
 /// Partitions as a run of reads and changes finds and leaves them, over
 /// those a shard holds, which stay as they are until they take it in
@@ -163,6 +163,8 @@ pub struct Touched {
     /// The edges, and labels and properties of vertices, it changed, and the
     /// vertices it removed.
     changes: Vec<EdgeIntents>,
+    /// The additions of vertices.
+    additions: Vec<Change>,
     /// The partitions it changed.
     vgps: BTreeSet<Vgp>,
 }
@@ -172,6 +174,7 @@ impl Touched {
     pub const NONE: Self = Self {
         read: BTreeMap::new(),
         changes: Vec::new(),
+        additions: Vec::new(),
         vgps: BTreeSet::new(),
     };
 
@@ -188,6 +191,7 @@ impl Touched {
     pub fn contends(&self, part: &EdgeIntents) -> bool {
         self.read.values().any(|read| part.changes(read))
             || self.changes.iter().any(|changes| part.contends(changes))
+            || self.additions.iter().any(|adds| part.listed_before(adds))
     }
 
     /// Every partition it read or changed, ascending.
@@ -205,6 +209,8 @@ impl Touched {
     fn note(&mut self, change: &Change, held: &Partitions) {
         self.vgps.extend(change.vgps());
         self.changes.extend(EdgeIntents::of(change));
+        self.additions
+            .extend(change.newcomer().map(|_| change.clone()));
         if let Change::RemoveNode(vertex) = change {
             // One refused was looked at all the same.
             self.note_read(&GraphRead::Incident(*vertex, u32::MAX));

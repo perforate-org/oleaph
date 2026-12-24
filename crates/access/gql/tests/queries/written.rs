@@ -457,7 +457,7 @@ const REFUSED: &[(&str, &str)] = &[
 ];
 
 /// The graph, and the names of its nodes.
-fn people() -> (Held, BTreeMap<u64, &'static str>) {
+pub(crate) fn people() -> (Held, BTreeMap<u64, &'static str>) {
     let labels = ["Person", "Admin", "City"].map(|label| Named::NodeLabel(name(label)));
     let edges = ["KNOWS", "LIVES"].map(|label| Named::EdgeLabel(name(label)));
     let properties = ["name", "age"].map(|property| Named::Property(name(property)));
@@ -494,7 +494,7 @@ fn people() -> (Held, BTreeMap<u64, &'static str>) {
     clippy::wildcard_enum_match_arm,
     reason = "the other values are numbers, or shown as they are"
 )]
-fn shown(value: &Value, known: &BTreeMap<u64, &str>) -> String {
+pub(crate) fn shown(value: &Value, known: &BTreeMap<u64, &str>) -> String {
     match value {
         Value::Null => "-".to_owned(),
         Value::Text(text) => text.clone(),

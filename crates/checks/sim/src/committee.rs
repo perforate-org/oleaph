@@ -21,7 +21,9 @@ use oleaph_bft::{
     Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
     Ledger, Nonce, Pace, Parted, Setting, Settled, SignedIngress, Slack, Time, Vouchers,
 };
-use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
+use oleaph_client::{
+    Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft, patience,
+};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::global::Standing;
@@ -355,7 +357,7 @@ impl Committee {
         self.network.echo(CLIENT, id, move || async move {
             let _lost: Reply = answer_bft(&echoed, again).await;
         });
-        let reply = answer_bft(replica, call).await;
+        let reply = in_time(replica, call).await;
         Ok(match lie {
             Some(Lie::Values) => self.misread(reply),
             Some(Lie::Results) => self.misreport(reply),
@@ -400,6 +402,7 @@ impl Committee {
                     .map(|(key, value)| (key, forge(value)))
                     .collect(),
             ),
+            Reply::AsOf(seen) => Reply::AsOf(seen.into_iter().map(misseen).collect()),
             Reply::Begun { shard, at } => {
                 let at = if self.rng.lock().chance(500) {
                     Version::new(at.get().saturating_add(1_000))
@@ -459,6 +462,17 @@ impl Committee {
     }
 }
 
+/// What `replica` answers `call`, in the time a node gives it: a member that
+/// waits for what is asked of says so before its client gives up on it.
+async fn in_time(replica: &SimReplica, call: Call) -> Reply {
+    let Some((within, late)) = patience(&call) else {
+        return answer_bft(replica, call).await;
+    };
+    SimRuntime::timeout(within, answer_bft(replica, call))
+        .await
+        .unwrap_or(late)
+}
+
 /// `bytes` with one bit of one byte, which `rng` picks, flipped: a proof
 /// or a committee that no member signed.
 fn tamper(rng: &mut Rng, mut bytes: Vec<u8>) -> Vec<u8> {
@@ -475,6 +489,15 @@ fn tamper(rng: &mut Rng, mut bytes: Vec<u8>) -> Vec<u8> {
 fn forge(mut value: Vec<u8>) -> Vec<u8> {
     value.extend_from_slice(&[u8::MAX; 8]);
     value
+}
+
+/// `sight`, with the value it shows, if it shows one, turned into another.
+fn misseen(sight: Sight) -> Sight {
+    if let Sight::Value(value) = sight {
+        Sight::Value(Some(forge(value.unwrap_or_default())))
+    } else {
+        sight
+    }
 }
 
 /// The client reaches each member across the network: a request or its
