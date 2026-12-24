@@ -180,6 +180,10 @@ fn the_chains_go_in_chunks_and_what_does_not_add_up_is_refused() {
     let mut own = Vec::new();
     assert_eq!(callers.encode(&mut own).unwrap().len(), 3);
     assert_eq!(there_and_back(&callers), callers);
+    let mut full = Callers::default();
+    full.hear(&chain(0, CHUNK.saturating_sub(4)), at(0));
+    full.hear(&chain(1, 1), at(1));
+    assert_eq!(full.encode(&mut own).unwrap().len(), 2, "a chunk is full");
     let read = |next: u64, numbers: &[u64], chunk: &[u8]| {
         let mut listed = next.to_le_bytes().to_vec();
         listed.extend(u32::try_from(numbers.len()).unwrap().to_le_bytes());
