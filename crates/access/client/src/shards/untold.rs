@@ -35,12 +35,14 @@ pub(crate) const MOST_UNTOLD: usize = 1 << 10;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Changed(BTreeSet<Vec<u8>>);
 
-impl Changed {
-    /// The keys `written`, partitions among them by the first of their slot.
-    pub(crate) fn keys(written: impl IntoIterator<Item = Vec<u8>>) -> Self {
-        Self(written.into_iter().collect())
+/// The keys written, partitions among them by the first of their slot.
+impl FromIterator<Vec<u8>> for Changed {
+    fn from_iter<T: IntoIterator<Item = Vec<u8>>>(iter: T) -> Self {
+        Self(iter.into_iter().collect())
     }
+}
 
+impl Changed {
     /// What `part` of a transaction changes, too.
     pub(crate) fn add(&mut self, part: &Part) {
         let writes = part.transaction().writes().ops().iter();
@@ -93,6 +95,7 @@ impl Changed {
             | Call::Get { .. }
             | Call::Moving(_)
             | Call::Fate(_)
+            | Call::Locked(_)
             | Call::Scan { .. }
             | Call::Submit(_)
             | Call::Status { .. }

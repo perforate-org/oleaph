@@ -30,6 +30,7 @@ pub(crate) mod ahead;
 pub(crate) mod collect;
 pub(crate) mod glance;
 mod handover;
+mod passing;
 pub(crate) mod resolve;
 pub(crate) mod telling;
 
@@ -1175,6 +1176,7 @@ mod tests {
                 | Call::AsOf(_)
                 | Call::Moving(_)
                 | Call::Fate(_)
+                | Call::Locked(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
@@ -1526,6 +1528,7 @@ mod tests {
                 | Call::AsOf(_)
                 | Call::Moving(_)
                 | Call::Fate(_)
+                | Call::Locked(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures

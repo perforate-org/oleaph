@@ -1505,6 +1505,25 @@ fn one_member_s_proof_answers_a_read() {
     assert_eq!(client.reach.calls(), [1, 1], "the same member");
 }
 
+/// What proves nothing is asked of the member that proves the rest.
+#[cfg(feature = "bft")]
+#[test]
+fn one_member_hints_at_what_is_locked() {
+    let told = Reply::Locked(Vec::new());
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(told.clone()))).collect();
+    let client = committee(&nodes);
+    let asked = agreed(&client, Call::Locked(vec![Span::FULL]));
+    assert_eq!(asked, Some(told));
+    assert_eq!(client.reach.calls(), [1], "no other has to agree");
+
+    // One that is silent holds back one call only.
+    let _silent = client.reach.behaviour.lock().remove(&NodeId::new(1));
+    let ask = || agreed(&client, Call::Locked(vec![Span::FULL]));
+    assert_eq!(ask(), None);
+    assert!(ask().is_some());
+    assert_eq!(client.reach.calls(), [1, 1, 2]);
+}
+
 /// The reply a client passes on is the proof itself, once it shows the
 /// transaction as far on as was asked, and nothing short of that.
 #[cfg(feature = "bft")]
@@ -1789,7 +1808,7 @@ fn a_client_whose_writes_do_not_settle_hands_them_on_only_as_its_budget_lets_it(
 fn a_call_waits_until_its_shard_is_told_of_what_it_reads() {
     let left = halves()[0].id();
     let client = client(Nodes::new(&[], registry(&halves())), &[1]);
-    let changed = std::sync::Arc::new(Changed::keys([b"a".to_vec()]));
+    let changed = std::sync::Arc::new(Changed::from_iter([b"a".to_vec()]));
     let owed = client.untold().unwrap().owe(left, &changed).unwrap();
     let read = |shard, key: &[u8]| Box::pin(client.call(shard, Call::Latest(vec![key.to_vec()])));
     let mut waiting = read(left, b"a");

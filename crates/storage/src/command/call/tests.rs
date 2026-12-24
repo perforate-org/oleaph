@@ -672,6 +672,10 @@ fn a_procedure_declares_the_keys_under_its_prefixes() {
     let two = call(&[b"user:", b"item:"]);
     assert!(two.declares(b"user:7") && two.declares(b"item:"));
     assert!(!two.declares(b"user") && !two.declares(b"other"));
+    let spans: Vec<Span> = two.spans().collect();
+    let named = [("user:", "user;"), ("item:", "item;")];
+    let named = named.map(|(start, end)| Span::new(start, End::Before(end.into())).unwrap());
+    assert_eq!(spans, named, "the same keys");
     let reach = two.reach().unwrap();
     assert_eq!(
         (reach.first(), reach.last()),

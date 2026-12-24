@@ -25,11 +25,11 @@ use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
-use crate::command::txn::WriteBatch;
+use crate::command::txn::{KvOp, WriteBatch};
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted, Outcome};
-use crate::span::{End, Spans};
+use crate::span::{End, Span, Spans};
 use crate::version::Version;
 
 /// Where the keys of `holding` between `start` and `end` go on after the
@@ -158,6 +158,20 @@ impl<M> KvStateOn<M> {
         pending
             .filter(move |prepare| sought.changes_with(prepare))
             .map(Lock::of)
+    }
+
+    /// The keys in `span` that the parts prepared here are to change, each
+    /// with the lock on it.
+    ///
+    /// Unlike what [`KvStateOn::beside`] finds, no answer depends on it: it
+    /// tells who is about to change them that it would be refused.
+    pub fn locked(&self, span: &Span) -> impl Iterator<Item = (Vec<u8>, Lock)> {
+        let pending = self.locks.pending();
+        pending.flat_map(move |prepare| {
+            let written = prepare.transaction().writes().ops().iter().map(KvOp::key);
+            let within = written.filter(|key| span.contains(key));
+            within.map(|key| (key.to_vec(), Lock::of(prepare)))
+        })
     }
 
     /// What became of the transaction that holds `lock` on another shard,

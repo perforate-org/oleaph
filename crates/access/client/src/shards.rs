@@ -435,6 +435,7 @@ impl Error {
             | Reply::Moved(_)
             | Reply::Beside(..)
             | Reply::Fate(_)
+            | Reply::Locked(_)
             | Reply::Found(..)
             | Reply::Judged(_)
             | Reply::Routed(_)

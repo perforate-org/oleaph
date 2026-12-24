@@ -2,6 +2,7 @@
 //! members of one of them, and prepared by each shard from what the call
 //! read ([`Claim`]).
 
+use futures_util::future::join;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
@@ -9,6 +10,8 @@ use oleaph_storage::{
     Settling, Spans, Version,
 };
 
+use super::passing::{locked, pass};
+use super::telling::caught_up;
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
 use crate::remote::{Call, Rehearsal, Rehearse, Rehearsed, Reply};
 use crate::shards::untold::Changed;
@@ -28,8 +31,8 @@ pub(crate) async fn run<S: Shards>(
     (call, settling): (&oleaph_storage::Call, Settling),
     kept: impl FnOnce() -> Result<Kept, Error>,
 ) -> Result<Result<(Interpreted, Ending), Abort>, Error> {
-    let mut txn = coordinator.begin_for(namespace, call).await;
     if coordinator.shards.assurance(namespace) == Some(Assurance::Cft) {
+        let mut txn = coordinator.begin_for(namespace, call).await;
         // Each shard finds whether the app may do what it did in the graph.
         let kept = kept()?.reaching(Some(Access::Write));
         let ran = txn
@@ -40,30 +43,74 @@ pub(crate) async fn run<S: Shards>(
             Err(abort) => Err(abort),
         });
     }
-    let now = coordinator.shards.now();
-    let rehearsal = match rehearse(
-        coordinator,
-        &mut txn,
-        (namespace, call),
-        (now, Scout::new(settling)),
-    )
-    .await?
-    {
-        Ok(rehearsal) => rehearsal,
+    let asked = (namespace, call, settling);
+    let shards = coordinator.shards;
+    // What this client changed itself is in its way no longer then.
+    caught_up(shards, |_, changed| changed.meets_call(call)).await;
+    // Boxed, as is what follows a lock: every call's future would hold room
+    // for them.
+    let locks = Box::pin(locked(shards, namespace, call.spans().collect()));
+    let (mut ran, mut locks) = join(rehearsed(coordinator, asked), locks).await;
+    if let Ok(Ok(ran)) = &ran {
+        locks.retain(|(_, key, _)| ran.touches(key));
+    }
+    if !locks.is_empty() {
+        Box::pin(pass(shards, namespace, locks)).await;
+        ran = Box::pin(rehearsed(coordinator, asked)).await;
+    }
+    let Ran {
+        touched,
+        now,
+        rehearsal,
+    } = match ran? {
+        Ok(ran) => ran,
         Err(abort) => return Ok(Err(abort)),
     };
     let written = rehearsal.written().to_vec();
     let (digest, reply, read) = rehearsal.into_parts();
-    let ran = (digest, now);
     let ending = claim(
         coordinator,
-        txn.into_touched(),
+        touched,
         (namespace, call.clone()),
-        ran,
+        (digest, now),
         (read, written),
     )
     .await;
     Ok(Ok((reply, ending)))
+}
+
+/// A call that ran ahead.
+struct Ran {
+    /// The shards it touched.
+    touched: Vec<Touched>,
+    /// The moment it was told that it is.
+    now: Deadline,
+    rehearsal: Rehearsal,
+}
+
+impl Ran {
+    /// Whether it read or wrote `key`.
+    fn touches(&self, key: &[u8]) -> bool {
+        let written = self.rehearsal.written();
+        self.rehearsal.read().has_read(key) || written.iter().any(|written| written == key)
+    }
+}
+
+/// Runs `call`, of `namespace`, ahead in a transaction of its own: what it
+/// came to, or why it could not run.
+async fn rehearsed<S: Shards>(
+    coordinator: Coordinator<'_, S>,
+    (namespace, call, settling): (NamespaceId, &oleaph_storage::Call, Settling),
+) -> Result<Result<Ran, Abort>, Error> {
+    let mut txn = coordinator.begin_for(namespace, call).await;
+    let now = coordinator.shards.now();
+    let read = (now, Scout::new(settling));
+    let rehearsal = rehearse(coordinator, &mut txn, (namespace, call), read).await?;
+    Ok(rehearsal.map(|rehearsal| Ran {
+        touched: txn.into_touched(),
+        now,
+        rehearsal,
+    }))
 }
 
 /// Has the shard that holds the first key of `call`, of `namespace`,
@@ -151,7 +198,7 @@ async fn claim<S: Shards>(
             Some((id, command.into_command()))
         })
         .collect::<Option<Vec<Outgoing>>>();
-    let changed = Changed::keys(written);
+    let changed = Changed::from_iter(written);
     match (prepares, leads) {
         (Some(prepares), Some(leads)) => {
             let prepares = (leads, prepares);

@@ -112,4 +112,4 @@ pub(crate) async fn caught_up(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

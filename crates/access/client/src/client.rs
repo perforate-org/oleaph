@@ -1075,10 +1075,34 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
         shard: ShardId,
     ) -> Option<Reply> {
+        if matches!(call, Call::Locked(_)) {
+            return self.hint(committee, call, shard).await;
+        }
         if let Some(proved) = self.prove(committee, &call, shard).await {
             return Some(proved);
         }
         self.agree(committee, call, shard).await
+    }
+
+    /// What the member of `committee` this client asks for proofs answers to
+    /// `call`, which nothing is to depend on. The member asked next is
+    /// another when it does not, so that no call waits for it again.
+    #[cfg(feature = "bft")]
+    async fn hint(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        call: Call,
+        shard: ShardId,
+    ) -> Option<Reply> {
+        let id = self.provers.lock().member(shard, committee)?;
+        let (id, peer) = self.keeper(shard, id)?;
+        let reply = self
+            .ask_member(id, peer, &Request::Shard(shard, call))
+            .await;
+        if reply.is_none() {
+            self.provers.lock().pass(shard, committee, id);
+        }
+        reply
     }
 
     /// The answer to `call` that one member of `committee` proves, if
@@ -1175,6 +1199,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::AsOf(_)
             | Call::Moving(_)
             | Call::Fate(_)
+            | Call::Locked(_)
             | Call::Search(_)
             | Call::Route(_)
             | Call::Procedures

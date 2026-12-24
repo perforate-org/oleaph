@@ -3,12 +3,15 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use oleaph_consensus::Route;
+use oleaph_consensus::{Replicated, Route};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
-use oleaph_storage::{Deadline, End, Span, TxnId};
+use oleaph_storage::{
+    Command, Deadline, Draft, End, Outline, Prepare, Primary, Span, TxnId, Version,
+};
 use parking_lot::Mutex;
 
 use crate::across::telling::caught_up;
@@ -19,12 +22,12 @@ use crate::remote::{Call, Reply, answer};
 use crate::shards::Shards;
 use crate::shards::untold::{Changed, MOST_UNTOLD, Task, Untold};
 
-const SPACE: NamespaceId = NamespaceId::DEFAULT;
-const SECOND: ShardId = ShardId::new(2);
+pub(in crate::across) const SPACE: NamespaceId = NamespaceId::DEFAULT;
+pub(in crate::across) const SECOND: ShardId = ShardId::new(2);
 
 /// What a client's runtime does with what is to run apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Runs {
+pub(in crate::across) enum Runs {
     /// It runs it when a test says so.
     Later,
     /// It gives it back.
@@ -43,7 +46,7 @@ fn later(task: Task) -> Result<(), Task> {
 }
 
 /// Runs what waits to run apart: how many there were.
-fn run() -> usize {
+pub(in crate::across) fn run() -> usize {
     let tasks = APART.take();
     let count = tasks.len();
     for task in tasks {
@@ -52,16 +55,23 @@ fn run() -> usize {
     count
 }
 
+/// What is done as a client pauses for the time beside it.
+type Turn = (usize, fn());
+
 /// The keys before `m` on the first shard, the rest on the second. What is
 /// to run apart waits until a test runs it.
-struct Late {
+pub(in crate::across) struct Late {
     shards: [Fake; 2],
     untold: Untold,
     begun: Mutex<Vec<ShardId>>,
+    /// How often a client paused, and what is done as it does so for the
+    /// time beside it.
+    pauses: Mutex<usize>,
+    turn: Mutex<Option<Turn>>,
 }
 
 impl Late {
-    fn new(runs: Runs) -> Arc<Self> {
+    pub(in crate::across) fn new(runs: Runs) -> Arc<Self> {
         let halves = [
             (ShardId::FIRST, Span::new("", End::Before("m".into()))),
             (SECOND, Span::new("m", End::Unbounded)),
@@ -77,11 +87,35 @@ impl Late {
                 Runs::Nothing => Err,
             }),
             begun: Mutex::default(),
+            pauses: Mutex::default(),
+            turn: Mutex::default(),
         })
     }
 
+    /// Has `turn` done as a client pauses for the `nth` time.
+    pub(in crate::across) fn on_pause(&self, nth: usize, turn: fn()) {
+        *self.turn.lock() = Some((nth, turn));
+    }
+
+    /// How often a client paused.
+    pub(in crate::across) fn pauses(&self) -> usize {
+        *self.pauses.lock()
+    }
+
+    /// Prepares a part of a transaction that writes `z`, and is not decided.
+    pub(in crate::across) fn prepare_only(&self) {
+        let mut draft = Draft::new(Version::ZERO);
+        draft.put("z", "new");
+        let part = draft.into_part(SPACE);
+        let outline = Outline::of([part.digest().unwrap()]).unwrap();
+        let primary = Primary::new(SPACE, b"a".to_vec());
+        let prepare = Prepare::new(TxnId::new(9), primary, Deadline::new(1_000), outline, part);
+        let _prepared = self.shards[1].apply(Command::Prepare(prepare));
+        assert!(self.is_locked());
+    }
+
     /// Whether the second shard holds a part not decided yet.
-    fn is_locked(&self) -> bool {
+    pub(in crate::across) fn is_locked(&self) -> bool {
         let read = answer(&self.shards[1], Call::Latest(vec![b"z".to_vec()]));
         matches!(read.now_or_never().unwrap(), Reply::Beside(..))
     }
@@ -117,6 +151,22 @@ impl Shards for Late {
         Deadline::new(100)
     }
 
+    async fn pause(&self, _length: Duration) {
+        let mut pauses = self.pauses.lock();
+        *pauses = pauses.checked_add(1).unwrap();
+        let turn = self.turn.lock().filter(|(nth, _)| *nth == *pauses);
+        drop(pauses);
+        if let Some((_, turn)) = turn {
+            turn();
+        }
+    }
+
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        let [first, second] = self.shards.each_ref().map(Replicated::shard);
+        let shard = self.locate(namespace, key)?;
+        Some(if shard == SECOND { second } else { first })
+    }
+
     fn next_txn(&self) -> TxnId {
         TxnId::new(7)
     }
@@ -127,7 +177,7 @@ impl Shards for Late {
 }
 
 /// Writes `new` to `a` and `z`.
-fn write(shards: &impl Shards) -> Transacted {
+pub(in crate::across) fn write(shards: &impl Shards) -> Transacted {
     let written = async {
         let mut txn = Coordinator::new(shards).begin(SPACE);
         txn.put(b"a", "new").await.unwrap();
@@ -202,7 +252,7 @@ fn a_transaction_begins_on_a_shard_once_it_is_told() {
 /// Whether what `matters` waits while `z` on the second shard is untold.
 fn waits(matters: impl Fn(ShardId, &Changed) -> bool + Send) -> bool {
     let late = Late::new(Runs::Later);
-    let changed = Arc::new(Changed::keys([b"z".to_vec()]));
+    let changed = Arc::new(Changed::from_iter([b"z".to_vec()]));
     let owed = late.untold.owe(SECOND, &changed).unwrap();
     let mut wait = Box::pin(caught_up(&late, matters));
     let waited = wait.as_mut().now_or_never().is_none();

@@ -968,6 +968,10 @@ fn call() -> impl Strategy<Value = Call> {
         }),
         looking().prop_map(Call::AsOf),
         any::<u64>().prop_map(|id| Call::Fate(lock(id))),
+        Just(Call::Locked(vec![
+            Span::FULL,
+            Span::new("a", End::Before("b".into())).unwrap()
+        ])),
         (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
@@ -1074,6 +1078,7 @@ fn reply() -> impl Strategy<Value = Reply> {
             Reply::Beside(Box::new(found), (0..locks).map(lock).collect())
         }),
         Just(Reply::Fate(oleaph_storage::Fate::Forgotten)),
+        any::<u64>().prop_map(|id| Reply::Locked(vec![(b"k".to_vec(), lock(id))])),
         Just(Reply::Unsettled(Unsettled::Forgotten)),
         any::<u64>().prop_map(|closed| Reply::Unsettled(Unsettled::Open {
             closed: Deadline::new(closed)

@@ -14,7 +14,7 @@ use oleaph_storage::{
 };
 
 use self::writers::Writers;
-use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed};
+use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
 pub(super) mod query;
@@ -52,6 +52,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::AsOf(asked) => Box::pin(as_of::lead(replica, &asked)).await,
         Call::Moving(asked) => Box::pin(asked.answer(replica)).await,
         Call::Fate(lock) => fate(replica, &lock).await,
+        Call::Locked(spans) => locked::answer(replica, &spans).await,
         // A replica keeps no index of its own, nor chunks: the node
         // beside it does.
         Call::Search(_) | Call::Hold(_) | Call::Chunk(_) => Reply::NoReplica,

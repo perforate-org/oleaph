@@ -86,6 +86,7 @@ impl Tally {
             | Reply::Moved(_)
             | Reply::Beside(..)
             | Reply::Fate(_)
+            | Reply::Locked(_)
             | Reply::Unsettled(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)

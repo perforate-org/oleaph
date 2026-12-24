@@ -21,14 +21,14 @@ fn vertex(vgp: u16) -> GlobalVertexId {
 
 /// The keys of `members` a list or a set keeps its members by.
 fn beside(prefix: &[u8]) -> Changed {
-    Changed::keys([[prefix, b"\0x"].concat()])
+    Changed::from_iter([[prefix, b"\0x"].concat()])
 }
 
 #[test]
 fn a_call_that_reads_or_writes_a_changed_key_meets_it() {
     let (k, other) = (
-        Changed::keys([b"k".to_vec()]),
-        Changed::keys([b"l".to_vec()]),
+        Changed::from_iter([b"k".to_vec()]),
+        Changed::from_iter([b"l".to_vec()]),
     );
     let span = || Span::new("k", End::Before("l".into())).unwrap();
     let put = || WriteBatch::new().put("k", "1");
@@ -107,6 +107,6 @@ fn what_touches_a_changed_partition_meets_it() {
     }
     let call = crate::fixture::call("get", &["x"]);
     assert!(changed.meets_call(&call), "it may read any partition");
-    let kept = Changed::keys([KvOp::Delete { key: b"q".to_vec() }.key().to_vec()]);
+    let kept = Changed::from_iter([KvOp::Delete { key: b"q".to_vec() }.key().to_vec()]);
     assert!(!kept.meets_call(&call), "but no key it does not declare");
 }
