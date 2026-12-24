@@ -16,7 +16,7 @@ from typing import Any, cast
 from . import chrono
 from ._frame import BYTE, UNSIGNED, Reader, sized
 from .chrono import Chrono, PythonChrono
-from .errors import Failed
+from .errors import InternalError
 
 type Queried = (
     None
@@ -208,7 +208,7 @@ def decode_value(read: Reader) -> Queried:
     tag = read.one(BYTE)
     decode = _DECODE.get(tag)
     if decode is None:
-        raise Failed(f"a value of a type unknown here, {tag}")
+        raise InternalError(f"a value of a type unknown here, {tag}")
     return decode(read)
 
 

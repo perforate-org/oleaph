@@ -42,7 +42,7 @@ typeCheckingMode = "strict"
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
-    "A",       # `keys.bytes` and `map` are what they are called elsewhere too
+    "A",       # `t.bytes` and `map` are what they are called elsewhere too
     "ANN401",  # a query's value is of any type until it is read as one
     "COM812",  # the formatter's own
     "CPY",
@@ -57,7 +57,6 @@ ignore = [
     "E501",    # the formatter wraps code; words may run over
     "EM",
     "ICN001",
-    "N818",    # errors are called what every language calls them
     "PLR0911", # a table of types returns once for each
     "RUF036",
     "TRY003",

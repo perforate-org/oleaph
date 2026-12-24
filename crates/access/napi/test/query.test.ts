@@ -28,7 +28,7 @@ let db: Namespace;
 
 before(async () => {
   node = await Node.start();
-  cluster = await connect({ dir: node.client, peers: [node.peer], charters: [node.charter] });
+  cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
   db = await cluster.namespace();
 });
 
@@ -116,7 +116,7 @@ test("narrow numbers are read by their width", () => {
     4_294_967_293,
     0.5,
   ]);
-  assert.throws(() => read(1, 99), failing("failed"));
+  assert.throws(() => read(1, 99), failing("internal"));
 });
 
 test("a decimal is written as it is read", () => {
@@ -141,7 +141,7 @@ test("a decimal is written as it is read", () => {
 for (const kind of ["default", "ledger"]) {
   test(`${kind}: a query sees nodes, edges and paths by their names`, async () => {
     const here = await cluster.namespace(kind);
-    const graph = here.graph();
+    const graph = here.graph;
     const [alice, bob] = await two(graph);
     await graph.nameLabel(PERSON, "Person");
     await graph.nameLabel(PERSON, "Person");
@@ -163,19 +163,19 @@ for (const kind of ["default", "ledger"]) {
 }
 
 test("a label has one name, and a name one label", async () => {
-  const graph = db.graph();
+  const graph = db.graph;
   await graph.nameLabel(new NodeLabel(7), "City");
-  await assert.rejects(graph.nameLabel(new NodeLabel(7), "Town"), failing("taken"));
-  await assert.rejects(graph.nameLabel(new NodeLabel(8), "City"), failing("taken"));
+  await assert.rejects(graph.nameLabel(new NodeLabel(7), "Town"), failing("already-exists"));
+  await assert.rejects(graph.nameLabel(new NodeLabel(8), "City"), failing("already-exists"));
   await graph.nameLabel(new EdgeLabel(8), "City");
-  await assert.rejects(graph.nameLabel(new NodeLabel(9), ""), failing("invalid"));
-  await assert.rejects(graph.nameLabel(new NodeLabel(40_000), "Far"), failing("invalid"));
+  await assert.rejects(graph.nameLabel(new NodeLabel(9), ""), failing("invalid-argument"));
+  await assert.rejects(graph.nameLabel(new NodeLabel(40_000), "Far"), failing("invalid-argument"));
 });
 
 test("a query that cannot be answered says why", async () => {
-  await assert.rejects(db.gql("MATCH"), failing("invalid"));
-  await assert.rejects(db.gql("RETURN $missing"), failing("invalid"));
-  await assert.rejects(db.gql("FOR x IN 1 RETURN x"), failing("faulted"));
+  await assert.rejects(db.gql("MATCH"), failing("invalid-argument"));
+  await assert.rejects(db.gql("RETURN $missing"), failing("invalid-argument"));
+  await assert.rejects(db.gql("FOR x IN 1 RETURN x"), failing("query-failed"));
 });
 
 test("an answer is read as the shape it is given, or not at all", async () => {
@@ -208,9 +208,9 @@ test("an answer is read as the shape it is given, or not at all", async () => {
     { r: record({ toString: text }) },
     { r: types.node },
   ]) {
-    assert.throws(() => answer.as(shape), failing("mistyped"), Object.keys(shape)[0]);
+    assert.throws(() => answer.as(shape), failing("type-mismatch"), Object.keys(shape)[0]);
   }
   const large = await db.gql("RETURN $n AS n", { n: 2n ** 53n });
-  assert.throws(() => large.as({ n: number }), failing("mistyped"));
+  assert.throws(() => large.as({ n: number }), failing("type-mismatch"));
   assert.deepEqual(large.as({ n: types.bigint }), [{ n: 2n ** 53n }]);
 });

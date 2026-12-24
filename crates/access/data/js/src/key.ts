@@ -7,7 +7,7 @@
  */
 
 import { type Shape, sorted, unsorted, whole } from "./integer.ts";
-import { Malformed } from "./malformed.ts";
+import { DecodeError } from "./decode-error.ts";
 import { NodeId } from "./node.ts";
 
 const ZERO = 0x00;
@@ -26,7 +26,7 @@ export class Reader {
   /** The next `count` bytes. */
   take(count: number): Uint8Array {
     if (this.#at + count > this.#bytes.length) {
-      throw new Malformed("truncated");
+      throw new DecodeError("the key is cut short");
     }
     const taken = this.#bytes.subarray(this.#at, this.#at + count);
     this.#at += count;
@@ -39,29 +39,43 @@ export class Reader {
   }
 }
 
-/** A type of key: how its values lie as bytes. */
-export interface Key<T> {
+/** How keys lie as bytes. */
+export interface KeyLayout<T> {
   /** Appends the bytes of `value` to `out`. */
   encode(value: T, out: number[]): void;
   /** The value `bytes` hold, all of them. */
   decode(bytes: Uint8Array): T;
+  /** Appends the bytes that every key which starts with `start` does. */
+  encodeStart(start: KeyStart<T>, out: number[]): void;
 }
 
-/** A type of key that ends itself, so it may be part of a tuple. */
-export interface KeyPart<T> extends Key<T> {
+/** How keys lie that end themselves, so that they may be part of a tuple. */
+export interface PartLayout<T> extends KeyLayout<T> {
   /** Reads one value from the front of `reader`. */
   read(reader: Reader): T;
 }
 
-function part<T>(put: (value: T, out: number[]) => void, read: (reader: Reader) => T): KeyPart<T> {
+/** What a key may start with: the start of text, or the first parts of a tuple. */
+export type KeyStart<K> = K extends string | Uint8Array
+  ? K
+  : K extends readonly [...infer Rest, infer _Last]
+    ? K | KeyStart<Rest>
+    : K;
+
+function part<T>(
+  put: (value: T, out: number[]) => void,
+  read: (reader: Reader) => T,
+  putStart: (start: KeyStart<T>, out: number[]) => void = (start, out) => put(start as T, out),
+): PartLayout<T> {
   return {
     encode: put,
+    encodeStart: putStart,
     read,
     decode(bytes) {
       const reader = new Reader(bytes);
       const value = read(reader);
       if (!reader.done) {
-        throw new Malformed("trailing");
+        throw new DecodeError("more follows the key");
       }
       return value;
     },
@@ -70,6 +84,12 @@ function part<T>(put: (value: T, out: number[]) => void, read: (reader: Reader) 
 
 /** Appends `bytes`, escaping each zero and ending them. */
 export function putEscaped(bytes: Uint8Array, out: number[]): void {
+  putUnended(bytes, out);
+  out.push(ZERO, END);
+}
+
+/** Appends `bytes`, escaping each zero: more may follow. */
+function putUnended(bytes: Uint8Array, out: number[]): void {
   for (const byte of bytes) {
     if (byte === ZERO) {
       out.push(ZERO, ESCAPED_ZERO);
@@ -77,7 +97,6 @@ export function putEscaped(bytes: Uint8Array, out: number[]): void {
       out.push(byte);
     }
   }
-  out.push(ZERO, END);
 }
 
 function readEscaped(reader: Reader): Uint8Array {
@@ -94,7 +113,7 @@ function readEscaped(reader: Reader): Uint8Array {
     } else if (next === END) {
       return Uint8Array.from(bytes);
     } else {
-      throw new Malformed("escape");
+      throw new DecodeError("a zero is not escaped");
     }
   }
 }
@@ -103,25 +122,27 @@ const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** Text, as UTF-8. */
-export const text: KeyPart<string> = part(
+export const text: PartLayout<string> = part(
   (value, out) => putEscaped(utf8.encode(value), out),
   (reader) => {
     try {
       return fromUtf8.decode(readEscaped(reader));
     } catch {
-      throw new Malformed("utf8");
+      throw new DecodeError("not UTF-8");
     }
   },
+  (start, out) => putUnended(utf8.encode(start), out),
 );
 
 /** Bytes. */
-export const bytes: KeyPart<Uint8Array> = part(
+export const bytes: PartLayout<Uint8Array> = part(
   (value, out) => putEscaped(value, out),
   readEscaped,
+  (start, out) => putUnended(start, out),
 );
 
 /** A truth: false before true. */
-export const bool: KeyPart<boolean> = part(
+export const bool: PartLayout<boolean> = part(
   (value, out) => {
     out.push(value ? 1 : 0);
   },
@@ -129,12 +150,12 @@ export const bool: KeyPart<boolean> = part(
     const [byte] = reader.take(1);
     if (byte === 0) return false;
     if (byte === 1) return true;
-    throw new Malformed("truth");
+    throw new DecodeError("neither true nor false");
   },
 );
 
 /** An integer of `width` bytes, as {@link sorted} lays it out. */
-function integer(width: number, signed: boolean): KeyPart<bigint> {
+function integer(width: number, signed: boolean): PartLayout<bigint> {
   const shape: Shape = { width, signed };
   return part(
     (value, out) => {
@@ -145,7 +166,7 @@ function integer(width: number, signed: boolean): KeyPart<bigint> {
 }
 
 /** A narrower integer, as a JS number. */
-function small(wide: KeyPart<bigint>): KeyPart<number> {
+function small(wide: PartLayout<bigint>): PartLayout<number> {
   return part(
     (value, out) => wide.encode(whole(value), out),
     (reader) => Number(wide.read(reader)),
@@ -156,16 +177,18 @@ export const u8 = small(integer(1, false));
 export const u16 = small(integer(2, false));
 export const u32 = small(integer(4, false));
 export const u64 = integer(8, false);
+export const u128 = integer(16, false);
 export const i8 = small(integer(1, true));
 export const i16 = small(integer(2, true));
 export const i32 = small(integer(4, true));
 export const i64 = integer(8, true);
+export const i128 = integer(16, true);
 
 /**
  * A node of a graph: two zero bytes, which a later format may give meaning,
  * then its partition and its number there.
  */
-export const node: KeyPart<NodeId> = part(
+export const nodeId: PartLayout<NodeId> = part(
   (value, out) => {
     u16.encode(0, out);
     u16.encode(NodeId.partition(value), out);
@@ -173,7 +196,7 @@ export const node: KeyPart<NodeId> = part(
   },
   (reader) => {
     if (u16.read(reader) !== 0) {
-      throw new Malformed("node");
+      throw new DecodeError("not a node");
     }
     return NodeId.at(u16.read(reader), u32.read(reader));
   },
@@ -181,20 +204,33 @@ export const node: KeyPart<NodeId> = part(
 
 /** The values of `parts`, one after another. */
 export function tuple<T extends unknown[]>(
-  ...parts: { [I in keyof T]: KeyPart<T[I]> }
-): KeyPart<T> {
+  ...parts: { [I in keyof T]: PartLayout<T[I]> }
+): PartLayout<T> {
   return part(
     (values, out) => {
+      if (values.length !== parts.length) {
+        throw new RangeError(`${values.length} values are not ${parts.length}`);
+      }
       parts.forEach((each, at) => each.encode(values[at], out));
     },
     (reader) => parts.map((each) => each.read(reader)) as T,
+    (start, out) => {
+      const values = start as readonly unknown[];
+      if (values.length > parts.length) {
+        throw new RangeError(`${values.length} values are more than ${parts.length}`);
+      }
+      values.forEach((value, at) => (parts[at] as PartLayout<unknown>).encode(value, out));
+    },
   );
 }
 
 /** Bytes as they are, unescaped: a key of its own, never part of a tuple. */
-export const raw: Key<Uint8Array> = {
+export const raw: KeyLayout<Uint8Array> = {
   encode(value, out) {
     out.push(...value);
+  },
+  encodeStart(start, out) {
+    out.push(...start);
   },
   decode(bytes) {
     return bytes.slice();

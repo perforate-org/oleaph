@@ -12,7 +12,7 @@ import type { Queried } from "./value.ts";
 
 /** What a value is expected to be. */
 export interface Type<T> {
-  /** `value` as a `T`; fails as `"mistyped"` when it is none. */
+  /** `value` as a `T`; fails as `"type-mismatch"` when it is none. */
   read(value: Queried): T;
 }
 
@@ -41,7 +41,7 @@ function type<T>(what: string, check: (value: Queried) => T | undefined): Type<T
     read(value) {
       const found = check(value);
       if (found === undefined) {
-        throw new OleaphError("mistyped", `${shown(value)} is not ${what}`);
+        throw new OleaphError("type-mismatch", `${shown(value)} is not ${what}`);
       }
       return found;
     },
@@ -148,7 +148,7 @@ export const path: Type<Path> = record({ nodes: list(node), edges: list(edge) })
 
 /**
  * What `shape` reads of the values `at` gives by their names. It fails as
- * `"mistyped"`, naming the field, when one is missing or of another type.
+ * `"type-mismatch"`, naming the field, when one is missing or of another type.
  */
 export function row<S extends Shape>(
   shape: S,
@@ -157,13 +157,13 @@ export function row<S extends Shape>(
   const fields = Object.entries(shape).map(([field, type]) => {
     const value = at(field);
     if (value === undefined) {
-      throw new OleaphError("mistyped", `there is no ${field}`);
+      throw new OleaphError("type-mismatch", `there is no ${field}`);
     }
     try {
       return [field, type.read(value)];
     } catch (error) {
       if (!(error instanceof OleaphError)) throw error;
-      throw new OleaphError("mistyped", `${field}: ${error.message}`, { cause: error });
+      throw new OleaphError("type-mismatch", `${field}: ${error.message}`, { cause: error });
     }
   });
   return Object.fromEntries(fields) as Row<S>;

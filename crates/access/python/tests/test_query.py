@@ -138,7 +138,7 @@ def test_narrow_numbers_are_read_by_their_width() -> None:
     halves = read(3, 14, 0, 193, 14, 0, 252, 14, 1, 124)
     assert halves[:2] == [-2.5, -math.inf]
     assert math.isnan(halves[2])
-    with pytest.raises(errors.Failed):
+    with pytest.raises(errors.InternalError):
         read(1, 99)
 
 
@@ -164,7 +164,7 @@ async def test_a_query_sees_nodes_edges_and_paths_by_their_names(
     node: Node, name: str
 ) -> None:
     async with opened(node, name) as db:
-        graph = db.graph()
+        graph = db.graph
         person = NodeLabel(20)
         knows = EdgeLabel(20)
         alice = await graph.add_node(labels=[person])
@@ -191,25 +191,25 @@ async def test_a_query_sees_nodes_edges_and_paths_by_their_names(
 
 async def test_a_label_has_one_name_and_a_name_one_label(node: Node) -> None:
     async with opened(node) as db:
-        graph = db.graph()
+        graph = db.graph
         await graph.name_label(NodeLabel(7), "City")
-        with pytest.raises(errors.Taken):
+        with pytest.raises(errors.AlreadyExistsError):
             await graph.name_label(NodeLabel(7), "Town")
-        with pytest.raises(errors.Taken):
+        with pytest.raises(errors.AlreadyExistsError):
             await graph.name_label(NodeLabel(8), "City")
         await graph.name_label(EdgeLabel(8), "City")
-        with pytest.raises(errors.Invalid):
+        with pytest.raises(errors.InvalidArgumentError):
             await graph.name_label(NodeLabel(9), "")
-        with pytest.raises(errors.Invalid):
+        with pytest.raises(errors.InvalidArgumentError):
             await graph.name_label(NodeLabel(40_000), "Far")
 
 
 async def test_a_query_that_cannot_be_answered_says_why(node: Node) -> None:
     async with opened(node) as db:
         for query in ("MATCH", "RETURN $missing"):
-            with pytest.raises(errors.Invalid):
+            with pytest.raises(errors.InvalidArgumentError):
                 await db.gql(query)
-        with pytest.raises(errors.Faulted):
+        with pytest.raises(errors.QueryFailedError):
             await db.gql("FOR x IN 1 RETURN x")
 
 
@@ -273,7 +273,7 @@ def test_an_answer_is_read_as_the_dataclass_it_is_given() -> None:
 )
 def test_a_value_of_another_type_is_mistyped(kind: Any, value: Any) -> None:
     row = type("Row", (), {"__annotations__": {"field": kind}})
-    with pytest.raises(errors.Mistyped, match="field: "):
+    with pytest.raises(errors.TypeMismatchError, match="field: "):
         Answer(("field",), [(value,)]).into(dataclass(row))
 
 
@@ -285,5 +285,5 @@ def test_what_no_value_can_be_read_as_is_refused() -> None:
         row = type("Row", (), {"__annotations__": {"a": kind}})
         with pytest.raises(TypeError):
             answer.into(dataclass(row))
-    with pytest.raises(errors.Mistyped, match="there is no n"):
+    with pytest.raises(errors.TypeMismatchError, match="there is no n"):
         answer.into(Count)

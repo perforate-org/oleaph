@@ -6,7 +6,7 @@ NodeId = NewType("NodeId", int)
 """A node of a namespace's graph: the partition it lives in and its number there.
 
 It never changes while the node lives. It is a plain integer, so nodes sort by
-partition, then by number. As a key it is ``keys.node``: what a program keeps
+partition, then by number. As a key it is ``t.node_id``: what a program keeps
 about its nodes is a map of them.
 """
 

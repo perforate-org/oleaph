@@ -17,10 +17,10 @@ from typing import (
 )
 
 from . import chrono
-from .errors import Mistyped
+from .errors import TypeMismatchError
 
 type Read[T] = Callable[[Any], T]
-"""Gives a value the type it is expected to have, or fails as ``Mistyped``."""
+"""Gives a value the type it is expected to have, or fails as ``TypeMismatchError``."""
 
 _PLAIN = (bool, bytes, str, list, dict, Decimal, NoneType)
 _CHRONO = (*get_args(chrono.Chrono.__value__),)
@@ -57,9 +57,9 @@ def _reader(kind: Any) -> Read[Any]:
     raise TypeError(f"no value of a query is a {kind!r}")
 
 
-def _mistyped(value: Any, expected: str) -> Mistyped:
+def _mistyped(value: Any, expected: str) -> TypeMismatchError:
     """Says what ``value`` is, not ``value`` itself: it may be long or secret."""
-    return Mistyped(f"a {type(value).__name__} is not {expected}")
+    return TypeMismatchError(f"a {type(value).__name__} is not {expected}")
 
 
 def _instance(kind: type[Any]) -> Read[Any]:
@@ -84,9 +84,9 @@ def _float(value: Any) -> float:
     try:
         near = float(_integer(value))
     except OverflowError as error:
-        raise Mistyped("an int is too large for a float") from error
+        raise TypeMismatchError("an int is too large for a float") from error
     if near != value:
-        raise Mistyped("an int is too large for a float")
+        raise TypeMismatchError("an int is too large for a float")
     return near
 
 
@@ -97,7 +97,9 @@ def _python_chrono(kind: type[Any]) -> Read[Any]:
         try:
             found = value.to_python()
         except (ValueError, OverflowError) as error:
-            raise Mistyped(f"{value} is no {kind.__name__}: {error}") from error
+            raise TypeMismatchError(
+                f"{value} is no {kind.__name__}: {error}"
+            ) from error
         # A datetime is a date to `isinstance`.
         if type(found) is not kind:
             raise _mistyped(value, f"a {kind.__name__}")
@@ -126,9 +128,9 @@ def _union(*kinds: Any) -> Read[Any]:
         for one in each:
             try:
                 return one(value)
-            except Mistyped as error:
+            except TypeMismatchError as error:
                 failures.append(str(error))
-        raise Mistyped(", and ".join(failures))
+        raise TypeMismatchError(", and ".join(failures))
 
     return read
 
@@ -167,8 +169,8 @@ def _said(name: str) -> str:
 
 def _field(record: Mapping[str, Any], name: str, read: Read[Any]) -> Any:
     if name not in record:
-        raise Mistyped(f"there is no {name}")
+        raise TypeMismatchError(f"there is no {name}")
     try:
         return read(record[name])
-    except Mistyped as error:
-        raise Mistyped(f"{name}: {error}") from error
+    except TypeMismatchError as error:
+        raise TypeMismatchError(f"{name}: {error}") from error

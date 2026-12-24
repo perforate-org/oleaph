@@ -3,11 +3,11 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, Failed, Map, db, every, fired, keys, procedures, sockets, values } from "@oleaph/app";
+import { Card, db, defineMap, every, Failed, fired, procedures, sockets, t } from "@oleaph/app";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's space. */
-const counts = Map.named("counts", keys.text, values.i64);
+const counts = defineMap("counts", t.text, t.i64);
 
 /** A job that adds the moment it was due to the count, every second. */
 const ticking = every("tick", 1_000, ({ at }) => {

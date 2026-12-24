@@ -269,6 +269,6 @@ function chronoParts(read: Reader, tag: number): Chrono["parts"] {
     case Tag.duration:
       return { kind: "duration", months: read.small(4), nanos: read.signed() };
     default:
-      throw new OleaphError("failed", `a value of a type unknown here, ${tag}`);
+      throw new OleaphError("internal", `a value of a type unknown here, ${tag}`);
   }
 }

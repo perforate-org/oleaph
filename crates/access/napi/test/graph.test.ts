@@ -2,21 +2,19 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
 import {
-  Batch,
   type Cluster,
-  type Code,
+  type ErrorCode,
   connect,
+  defineMap,
   EdgeLabel,
   fixed,
   type Graph,
-  keys,
-  Map,
   type Namespace,
   NodeId,
   NodeLabel,
   OleaphError,
   Property,
-  values,
+  t,
 } from "../ts/index.ts";
 import { Node } from "./node.ts";
 
@@ -33,7 +31,7 @@ const spaces: Partial<Record<"plain" | "ledger", Namespace>> = {};
 
 before(async () => {
   node = await Node.start();
-  cluster = await connect({ dir: node.client, peers: [node.peer], charters: [node.charter] });
+  cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
   [spaces.plain, spaces.ledger] = await Promise.all([
     cluster.namespace(),
     cluster.namespace("ledger"),
@@ -45,7 +43,7 @@ after(async () => {
   await node?.[Symbol.asyncDispose]();
 });
 
-const failing = (code: Code) => (error: unknown) =>
+const failing = (code: ErrorCode) => (error: unknown) =>
   error instanceof OleaphError && error.code === code;
 
 /** `count` new people, the first added first. */
@@ -63,7 +61,7 @@ for (const kind of ["plain", "ledger"] as const) {
   const here = () => spaces[kind] as Namespace;
 
   test(`${kind}: edges lead where they were added`, async () => {
-    const graph = here().graph();
+    const graph = here().graph;
     const [alice, bob, carol] = (await people(graph, 3)) as [NodeId, NodeId, NodeId];
     await graph.addEdge(alice, bob, FOLLOWS);
     await graph.addEdge(alice, carol, FOLLOWS);
@@ -78,12 +76,12 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await graph.removeEdge(alice, bob, FOLLOWS), false);
     await graph.removeNode(carol);
     assert.deepEqual(await graph.neighbors(bob, FOLLOWS), []);
-    await assert.rejects(graph.neighbors(carol, FOLLOWS), failing("no-node"));
-    await assert.rejects(graph.addEdge(alice, carol, FOLLOWS), failing("no-node"));
+    await assert.rejects(graph.neighbors(carol, FOLLOWS), failing("node-not-found"));
+    await assert.rejects(graph.addEdge(alice, carol, FOLLOWS), failing("node-not-found"));
   });
 
   test(`${kind}: nodes and edges carry typed values`, async () => {
-    const graph = here().graph();
+    const graph = here().graph;
     const [alice, bob] = (await people(graph, 2)) as [NodeId, NodeId];
     assert.equal(await graph.property(alice, AGE), undefined);
     await graph.setProperty(alice, AGE, 31);
@@ -91,8 +89,8 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await graph.property(alice, AGE), 31);
     assert.equal(await graph.property(alice, BALANCE), -5n);
     const signed = new Property(AGE.id, fixed.i32);
-    await assert.rejects(graph.property(alice, signed), failing("mistyped"));
-    await assert.rejects(graph.setProperty(alice, signed, 1), failing("mistyped"));
+    await assert.rejects(graph.property(alice, signed), failing("type-mismatch"));
+    await assert.rejects(graph.setProperty(alice, signed, 1), failing("type-mismatch"));
     assert.equal(await graph.removeProperty(alice, AGE), 31);
     assert.equal(await graph.removeProperty(alice, AGE), undefined);
 
@@ -104,11 +102,11 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await graph.edgeValue(alice, bob, RATED), 0.5);
     assert.equal(await graph.edgeValue(bob, alice, RATED), undefined);
     const doubles = new EdgeLabel(RATED.id, fixed.f64);
-    await assert.rejects(graph.edgeValue(alice, bob, doubles), failing("mistyped"));
+    await assert.rejects(graph.edgeValue(alice, bob, doubles), failing("type-mismatch"));
   });
 
   test(`${kind}: nodes have labels`, async () => {
-    const graph = here().graph();
+    const graph = here().graph;
     const alice = await graph.addNode({ labels: [ADMIN, PERSON] });
     assert.deepEqual(await graph.nodeLabels(alice), [PERSON, ADMIN]);
     assert.equal(await graph.removeNodeLabel(alice, ADMIN), true);
@@ -122,7 +120,7 @@ for (const kind of ["plain", "ledger"] as const) {
   });
 
   test(`${kind}: a snapshot sees one moment`, async () => {
-    const graph = here().graph();
+    const graph = here().graph;
     const [a, b, c, d] = (await people(graph, 4)) as [NodeId, NodeId, NodeId, NodeId];
     for (const [from, to] of [[a, b], [a, c], [b, d], [c, d]] as const) {
       await graph.addEdge(from, to, FOLLOWS);
@@ -146,10 +144,10 @@ for (const kind of ["plain", "ledger"] as const) {
 }
 
 test("what a program keeps about a node is a map of them", async () => {
-  const names = Map.named("names", keys.node, values.text);
+  const names = defineMap("names", t.nodeId, t.text);
   const plain = spaces.plain as Namespace;
-  const alice = await plain.graph().addNode();
-  await plain.write(new Batch().put(names, alice, "Alice"));
+  const alice = await plain.graph.addNode();
+  await plain.put(names, alice, "Alice");
   assert.deepEqual(await plain.range(names), [[alice, "Alice"]]);
 });
 
@@ -157,14 +155,14 @@ test("a graph's labels are numbers of 16 bits, and an edge's value has a type", 
   assert.throws(() => new NodeLabel(-1), RangeError);
   assert.throws(() => new EdgeLabel(2 ** 16), RangeError);
   assert.throws(() => new Property(0.5, fixed.u8), RangeError);
-  const graph = (spaces.plain as Namespace).graph();
+  const graph = (spaces.plain as Namespace).graph;
   const [alice, bob] = (await people(graph, 2)) as [NodeId, NodeId];
   await assert.rejects(graph.addEdgeWithValue(alice, bob, FOLLOWS, undefined), TypeError);
 });
 
 test("a graph cannot be read once the client left", async () => {
-  const brief = await connect({ dir: node.client, peers: [node.peer] });
-  const graph = (await brief.namespace()).graph();
+  const brief = await connect({ keyDir: node.client, peers: [node.peer] });
+  const graph = (await brief.namespace()).graph;
   const then = graph.snapshot();
   brief.close();
   await assert.rejects(graph.addNode(), failing("closed"));

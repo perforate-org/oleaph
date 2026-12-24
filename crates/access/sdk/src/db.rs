@@ -195,7 +195,8 @@ impl<'shards, S: Shards> Db<'shards, S> {
     }
 
     /// Applies `guarded` as its shard applies it, all of it or, when a
-    /// condition does not hold, none: one round trip.
+    /// condition does not hold, none: one round trip. The sums its adds
+    /// came to, in order.
     ///
     /// # Errors
     ///
@@ -204,12 +205,12 @@ impl<'shards, S: Shards> Db<'shards, S> {
     /// [`oleaph_storage::Abort::Failed`] when a condition did not hold,
     /// and [`oleaph_client::Error::Scattered`] when its keys lie on
     /// several shards.
-    pub async fn run(self, guarded: Guarded) -> Result<(), Error> {
+    pub async fn run(self, guarded: Guarded) -> Result<Vec<i64>, Error> {
         let Some((namespace, script)) = guarded.into_parts()? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
-        let _answers = self.direct.run(namespace, script).await?;
-        Ok(())
+        let answers = self.direct.run(namespace, script.clone()).await?;
+        Ok(Guarded::sums(&script, &answers))
     }
 
     /// Reads `key` of `map`, lets `decide` say what to do with its value,

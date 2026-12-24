@@ -23,7 +23,7 @@ export class Answer {
   /**
    * The rows as objects of the columns that `shape` names, each checked to
    * be what `shape` says: `answer.as({ name: types.text, age: types.number })`.
-   * It fails as `"mistyped"` when there is no such column or a value is of
+   * It fails as `"type-mismatch"` when there is no such column or a value is of
    * another type; `types.nullable` lets one be `null`.
    */
   as<const S extends Shape>(shape: S): Array<Row<S>> {

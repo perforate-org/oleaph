@@ -42,49 +42,46 @@ codes! {
     /// What was asked for makes no sense: an address or a name that does
     /// not read, a charter that leads nowhere, or a query that is not valid
     /// or not supported.
-    Invalid = "invalid",
+    InvalidArgument = "invalid-argument",
     /// The client was closed.
     Closed = "closed",
     /// A file could not be read or written, or no socket opened.
     Io = "io",
     /// No node, or no leader of the shard, answered in time.
-    Unanswered = "unanswered",
+    Unavailable = "unavailable",
     /// The cluster has no such namespace.
-    NoNamespace = "no-namespace",
+    NamespaceNotFound = "namespace-not-found",
     /// The namespace is Byzantine fault tolerant, and no charter given
     /// leads to it.
-    Unanchored = "unanchored",
+    MissingCharter = "missing-charter",
     /// An insert found its key taken, or a label its name or its number.
-    Taken = "taken",
+    AlreadyExists = "already-exists",
     /// A counter does not hold an integer.
     NotAnInteger = "not-an-integer",
-    /// A sum would not fit in 64 bits.
-    Overflow = "overflow",
-    /// A sum would leave its bounds.
-    OutOfBounds = "out-of-bounds",
-    /// What was read changed before the write came.
-    Outdated = "outdated",
-    /// Other writes came first, every time it was tried.
-    Contended = "contended",
+    /// A sum would leave its bounds, or not fit in 64 bits.
+    OutOfRange = "out-of-range",
+    /// Another write came first: what was read changed before the write
+    /// came, or other writes came before it every time it was tried.
+    Conflict = "conflict",
     /// The keys lie on several shards, and must lie on one.
-    Scattered = "scattered",
+    CrossShard = "cross-shard",
     /// A node of the graph is not there.
-    NoNode = "no-node",
+    NodeNotFound = "node-not-found",
     /// A property, or the edges of a label, hold values of another type.
-    Mistyped = "mistyped",
+    TypeMismatch = "type-mismatch",
     /// The part of the graph a node lies in, or the node, holds no more.
-    Full = "full",
+    LimitExceeded = "limit-exceeded",
     /// A shard no longer knows what it held at a snapshot's moment: a new
     /// snapshot may do.
-    Unsettled = "unsettled",
+    SnapshotExpired = "snapshot-expired",
     /// A query failed over the values it found, or came to too many rows.
-    Faulted = "faulted",
+    QueryFailed = "query-failed",
     /// The write may or may not have applied.
-    Uncertain = "uncertain",
+    UnknownResult = "unknown-result",
     /// The shard refused, as it does a client that may not write.
-    Refused = "refused",
+    Rejected = "rejected",
     /// The shard failed, or answered what it should not.
-    Failed = "failed",
+    Internal = "internal",
 }
 
 /// Why a call failed.
@@ -119,28 +116,28 @@ impl Failure {
 impl From<ClientError> for Failure {
     fn from(error: ClientError) -> Self {
         let code = match &error {
-            ClientError::Outdated | ClientError::Refused(Abort::Watched(_)) => Code::Outdated,
-            ClientError::Unanswered => Code::Unanswered,
-            ClientError::Unmapped(_) => Code::NoNamespace,
+            ClientError::Outdated
+            | ClientError::Contended
+            | ClientError::Refused(Abort::Watched(_)) => Code::Conflict,
+            ClientError::Unanswered => Code::Unavailable,
+            ClientError::Unmapped(_) => Code::NamespaceNotFound,
             ClientError::Refused(Abort::Failed(held)) => match held {
-                Held::Taken(_) => Code::Taken,
+                Held::Taken(_) => Code::AlreadyExists,
                 Held::NotInteger(_) => Code::NotAnInteger,
-                Held::Overflow(_) => Code::Overflow,
-                Held::OutOfBounds(_) => Code::OutOfBounds,
-                Held::NotANumber(_) | _ => Code::Refused,
+                Held::Overflow(_) | Held::OutOfBounds(_) => Code::OutOfRange,
+                Held::NotANumber(_) | _ => Code::Rejected,
             },
-            ClientError::Refused(_) => Code::Refused,
-            ClientError::Uncertain => Code::Uncertain,
-            ClientError::Contended => Code::Contended,
-            ClientError::Scattered => Code::Scattered,
-            ClientError::Unsettled(_) => Code::Unsettled,
+            ClientError::Refused(_) => Code::Rejected,
+            ClientError::Uncertain => Code::UnknownResult,
+            ClientError::Scattered => Code::CrossShard,
+            ClientError::Unsettled(_) => Code::SnapshotExpired,
             ClientError::Unjudged
             | ClientError::Recorded(_)
             | ClientError::Unmixed(_)
             | ClientError::Misrouted(_)
             | ClientError::Failed(_)
             | ClientError::Unheld { .. }
-            | _ => Code::Failed,
+            | _ => Code::Internal,
         };
         Self::new(code, &error)
     }
@@ -149,20 +146,20 @@ impl From<ClientError> for Failure {
 impl From<Refusal> for Failure {
     fn from(refusal: Refusal) -> Self {
         let code = match refusal {
-            Refusal::Unheld(_) | Refusal::Ghost(_) => Code::NoNode,
-            Refusal::ReservedLabel | Refusal::ReservedProperty => Code::Invalid,
+            Refusal::Unheld(_) | Refusal::Ghost(_) => Code::NodeNotFound,
+            Refusal::ReservedLabel | Refusal::ReservedProperty => Code::InvalidArgument,
             Refusal::Failed { failure, .. } => match failure {
-                Unapplied::Missing => Code::NoNode,
-                Unapplied::Mistyped => Code::Mistyped,
-                Unapplied::Full => Code::Full,
-                Unapplied::Damaged => Code::Failed,
-                Unapplied::Declined | _ => Code::Refused,
+                Unapplied::Missing => Code::NodeNotFound,
+                Unapplied::Mistyped => Code::TypeMismatch,
+                Unapplied::Full => Code::LimitExceeded,
+                Unapplied::Damaged => Code::Internal,
+                Unapplied::Declined | _ => Code::Rejected,
             },
             Refusal::Held(_)
             | Refusal::Absent
             | Refusal::Scattered(_)
             | Refusal::Crowded(_)
-            | _ => Code::Refused,
+            | _ => Code::Rejected,
         };
         Self::new(code, &refusal)
     }
@@ -170,7 +167,7 @@ impl From<Refusal> for Failure {
 
 impl From<TooMany> for Failure {
     fn from(error: TooMany) -> Self {
-        Self::new(Code::Failed, &error)
+        Self::new(Code::Internal, &error)
     }
 }
 
@@ -180,9 +177,9 @@ impl From<Unanswered> for Failure {
             Unanswered::Catalog(error) => return error.into(),
             Unanswered::Broken(Broken::Unread(error)) => return error.into(),
             Unanswered::Broken(Broken::Graph(refusal)) => return refusal.into(),
-            Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::Faulted,
-            Unanswered::Unfit(_) => Code::Invalid,
-            Unanswered::Broken(_) | _ => Code::Failed,
+            Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::QueryFailed,
+            Unanswered::Unfit(_) => Code::InvalidArgument,
+            Unanswered::Broken(_) | _ => Code::Internal,
         };
         Self::new(code, &unanswered)
     }
@@ -192,10 +189,10 @@ impl From<CatalogError> for Failure {
     fn from(error: CatalogError) -> Self {
         let code = match error {
             CatalogError::Client(error) => return error.into(),
-            CatalogError::Unnamed(Unnamed::Taken { .. }) => Code::Taken,
-            CatalogError::Unnamed(Unnamed::Full) => Code::Full,
-            CatalogError::Unnamed(Unnamed::Reserved(_)) => Code::Invalid,
-            CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Failed,
+            CatalogError::Unnamed(Unnamed::Taken { .. }) => Code::AlreadyExists,
+            CatalogError::Unnamed(Unnamed::Full) => Code::LimitExceeded,
+            CatalogError::Unnamed(Unnamed::Reserved(_)) => Code::InvalidArgument,
+            CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Internal,
         };
         Self::new(code, &error)
     }
@@ -207,7 +204,7 @@ impl From<SdkError> for Failure {
             return error.into();
         }
         // Every key and value is bytes here, on one namespace.
-        Self::new(Code::Failed, &error)
+        Self::new(Code::Internal, &error)
     }
 }
 
@@ -215,10 +212,10 @@ impl From<JoinError> for Failure {
     fn from(error: JoinError) -> Self {
         let code = match &error {
             JoinError::Io(_) | JoinError::Net(_) => Code::Io,
-            JoinError::Unreached => Code::Unanswered,
-            JoinError::NoNamespace(_) => Code::NoNamespace,
-            JoinError::Unanchored(_) => Code::Unanchored,
-            JoinError::Charter(_) | JoinError::Aimless(_) | _ => Code::Invalid,
+            JoinError::Unreached => Code::Unavailable,
+            JoinError::NoNamespace(_) => Code::NamespaceNotFound,
+            JoinError::Unanchored(_) => Code::MissingCharter,
+            JoinError::Charter(_) | JoinError::Aimless(_) | _ => Code::InvalidArgument,
         };
         Self::new(code, &error)
     }
@@ -227,35 +224,35 @@ impl From<JoinError> for Failure {
 /// A frame does not read.
 impl From<DecodeError> for Failure {
     fn from(error: DecodeError) -> Self {
-        Self::new(Code::Invalid, &error)
+        Self::new(Code::InvalidArgument, &error)
     }
 }
 
 /// What was laid out as text is none.
 impl From<Utf8Error> for Failure {
     fn from(error: Utf8Error) -> Self {
-        Self::new(Code::Invalid, &error)
+        Self::new(Code::InvalidArgument, &error)
     }
 }
 
 /// A value does not read.
 impl From<ValueBinaryError> for Failure {
     fn from(error: ValueBinaryError) -> Self {
-        Self::new(Code::Invalid, &error)
+        Self::new(Code::InvalidArgument, &error)
     }
 }
 
 /// What a label is to be called is no name.
 impl From<BadName> for Failure {
     fn from(error: BadName) -> Self {
-        Self::new(Code::Invalid, &error)
+        Self::new(Code::InvalidArgument, &error)
     }
 }
 
 /// An answer is too long to lay out.
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
-        Self::new(Code::Failed, &error)
+        Self::new(Code::Internal, &error)
     }
 }
 
@@ -293,16 +290,16 @@ mod tests {
         let vertex = GlobalVertexId::from_bits(1).unwrap();
         let failed = |failure| Refusal::Failed { vgp, failure };
         for (refusal, code) in [
-            (Refusal::Unheld(vgp), Code::NoNode),
-            (Refusal::Ghost(vertex), Code::NoNode),
-            (failed(Unapplied::Missing), Code::NoNode),
-            (failed(Unapplied::Mistyped), Code::Mistyped),
-            (failed(Unapplied::Full), Code::Full),
-            (failed(Unapplied::Damaged), Code::Failed),
-            (failed(Unapplied::Declined), Code::Refused),
-            (Refusal::ReservedLabel, Code::Invalid),
-            (Refusal::ReservedProperty, Code::Invalid),
-            (Refusal::Crowded(vertex), Code::Refused),
+            (Refusal::Unheld(vgp), Code::NodeNotFound),
+            (Refusal::Ghost(vertex), Code::NodeNotFound),
+            (failed(Unapplied::Missing), Code::NodeNotFound),
+            (failed(Unapplied::Mistyped), Code::TypeMismatch),
+            (failed(Unapplied::Full), Code::LimitExceeded),
+            (failed(Unapplied::Damaged), Code::Internal),
+            (failed(Unapplied::Declined), Code::Rejected),
+            (Refusal::ReservedLabel, Code::InvalidArgument),
+            (Refusal::ReservedProperty, Code::InvalidArgument),
+            (Refusal::Crowded(vertex), Code::Rejected),
         ] {
             assert_eq!(Failure::from(refusal), Failure::new(code, &refusal));
         }
@@ -317,25 +314,28 @@ mod tests {
         };
         let refusal = Refusal::Unheld(Vgp::new(1));
         for (unanswered, code) in [
-            (Broken::Unread(client()).into(), Code::Unanswered),
-            (Broken::Graph(refusal).into(), Code::NoNode),
-            (Broken::Fault(Fault::NotAList).into(), Code::Faulted),
-            (Broken::TooMany.into(), Code::Faulted),
-            (Broken::Lost.into(), Code::Failed),
+            (Broken::Unread(client()).into(), Code::Unavailable),
+            (Broken::Graph(refusal).into(), Code::NodeNotFound),
+            (Broken::Fault(Fault::NotAList).into(), Code::QueryFailed),
+            (Broken::TooMany.into(), Code::QueryFailed),
+            (Broken::Lost.into(), Code::Internal),
             (
                 Unfit::Refused(Refused::Unsupported("it".to_owned())).into(),
-                Code::Invalid,
+                Code::InvalidArgument,
             ),
-            (CatalogError::Client(client()).into(), Code::Unanswered),
-            (CatalogError::Unnamed(taken).into(), Code::Taken),
-            (CatalogError::Unnamed(Unnamed::Full).into(), Code::Full),
+            (CatalogError::Client(client()).into(), Code::Unavailable),
+            (CatalogError::Unnamed(taken).into(), Code::AlreadyExists),
+            (
+                CatalogError::Unnamed(Unnamed::Full).into(),
+                Code::LimitExceeded,
+            ),
             (
                 CatalogError::Unnamed(Unnamed::Reserved(9)).into(),
-                Code::Invalid,
+                Code::InvalidArgument,
             ),
             (
                 CatalogError::Malformed(DecodeError::Invalid).into(),
-                Code::Failed,
+                Code::Internal,
             ),
         ] {
             let unanswered: Unanswered = unanswered;
@@ -348,26 +348,26 @@ mod tests {
     fn what_a_client_says_names_its_kind() {
         let key = b"k".to_vec();
         for (error, code) in [
-            (ClientError::Unanswered, Code::Unanswered),
+            (ClientError::Unanswered, Code::Unavailable),
             (
                 ClientError::Unmapped(NamespaceId::DEFAULT),
-                Code::NoNamespace,
+                Code::NamespaceNotFound,
             ),
-            (ClientError::Outdated, Code::Outdated),
-            (ClientError::Uncertain, Code::Uncertain),
-            (ClientError::Contended, Code::Contended),
-            (ClientError::Scattered, Code::Scattered),
+            (ClientError::Outdated, Code::Conflict),
+            (ClientError::Uncertain, Code::UnknownResult),
+            (ClientError::Contended, Code::Conflict),
+            (ClientError::Scattered, Code::CrossShard),
             (
                 ClientError::Unsettled(Unsettled::Forgotten),
-                Code::Unsettled,
+                Code::SnapshotExpired,
             ),
-            (ClientError::Failed("why".to_owned()), Code::Failed),
-            (ClientError::Refused(Abort::Crowded), Code::Refused),
-            (failed(Held::Taken(key.clone())), Code::Taken),
+            (ClientError::Failed("why".to_owned()), Code::Internal),
+            (ClientError::Refused(Abort::Crowded), Code::Rejected),
+            (failed(Held::Taken(key.clone())), Code::AlreadyExists),
             (failed(Held::NotInteger(key.clone())), Code::NotAnInteger),
-            (failed(Held::Overflow(key.clone())), Code::Overflow),
-            (failed(Held::OutOfBounds(key.clone())), Code::OutOfBounds),
-            (failed(Held::NotANumber(key)), Code::Refused),
+            (failed(Held::Overflow(key.clone())), Code::OutOfRange),
+            (failed(Held::OutOfBounds(key.clone())), Code::OutOfRange),
+            (failed(Held::NotANumber(key)), Code::Rejected),
         ] {
             let message = error.to_string();
             assert_eq!(Failure::from(error), Failure { code, message });
@@ -382,16 +382,16 @@ mod tests {
     fn what_joining_says_names_its_kind() {
         for (error, code) in [
             (JoinError::Io(std::io::Error::other("why")), Code::Io),
-            (JoinError::Unreached, Code::Unanswered),
+            (JoinError::Unreached, Code::Unavailable),
             (
                 JoinError::NoNamespace("a".parse().unwrap()),
-                Code::NoNamespace,
+                Code::NamespaceNotFound,
             ),
             (
                 JoinError::Unanchored("a".parse().unwrap()),
-                Code::Unanchored,
+                Code::MissingCharter,
             ),
-            (JoinError::Aimless("a".into()), Code::Invalid),
+            (JoinError::Aimless("a".into()), Code::InvalidArgument),
         ] {
             assert_eq!(Failure::from(error).code, code, "{code:?}");
         }
