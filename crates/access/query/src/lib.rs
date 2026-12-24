@@ -18,8 +18,8 @@ pub use catalogs::{Catalogs, Error};
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
-    Answer, BadName, Catalog, Fault, Name, Named, Refused, Text, Unfit, Unindexed, Unnamed, Value,
-    numbered,
+    Answer, BadName, Catalog, Fault, Name, Named, Refused, Text, Undeclared, Unfit, Unindexed,
+    Unnamed, Value, numbered,
 };
 pub use queries::{Known, Queries};
 pub use statement::{Hop, Statement, Way};

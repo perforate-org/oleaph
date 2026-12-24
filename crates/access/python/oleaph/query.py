@@ -10,7 +10,13 @@ from typing import Any
 
 from ._frame import UNSIGNED, Reader, sized
 from ._shape import row_reader
-from ._value import QueryParameter, QueryValue, decode_value, encode_record, encode_value
+from ._value import (
+    QueryParameter,
+    QueryValue,
+    decode_value,
+    encode_record,
+    encode_value,
+)
 from .nodes import NodeId
 
 # The languages of queries, as `Text` of `oleaph-gql` numbers them.
