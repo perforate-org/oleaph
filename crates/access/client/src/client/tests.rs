@@ -26,7 +26,11 @@ use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
-fn peer(id: u8) -> Peer {
+/// Of the writes a client signs and hands to a committee.
+#[cfg(feature = "bft")]
+mod signed;
+
+pub(super) fn peer(id: u8) -> Peer {
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [id; 32]).verifying_key();
     Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
 }
@@ -211,8 +215,11 @@ enum Node {
     /// ingress settled at version 20 when asked after.
     #[cfg(feature = "bft")]
     Short,
-    /// It answers a call for a proof with these bytes, and every other
-    /// call with what the fixture's ledger holds at `a`.
+    /// It takes a request and never answers.
+    #[cfg(feature = "bft")]
+    Hangs,
+    /// It answers a call for a proof with these bytes, a begin at version
+    /// 4, and every other call with what the fixture's ledger holds at `a`.
     #[cfg(feature = "bft")]
     Proves(Vec<u8>),
 }
@@ -314,6 +321,8 @@ impl Reach for Nodes {
             (Node::Down, _) => Err(io::ErrorKind::NotConnected.into()),
             (Node::Loses, _) => Err(io::Error::other("lost")),
             #[cfg(feature = "bft")]
+            (Node::Hangs, Request::Shard(..)) => std::future::pending().await,
+            #[cfg(feature = "bft")]
             (_, Request::Shard(_, Call::Successions(_))) => self.sits(node),
             (_, Request::Map) => Ok(Reply::Map {
                 registry: self.registry.clone(),
@@ -365,7 +374,12 @@ impl Reach for Nodes {
                 Ok(Reply::Certified(proof))
             }
             #[cfg(feature = "bft")]
-            (Node::Proves(_), _) => Ok(Reply::Value(Some(b"3".to_vec()))),
+            (Node::Proves(_), Request::Shard(_, Call::Begin)) => Ok(Reply::Begun {
+                shard: ledger(),
+                at: Version::new(4),
+            }),
+            #[cfg(feature = "bft")]
+            (Node::Proves(_) | Node::Hangs, _) => Ok(Reply::Value(Some(b"3".to_vec()))),
             #[cfg(feature = "bft")]
             (Node::Settles(outcome) | Node::Mute(outcome) | Node::Busy(outcome), _) => {
                 Ok(Reply::Status(crate::Status::Applied(outcome)))
@@ -380,6 +394,8 @@ impl Reach for Nodes {
 struct Stopped {
     pauses: Mutex<u32>,
     moved: Mutex<u64>,
+    /// Waits longer than this last for good, if a test says so.
+    longest: Mutex<Option<Duration>>,
 }
 
 #[cfg(feature = "bft")]
@@ -404,13 +420,19 @@ impl Time for Stopped {
     }
 
     /// The stopped clock never moves: a future not done at once never
-    /// will be in time.
-    async fn within<F>(&self, _limit: Duration, future: F) -> Option<F::Output>
+    /// will be in time, or its wait never ends.
+    async fn within<F>(&self, limit: Duration, future: F) -> Option<F::Output>
     where
         F: Future + Send,
         F::Output: Send,
     {
-        future.now_or_never()
+        let mut future = Box::pin(future);
+        let done = future.as_mut().now_or_never();
+        let lasts = self.longest.lock().is_some_and(|longest| limit > longest);
+        if done.is_none() && lasts {
+            return Some(future.await);
+        }
+        done
     }
 }
 
@@ -1020,6 +1042,106 @@ fn a_committee_s_read_holds_once_f_plus_one_agree() {
 
 #[cfg(feature = "bft")]
 #[test]
+fn a_client_in_a_node_asks_that_node_first_and_the_next_after() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(value(1)))).collect();
+    let client = committee(&nodes).beside(NodeId::new(3));
+    assert_eq!(agreed(&client, read()), Some(value(1)));
+    assert_eq!(client.reach.calls(), unproved(3, &[3, 4]));
+    assert_eq!(agreed(&client, read()), Some(value(1)), "again");
+    let again = client.reach.calls().split_off(3);
+    assert_eq!(again, unproved(3, &[3, 4]), "though it proved nothing");
+    let elsewhere = committee(&nodes).beside(NodeId::new(5));
+    assert_eq!(agreed(&elsewhere, read()), Some(value(1)));
+    assert_eq!(elsewhere.reach.calls(), unproved(1, &[1, 2]), "no member");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_write_from_a_node_that_keeps_the_shard_goes_to_that_node() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(value(1)))).collect();
+    let client = committee(&nodes).beside(NodeId::new(3));
+    let _reply = agreed(&client, write());
+    assert_eq!(client.reach.calls(), [3]);
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_member_that_does_not_answer_soon_has_another_asked_beside_it() {
+    let client = committee(&[
+        (1, Node::Hangs),
+        (2, Node::says(value(1))),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
+    ]);
+    let asked = || {
+        let before = client.reach.calls().len();
+        assert_eq!(agreed(&client, read()), Some(value(1)));
+        client.reach.calls().split_off(before)
+    };
+    assert_eq!(asked(), unproved(1, &[1, 2, 3]), "one more");
+    client.time.move_on(Duration::from_secs(3));
+    assert_eq!(asked(), unproved(2, &[1, 2, 3]), "is it back?");
+    assert_eq!(asked(), unproved(3, &[2, 3]), "it went away");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_that_asks_a_quorum_whether_it_sits_waits_for_no_member_that_went_away() {
+    let client = committee(&[
+        (1, Node::says(value(1))),
+        (2, Node::Hangs),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
+    ]);
+    assert_eq!(agreed(&client, read()), Some(value(1)));
+    assert_eq!(client.reach.checked(), [1, 2, 3, 4], "the last beside it");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
+    let client = committee(&[
+        (1, Node::says(value(1))),
+        (2, Node::Hangs),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
+    ]);
+    *client.time.longest.lock() = Some(crate::signed::STATUS_PAUSE);
+    assert_eq!(agreed(&client, read()), Some(value(1)));
+    assert_eq!(client.reach.calls(), unproved(1, &[1, 2, 3]), "one more");
+    client.time.move_on(Duration::from_secs(3));
+    let is_away = |id| {
+        client
+            .absent
+            .all_away([&NodeId::new(id)], client.time.now())
+    };
+    assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::Proves(proof()))).collect();
+    let applied = |client: &Client<Nodes, Stopped>| ready(client.applied(ledger().id())).flatten();
+    let alone = committee(&nodes);
+    assert_eq!(applied(&alone), None, "in no node");
+    let client = alone.beside(NodeId::new(2));
+    let newest = Some((ledger(), Version::new(4)));
+    assert_eq!(applied(&client), newest);
+    assert_eq!(client.reach.calls(), [2, 2], "no one else is asked");
+    let wrote = |at| Reply::Applied(Outcome::Committed(Version::new(at)));
+    client.provers.lock().wrote(ledger().id(), &wrote(4));
+    assert_eq!(applied(&client), newest, "with this client's writes");
+    client.provers.lock().wrote(ledger().id(), &wrote(5));
+    assert_eq!(applied(&client), None, "without its last");
+    // The fixture's state was attested after 1,000 s.
+    let stale = committee(&nodes).beside(NodeId::new(2));
+    stale.time.move_on(Duration::from_secs(1_021));
+    assert_eq!(applied(&stale), None, "the others may be further on");
+}
+
+#[cfg(feature = "bft")]
+#[test]
 fn a_lying_member_is_outvoted() {
     let client = committee(&[
         (1, Node::says(value(6))),
@@ -1141,364 +1263,8 @@ fn a_proposal_goes_to_one_replica_of_a_committee() {
 }
 
 #[cfg(feature = "bft")]
-fn signing(nodes: &[(u8, Node)]) -> Client<Nodes, Stopped> {
-    let key = SigningKey::from_seed(Algorithm::MlDsa65, [9; 32]);
-    committee(nodes).signing(crate::Signer::key(key))
-}
-
-#[cfg(feature = "bft")]
 fn write() -> Call {
     Call::Propose(Command::Kv(WriteBatch::new().put("k", "v")))
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_signed_write_settles_once_f_plus_one_agree() {
-    let committed = Outcome::Committed(Version::new(5));
-    let client = signing(&[
-        (1, Node::Settles(committed.clone())),
-        (2, Node::Settles(committed.clone())),
-        (3, Node::Settles(committed.clone())),
-        (4, Node::Settles(committed.clone())),
-    ]);
-    assert_eq!(
-        agreed(&client, write()),
-        Some(Reply::Applied(committed)),
-        "applied"
-    );
-    assert_eq!(
-        client.reach.calls(),
-        [1, 2, 1, 2],
-        "handed to f + 1, then watched by f + 1"
-    );
-    let asked = client.reach.asked.lock().clone();
-    let submits: Vec<&Vec<u8>> = asked
-        .iter()
-        .filter_map(|(_, request)| {
-            if let Request::Shard(_, Call::Submit(order)) = request {
-                Some(order)
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(submits.len(), 1, "one hands it in");
-    let Ok(oleaph_bft::Order::Command(signed)) = oleaph_bft::Order::decode(submits[0]) else {
-        panic!("not a signed ingress");
-    };
-    let keys = oleaph_crypto::Trust::keys_only();
-    assert!(
-        signed
-            .verify(&ledger(), oleaph_bft::Time::new(0), &keys)
-            .is_ok(),
-        "signed for the shard written"
-    );
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn writes_take_turns_at_the_members_that_carry_them() {
-    let committed = Outcome::Committed(Version::new(5));
-    let client = signing(&[
-        (1, Node::Settles(committed.clone())),
-        (2, Node::Settles(committed.clone())),
-        (3, Node::Settles(committed.clone())),
-        (4, Node::Settles(committed)),
-    ]);
-    for _ in 0..4 {
-        assert!(agreed(&client, write()).is_some(), "applied");
-    }
-    let handed: Vec<u64> = client
-        .reach
-        .asked
-        .lock()
-        .iter()
-        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-        .map(|(id, _)| id.get())
-        .collect();
-    assert_eq!(
-        handed,
-        [1, 2, 3, 4],
-        "each write goes to one member, the next in turn"
-    );
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
-    let committed = Outcome::Committed(Version::new(5));
-    let client = signing(&[
-        (1, Node::Down),
-        (2, Node::Settles(committed.clone())),
-        (3, Node::Settles(committed.clone())),
-        (4, Node::Settles(committed)),
-    ]);
-    let handed = |of: &Client<Nodes, Stopped>| -> Vec<u64> {
-        of.reach
-            .asked
-            .lock()
-            .iter()
-            .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-            .map(|(id, _)| id.get())
-            .collect()
-    };
-    for _ in 0..4 {
-        assert!(agreed(&client, write()).is_some(), "applied");
-    }
-    assert_eq!(handed(&client), [1, 3, 2, 3, 4], "replaced on its turn");
-    client.time.move_on(Duration::from_secs(3));
-    client.reach.asked.lock().clear();
-    for _ in 0..8 {
-        assert!(agreed(&client, write()).is_some(), "applied");
-    }
-    assert_eq!(
-        handed(&client),
-        [1, 3, 2, 3, 4, 2, 2, 3, 4],
-        "asked once to see whether it is back, then passed over"
-    );
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn writes_that_come_together_are_signed_together() {
-    let client = signing(&[
-        (1, Node::Applies),
-        (2, Node::Applies),
-        (3, Node::Applies),
-        (4, Node::Applies),
-    ]);
-    let writes = (0..3).map(|_| client.call(ledger().id(), write()));
-    let told = ready(futures_util::future::join_all(writes)).unwrap();
-    let applied = |at| Some(Reply::Applied(Outcome::Committed(Version::new(at))));
-    assert_eq!(
-        told,
-        [applied(10), applied(11), applied(12)],
-        "each its own"
-    );
-    let asked = client.reach.asked.lock().clone();
-    let orders: Vec<oleaph_bft::Order> = asked
-        .iter()
-        .filter_map(|(_, request)| match request {
-            Request::Shard(_, Call::Submit(order)) => oleaph_bft::Order::decode(order).ok(),
-            Request::Map | Request::Shard(..) | Request::Judge(_) => None,
-        })
-        .collect();
-    // The members watching here never learn of what another member took,
-    // so the batch goes to one more once a watch ends unsettled.
-    assert_eq!(orders.len(), 2, "one member, then the next, take one batch");
-    assert_eq!(orders[0], orders[1], "the same batch");
-    let oleaph_bft::Order::Batch(batch) = &orders[0] else {
-        panic!("a batch: {orders:?}");
-    };
-    let keys = oleaph_crypto::Trust::keys_only();
-    assert_eq!(
-        batch
-            .clone()
-            .verified(&ledger(), oleaph_bft::Time::new(0), &keys)
-            .map(|ingresses| ingresses.len()),
-        Ok(3),
-        "signed together for the shard"
-    );
-    // More than a batch holds go in two.
-    let most = oleaph_bft::SignedBatch::MAX;
-    let many = (0..most + 2).map(|_| client.call(ledger().id(), write()));
-    let all = ready(futures_util::future::join_all(many)).unwrap();
-    assert!(all.iter().all(Option::is_some), "all applied: {all:?}");
-    assert_eq!(all.last(), Some(&applied(11)), "the second of two");
-    // Those that do not fit in a batch together go in more.
-    let long = || {
-        let value = vec![0; oleaph_bft::SignedBatch::ROOM];
-        Call::Propose(Command::Kv(WriteBatch::new().put("k", value)))
-    };
-    let longs = (0..3).map(|_| client.call(ledger().id(), long()));
-    let each = ready(futures_util::future::join_all(longs)).unwrap();
-    assert_eq!(each, [applied(10), applied(10), applied(10)], "each alone");
-    // One alone goes as a command.
-    let alone = ready(client.call(ledger().id(), write())).flatten();
-    assert_eq!(alone, applied(10), "applied");
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn statuses_that_do_not_match_the_batch_are_asked_after() {
-    let client = signing(&[
-        (1, Node::Short),
-        (2, Node::Short),
-        (3, Node::Short),
-        (4, Node::Short),
-    ]);
-    let writes = (0..3).map(|_| client.call(ledger().id(), write()));
-    let told = ready(futures_util::future::join_all(writes)).unwrap();
-    let asked = Some(Reply::Applied(Outcome::Committed(Version::new(20))));
-    assert_eq!(
-        told,
-        [asked.clone(), asked.clone(), asked],
-        "each asked after"
-    );
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_member_cannot_lie_about_a_write() {
-    let committed = Outcome::Committed(Version::new(5));
-    let forged = Reply::Status(crate::Status::Applied(Outcome::Committed(Version::new(9))));
-    let client = signing(&[
-        (1, Node::says(forged)),
-        (2, Node::Settles(committed.clone())),
-        (3, Node::Settles(committed.clone())),
-        (4, Node::Down),
-    ]);
-    assert_eq!(
-        agreed(&client, write()),
-        Some(Reply::Applied(committed)),
-        "outvoted"
-    );
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_write_the_committee_refuses_is_told_as_it_is() {
-    let failed = Reply::Failed("no".to_owned());
-    let client = signing(&[
-        (1, Node::says(failed.clone())),
-        (2, Node::says(failed.clone())),
-        (3, Node::says(failed.clone())),
-        (4, Node::Down),
-    ]);
-    assert_eq!(agreed(&client, write()), Some(failed), "failed");
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_write_that_stays_pending_gives_up() {
-    let pending = Node::says(Reply::Status(crate::Status::Pending));
-    let client = signing(&[
-        (1, pending.clone()),
-        (2, pending.clone()),
-        (3, pending.clone()),
-        (4, pending),
-    ]);
-    assert_eq!(agreed(&client, write()), None, "never settled");
-    assert_eq!(
-        u128::from(*client.time.pauses.lock()),
-        crate::signed::STATUS_POLLS,
-        "a pause after each watch that ended at once"
-    );
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_write_members_are_slow_to_settle_is_handed_to_no_more_of_them() {
-    let committed = Outcome::Committed(Version::new(5));
-    let client = signing(&[
-        (1, Node::Busy(committed.clone())),
-        (2, Node::Busy(committed.clone())),
-        (3, Node::Busy(committed.clone())),
-        (4, Node::Busy(committed.clone())),
-    ]);
-    assert_eq!(
-        agreed(&client, write()),
-        Some(Reply::Applied(committed)),
-        "watched until applied"
-    );
-    let handed = client
-        .reach
-        .asked
-        .lock()
-        .iter()
-        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-        .count();
-    assert_eq!(handed, 1, "one carries it, and no one else");
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_write_that_does_not_settle_goes_to_one_more_member_after_ever_longer() {
-    let client = signing(&[
-        (1, Node::Stalls),
-        (2, Node::Applies),
-        (3, Node::Applies),
-        (4, Node::Applies),
-    ]);
-    let applied = agreed(&client, write());
-    assert!(
-        matches!(applied, Some(Reply::Applied(_))),
-        "applied once two members it went to settle it: {applied:?}"
-    );
-    let handed: Vec<u64> = client
-        .reach
-        .asked
-        .lock()
-        .iter()
-        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-        .map(|(id, _)| id.get())
-        .collect();
-    assert_eq!(handed, [1, 2, 3], "one more member at a time");
-    assert_eq!(
-        *client.time.pauses.lock(),
-        4,
-        "a pause each round until the second member more"
-    );
-    let rounds: Vec<_> = (0..20)
-        .filter_map(|round| Some((round, super::handed_on(round)?)))
-        .collect();
-    assert_eq!(rounds, [(2, 1), (4, 2), (8, 3), (16, 4)]);
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_write_handed_in_unanswered_is_asked_after() {
-    let committed = Outcome::Committed(Version::new(5));
-    let client = signing(&[
-        (1, Node::Mute(committed.clone())),
-        (2, Node::Mute(committed.clone())),
-        (3, Node::Mute(committed.clone())),
-        (4, Node::Mute(committed.clone())),
-    ]);
-    assert_eq!(
-        agreed(&client, write()),
-        Some(Reply::Applied(committed)),
-        "applied"
-    );
-    assert_eq!(
-        *client.time.pauses.lock(),
-        0,
-        "watched at once, and told before any pause"
-    );
-    let watched = client.reach.asked.lock().iter().any(|(_, request)| {
-        matches!(
-            request,
-            Request::Shard(_, Call::Watch { within, .. }) if *within == crate::signed::WATCH
-        )
-    });
-    assert!(watched, "watched, not asked");
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_write_a_member_holds_no_replica_for_goes_to_the_next_at_once() {
-    let client = signing(&[
-        (1, Node::says(Reply::NoReplica)),
-        (2, Node::Applies),
-        (3, Node::Applies),
-        (4, Node::Applies),
-    ]);
-    let applied = agreed(&client, write());
-    assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
-    let handed: Vec<u64> = client
-        .reach
-        .asked
-        .lock()
-        .iter()
-        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-        .map(|(id, _)| id.get())
-        .collect();
-    assert_eq!(handed, [1, 3, 2], "the next at once, one more later");
-    assert_eq!(
-        *client.time.pauses.lock(),
-        2,
-        "no longer than had the first one held a replica"
-    );
 }
 
 /// A proof of what the fixture's ledger of [`ledger`] holds at `a`.
@@ -1819,35 +1585,6 @@ fn a_client_knows_how_each_namespace_is_searchable() {
         "known, and not declared"
     );
     assert_eq!(client.searchable(NamespaceId::new(77)), None, "unknown");
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_client_whose_writes_do_not_settle_hands_them_on_only_as_its_budget_lets_it() {
-    let client = signing(&[
-        (1, Node::Stalls),
-        (2, Node::Applies),
-        (3, Node::Applies),
-        (4, Node::Applies),
-    ]);
-    // A client whose writes have long not settled spent its budget.
-    while client.hands.spend() {}
-    let unsettled = agreed(&client, write());
-    assert_eq!(unsettled, None, "no member more takes it: {unsettled:?}");
-    let handed = client
-        .reach
-        .asked
-        .lock()
-        .iter()
-        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
-        .count();
-    assert_eq!(handed, 1, "the one it went to first");
-    // Writes that settle earn it hands again.
-    for _ in 0..10 {
-        client.hands.earn();
-    }
-    let applied = agreed(&client, write());
-    assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
 }
 
 #[test]

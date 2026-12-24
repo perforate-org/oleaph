@@ -256,7 +256,7 @@ impl<'a> Source<'a> {
             .locate(namespace, key)
             .ok_or(Unflushed::Unmapped(namespace))?;
         // The version read tells of all this client committed here.
-        caught_up_on(shards, shard).await;
+        caught_up_on(shards, shard, |_| true).await;
         let reading = match shards.call(shard, Call::Begin).await {
             Some(Reply::Begun { shard, at }) => match shard
                 .keys()

@@ -178,10 +178,7 @@ pub(super) fn letters(
 ) -> Vec<Letter> {
     let sent = kv.outbox().filter_map(|(id, sent)| {
         let call = Call::delivered(sent.outcall().message()?)?;
-        let turn = match answers::place(id, member, committee)? {
-            0 => Turn::Now,
-            _ => Turn::Later,
-        };
+        let turn = Turn::alone(answers::place(id, member, committee)?);
         is_away(&call, on).then_some(Letter {
             id,
             message: call.delivery()?.id(),

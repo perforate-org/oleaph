@@ -223,6 +223,16 @@ impl SignedRequest {
         Ok(self.chain.sender())
     }
 
+    /// The keys that speak for its caller, as their chain encodes in the
+    /// request: most of its bytes, and the same in all it signs for a while.
+    #[must_use]
+    pub fn keys(&self) -> Vec<u8> {
+        let mut keys = Vec::new();
+        // Writing to memory does not fail.
+        let _chain = self.chain.encode(&mut keys);
+        keys
+    }
+
     /// Appends `0` for none, or `1 | head | chain | signature`, the head as
     /// [`RequestHead::encode`] says.
     pub(crate) fn put(request: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
