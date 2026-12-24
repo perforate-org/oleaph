@@ -1372,6 +1372,10 @@ impl Ledger {
             Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
         };
         let installs = matches!(command, Command::Install(_));
+        // The rules let no request pass that its user did not sign.
+        if let Some(request) = command.call().and_then(Call::proof) {
+            self.callers.hear_user(&request.keys(), self.receipts.now());
+        }
         let whole = match self.apps.read(command, self.receipts.now()) {
             Ok(command) => command,
             Err(disallowed) => {

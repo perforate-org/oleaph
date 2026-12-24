@@ -3,111 +3,103 @@
 //!
 //! A chain is two kilobytes or more, as a key that stands against a
 //! quantum computer is, and a caller sends the same one with every order it
-//! signs. So the ledger keeps the chain of each writer whose signature it
-//! checked, and gives it the next number: every replica that applied the
-//! same heights gives the same one. A member handed an order by a client
-//! *abridges* it, if the ledger it holds then has the chain, and every
-//! replica makes it *whole* again as it applies the height that holds it.
-//! What the caller signed covers the ids of its ingresses, which name it,
-//! and not the chain, so an order made whole with a chain other than its
-//! own is a forgery like any other: a member gains nothing by a wrong
-//! number.
+//! signs, and an app's user with every request. So the ledger keeps the
+//! chain of each writer, and of each user, whose signature it checked, and
+//! gives it the next number: every replica that applied the same heights
+//! gives the same one. A member handed an order by a client *abridges* it,
+//! if the ledger it holds then has the chains in it, and every replica
+//! makes it *whole* again as it applies the height that holds it. What the
+//! caller signed covers its ingresses, users' requests and all, by their
+//! ids, which name the caller too. So an order made whole with a chain
+//! other than its own is a forgery like any other: a member gains nothing
+//! by a wrong number.
 //!
-//! The chains take [`ROOM`] at most. When a new one finds no room, those
-//! of callers the ledger has not heard from for [`IDLE`] go, the longest
-//! unheard first; while none is, the new one is not kept, and its orders
-//! travel whole. A member abridges an order only if its last ingress
-//! expires within [`IDLE`] of when the ledger heard from the caller: so
-//! as long as it may apply, wherever it comes to lie, the chain is there.
-//! A number is never given twice.
+//! Writers' chains and users' lie on two [`Shelf`]s, each with room and
+//! numbers of its own, since anyone can be a user: however many there are,
+//! they push no writer out. A member abridges an order only if its last
+//! ingress expires while the shelves are sure to keep the chains: so as
+//! long as it may apply, wherever it comes to lie, they are there.
 //!
-//! An abridged order encodes as tag 14, the number, `u64`, the tag of the
-//! order, a command's or a batch's, and what follows the chain in it.
+//! An abridged order encodes as tag 14, the count of the chains left out,
+//! `u32`, for each the place in the rest where it belongs, `u32`, and its
+//! number, `u64`, and then the rest: the order without them. The chain
+//! right after the order's tag is its caller's, and any other a user's.
+//! Each place is [`APART`] or more behind the one before, as signatures
+//! come between, and a user's chain is short ([`USERS_LONGEST`]), so that
+//! a few bytes of a member that lies do not grow to many.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::sync::Arc;
-use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_storage::SignedRequest;
 
-use super::{BATCH, COMMAND, Order};
+use self::shelf::{Number, Shelf};
+use super::Order;
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
+
+mod shelf;
 
 /// The tag of an abridged order.
 const ABRIDGED: u8 = 14;
 
-/// How many bytes of chains are kept at most: 4 MiB.
-const ROOM: usize = 4_194_304;
+/// Where an order's own chain is: right after its tag.
+const OWN: usize = 1;
 
-/// How long after the ledger last heard from a caller its chain is sure to
-/// be kept: many times longer than an ingress may wait to apply.
-const IDLE: Duration = Duration::from_secs(900);
+/// How far apart the places of two chains in an order are at least, without
+/// the chains.
+const APART: usize = 64;
 
-/// How far what is written down of when a caller was last heard from may
-/// lag behind: it is not written down anew with every order.
-const LAG: Duration = Duration::from_secs(60);
+/// How many bytes writers' chains take at most: 4 MiB, two thousand of a
+/// key each.
+const WRITERS: usize = 4_194_304;
 
-/// How many bytes of chains go in one chunk of a checkpoint, unless one is
-/// longer: 256 KiB.
-const CHUNK: usize = 262_144;
+/// How many bytes users' chains take at most: 16 MiB, eight thousand of a
+/// key each.
+const USERS: usize = 16_777_216;
 
-/// The number of a caller's chain: one more than the last given before.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Number(u64);
+/// The longest chain of a user that is kept: a key that lets another speak
+/// for it, or a key alone.
+const USERS_LONGEST: usize = 8_192;
 
-/// What names a chain: its hash.
-type Name = [u8; 32];
-
-/// A chain, and when the ledger last heard from the caller, by its clock.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Caller {
-    chain: Arc<[u8]>,
-    heard: Time,
-}
-
-/// The chains a ledger keeps. A copy is as cheap as a pointer, and stays as
-/// it was.
+/// The chains a ledger keeps. A copy is as cheap as a few pointers, and
+/// stays as it was.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Callers {
-    known: Arc<BTreeMap<Number, Caller>>,
-    numbers: Arc<BTreeMap<Name, Number>>,
-    /// The number the next one gets.
-    next: Number,
-    /// How many bytes the chains take.
-    taken: usize,
+    writers: Shelf<WRITERS>,
+    users: Shelf<USERS>,
 }
 
 /// An order names a caller that is not kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unknown;
 
+impl From<DecodeError> for Unknown {
+    /// An order abridged in no way there is names no one either.
+    fn from(_: DecodeError) -> Self {
+        Self
+    }
+}
+
 impl Callers {
-    /// Learns that the caller of `chain`, as it encodes, spoke at `now`.
+    /// Learns that the writer of `chain`, as it encodes, sent an order that
+    /// it signed at `now`.
     pub(crate) fn hear(&mut self, chain: &[u8], now: Time) {
-        let name = *blake3::hash(chain).as_bytes();
-        if let Some(number) = self.numbers.get(&name).copied() {
-            let known = self.known.get(&number);
-            if known.is_some_and(|caller| caller.heard.after(LAG) < now)
-                && let Some(caller) = Arc::make_mut(&mut self.known).get_mut(&number)
-            {
-                caller.heard = now;
-            }
-            return;
-        }
-        if let Some(gone) = self.leaving(chain.len(), now) {
-            for number in gone {
-                self.forget(number);
-            }
-            self.add(name, chain.into(), now);
+        self.writers.hear(chain, now);
+    }
+
+    /// Learns that the user of `chain`, as it encodes, made a request that it
+    /// signed, which a writer sent at `now`.
+    pub(crate) fn hear_user(&mut self, chain: &[u8], now: Time) {
+        if chain.len() <= USERS_LONGEST {
+            self.users.hear(chain, now);
         }
     }
 
     /// `bytes`, the order `order` as it encodes, with a number in place of
-    /// its caller's chain, if it carries one alone and every replica will
-    /// know it by that for as long as the order may apply.
+    /// each chain it carries that every replica will know by it for as long
+    /// as the order may apply.
     pub(crate) fn abridged(&self, order: &Order, bytes: Vec<u8>) -> Vec<u8> {
         let speaker = if let Order::Command(signed) = order {
             Some((signed.chain(), signed.expiry()))
@@ -116,21 +108,21 @@ impl Callers {
         } else {
             None
         };
-        speaker
-            .and_then(|(chain, expiry)| self.abridge(&bytes, &chain, expiry))
-            .unwrap_or(bytes)
-    }
-
-    /// `order`, which carries `chain` right after its tag, with the number
-    /// of the chain in place of it, for the ingresses in it to apply until
-    /// `expiry`: `None` when the chain is not sure to be kept so long.
-    fn abridge(&self, order: &[u8], chain: &[u8], expiry: Time) -> Option<Vec<u8>> {
-        let (&tag, body) = order.split_first()?;
-        let rest = body.strip_prefix(chain)?;
-        let number = self.numbers.get(blake3::hash(chain).as_bytes())?;
-        let caller = self.known.get(number)?;
-        (caller.heard.after(IDLE) >= expiry)
-            .then(|| [&[ABRIDGED], &number.0.to_le_bytes()[..], &[tag], rest].concat())
+        let Some((chain, expiry)) = speaker else {
+            return bytes;
+        };
+        let mut short = Abridging::new(&bytes);
+        if let Some(number) = self.writers.lasting(&chain, expiry) {
+            short.leave_out(&chain, number);
+        }
+        for request in order.requests() {
+            let user = request.proof().map(SignedRequest::keys);
+            let user = user.unwrap_or_default();
+            if let Some(number) = self.users.lasting(&user, expiry) {
+                short.leave_out(&user, number);
+            }
+        }
+        short.finish().unwrap_or(bytes)
     }
 
     /// The order of the bytes `order`, whole: as it is, if it was not
@@ -143,40 +135,47 @@ impl Callers {
         let Some((&ABRIDGED, body)) = order.split_first() else {
             return Ok(Cow::Borrowed(order));
         };
-        let (number, body) = body.split_first_chunk().ok_or(Unknown)?;
-        let (tag, rest) = body.split_first().ok_or(Unknown)?;
-        let caller = self.known.get(&Number(u64::from_le_bytes(*number)));
-        let caller = caller.ok_or(Unknown)?;
-        match *tag {
-            COMMAND | BATCH => Ok(Cow::Owned([&[*tag], &*caller.chain, rest].concat())),
-            _ => Err(Unknown),
+        let mut reader = Reader::new(body);
+        let mut chains = Vec::new();
+        // Where the next chain may be, at the soonest.
+        let mut soonest = OWN;
+        for _ in 0..read_count(&mut reader)? {
+            let at = usize::try_from(reader.read::<u32>()?).map_err(|_| Unknown)?;
+            let number = Number::read(&mut reader)?;
+            if at < soonest {
+                return Err(Unknown);
+            }
+            soonest = at.saturating_add(APART);
+            let chain = if at == OWN {
+                self.writers.chain(number)
+            } else {
+                self.users.chain(number)
+            };
+            chains.push((at, chain.ok_or(Unknown)?));
         }
+        let mut rest = reader.take(reader.remaining())?;
+        let mut whole = Vec::new();
+        let mut passed = 0_usize;
+        for (at, chain) in chains {
+            let gap = at.saturating_sub(passed);
+            let (before, after) = rest.split_at_checked(gap).ok_or(Unknown)?;
+            whole.extend_from_slice(before);
+            whole.extend_from_slice(chain);
+            (rest, passed) = (after, at);
+        }
+        whole.extend_from_slice(rest);
+        Ok(Cow::Owned(whole))
     }
 
-    /// Writes the next number, `u64`, the count of callers, `u32`, and each
-    /// one's number, `u64`, and when it was last heard from, `u64`, to
-    /// `out`, and returns the chunks that hold their chains, one after
-    /// another in the same order, each with its length, `u32`.
+    /// Writes the writers' shelf and the users' to `out`, and returns the
+    /// chunks that hold their chains, as [`Shelf::encode`] says.
     ///
     /// # Errors
     ///
     /// When `out` fails.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<Vec<Vec<u8>>> {
-        out.write_all(&self.next.0.to_le_bytes())?;
-        put_count(&mut &mut *out, self.known.len())?;
-        let mut chunks: Vec<Vec<u8>> = Vec::new();
-        for (number, caller) in &*self.known {
-            out.write_all(&number.0.to_le_bytes())?;
-            out.write_all(&caller.heard.get().to_le_bytes())?;
-            match chunks.last_mut() {
-                Some(chunk) if chunk.len() < CHUNK => put_bytes(chunk, &caller.chain)?,
-                _ => {
-                    let mut chunk = Vec::new();
-                    put_bytes(&mut chunk, &caller.chain)?;
-                    chunks.push(chunk);
-                }
-            }
-        }
+        let mut chunks = self.writers.encode(out)?;
+        chunks.extend(self.users.encode(out)?);
         Ok(chunks)
     }
 
@@ -189,72 +188,62 @@ impl Callers {
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'a [u8]>,
     ) -> Result<Self, DecodeError> {
-        let next = Number(reader.read()?);
-        let mut read = Self::default();
-        let mut chunk = Reader::new(&[]);
-        for _ in 0..read_count(reader)? {
-            let number = Number(reader.read()?);
-            let heard = Time::new(reader.read()?);
-            if number < read.next || number >= next {
-                return Err(DecodeError::Invalid);
-            }
-            if chunk.remaining() == 0 {
-                chunk = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
-            }
-            let chain: Arc<[u8]> = chunk.bytes()?.into();
-            read.next = number;
-            read.add(*blake3::hash(&chain).as_bytes(), chain, heard);
-        }
-        chunk.finish()?;
-        read.next = next;
-        Ok(read)
+        Ok(Self {
+            writers: Shelf::decode(reader, chunks)?,
+            users: Shelf::decode(reader, chunks)?,
+        })
     }
+}
 
-    /// Those that are to go, at `now`, for a chain of `len` bytes to have
-    /// room, the longest unheard first: `None` when it would have none.
-    fn leaving(&self, len: usize, now: Time) -> Option<Vec<Number>> {
-        let after = self.taken.checked_add(len)?;
-        let mut over = after.saturating_sub(ROOM);
-        if over == 0 {
-            return Some(Vec::new());
-        }
-        let idle = self.known.iter();
-        let mut idle: Vec<(Time, Number, usize)> = idle
-            .filter(|(_, caller)| caller.heard.after(IDLE) < now)
-            .map(|(number, caller)| (caller.heard, *number, caller.chain.len()))
-            .collect();
-        idle.sort_unstable();
-        let mut gone = Vec::new();
-        for (_, number, freed) in idle {
-            gone.push(number);
-            over = over.saturating_sub(freed);
-            if over == 0 {
-                return Some(gone);
-            }
-        }
-        None
-    }
+/// An order as chains are left out of it, first to last.
+struct Abridging<'a> {
+    /// What follows the last chain left out.
+    left: &'a [u8],
+    /// What came before it, without the chains.
+    rest: Vec<u8>,
+    /// The places of the chains in `rest`, and their numbers.
+    places: Vec<(u32, Number)>,
+}
 
-    fn forget(&mut self, number: Number) {
-        if let Some(caller) = Arc::make_mut(&mut self.known).remove(&number) {
-            let _number =
-                Arc::make_mut(&mut self.numbers).remove(blake3::hash(&caller.chain).as_bytes());
-            self.taken = self.taken.saturating_sub(caller.chain.len());
+impl<'a> Abridging<'a> {
+    const fn new(order: &'a [u8]) -> Self {
+        Self {
+            left: order,
+            rest: Vec::new(),
+            places: Vec::new(),
         }
     }
 
-    /// Adds `chain`, called `name` and heard from at `heard`, under the next
-    /// number.
-    fn add(&mut self, name: Name, chain: Arc<[u8]>, heard: Time) {
-        // There are more numbers than a shard applies orders in any
-        // lifetime of the universe.
-        let Some(next) = self.next.0.checked_add(1) else {
+    /// Leaves out the next `chain` there is, with `number` for it, unless
+    /// it comes sooner than one may.
+    fn leave_out(&mut self, chain: &[u8], number: Number) {
+        let mut windows = self.left.windows(chain.len().max(1));
+        let Some(gap) = windows.position(|window| window == chain) else {
             return;
         };
-        self.taken = self.taken.saturating_add(chain.len());
-        let _none = Arc::make_mut(&mut self.numbers).insert(name, self.next);
-        let _new = Arc::make_mut(&mut self.known).insert(self.next, Caller { chain, heard });
-        self.next = Number(next);
+        let (before, from) = self.left.split_at(gap);
+        let Ok(at) = u32::try_from(self.rest.len().saturating_add(gap)) else {
+            return;
+        };
+        if !self.places.is_empty() && gap < APART {
+            return;
+        }
+        self.places.push((at, number));
+        self.rest.extend_from_slice(before);
+        self.left = from.strip_prefix(chain).unwrap_or(from);
+    }
+
+    /// The abridged order, if anything was left out.
+    fn finish(self) -> Option<Vec<u8>> {
+        let mut out = vec![ABRIDGED];
+        put_count(&mut out, self.places.len()).ok()?;
+        for (at, number) in &self.places {
+            out.extend_from_slice(&at.to_le_bytes());
+            number.put(&mut out);
+        }
+        out.extend_from_slice(&self.rest);
+        out.extend_from_slice(self.left);
+        (!self.places.is_empty()).then_some(out)
     }
 }
 
