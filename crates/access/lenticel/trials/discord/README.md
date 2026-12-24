@@ -39,9 +39,9 @@ At the real Discord on 2026-12-24: three nodes and three workers on one Mac, deb
 
 Takeover is from the strike until the bot of the next worker is ready.
 
-A network that splits was tried at a simulated Discord on the same day: three network namespaces of one
-Linux machine, each with a node and a worker, and `iptables` that dropped every packet of the machine
-that ran the bot for 12 s. The worker there goes on running, which a killed one does not.
+A network that splits was tried at a simulated Discord on the same day: three network namespaces of
+one Linux machine, each with a node and a worker, and `iptables` that dropped every packet of the
+machine that ran the bot for 12 s. The worker there goes on running, which a killed one does not.
 
 | Cut off from | Handled once | Bot's own counts | Cuts | Takeover, median (range) |
 | --- | --- | --- | --- | --- |
