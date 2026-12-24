@@ -13,12 +13,12 @@ from enum import IntEnum
 from struct import Struct
 from typing import Any, cast
 
-from . import chrono
+from . import temporal
 from ._frame import BYTE, UNSIGNED, Reader, sized
-from .chrono import Chrono, PythonChrono
 from .errors import InternalError
+from .temporal import PythonTemporal, Temporal
 
-type Queried = (
+type QueryValue = (
     None
     | bool
     | int
@@ -26,13 +26,13 @@ type Queried = (
     | str
     | bytes
     | Decimal
-    | Chrono
-    | list[Queried]
-    | dict[str, Queried]
+    | Temporal
+    | list[QueryValue]
+    | dict[str, QueryValue]
 )
-"""A value in the answer to a query: a list, or a record as a ``dict``, holds more."""
+"""A value in the result of a query: a list, or a record as a ``dict``, holds more."""
 
-type Parameter = (
+type QueryParameter = (
     None
     | bool
     | int
@@ -40,10 +40,10 @@ type Parameter = (
     | str
     | bytes
     | Decimal
-    | Chrono
-    | PythonChrono
-    | Sequence[Parameter]
-    | Mapping[str, Parameter]
+    | Temporal
+    | PythonTemporal
+    | Sequence[QueryParameter]
+    | Mapping[str, QueryParameter]
 )
 """A value to give a query: an integer has up to 256 bits, and a ``Mapping``
 is a record.
@@ -113,15 +113,15 @@ _WIDE = {
 each has, and whether it has a sign.
 """
 
-_CHRONO: dict[type[Any], tuple[_Tag, Struct]] = {
-    chrono.Date: (_Tag.DATE, Struct("<i")),
-    chrono.Time: (_Tag.TIME, Struct("<Q")),
-    chrono.LocalTime: (_Tag.LOCAL_TIME, Struct("<Q")),
-    chrono.DateTime: (_Tag.DATETIME, Struct("<qI")),
-    chrono.LocalDateTime: (_Tag.LOCAL_DATETIME, Struct("<qI")),
-    chrono.ZonedDateTime: (_Tag.ZONED_DATETIME, Struct("<qIi")),
-    chrono.ZonedTime: (_Tag.ZONED_TIME, Struct("<Qi")),
-    chrono.Duration: (_Tag.DURATION, Struct("<iq")),
+_TEMPORAL: dict[type[Any], tuple[_Tag, Struct]] = {
+    temporal.Date: (_Tag.DATE, Struct("<i")),
+    temporal.Time: (_Tag.TIME, Struct("<Q")),
+    temporal.LocalTime: (_Tag.LOCAL_TIME, Struct("<Q")),
+    temporal.DateTime: (_Tag.DATETIME, Struct("<qI")),
+    temporal.LocalDateTime: (_Tag.LOCAL_DATETIME, Struct("<qI")),
+    temporal.ZonedDateTime: (_Tag.ZONED_DATETIME, Struct("<qIi")),
+    temporal.ZonedTime: (_Tag.ZONED_TIME, Struct("<Qi")),
+    temporal.Duration: (_Tag.DURATION, Struct("<iq")),
 }
 """How the fields of each date and time lie, in their order."""
 
@@ -131,7 +131,7 @@ _SCALE_SHIFT = 16
 _MOST_SCALE = 28
 
 
-def encode_value(value: Parameter) -> bytes:
+def encode_value(value: QueryParameter) -> bytes:
     """``value``, after its tag."""
     match value:
         case None:
@@ -149,17 +149,17 @@ def encode_value(value: Parameter) -> bytes:
         case Decimal():
             return _encode_decimal(value)
         case datetime.date() | datetime.time() | datetime.timedelta():
-            return _encode_chrono(chrono.of(value))
+            return _encode_temporal(temporal.of(value))
         case Mapping():
             return encode_record(value)
         case Sequence():
             each = b"".join([encode_value(one) for one in value])
             return _counted(_Tag.LIST, len(value)) + each
         case _:
-            return _encode_chrono(value)
+            return _encode_temporal(value)
 
 
-def encode_record(fields: Mapping[str, Parameter]) -> bytes:
+def encode_record(fields: Mapping[str, QueryParameter]) -> bytes:
     """A record of ``fields``."""
     each = [
         sized(name.encode()) + encode_value(value) for name, value in fields.items()
@@ -192,8 +192,8 @@ def _encode_decimal(value: Decimal) -> bytes:
     return BYTE.pack(_Tag.DECIMAL) + _DECIMAL.pack(flags, units.to_bytes(12, "little"))
 
 
-def _encode_chrono(value: object) -> bytes:
-    kind = _CHRONO.get(type(value))
+def _encode_temporal(value: object) -> bytes:
+    kind = _TEMPORAL.get(type(value))
     if kind is None:
         raise TypeError(f"a query takes no {type(value).__name__}")
     tag, layout = kind
@@ -203,7 +203,7 @@ def _encode_chrono(value: object) -> bytes:
         raise OverflowError(f"{value} is out of range") from error
 
 
-def decode_value(read: Reader) -> Queried:
+def decode_value(read: Reader) -> QueryValue:
     """The value ``read`` is at."""
     tag = read.one(BYTE)
     decode = _DECODE.get(tag)
@@ -220,7 +220,7 @@ def _decode_decimal(read: Reader) -> Decimal:
     return Decimal((flags >> 31, digits, -scale))
 
 
-def _decode_record(read: Reader) -> dict[str, Queried]:
+def _decode_record(read: Reader) -> dict[str, QueryValue]:
     count = read.one(UNSIGNED)
     return {read.text(): decode_value(read) for _ in range(count)}
 
@@ -233,11 +233,11 @@ def _decode_number(layout: Struct) -> Callable[[Reader], int | float]:
     return lambda read: read.one(layout)
 
 
-def _decode_chrono(kind: type[Any], layout: Struct) -> Callable[[Reader], Chrono]:
+def _decode_temporal(kind: type[Any], layout: Struct) -> Callable[[Reader], Temporal]:
     return lambda read: kind(*read.all(layout))
 
 
-_DECODE: dict[int, Callable[[Reader], Queried]] = {
+_DECODE: dict[int, Callable[[Reader], QueryValue]] = {
     _Tag.NULL: lambda _: None,
     _Tag.BOOL: lambda read: read.one(BYTE) != 0,
     _Tag.DECIMAL: _decode_decimal,
@@ -247,5 +247,7 @@ _DECODE: dict[int, Callable[[Reader], Queried]] = {
     _Tag.RECORD: _decode_record,
     **{tag: _decode_wide(size, signed=signed) for tag, (size, signed) in _WIDE.items()},
     **{tag: _decode_number(layout) for tag, layout in _NUMBERS.items()},
-    **{tag: _decode_chrono(kind, layout) for kind, (tag, layout) in _CHRONO.items()},
+    **{
+        tag: _decode_temporal(kind, layout) for kind, (tag, layout) in _TEMPORAL.items()
+    },
 }

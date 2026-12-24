@@ -91,14 +91,14 @@ await graph.name_label(FOLLOWS, "FOLLOWS")
 query = (
     "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n"
 )
-answer = await db.gql(query, a=alice)
-answer.columns  # ("b", "n")
-answer.into(Followed)  # [Followed(b=Node(id=bob, ...), n=1)]
+result = await db.gql(query, a=alice)
+result.rows  # [{"b": {"id": bob, ...}, "n": 1}]
+result.into(Followed)  # [Followed(b=Node(id=bob, ...), n=1)]
 ```
 
-`answer.rows` holds the values as they came. `answer.into` makes each row a
+`result.rows` holds the values as they came. `result.into` makes each row a
 dataclass, and checks every value against the type of its field. Dates and
-times come to the nanosecond, as `oleaph.chrono` has them, and `into` gives
+times come to the nanosecond, as `oleaph.temporal` has them, and `into` gives
 `datetime`'s where a field asks for one.
 
 Queries change the graph too, each making all of its changes or none:

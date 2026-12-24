@@ -9,8 +9,8 @@ import { Calls } from "./calls.ts";
 import { answered, OleaphError, returned } from "./error.ts";
 import { type Reader, Writer } from "./frame.ts";
 import { Graph } from "./graph.ts";
-import { type Answer, putQuery, readAnswer } from "./query.ts";
-import type { Parameter } from "./query/value.ts";
+import { putQuery, type QueryResult, readResult } from "./query.ts";
+import type { QueryParameter } from "./query/value.ts";
 
 /** How to join a cluster. */
 export type ConnectOptions = {
@@ -112,8 +112,8 @@ export class Namespace {
    *
    * ```ts
    * const query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name";
-   * const answer = await db.gql(query, { age: 30 });
-   * answer.as({ name: types.text }); // [{ name: "Alice" }, ...]
+   * const { rows } = await db.gql(query, { age: 30 });
+   * rows; // [{ name: "Alice" }, ...]
    * ```
    *
    * It sees the graph as of one moment, whichever shards hold it. One that
@@ -123,9 +123,9 @@ export class Namespace {
    * supported fails as `"invalid-argument"`, and one that fails over the
    * values it finds as `"query-failed"`.
    */
-  async gql(query: string, parameters: Readonly<Record<string, Parameter>> = {}): Promise<Answer> {
+  async gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): Promise<QueryResult> {
     const { frame } = putQuery(query, parameters);
-    return readAnswer(await this.#read((id) => this.#native.gql(id, frame)));
+    return readResult(await this.#read((id) => this.#native.gql(id, frame)));
   }
 
   /** The value `key` of `map` holds, or `undefined` if it holds none. */

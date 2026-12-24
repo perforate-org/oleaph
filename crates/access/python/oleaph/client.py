@@ -16,12 +16,12 @@ from typing import Any, Unpack, cast
 
 from . import _native
 from ._frame import LONG, Reader, sized
-from ._value import Parameter
+from ._value import QueryParameter
 from .batch import Batch
 from .errors import ConflictError
 from .graph import Graph
 from .maps import Bounds, Map
-from .query import Answer, decode_answer, encode_query
+from .query import QueryResult, decode_result, encode_query
 
 _TRIES = 96
 _FIRST_PAUSE = 0.001
@@ -134,14 +134,14 @@ class Namespace:
         """The namespace's graph."""
         return Graph(self._inner)
 
-    async def gql(self, query: str, /, **parameters: Parameter) -> Answer:
+    async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
         """What the namespace's graph answers ``query``, in GQL (ISO/IEC 39075).
 
         The query's parameters ``$name`` are the values of ``parameters``::
 
             query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name"
-            answer = await db.gql(query, age=30)
-            answer.rows  # [("Alice",), ...]
+            result = await db.gql(query, age=30)
+            result.rows  # [{"name": "Alice"}, ...]
 
         It sees the graph as of one moment, whichever shards hold it. One that
         changes the graph makes all its changes at one moment, or none. Give
@@ -151,7 +151,7 @@ class Namespace:
         ``QueryFailedError``.
         """
         asked = encode_query(query, parameters)
-        return decode_answer(Reader(await self._inner.gql(asked)))
+        return decode_result(Reader(await self._inner.gql(asked)))
 
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""

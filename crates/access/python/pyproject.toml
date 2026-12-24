@@ -67,7 +67,7 @@ ignore = [
 max-complexity = 12
 
 [tool.ruff.lint.per-file-ignores]
-"oleaph/chrono.py" = [
+"oleaph/temporal.py" = [
     "D102",   # each has the same `of` and `to_python`
     "DTZ001", # what a clock shows has no zone
 ]

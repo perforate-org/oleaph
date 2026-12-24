@@ -4,7 +4,7 @@ It reads and writes in as few round trips as each operation allows. See
 :func:`connect`.
 """
 
-from . import chrono, errors, fixed, nodes, t
+from . import errors, fixed, nodes, t, temporal
 from .batch import Batch
 from .client import Cluster, Namespace, client_key, connect
 from .errors import DecodeError, OleaphError
@@ -12,10 +12,9 @@ from .graph import Graph, Snapshot
 from .labels import Direction, EdgeLabel, NodeLabel, Property, Step
 from .maps import Bounds, Map
 from .nodes import NodeId
-from .query import Answer, Edge, Node, Path
+from .query import Edge, Node, Path, QueryResult
 
 __all__ = [
-    "Answer",
     "Batch",
     "Bounds",
     "Cluster",
@@ -32,13 +31,14 @@ __all__ = [
     "OleaphError",
     "Path",
     "Property",
+    "QueryResult",
     "Snapshot",
     "Step",
-    "chrono",
     "client_key",
     "connect",
     "errors",
     "fixed",
     "nodes",
     "t",
+    "temporal",
 ]

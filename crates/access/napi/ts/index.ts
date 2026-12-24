@@ -10,7 +10,7 @@
  * edges between them. {@link Namespace.gql} asks it queries.
  */
 
-export { DecodeError, defineMap, fixed, NodeId, t, TypedMap, wholeMap } from "@oleaph/data";
+export { DecodeError, defineMap, fixed, NodeId, TypedMap, wholeMap } from "@oleaph/data";
 export type { Bounds, DataType, Fixed, KeyPartType, KeyType, ValueType } from "@oleaph/data";
 export { Batch, type SumLimits } from "./batch.ts";
 export { clientKey, Cluster, connect, Namespace, type ConnectOptions } from "./client.ts";
@@ -18,9 +18,9 @@ export { OleaphError, type ErrorCode } from "./error.ts";
 export { Graph, Snapshot } from "./graph.ts";
 export { EdgeLabel, NodeLabel, Property, type Step } from "./graph/label.ts";
 export type { Direction } from "./graph/wire.ts";
-export { Answer } from "./query.ts";
-export { Chrono, type ChronoParts } from "./query/chrono.ts";
+export { QueryResult } from "./query.ts";
+export { TemporalValue, type TemporalParts } from "./query/temporal.ts";
 export { Decimal } from "./query/decimal.ts";
-export * as types from "./query/types.ts";
-export type { Edge, Node, Path, Row, Shape, Type } from "./query/types.ts";
-export type { Parameter, Queried } from "./query/value.ts";
+export type { QueryParameter, QueryValue } from "./query/value.ts";
+export * as t from "./t.ts";
+export type { ColumnType, Edge, Node, Path, Row, Shape } from "./t.ts";

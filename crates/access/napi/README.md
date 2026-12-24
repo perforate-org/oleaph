@@ -68,20 +68,20 @@ the key of a map: what a program keeps about its nodes.
 Queries in GQL ask the graph by names, so its labels are given some first:
 
 ```ts
-import { types } from "@oleaph/client";
-
 await graph.nameLabel(PERSON, "Person");
 await graph.nameLabel(FOLLOWS, "FOLLOWS");
 
 const query = "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n";
-const answer = await db.gql(query, { a: alice });
-answer.columns; // ["b", "n"]
-answer.as({ b: types.node, n: types.number }); // [{ b: { id: bob, ... }, n: 1 }]
+const result = await db.gql(query, { a: alice });
+result.rows; // [{ b: { id: bob, ... }, n: 1n }]
+result.as({ b: t.node, n: t.number }); // [{ b: { id: bob, ... }, n: 1 }]
 ```
 
-`answer.rows` holds the values as they came: an integer of 64 bits is a
-bigint, so none is rounded. `answer.as` checks each against the type it is
-given.
+`result.rows` holds the values as they came: an integer of 64 bits is a
+bigint, so none is rounded. `result.as` checks each against the type it is
+given, and types the rows so. A date, a time or a duration is a
+`TemporalValue`, whose text is ISO 8601's for `Temporal` to read; `t.date`
+makes a `Date` of a date or a datetime.
 
 Queries change the graph too, each making all of its changes or none:
 

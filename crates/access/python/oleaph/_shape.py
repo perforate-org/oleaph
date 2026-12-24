@@ -1,4 +1,4 @@
-"""Values of a query's answer, read as the types a program says they are."""
+"""Values of a query's result, read as the types a program says they are."""
 
 import keyword
 from collections.abc import Callable, Mapping
@@ -16,15 +16,15 @@ from typing import (
     get_type_hints,
 )
 
-from . import chrono
+from . import temporal
 from .errors import TypeMismatchError
 
 type Read[T] = Callable[[Any], T]
 """Gives a value the type it is expected to have, or fails as ``TypeMismatchError``."""
 
 _PLAIN = (bool, bytes, str, list, dict, Decimal, NoneType)
-_CHRONO = (*get_args(chrono.Chrono.__value__),)
-_PYTHON_CHRONO = (*get_args(chrono.PythonChrono.__value__),)
+_TEMPORAL = (*get_args(temporal.Temporal.__value__),)
+_PYTHON_TEMPORAL = (*get_args(temporal.PythonTemporal.__value__),)
 
 
 def row_reader[R](row: type[R]) -> Read[R]:
@@ -48,9 +48,9 @@ def _reader(kind: Any) -> Read[Any]:
         return generic(*get_args(kind))
     if kind in _NUMBERS:
         return _NUMBERS[kind]
-    if kind in _PYTHON_CHRONO:
-        return _python_chrono(kind)
-    if kind in _PLAIN or kind in _CHRONO:
+    if kind in _PYTHON_TEMPORAL:
+        return _python_temporal(kind)
+    if kind in _PLAIN or kind in _TEMPORAL:
         return _instance(kind)
     if isinstance(kind, type) and is_dataclass(kind):
         return _record(kind)
@@ -90,9 +90,9 @@ def _float(value: Any) -> float:
     return near
 
 
-def _python_chrono(kind: type[Any]) -> Read[Any]:
+def _python_temporal(kind: type[Any]) -> Read[Any]:
     def read(value: Any) -> Any:
-        if not isinstance(value, _CHRONO):
+        if not isinstance(value, _TEMPORAL):
             raise _mistyped(value, f"a {kind.__name__}")
         try:
             found = value.to_python()
