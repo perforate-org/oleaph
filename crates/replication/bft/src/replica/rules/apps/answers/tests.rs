@@ -1,5 +1,6 @@
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
+use oleaph_shard::ShardState;
 use oleaph_storage::{
     Call, Command, Deadline, OutcallId, Outcalled, Response, Unanswered, Version,
 };
@@ -196,8 +197,8 @@ fn a_ledger_resumes_with_the_answers_it_was_given() {
     let (mut ledger, id) = asking();
     let first = answered(&mut ledger, 1, (1, 1), &ok(id, "42"));
     assert_eq!(first, Settled::Answered);
-    let mut resumed = Ledger::new(ledger.state().clone())
-        .resume(ledger.height(), &ledger.encoded())
+    let mut resumed = Ledger::new(ShardState::default())
+        .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
     assert_eq!(told(&resumed), None);
     let _second = answered(&mut resumed, 1, (2, 2), &ok(id, "42"));

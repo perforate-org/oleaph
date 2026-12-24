@@ -12,7 +12,10 @@ pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
 pub(super) use self::due::{Due, Forgetting, Reached};
-pub use self::fielded::{Fielded, FieldedRange, Gathered, Gathering};
+pub use self::fielded::{
+    Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Shelf, Shelved, Shelving,
+    StateLeaves, Stock,
+};
 pub use self::history::History;
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
@@ -100,18 +103,7 @@ pub trait Keys: Sync {
         index: u64,
         newest: Version,
     ) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
-        let mut left = index;
-        for record in self.range(start, Bound::Unbounded, newest) {
-            let (key, versions) = record?;
-            if versions.at(newest).is_none() {
-                continue;
-            }
-            match left.checked_sub(1) {
-                Some(fewer) => left = fewer,
-                None => return Ok(Some(key)),
-            }
-        }
-        Ok(None)
+        nth_holding_of_all(self, start, index, newest)
     }
 
     /// Where it keeps its keys.
@@ -154,6 +146,32 @@ fn holding_of_all<K: Keys + ?Sized>(
         count = count.saturating_add(u64::from(versions.at(newest).is_some()));
     }
     Ok(count)
+}
+
+/// The key at `index` among those of `keys` from `start` on that hold a
+/// value at `newest`, as [`Keys::nth_holding`] says, found by walking them.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn nth_holding_of_all<'k, K: Keys + ?Sized>(
+    keys: &'k K,
+    start: Bound<&[u8]>,
+    index: u64,
+    newest: Version,
+) -> Result<Option<Cow<'k, [u8]>>, K::Error> {
+    let mut left = index;
+    for record in keys.range(start, Bound::Unbounded, newest) {
+        let (key, versions) = record?;
+        if versions.at(newest).is_none() {
+            continue;
+        }
+        match left.checked_sub(1) {
+            Some(fewer) => left = fewer,
+            None => return Ok(Some(key)),
+        }
+    }
+    Ok(None)
 }
 
 /// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, found

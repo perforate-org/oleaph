@@ -31,6 +31,10 @@ const VALUE: u8 = 3;
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
 
+/// The most times a leader moves its shard's clock on for one call: more
+/// than it can within a moment, a millisecond, where each reaches a disk.
+const MOST_TICKS: usize = 32;
+
 /// One read as of a moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -175,16 +179,29 @@ impl AsOf {
 
     /// The answer of `replica`, which leads its shard: when only the
     /// shard's clock is short of the moment, it moves it on with a
-    /// [`Command::Tick`] and reads again, so an idle shard is read in one call.
+    /// [`Command::Tick`] and reads again, so an idle shard is read in one
+    /// call. A moment that is the clock's own closes once the next one
+    /// begins, sooner than the caller would ask again: it ticks until then.
     pub(super) async fn lead(&self, replica: &impl Replicated) -> Reply {
-        let reply = self.answer(replica).await;
+        let mut reply = self.answer(replica).await;
         if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
             return reply;
         }
-        match replica.propose(Command::Tick).await {
-            Ok(_) => self.answer(replica).await,
-            Err(error) => failed(error),
+        for _ in 0..MOST_TICKS {
+            if let Err(error) = replica.propose(Command::Tick).await {
+                return failed(error);
+            }
+            reply = self.answer(replica).await;
+            if !self.is_next(&reply) {
+                break;
+            }
         }
+        reply
+    }
+
+    /// Whether `reply` says that the moment is the next to close.
+    fn is_next(&self, reply: &Reply) -> bool {
+        matches!(reply, Reply::Unsettled(Unsettled::Open { closed }) if closed.next() == self.moment)
     }
 
     /// The answer of `replica` as its state stands.

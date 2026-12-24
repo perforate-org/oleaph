@@ -6,13 +6,13 @@ mod taken {
 
     use oleaph_codec::Reader;
     use oleaph_shard::ShardState;
-    use oleaph_storage::{Command, WriteBatch};
+    use oleaph_storage::{Command, Fielded, Mend, WriteBatch};
 
-    use super::super::states::{decode, start};
-    use super::super::{Ledger, Outline};
     use crate::checkpoint::{Height, Interval, Milestone};
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, vouchers};
+    use crate::replica::states::{decode, start};
+    use crate::replica::{Haul, Ledger, Outline};
 
     /// The command that writes `key`, as a block orders it.
     fn write(key: &str) -> Vec<u8> {
@@ -22,13 +22,13 @@ mod taken {
     }
 
     /// A ledger that keeps its state every other height, `heights`
-    /// applied, with the state it kept at each checkpoint, framed.
-    fn applied(heights: u8) -> (Ledger, Vec<(Milestone, Vec<u8>)>) {
+    /// applied, with the state it kept at each checkpoint.
+    fn applied(heights: u8) -> (Ledger, Vec<(Milestone, Haul)>) {
         applied_from(heights, b"start")
     }
 
     /// As [`applied`], the consensus starting again at `start`.
-    fn applied_from(heights: u8, start: &[u8]) -> (Ledger, Vec<(Milestone, Vec<u8>)>) {
+    fn applied_from(heights: u8, start: &[u8]) -> (Ledger, Vec<(Milestone, Haul)>) {
         let every = Interval::new(NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
         let mut kept = Vec::new();
@@ -56,7 +56,11 @@ mod taken {
         let before = behind.attested();
         // Not one that is not the state named, nor one that reads as none.
         assert!(behind.leap(kept[0].0, &encoded).is_err(), "another state");
-        assert!(behind.leap(fourth, b"garbage").is_err(), "none");
+        let garbage = Haul::new(b"garbage".to_vec(), encoded.keys(), Vec::new());
+        assert!(behind.leap(fourth, &garbage).is_err(), "none");
+        let framed = encoded.framed().to_vec();
+        let lacking = Haul::new(framed, encoded.keys(), Vec::new());
+        assert!(behind.leap(fourth, &lacking).is_err(), "without its keys");
         assert_eq!(behind.attested(), before, "as it was");
         let snapshot = behind.leap(fourth, &encoded).unwrap();
         assert_eq!(snapshot.milestone(), fourth);
@@ -71,6 +75,72 @@ mod taken {
         assert!(ahead.leap(fourth, &encoded).is_err(), "no further");
         let (mut further, _) = applied(5);
         assert!(further.leap(fourth, &encoded).is_err(), "behind it");
+    }
+
+    /// The subtrees of the keys of `whole` that are cut as far as they go,
+    /// as `behind` takes them: those it holds stay. And how many leaves it
+    /// takes.
+    fn differing(whole: &Ledger, behind: &Ledger) -> (Haul, usize) {
+        let all = whole.encoded();
+        let [Mend::Are(leaves)] = all.parts() else {
+            panic!("it holds keys");
+        };
+        let mut taken = 0_usize;
+        let twigs = whole.tree.keys(|_, _| true);
+        let parts = twigs.iter().map(|twig| {
+            let (first, last) = (twig.first().to_vec(), twig.last().to_vec());
+            if behind.holds(twig) {
+                return Mend::Stay(first, last);
+            }
+            let within = leaves
+                .iter()
+                .filter(|(key, _)| (&first..=&last).contains(&key));
+            let within: Vec<_> = within.cloned().collect();
+            taken = taken.saturating_add(within.len());
+            Mend::Are(within)
+        });
+        let parts = parts.collect();
+        (Haul::new(all.framed().to_vec(), all.keys(), parts), taken)
+    }
+
+    #[test]
+    fn a_ledger_moves_on_by_what_differs() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = |keys: std::ops::Range<u32>, value: &str| {
+            let batch = keys.fold(WriteBatch::new(), |batch, key| {
+                batch.put(key.to_be_bytes(), value)
+            });
+            let command = Command::Kv(batch).encode();
+            let nonce = value.bytes().next().unwrap();
+            order(&ingress(1, nonce, command.unwrap().payload().to_vec()))
+        };
+        let base = || {
+            let mut ledger = Ledger::new(ShardState::default());
+            let first = Tick::untimed(vec![keys(0..1000, "a")]);
+            let _settled = ledger.apply(&first, &vouchers());
+            ledger
+        };
+        let mut whole = base();
+        let mut behind = base().housed(dir.path()).unwrap();
+        for block in [vec![keys(300..303, "b")], vec![keys(1000..1001, "c")]] {
+            let _settled = whole.apply(&Tick::untimed(block), &vouchers());
+        }
+        // What it applied itself, others did not, and nothing named it yet.
+        let own = [keys(700..701, "d"), keys(2000..2001, "e")];
+        let own = own.iter().map(Vec::as_slice);
+        let _settled = behind.pass(crate::Time::ZERO, own, &vouchers()).unwrap();
+        let mut told = behind.clone();
+        told.name().unwrap();
+        let (haul, taken) = differing(&whole, &told);
+        assert!(taken < 50, "few of them: {taken}");
+        let state = Milestone::new(whole.height(), haul.manifest().unwrap().root());
+        for mut moved in [told, behind] {
+            let snapshot = moved.leap(state, &haul).unwrap();
+            assert_eq!(snapshot.milestone(), state);
+            assert_eq!(moved.attested(), moved.afresh(), "the tree");
+            assert_eq!(moved.state().kv(), whole.state().kv(), "the keys");
+            assert_eq!(moved.encoded(), whole.encoded());
+        }
     }
 
     #[test]
@@ -95,8 +165,11 @@ mod taken {
         let (_, here) = applied_from(2, b"here");
         let (_, there) = applied_from(2, b"there");
         let (state, encoded) = &here[0];
-        assert_eq!(start(encoded).unwrap(), b"here");
-        assert!(decode(encoded).is_ok(), "the state reads back");
+        assert_eq!(start(encoded.framed()).unwrap(), b"here");
+        assert!(
+            decode(encoded.framed(), Fielded::default()).is_ok(),
+            "the state reads back"
+        );
         assert_ne!(*state, there[0].0, "the root covers it");
         let (ledger, _) = applied(1);
         assert!(!ledger.falls(), "no checkpoint at one");
@@ -112,17 +185,16 @@ mod handed {
     use oleaph_storage::group::Slot;
     use oleaph_storage::{
         Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState,
-        NamespaceId, Outcome, Outline, Part, Passage, Piece, Prepare, Primary, Span, Sure as _,
-        TxnId, Version, Way, WriteBatch,
+        NamespaceId, Outcome, Outline, Part, Passage, Piece, Prepare, Primary, Span, TxnId,
+        Version, Way, WriteBatch,
     };
 
-    use super::super::feeds::Feeds;
-    use super::super::terms::{Granted, Peers, Setting, Terms};
-    use super::super::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
-    use crate::checkpoint;
     use crate::committee::{Conveyance, Domain, Vouchers};
     use crate::fixture::{Tick, caller, certificate, committee, ingress, vouchers};
     use crate::order::{Order, SignedIngress};
+    use crate::replica::feeds::Feeds;
+    use crate::replica::terms::{Granted, Peers, Setting, Terms};
+    use crate::replica::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
     use crate::view::Time;
 
     const SPACE: NamespaceId = NamespaceId::DEFAULT;
@@ -222,7 +294,7 @@ mod handed {
             assert_eq!(self.ledger.attested(), self.ledger.afresh(), "the tree");
             let annals = crate::Annals::default();
             let kept = self.ledger.checkpoint_from(&annals, &[]).unwrap();
-            let whole = checkpoint::Manifest::of_framed(&self.ledger.encoded()).unwrap();
+            let whole = self.ledger.encoded().manifest().unwrap();
             assert_eq!(kept.milestone().root(), whole.root(), "the checkpoint");
             settled
         }
@@ -238,20 +310,25 @@ mod handed {
         fn manifest(&self) -> Manifest {
             let state = self.ledger.state();
             let manifest = Manifest::of((state.kv(), state.graph()), &span());
-            manifest.sure().unwrap()
+            manifest.unwrap().unwrap()
         }
 
         /// The proof of where the handover stands here, as the shard's
         /// committee certifies it.
         fn proof(&self) -> Certified {
-            let proof = self.ledger.prove_txn(conveyance().id());
+            let proof = self.ledger.prove_txn(conveyance().id()).unwrap();
             let by = certificate(&self.ledger, &[1, 2], domain(self.id), self.now);
             Certified::new(proof, by)
         }
 
         fn value(&self, key: &[u8]) -> Option<Vec<u8>> {
             let holds = self.ledger.shard().keys().contains(key);
-            let value = self.ledger.kv().get(key).sure().map(|value| value.to_vec());
+            let value = self
+                .ledger
+                .kv()
+                .get(key)
+                .unwrap()
+                .map(|value| value.to_vec());
             value.filter(|_| holds)
         }
     }
@@ -288,7 +365,9 @@ mod handed {
             let state = giver.ledger.state();
             let piece = match missing {
                 Missing::Whole(piece) => piece,
-                Missing::Cut(cutting) => cutting.read((state.kv(), state.graph())).sure().unwrap(),
+                Missing::Cut(cutting) => {
+                    cutting.read((state.kv(), state.graph())).unwrap().unwrap()
+                }
             };
             let staged = taker.apply(&Command::Hand(Hand::Stage(conveyance().id(), piece)));
             assert!(matches!(staged, Outcome::Committed(_)), "{staged:?}");
@@ -360,7 +439,7 @@ mod handed {
         assert_eq!(conveyance().handover(&shard(1), &shard(3)), None);
 
         // What is left goes, and the conveyance lets nothing more go.
-        while giver.ledger.kv().moving().is_littered().sure() {
+        while giver.ledger.kv().moving().is_littered().unwrap() {
             let swept = giver.apply(&Command::Hand(Hand::Sweep));
             assert!(matches!(swept, Outcome::Committed(_)), "{swept:?}");
         }

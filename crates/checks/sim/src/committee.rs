@@ -9,7 +9,6 @@
 //! the meta shard held when the committee started, and each member's
 //! answers, which a liar changes as its [`Lie`] says.
 
-use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -19,8 +18,8 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Config, Host, Member, Message, Round};
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, LIFETIME, Ledger,
-    Nonce, Pace, Parted, Setting, Settled, SignedIngress, Time, Vouchers,
+    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
+    Ledger, Nonce, Pace, Parted, Setting, Settled, SignedIngress, Slack, Time, Vouchers,
 };
 use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
@@ -315,12 +314,13 @@ impl Committee {
         self.network.echoes()
     }
 
-    /// The members whose state holds a write the liar forged.
+    /// The members whose state holds a write the liar forged, or cannot
+    /// say.
     pub async fn forged(&self) -> Vec<NodeId> {
         let mut holding = Vec::new();
         for (id, replica) in &self.members {
             let read = replica
-                .read(|state| state.kv().get(FORGED).sure().is_some())
+                .read(|state| !matches!(state.kv().get(FORGED), Ok(None)))
                 .await;
             if matches!(read, Ok(true)) {
                 holding.push(*id);
@@ -535,9 +535,16 @@ fn start(
     wire: Wire,
 ) -> Result<Arc<SimReplica>, SimError> {
     let state = ShardState::new(shard.clone(), KvState::default());
+    // Where a member keeps its keys is its own choice, so they differ.
+    let keeping_in = if config.node().get().is_multiple_of(2) {
+        KeysIn::Files(Slack::at_least(0))
+    } else {
+        KeysIn::Memory
+    };
+    let ledger = Ledger::new(state).keeping_in(keeping_in);
     let options = oleaph_wal::Options::default();
-    let member = Member::open(home.join("bft"), options, config, Ledger::new(state), BEAT)
-        .map_err(io::Error::other)?;
+    let member =
+        Member::open(home.join("bft"), options, config, ledger, BEAT).map_err(io::Error::other)?;
     let replica = Arc::new_cyclic(|replica| {
         let wire = Wire {
             replica: Weak::clone(replica),

@@ -8,8 +8,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Command, Deadline, KvState, MessageId, OutcallId, Published, Request, Unhanded,
-    Way,
+    Abort, AppName, Command, Deadline, FieldedState, MessageId, OutcallId, Published, Request,
+    Unhanded, Way,
 };
 
 use super::Disallowed;
@@ -74,7 +74,7 @@ impl Apps {
     /// Starts a height at `now`, on `kv`: drops what nothing awaits any
     /// more, and gives the calls the height's fuel. Tells which messages
     /// it forgot what they came to.
-    pub(crate) fn advance(&mut self, kv: &KvState, now: Time) -> Vec<MessageId> {
+    pub(crate) fn advance(&mut self, kv: &FieldedState, now: Time) -> Vec<MessageId> {
         self.bodies.advance(now);
         self.answers.clear_but(kv);
         self.burned = Burned::new();
@@ -90,7 +90,7 @@ impl Apps {
     /// Why it brings nothing.
     pub(crate) fn brought(
         &self,
-        on: (&Shard, &Terms, &KvState),
+        on: (&Shard, &Terms, &FieldedState),
         carried: &[u8],
     ) -> Result<Brought, Disallowed> {
         let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
@@ -159,7 +159,7 @@ impl Apps {
     /// for, on `state`.
     pub(crate) fn errands(
         &self,
-        state: (&Shard, &Terms, &KvState),
+        state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
         now: Deadline,
     ) -> Errands {
@@ -169,7 +169,7 @@ impl Apps {
     /// The first moment there is something in [`Apps::errands`].
     pub(crate) fn errand(
         &self,
-        state: (&Shard, &Terms, &KvState),
+        state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
     ) -> Option<Deadline> {
         errands::next(state, (&self.answers, committee))
@@ -177,7 +177,7 @@ impl Apps {
 
     /// As [`letters::letters`].
     pub(crate) fn letters(
-        (shard, terms, kv): (&Shard, &Terms, &KvState),
+        (shard, terms, kv): (&Shard, &Terms, &FieldedState),
         sitting: (NodeId, &Committee),
     ) -> Vec<Letter> {
         letters::letters(kv, (shard, terms), sitting)
@@ -187,7 +187,7 @@ impl Apps {
     /// them, and when.
     pub(crate) fn requests(
         &self,
-        kv: &KvState,
+        kv: &FieldedState,
         (member, committee): (NodeId, &Committee),
     ) -> Vec<(OutcallId, Request, Turn)> {
         answers::requests(kv)
@@ -208,7 +208,7 @@ impl Apps {
     }
 
     /// Drops the bodies of none of the apps `kv` has installed.
-    pub(crate) fn installed(&mut self, kv: &KvState) {
+    pub(crate) fn installed(&mut self, kv: &FieldedState) {
         let versions: Vec<_> = kv.apps().map(|(_, version)| version).collect();
         self.bodies.clear_but(&versions);
     }
@@ -220,7 +220,7 @@ impl Apps {
     /// As [`Answers::take`].
     pub(crate) fn answered(
         &mut self,
-        on: (&KvState, Deadline),
+        on: (&FieldedState, Deadline),
         member: NodeId,
         answer: &[u8],
     ) -> Result<(), Disallowed> {

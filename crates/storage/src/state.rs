@@ -6,8 +6,10 @@ use std::convert::Infallible;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
+use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_field::{Bounds, Fields};
 use oleaph_graph::EdgeIntents;
 use oleaph_tree::TreeError;
 
@@ -32,9 +34,10 @@ pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Seen, Stamped};
 use self::locks::Locks;
 pub use self::medium::{
-    Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, History, Keeping, Keys,
-    Medium, Memory, MemoryRange, Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange,
-    Record, Sure, Swept, Written,
+    Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, Gathers, History, Housing,
+    Keeping, Keys, Medium, Memory, MemoryRange, Mend, Merged, Merging, Paged, PagedCheckpoint,
+    PagedError, PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock, Sure, Swept,
+    Written,
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::parcel::Export;
@@ -140,6 +143,10 @@ pub type KvState = KvStateOn<Memory>;
 /// The key-value state in pages on disk.
 pub type PagedState = KvStateOn<Paged>;
 
+/// The key-value state in fields on disk, but for the keys changed since,
+/// or in memory alone.
+pub type FieldedState = KvStateOn<Fielded>;
+
 /// States are equal by what they hold; a held version is not part of it.
 impl<M: PartialEq> PartialEq for KvStateOn<M> {
     fn eq(&self, other: &Self) -> bool {
@@ -153,6 +160,60 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
 }
 
 impl<M: Eq> Eq for KvStateOn<M> {}
+
+impl<M: Housing> Housing for KvStateOn<M> {
+    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
+        self.keys.house(dir)
+    }
+
+    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        self.keys.extent(first, last)
+    }
+
+    fn shelving(&mut self) -> Option<Shelving> {
+        self.keys.shelving()
+    }
+
+    fn shelved(&mut self, shelved: &Shelved) {
+        self.keys.shelved(shelved);
+    }
+
+    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
+        self.keys.tidy(last)
+    }
+}
+
+impl<M: Gathers> Gathers for KvStateOn<M> {
+    fn changed(&self) -> Footprint {
+        self.keys.changed()
+    }
+
+    fn gathering(&self) -> Option<Gathering> {
+        self.keys.gathering()
+    }
+
+    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
+        self.keys.install(gathered)
+    }
+}
+
+impl KvStateOn<Fielded> {
+    /// The [fields](Fielded::fields) that hold what its keys did but for
+    /// those that changed since: `None` while every key is in memory.
+    #[must_use]
+    pub fn fields(&self) -> Option<&Fields> {
+        self.keys.fields()
+    }
+
+    /// The keys that changed since they were gathered, as
+    /// [`Fielded::written`] gives them: those `within` alone, or all that
+    /// its [fields](Self::fields) are of.
+    #[must_use]
+    pub fn ungathered(&self, within: Option<&Bounds>) -> Vec<oleaph_field::Written> {
+        let within = within.or_else(|| self.keys.fields().map(Fields::span));
+        within.map_or_else(Vec::new, |within| self.keys.written(within))
+    }
+}
 
 impl KvStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys if they are in memory
@@ -221,6 +282,11 @@ impl<M: Keys> KvStateOn<M> {
             held: self.held,
             due: self.due,
         }
+    }
+
+    /// Where it keeps its keys.
+    pub const fn medium(&self) -> &M {
+        &self.keys
     }
 
     /// A copy of the state in memory, wherever this one keeps its keys.
@@ -389,6 +455,9 @@ impl<M: Keys> KvStateOn<M> {
                         note,
                     );
                 }
+                if let Some(took) = prepared.part().took() {
+                    self.procedures.take(took.clone(), version);
+                }
                 let writes = prepared.into_transaction().into_writes();
                 let _written: Outcome = self.write(version, writes, noted)?;
                 return Ok(Outcome::Decided(Stamp::new(version, at)));
@@ -436,6 +505,13 @@ impl<M: Keys> KvStateOn<M> {
         let Some(part) = prepare.listed() else {
             return Ok(Outcome::Aborted(Abort::Unlisted(id)));
         };
+        if let Some(took) = prepare.part().took() {
+            match self.untaken(took.delivery()) {
+                Ok(None) => {}
+                Ok(Some(_)) => return Ok(Outcome::Aborted(Abort::Delivered)),
+                Err(abort) => return Ok(Outcome::Aborted(abort)),
+            }
+        }
         // A part that hands a span over reads nothing.
         let hands = prepare.part().hands().is_some();
         if !hands && let Err(abort) = self.check(version, prepare.transaction())? {
@@ -512,19 +588,9 @@ impl<M: Keys> KvStateOn<M> {
         {
             return Err(Outcome::Aborted(abort));
         }
-        let told = match decide.decision() {
-            Decision::Commit(at) | Decision::Committed(at) => Some(at),
-            Decision::Abort => None,
-        };
-        let furthest = moment.millis().saturating_add(MOST_AHEAD);
-        if held.is_some() && told.is_some_and(|at| at.millis() > furthest) {
-            return Err(Outcome::Aborted(Abort::Skewed(id)));
-        }
-        let commits = held.and_then(|prepared| match decide.decision() {
-            Decision::Commit(past) => Some(self.clock.now().max(past).max(prepared.next())),
-            Decision::Committed(at) => Some(at),
-            Decision::Abort => None,
-        });
+        let commits = self
+            .commits_at((self.clock.now(), moment), decide)
+            .map_err(Outcome::Aborted)?;
         let decided = commits.map_or(Decided::Aborted, |at| {
             Decided::Committed(Stamp::new(version, at))
         });
@@ -535,6 +601,32 @@ impl<M: Keys> KvStateOn<M> {
             self.transit.turn_back(id);
             Outcome::Aborted(Abort::RolledBack(id))
         })
+    }
+
+    /// The moment the part this state prepared commits at as `decide`,
+    /// stamped with `moment`, applies with the clock at `now`: `None` when
+    /// it drops the part, or this state holds none.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Skewed`] when it is told to commit too far past `moment`.
+    fn commits_at(
+        &self,
+        (now, moment): (Deadline, Deadline),
+        decide: &Decide,
+    ) -> Result<Option<Deadline>, Abort> {
+        let Some(prepared) = self.locks.prepared_at(decide.id()) else {
+            return Ok(None);
+        };
+        let (told, commits) = match decide.decision() {
+            Decision::Commit(past) => (past, now.max(past).max(prepared.next())),
+            Decision::Committed(at) => (at, at),
+            Decision::Abort => return Ok(None),
+        };
+        if told.millis() > moment.millis().saturating_add(MOST_AHEAD) {
+            return Err(Abort::Skewed(decide.id()));
+        }
+        Ok(Some(commits))
     }
 
     /// Takes `step` of forgetting decisions, at `version`, telling `noted`
@@ -1115,6 +1207,20 @@ impl<M: Keys> KvStateOn<M> {
     #[must_use]
     pub const fn now(&self) -> Deadline {
         self.clock.now()
+    }
+
+    /// What [`KvStateOn::now`] will be once `command` applies at `moment`:
+    /// a decision of a transaction across shards moves the clock up to the
+    /// moment the transaction commits at, which may be past its own.
+    #[must_use]
+    pub fn now_after(&self, moment: Deadline, command: &Command) -> Deadline {
+        let now = self.now().max(moment);
+        let Command::Decide(decide) = command else {
+            return now;
+        };
+        // One that aborts as skewed moves it no further.
+        let commits = self.commits_at((now, moment), decide).ok().flatten();
+        commits.map_or(now, |at| at.max(now))
     }
 
     /// The moment the version `marked` was made at, if the state keeps it

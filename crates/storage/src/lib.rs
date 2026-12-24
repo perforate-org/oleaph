@@ -71,7 +71,7 @@ pub use command::kept::modules::{
 pub use command::kept::usage::Spent;
 pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
 pub use command::outcall::inbound::Incoming;
-pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
+pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId, Took};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
     Fetched, Header, Method, Outcall, OutcallId, Outcalled, Recipient, Replied, Request, Response,
@@ -103,10 +103,11 @@ pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use span::{End, NamespaceId, Reach, Span, Spans};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired,
-    Export, Fielded, FieldedRange, Footprint, Freezing, Gathered, Gathering, Held, History,
-    Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory, MemoryRange, Merged, Merging,
-    Moving, Noted, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Record, Restrata,
-    Stage, Standing, Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions, View,
+    Export, Fielded, FieldedRange, FieldedState, Footprint, Freezing, Gathered, Gathering, Gathers,
+    Held, History, Housing, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory,
+    MemoryRange, Mend, Merged, Merging, Moving, Noted, Paged, PagedCheckpoint, PagedError,
+    PagedRange, PagedState, Record, Restrata, Shelf, Shelved, Shelving, Stage, Standing,
+    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions, View,
     Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};

@@ -6,12 +6,12 @@ use oleaph_graph::{
     Answer, AnyProperty, Applied as GraphApplied, Change, EdgeIntents, Ends, Finding, Found,
     GlobalVertexId, GraphRead, Labeled, Neighbors, PropertyValue, Vgp,
 };
-use oleaph_shard::{Reading, ShardId, Split};
+use oleaph_shard::{Applied, Reading, ShardId, Split};
 use oleaph_storage::group::{Slot, holds_partition};
 use oleaph_storage::{
     Abort, Access, Ahead, AppName, Call, Calling, Claim, Command, Deadline, Decide, Decision,
-    Digest, Graphing as _, Interpreted, Kept, Memory, Missing, Outcome, Primary, Scout, Sure as _,
-    TxnId, Unread, run_apart,
+    Delivery, Digest, Graphing as _, Interpreted, Kept, Memory, MessageId, Missing, Outcome,
+    Primary, Scout, Sure as _, TxnId, Unread, Version, run_apart,
 };
 
 use super::{FOLLOWS, SPACE, Side, done, found, install, leaving, procedure};
@@ -67,13 +67,17 @@ impl Two {
     /// With an edge from the second vertex to the third, the app granted
     /// `grants`.
     fn new(grants: &str) -> Self {
+        Self::split_at(Slot::new(8192).unwrap().start(), grants)
+    }
+
+    /// The same, the second shard from `at` on.
+    fn split_at(at: impl Into<Vec<u8>>, grants: &str) -> Self {
         let mut left = Side::new();
         let vertices = [1, 2, 9000, 9001].map(|vgp| left.vertex(vgp));
         let [_, b, c, _] = vertices;
         let linked = left.apply(Command::Graph(Change::AddEdge(Ends::new(b, FOLLOWS, c))));
         assert!(matches!(linked, Outcome::Graphed { .. }), "{linked:?}");
-        let at = Slot::new(8192).unwrap().start().to_vec();
-        let split = Split::new(at, ShardId::new(2), left.state.shard().epoch());
+        let split = Split::new(at.into(), ShardId::new(2), left.state.shard().epoch());
         let halves = left.state.split(&split, Memory::default());
         let (_halves, state) = halves.sure().unwrap();
         let right = Side {
@@ -542,4 +546,33 @@ fn a_claim_of_a_graph_on_no_shard_it_names_is_refused() {
     let ahead = Ahead::new(named, alone, 0).unwrap();
     let refused = two.sides[0].apply(Command::Ahead(Box::new(ahead)));
     assert_eq!(refused, Outcome::Aborted(Abort::Unfounded(TxnId::new(1))));
+}
+
+/// The shard of a message's first key took it for them all, and answers as
+/// it did then whoever sends it the call again, though not all its keys lie
+/// there.
+#[test]
+fn a_message_taken_across_shards_is_answered_by_the_first_key_s() {
+    let mut two = Two::split_at("m", "read:users/");
+    let delivery = Delivery::new(MessageId::new([1; 20]), EXPIRES);
+    let call = calling(|_| Ok(done())).with_shared(vec![b"users/".to_vec()]);
+    let call = call.delivering(delivery);
+    let sent = |held: &mut Two, at: usize| {
+        let side = &mut held.sides[at];
+        side.applied = side.applied.checked_add(1).unwrap();
+        let command = Command::Call(call.clone());
+        side.state.apply(Version::new(side.applied), command).sure()
+    };
+    let strays = sent(&mut two, 0);
+    assert!(matches!(strays, Applied::Misrouted(_)), "{strays:?}");
+    let read = two.run(&call).read;
+    let claim = two.claim(&call, read);
+    let prepared = two.prepare(1, &claim);
+    assert!(is_prepared(&prepared), "{prepared:?}");
+    two.commit(1);
+    let taken = sent(&mut two, 0);
+    let told = matches!(&taken, Applied::Data(Outcome::Called { reply, .. }) if *reply == done());
+    assert!(told, "{taken:?}");
+    let other = sent(&mut two, 1);
+    assert!(matches!(other, Applied::Misrouted(_)), "{other:?}");
 }

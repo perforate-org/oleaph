@@ -30,37 +30,52 @@ pub struct Fields {
 }
 
 impl Fields {
-    /// The fields `ids` of the files in `dir`, in the order of their keys,
-    /// with their plots: `dir` may hold others too. Together they are of
+    /// The fields `ids` of the files in `dir`, in the order of their keys:
+    /// `dir` may hold others too. Together they are of
     /// the keys within `bounds`, or there are none yet.
     ///
     /// # Errors
     ///
     /// When a file is not there or cannot be read, or the fields are not of
     /// every key within `bounds`.
-    pub fn open(
-        dir: &Path,
-        bounds: Bounds,
-        ids: &[FieldId],
-    ) -> Result<(Self, Vec<Plot>), FieldError> {
-        let nursery = Nursery::open(dir)?;
-        let (mut held, mut plots) = (Vec::new(), Vec::new());
-        for &id in ids {
-            let (field, its) = Field::open(&nursery.path(id), id)?;
-            held.push(Arc::new(field));
-            plots.extend(its);
-        }
-        let held = held.into();
+    pub fn open(dir: &Path, bounds: Bounds, ids: &[FieldId]) -> Result<Self, FieldError> {
+        Self::opened(Nursery::open(dir)?, bounds, ids)
+    }
+
+    /// Others of the files in the same directory, `ids`, of keys within the
+    /// same bounds: none, for no `ids`. What is written
+    /// of either is numbered apart from the other's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Fields::open`].
+    pub fn beside(&self, ids: &[FieldId]) -> Result<Self, FieldError> {
+        Self::opened(self.nursery.clone(), self.bounds.clone(), ids)
+    }
+
+    /// The fields `ids` whose files are in `nursery`, as [`Fields::open`]
+    /// says.
+    fn opened(nursery: Nursery, bounds: Bounds, ids: &[FieldId]) -> Result<Self, FieldError> {
+        let held = ids
+            .iter()
+            .map(|&id| Ok(Arc::new(Field::open(&nursery.path(id), id)?.0)))
+            .collect::<Result<_, FieldError>>()?;
         let fields = Self {
             nursery,
             bounds,
             held,
         };
         if fields.held.is_empty() || fields.bounds.are_all_of(fields.bounds()) {
-            Ok((fields, plots))
+            Ok(fields)
         } else {
             Err(FieldError::Order)
         }
+    }
+
+    /// Whether there are none yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
     }
 
     /// Their numbers, in the order of their keys: what [`Fields::open`]
@@ -74,10 +89,39 @@ impl Fields {
         self.held.iter().map(|field| field.bounds().clone())
     }
 
+    /// The bounds of all of them together.
+    #[must_use]
+    pub const fn span(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    /// Their plots, in the order of their keys, read from the files.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn plots(&self) -> Result<Vec<Plot>, FieldError> {
+        let mut plots = Vec::new();
+        for field in &*self.held {
+            plots.extend(field.plots()?);
+        }
+        Ok(plots)
+    }
+
     /// Which of them is of `key`, unless there are none.
     #[must_use]
     pub fn of(&self, key: &[u8]) -> Option<usize> {
         which(&self.held, key)
+    }
+
+    /// About how many bytes the plots of the keys from `first` to `last`
+    /// take in the files.
+    #[must_use]
+    pub fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        let from = self.of(first).unwrap_or_default();
+        let fields = self.of(last).and_then(|to| self.held.get(from..=to));
+        let fields = fields.into_iter().flatten();
+        fields.map(|field| field.extent(first, last)).sum()
     }
 
     /// What they hold under `key`.
@@ -150,29 +194,49 @@ impl Fields {
         if !into.held.is_empty() || into.bounds != self.bounds {
             return Err(FieldError::Order);
         }
-        let Some((cut, field)) = self.of(at).and_then(|of| Some((of, self.held.get(of)?))) else {
+        let Some((cut, field)) = self.at(at) else {
             return Ok(());
         };
-        let (before, from) = self.held.split_at_checked(cut).unwrap_or_default();
-        let after = from.get(1..).unwrap_or_default();
-        let alone = Leaves::new(Arc::from([Arc::clone(field)]), Bound::Unbounded);
-        let mut left = alone.collect::<Result<Vec<_>, _>>()?;
-        let right = left.split_off(left.partition_point(|(key, _)| key.as_slice() < at));
+        let after = self.held.get(cut..).and_then(<[_]>::split_first);
+        let after = after.map_or(&[][..], |(_, after)| after);
+        let (_, right) = halves(&field, at)?;
 
         into.nursery.sweep(&[])?;
         // Linked first, so that the one written is numbered after them.
-        let mut moved = Vec::with_capacity(from.len());
+        let mut moved = Vec::with_capacity(after.len().saturating_add(1));
         for whole in after {
             moved.push(Arc::new(into.nursery.adopt(&self.nursery, whole.id())?));
         }
         let first = into.sown(self.bounds.start(), field.bounds().end(), &right)?;
         moved.insert(0, first);
         into.nursery.sync()?;
-        let last = self.sown(field.bounds().start(), self.bounds.end(), &left)?;
-        self.nursery.sync()?;
-        self.held = [before, &[last]].concat().into();
+        self.truncate(at)?;
         into.held = moved.into();
         Ok(())
+    }
+
+    /// Leaves the keys before `at` alone: the field `at` is in is written
+    /// anew, and the files of it and of those after stay in the directory.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read or written: they are left as they were.
+    pub fn truncate(&mut self, at: &[u8]) -> Result<(), FieldError> {
+        let Some((cut, field)) = self.at(at) else {
+            return Ok(());
+        };
+        let (left, _) = halves(&field, at)?;
+        let last = self.sown(field.bounds().start(), self.bounds.end(), &left)?;
+        self.nursery.sync()?;
+        let before = self.held.get(..cut).unwrap_or_default();
+        self.held = [before, &[last]].concat().into();
+        Ok(())
+    }
+
+    /// The field that is of `key`, and which of them it is.
+    fn at(&self, key: &[u8]) -> Option<(usize, Arc<Field>)> {
+        let of = self.of(key)?;
+        Some((of, Arc::clone(self.held.get(of)?)))
     }
 
     /// A new field of the keys from `start` on to before `end`, which holds
@@ -187,6 +251,16 @@ impl Fields {
         Ok(Arc::new(self.nursery.write(&bounds, leaves)?.0))
     }
 
+    /// Takes the files of the fields `gone`, none of its own, out of the
+    /// directory, as [`Fields::sweep`] does.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be taken out.
+    pub fn remove(&self, gone: &[FieldId]) -> Result<(), FieldError> {
+        Ok(self.nursery.remove(gone)?)
+    }
+
     /// Takes the files out of the directory that are neither theirs nor of
     /// `kept`, such as those of the last checkpoint. One still read by a
     /// clone goes from the disk as the clone is dropped.
@@ -198,4 +272,12 @@ impl Fields {
         let kept: Vec<FieldId> = self.ids().chain(kept.iter().copied()).collect();
         Ok(self.nursery.sweep(&kept)?)
     }
+}
+
+/// The leaves of `field` before `at`, and those from there on.
+fn halves(field: &Arc<Field>, at: &[u8]) -> Result<(Vec<Leaf>, Vec<Leaf>), FieldError> {
+    let alone = Leaves::new(Arc::from([Arc::clone(field)]), Bound::Unbounded);
+    let mut left = alone.collect::<Result<Vec<_>, _>>()?;
+    let right = left.split_off(left.partition_point(|(key, _)| key.as_slice() < at));
+    Ok((left, right))
 }

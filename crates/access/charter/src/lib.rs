@@ -11,6 +11,7 @@
 //! callers classical
 //! ic-root-key <mainnet or DER in hex>
 //! pace <milliseconds>
+//! keys files
 //! ```
 //!
 //! A charter with a `registry` line charters the global meta shard: the
@@ -57,6 +58,12 @@
 //! silent or late proposer costs. Members close to each other take a
 //! shorter one. The shards its splits make keep it.
 //!
+//! A charter with a `keys files` line has the node keep the shard's keys
+//! in files, and in memory only those that changed lately: for a shard
+//! larger than its memory, at the price of reading the files. Without one,
+//! it keeps all of them in memory. Each member may choose its own, and
+//! change it as it starts again. The shards its splits make keep it.
+//!
 //! Keys are as `oleaph key` prints them. An operator is one word, and no
 //! operator runs two members: a committee tolerates a third of its
 //! members failing only when they fail apart.
@@ -79,7 +86,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use oleaph_bft::{Change, Committee, Epoch, Pace, Setting, Terms, Unfit, Vouchers, Writers};
+use oleaph_bft::{
+    Change, Committee, Epoch, KeysIn, Pace, Setting, Slack, Terms, Unfit, Vouchers, Writers,
+};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey};
@@ -115,6 +124,7 @@ pub struct Charter {
     controllers: BTreeSet<Principal>,
     trust: Trust,
     pace: Pace,
+    keys_in: KeysIn,
 }
 
 /// What is wrong with a charter.
@@ -191,6 +201,9 @@ pub enum Problem {
     /// A second `pace` line.
     #[error("a charter names one pace")]
     SecondPace,
+    /// A second `keys` line.
+    #[error("a charter says once where the keys are kept")]
+    SecondKeys,
     /// A second `callers` line.
     #[error("a charter says once which callers it trusts")]
     SecondCallers,
@@ -238,7 +251,8 @@ impl std::fmt::Display for Form {
                 "`shard <id>`, `registry`, `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
-                 `ic-root-key <mainnet or DER in hex>` or `pace <milliseconds>`"
+                 `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>` or \
+                 `keys files`"
             }
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
@@ -361,6 +375,7 @@ struct Draft {
     root_key: Option<RootKey>,
     callers: Option<Callers>,
     pace: Option<Pace>,
+    keys_in: Option<KeysIn>,
 }
 
 impl Draft {
@@ -416,6 +431,10 @@ impl Draft {
                     None => Ok(()),
                 }
             }
+            ["keys", "files"] => match self.keys_in.replace(KeysIn::Files(Slack::DEFAULT)) {
+                Some(_) => Err(Problem::SecondKeys),
+                None => Ok(()),
+            },
             _ => Err(Problem::Unknown(Form::Charter)),
         }
     }
@@ -447,6 +466,7 @@ impl Draft {
             controllers: self.controllers,
             trust,
             pace: self.pace.unwrap_or_default(),
+            keys_in: self.keys_in.unwrap_or_default(),
         })
     }
 }
@@ -560,6 +580,12 @@ impl Charter {
         self.pace
     }
 
+    /// Where the node keeps the shard's keys.
+    #[must_use]
+    pub const fn keys_in(&self) -> KeysIn {
+        self.keys_in
+    }
+
     /// Checks that `secret` signs for node `node` at the shard: it does
     /// for one the charter does not name, which a later committee holds,
     /// or will.
@@ -593,7 +619,7 @@ mod tests {
     use oleaph_meta::Chartered;
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Charter, CharterError, Form, Keeps, Pace, Problem, Unfit};
+    use super::{Charter, CharterError, Form, Keeps, KeysIn, Pace, Problem, Slack, Unfit};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -715,6 +741,25 @@ mod tests {
                 line: 3,
                 problem: Problem::Unreadable,
             }),
+        );
+    }
+
+    #[test]
+    fn a_charter_may_have_the_keys_kept_in_files() {
+        let data = format!("shard 1\n{}", member(1, "a"));
+        assert_eq!(Charter::parse(&data).unwrap().keys_in(), KeysIn::Memory);
+        let filed = format!("{data}\nkeys files");
+        assert_eq!(
+            Charter::parse(&filed).unwrap().keys_in(),
+            KeysIn::Files(Slack::DEFAULT)
+        );
+        assert_eq!(
+            Charter::parse(&format!("{filed}\nkeys files")),
+            Err(CharterError::Line {
+                line: 4,
+                problem: Problem::SecondKeys,
+            }),
+            "once"
         );
     }
 

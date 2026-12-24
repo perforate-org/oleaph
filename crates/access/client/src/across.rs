@@ -40,7 +40,7 @@ use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue, KvOp,
     Lifetime, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Scout, Span,
-    TxnId, Version, WriteBatch, run_apart,
+    Took, TxnId, Version, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -283,11 +283,31 @@ pub struct Across<'shards, S> {
     home: NamespaceId,
     mixes: BTreeSet<Mix>,
     parts: BTreeMap<ShardId, Part>,
-    /// The app, at the version of its digest, whose call ran ahead in it,
-    /// if one did: each shard checks the parts against the app's space
-    /// and grants, and the version it has installed. Boxed, as the
-    /// transaction lives in futures that grow with it.
-    by: Option<Box<(AppName, Digest)>>,
+    /// Whose call ran ahead in it, if one did. Boxed, as the transaction
+    /// lives in futures that grow with it.
+    by: Option<Box<Author>>,
+}
+
+/// The app, at the version of its digest, whose call ran ahead in a
+/// transaction: each shard checks the parts against the app's space and
+/// grants, and the version it has installed.
+#[derive(Debug)]
+struct Author {
+    app: AppName,
+    digest: Digest,
+    /// The message the call took, for the shard of its first key to note.
+    took: Option<Took>,
+}
+
+impl Author {
+    /// `piece`, which the call wrote on `shard`.
+    fn sign(&self, piece: Piece, shard: &Shard) -> Piece {
+        let piece = piece.by(self.app.clone(), self.digest);
+        match &self.took {
+            Some(took) if shard.keys().contains(took.home()) => piece.taking(took.clone()),
+            _ => piece,
+        }
+    }
 }
 
 /// One shard's part: the shard as its leader held it when the transaction
@@ -546,8 +566,12 @@ impl<S: Shards> Across<'_, S> {
             }
             self.write_in(namespace, &writes).await?;
             self.draw_in(namespace, &drawn).await?;
-            if let (Some(app), Some(digest)) = (call.app_name(), kept.digest()) {
-                self.by = Some(Box::new((app.clone(), digest)));
+            let took = call.taking(&reply);
+            if let Some(took) = &took {
+                let _part = self.part(namespace, took.home()).await?;
+            }
+            if let (Some(app), Some(digest)) = (call.app_name().cloned(), kept.digest()) {
+                self.by = Some(Box::new(Author { app, digest, took }));
             }
             return Ok(Ok(reply));
         }
@@ -802,10 +826,7 @@ pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 3], Error> {
 /// to its shard, unless a part is too large to encode, or changes an edge
 /// of a vertex it removes.
 /// A call of an app wrote each part, if `by` names it.
-fn outline(
-    parts: Vec<(ShardId, Part)>,
-    by: Option<&(AppName, Digest)>,
-) -> Option<(Outline, Vec<Placed>)> {
+fn outline(parts: Vec<(ShardId, Part)>, by: Option<&Author>) -> Option<(Outline, Vec<Placed>)> {
     let pieces: Vec<Placed> = parts
         .into_iter()
         .map(|(id, part)| {
@@ -816,7 +837,7 @@ fn outline(
             let piece = part.draft.into_part(part.shard.namespace());
             let piece = piece.changing(edges);
             let piece = match by {
-                Some((app, digest)) => piece.by(app.clone(), *digest),
+                Some(author) => author.sign(piece, &part.shard),
                 None => piece,
             };
             Some((id, part.shard, piece))

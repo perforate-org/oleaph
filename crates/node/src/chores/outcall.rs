@@ -258,8 +258,8 @@ async fn deliver(
 /// `None` when it is to be delivered again: what the procedure replied,
 /// [`Unanswered::Expired`] when it came too late, [`Unanswered::Unknown`]
 /// when so late that the receiving shard forgot whether it took it, and
-/// [`Unanswered::Refused`] when the app would not take it, or its keys lie
-/// on more than one shard.
+/// [`Unanswered::Refused`] when the app would not take it, or it could not
+/// run across the shards its keys lie on.
 fn replied(ran: Result<Interpreted, Error>) -> Option<Replied> {
     match ran {
         Ok(reply) => Some(Ok(reply)),

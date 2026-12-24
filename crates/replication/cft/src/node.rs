@@ -64,11 +64,13 @@ use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
 use self::status::Published;
 pub use self::status::Status;
+pub use self::trail::{Trail, Trailed};
 
 mod answer;
 mod disk;
 mod imager;
 mod status;
+mod trail;
 
 /// Carries messages to the other replicas of the shard.
 ///
@@ -656,6 +658,7 @@ pub struct Start<L, M> {
     link: L,
     machine: M,
     compaction: Compaction,
+    trail: Option<Trail>,
     waiting: Waiting,
     sprout: Option<Sprout>,
 }
@@ -672,6 +675,7 @@ impl<L, M> Start<L, M> {
             link,
             machine,
             compaction: Compaction::never(),
+            trail: None,
             waiting: Waiting::Asleep,
             sprout: None,
         }
@@ -689,6 +693,13 @@ impl<L, M> Start<L, M> {
     #[must_use]
     pub const fn compaction(mut self, compaction: Compaction) -> Self {
         self.compaction = compaction;
+        self
+    }
+
+    /// It keeps what it applies in `trail`.
+    #[must_use]
+    pub fn trailing(mut self, trail: Trail) -> Self {
+        self.trail = Some(trail);
         self
     }
 
@@ -943,6 +954,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             link,
             machine,
             compaction,
+            trail,
             waiting,
             sprout,
         } = start;
@@ -968,6 +980,11 @@ impl<L: Link, M: Machine> Shared<L, M> {
             journal.write([Record::Hard(core.hard())])?;
             journal.sync()?;
         }
+        if let Some(trail) = &trail {
+            trail.begin(snapshot, |index| {
+                core.entry(index).filter(|_| index <= applied)
+            });
+        }
         let (disk, journal) = disk(journal);
         let driver = Driver {
             core,
@@ -987,6 +1004,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             imager,
             assembly: Assembly::default(),
             compaction,
+            trail,
         };
         let shared = Arc::new(Self {
             members: Published::new(driver.core.members().clone()),
@@ -1296,6 +1314,8 @@ struct Driver<L, M: Machine> {
     /// The image a leader is sending it.
     assembly: Assembly<M::Stage>,
     compaction: Compaction,
+    /// Where it keeps what it applied, for whoever copies its log.
+    trail: Option<Trail>,
 }
 
 impl<L: Link, M: Machine> Driver<L, M> {
@@ -1790,6 +1810,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
             let Some(entry) = self.core.entry(index) else {
                 return;
             };
+            if let Some(trail) = &self.trail {
+                trail.note(index, entry);
+            }
             let term = entry.term();
             let (logged, machine) = (&mut self.logged, &mut self.machine);
             let mut count = |command: &[u8]| {

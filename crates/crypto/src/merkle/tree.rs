@@ -40,6 +40,7 @@ use crate::merkle::bits::{Position, Side, side, split};
 use crate::merkle::bunch::{Bunch, Cut};
 use crate::merkle::plot::{Bed, Plot};
 use crate::merkle::tree::reading::Reading;
+use crate::merkle::twig::Twig;
 use crate::merkle::witness::{Item, Witness};
 use crate::merkle::{Digest, Leaves, empty, fork};
 
@@ -229,6 +230,19 @@ impl Tree {
             .ok()
     }
 
+    /// [`Tree::witness`] of a tree with plots, whose leaves `open` reads as
+    /// for [`Tree::witness_open`].
+    #[must_use]
+    pub fn witness_opening(
+        &self,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        open: impl FnMut(&Plot) -> Option<Leaves>,
+    ) -> Option<Witness> {
+        Reading::new((&self.beds, &self.forks), self.now(), open)
+            .witness(range)
+            .ok()
+    }
+
     /// How many keys it holds.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -297,6 +311,31 @@ impl Tree {
             changed: 0,
             bed: None,
         }
+    }
+
+    /// The smallest and the largest key it holds that starts with `prefix`,
+    /// if any does and none lies in a plot with others that do not.
+    #[must_use]
+    pub fn ends(&self, prefix: &[u8]) -> Option<(&[u8], &[u8])> {
+        Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None).under(prefix)
+    }
+
+    /// The subtree whose keys run from `first` to `last`, those it holds
+    /// there, cut into smaller ones, side by side in the order of their
+    /// keys: a subtree is cut at the branch at its top as long as `cut`,
+    /// given its smallest and its largest key, says so. A bunch or a plot
+    /// stays whole.
+    ///
+    /// `None` when it holds no subtree of just those keys, or one inside of
+    /// a plot.
+    #[must_use]
+    pub fn twigs(
+        &self,
+        (first, last): (&[u8], &[u8]),
+        cut: impl FnMut(&[u8], &[u8]) -> bool,
+    ) -> Option<Vec<Twig>> {
+        Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None)
+            .twigs((first, last), cut)
     }
 
     /// The tree cut down to what shows every key it holds in `range` and
@@ -787,6 +826,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_has_ends_of_the_keys_with_a_prefix() {
+        let mut tree = Tree::new();
+        assert_eq!(tree.ends(b""), None, "no key");
+        let tens = (0..10).flat_map(|ten| (0..10).map(move |one| [ten, one]));
+        let keys: Vec<[u8; 2]> = tens.collect();
+        for key in &keys {
+            let _new = tree.insert(key, Digest::of(key));
+        }
+        let ends = |first: usize, last: usize| Some((&keys[first][..], &keys[last][..]));
+        assert_eq!(tree.ends(b""), ends(0, 99), "all");
+        assert_eq!(tree.ends(&[4]), ends(40, 49), "ten of them");
+        assert_eq!(tree.ends(&[4, 2]), ends(42, 42), "one");
+        assert_eq!(tree.ends(&[4, 10]), None, "none");
+    }
+
+    #[test]
     fn deep_trees_need_no_deep_stack() {
         let mut tree = Tree::new();
         let keys: Vec<Vec<u8>> = (0..5_000).map(|len| vec![b'a'; len]).collect();
@@ -1089,6 +1144,11 @@ mod tests {
                     });
                     prop_assert_eq!(witness, Some(plain.witness(range)));
                 }
+            }
+            for range in ranges {
+                let kept = |plot: &Plot| garden.kept.get(&plot.place()).cloned();
+                let witness = garden.tree.witness_opening(range, kept);
+                prop_assert_eq!(witness, Some(rebuilt(&model).witness(range)));
             }
         }
     }

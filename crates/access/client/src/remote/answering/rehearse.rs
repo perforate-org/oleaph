@@ -69,7 +69,7 @@ impl Rehearse {
         call: oleaph_storage::Call,
         read: Scout,
     ) -> Option<Self> {
-        let runs = call.app_name().is_some() && call.body().is_none() && call.delivery().is_none();
+        let runs = call.app_name().is_some() && call.body().is_none();
         runs.then_some(Self {
             at,
             now,
@@ -708,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_app_s_call_that_no_shard_delivered_runs_ahead() {
+    fn only_an_app_s_call_runs_ahead() {
         let runs = |call: Call| {
             let when = (Version::new(1), Deadline::new(1));
             Rehearse::new(when, call, Scout::default()).is_some()
@@ -716,7 +716,7 @@ mod tests {
         assert!(runs(call("put", &["a"])));
         assert!(!runs(call("put", &["a"]).with_body(b"x".to_vec())));
         let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(9));
-        assert!(!runs(call("put", &["a"]).delivering(delivery)));
+        assert!(runs(call("put", &["a"]).delivering(delivery)));
         let digest = Digest::component(b"x");
         assert!(!runs(Call::procedure(
             digest,

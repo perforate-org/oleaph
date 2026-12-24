@@ -15,7 +15,7 @@ use crate::dag::{
 use crate::fixture::{change_to, key, vouchers};
 use crate::replica::Ledger;
 use crate::view::{Epoch, Time};
-use oleaph_crypto::merkle::Digest;
+use oleaph_crypto::merkle::{Digest, Path, Twig};
 use oleaph_shard::ShardState;
 
 /// The message `reply` makes of the blocks `core` holds, all whole.
@@ -145,6 +145,8 @@ impl Table {
             | Message::Part(..)
             | Message::Manifest(..)
             | Message::Chunk(..)
+            | Message::Twigs(..)
+            | Message::Leaves(..)
             | Message::Sits(_)
             | Message::Succeeded(_)
             | Message::Awaits => {}
@@ -407,12 +409,20 @@ fn a_message_reads_as_it_was_written() {
     let applied = Applied::new(Height::new(3), Digest::new([5; 32]));
     let certificate = Certificate::of(applied, &[]);
     let outline = Ledger::new(ShardState::default()).outline();
-    let manifest = Manifest::over([b"one".as_slice(), b"two".as_slice()]);
+    let manifest = Manifest::over([b"one".as_slice(), b"two"], Digest::new([6; 32]));
+    let leaves: Vec<_> = (0_u8..9).map(|key| (vec![key], vec![7; 9])).collect();
+    let twigs: Vec<_> = leaves.chunks(1).filter_map(Twig::over).collect();
+    let (_, ways) = Twig::unfold(&twigs).unwrap();
+    let way = ways[8].clone();
     let height = Height::new(u64::MAX);
     for message in [
         Message::State(Box::new(Stated::new(certificate, outline))),
         Message::Part(height, Part::Manifest),
         Message::Part(height, Part::Chunk(u32::MAX)),
+        Message::Part(height, Part::Keys(Path::TOP)),
+        Message::Part(height, Part::Keys(way.clone())),
+        Message::Twigs(height, Path::TOP, twigs),
+        Message::Leaves(height, way, leaves),
         Message::Manifest(height, manifest),
         Message::Chunk(height, 7, vec![3; 1000]),
         Message::Chunk(Height::ZERO, 0, Vec::new()),
@@ -440,13 +450,13 @@ fn a_message_reads_as_it_was_written() {
         bytes.truncate(bytes.len() - 2);
         assert!(Message::decode(&bytes).is_err());
     }
-    assert!(Message::decode(&[14]).is_err(), "no such message");
-    // A part is the manifest or a chunk.
+    assert!(Message::decode(&[16]).is_err(), "no such message");
+    // A part is the manifest, a chunk or some of the keys.
     let mut part = Vec::new();
     let asked = Message::Part(Height::new(1), Part::Manifest);
     asked.encode(&mut part).unwrap();
     assert_eq!(part.pop(), Some(0));
-    part.push(2);
+    part.push(3);
     assert!(Message::decode(&part).is_err(), "no such part");
     // Bytes that travel with a block are no parcel, nor are more than
     // a parcel holds, whatever follows.
@@ -489,7 +499,7 @@ fn a_parcel_comes_with_the_block_that_names_it() {
     let mut table = Table::new();
     let all = [0, 1, 2, 3];
     let given = load(1);
-    table.tell(0, 0, Event::Consigned(given.clone()), &all);
+    table.tell(0, 0, Event::given(given.clone()), &all);
     table.run(&all, 6);
     for core in &table.cores {
         assert_eq!(core.parcel(given.named()), Some(&given), "{}", core.node());
@@ -510,7 +520,7 @@ fn a_parcel_comes_with_the_block_that_names_it() {
 fn a_member_asks_the_author_for_the_parcel_a_block_names() {
     let mut table = Table::new();
     let given = load(1);
-    table.tell(0, 0, Event::Consigned(given.clone()), &[0, 1, 2]);
+    table.tell(0, 0, Event::given(given.clone()), &[0, 1, 2]);
     table.run(&[0, 1, 2], 6);
     table.sent.clear();
     // The fourth member is sent the last block of the second, and asks

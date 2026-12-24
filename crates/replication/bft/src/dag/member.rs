@@ -31,25 +31,24 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::merkle::Twig;
 use oleaph_shard::{Ceiling, Reading, Shard, Split};
-use oleaph_storage::Sure as _;
-use oleaph_storage::{Call, Deadline, Memory, OutcallId, Request};
+use oleaph_storage::{Call, Deadline, Fielded, OutcallId, Request};
 use oleaph_wal::Options;
 
 use super::sync::{Asked, Namer, Transfer};
 use super::{
-    Applied, Attested, Base, Block, BlockId, Certificate, Command, Config, Core, Event, Handover,
-    Journal, Message, Parcel, Reach, Reply, Round, Scores, Standing, Step, Subdag, Wait, Waits,
-    asks,
+    Applied, Attested, Base, Block, BlockId, Certificate, Config, Core, Event, Given, Handover,
+    Journal, Message, Reach, Reply, Round, Scores, Standing, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
-use crate::checkpoint::{Height, Milestone, Part, Succession};
+use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::order::{IngressId, Order};
-use crate::rejection::Rejection;
+use crate::rejection::{Fault, Rejection};
 use crate::replica::{
-    Claim as Shown, Depot, Disallowed, Ledger, Letter, Listed, Lookup, Posted, Proof, Settled,
-    Terms, Turn, Unlisted, moment, start,
+    Claim as Shown, Depot, Disallowed, Haul, Helping, Ledger, Letter, Listed, Lookup, Posted,
+    Proof, Settled, Terms, Turn, Unlisted, Written, moment, start,
 };
 use crate::view::{Epoch, Time};
 
@@ -86,10 +85,16 @@ pub enum Told {
     Heard(NodeId, Message),
     /// It has waited for the leaders of a round as long as it was to.
     Expired(Round),
-    /// A client gives it a command.
-    Submitted(Command),
-    /// A client gives it commands too long to travel with a block.
-    Consigned(Parcel),
+    /// Clients give it these commands, in this order.
+    Given(Vec<Given>),
+}
+
+impl Told {
+    /// A client gives it `command`.
+    #[must_use]
+    pub fn given(command: impl Into<Given>) -> Self {
+        Self::Given(vec![command.into()])
+    }
 }
 
 /// A command a height ran, and what became of it.
@@ -253,8 +258,11 @@ impl Member {
         let dir = dir.into();
         let mut depot = Depot::open(dir.join(STATES))?;
         let (ledger, consents) = match depot.newest()? {
-            Some((height, state)) => (ledger.resume(height, &state)?, Consents::kept(&state)),
-            None => (ledger, Consents::default()),
+            Some(stored) => {
+                let consents = Consents::kept(stored.framed());
+                (ledger.resume(stored)?, consents)
+            }
+            None => (ledger.housed(&depot.keys())?, Consents::default()),
         };
         let eras = Eras::open(dir.join(ERAS))?;
         let (journal, kept) = Journal::open(dir.join(BLOCKS), options)?;
@@ -340,13 +348,16 @@ impl Member {
     /// A proof of `claim` against the attested root of the ledger at
     /// `height`: [`Member::applied`], or one of the last few heights it
     /// applied, for a claim of keys alone.
-    #[must_use]
-    pub fn prove(&self, height: Height, claim: &Shown) -> Option<Proof> {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn prove(&self, height: Height, claim: &Shown) -> Result<Option<Proof>, Fault> {
         self.ledger.prove_back(height, claim)
     }
 
     /// What `read` makes of the state its ledger holds, its keys and its graph.
-    pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Memory>) -> R) -> R {
+    pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Fielded>) -> R) -> R {
         read(self.ledger.reading())
     }
 
@@ -474,10 +485,15 @@ impl Member {
     /// import's sender asked for a split or the state is above
     /// `ceiling`: the key the sender asked, or else the key that halves
     /// the state.
-    #[must_use]
-    pub fn split_point(&self, ceiling: Ceiling) -> Option<Vec<u8>> {
-        let asked = self.ledger.asked().map(<[u8]>::to_vec);
-        asked.or_else(|| ceiling.split_point(self.ledger.reading()).sure())
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn split_point(&self, ceiling: Ceiling) -> Result<Option<Vec<u8>>, Fault> {
+        match self.ledger.asked() {
+            Some(asked) => Ok(Some(asked.to_vec())),
+            None => Ok(ceiling.split_point(self.ledger.reading())?),
+        }
     }
 
     /// What it consents to, and what the heights it applied in its
@@ -554,7 +570,11 @@ impl Member {
             told,
             Told::Heard(
                 _,
-                Message::State(_) | Message::Manifest(..) | Message::Chunk(..)
+                Message::State(_)
+                    | Message::Manifest(..)
+                    | Message::Chunk(..)
+                    | Message::Twigs(..)
+                    | Message::Leaves(..)
             )
         );
         if self.ledger.awaits() && !taking {
@@ -563,8 +583,7 @@ impl Member {
         match told {
             Told::Start => self.tell(Event::Start, None, &mut done)?,
             Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
-            Told::Submitted(command) => self.tell(Event::Submitted(command), None, &mut done)?,
-            Told::Consigned(parcel) => self.tell(Event::Consigned(parcel), None, &mut done)?,
+            Told::Given(commands) => self.tell(Event::Given(commands), None, &mut done)?,
             Told::Heard(from, Message::Blocks(blocks)) => {
                 for block in blocks {
                     self.hear(from, &block, &mut done)?;
@@ -588,27 +607,26 @@ impl Member {
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
             Told::Heard(from, Message::Part(height, part)) => {
-                let answer = match part {
-                    Part::Chunk(index) => {
-                        let chunk = self.depot.chunk(height, index);
-                        chunk.map(|bytes| Message::Chunk(height, index, bytes))
-                    }
-                    Part::Manifest => {
-                        let manifest = self.depot.manifest(height);
-                        manifest.map(|manifest| Message::Manifest(height, manifest))
-                    }
-                };
+                let answer = self.part(height, part);
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
             Told::Heard(
                 _,
-                heard @ (Message::State(_) | Message::Manifest(..) | Message::Chunk(..)),
+                heard @ (Message::State(_)
+                | Message::Manifest(..)
+                | Message::Chunk(..)
+                | Message::Twigs(..)
+                | Message::Leaves(..)),
             ) => {
-                let depot = &self.depot;
+                let (depot, ledger) = (&self.depot, &self.ledger);
+                let own = (
+                    |hash: &ChunkHash| depot.held(hash),
+                    |twig: &Twig| ledger.holds(twig),
+                );
                 // Once its epoch ended, the committee of the next names
                 // the state to take, and holds it.
                 let member = (self.ledger.height(), &*self.naming());
-                let asks = self.transfer.hear(heard, member, |hash| depot.held(hash));
+                let asks = self.transfer.hear(heard, member, own);
                 done.sends.extend(asks);
                 self.take(now, &mut done)?;
             }
@@ -629,6 +647,28 @@ impl Member {
             }
         }
         Ok(done)
+    }
+
+    /// `part` of the state kept at `height`, if that is the last it holds
+    /// whole.
+    fn part(&self, height: Height, part: Part) -> Option<Message> {
+        match part {
+            Part::Chunk(index) => {
+                let chunk = self.depot.chunk(height, index);
+                chunk.map(|bytes| Message::Chunk(height, index, bytes))
+            }
+            Part::Manifest => {
+                let manifest = self.depot.manifest(height);
+                manifest.map(|manifest| Message::Manifest(height, manifest))
+            }
+            Part::Keys(way) => {
+                let helping = self.depot.help(height, &way);
+                helping.map(|helping| match helping {
+                    Helping::Twigs(twigs) => Message::Twigs(height, way, twigs),
+                    Helping::Leaves(leaves) => Message::Leaves(height, way, leaves),
+                })
+            }
+        }
     }
 
     /// Learns of `block`, which `from` sent.
@@ -703,22 +743,22 @@ impl Member {
     ///
     /// When the state or the journal cannot be written.
     fn take(&mut self, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
-        let Some((state, encoded, change)) = self.transfer.taken() else {
+        let ledger = &self.ledger;
+        let Some((state, haul, change)) = self.transfer.taken(|twig| ledger.holds(twig)) else {
             return Ok(());
         };
         // A state that is not what the committee's word names, or no
         // further than its own: it goes on with its blocks.
-        let Some(base) = based(state, &encoded) else {
+        let Some(base) = based(state, haul.framed()) else {
             return Ok(());
         };
         if let Some(change) = change {
-            return self.cross(&change, (state, &encoded), base, done);
+            return self.cross(&change, (state, &haul), base, done);
         }
-        let Ok(snapshot) = self.ledger.leap(state, &encoded) else {
+        if !self.leap(state, &haul)? {
             return Ok(());
-        };
-        self.depot.take(&snapshot)?;
-        self.consents = Consents::kept(&encoded);
+        }
+        self.consents = Consents::kept(haul.framed());
         self.core.leap(base.clone());
         self.core.tick(now);
         self.journal.rebase(&self.core, &base)?;
@@ -733,6 +773,51 @@ impl Member {
         Ok(())
     }
 
+    /// Moves the ledger on to `haul`, the state the shard kept at `state`,
+    /// and keeps it. Says whether it did: it stays as it is when that is
+    /// not the state named, or no further than its own.
+    fn leap(&mut self, state: Milestone, haul: &Haul) -> io::Result<bool> {
+        let saved = self.saved()?;
+        self.due.extend(saved.map(Event::Saved));
+        let Ok(snapshot) = self.ledger.leap(state, haul) else {
+            return Ok(false);
+        };
+        let written = self.depot.take(snapshot)?;
+        self.kept(&written)?;
+        Ok(true)
+    }
+
+    /// Waits for the state that is being written, if one is, and returns
+    /// the height it was kept at.
+    fn saved(&mut self) -> io::Result<Option<Height>> {
+        let Some(written) = self.depot.finish()? else {
+            return Ok(None);
+        };
+        self.kept(&written)?;
+        Ok(Some(written.height()))
+    }
+
+    /// Has the ledger go by the files its keys were written into, once they
+    /// are, and more written if they are due.
+    fn gather(&mut self) -> io::Result<()> {
+        if let Some(gathered) = self.depot.gathered()? {
+            self.ledger.gathered(&gathered)?;
+        }
+        if !self.depot.is_gathering()
+            && let Some(gathering) = self.ledger.gathering()?
+        {
+            self.depot.gather(gathering)?;
+        }
+        Ok(())
+    }
+
+    /// Has the ledger keep later states by `written`, one of its own, and
+    /// lets go of the files that no state needs anymore.
+    fn kept(&mut self, written: &Written) -> io::Result<()> {
+        self.ledger.shelved(written.shelved());
+        self.ledger.clear(written.shelved().shelf())
+    }
+
     /// Moves on to `state`, which the committee of the epoch that
     /// `change` starts named, and into that epoch: the state where this
     /// member's epoch ended, or one that committee kept since, whose
@@ -740,7 +825,7 @@ impl Member {
     fn cross(
         &mut self,
         change: &ChangeCertificate,
-        (state, encoded): (Milestone, &[u8]),
+        (state, haul): (Milestone, &Haul),
         base: Base,
         done: &mut Done,
     ) -> oleaph_wal::Result<()> {
@@ -754,13 +839,12 @@ impl Member {
         let Ok(handover) = Handover::after(&self.config, change, votes) else {
             return Ok(());
         };
-        let Ok(snapshot) = self.ledger.leap(state, encoded) else {
+        if !self.leap(state, haul)? {
             return Ok(());
-        };
-        self.depot.take(&snapshot)?;
+        }
         self.enter(handover, &start, done)?;
         // What the next committee consented to up to the state.
-        self.consents = Consents::kept(encoded);
+        self.consents = Consents::kept(haul.framed());
         done.leapt = Some(state.height());
         done.sends.extend(self.says());
         Ok(())
@@ -1010,7 +1094,7 @@ impl Member {
         let prior = self.ledger.now();
         let commands: Vec<&[u8]> = self.core.commands(subdag).collect();
         let advanced = commands.iter().copied();
-        let mut settled = self.ledger.pass(time, advanced, &self.vouchers);
+        let mut settled = self.ledger.pass(time, advanced, &self.vouchers)?;
         let mut ended = None;
         let changes = commands.iter().zip(&mut settled);
         for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
@@ -1043,11 +1127,12 @@ impl Member {
         let ran: Vec<Ran> = ran.collect();
         let named = named.contains(&self.ledger.height());
         if named || ended.is_some() {
-            self.ledger.name();
+            self.ledger.name()?;
         }
         if named && Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
         }
+        self.gather()?;
         let saved = if self.ledger.falls() || ended.is_some() {
             let base = self.core.base(self.ledger.height());
             let base =
@@ -1059,14 +1144,17 @@ impl Member {
                 Some(_) => Consents::default(),
                 None => self.consents.clone(),
             };
+            let before = self.saved()?;
             let snapshot = consents.snapshot(&mut self.ledger, &start)?;
             if ended.is_some() {
                 // The journal lets the epoch's blocks go next: the state
                 // is whole on disk before that.
-                self.depot.take(&snapshot)?;
+                let written = self.depot.take(snapshot)?;
+                self.kept(&written)?;
                 Some(self.ledger.height())
             } else {
-                self.depot.keep(snapshot)?
+                self.depot.keep(snapshot)?;
+                before
             }
         } else {
             None

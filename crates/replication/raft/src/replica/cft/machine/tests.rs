@@ -361,12 +361,12 @@ fn held_reads_back_as_written() {
     let founded = Held::founding(Index::new(4), members(), peers.into());
     for held in [unfounded, founded] {
         let mut out = Vec::new();
-        crate::codec::Meta::put(&held, &mut out);
+        crate::snapshot::codec::Meta::put(&held, &mut out);
         let bytes = SnapshotBytes::of_chunks(&held, &[]).unwrap();
         assert_eq!(bytes.chunks::<Held>().unwrap().0, held);
         let mut reader = oleaph_codec::Reader::new(&out);
         assert_eq!(
-            <Held as crate::codec::Meta>::read(&mut reader).unwrap(),
+            <Held as crate::snapshot::codec::Meta>::read(&mut reader).unwrap(),
             held
         );
     }
@@ -375,14 +375,14 @@ fn held_reads_back_as_written() {
 #[test]
 fn held_with_a_founding_mark_no_writer_writes_is_refused() {
     let mut out = Vec::new();
-    crate::codec::Meta::put(&Held::default(), &mut out);
+    crate::snapshot::codec::Meta::put(&Held::default(), &mut out);
     // The mark comes before the gates, which are a count of none, when no
     // base follows.
     let mark = out.len() - 5;
     out[mark] = 7;
     let mut reader = oleaph_codec::Reader::new(&out);
     assert_eq!(
-        <Held as crate::codec::Meta>::read(&mut reader),
+        <Held as crate::snapshot::codec::Meta>::read(&mut reader),
         Err(oleaph_codec::DecodeError::Tag(7))
     );
 }

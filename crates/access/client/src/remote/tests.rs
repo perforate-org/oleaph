@@ -40,6 +40,9 @@ pub(crate) struct Fake {
     shard: Shard,
     /// The moment its next command applies at.
     clock: Mutex<oleaph_storage::Deadline>,
+    /// How many commands apply before its clock moves on by one, if it
+    /// does.
+    moves: Mutex<Option<u64>>,
 }
 
 /// No transactions: a client builds its own.
@@ -89,6 +92,7 @@ impl Fake {
             route,
             shard,
             clock: Mutex::new(oleaph_storage::Deadline::new(0)),
+            moves: Mutex::new(None),
         }
     }
 
@@ -97,17 +101,34 @@ impl Fake {
         *self.clock.lock().unwrap() = oleaph_storage::Deadline::new(millis);
     }
 
+    /// Has the clock move on by one once `commands` applied from now on.
+    fn move_on_after(&self, commands: u64) {
+        *self.moves.lock().unwrap() = Some(commands);
+    }
+
     /// Applies `command` as the next version.
     pub(crate) fn apply(&self, command: Command) -> Outcome {
-        let mut state = self.state.lock().unwrap();
-        let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
-        let now = *self.clock.lock().unwrap();
-        let applied = state.apply_noting(next, now, command, |_| {}).sure();
-        drop(state);
+        let applied = self.applied(command);
         let Applied::Data(outcome) = applied else {
             panic!("not applied: {applied:?}")
         };
         outcome
+    }
+
+    /// What `command` comes to as the next version, whether the shard holds
+    /// its keys or not.
+    fn applied(&self, command: Command) -> Applied {
+        let mut state = self.state.lock().unwrap();
+        let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
+        let mut moves = self.moves.lock().unwrap();
+        let mut clock = self.clock.lock().unwrap();
+        if *moves == Some(0) {
+            *clock = clock.next();
+        }
+        *moves = moves.and_then(|left| left.checked_sub(1));
+        let now = *clock;
+        drop((clock, moves));
+        state.apply_noting(next, now, command, |_| {}).sure()
     }
 
     fn leads(&self) -> oleaph_consensus::Result<()> {
@@ -163,12 +184,15 @@ impl Replicated for Fake {
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
         self.leads()?;
-        if !command.fits(self.shard.namespace(), self.shard.keys()) {
-            return Err(oleaph_consensus::Error::Misrouted {
-                shard: Box::new(self.shard.clone()),
-            });
+        match self.applied(command) {
+            Applied::Data(outcome) => Ok(outcome),
+            Applied::Misrouted(shard) => Err(oleaph_consensus::Error::Misrouted {
+                shard: Box::new(shard),
+            }),
+            applied @ (Applied::Split(_) | Applied::Locked | _) => {
+                panic!("not applied: {applied:?}")
+            }
         }
-        Ok(self.apply(command))
     }
 
     /// Appended in term 1 at index 9 among nodes 1 to 3, if it may
@@ -561,6 +585,32 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
             "not its"
         );
     }
+}
+
+#[test]
+fn a_leader_ticks_until_the_moment_the_clock_is_at_closes() {
+    let read = |moves: Option<u64>, millis| {
+        let replica = Fake::whole(Route::Here);
+        replica.tick(10);
+        add_vertex(&replica);
+        if let Some(commands) = moves {
+            replica.move_on_after(commands);
+        }
+        let before = applied(&replica);
+        let reply = ask(&replica, as_of(millis, 7));
+        (reply, applied(&replica).get() - before.get())
+    };
+    let found = Reply::AsOf(vec![Sight::Vertex(Ok(oleaph_graph::Found::Neighbors(
+        Vec::new(),
+    )))]);
+    let open = |millis| {
+        let closed = oleaph_storage::Deadline::new(millis);
+        Reply::Unsettled(Unsettled::Open { closed })
+    };
+    assert_eq!(read(Some(0), 10), (found.clone(), 1), "at once");
+    assert_eq!(read(Some(3), 10), (found, 4), "once the next one began");
+    assert_eq!(read(Some(3), 11), (open(9), 1), "too far ahead to wait for");
+    assert_eq!(read(None, 10), (open(9), 32), "a clock that stands still");
 }
 
 #[test]

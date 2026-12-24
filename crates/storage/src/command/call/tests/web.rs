@@ -241,6 +241,9 @@ fn a_handler_reaches_the_keys_its_grants_open_on_its_shard() {
     let opened = state.opened(&put, &Spans::from(Span::FULL)).into_owned();
     assert!(opened.declares(b"objects/a") && opened.declares(b"app/shop/x"));
     assert!(!opened.declares(b"users/a"), "no grant opens it");
+    let before = put.opened(vec![b"a/".to_vec()]);
+    assert!(before.declares(b"a/b"));
+    assert_eq!(before.home(), b"app/shop/", "whatever is opened to it");
     assert_eq!(answered(apply(&mut state, 4, opened)), b"");
     let read = running(Method::Get, "read objects/a");
     let read = state.opened(&read, &Spans::from(Span::FULL)).into_owned();

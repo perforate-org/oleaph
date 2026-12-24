@@ -16,14 +16,14 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
-use oleaph_storage::Sure as _;
 use oleaph_storage::{
-    Call, Command, Deadline, Destinations, Draft, Finished, KeyValue, Memory, MessageId, OutcallId,
-    Outcalled, Outcome, Request, Span, Version,
+    Call, Command, Deadline, Destinations, Draft, Fielded, Finished, KeyValue, MessageId,
+    OutcallId, Outcalled, Outcome, PagedError, Request, Span, Version,
 };
 use parking_lot::Mutex;
 
 use self::foresight::Foresight;
+use self::intake::{Charge, Handed, Intake};
 use super::Track;
 use super::{Done, Member, Told};
 use crate::checkpoint::{Height, Succession};
@@ -32,7 +32,7 @@ use crate::committee::{
 };
 use crate::dag::{Certificate, Given, Message, Round, Standing, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
-use crate::rejection::Rejection;
+use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, Disallowed, Grounds, LIFETIME,
     Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms, Turn, Unlisted, given,
@@ -268,6 +268,8 @@ pub struct Replica<H> {
     host: H,
     /// How long it waits for the leaders of a round the first time.
     pace: Pace,
+    /// The commands handed in that the member is yet to be given.
+    intake: Intake,
     inner: Mutex<Inner>,
 }
 
@@ -277,6 +279,7 @@ impl<H: Host> Replica<H> {
     /// round as long as `pace` says the first time, and up to eight
     /// times as long after waits that ran out.
     pub fn start(member: Member, peers: BTreeMap<NodeId, Peer>, pace: Pace, host: H) -> Self {
+        let intake = Intake::of(&member);
         let inner = Inner {
             member,
             peers,
@@ -290,6 +293,7 @@ impl<H: Host> Replica<H> {
         let replica = Self {
             host,
             pace,
+            intake,
             inner: Mutex::new(inner),
         };
         {
@@ -497,7 +501,7 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
         let member = &self.inner.lock().member;
-        let at = member.split_point(ceiling)?;
+        let at = member.split_point(ceiling).ok()??;
         let shard = member.shard();
         let ours = || Division::new(shard.id(), shard.epoch(), at);
         Some(member.consent().division(&shard).unwrap_or_else(ours))
@@ -693,7 +697,7 @@ impl<H: Host> Replica<H> {
         let certificate = inner.attested.as_ref()?;
         let height = certificate.applied().height();
         let certified = claims.iter().map(|claim| {
-            let proof = inner.member.prove(height, claim)?;
+            let proof = inner.member.prove(height, claim).ok()??;
             Some(Certified::new(proof, certificate.clone()))
         });
         let certified = certified.collect::<Option<Vec<_>>>()?;
@@ -940,22 +944,37 @@ impl<H: Host> Replica<H> {
         })
     }
 
-    /// Waits for `command` and gives it to the member.
+    /// Waits for `command` and gives it to the member, with those that
+    /// others give meanwhile: a step takes long, as it signs a block and
+    /// writes it down, and is the same work for one command as for many.
     fn enqueue(&self, command: Vec<u8>) -> Result<oneshot::Receiver<Settled>> {
         let given = Given::new(command.clone());
-        let told = match given.map_err(|long| Error::Failed(long.to_string().into()))? {
-            Given::Short(short) => Told::Submitted(short),
-            Given::Long(parcel) => Told::Consigned(parcel),
-        };
-        let foresight = Foresight::of(&self.inner.lock().member);
+        let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
+        let foresight = self.intake.foresight();
         let _good = foresight.order(&command, self.host.now());
         let (sender, receiver) = oneshot::channel();
-        let mut inner = self.inner.lock();
-        inner.check()?;
-        inner.waiting.entry(command).or_default().push(sender);
-        self.handle(&mut inner, told);
-        drop(inner);
+        match self.intake.put(Handed::new(command, given, sender)) {
+            Charge::First => self.take_in(&mut self.inner.lock()),
+            // Who put the first is yet to take them all in.
+            Charge::After => {}
+        }
         Ok(receiver)
+    }
+
+    /// Gives the member every command handed in by now. Whoever waits for
+    /// one hears no more if it takes none.
+    fn take_in(&self, inner: &mut Inner) {
+        let handed = self.intake.take(&inner.member);
+        if inner.check().is_err() {
+            return;
+        }
+        let mut commands = Vec::with_capacity(handed.len());
+        for each in handed {
+            let (command, given, sender) = each.into_parts();
+            inner.waiting.entry(command).or_default().push(sender);
+            commands.push(given);
+        }
+        self.handle(inner, Told::Given(commands));
     }
 
     /// Tells the member of `told`, and does what it is to.
@@ -1038,7 +1057,7 @@ fn is_news(time: Time, now: Time) -> bool {
 }
 
 impl<H: Host> Replicated for Replica<H> {
-    type Medium = Memory;
+    type Medium = Fielded;
     type Txn<'replica>
         = Txn<'replica, H>
     where
@@ -1090,7 +1109,10 @@ impl<H: Host> Replicated for Replica<H> {
         })
     }
 
-    async fn read<R: Send>(&self, read: impl FnOnce(Reading<'_, Memory>) -> R + Send) -> Result<R> {
+    async fn read<R: Send>(
+        &self,
+        read: impl FnOnce(Reading<'_, Fielded>) -> R + Send,
+    ) -> Result<R> {
         Ok(self.inner.lock().member.read(read))
     }
 
@@ -1130,7 +1152,7 @@ impl<H: Host> Transaction for Txn<'_, H> {
         let value = inner
             .member
             .read(|state| self.draft.get(state.kv(), key))
-            .sure();
+            .map_err(unread)?;
         drop(inner);
         Ok(value.map_err(oleaph_storage::Error::from)?)
     }
@@ -1142,7 +1164,7 @@ impl<H: Host> Transaction for Txn<'_, H> {
             .member
             .read(|state| self.draft.range_in(held, state.kv(), start, end));
         drop(inner);
-        Ok(read.sure().map_err(oleaph_storage::Error::from)?)
+        Ok(read.map_err(unread)?.map_err(oleaph_storage::Error::from)?)
     }
 
     fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
@@ -1158,9 +1180,11 @@ impl<H: Host> Transaction for Txn<'_, H> {
             Finished::Writes(transaction) => transaction,
             Finished::Reads(read) => {
                 let inner = self.replica.inner.lock();
-                let confirmed = inner.member.read(|state| state.kv().confirm(&read)).sure();
+                let confirmed = inner.member.read(|state| state.kv().confirm(&read));
                 drop(inner);
-                return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
+                return Ok(confirmed
+                    .map_err(unread)?
+                    .map_err(oleaph_storage::Error::from)?);
             }
         };
         let outcome = self.replica.propose(Command::Txn(transaction)).await?;
@@ -1176,6 +1200,11 @@ impl<H: Host> Transaction for Txn<'_, H> {
     }
 }
 
+/// The failure of a read of keys the replica could not read.
+fn unread(error: PagedError) -> Error {
+    Error::Failed(Fault::from(error).into())
+}
+
 /// The failure of a command given for keys of `shard`, another's.
 fn misrouted(shard: Shard) -> Error {
     Error::Misrouted {
@@ -1184,5 +1213,6 @@ fn misrouted(shard: Shard) -> Error {
 }
 
 mod foresight;
+mod intake;
 #[cfg(test)]
 mod tests;

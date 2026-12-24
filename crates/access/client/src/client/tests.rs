@@ -431,6 +431,7 @@ fn a_client_routes_each_namespace_by_its_own_shards() {
         "default"
     );
     assert_eq!(client.locate(id, b"a"), Some(own.id()), "its own shard");
+    assert_eq!(client.located(id, b"a"), Some(own.clone()), "whole");
     assert_eq!(
         client.locate(NamespaceId::DEFAULT, b"a"),
         Some(ShardId::FIRST),
@@ -1561,7 +1562,7 @@ fn a_proof_of_another_committee_makes_the_client_ask_how_the_shard_went_on() {
     let signers = [(NodeId::new(1), key)];
     let certificate = crate::proved::fixture::certificate(&kept, signers, other, ATTESTED);
     let claim = oleaph_bft::Claim::Keys(Span::new("a", End::Before(b"a\0".to_vec())).unwrap());
-    let certified = oleaph_bft::Certified::new(kept.prove(&claim), certificate);
+    let certified = oleaph_bft::Certified::new(kept.prove(&claim).unwrap(), certificate);
     let proves = Node::Proves(crate::proved::fixture::encoded(&certified));
     let client = committee(&[
         (1, proves.clone()),

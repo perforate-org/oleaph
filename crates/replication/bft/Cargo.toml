@@ -16,6 +16,7 @@ futures-channel.workspace = true
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 # Callers who sign in with Internet Identity need its canister signatures.
+oleaph-field.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-graph.workspace = true
 oleaph-shard.workspace = true
@@ -32,6 +33,7 @@ oleaph-graph = { workspace = true, features = ["testing"] }
 criterion.workspace = true
 futures-util.workspace = true
 oleaph-itf.workspace = true
+oleaph-wal = { workspace = true, features = ["power-loss"] }
 proptest.workspace = true
 
 [[bench]]

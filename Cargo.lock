@@ -2585,6 +2585,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-field",
  "oleaph-graph",
  "oleaph-itf",
  "oleaph-shard",
@@ -2717,6 +2718,7 @@ dependencies = [
  "crc32c",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-wal",
  "proptest",
  "tempfile",
  "thiserror",
@@ -3090,6 +3092,7 @@ dependencies = [
 name = "oleaph-raft"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "futures-util",
  "oleaph-cft",
  "oleaph-codec",
@@ -3146,7 +3149,9 @@ dependencies = [
  "oleaph-client",
  "oleaph-data",
  "oleaph-graph",
+ "oleaph-join",
  "oleaph-meta",
+ "oleaph-net",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",
@@ -3154,6 +3159,7 @@ dependencies = [
  "openraft-rt-sim",
  "proptest",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -3166,6 +3172,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-storage",
  "proptest",
+ "tempfile",
  "thiserror",
 ]
 

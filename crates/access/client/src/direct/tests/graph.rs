@@ -650,7 +650,13 @@ fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
     // What the shards draw is the same each time.
     let drawn = oleaph_storage::group::Slot::of(&1_u128.to_le_bytes()).get();
     assert_eq!(add_vertex(&shards, &[]), Ok(Ok(vertex(3, 0))), "answered");
-    assert_eq!(placed(&shards), Place::from(Vgp::new(drawn)), "anywhere");
+    let anywhere = Place::anywhere(Vgp::new(drawn), |vgp| vgp.get() >= 8);
+    assert_ne!(
+        anywhere,
+        Place::from(Vgp::new(drawn)),
+        "or in a coarser one"
+    );
+    assert_eq!(placed(&shards), anywhere, "of those the shard holds");
     assert!(add_vertex(&shards, &[9, 1, 2, 9, 70, 1, 1]).is_ok());
     assert_eq!(
         placed(&shards),

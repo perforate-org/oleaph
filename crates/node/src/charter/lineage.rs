@@ -361,7 +361,7 @@ mod tests {
                 Command::Kv(WriteBatch::new().put("m", value)),
             )
             .sure();
-        let parted = Parted::new(ShardState::new(shard, kv), Terms::first());
+        let parted = Parted::new(ShardState::new(shard, kv).into_medium(), Terms::first());
         Birth::new(ShardId::new(7), parted)
     }
 

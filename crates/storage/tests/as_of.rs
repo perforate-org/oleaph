@@ -41,9 +41,13 @@ impl Shard {
 
     fn apply(&mut self, command: Command) -> Outcome {
         self.version += 1;
-        self.state
+        let foreseen = self.state.now_after(moment(self.now), &command);
+        let outcome = self
+            .state
             .apply_at(Version::new(self.version), moment(self.now), command)
-            .sure()
+            .sure();
+        assert_eq!(self.state.now(), foreseen, "the clock as foreseen");
+        outcome
     }
 
     fn put(&mut self, key: &str, value: &str) -> Outcome {

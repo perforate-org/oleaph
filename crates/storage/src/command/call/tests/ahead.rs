@@ -8,11 +8,11 @@ use crate::command::ahead::{Ahead, Claim};
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
 use crate::command::install::Install;
-use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::script::scout::{Missing, Scout};
-use crate::command::two_phase::{Decide, Decision, Prepare};
-use crate::command::txn::WriteBatch;
-use crate::outcome::{Abort, Outcome};
+use crate::command::two_phase::{Decide, Decision, Part, Prepare};
+use crate::command::txn::{ReadSet, Transaction, WriteBatch};
+use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, NamespaceId, Span, Spans};
 use crate::state::{KvState, Noted};
 use crate::version::Version;
@@ -102,17 +102,17 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
 
 /// The claim that the app of `body` read `read` on the two shards.
 fn claim(body: &str, read: Scout) -> Claim {
+    claim_of(call(), body, read)
+}
+
+/// [`claim`], as `call` ran.
+fn claim_of(call: Call, body: &str, read: Scout) -> Claim {
     let at = Version::new(2);
     let digest = Digest::component(body.as_bytes());
     let shards = spans().map(|span| (span, at)).to_vec();
     let namespace = NamespaceId::DEFAULT;
-    Claim::new(
-        (namespace, call()),
-        (digest, Deadline::new(0)),
-        read,
-        shards,
-    )
-    .unwrap()
+    let ran = (digest, Deadline::new(0));
+    Claim::new((namespace, call), ran, read, shards).unwrap()
 }
 
 /// How the shard at `place` takes `claim` at version 3.
@@ -398,8 +398,7 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
     let by_digest = Call::procedure(digest, b"p".to_vec(), Vec::new(), Vec::new());
     assert!(made(by_digest, &[&left]).is_none(), "no app's");
     assert!(made(call().with_body(b"x".to_vec()), &[&left]).is_none());
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(1));
-    assert!(made(call().delivering(delivery), &[&left]).is_none());
+    assert!(made(call().delivering(delivery()), &[&left]).is_some());
     let whole = made(call(), &[&left, &right]).unwrap();
     assert!(Ahead::new(txn(), whole.clone(), 1).is_some());
     assert!(Ahead::new(txn(), whole, 2).is_none(), "no third shard");
@@ -440,4 +439,139 @@ fn it_round_trips_as_a_command_and_within_a_part() {
     let held = Command::Prepare(part(&states[0]).clone());
     let written = held.clone().encode().unwrap();
     assert_eq!(Command::decode(written.payload()), Ok(held));
+}
+
+/// Writes on each shard, and touches nothing else.
+const PUTS: &str = "put app/shop/b 1\nput app/shop/y 1\necho";
+
+/// How a message that may be delivered until 50 is.
+const fn delivery() -> Delivery {
+    Delivery::new(MessageId::new([1; 20]), Deadline::new(50))
+}
+
+/// The call that delivers it, whose first key is on the first shard.
+fn delivered() -> Call {
+    call().delivering(delivery())
+}
+
+/// How the shard takes the command that decides the transaction as
+/// `decision`, at `version`.
+fn decide(state: &mut KvState, version: u64, decision: Decision) -> Outcome {
+    let (id, primary, deadline) = txn();
+    let decide = Decide::new(id, primary, deadline, decision);
+    command(state, version, Command::Decide(decide))
+}
+
+/// A part of another transaction that takes the message, and touches no key
+/// besides, on the first shard.
+fn taking() -> Command {
+    let transaction = Transaction::new(Version::new(2), ReadSet::default(), WriteBatch::new());
+    let part = Part::new(NamespaceId::DEFAULT, transaction)
+        .by(shop(), Digest::component(PUTS.as_bytes()))
+        .taking(
+            delivered()
+                .taking(&Interpreted::Replied(Vec::new()))
+                .unwrap(),
+        );
+    let (_, primary, deadline) = txn();
+    Command::Prepare(Prepare::alone(TxnId::new(8), primary, deadline, part).unwrap())
+}
+
+/// The shards, sent the parts of the call that delivers the message.
+fn delivering() -> [KvState; 2] {
+    let mut states = shards(PUTS);
+    let claim = claim_of(delivered(), PUTS, read(&states, PUTS));
+    for (place, state) in states.iter_mut().enumerate() {
+        assert_eq!(send(state, &claim, place), prepared(), "shard {place}");
+    }
+    states
+}
+
+#[test]
+fn a_call_across_shards_takes_its_message_as_it_commits() {
+    let [mut left, mut right] = delivering();
+    let again = Command::Call(delivered());
+    assert_eq!(left.recalled(&again), None, "not yet");
+    for command_of in [again.clone(), taking()] {
+        assert!(
+            matches!(
+                command(&mut left, 4, command_of),
+                Outcome::Aborted(Abort::Held { by: ID, .. })
+            ),
+            "whether it takes it is not decided"
+        );
+    }
+    let commit = Decision::Commit(Deadline::new(1));
+    for state in [&mut left, &mut right] {
+        assert!(matches!(decide(state, 6, commit), Outcome::Decided(_)));
+    }
+    let Some(Outcome::Called { at, reply }) = left.recalled(&again) else {
+        panic!("it took it");
+    };
+    assert_eq!(at, Version::new(6));
+    assert!(matches!(reply, Interpreted::Replied(_)), "{reply:?}");
+    let told = Outcome::Called { at, reply };
+    assert_eq!(command(&mut left, 7, again.clone()), told, "runs nothing");
+    assert_eq!(left.recalled(&Command::Call(call())), None, "no message");
+    assert_eq!(right.recalled(&again), None, "the first key's shard alone");
+    let twice = Outcome::Aborted(Abort::Delivered);
+    assert_eq!(command(&mut left, 8, taking()), twice);
+}
+
+#[test]
+fn a_call_across_shards_that_aborts_takes_no_message() {
+    let [mut left, _] = delivering();
+    let _aborted = decide(&mut left, 4, Decision::Abort);
+    assert_eq!(left.recalled(&Command::Call(delivered())), None);
+    let taken = command(&mut left, 5, taking());
+    assert!(matches!(taken, Outcome::Prepared(_)), "{taken:?}");
+}
+
+#[test]
+fn a_call_across_shards_takes_no_message_past_its_moment() {
+    let mut left = shards(PUTS)[0].clone();
+    let late = left.apply_noting(Version::new(3), Deadline::new(51), taking(), |_| {});
+    assert_eq!(late, Ok(Outcome::Aborted(Abort::Expired)));
+}
+
+/// The part that takes a message is of its call's first key, whatever else
+/// it touches.
+#[test]
+fn a_part_that_takes_a_message_lies_where_its_call_begins() {
+    let states = delivering();
+    let [left, right] = states.each_ref().map(part);
+    assert_eq!(left.part().took().map(Took::home), Some(&b"app/shop/"[..]));
+    assert_eq!(right.part().took(), None);
+    let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+    let begins = span("app/shop/", "app/shop/a");
+    assert!(left.touches(&begins), "though it writes nothing there");
+    assert!(!right.touches(&begins));
+    let fits = |held: Span| left.fits(NamespaceId::DEFAULT, &held.into());
+    assert!(fits(span("app/shop/", "app/shop/c")));
+    assert!(!fits(span("app/shop/a", "app/shop/c")));
+    for whole in [left, right] {
+        let sent = Command::Prepare(whole.clone());
+        let payload = sent.clone().encode().unwrap();
+        assert_eq!(Command::decode(payload.payload()), Ok(sent));
+    }
+}
+
+/// No shard would remember that it took the message.
+#[test]
+fn a_claim_without_the_shard_of_its_call_s_first_key_is_refused() {
+    let body = "put app/shop/y 1";
+    let states = shards(body);
+    let found = read(&states, body);
+    let [_, right] = states;
+    let [_, held] = spans();
+    let told = |call: Call| {
+        let ran = (Digest::component(body.as_bytes()), Deadline::new(0));
+        let shards = vec![(held.clone(), Version::new(2))];
+        let made = (NamespaceId::DEFAULT, call);
+        let claim = Claim::new(made, ran, found.clone(), shards).unwrap();
+        send(&mut right.clone(), &claim, 0)
+    };
+    assert_eq!(told(call()), prepared());
+    let refused = Outcome::Aborted(Abort::Unfounded(ID));
+    assert_eq!(told(delivered()), refused);
 }

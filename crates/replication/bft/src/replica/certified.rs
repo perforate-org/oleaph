@@ -54,9 +54,9 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
-use oleaph_shard::{Shard, ShardId, ShardState};
+use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
-    Call, Command, Deadline, End, Fielded, History, KvState, Message, MessageId, OutcallId,
+    Call, Command, Deadline, End, Fielded, FieldedState, History, Message, MessageId, OutcallId,
     Outcalled, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
 };
 
@@ -103,7 +103,7 @@ fn moment_label(version: Version) -> Vec<u8> {
 /// The moments a proof of version `at` shows: from the last one made at
 /// or before `at` (or the first version, if none was) to `at`, with the
 /// labels of both ends.
-fn clock_span(kv: &KvState, at: Version) -> (Version, Vec<u8>, Vec<u8>) {
+fn clock_span(kv: &FieldedState, at: Version) -> (Version, Vec<u8>, Vec<u8>) {
     let from = kv
         .moments()
         .take_while(|&(version, _)| version <= at)
@@ -113,7 +113,7 @@ fn clock_span(kv: &KvState, at: Version) -> (Version, Vec<u8>, Vec<u8>) {
 }
 
 /// What the leaf of the moment labelled `label` holds in `kv`.
-fn marked(kv: &KvState, label: &[u8]) -> Option<Vec<u8>> {
+fn marked(kv: &FieldedState, label: &[u8]) -> Option<Vec<u8>> {
     let version = Version::new(u64::from_be_bytes(label.get(1..)?.try_into().ok()?));
     Some(moment_content(kv.moment_of(version)?))
 }
@@ -202,7 +202,7 @@ fn moment_content(moment: Deadline) -> Vec<u8> {
 }
 
 /// The content of a key's leaf.
-fn versions_content(versions: &History<'_>) -> Vec<u8> {
+pub(super) fn versions_content(versions: &History<'_>) -> Vec<u8> {
     let mut content = Vec::new();
     // Versions that do not encode could not have been written.
     let _encoded = versions.encode(&mut content);
@@ -224,7 +224,7 @@ pub struct Summary {
 impl Summary {
     /// The summary of `state` with the ledger's clock at `clock`, on
     /// `terms`, the last state kept before it `kept`.
-    pub(crate) fn of(state: &ShardState, clock: Time, terms: &Terms, kept: Milestone) -> Self {
+    pub(crate) fn of(state: &FieldedShard, clock: Time, terms: &Terms, kept: Milestone) -> Self {
         Self {
             shard: state.shard().clone(),
             version: state.kv().version(),
@@ -1010,7 +1010,6 @@ impl Vouched<'_> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::Sure as _;
     use std::num::NonZeroU64;
 
     use oleaph_codec::Reader;
@@ -1089,8 +1088,8 @@ mod tests {
         let mut state = KvState::default();
         for version in 1..=5 {
             let batch = Command::Kv(WriteBatch::new().put("a", "1"));
-            let _applied = state.apply(Version::new(version), batch).sure();
-            let versions = state.versions(b"a").sure().unwrap();
+            let _applied = state.apply(Version::new(version), batch).unwrap();
+            let versions = state.versions(b"a").unwrap().unwrap();
             let known = if version < 5 {
                 Known::Digest(versions.digest())
             } else {
@@ -1109,15 +1108,15 @@ mod tests {
     fn trees_of_other_states_differ() {
         let ledger = ledger();
         let receipts = Receipts::new();
-        let tree = StateTree::of(ledger.state(), (&receipts, &Imports::default()), []);
+        let tree = StateTree::of(ledger.state(), (&receipts, &Imports::default()), []).unwrap();
         assert_eq!(
             tree,
-            StateTree::of(ledger.state(), (&receipts, &Imports::default()), []),
+            StateTree::of(ledger.state(), (&receipts, &Imports::default()), []).unwrap(),
             "the same state"
         );
         assert_ne!(
             tree,
-            StateTree::of(&ShardState::default(), (&receipts, &Imports::default()), []),
+            StateTree::of(&ShardState::default(), (&receipts, &Imports::default()), []).unwrap(),
             "an empty state"
         );
     }
@@ -1157,11 +1156,12 @@ mod tests {
         assert_eq!(
             ledger
                 .prove_keys(&Span::FULL)
+                .unwrap()
                 .keys(root, newest, &Span::FULL),
             Ok(entries(&["a", "b", "c"])),
             "the newest version reads at the clock, past the deadline"
         );
-        let older = ledger.prove_keys_at(&Span::FULL, second);
+        let older = ledger.prove_keys_at(&Span::FULL, second).unwrap();
         assert_eq!(
             older.keys(root, second, &Span::FULL),
             Ok(entries(&["a", "c", "e"])),
@@ -1175,14 +1175,18 @@ mod tests {
         // A proof whose range starts at version 2, which has no moment of
         // its own, shows none, as if no version before it had one.
         let kv = ledger.kv();
-        let tree = StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []);
-        let mut forged = tree.prove_keys(older.summary().clone(), kv, &Span::FULL, second);
+        let tree =
+            StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []).unwrap();
+        let mut forged = tree
+            .prove_keys(older.summary().clone(), kv, &Span::FULL, second)
+            .unwrap();
         let label = moment_label(second);
         let range = (
             Bound::Included(label.as_slice()),
             Bound::Included(label.as_slice()),
         );
-        *forged.leaves_mut().1 = Some((second, tree.show(range, |_| None)));
+        let shown = tree.show(kv, range, |_| Ok(None));
+        *forged.leaves_mut().1 = Some((second, shown.unwrap()));
         let rebuilt = tree.attested(older.summary());
         assert_eq!(
             forged.keys(rebuilt, second, &Span::FULL),
@@ -1194,20 +1198,26 @@ mod tests {
     #[test]
     fn a_tree_keeps_the_last_heights_it_sealed() {
         let ledger = ledger();
-        let summary = ledger.prove_keys(&Span::FULL).summary().clone();
+        let summary = ledger.prove_keys(&Span::FULL).unwrap().summary().clone();
         let kv = ledger.kv();
-        let mut tree = StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []);
+        let mut tree =
+            StateTree::of(ledger.state(), (&Receipts::new(), &Imports::default()), []).unwrap();
         let newest = u64::try_from(RECENT).unwrap() + 1;
         for height in 1..=newest {
-            tree.seal(Height::new(height), summary.clone());
+            tree.seal(Height::new(height), summary.clone(), kv);
         }
-        let proved = |height| tree.prove_keys_back(Height::new(height), kv, &Span::FULL, None);
+        let proved = |height| {
+            tree.prove_keys_back(Height::new(height), kv, &Span::FULL, None)
+                .unwrap()
+        };
         assert!(proved(newest).is_some(), "the newest height");
         assert!(proved(2).is_some(), "the oldest of the last {RECENT}");
         assert!(proved(1).is_none(), "one older than those");
         let then = summary.version();
-        let at =
-            |version| tree.prove_keys_back(Height::new(newest), kv, &Span::FULL, Some(version));
+        let at = |version| {
+            tree.prove_keys_back(Height::new(newest), kv, &Span::FULL, Some(version))
+                .unwrap()
+        };
         assert!(
             at(Version::new(1)).is_some(),
             "a version before the height's"
@@ -1223,7 +1233,7 @@ mod tests {
     fn a_proof_shows_what_the_ledger_holds_at_each_version() {
         let ledger = ledger();
         let root = ledger.attested();
-        let all = ledger.prove_keys(&Span::FULL);
+        let all = ledger.prove_keys(&Span::FULL).unwrap();
         let all = round_trip(&all);
         assert_eq!(
             all.summary().version(),
@@ -1241,7 +1251,7 @@ mod tests {
             Ok(entries(&["a", "b"])),
             "before c"
         );
-        let b = ledger.prove_keys(&one(b"b"));
+        let b = ledger.prove_keys(&one(b"b")).unwrap();
         assert_eq!(
             b.keys(root, Version::new(3), &one(b"b")),
             Ok(entries(&["b"])),
@@ -1260,7 +1270,7 @@ mod tests {
             })),
             "not yet"
         );
-        let none = ledger.prove_keys(&one(b"bb"));
+        let none = ledger.prove_keys(&one(b"bb")).unwrap();
         assert_eq!(
             none.keys(root, Version::new(4), &one(b"bb")),
             Ok(entries(&[])),
@@ -1279,7 +1289,7 @@ mod tests {
     #[test]
     fn a_proof_of_another_state_or_of_forged_contents_fails() {
         let ledger = ledger();
-        let proof = ledger.prove_keys(&Span::FULL);
+        let proof = ledger.prove_keys(&Span::FULL).unwrap();
         let other = Ledger::new(ShardState::default()).attested();
         assert_eq!(
             proof.keys(other, Version::new(4), &Span::FULL),
@@ -1324,8 +1334,11 @@ mod tests {
         let _second = both.keep(id(4), later, &Receipt::Forbidden);
         let mut one = Receipts::new();
         let _only = one.keep(id(4), later, &Receipt::Forbidden);
-        let root =
-            |receipts: &Receipts| StateTree::of(&kv, (receipts, &Imports::default()), []).roots();
+        let root = |receipts: &Receipts| {
+            StateTree::of(&kv, (receipts, &Imports::default()), [])
+                .unwrap()
+                .roots()
+        };
         assert_ne!(root(&both), root(&one), "the earlier slot's page counts");
     }
 
@@ -1386,7 +1399,7 @@ mod tests {
         let (ledger, hub) = graph_ledger(30);
         let root = ledger.attested();
         let read = out_of(hub);
-        let proof = round_trip(&ledger.prove(&Claim::Graph(read)));
+        let proof = round_trip(&ledger.prove(&Claim::Graph(read)).unwrap());
         let found = proof.graph(root, &read).unwrap();
         let Ok(oleaph_graph::Found::Neighbors(found)) = found else {
             panic!("neighbors: {found:?}");
@@ -1425,7 +1438,7 @@ mod tests {
             oleaph_graph::Vgp::new(9),
             lara_graph::NodeId::new(0),
         );
-        let absent = round_trip(&ledger.prove(&Claim::Graph(out_of(elsewhere))));
+        let absent = round_trip(&ledger.prove(&Claim::Graph(out_of(elsewhere))).unwrap());
         assert_eq!(
             absent.graph(root, &out_of(elsewhere)),
             Ok(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
@@ -1440,7 +1453,7 @@ mod tests {
             "the hub's partition is held"
         );
         // A proof of absence that shows pages too proves nothing.
-        let held = ledger.prove(&Claim::Graph(out_of(hub)));
+        let held = ledger.prove(&Claim::Graph(out_of(hub))).unwrap();
         let padded = absent.showing(absent.paged().with_pages_of(held.paged()));
         assert!(padded.paged().shown() > 0, "pages to pad it with");
         assert_eq!(
@@ -1463,14 +1476,20 @@ mod tests {
                 .payload()
                 .to_vec(),
         );
-        let proof = round_trip(&ledger.prove_receipt(applied.id(), applied.expiry()));
+        let proof = round_trip(
+            &ledger
+                .prove_receipt(applied.id(), applied.expiry())
+                .unwrap(),
+        );
         let Ok(Lookup::Settled(Receipt::Data(_))) =
             proof.status(root, applied.id(), applied.expiry())
         else {
             panic!("settled");
         };
         let unknown = ingress(100, 77, Vec::new());
-        let absent = ledger.prove_receipt(unknown.id(), unknown.expiry());
+        let absent = ledger
+            .prove_receipt(unknown.id(), unknown.expiry())
+            .unwrap();
         assert_eq!(
             absent.status(root, unknown.id(), Time::new(100)),
             Ok(Lookup::Pending),
@@ -1517,8 +1536,12 @@ mod tests {
         let (locked, root) = (ledger.height(), ledger.attested());
         let _applied = ledger.apply(&block(4, Vec::new()), &vouchers());
         assert_ne!(ledger.height(), locked, "it moved on");
-        let [known, absent] =
-            [id, unknown].map(|txn| ledger.prove_back(locked, &Claim::Txn(txn)).unwrap());
+        let [known, absent] = [id, unknown].map(|txn| {
+            ledger
+                .prove_back(locked, &Claim::Txn(txn))
+                .unwrap()
+                .unwrap()
+        });
         assert_eq!(
             known.txn(root, id),
             Ok(ledger.state().kv().standing(id)),
@@ -1529,7 +1552,7 @@ mod tests {
         let decide = Decide::new(id, primary, Deadline::new(1_000), Decision::Abort);
         let decide = ordered(Command::Decide(decide), 21);
         let _aborted = ledger.apply(&block(5, vec![decide]), &vouchers());
-        let came_further = ledger.prove_back(locked, &Claim::Txn(id));
+        let came_further = ledger.prove_back(locked, &Claim::Txn(id)).unwrap();
         assert_eq!(came_further, None, "decided since");
     }
 
@@ -1546,7 +1569,7 @@ mod tests {
             &block(3, vec![ordered(Command::Prepare(prepare), 20)]),
             &vouchers(),
         );
-        let proof = round_trip(&ledger.prove_txn(id));
+        let proof = round_trip(&ledger.prove_txn(id).unwrap());
         let prepared = Standing::new(
             primary.clone(),
             deadline,
@@ -1577,9 +1600,11 @@ mod tests {
             "nor another transaction"
         );
         assert_eq!(
-            ledger
-                .prove_keys(&Span::FULL)
-                .keys(ledger.attested(), Version::new(4), &Span::FULL),
+            ledger.prove_keys(&Span::FULL).unwrap().keys(
+                ledger.attested(),
+                Version::new(4),
+                &Span::FULL
+            ),
             Ok(entries(&["a", "c"])),
             "the transaction is not a key"
         );
@@ -1603,7 +1628,7 @@ mod tests {
         );
         let root = ledger.attested();
         assert_eq!(
-            ledger.prove_txn(id).txn(root, id),
+            ledger.prove_txn(id).unwrap().txn(root, id),
             Ok(Some(committed)),
             "committed"
         );
@@ -1622,15 +1647,14 @@ mod tests {
         let _collected = ledger.apply(&block(late, steps.to_vec()), &vouchers());
         let collected = ledger.attested();
         assert_eq!(
-            ledger.prove_txn(id).txn(collected, id),
+            ledger.prove_txn(id).unwrap().txn(collected, id),
             Ok(None),
             "forgotten"
         );
         assert_eq!(ledger.afresh(), collected, "the tree follows forgetting");
+        let other = TxnId::new(9);
         assert_eq!(
-            ledger
-                .prove_txn(TxnId::new(9))
-                .txn(collected, TxnId::new(9)),
+            ledger.prove_txn(other).unwrap().txn(collected, other),
             Ok(None),
             "never known"
         );
@@ -1644,10 +1668,10 @@ mod tests {
                 &Split::new("m", ShardId::new(2), Epoch::ZERO),
                 oleaph_storage::Memory::default(),
             )
-            .sure()
+            .unwrap()
             .unwrap();
         let ledger = Ledger::new(state);
-        let proof = ledger.prove_keys(&one(b"x"));
+        let proof = ledger.prove_keys(&one(b"x")).unwrap();
         assert_eq!(
             proof.keys(ledger.attested(), Version::ZERO, &one(b"x")),
             Ok(Keys::Misrouted(halves.left().clone())),

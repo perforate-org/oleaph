@@ -34,6 +34,9 @@ struct Pair {
     told: Mutex<String>,
     /// The commands sent, with the shard of each.
     sent: Mutex<Vec<(ShardId, Command)>>,
+    /// The shard the client believes to hold the keys, before it learns the
+    /// shards afresh: the shard that does, unless set.
+    moved: Mutex<Option<Shard>>,
     /// How often a shard was asked to run a call ahead.
     rehearsals: Mutex<usize>,
     next: Mutex<u128>,
@@ -73,6 +76,7 @@ impl Pair {
             late: Mutex::new(None),
             told: Mutex::new("ok".to_owned()),
             sent: Mutex::new(Vec::new()),
+            moved: Mutex::new(None),
             rehearsals: Mutex::new(0),
             next: Mutex::new(0),
         }
@@ -124,6 +128,9 @@ impl Pair {
 
 impl Shards for Pair {
     fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+        if let Some(moved) = &*self.moved.lock() {
+            return Some(moved.id());
+        }
         Some(ShardId::new(if key < self.half.as_slice() {
             ShardId::FIRST.get()
         } else {
@@ -143,7 +150,13 @@ impl Shards for Pair {
         (*app == crate::fixture::shop()).then(|| (Digest::component(b"shop"), Fuel::DEFAULT))
     }
 
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        let moved = self.moved.lock().clone();
+        moved.or_else(|| Some(self.replica(self.locate(namespace, key)?).shard()))
+    }
+
     async fn refresh(&self) -> Vec<Shard> {
+        *self.moved.lock() = None;
         Vec::new()
     }
 
@@ -195,6 +208,31 @@ fn a_call_reads_one_shard_and_writes_another() {
         assert_eq!(pair.value(to), value.as_bytes());
         assert_eq!(pair.prepared(), [ShardId::FIRST, ShardId::new(2)]);
     }
+}
+
+/// No shard is asked to run it alone first, which would cost a write that
+/// comes to nothing.
+#[test]
+fn a_call_known_to_reach_past_one_shard_runs_across_them_at_once() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        assert_eq!(pair.run("put", &["app/shop/b"]), Ok(replied("ok")));
+        let sent = pair.sent.lock().clone();
+        let alone = |(_, command): &(ShardId, Command)| matches!(command, Command::Call(_));
+        assert!(!sent.iter().any(alone), "{assurance:?}: {sent:?}");
+    }
+}
+
+/// The client believes the second shard, which it finds first, to hold the
+/// first keys too.
+#[test]
+fn a_call_that_finds_its_keys_moved_learns_where_they_are() {
+    let pair = Pair::new();
+    let start = Span::new("", End::Before(HALF.to_vec())).unwrap();
+    let stale = Shard::new(NamespaceId::DEFAULT, ShardId::new(2), start, Epoch::new(1));
+    *pair.moved.lock() = Some(stale);
+    assert_eq!(pair.run("put", &["app/shop/b"]), Ok(replied("ok")));
+    assert_eq!(*pair.moved.lock(), None, "it learned the shards afresh");
 }
 
 #[test]
@@ -407,14 +445,56 @@ fn an_app_changes_the_graph_across_shards_as_it_is_granted() {
     }
 }
 
-/// A message is taken by one shard, which runs its call alone.
+/// `call`, delivering a message.
+fn delivering(call: oleaph_storage::Call) -> oleaph_storage::Call {
+    let until = Deadline::new(NOW.checked_add(60_000).unwrap());
+    call.delivering(Delivery::new(MessageId::new([1; 20]), until))
+}
+
+/// A message whose call changes both shards does so once, however often it
+/// is delivered, and every delivery is told what the first replied.
 #[test]
-fn a_message_reaches_no_graph_of_another_shard() {
-    let (pair, [_, _, c, _]) = graphed(Assurance::Cft, "write-graph");
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(NOW));
-    let message = crate::fixture::call("reach", &[&c]).delivering(delivery);
-    assert_eq!(
-        pair.run_call(&message),
-        Err(Error::Refused(Abort::Ungraphed))
-    );
+fn a_message_is_taken_once_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, [a, _, c, _]) = graphed(assurance, "write-graph");
+        let message = delivering(crate::fixture::call("tag", &[&a, &c]));
+        for _ in 0..2 {
+            assert_eq!(pair.run_call(&message), Ok(replied("1 1")));
+        }
+        let since = pair.run("tag", &[&a, &c]);
+        assert_eq!(since, Ok(replied("2 2")), "{assurance:?}: it ran once");
+    }
+}
+
+/// The shard of its first key refuses to prepare it again, and tells what it
+/// came to, though the others hold the rest of its keys.
+#[test]
+fn a_message_taken_across_shards_is_recalled_by_one() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        let message = delivering(crate::fixture::call("copy", &["app/shop/z", "app/shop/b"]));
+        assert_eq!(pair.run_call(&message), Ok(replied("26")));
+        let _changed = pair.run("put", &["app/shop/z"]).unwrap();
+        pair.sent.lock().clear();
+        assert_eq!(pair.run_call(&message), Ok(replied("26")), "{assurance:?}");
+        let asked = pair.sent.lock().last().cloned();
+        assert!(
+            matches!(asked, Some((ShardId::FIRST, Command::Call(_)))),
+            "{assurance:?}: {asked:?}"
+        );
+        assert_eq!(pair.value("b"), b"26");
+    }
+}
+
+/// Of two deliveries at once, the later finds the message taken as it
+/// prepares, and is told what the other replied.
+#[test]
+fn a_message_delivered_twice_at_once_is_taken_once() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        let message = delivering(crate::fixture::call("put", &["app/shop/b", "app/shop/y"]));
+        *pair.late.lock() = Some(message.clone());
+        assert_eq!(pair.run_call(&message), Ok(replied("ok")), "{assurance:?}");
+        assert_eq!(pair.late.lock().take(), None, "it was delivered between");
+    }
 }

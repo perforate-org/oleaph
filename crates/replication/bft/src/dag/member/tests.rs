@@ -20,7 +20,7 @@ use crate::dag::{Applied, Base, Block, Command, Config, Message, Parcel, Round, 
 use crate::fixture::{change_in, change_to, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Claim, Ledger, Settled};
+use crate::replica::{Claim, KeysIn, Ledger, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 
@@ -243,7 +243,7 @@ impl Table {
     }
 
     fn submit(&mut self, seat: usize, bytes: Vec<u8>) {
-        self.tell(seat, Told::Submitted(Command::new(bytes).unwrap()));
+        self.tell(seat, Told::given(Command::new(bytes).unwrap()));
     }
 
     /// The height and the root of the ledger of the member at `seat`.
@@ -303,7 +303,7 @@ fn commands_too_long_for_a_block_run_as_one() {
     let mut table = Table::new();
     let long = vec![7; crate::vertex::Batch::LIMIT + 1_000];
     let parcel = Parcel::new(put(1, "long", &long)).unwrap();
-    table.tell(1, Told::Consigned(parcel));
+    table.tell(1, Told::given(parcel));
     table.submit(1, put(2, "a", b"1"));
     table.carry();
     for seat in 0..4 {
@@ -463,6 +463,52 @@ fn keeping() -> Ledger {
     unwritten().every(Interval::new(NonZeroU64::new(2).unwrap()))
 }
 
+/// As [`keeping`], its keys in files as they change.
+fn filing() -> Ledger {
+    keeping().keeping_in(KeysIn::Files(Slack::at_least(0)))
+}
+
+#[test]
+fn members_that_keep_their_keys_in_files_go_on_as_the_others() {
+    let mut table = Table::shaped(filing, shedding);
+    table.cut = vec![4];
+    // Each writes files of its own, and one is cut off for so long that it
+    // takes the state another keeps in files.
+    let mut nonces = 1..;
+    let mut write = |all: &mut Table, seat: usize, heights: usize| {
+        for nonce in nonces.by_ref().take(heights) {
+            all.submit(seat, put(nonce, &nonce.to_string(), &[nonce; 100]));
+            all.carry();
+            all.expire(&[0, 1, 2]);
+            for member in &mut all.members {
+                member.depot.wait();
+            }
+        }
+    };
+    write(&mut table, 0, 9);
+    let in_files = |all: &Table, seat: usize| all.members[seat].ledger.kv().fields().is_some();
+    assert!((0..3).all(|seat| in_files(&table, seat)));
+    table.cut.clear();
+    for _ in 0..6 {
+        table.say();
+    }
+    assert!(table.leapt[3].is_some());
+    // One goes on with its keys in memory, those in files read from there,
+    // and one that had them in memory with files.
+    table.restart(1, |_| keeping());
+    table.restart(3, |_| filing());
+    table.carry();
+    assert!(in_files(&table, 1), "those it had there");
+    write(&mut table, 3, 4);
+    table.say();
+    for seat in 0..4 {
+        assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+        assert_eq!(read(&table, seat, "1"), Some(vec![1; 100]), "seat {seat}");
+        assert_eq!(read(&table, seat, "12"), Some(vec![12; 100]));
+    }
+    assert!(in_files(&table, 3));
+}
+
 #[test]
 fn a_member_starts_again_from_the_state_it_kept_last() {
     let mut table = Table::of(keeping);
@@ -481,7 +527,7 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
         .collect();
     assert_eq!(ran, [5], "what its state lacks");
     assert_eq!(table.ledger(2), table.ledger(0));
-    assert_eq!(kept(&mut table, 2), [2, 4], "that at four may not be whole");
+    assert_eq!(kept(&mut table, 2), [4], "it found that at four whole");
     // Its ledgers say the same of the states kept as the others'.
     for nonce in 6..=7 {
         table.submit(2, put(nonce, &nonce.to_string(), b"1"));
@@ -499,6 +545,20 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
     assert_eq!(base.height(), Height::new(6));
     assert!(base.slot().round() > Round::FIRST);
     assert_eq!(starts, vec![starts[0].clone(); 4]);
+}
+
+#[test]
+fn a_member_lets_the_files_of_states_before_go() {
+    let mut table = Table::of(keeping);
+    for nonce in 1..=30 {
+        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+        table.carry();
+    }
+    assert_eq!(table.ledger(0).0, Height::new(30));
+    table.members[0].depot.wait();
+    let keys = table.dirs[0].path().join("states").join("keys");
+    let files = std::fs::read_dir(keys).unwrap().count();
+    assert!(files <= 12, "{files} for the last states");
 }
 
 /// Where the consensus starts again at the newest state the member
@@ -693,7 +753,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     let mut transfer = Transfer::default();
     let hear = |taking: &mut Transfer, stated: Stated, own: Height| {
         let heard = Message::State(Box::new(stated));
-        taking.hear(heard, (own, &namers), |_| None)
+        taking.hear(heard, (own, &namers), (|_: &_| None, |_: &_| false))
     };
     let none = Height::ZERO;
     let refused = hear(&mut transfer, (*shown).clone(), written);
@@ -713,7 +773,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     assert_eq!(hear(&mut transfer, (*shown).clone(), before), ask);
     let again = hear(&mut transfer, (*shown).clone(), none);
     assert!(again.is_empty(), "it takes it already");
-    assert_eq!(transfer.taken(), None, "no part yet");
+    assert_eq!(transfer.taken(|_| false), None, "no part yet");
     assert_eq!(transfer.beat(before), ask, "it goes on");
     // Its own blocks bring it as far: it takes the state no more.
     assert!(transfer.beat(written).is_empty());
@@ -777,7 +837,9 @@ fn a_member_that_applies_many_heights_together_names_the_last_and_the_last_it_pi
     let provable = |held: &Table, seat: usize| -> Vec<u64> {
         let claim = Claim::Keys(Span::FULL);
         let proves = |height: &u64| {
-            let proof = held.members[seat].prove(Height::new(*height), &claim);
+            let proof = held.members[seat]
+                .prove(Height::new(*height), &claim)
+                .unwrap();
             proof.is_some()
         };
         (1..=5).filter(proves).collect()
@@ -836,9 +898,8 @@ fn a_change_the_committee_made_ends_its_epoch_and_the_next_goes_on() {
         // The state at the height that ended the epoch is kept,
         // though no checkpoint falls there. The next committee
         // made the height after it, with no command.
-        let kept = table.members[seat].depot.newest().unwrap();
-        let last = Height::new(ended.0.get().saturating_sub(1));
-        assert_eq!(kept.map(|(height, _)| height), Some(last));
+        let last = ended.0.get().saturating_sub(1);
+        assert_eq!(kept(&mut table, seat).last(), Some(&last));
         assert_eq!(table.certified[seat], Some(ended.0), "seat {seat}");
     }
     let member = &table.members[0];

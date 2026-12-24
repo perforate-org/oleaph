@@ -85,7 +85,7 @@ fn letter(ledger: &Ledger) -> Letter {
 
 /// What `ledger`, of shard `id`, shows for `claim`.
 fn shown(ledger: &Ledger, id: u64, claim: &Claim) -> Certified {
-    vouched(ledger, id, ledger.prove(claim))
+    vouched(ledger, id, ledger.prove(claim).unwrap())
 }
 
 /// The proof from shard `from` that an app there sent `id`.
@@ -389,17 +389,21 @@ fn a_message_and_its_reply_are_proved_at_the_heights_that_held_them() {
     for ledger in [&mut here, &mut there] {
         empty(ledger, 1);
     }
-    let proof = here.prove_back(sending.0, &send).unwrap();
+    let proof = here.prove_back(sending.0, &send).unwrap().unwrap();
     assert!(proof.sent(sending.1, letter.id()).unwrap().is_some());
     for ((height, root), held) in [(taking, true), (untaken, false)] {
-        let back = there.prove_back(height, &take).unwrap();
+        let back = there.prove_back(height, &take).unwrap().unwrap();
         let came = back.taken(root, letter.message()).unwrap();
         assert_eq!(came.is_some(), held);
     }
 
     let reply = taken(&there, 2, letter.message());
     assert_eq!(carry(&mut here, &reply), Settled::Carried);
-    assert_eq!(here.prove_back(sending.0, &send), None, "answered since");
+    assert_eq!(
+        here.prove_back(sending.0, &send).unwrap(),
+        None,
+        "answered since"
+    );
 }
 
 #[test]
@@ -434,8 +438,8 @@ fn a_ledger_resumes_with_what_messages_came_to() {
         let message = sent(&here, 1, letter.id());
         assert_eq!(carry(&mut there, &message), Settled::Carried);
     }
-    let resumed = Ledger::new(there.state().clone())
-        .resume(there.height(), &there.encoded())
+    let resumed = Ledger::new(ShardState::default())
+        .resume(there.encoded().stored(there.height()))
         .unwrap();
     assert_eq!(resumed.attested(), there.attested());
     for letter in letters(&here) {
@@ -453,7 +457,7 @@ fn a_shard_made_by_a_split_still_tells_what_messages_came_to() {
     let message = sent(&here, 1, letter.id());
     assert_eq!(carry(&mut there, &message), Settled::Carried);
     let parted = Parted::new(there.state().clone(), controlling(proving()));
-    let born = Ledger::born(parted.with(there.apps().split_off()));
+    let born = Ledger::born(parted.with(there.apps().split_off())).unwrap();
     assert_eq!(born.attested(), born.afresh(), "the tree it starts with");
     let reply = taken(&born, 2, letter.message());
     assert_eq!(carry(&mut here, &reply), Settled::Carried);
