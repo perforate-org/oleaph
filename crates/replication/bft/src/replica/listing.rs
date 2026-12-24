@@ -26,6 +26,7 @@ use super::certified::{Certified, Keys, Unproved};
 use super::pieces::Piece;
 use super::rules::Disallowed;
 use super::rules::apps::Apps;
+use super::rules::grounds::Grounds;
 use super::terms::{Granted, Peers, Terms};
 use crate::checkpoint::Framed;
 use crate::committee::Vouchers;
@@ -204,6 +205,12 @@ impl Listed {
     #[must_use]
     pub fn new(proofs: Vec<Certified>) -> Option<Self> {
         (proofs.len() <= MAX_PROOFS).then_some(Self { proofs })
+    }
+
+    /// The same proofs, as grounds a command stands on.
+    #[must_use]
+    pub fn into_grounds(self) -> Option<Grounds> {
+        Grounds::new(self.proofs)
     }
 
     /// The order of it, as a block holds it.
