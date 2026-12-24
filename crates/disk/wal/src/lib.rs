@@ -57,6 +57,7 @@
 //! signed segment checks against either key, so a log may change its
 //! signer as often as its protection.
 
+mod at;
 mod bytes;
 mod checksum;
 pub mod disk;
@@ -68,6 +69,7 @@ mod marks;
 mod seal;
 mod segment;
 
+pub use at::At;
 pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};
 pub use frame::MAX_PAYLOAD_LEN;

@@ -86,7 +86,9 @@ mod fixture {
     /// arguments name lead to, and replies it; `reach` replies what those lead to
     /// that the vertex its argument names leads to; `later` sets a timer for each
     /// of its arguments, whose handler declares the prefix it is, and replies
-    /// `ok`; and `say` publishes, and replies `ok`.
+    /// `ok`; `both` sets one
+    /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
+    /// declares, and replies `ok`; and `say` publishes, and replies `ok`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -131,6 +133,19 @@ mod fixture {
                         .iter()
                         .map(on)
                         .for_each(|at| session.call_out(at));
+                }
+                Some(b"both") => {
+                    let timer = Outcall::to(Recipient::Later(Deadline::new(0)), b"rang");
+                    session.call_out(timer.with_prefixes(call.args().to_vec()));
+                }
+                Some(b"rang") => {
+                    let space = call.space().unwrap_or_default();
+                    let keys = call
+                        .keys()
+                        .iter()
+                        .map(|key| [&space, key.as_slice()].concat());
+                    session
+                        .write(keys.fold(WriteBatch::new(), |batch, key| batch.put(key, "rang")));
                 }
                 Some(b"node") => return node(call, session),
                 Some(b"there") => return there(call, session),

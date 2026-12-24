@@ -8,12 +8,12 @@
 
 use std::convert::Infallible;
 use std::fs;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_wal::{
-    Error, Integrity, Keyring, Lsn, Options, Protection, RecoveryReport, Signer, Start, Tidy, Wal,
+    At as _, Error, Integrity, Keyring, Lsn, Options, Protection, RecoveryReport, Signer, Start,
+    Tidy, Wal,
 };
 use proptest as _;
 

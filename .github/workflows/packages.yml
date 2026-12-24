@@ -33,6 +33,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     name: build (${{ matrix.target }})
@@ -52,20 +56,38 @@ jobs:
           - target: linux-x64-musl
             runner: ubuntu-24.04
             musl: x86_64-unknown-linux-musl
+            nodeless: true
           - target: linux-arm64-musl
             runner: ubuntu-24.04-arm
             musl: aarch64-unknown-linux-musl
+            nodeless: true
           - target: darwin-arm64
             runner: macos-15
           - target: darwin-x64
             runner: macos-15-intel
+          - target: windows-x64
+            runner: windows-2025
+          # Runs the node built for x64, as Windows does on arm64.
+          - target: windows-arm64
+            runner: windows-11-arm
+            nodeless: true
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
+      # Here, and not told each build, so that they share what they compile.
+      CARGO_PROFILE_RELEASE_STRIP: symbols
       # The oldest macOS there is for arm64.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # What aws-lc is assembled from on Windows, without its assembler.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
+      # The sources as they are, also where they go into a package.
+      - name: Check out as on every system
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.symlinks true
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -101,22 +123,26 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           read -ra more <<< "$CROSS"
-          npm run build -- --strip "${more[@]}" -- --locked
+          npm run build -- "${more[@]}" -- --locked
         env:
           CROSS: ${{ matrix.musl && format('--target {0} --cross-compile', matrix.musl) }}
       - name: Build the wheel
         working-directory: crates/access/python
         run: |
           read -ra more <<< "$CROSS"
-          pipx run --spec maturin==1.17.0 maturin build --release --locked --strip --compatibility pypi --out wheels "${more[@]}"
+          pipx run --spec maturin==1.17.0 maturin build --release --locked --compatibility pypi --out wheels "${more[@]}"
         env:
           CROSS: ${{ matrix.musl && format('--target {0} --zig', matrix.musl) }}
       # What the packages are tried against.
       - name: Build the node
-        if: '!matrix.musl'
+        if: '!matrix.nodeless'
         run: |
           cargo build --release --locked -p oleaph-node
-          tar cf oleaph.tar -C target/release oleaph
+          tar cf oleaph.tar -C target/release oleaph${{ runner.os == 'Windows' && '.exe' || '' }}
+      # The other jobs test on Linux: this is where files differ most.
+      - name: The disk crates' tests on Windows
+        if: runner.os == 'Windows'
+        run: cargo test --release --locked -p oleaph-wal -p oleaph-pages -p oleaph-field -p oleaph-join
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.target }}
@@ -128,7 +154,7 @@ jobs:
           path: crates/access/python/wheels
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: '!matrix.musl'
+        if: '!matrix.nodeless'
         with:
           name: node-${{ matrix.target }}
           path: oleaph.tar
@@ -182,6 +208,11 @@ jobs:
             runner: macos-15
           - target: darwin-x64
             runner: macos-15-intel
+          - target: windows-x64
+            runner: windows-2025
+          - target: windows-arm64
+            runner: windows-11-arm
+            node: windows-x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -204,9 +235,9 @@ jobs:
           path: packages
       - uses: actions/download-artifact@v4
         with:
-          name: node-${{ matrix.target }}
+          name: node-${{ matrix.node || matrix.target }}
       - run: tar xf oleaph.tar
-      - run: OLEAPH_BIN="$PWD/oleaph" crates/access/try-packages.sh packages
+      - run: OLEAPH_BIN="$PWD/oleaph${{ runner.os == 'Windows' && '.exe' || '' }}" crates/access/try-packages.sh packages
       - uses: actions/download-artifact@v4
         if: runner.os == 'Linux'
         with:

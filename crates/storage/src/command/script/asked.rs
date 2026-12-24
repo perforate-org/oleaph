@@ -120,6 +120,11 @@ impl Asked {
         self.outcalls.is_empty() && self.published.is_empty()
     }
 
+    /// The outcalls it asks for.
+    pub(crate) fn outcalls(&self) -> &[Outcall] {
+        &self.outcalls
+    }
+
     /// The outcalls, and the messages to publish, each in the order they
     /// were asked for.
     pub(crate) fn into_parts(self) -> (Vec<Outcall>, Vec<Published>) {

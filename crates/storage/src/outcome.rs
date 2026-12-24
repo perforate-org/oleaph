@@ -444,9 +444,10 @@ pub enum Abort {
     #[error("the app is not granted those keys outside its space, or the graph")]
     Ungranted,
     /// A call reached for a part of the graph not held where it runs, on
-    /// another shard: a call of an app may run again across them. It wrote
+    /// another shard, or asked for something whose answer another shard is
+    /// to handle: a call of an app may run again across them. It wrote
     /// nothing.
-    #[error("the call reached for a part of the graph it may not from where it runs")]
+    #[error("the call reached for what lies on another shard than it runs on")]
     Ungraphed,
     /// What a transaction across shards read of the graph is not what the
     /// shard finds there now: its part locked nothing. Running it again

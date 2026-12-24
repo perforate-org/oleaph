@@ -1,10 +1,12 @@
 //! Whom a shard believes about who made a call.
 
 use oleaph_crypto::Trust;
-use oleaph_storage::{Body, Call, Deadline, Face, FieldedState, Language, face};
+use oleaph_shard::Shard;
+use oleaph_storage::{Body, Call, Cause, Deadline, Face, FieldedState, Language, face};
 use oleaph_web::vouched;
 
 use super::Disallowed;
+use super::apps::Apps;
 
 /// What a shard checks its callers with, the same on every replica: whose
 /// keys count, and which namespace a request has to be to.
@@ -18,22 +20,61 @@ pub(crate) struct Credence<'ledger> {
     /// The namespace's name, if the shard's charter gives it one: a shard
     /// that has none takes no signed request.
     name: Option<&'ledger str>,
+    /// The shard, and what it owes the handlers of its apps.
+    owing: Option<(&'ledger Shard, &'ledger Apps)>,
 }
 
 impl<'ledger> Credence<'ledger> {
     /// In what `trust` checks, of the namespace called `name`.
     pub(crate) const fn new(trust: &'ledger Trust, name: Option<&'ledger str>) -> Self {
-        Self { trust, name }
+        Self {
+            trust,
+            name,
+            owing: None,
+        }
+    }
+
+    /// The same, which knows what `apps` of `shard` owe their handlers.
+    pub(crate) const fn owing(self, shard: &'ledger Shard, apps: &'ledger Apps) -> Self {
+        Self {
+            owing: Some((shard, apps)),
+            ..self
+        }
+    }
+
+    /// As [`Credence::vouches`], of a call across shards. What the shard
+    /// that holds its first key is to know, another shard asks for a proof
+    /// of ([`grounds::heard`](super::grounds::heard)).
+    pub(crate) fn vouches_apart(
+        self,
+        kv: &FieldedState,
+        call: &Call,
+        now: Deadline,
+    ) -> Result<(), Disallowed> {
+        let elsewhere = self
+            .owing
+            .is_some_and(|(here, _)| !here.keys().contains(&call.home()));
+        let answers = matches!(call.cause(), Some(Cause::Answer(_)));
+        if elsewhere && answers && call.proof().is_none() {
+            return Ok(());
+        }
+        self.vouches(kv, call, now)
     }
 
     /// Checks at `now` that the request `call` carries is its caller's, to
-    /// an app installed in `kv`, and asks for this very call.
+    /// an app installed in `kv`, and asks for this very call; or, when it
+    /// carries none, that it hands a handler of an app the answer it is owed.
     pub(crate) fn vouches(
         self,
         kv: &FieldedState,
         call: &Call,
         now: Deadline,
     ) -> Result<(), Disallowed> {
+        if call.proof().is_none() {
+            let owed = self.owing.is_some_and(|(_, apps)| apps.owes(kv, call));
+            let not_its = "a writer may not deliver a message or an answer";
+            return owed.then_some(()).ok_or_else(|| Disallowed::new(not_its));
+        }
         let name = self
             .name
             .ok_or_else(|| Disallowed::new("the shard's namespace has no name to sign for"))?;

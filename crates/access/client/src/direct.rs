@@ -1819,7 +1819,8 @@ fn overlaps(call: &oleaph_storage::Call, home: &[u8], held: &Shard) -> bool {
 }
 
 /// Whether `abort` says that `call` reached for a part of the graph on
-/// another shard than the one that ran it, and may run across them.
+/// another shard than the one that ran it, or asked for what another is to
+/// handle, and may run across them.
 fn strays(call: &oleaph_storage::Call, abort: &Abort) -> bool {
     *abort == Abort::Ungraphed && call.app_name().is_some()
 }

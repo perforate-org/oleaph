@@ -3,10 +3,10 @@
 //! read ([`Claim`]).
 
 use oleaph_meta::Assurance;
-use oleaph_shard::NamespaceId;
+use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout,
-    Settling, Spans, Version,
+    Abort, Access, Ahead, Cause, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary,
+    Scout, Settling, Spans, Version,
 };
 
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
@@ -139,6 +139,7 @@ async fn claim<S: Shards>(
     let Some(claim) = Claim::new(call, ran, read, shards) else {
         return Ending::Out(Transacted::Rejected);
     };
+    let leads = awaiting(claim.call(), &touched);
     let prepares = touched
         .into_iter()
         .enumerate()
@@ -148,10 +149,24 @@ async fn claim<S: Shards>(
             Some((id, part.shard, command.into_command()))
         })
         .collect::<Option<Vec<Outgoing>>>();
-    match prepares {
-        Some(prepares) => coordinator.carry_out(plan, prepares).await,
-        None => Ending::Out(Transacted::Rejected),
+    match (prepares, leads) {
+        (Some(prepares), Some(leads)) => coordinator.carry_out_after(plan, leads, prepares).await,
+        (Some(prepares), None) => coordinator.carry_out(plan, prepares).await,
+        (None, _) => Ending::Out(Transacted::Rejected),
     }
+}
+
+/// The shard of `touched` that awaits the answer `call` hands to its
+/// handler, if it does: it alone knows the answer, and the others prepare
+/// their parts once shown that it did.
+fn awaiting(call: &oleaph_storage::Call, touched: &[Touched]) -> Option<ShardId> {
+    let Some(Cause::Answer(_)) = call.cause() else {
+        return None;
+    };
+    let home = call.home();
+    let mut touched = touched.iter();
+    let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
+    Some(*id)
 }
 
 /// Why a call that makes more reads than one may was not run.
