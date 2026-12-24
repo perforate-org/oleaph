@@ -689,6 +689,23 @@ mod tests {
     }
 
     #[test]
+    fn the_directory_lists_its_namespaces_and_those_being_erased() {
+        let mut kv = directory();
+        for name in ["shop", "game", "blog"] {
+            assert_eq!(ask(&mut kv, "ann", &open(name)), "", "{name}");
+        }
+        assert_eq!(ask(&mut kv, "ann", &Ask::Erase(SECOND)), "");
+        let numbers = |listed: Vec<(Tenant, super::Listed)>| -> Vec<u64> {
+            listed.iter().map(|(tenant, _)| tenant.get()).collect()
+        };
+        assert_eq!(numbers(Tenants::first(&kv, 9).unwrap()), [1, 2, 3]);
+        assert_eq!(numbers(Tenants::first(&kv, 2).unwrap()), [1, 2]);
+        let erasing = Tenants::erasing(&kv, 9).unwrap();
+        assert_eq!(erasing.first().unwrap().1.shard(), WEST);
+        assert_eq!(numbers(erasing), [2]);
+    }
+
+    #[test]
     fn a_steward_alone_says_which_shards_are_shared() {
         let mut kv = FieldedState::default();
         refused(&mut kv, "ann", &open("shop"), "no shard takes");
