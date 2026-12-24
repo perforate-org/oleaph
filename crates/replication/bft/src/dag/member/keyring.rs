@@ -581,6 +581,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_keys_notes_each_epoch_its_member_goes_to_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("7");
+        let mut ring = open(&path, 1);
+        let first = ring.upcoming().unwrap();
+        let own = first.verifying_key();
+        let stranger = SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [7; 32]);
+        let stranger = stranger.verifying_key();
+        // It keeps its key for an epoch, and is then left out of two.
+        for (epoch, seat) in [(0, Some(&own)), (1, Some(&own)), (2, None), (3, None)] {
+            let key = ring.enter(Epoch::new(epoch), seat).unwrap();
+            assert_eq!(key.is_some(), seat.is_some(), "{epoch}");
+            let written = std::fs::read(&path).unwrap();
+            assert_eq!(ring.enter(Epoch::new(epoch), seat).unwrap(), key);
+            assert_eq!(std::fs::read(&path).unwrap(), written, "{epoch}: once");
+            let past = epoch.checked_sub(1).map(Epoch::new);
+            let past = past.is_none_or(|past| ring.fits(past, &stranger).unwrap());
+            assert!(past, "{epoch}: past the one before");
+            let there = ring.fits(Epoch::new(epoch), &stranger).unwrap();
+            assert!(!there, "{epoch}: not past it");
+        }
+    }
+
+    #[test]
     fn a_keyring_takes_over_the_key_drawn_for_its_shard() {
         let dir = tempfile::tempdir().unwrap();
         let (parent, child) = (dir.path().join("7"), dir.path().join("8"));
