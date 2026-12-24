@@ -4,7 +4,7 @@ use oleaph_cft::Term;
 use oleaph_codec::Reader;
 use oleaph_storage::Deadline;
 
-use super::{AHEAD, Answered, Pledge, until};
+use super::{AHEAD, Answered, MOST_BEHIND, Pledge, until};
 
 const fn at(micros: u64) -> Deadline {
     Deadline::from_micros(micros)
@@ -25,12 +25,12 @@ fn commands_of_a_later_term_apply_past_what_was_pledged() {
     pledge.enter(Term::new(1));
     assert_eq!(pledge.applies_at(at(3)), at(3), "its own leader knows");
     pledge.enter(Term::new(2));
-    assert_eq!(pledge.floor(), at(10));
+    assert_eq!(pledge.applies_at(at(0)), at(10));
     assert_eq!(pledge.applies_at(at(3)), at(10));
     assert_eq!(pledge.applies_at(at(12)), at(12));
     pledge.raise(at(20));
     pledge.enter(Term::new(1));
-    assert_eq!(pledge.floor(), at(10), "an earlier term is over");
+    assert_eq!(pledge.applies_at(at(0)), at(10), "an earlier term is over");
 }
 
 #[test]
@@ -40,10 +40,10 @@ fn a_new_shard_starts_past_what_was_pledged() {
     pledge.enter(Term::new(4));
     pledge.raise(at(9));
     let mut right = pledge.inherited();
-    assert_eq!(right.floor(), at(10));
+    assert_eq!(right.applies_at(at(0)), at(10));
     right.raise(at(20));
     right.enter(Term::new(1));
-    assert_eq!(right.floor(), at(21), "its terms count anew");
+    assert_eq!(right.applies_at(at(0)), at(21), "its terms count anew");
 }
 
 #[test]
@@ -90,4 +90,19 @@ fn a_moment_is_worth_waiting_for_when_it_is_no_further_than_a_pledge() {
     assert_eq!(until(at(9), at(5)), Some(Duration::from_micros(4)));
     assert_eq!(until(at(ahead()), at(0)), Some(AHEAD));
     assert_eq!(until(at(ahead() + 1), at(0)), None);
+}
+
+#[test]
+fn a_leader_waits_for_its_clock_to_be_where_commands_apply() {
+    assert_eq!(Pledge::new().behind(at(0)), Duration::ZERO, "nowhere yet");
+    let mut pledge = Pledge::new();
+    pledge.raise(at(ahead()));
+    let next = pledge.inherited();
+    let whole = AHEAD.saturating_add(Duration::from_micros(1));
+    assert_eq!(next.behind(at(0)), whole, "all of a pledge, and past it");
+    assert_eq!(next.behind(at(ahead())), Duration::from_micros(1));
+    assert_eq!(next.behind(at(ahead() + 1)), Duration::ZERO);
+    assert_eq!(next.behind(at(ahead() + 9)), Duration::ZERO, "past it");
+    pledge.raise(Deadline::new(1 << 40));
+    assert_eq!(pledge.inherited().behind(at(0)), MOST_BEHIND, "no longer");
 }

@@ -25,6 +25,11 @@ use parking_lot::{Mutex, RwLock, RwLockReadGuard};
 /// its clock is there, which is less than its election took.
 pub(super) const AHEAD: Duration = Duration::from_millis(100);
 
+/// The longest a leader holds an answer to a write back: what it is behind
+/// the leader before it, whose clock was as far ahead of its own as a pledge
+/// reaches.
+const MOST_BEHIND: Duration = Duration::from_millis(200);
+
 /// How much of a pledge is over when a leader makes the next.
 const HALF: Duration = Duration::from_millis(50);
 
@@ -71,9 +76,11 @@ impl Pledge {
         self.upto
     }
 
-    /// The first moment a command applies at.
-    pub(super) const fn floor(self) -> Deadline {
-        self.floor
+    /// How long a clock that shows `now` takes to be where commands apply:
+    /// no longer than [`MOST_BEHIND`], so that a clock set wrong slows
+    /// writes down and does not stop them.
+    pub(super) fn behind(self, now: Deadline) -> Duration {
+        ahead(self.floor, now).min(MOST_BEHIND)
     }
 
     /// An entry of `term` is next.
@@ -203,8 +210,13 @@ fn later(moment: Deadline, wait: Duration) -> Deadline {
 /// How long until `moment` at `now`, if it is ahead by no more than a leader
 /// pledges.
 pub(super) fn until(moment: Deadline, now: Deadline) -> Option<Duration> {
-    let wait = Duration::from_micros(moment.micros().saturating_sub(now.micros()));
+    let wait = ahead(moment, now);
     (wait <= AHEAD).then_some(wait)
+}
+
+/// How far `moment` is ahead of `now`, if it is.
+const fn ahead(moment: Deadline, now: Deadline) -> Duration {
+    Duration::from_micros(moment.micros().saturating_sub(now.micros()))
 }
 
 #[cfg(test)]

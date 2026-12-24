@@ -51,6 +51,11 @@ async fn put(replica: &Replica<Test>, key: &str, value: &str) {
     let _index = written.unwrap();
 }
 
+/// The time the simulation keeps, which [`MOMENT`] does not follow.
+fn now() -> <SimRuntime as openraft_rt::AsyncRuntime>::Instant {
+    openraft_rt::Instant::now()
+}
+
 /// What the clock of `replica`'s shard shows.
 fn clock(replica: &Replica<Test>) -> Deadline {
     replica.read_local(|state| state.kv().now())
@@ -124,7 +129,6 @@ fn a_leader_waits_for_a_moment_a_little_ahead_and_for_none_further() {
         let root = tempfile::tempdir().unwrap();
         let stores = founded(&root, &Posts::default()).await;
         let led = leader(&stores, ShardId::FIRST).await;
-        let now = <<SimRuntime as openraft_rt::AsyncRuntime>::Instant as openraft_rt::Instant>::now;
         let started = now();
         assert_eq!(led.pledge(PLEDGED).await.unwrap(), PLEDGED);
         assert!(now() >= started + Duration::from_millis(100));
@@ -158,7 +162,12 @@ fn the_next_leader_writes_past_what_the_last_may_have_answered() {
         assert_eq!(as_of(&former, NOW, "k").await, Ok(Some("one".into())));
 
         let led = another(&stores, &former).await;
+        let started = now();
         put(&led, "k", "two").await;
+        assert!(
+            now() >= started + Duration::from_millis(100),
+            "answered only once its clock is there"
+        );
         assert_eq!(clock(&led), PLEDGED.next());
         assert_eq!(as_of(&led, PLEDGED, "k").await, Ok(Some("one".into())));
 

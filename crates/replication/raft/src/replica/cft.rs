@@ -367,8 +367,8 @@ impl<C: Config> Replica<C> {
     /// to apply as its term did, past what earlier leaders pledged: whoever
     /// hears of a write then finds it as of the moment it hears.
     async fn caught_up(&self) {
-        let floor = self.machine.pledge().floor();
-        if let Some(wait) = pledge::until(floor, C::now()).filter(|wait| !wait.is_zero()) {
+        let wait = self.machine.pledge().behind(C::now());
+        if !wait.is_zero() {
             C::Runtime::sleep(wait).await;
         }
     }
@@ -995,9 +995,9 @@ impl<C: Config> Replicated for Replica<C> {
         }
     }
 
-    /// Has every command from now on stamped past `moment`, as far as its
-    /// log holds a pledge of it, and waits until it applied
-    /// those before. A moment a little ahead of its own clock it waits for;
+    /// Has every command from now on stamped past `moment`, waits until it
+    /// applied those before, and vouches for it as far as its log holds a
+    /// pledge of it. A moment a little ahead of its own clock it waits for;
     /// it does nothing for one further ahead.
     async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
         let Some(wait) = pledge::until(moment, C::now()) else {
@@ -1008,21 +1008,19 @@ impl<C: Config> Replicated for Replica<C> {
         }
         let pledged = self.machine.pledge().upto();
         if let Some(next) = self.answered.next_pledge(C::now(), pledged) {
-            // Nobody waits for it, but whoever needs it before it applied.
+            // Nobody waits for it alone: it applies with what is below.
             drop(
                 self.handle
                     .propose(Order::Pledge(next).encode().map_err(Error::from)?),
             );
             self.synced();
         }
-        if pledged < moment {
-            self.applied_through().await?;
-            if self.machine.pledge().upto() < moment {
-                return Ok(Deadline::new(0));
-            }
-        }
         self.answered.answer(moment);
         self.applied_through().await?;
+        // A leader change may have lost the pledge it asked for.
+        if self.machine.pledge().upto() < moment {
+            return Ok(Deadline::new(0));
+        }
         Ok(moment)
     }
 
