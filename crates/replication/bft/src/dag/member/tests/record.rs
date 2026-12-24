@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_shard::ShardState;
-use oleaph_storage::{KvState, Retention};
+use oleaph_storage::{KvState, Retention, Version};
 
 use super::{Table, keeping, put, unwritten};
 use crate::checkpoint::{ChunkHash, Height};
+use crate::dag::past::trail::Trail;
 use crate::dag::{
     Certificate, Inventory, Lineage, Passed, Picture, Replay, Rewind, Settling, Stretch, Trailed,
     Unfounded,
@@ -19,7 +20,7 @@ use crate::fixture::{change_to, vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
 use crate::replica::{Ledger, Settled};
-use crate::view::Epoch;
+use crate::view::{Epoch, Time};
 
 /// What the member at `seat` told of its heights, as a record keeps it.
 fn record(table: &Table, seat: usize) -> Vec<Passed> {
@@ -263,6 +264,7 @@ fn a_trail_holds_the_heights_until_they_are_recorded() {
     write(&mut table, 4);
     let all = past(&mut table, 0, 0, u64::MAX);
     assert_eq!(heights(&all), (vec![1, 2, 3, 4], vec![1, 4]), "few words");
+    assert!(!all.is_empty());
     assert_eq!(all.passed(), record(&table, 0));
     let mut bytes = Vec::new();
     all.encode(&mut bytes).unwrap();
@@ -278,8 +280,9 @@ fn a_trail_holds_the_heights_until_they_are_recorded() {
         heights(&past(&mut table, 2, 1, u64::MAX)),
         (vec![3, 4], vec![4])
     );
-    let word = heights(&past(&mut table, 4, 1, 1));
-    assert_eq!(word, (vec![], vec![4]), "a word alone");
+    let word = past(&mut table, 4, 1, 1);
+    assert_eq!(heights(&word), (vec![], vec![4]), "a word alone");
+    assert!(!word.is_empty());
     assert!(
         past(&mut table, 4, 4, u64::MAX).is_empty(),
         "nothing said twice"
@@ -295,6 +298,82 @@ fn a_trail_holds_the_heights_until_they_are_recorded() {
         panic!("{full:?}");
     };
     assert!((5..40).contains(&before.get()), "{before:?}");
+}
+
+/// The heights and certificates `trail` holds past `after`.
+fn held(trail: &mut Trail, after: u64) -> (Vec<u64>, Vec<u64>) {
+    match trail.past(Height::new(after), Height::ZERO, u64::MAX) {
+        Trailed::Heights(stretch) => heights(&stretch),
+        Trailed::Gone(height) => panic!("gone up to {height:?}"),
+    }
+}
+
+#[test]
+fn a_trail_holds_as_many_bytes_as_it_may() {
+    let mut table = Table::of(unwritten);
+    write(&mut table, 3);
+    let record = record(&table, 0);
+    let two = record[..2].iter().map(Passed::len).sum();
+    let mut trail = Trail::new(two, Height::ZERO, Time::ZERO);
+    trail.pass(record[0].clone());
+    trail.pass(record[1].clone());
+    assert_eq!(held(&mut trail, 0).0, [1, 2]);
+    let one = trail.past(Height::ZERO, Height::ZERO, record[0].len());
+    let one = Trailed::Heights(Stretch::new(record[..1].to_vec(), Vec::new())) == one;
+    assert!(one, "as many bytes as asked for");
+    trail.pass(record[2].clone());
+    let gone = trail.past(Height::ZERO, Height::ZERO, u64::MAX);
+    assert_eq!(gone, Trailed::Gone(Height::new(1)));
+
+    let (height, time) = (Height::new(9), Time::new(90));
+    trail.leap(height, time);
+    assert_eq!(trail.kept(height), Some(time));
+    let before = trail.past(Height::new(3), Height::ZERO, u64::MAX);
+    assert_eq!(before, Trailed::Gone(height), "it holds none before");
+}
+
+#[test]
+fn a_trail_remembers_the_last_four_states() {
+    let mut table = Table::of(keeping);
+    write(&mut table, 8);
+    let mut trail = Trail::new(u64::MAX, Height::ZERO, Time::ZERO);
+    for passed in record(&table, 0) {
+        let (height, kept) = (passed.height().get(), passed.kept().is_some());
+        let time = kept.then(|| passed.time());
+        trail.pass(passed);
+        assert_eq!(trail.kept(Height::new(height)), time);
+        let first = trail.kept(Height::ZERO);
+        assert_eq!(first.is_some(), height < 8, "at {height}");
+    }
+}
+
+#[test]
+fn a_trail_holds_a_certificate_until_its_height_is_applied() {
+    let mut table = Table::of(unwritten);
+    write(&mut table, 3);
+    let record = record(&table, 0);
+    let mut trail = Trail::new(u64::MAX, Height::ZERO, Time::ZERO);
+    let at = |height: u64| (Height::new(height), Version::new(height));
+    for passed in &record[..2] {
+        trail.pass(passed.clone());
+    }
+    let (height, version) = at(2);
+    for _ in 0..2 {
+        trail.word(word(&table, Height::new(1)), height, version);
+    }
+    trail.word(word(&table, Height::new(3)), height, version);
+    trail.reach(height, version);
+    assert_eq!(held(&mut trail, 0), (vec![1, 2], vec![1]), "once");
+    trail.pass(record[2].clone());
+    let (last, latest) = at(3);
+    trail.reach(last, latest);
+    assert_eq!(held(&mut trail, 0), (vec![1, 2, 3], vec![1, 3]));
+
+    // Those recorded go, but for the last, which tells which are later.
+    let _later = trail.past(Height::ZERO, Height::new(1), u64::MAX);
+    assert_eq!(held(&mut trail, 0).1, [3]);
+    let _none = trail.past(Height::ZERO, Height::new(3), u64::MAX);
+    assert_eq!(held(&mut trail, 0).1, [3]);
 }
 
 #[test]
@@ -354,7 +433,11 @@ fn a_record_gives_the_ledger_as_it_was_at_a_moment() {
     table.submit(0, Order::Tick.encode());
     table.carry();
     idle.play(&stretch).unwrap();
-    idle.play(&past(&mut table, 3, 5, u64::MAX)).unwrap();
+    let ticked = past(&mut table, 3, 5, u64::MAX);
+    let unsigned = Stretch::new(ticked.passed().to_vec(), Vec::new());
+    idle.play(&unsigned).unwrap();
+    assert!(!idle.is_there(), "one may be left out before it");
+    idle.play(&ticked).unwrap();
     assert_eq!(idle.finish().unwrap().height(), Height::new(5));
     assert_eq!(table.ran(0).last(), Some(&Settled::Ticked));
 }

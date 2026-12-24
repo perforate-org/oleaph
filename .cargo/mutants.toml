@@ -299,6 +299,8 @@ exclude_re = [
     "delete ! in Line::record",
     "replace > with >= in Line::keep",
     "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
+    # So does a trail that says it dropped a height and still holds it.
+    "replace Trail::drop_first -> bool with true",
     # A page that ends at the height a replay starts from holds none after
     # it, and the replay passes over those it has.
     "replace > with >= in Chronicle::play",
@@ -319,6 +321,8 @@ exclude_re = [
     "delete ! in Line::record",
     "replace > with >= in Line::keep",
     "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
+    # So does a trail that says it dropped a height and still holds it.
+    "replace Trail::drop_first -> bool with true",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

@@ -221,7 +221,7 @@ async fn a_state_another_shard_kept_is_none_to_start_from() {
 #[test]
 fn a_larger_state_serves_for_more_heights() {
     let mib = u64::try_from(MIB).unwrap();
-    assert_eq!([0, 4, 5].map(lasting), [mib, mib, mib + mib / 4]);
+    assert_eq!([0, 4, 5].map(lasting), [mib, mib, 5 << 18]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

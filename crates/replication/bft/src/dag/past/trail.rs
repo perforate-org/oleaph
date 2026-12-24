@@ -148,8 +148,9 @@ impl Trail {
             return Trailed::Gone(self.after);
         }
         let mut taken = 0_u64;
-        let rest = self.passed.iter().filter(|passed| passed.height() > after);
-        let passed: Vec<Passed> = rest
+        let passed: Vec<Passed> = self
+            .passed
+            .iter()
             .take_while(|passed| {
                 let fits = taken < bytes;
                 taken = taken.saturating_add(passed.len());
@@ -172,9 +173,8 @@ impl Trail {
             .passed
             .front()
             .is_some_and(|first| first.height() <= height)
-        {
-            let _dropped = self.drop_first();
-        }
+            && self.drop_first()
+        {}
         // The last one stays, to tell which come after it.
         let last = self.words.last().map(|(_, word)| word.applied().height());
         self.words.retain(|(_, word)| {
