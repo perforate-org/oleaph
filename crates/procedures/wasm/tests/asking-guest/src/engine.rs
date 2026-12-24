@@ -18,6 +18,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
+use exports::oleaph::db::gql::{Code, Failure, Guest};
 use oleaph::db::engine as host;
 
 struct Engine;
@@ -31,13 +32,18 @@ fn number(bytes: &[u8]) -> u64 {
     bytes.iter().rev().fold(0, |sum, byte| sum << 8 | u64::from(*byte))
 }
 
-impl exports::oleaph::db::gql::Guest for Engine {
-    fn query(asked: Vec<u8>) -> Result<Vec<u8>, String> {
+/// That `message` came of what was asked.
+fn failed(message: &str) -> Failure {
+    Failure { code: Code::QueryFailed, message: message.to_owned() }
+}
+
+impl Guest for Engine {
+    fn query(asked: Vec<u8>) -> Result<Vec<u8>, Failure> {
         ASKED.set(ASKED.get() + 1);
-        let (kind, rest) = asked.split_first().ok_or("nothing asked")?;
+        let (kind, rest) = asked.split_first().ok_or_else(|| failed("nothing asked"))?;
         let told = match kind {
             b'c' => host::catalog().map(|held| format!("{held:?}")),
-            b'r' => return host::read(rest).map_err(|refusal| refusal.name().to_owned()),
+            b'r' => return host::read(rest).map_err(|refusal| failed(refusal.name())),
             b'v' => {
                 let of = rest.chunks(16).map(|of| {
                     let (node, edge) = of.split_at(8);
@@ -74,7 +80,7 @@ impl exports::oleaph::db::gql::Guest for Engine {
             b'm' => host::change(rest).map(|placed| format!("{placed:?}")),
             _ => Ok(format!("{} {}", ASKED.get(), String::from_utf8_lossy(&asked))),
         };
-        told.map(String::into_bytes).map_err(|refusal| refusal.name().to_owned())
+        told.map(String::into_bytes).map_err(|refusal| failed(refusal.name()))
     }
 }
 

@@ -8,7 +8,7 @@
 
 export { Decimal, DecodeError, defineMap, NodeId, QueryResult, t, TemporalValue, TypedMap, wholeMap } from "@oleaph/data";
 export type { Bounds, DataType, KeyPartType, KeyType, RangeOptions, ValueType } from "@oleaph/data";
-export type { Edge, Node, Path, QueryParameter, QueryValue, TemporalParts } from "@oleaph/data";
+export type { Direction, Edge, EdgeOptions, NewNode, Node, Path, QueryParameter, QueryValue, TemporalParts } from "@oleaph/data";
 export { Call, Failed } from "./call.ts";
 export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";
@@ -17,4 +17,4 @@ export { procedures, type Procedure } from "./procedures.ts";
 export { every, Every, type Due, type Job } from "./every.ts";
 export { sockets, type Handlers, type Said, type Socket } from "./socket.ts";
 export * as db from "./db.ts";
-export { QueryFailed, Refused, shared, type Caller, type Refusal } from "./db.ts";
+export { GraphError, Refused, shared, type Caller, type Refusal } from "./db.ts";

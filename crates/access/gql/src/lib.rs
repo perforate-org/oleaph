@@ -39,6 +39,7 @@ pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
 pub use parsed::{Parsed, Unfit};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
+pub use query::cause::Cause;
 pub use query::edit::{Draft, Edit, Edited};
 pub use query::frame;
 #[cfg(feature = "json")]

@@ -3,30 +3,42 @@
  * `oleaph-js build` puts it into an app that imports this.
  */
 
-import { query as ask } from "oleaph:db/gql@0.1.0";
+import { type Code, type Failure, query as ask } from "oleaph:db/gql@0.1.0";
 
 import type { QueryParameter, QueryResult } from "@oleaph/data";
-import { asks, Reader } from "@oleaph/data/wire";
+import { type Ask, asks, Reader } from "@oleaph/data/wire";
 
-/** Why a query has no answer, as its message says. */
-export class QueryFailed extends Error {
-  constructor(why: string) {
-    super(why);
-    this.name = "QueryFailed";
+/**
+ * What left the graph's answer undone: `code` says how, by the names that the
+ * errors of `@oleaph/client` have, and `message` why.
+ */
+export class GraphError extends Error {
+  readonly code: Code;
+
+  constructor(code: Code, message: string) {
+    super(message);
+    this.name = "GraphError";
+    this.code = code;
   }
 }
 
-/** The frame that answers the frame `asked`. */
-function answered(asked: Uint8Array): Uint8Array {
+function isFailure(payload: unknown): payload is Failure {
+  return typeof payload === "object" && payload !== null && "code" in payload && "message" in payload;
+}
+
+/** What the namespace's graph answers to an ask, its failure thrown as a `GraphError`. */
+export function answered<T>({ frame, read }: Ask<T>): T {
+  let answer: Uint8Array;
   try {
-    return ask(asked);
+    answer = ask(frame);
   } catch (error) {
-    const why = typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
-    if (typeof why === "string") {
-      throw new QueryFailed(why);
+    const payload = typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
+    if (isFailure(payload)) {
+      throw new GraphError(payload.code, payload.message);
     }
     throw error;
   }
+  return read(new Reader(answer));
 }
 
 /**
@@ -42,9 +54,8 @@ function answered(asked: Uint8Array): Uint8Array {
  * it applies with the call's other writes. The namespace grants the app its
  * graph (`read-graph`, `write-graph`). Give what comes from outside as a
  * parameter, never as a part of `query`. A query that has no answer throws
- * `QueryFailed`, and leaves the graph as it was.
+ * `GraphError`, and leaves the graph as it was.
  */
 export function gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
-  const { frame, read } = asks.gql(query, parameters);
-  return read(new Reader(answered(frame)));
+  return answered(asks.gql(query, parameters));
 }

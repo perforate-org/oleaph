@@ -251,9 +251,36 @@ interface engine {
 /// `querying` in its custom section `oleaph:gql`, and it runs within the
 /// app's call and on its fuel. An app that carries none is told so.
 interface gql {
-  /// What the query of the frame `asked` answers, as a frame, or why it has
-  /// no answer: `frame` of `oleaph-gql` says how the two lie.
-  query: func(asked: list<u8>) -> result<list<u8>, string>;
+  /// What kind of failure left a query without an answer, as the drivers'
+  /// errors name them.
+  enum code {
+    /// It is not valid, or not supported.
+    invalid-argument,
+    /// Another node or edge has a value that only one may have.
+    already-exists,
+    /// A node is not there.
+    node-not-found,
+    /// What the graph keeps there is of another type.
+    type-mismatch,
+    /// The graph, or a part of it, holds no more.
+    limit-exceeded,
+    /// It failed over the values it found, or came to too much.
+    query-failed,
+    /// The app may not, or not in this call.
+    rejected,
+    /// The graph is not as it should be, or the app carries no engine.
+    internal,
+  }
+  /// Why a query has no answer.
+  record failure {
+    code: code,
+    /// What explains it to a person.
+    message: string,
+  }
+
+  /// What the query of the frame `asked`, a `Statement` of `oleaph-gql`,
+  /// answers, as a frame that the `frame` there lays out.
+  query: func(asked: list<u8>) -> result<list<u8>, failure>;
 }
 
 /// The buckets and objects of the namespace (Oleaph Storage), as a call

@@ -201,7 +201,18 @@ impl Query<'_> {
     ) -> Result<gql::Answer, gql::Error> {
         let parameters = parameters.into_iter();
         let parameters = parameters.map(|(name, value)| (name.into(), value));
-        gql::read(text, &parameters.collect())
+        self.ask(&gql::Statement::new(text.to_owned(), parameters.collect()))
+    }
+
+    /// The answer to `statement`, as [`Query::gql`] gives it: what may be asked
+    /// of the graph without a word of GQL, by the names that queries use.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    #[cfg(feature = "gql")]
+    pub fn ask(&self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
+        gql::read(statement)
     }
 
     /// The moment the call runs at, in milliseconds since the Unix epoch:
@@ -300,7 +311,19 @@ impl Update<'_> {
     ) -> Result<gql::Answer, gql::Error> {
         let parameters = parameters.into_iter();
         let parameters = parameters.map(|(name, value)| (name.into(), value));
-        gql::write(text, &parameters.collect())
+        self.ask(&gql::Statement::new(text.to_owned(), parameters.collect()))
+    }
+
+    /// The answer to `statement`, as [`Update::gql`] gives it: what may be asked
+    /// of the graph without a word of GQL, by the names that queries use.
+    ///
+    /// # Errors
+    ///
+    /// As [`Update::gql`], and [`gql::Error::Missing`] when it was to change a node that is
+    /// not there.
+    #[cfg(feature = "gql")]
+    pub fn ask(&mut self, statement: &gql::Statement) -> Result<gql::Answer, gql::Error> {
+        gql::write(statement)
     }
 
     /// The namespace's graph, to read and to change.

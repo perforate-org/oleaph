@@ -1,6 +1,7 @@
 //! A query on its way from its text to its answer.
 
 pub(crate) mod answer;
+pub(crate) mod cause;
 pub(crate) mod edit;
 pub mod frame;
 #[cfg(feature = "json")]

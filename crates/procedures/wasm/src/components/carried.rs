@@ -11,7 +11,9 @@
 
 use wasmparser::BinaryReader;
 use wasmtime::StoreContextMut;
-use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker};
+use wasmtime::component::{
+    Component, ComponentExportIndex, ComponentType, InstancePre, Lift, Linker, Lower,
+};
 
 use super::parted;
 use crate::host::{Host, Hosting};
@@ -34,8 +36,44 @@ pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
     })
 }
 
+/// What kind of failure left a query without an answer, by the names of the
+/// interface.
+#[derive(Clone, Copy, ComponentType, Lift, Lower)]
+#[component(enum)]
+#[repr(u8)]
+#[expect(
+    dead_code,
+    reason = "engines give the others, and apps take them, through the host"
+)]
+enum Code {
+    #[component(name = "invalid-argument")]
+    InvalidArgument,
+    #[component(name = "already-exists")]
+    AlreadyExists,
+    #[component(name = "node-not-found")]
+    NodeNotFound,
+    #[component(name = "type-mismatch")]
+    TypeMismatch,
+    #[component(name = "limit-exceeded")]
+    LimitExceeded,
+    #[component(name = "query-failed")]
+    QueryFailed,
+    #[component(name = "rejected")]
+    Rejected,
+    #[component(name = "internal")]
+    Internal,
+}
+
+/// Why a query has no answer.
+#[derive(ComponentType, Lift, Lower)]
+#[component(record)]
+struct Failure {
+    code: Code,
+    message: String,
+}
+
 /// What a query comes to: a frame, or why it has no answer.
-type Answered = (Result<Vec<u8>, String>,);
+type Answered = (Result<Vec<u8>, Failure>,);
 
 /// An engine as the calls of one world run it.
 struct Asked<T: 'static> {
@@ -133,8 +171,9 @@ pub(super) fn none<T: 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     linker
         .instance(INTERFACE)?
         .func_wrap(QUERY, |_, _asked: (Vec<u8>,)| {
-            let why = "the app carries no engine that answers GQL";
-            Ok::<Answered, _>((Err(why.to_owned()),))
+            let message = "the app carries no engine that answers GQL".to_owned();
+            let code = Code::Internal;
+            Ok::<Answered, _>((Err(Failure { code, message }),))
         })
 }
 

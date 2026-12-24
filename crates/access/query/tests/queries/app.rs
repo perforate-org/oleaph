@@ -3,6 +3,7 @@
 //! both.
 
 mod edits;
+mod named;
 mod sought;
 
 use std::collections::BTreeMap;

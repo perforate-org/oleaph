@@ -626,7 +626,17 @@ fn done(state: &mut ShardState, version: u64, command: Command) -> Outcome {
 /// `access`.
 fn asked(state: &mut ShardState, version: u64, (access, text): (Access, &str)) -> Interpreted {
     let args = vec![text.as_bytes().to_vec(), b"ann".to_vec()];
-    let call = Call::app(js(), "ask".into(), Vec::new(), args).with_access(access);
+    replied(
+        state,
+        version,
+        access,
+        Call::app(js(), "ask".into(), Vec::new(), args),
+    )
+}
+
+/// What the JS app says to `call`, which may do `access`.
+fn replied(state: &mut ShardState, version: u64, access: Access, call: Call) -> Interpreted {
+    let call = call.with_access(access);
     let outcome = done(state, version, Command::Call(call));
     let Outcome::Called { reply, .. } = outcome else {
         panic!("not called: {outcome:?}");
@@ -634,8 +644,8 @@ fn asked(state: &mut ShardState, version: u64, (access, text): (Access, &str)) -
     reply
 }
 
-#[test]
-fn a_js_app_asks_gql_of_the_engine_it_carries() {
+/// A shard whose JS app may change its graph.
+fn granted() -> ShardState {
     interpreting();
     let mut state = ShardState::default();
     let grants = "write-graph".parse().unwrap();
@@ -652,6 +662,38 @@ fn a_js_app_asks_gql_of_the_engine_it_carries() {
         let installed = done(&mut state, version, Command::Install(install));
         assert_eq!(installed, Outcome::Committed(Version::new(version)));
     }
+    state
+}
+
+#[test]
+fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
+    let mut state = granted();
+    let mut tell = |version, access, procedure: &str| {
+        let call = Call::app(js(), procedure.into(), Vec::new(), Vec::new());
+        replied(&mut state, version, access, call)
+    };
+    let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    let seen = concat!(
+        r#"{"labels":["Keeper"],"follows":["Moss"],"followers":["ann"],"#,
+        r#""edges":[["FOLLOWS",{"since":"2026n"}]],"degree":1,"back":["ann"],"#,
+        r#""has":[true,false],"asked":[{"k":"ann","m":"Moss"}],"#,
+        r#""removed":[1,true,false],"gone":[null,"ann"]}"#,
+    );
+    assert_eq!(tell(3, Access::Write, "graph"), told(seen));
+    assert_eq!(
+        tell(4, Access::Write, "failing"),
+        told(r#"["node-not-found","invalid-argument"]"#)
+    );
+    let Interpreted::Failed(why) = tell(5, Access::Read, "graph") else {
+        panic!("a query changes nothing")
+    };
+    let why = String::from_utf8(why).unwrap();
+    assert!(why.contains("may not write"), "{why}");
+}
+
+#[test]
+fn a_js_app_asks_gql_of_the_engine_it_carries() {
+    let mut state = granted();
     let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";
     let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
     let people = "MATCH (p:Person) RETURN p.name AS name";

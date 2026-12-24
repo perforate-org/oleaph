@@ -19,9 +19,8 @@ struct Guest;
 
 /// What the engine linked here answers to the query of the frame `asked`.
 fn linked(update: &mut Update<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
-    let asked = Statement::decode(asked).map_err(|error| error.to_string())?;
-    let (text, parameters) = asked.query();
-    let answer = update.gql(text, parameters.clone());
+    let statement = Statement::decode(asked).map_err(|error| error.to_string())?;
+    let answer = update.ask(&statement);
     let answer = answer.map_err(|error| error.to_string())?;
     frame::answer(&answer).map_err(|error| error.to_string())
 }
@@ -36,7 +35,7 @@ impl Procedures for Guest {
         for asked in &args {
             answer = match name.as_str() {
                 "linked" => linked(&mut update, asked),
-                _ => carried::query(asked),
+                _ => carried::query(asked).map_err(|failure| failure.message),
             };
         }
         answer.map_err(Failed::with)

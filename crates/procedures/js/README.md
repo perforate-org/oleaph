@@ -51,7 +51,8 @@ npx oleaph-js build app.ts app.wasm
   a period skips to the next moment due.
 - `sockets(handlers)` answers the events of WebSockets opened to the
   handler (see below).
-- `db.gql` asks the namespace's graph in GQL (see below).
+- `db.gql` asks the namespace's graph in GQL, and `db.graph` reads and
+  changes it without (see below).
 - The component holds a JS engine, about 12 MB. Apps built with the same
   SDK share its compiled code on a node.
 
@@ -79,13 +80,23 @@ app.get("/following/:name", (c) => {
   by the namespace's indexes. In a handler that writes it may change the
   graph too (`INSERT`, `SET`, `DELETE`, `MERGE`): the next query sees the
   change, and all of it applies with the call's other writes or not at all.
-- A query that has no answer throws `QueryFailed`, whose message says why, and
-  leaves the graph as it was. `CREATE INDEX` and `CREATE CONSTRAINT` are for clients.
+- A query that has no answer throws a `GraphError`, whose `code` says how it
+  failed, as `@oleaph/client`'s errors do, and leaves the graph as it was.
+  `CREATE INDEX` and `CREATE CONSTRAINT` are for clients.
 - An integer is a `bigint`, which `JSON.stringify` refuses.
   `result.as({ name: t.text, age: t.number })` checks the columns, types
   them, and reads integers as numbers.
+- `db.graph` does one thing at a time without a query, to the same graph by the
+  same names, with the methods that `@oleaph/client`'s graph has:
+
+  ```ts
+  const market = db.graph.addNode({ labels: ["Market"], properties: { name: "Moss" } });
+  db.graph.addEdge(me, market, "FOLLOWS", { since: 2026n });
+  db.graph.neighbors(me, { label: "FOLLOWS" }); // [market]
+  ```
+
 - The app carries the engine that answers it, 3 MB, only if it uses
-  `db.gql`. So every replica runs the same one, and what it does counts
+  `db.gql` or `db.graph`. So every replica runs the same one, and what it does counts
   against the call's fuel.
 
 ## WebSockets

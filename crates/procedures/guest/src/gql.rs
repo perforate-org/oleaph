@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::rc::Rc;
 
 use futures_util::FutureExt as _;
@@ -16,7 +17,9 @@ use oleaph_gql::{
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
-pub use oleaph_gql::{Answer, Fault, Refused, Unfit, Value};
+pub use oleaph_gql::{
+    Answer, BadName, Cause, Fault, Hop, Missing, Name, Refused, Statement, Unfit, Value, Way,
+};
 
 use crate::__bindings::oleaph::db::engine as host;
 use crate::error::{Failed, Refusal};
@@ -32,9 +35,43 @@ pub enum Error {
     /// It writes a name that cannot be given a number.
     #[error(transparent)]
     Unnamed(#[from] Unnamed),
+    /// It was to change a node that is not there.
+    #[error(transparent)]
+    Missing(#[from] Missing),
     /// It came to nothing as it ran.
     #[error("{0}")]
     Broken(#[from] Broken<Refusal>),
+}
+
+impl Error {
+    /// What kind of failure it is.
+    #[must_use]
+    pub fn why(&self) -> Cause {
+        match self {
+            Self::Unfit(unfit) => unfit.into(),
+            Self::Unnamed(unnamed) => unnamed.into(),
+            Self::Missing(missing) => missing.into(),
+            Self::Broken(broken) => broken.why(|refusal| (*refusal).into()),
+        }
+    }
+}
+
+impl From<Refusal> for Cause {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Missing => Self::Missing,
+            Refusal::Full => Self::Full,
+            Refusal::Mistyped => Self::Mistyped,
+            Refusal::Taken => Self::Taken,
+            Refusal::Crowded => Self::Failed,
+            Refusal::Unkept | Refusal::Reserved | Refusal::Misnamed => Self::Unfit,
+            Refusal::ReadOnly
+            | Refusal::Declined
+            | Refusal::Undeclared
+            | Refusal::NotAnInteger
+            | Refusal::Overflow => Self::Refused,
+        }
+    }
 }
 
 impl From<Refusal> for Error {
@@ -49,19 +86,47 @@ impl From<Error> for Failed {
     }
 }
 
-/// The answer to the query `text`, which only reads, for `parameters`: what
-/// [`Query::gql`](crate::Query::gql) asks, for an engine that has a query
-/// and no call.
+/// The answer to `statement`, which only reads: what
+/// [`Query::ask`](crate::Query::ask) asks, for an engine that has a query and
+/// no call.
 ///
 /// # Errors
 ///
-/// As [`Query::gql`](crate::Query::gql).
-pub fn read(text: &str, parameters: &BTreeMap<String, Value>) -> Result<Answer, Error> {
+/// As [`Query::ask`](crate::Query::ask).
+pub fn read(statement: &Statement) -> Result<Answer, Error> {
+    ask(statement, find_out)
+}
+
+/// The answer to `statement`, which may change the graph: what
+/// [`Update::ask`](crate::Update::ask) asks, as [`read`] is what
+/// [`Query::ask`](crate::Query::ask) does.
+///
+/// # Errors
+///
+/// As [`Update::ask`](crate::Update::ask).
+pub fn write(statement: &Statement) -> Result<Answer, Error> {
+    ask(statement, carry_out)
+}
+
+/// The values of a query's parameters, by their names.
+type Parameters = BTreeMap<String, Value>;
+
+/// What `answer` answers to `statement`.
+fn ask(
+    statement: &Statement,
+    answer: fn(&str, &Parameters) -> Result<Answer, Error>,
+) -> Result<Answer, Error> {
+    let answered = statement.answered(|text, parameters| ready(answer(text, parameters)));
+    // Nothing here waits: a host call returns with what it found.
+    answered.now_or_never().ok_or(Refusal::Declined)?
+}
+
+/// The answer to the query `text`, which only reads, for `parameters`.
+fn find_out(text: &str, parameters: &Parameters) -> Result<Answer, Error> {
     let parsed = Parsed::of(text)?;
     let catalog = names()?;
     let query = oleaph_gql::Query::new(&parsed, &catalog, parameters)?;
     let answered = async { query.run(&Beside).await?.answer(&catalog).await };
-    // Nothing here waits: a host call returns with what it found.
     let answered = answered.now_or_never().ok_or(Refusal::Declined)??;
     // A label without a name is one that a program numbered.
     let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
@@ -69,13 +134,8 @@ pub fn read(text: &str, parameters: &BTreeMap<String, Value>) -> Result<Answer, 
 }
 
 /// The answer to the query `text`, which may change the graph, for
-/// `parameters`: what [`Update::gql`](crate::Update::gql) asks, as [`read`]
-/// is what [`Query::gql`](crate::Query::gql) does.
-///
-/// # Errors
-///
-/// As [`Update::gql`](crate::Update::gql).
-pub fn write(text: &str, parameters: &BTreeMap<String, Value>) -> Result<Answer, Error> {
+/// `parameters`.
+fn carry_out(text: &str, parameters: &Parameters) -> Result<Answer, Error> {
     let parsed = Parsed::of(text)?;
     let mut catalog = names()?;
     let edit = match Edit::new(&parsed, &catalog, parameters) {
