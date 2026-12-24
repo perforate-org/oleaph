@@ -13,12 +13,17 @@
 //! The write that signs a batch hands it to the committee, waits until
 //! each ingress settles, and tells the others what became of theirs.
 //!
-//! At most [`FLYING`] batches for a shard are on their way at once. The
-//! writes that come while that many are queue, and the one that lands
-//! lets the next batch sign all that queued, up to its most: under a load
-//! the committee does not keep up with, batches grow rather than
-//! multiply, and each write costs the gateway and the members less, not
-//! more, the more of them wait.
+//! While [`FEW`] batches for a shard are on their way, the next waits
+//! until it is full or one of them lands, as Nagle's algorithm (RFC 896)
+//! has a short packet wait for an acknowledgement. A signature takes as
+//! many bytes as dozens of small writes, on the wire and on each member's
+//! disk, and does not compress. A write waits for about as long as the
+//! batches on their way land apart, a small part of what it takes to
+//! settle.
+//!
+//! At most [`FLYING`] batches, full ones too, are on their way at once:
+//! under a load the committee does not keep up with, the writes queue
+//! here rather than multiply the batches there.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -26,10 +31,15 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use futures_channel::oneshot;
+use oleaph_bft::SignedBatch;
 use oleaph_shard::ShardId;
 use parking_lot::Mutex;
 
 use crate::remote::Reply;
+
+/// How many batches for one shard are on their way before the next waits
+/// to be full.
+const FEW: usize = 16;
 
 /// How many batches for one shard are on their way at once, at most.
 pub(crate) const FLYING: usize = 128;
@@ -55,9 +65,18 @@ struct Queue {
 
 impl Queue {
     /// Whether a write may sign a batch now: none signs, and fewer than
-    /// [`FLYING`] are on their way.
+    /// [`FEW`] are on their way, or fewer than [`FLYING`] and the batch
+    /// is full.
     fn open(&self) -> bool {
-        self.signing == Signing::Idle && self.flying < FLYING
+        self.signing == Signing::Idle
+            && (self.flying < FEW || (self.flying < FLYING && self.full()))
+    }
+
+    /// Whether the writes waiting fill a batch: not even an empty one
+    /// would go with them.
+    fn full(&self) -> bool {
+        let lengths = self.waiting.iter().map(|each| each.command.len());
+        SignedBatch::share(lengths.chain([0])) <= self.waiting.len()
     }
 
     /// Whether nothing is left of the queue.
@@ -166,6 +185,8 @@ impl Batching {
         }
         let (turn, told) = oneshot::channel();
         queue.waiting.push_back(Waiter { command, turn });
+        // It may be the one that fills the batch.
+        queue.hand_on(&self.shards, shard);
         drop(shards);
         Joined::Wait(told)
     }
@@ -275,7 +296,7 @@ impl Drop for Flight<'_> {
 mod tests {
     use futures_util::FutureExt as _;
 
-    use super::{Batching, FLYING, Joined, Lead, Turn};
+    use super::{Batching, FEW, FLYING, Flight, Joined, Lead, SignedBatch, Turn};
     use crate::remote::Reply;
     use oleaph_shard::ShardId;
 
@@ -291,6 +312,15 @@ mod tests {
             panic!("leads: {joined:?}");
         };
         lead
+    }
+
+    /// As many batches for `shard` as fly before the next waits.
+    fn few(batching: &Batching, shard: ShardId) -> Vec<Flight<'_>> {
+        let fly = |_| {
+            let lead = leads(batching.join(shard, b"a".to_vec()));
+            batching.lead(&lead, |_| 0).0
+        };
+        (0..FEW).map(fly).collect()
     }
 
     /// The signing a waiting write was handed, with its own command.
@@ -347,16 +377,10 @@ mod tests {
     }
 
     #[test]
-    fn writes_wait_while_so_many_batches_fly_and_go_together_once_one_lands() {
+    fn writes_wait_while_a_few_batches_fly_and_go_together_once_one_lands() {
         let batching = Batching::default();
         let shard = ShardId::FIRST;
-        let mut flights = Vec::new();
-        for _ in 0..FLYING {
-            let lead = leads(batching.join(shard, b"a".to_vec()));
-            let (flight, _none) = batching.lead(&lead, |_| 1);
-            drop(lead);
-            flights.push(flight);
-        }
+        let mut flights = few(&batching, shard);
         let mut b = waits(batching.join(shard, b"b".to_vec()));
         let mut c = waits(batching.join(shard, b"c".to_vec()));
         assert!(b.try_recv().unwrap().is_none(), "b waits for a landing");
@@ -374,6 +398,38 @@ mod tests {
             matches!(d.try_recv(), Ok(Some(Turn::Lead(..)))),
             "d signs once they landed"
         );
+    }
+
+    #[test]
+    fn a_full_batch_goes_without_waiting_for_one_to_land() {
+        let batching = Batching::default();
+        let shard = ShardId::FIRST;
+        let mut flights = few(&batching, shard);
+        // As many writes as a batch holds, or as many bytes.
+        let small = vec![vec![7]; SignedBatch::MAX];
+        let long = vec![vec![7; SignedBatch::ROOM / 2 + 1]; 2];
+        for full in [small, long].into_iter().cycle().take(FLYING - FEW) {
+            let mut turns: Vec<_> = full
+                .into_iter()
+                .map(|command| {
+                    let queue = batching.shards.lock();
+                    assert!(!queue[&shard].open(), "not full yet");
+                    drop(queue);
+                    waits(batching.join(shard, command))
+                })
+                .collect();
+            let (_command, lead) = handed(&mut turns[0]);
+            let (flight, _with_it) = batching.lead(&lead, |others| others.count());
+            flights.push(flight);
+            drop(lead);
+        }
+        // So many are the most, full or not.
+        let mut turns: Vec<_> = (0..SignedBatch::MAX)
+            .map(|_| waits(batching.join(shard, b"b".to_vec())))
+            .collect();
+        assert!(turns[0].try_recv().unwrap().is_none(), "none may fly");
+        drop(flights.pop());
+        let _next = handed(&mut turns[0]);
     }
 
     #[test]
