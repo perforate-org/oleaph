@@ -635,6 +635,59 @@ fn a_bft_shard_is_rewound_against_its_charter() {
 }
 
 #[test]
+fn an_archive_may_be_sealed() {
+    let sealed = |place| Place::Sealed(Box::new(place), "s".into());
+    let directory = sealed(Place::Directory("a".into()));
+    let bucket = Place::Bucket("https://h/b/c".parse().unwrap(), "k".into());
+    let bucket = sealed(bucket);
+    assert_eq!(
+        parse(args("archive a --archive-seal s")),
+        Ok(Invocation::Archive(directory.clone()))
+    );
+    for keys in [
+        "--archive-seal s --archive-keys k",
+        "--archive-keys k --archive-seal s",
+    ] {
+        let line = format!("reseal https://h/b/c {keys}");
+        assert_eq!(parse(args(&line)), Ok(Invocation::Reseal(bucket.clone())));
+    }
+    assert_eq!(parse(args("seal s")), Ok(Invocation::Seal("s".into())));
+    let rewind = "rewind a --archive-seal s --charter c --at 1970-01-01T00:00Z --to d";
+    let Ok(Invocation::Rewind(rewinding)) = parse(args(rewind)) else {
+        panic!("parses");
+    };
+    assert_eq!(rewinding.from(), std::slice::from_ref(&directory));
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let line = format!("{run} --archive https://h/b/c --archive-keys k --archive-seal s");
+    let Ok(Invocation::Run(sending)) = parse(args(&line)) else {
+        panic!("parses");
+    };
+    assert_eq!(sending.archive().map(Archival::place), Some(&bucket));
+    let restore = format!("{run} --restore a --at 1970-01-01T00:00Z --archive-seal s");
+    let Ok(Invocation::Run(restoring)) = parse(args(&restore)) else {
+        panic!("parses");
+    };
+    let epoch = "1970-01-01T00:00Z".parse().unwrap();
+    assert_eq!(restoring.start(), &Start::Rewind(directory, epoch));
+    for (bad, error) in [
+        ("reseal a", UsageError::Without("reseal", "--archive-seal")),
+        ("reseal", UsageError::Missing("reseal")),
+        ("seal", UsageError::Missing("seal")),
+        ("seal s t", UsageError::Option("t".to_owned())),
+        (
+            "archive a --archive-seal",
+            UsageError::Missing("--archive-seal"),
+        ),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive-seal s",
+            UsageError::Without("--archive-seal", "--archive"),
+        ),
+    ] {
+        assert_eq!(parse(args(bad)), Err(error), "{bad:?}");
+    }
+}
+
+#[test]
 fn an_archive_is_looked_at_alone() {
     assert_eq!(
         parse(args("archive a")),

@@ -36,6 +36,7 @@ oleaph-crypto = { path = "crates/crypto" }
 oleaph-wal = { path = "crates/disk/wal" }
 oleaph-codec = { path = "crates/codec" }
 oleaph-metrics = { path = "crates/metrics" }
+oleaph-seal = { path = "crates/disk/seal" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
 oleaph-consensus = { path = "crates/consensus" }

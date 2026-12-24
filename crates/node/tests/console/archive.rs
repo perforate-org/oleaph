@@ -171,17 +171,17 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
 
 /// Runs archive rounds until `archive` gives s40 back past `moment`, and
 /// says until when.
-pub(super) fn past(console: &mut Console, archive: &str, moment: &str) -> String {
+pub(super) fn past(console: &mut Console, archive: &[&str], moment: &str) -> String {
     shard_past(console, archive, ("s40", moment))
 }
 
 /// As [`past`] does, of the BFT shard `shard`.
-fn shard_past(console: &mut Console, archive: &str, (shard, moment): (&str, &str)) -> String {
+fn shard_past(console: &mut Console, archive: &[&str], (shard, moment): (&str, &str)) -> String {
     let named = format!("{shard} (bft)");
     for _ in 0..20 {
         let ran = console.ask("after archive", 1);
         assert_eq!(ran, "ok: archive ran", "a round");
-        let shown = archived(&[archive]);
+        let shown = archived(archive);
         let line = shown.lines().find(|line| line.starts_with(&named));
         let until = line.map_or("", archived_until).to_owned();
         if until.as_str() > moment {
@@ -204,9 +204,11 @@ pub(super) fn chartered(dir: &Path, path: &Path, lines: &str) -> (String, String
 
 /// What the shard of the charter at `charter` was at `at`, as `archive` has
 /// it, written to `to`: the lines a new charter starts from it with.
-pub(super) fn rewound(archive: &str, charter: &str, at: &str, to: &Path) -> String {
+pub(super) fn rewound(archive: &[&str], charter: &str, at: &str, to: &Path) -> String {
     let written = Command::new(OLEAPH)
-        .args(["rewind", archive, "--charter", charter, "--at", at])
+        .arg("rewind")
+        .args(archive)
+        .args(["--charter", charter, "--at", at])
         .args(["--to", to.to_str().unwrap()])
         .output()
         .unwrap();
@@ -268,11 +270,11 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let on = |args: &[&str]| ask(&ledger, old.path(), "ledger", args);
     drop(on(&["put", "apple", "red"]));
     drop(on(&["put", "melon", "green"]));
-    let before = past(&mut first, archive, "");
-    let then = past(&mut first, archive, &before);
+    let before = past(&mut first, &[archive], "");
+    let then = past(&mut first, &[archive], &before);
     drop(on(&["put", "apple", "brown"]));
     drop(on(&["del", "melon"]));
-    let _until = past(&mut first, archive, &then);
+    let _until = past(&mut first, &[archive], &then);
     assert!(first.quit().is_empty(), "nothing more");
 
     let late = Command::new(OLEAPH)
@@ -283,7 +285,7 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
         .unwrap();
     let late = String::from_utf8(late.stderr).unwrap();
     assert!(late.contains("shows nothing past"), "not yet: {late}");
-    let restored = rewound(archive, &ledger.1, &then, states.path());
+    let restored = rewound(&[archive], &ledger.1, &then, states.path());
     let lines = format!("shard 41\nnamespace 8 again\n{restored}");
     let again = chartered(new.path(), &states.path().join("again"), &lines);
     let second = start(&again, new.path(), &[]);
@@ -383,13 +385,13 @@ fn every_member_of_a_committee_goes_back_to_the_same_state() {
     let mut first = old.start(lines, &client_key, recording);
     let on = |args: &[&str]| old.ask(keys.path(), "ledger", args);
     drop(on(&["put", "apple", "red"]));
-    let before = past(&mut first[0], &archives[0], "");
-    let then = past(&mut first[0], &archives[0], &before);
+    let before = past(&mut first[0], &[&archives[0]], "");
+    let then = past(&mut first[0], &[&archives[0]], &before);
     drop(on(&["put", "apple", "brown"]));
     // At once: a round comes as often as it does, whoever waits for it.
     std::thread::scope(|all| {
         for (console, archive) in first.iter_mut().zip(&archives) {
-            let _told = all.spawn(|| past(console, archive, &then));
+            let _told = all.spawn(|| past(console, &[archive], &then));
         }
     });
     for console in first {
@@ -399,7 +401,7 @@ fn every_member_of_a_committee_goes_back_to_the_same_state() {
     let charters = old.each("charter");
     let own = archives.iter().zip(&charters).zip(&new.homes);
     let restored =
-        own.map(|((archive, charter), home)| rewound(archive, charter, &then, home.path()));
+        own.map(|((archive, charter), home)| rewound(&[archive], charter, &then, home.path()));
     let restored: Vec<_> = restored.collect();
     // Each names the folder of its own operator before the state's hash.
     let is_same = |one: &String| one.lines().last() == restored[0].lines().last();
@@ -436,24 +438,24 @@ fn a_bft_namespace_whose_keys_lie_in_two_shards_starts_again_as_one() {
         let put = ours(&["put", key, value]);
         assert!(put.1.starts_with("committed at"), "{put:?}");
     }
-    let whole = past(&mut console, archive, "");
-    let whole = past(&mut console, archive, &whole);
+    let whole = past(&mut console, &[archive], "");
+    let whole = past(&mut console, &[archive], &whole);
     split_ledger(&mut console, dir.path(), (&file, "melon"));
     let put = ours(&["put", "melon", "ripe"]);
     assert!(put.1.starts_with("committed at"), "{put:?}");
-    let first = shard_past(&mut console, archive, ("s91", ""));
-    let then = shard_past(&mut console, archive, ("s91", &first));
-    drop(past(&mut console, archive, &then));
+    let first = shard_past(&mut console, &[archive], ("s91", ""));
+    let then = shard_past(&mut console, &[archive], ("s91", &first));
+    drop(past(&mut console, &[archive], &then));
     for args in [&["put", "apple", "brown"][..], &["del", "melon"]] {
         let changed = ours(args);
         assert!(changed.1.starts_with("committed at"), "{changed:?}");
     }
-    let _until = shard_past(&mut console, archive, ("s91", &then));
+    let _until = shard_past(&mut console, &[archive], ("s91", &then));
     assert!(console.quit().is_empty(), "nothing more");
 
     let client_key = key_of(states.path());
     for (shard, at, melon) in [(41, &whole, "green"), (42, &then, "ripe")] {
-        let restored = rewound(archive, charter, at, states.path());
+        let restored = rewound(&[archive], charter, at, states.path());
         let lines = format!("shard {shard}\nnamespace 8 again\n{restored}");
         let path = states.path().join(format!("again-{shard}"));
         let home = new.path().join(shard.to_string());
@@ -491,4 +493,76 @@ fn a_bft_namespace_whose_keys_lie_in_two_shards_starts_again_as_one() {
         .unwrap();
     let lacking = String::from_utf8(lacking.stderr).unwrap();
     assert!(lacking.contains("no shard holds the keys"), "{lacking}");
+}
+
+/// Whether a file under `dir` holds `text`, or has it in its name.
+fn tells(dir: &Path, text: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.to_str().unwrap().contains(text) {
+            return true;
+        }
+        if path.is_dir() {
+            return tells(&path, text);
+        }
+        let bytes = std::fs::read(path).unwrap();
+        bytes
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    })
+}
+
+#[test]
+fn a_sealed_archive_restores_with_its_key_alone() {
+    let (old, new, archives) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let archive = archives.path().join("all");
+    let (seal, other) = (archives.path().join("seal"), archives.path().join("other"));
+    let oleaph = |args: &[&str]| {
+        let ran = Command::new(OLEAPH).args(args).output().unwrap();
+        let told = [ran.stdout, ran.stderr].concat();
+        (ran.status.success(), String::from_utf8(told).unwrap())
+    };
+    for path in [&seal, &other] {
+        let (is_made, told) = oleaph(&["seal", path.to_str().unwrap()]);
+        assert!(is_made && told.contains("keep a copy"), "{told}");
+    }
+    let place = archive.to_str().unwrap();
+    let opened_by = ["--archive-seal", seal.to_str().unwrap()];
+    let found = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    let sending = [&found[..], &["--archive", place], &opened_by].concat();
+    let mut first = Console::start(&sending, old.path());
+    drop(ask_for(&mut first, "put apple crimson", 1, "ok at"));
+    let mut shown = String::new();
+    assert!(
+        first.rounds_within("archive", SLOW_ROUNDS, |_| {
+            shown = archived(&[&[place], &opened_by[..]].concat());
+            shown.contains(" to ")
+        }),
+        "a span of time: {shown}"
+    );
+    let then = archived_until(&shown);
+    assert!(first.quit().is_empty(), "nothing more");
+    assert!(!tells(&archive, "crimson") && !tells(&archive, "apple"));
+
+    let wrong = ["archive", place, "--archive-seal", other.to_str().unwrap()];
+    for (args, why) in [
+        (&["archive", place][..], "not an OleaphDB file"),
+        (&wrong, "another key"),
+    ] {
+        let (is_shown, told) = oleaph(args);
+        assert!(!is_shown && told.contains(why), "{told}");
+    }
+    let (is_done, told) = oleaph(&[&["reseal", place], &opened_by[..]].concat());
+    assert!(is_done && told.contains("the other keys can go"), "{told}");
+
+    let own = ["--id", "1", "--listen", "127.0.0.1:0", "--restore", place];
+    let rewinding = [&own[..], &["--at", then], &opened_by].concat();
+    let mut second = Console::start(&rewinding, new.path());
+    let got = ask_for(&mut second, "get apple", 1, "crimson");
+    assert_eq!(got, "crimson", "then");
+    assert!(second.quit().is_empty(), "nothing lost, nothing more");
 }

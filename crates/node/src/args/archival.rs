@@ -11,6 +11,13 @@ use oleaph_raft::{Archive, Vault};
 
 use crate::args::UsageError;
 
+use self::sealed::Sealed;
+
+pub mod key;
+mod sealed;
+
+pub use sealed::Resealed;
+
 /// Where an archive is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -19,16 +26,50 @@ pub enum Place {
     Directory(PathBuf),
     /// In a bucket of an S3 server, reached with the access key in a file.
     Bucket(Address, PathBuf),
+    /// At another place, its files sealed with the keys in a file.
+    Sealed(Box<Self>, PathBuf),
+}
+
+/// The files that open an archive, as the command line names them.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Opening {
+    keys: Option<PathBuf>,
+    seal: Option<PathBuf>,
+}
+
+impl Opening {
+    /// Notes the `value` of `option`, `--archive-keys` or `--archive-seal`.
+    pub(super) fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--archive-keys" => self.keys = Some(value("--archive-keys")?.into()),
+            "--archive-seal" => self.seal = Some(value("--archive-seal")?.into()),
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
+    }
 }
 
 impl Place {
     /// The place `text` names, the value of `option`: a bucket when it is
-    /// a URL, reached with the access key in `keys`.
+    /// a URL, with the files of `opening`.
     pub(super) fn of(
         option: &'static str,
         text: String,
-        keys: Option<&Path>,
+        opening: &Opening,
     ) -> Result<Self, UsageError> {
+        let place = Self::bare(option, text, opening.keys.as_deref())?;
+        Ok(match &opening.seal {
+            Some(seal) => Self::Sealed(Box::new(place), seal.clone()),
+            None => place,
+        })
+    }
+
+    /// The place `text` names, reached with the access key in `keys`.
+    fn bare(option: &'static str, text: String, keys: Option<&Path>) -> Result<Self, UsageError> {
         if !text.contains("://") {
             return Ok(Self::Directory(text.into()));
         }
@@ -46,7 +87,8 @@ impl Place {
     ///
     /// # Errors
     ///
-    /// When the file of the access key does not read.
+    /// When the file of the access key, or that of the keys that seal it,
+    /// does not read.
     pub fn open(&self) -> io::Result<Archive> {
         match self {
             Self::Directory(dir) => Ok(Archive::new(dir.clone())),
@@ -59,8 +101,36 @@ impl Place {
                 let remote = Remote::new(address.clone(), credentials)?;
                 Ok(Archive::on(Shelf(remote)))
             }
+            Self::Sealed(place, seal) => Ok(Archive::on(sealed(place, seal)?)),
         }
     }
+
+    /// Seals the archive there with the first of its keys alone.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Place::open`], when a file cannot be read or written, or
+    /// no key opens it, and when no key seals it at all.
+    pub fn reseal(&self) -> io::Result<Resealed> {
+        match self {
+            Self::Sealed(place, seal) => sealed(place, seal)?.reseal(SystemTime::now()),
+            Self::Directory(_) | Self::Bucket(..) => Err(io::Error::other("no key seals it")),
+        }
+    }
+
+    /// Whether an access key opens it.
+    fn is_bucket(&self) -> bool {
+        match self {
+            Self::Directory(_) => false,
+            Self::Bucket(..) => true,
+            Self::Sealed(place, _) => place.is_bucket(),
+        }
+    }
+}
+
+/// The files at `place`, sealed with the keys in the file `seal`.
+fn sealed(place: &Place, seal: &Path) -> io::Result<Sealed> {
+    Ok(Sealed::new(place.open()?, key::read(seal)?))
 }
 
 /// Where the cluster's archive is, and which moments it keeps.
@@ -94,7 +164,7 @@ const ARCHIVED: NonZeroU32 = NonZeroU32::MIN.saturating_add(6);
 pub(super) struct Told {
     place: Option<String>,
     days: Option<NonZeroU32>,
-    keys: Option<PathBuf>,
+    opening: Opening,
 }
 
 impl Told {
@@ -108,14 +178,9 @@ impl Told {
         self.days = Some(days);
     }
 
-    /// Notes the value of `--archive-keys`.
-    pub(super) fn opened_by(&mut self, keys: PathBuf) {
-        self.keys = Some(keys);
-    }
-
-    /// The value of `--archive-keys`.
-    pub(super) fn keys(&self) -> Option<&Path> {
-        self.keys.as_deref()
+    /// The files that open it.
+    pub(super) const fn opening(&mut self) -> &mut Opening {
+        &mut self.opening
     }
 
     /// The archive the node sends to, if any. It may start from the one at
@@ -123,11 +188,14 @@ impl Told {
     pub(super) fn archival(self, from: Option<&Place>) -> Result<Option<Archival>, UsageError> {
         let place = self
             .place
-            .map(|place| Place::of("--archive", place, self.keys.as_deref()))
+            .map(|place| Place::of("--archive", place, &self.opening))
             .transpose()?;
         let mut places = place.iter().chain(from);
-        if self.keys.is_some() && !places.any(|at| matches!(at, Place::Bucket(..))) {
+        if self.opening.keys.is_some() && !places.clone().any(Place::is_bucket) {
             return Err(UsageError::Without("--archive-keys", "--archive"));
+        }
+        if self.opening.seal.is_some() && places.next().is_none() {
+            return Err(UsageError::Without("--archive-seal", "--archive"));
         }
         match (place, self.days) {
             (Some(place), days) => Ok(Some(Archival {
@@ -180,7 +248,11 @@ impl Vault for Shelf {
 
 /// The key of `name` in `folder`.
 fn key(folder: &str, name: &str) -> String {
-    format!("{folder}/{name}")
+    if folder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{folder}/{name}")
+    }
 }
 
 #[cfg(test)]
