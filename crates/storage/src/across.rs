@@ -1,7 +1,7 @@
 //! What names a transaction across shards, where it is decided, and
 //! until when its coordinator may be at work on it.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -89,6 +89,14 @@ impl Deadline {
     pub fn of(time: SystemTime) -> Self {
         let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
         Self(u64::try_from(since.as_micros()).unwrap_or(u64::MAX))
+    }
+
+    /// The moment `length` after this one: when what begins now means to be
+    /// done, if it takes that long.
+    #[must_use]
+    pub fn after(self, length: Duration) -> Self {
+        let length = u64::try_from(length.as_micros()).unwrap_or(u64::MAX);
+        Self(self.0.saturating_add(length))
     }
 
     /// The first moment after this one.
@@ -264,6 +272,8 @@ impl Primary {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::Deadline;
 
     #[test]
@@ -289,7 +299,9 @@ mod tests {
         assert_eq!(moment.millis(), 1, "whole ones");
         assert_eq!(moment.next(), Deadline::new(2));
         assert_eq!(Deadline::new(2).before(), moment);
-        let time = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_999_999);
+        assert_eq!(moment.after(Duration::from_micros(1)), Deadline::new(2));
+        assert_eq!(moment.after(Duration::MAX), Deadline::from_micros(u64::MAX));
+        let time = std::time::UNIX_EPOCH + Duration::from_nanos(1_999_999);
         assert_eq!(Deadline::of(time), moment);
         assert_eq!(moment.to_string(), "1999us");
     }

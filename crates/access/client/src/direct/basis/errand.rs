@@ -75,7 +75,7 @@ impl Errand {
             id: shards.next_txn(),
             namespace,
             home: home.unwrap_or_else(|| draw(shards)),
-            deadline: shards.within(LOCK_TTL),
+            deadline: shards.now().after(LOCK_TTL),
             settling: tries.settling(),
         }
     }
