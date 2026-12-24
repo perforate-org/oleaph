@@ -1451,7 +1451,10 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-    use super::{Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Unfit};
+    use super::{
+        Change, ChangeCertificate, Committee, Division, Domain, Endorsement, NextKey, Signatures,
+        Tenure, Unfit,
+    };
     use crate::fixture::{self, DOMAIN, change_to, key, key_in};
     use crate::rejection::Rejection;
     use crate::view::Epoch;
@@ -1752,5 +1755,36 @@ mod tests {
         assert_eq!(seats(fewer), Err(Rejection::Stranger(NodeId::new(4))));
         let other = change_to(1, &[1, 2, 3, 4, 5]).committee().clone();
         assert_eq!(seats(other), Err(Rejection::Stranger(NodeId::new(5))));
+    }
+
+    #[test]
+    fn a_key_posted_counts_for_the_one_tenure_of_its_member_in_the_epoch_it_names() {
+        let four = fixture::committee();
+        let (first, tenure) = (NodeId::new(1), Tenure::Next);
+        let next = key_in(1, 1);
+        let posted = NextKey::sign(&key(1), DOMAIN, first, (tenure, &next));
+        assert_eq!(posted.verify(&four, DOMAIN), Ok(()), "its own");
+        let forged = Err(Rejection::Forged(first));
+        let elsewhere = Domain::new([7; 32]);
+        assert_eq!(posted.verify(&four, elsewhere), forged, "another epoch");
+        let mut heir = posted.clone();
+        heir.tenure = Tenure::Heir(oleaph_shard::Epoch::new(0));
+        assert_eq!(heir.verify(&four, DOMAIN), forged, "another tenure");
+        let mut other = posted.clone();
+        other.key = key_in(2, 1).verifying_key();
+        assert_eq!(other.verify(&four, DOMAIN), forged, "another key");
+        // The second posts the first's key: it does not hold it.
+        let mut taken = NextKey::sign(&key(2), DOMAIN, NodeId::new(2), (tenure, &next));
+        taken.held = posted.held;
+        let forged = Err(Rejection::Forged(NodeId::new(2)));
+        assert_eq!(taken.verify(&four, DOMAIN), forged, "another member's");
+    }
+
+    #[test]
+    fn a_signature_is_found_by_who_claims_it() {
+        let signature = key(1).sign(b"said");
+        let signed = Signatures::new([(NodeId::new(1), signature.clone())]);
+        assert_eq!(signed.of(NodeId::new(1)), Some(&signature));
+        assert_eq!(signed.of(NodeId::new(2)), None);
     }
 }
