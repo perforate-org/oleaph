@@ -7,6 +7,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use futures_util::future::try_join;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use oleaph_data::{PropertyId, Record};
@@ -14,7 +15,7 @@ use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::branch::filled;
 use super::eval::Sight;
-use super::facts::Facts;
+use super::facts::{Facts, Read};
 use super::fault::Fault;
 use super::graph::Graph;
 use super::known::Known;
@@ -158,7 +159,7 @@ async fn add_nodes<G: Graph>(
         .await?;
     for (row, record) in rows.iter_mut().zip(records) {
         let labels = labels.iter().copied().collect();
-        let vertex = known.facts_mut().add_vertex(labels, record);
+        let vertex = known.facts_mut().add_vertex(labels, record, row.nodes());
         let vertex = vertex.ok_or(Broken::TooMany)?;
         row.put(slot, Element::Node(vertex).into_value());
     }
@@ -241,12 +242,18 @@ impl Doomed {
         let every = Taken::Fitting(Labels::Any);
         let vertices = detached.union(&bare).copied().collect();
         let (graph, facts) = known.parts();
-        let beside = facts.edges(graph, &vertices, Along::Either, &every).await?;
+        let (beside, read) = try_join(
+            facts.edges(graph, &vertices, Along::Either, &every),
+            Read::of(graph, facts.unindexed(&vertices)),
+        )
+        .await?;
+        known.facts_mut().learn(read)?;
         let of = |vertex| beside.get(vertex).into_iter().flatten().copied();
         edges.extend(detached.iter().flat_map(of));
         if !bare.iter().flat_map(of).all(|edge| edges.contains(&edge)) {
             return Err(Fault::HasEdges.into());
         }
+        know(known, &edges).await?;
         for edge in edges {
             known.facts_mut().remove_edge(edge);
         }
@@ -255,6 +262,16 @@ impl Doomed {
         }
         Ok(())
     }
+}
+
+/// Has `known` know all of `edges` that is to be known when they are gone.
+async fn know<G: Graph>(
+    known: &mut Known<'_, G>,
+    edges: &BTreeSet<Edge>,
+) -> Result<(), Broken<G::Error>> {
+    let (graph, facts) = known.parts();
+    let read = Read::of(graph, facts.unindexed_edges(edges)).await?;
+    known.facts_mut().learn(read)
 }
 
 impl Outcome {
@@ -329,6 +346,7 @@ impl Rewriting {
 
     /// What `owner` is to be.
     fn outcome(self, sight: &Sight<'_>, owner: Owner) -> Result<Outcome, Fault> {
+        sight.keep(owner)?;
         let is_labeled = !(self.given.is_empty() && self.taken.is_empty());
         let labels = match owner {
             Owner::Node(vertex) if is_labeled => {

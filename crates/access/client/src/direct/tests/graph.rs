@@ -800,11 +800,17 @@ fn a_query_that_was_outrun_runs_again_so_often() {
         again.expect("ready")
     };
     let failed = again(crate::Unmade::Failed(Error::Uncertain));
-    assert_eq!(failed, Err(Error::Uncertain), "at once");
+    assert_eq!(
+        failed,
+        Err(crate::Unmade::Failed(Error::Uncertain)),
+        "at once"
+    );
+    let taken = again(crate::Unmade::Taken);
+    assert_eq!(taken, Err(crate::Unmade::Taken), "at once");
     for _ in 1..TRIES {
         assert_eq!(again(crate::Unmade::Outrun(Error::Contended)), Ok(()));
     }
     let last = again(crate::Unmade::Outrun(Error::Contended));
-    assert_eq!(last, Err(Error::Contended));
+    assert_eq!(last, Err(crate::Unmade::Outrun(Error::Contended)));
     assert_eq!(shards.pauses.lock().len(), TRIES - 1, "after a pause each");
 }

@@ -11,7 +11,7 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use proptest::prelude::*;
 
 use super::{
-    AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, Medium, Memory, Noted, Paged,
+    AnyMedium, Cut, Entry, HistoryLimit, Keeping, KvState, KvStateOn, Medium, Memory, Noted, Paged,
     PagedCheckpoint, PagedState, Sure, Versions, View,
 };
 use super::{History, Record};
@@ -506,10 +506,11 @@ fn encoding_roundtrips() {
 fn malformed_states_are_rejected() {
     let encode = |retention: u64, version: u64, keys: &[(&[u8], Written<'_>)]| {
         let mut out = Vec::new();
-        out.extend_from_slice(&retention.to_le_bytes());
         out.extend_from_slice(&version.to_le_bytes());
-        // A clock at its start, without marks or late versions.
-        out.extend_from_slice(&[0; 16]);
+        out.extend_from_slice(&retention.to_le_bytes());
+        // No limit on what is written over, and a clock at its start, without
+        // marks or late versions.
+        out.extend_from_slice(&[0; 36]);
         out.extend_from_slice(&u64::try_from(keys.len()).unwrap().to_le_bytes());
         for (key, versions) in keys {
             oleaph_codec::put_bytes(&mut out, key).unwrap();
@@ -649,6 +650,16 @@ impl Model {
     }
 }
 
+/// A state that keeps `kept` versions, within `limit` bytes written over
+/// if there is one.
+fn keeping(kept: u64, limit: Option<u64>) -> KvState {
+    let state = KvState::new(retention(kept));
+    match limit.and_then(NonZeroU64::new) {
+        Some(bytes) => state.limited(HistoryLimit::new(bytes)),
+        None => state,
+    }
+}
+
 proptest! {
     #[test]
     fn decoding_arbitrary_bytes_never_panics(buf in proptest::collection::vec(any::<u8>(), 0..64)) {
@@ -676,8 +687,8 @@ proptest! {
     /// their read version to what they read, and every readable version
     /// reads as the model says.
     #[test]
-    fn the_state_matches_a_model(kept in 1..5_u64, gaps in proptest::collection::vec(1..3_u64, 24), steps in proptest::collection::vec(step(), 24)) {
-        let mut state = KvState::new(retention(kept));
+    fn the_state_matches_a_model(kept in 1..5_u64, limit in proptest::option::of(1..8_u64), gaps in proptest::collection::vec(1..3_u64, 24), steps in proptest::collection::vec(step(), 24)) {
+        let mut state = keeping(kept, limit);
         let mut model = Model::default();
         let mut version = 0_u64;
         for (gap, step) in gaps.into_iter().zip(steps) {
@@ -689,7 +700,7 @@ proptest! {
                     let read_at = newest.saturating_sub(behind);
                     let range = scan.map(|(start, end)| KeyRange::new(Included(&[start]), Excluded(&[end])));
                     let scanned = |key: u8| scan.is_some_and(|(start, end)| start <= key && key < end);
-                    let readable = read_at >= newest.saturating_sub(kept);
+                    let readable = read_at >= state.horizon().get();
                     let commits = readable && !model.written_after(read_at, |key| reads.contains(&key) || scanned(key));
                     let read_set = ReadSet::new(reads.iter().map(|key| vec![*key]).collect(), range.into_iter().collect());
                     (transaction(read_at, read_set, batch(&writes)), writes, commits)
@@ -746,16 +757,40 @@ proptest! {
     }
 }
 
+#[test]
+fn a_limit_forgets_large_values_before_the_retention_does() {
+    let mut state = keeping(4096, Some(1 << 20));
+    let value = vec![7; 64 << 10];
+    for version in 1..=200_u64 {
+        let key = [u8::try_from(version % 4).unwrap()];
+        let batch = WriteBatch::new().put(key, value.clone());
+        let _outcome = state
+            .apply(Version::new(version), Command::Kv(batch))
+            .sure();
+    }
+    assert_eq!(state.horizon(), Version::new(185), "15 values written over");
+    let bytes = state.footprint().sure().bytes();
+    assert!(bytes < 21 * (64 << 10), "4 live, 16 or so older: {bytes}");
+    assert_eq!(roundtrip(&state), Some(state.clone()), "roundtrip");
+    let mut twin = roundtrip(&state).unwrap();
+    for state in [&mut state, &mut twin] {
+        let batch = WriteBatch::new().put([9], value.clone()).delete([1]);
+        let _outcome = state.apply(Version::new(201), Command::Kv(batch)).sure();
+    }
+    assert_eq!(twin, state, "a replica restored goes on alike");
+}
+
 proptest! {
     /// Splitting a state leaves each half reading, at every readable
     /// version, what the whole read for the keys on its side.
     #[test]
     fn splitting_keeps_every_readable_version(
         kept in 1..5_u64,
+        limit in proptest::option::of(1..8_u64),
         batches in proptest::collection::vec(writes(), 1..12),
         at in any::<u8>(),
     ) {
-        let mut whole = KvState::new(retention(kept));
+        let mut whole = keeping(kept, limit);
         for (version, writes) in (1_u64..).zip(&batches) {
             let _outcome = whole.apply(Version::new(version), Command::Kv(batch(writes))).sure();
         }

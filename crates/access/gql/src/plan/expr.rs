@@ -115,6 +115,9 @@ pub(crate) enum Function {
     Elements,
     /// `ELEMENT_ID`.
     ElementId,
+    /// The vertex that has an id, whether it is there or not; NULL for what
+    /// is no vertex's.
+    VertexOf,
     /// `ABS`.
     Abs,
     /// `FLOOR`.

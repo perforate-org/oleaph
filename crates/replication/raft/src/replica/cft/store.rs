@@ -9,7 +9,6 @@ use oleaph_cft::{Index, Members};
 use oleaph_crypto::VerifyingKey;
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
-use oleaph_storage::KvState;
 use openraft_rt::{AsyncRuntime, Watch, WatchReceiver as _, WatchSender as _};
 use parking_lot::Mutex;
 
@@ -18,7 +17,7 @@ use super::post::Directory;
 use super::{Reach, Replica};
 use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
-use crate::keys::empty;
+use crate::keys::{empty, founded};
 use crate::layout::{Layout, Planted, Seed};
 use crate::network::Transport;
 use crate::network::rpc::{Message, Refusal, Request, Response};
@@ -178,8 +177,7 @@ impl<C: Config, T: Transport> Store<C, T> {
             if held.is_some_and(|replica| replica.is_initialized()) {
                 return Err(Error::Initialized);
             }
-            self.shared
-                .sow_founding(&ShardState::new(shard, KvState::default()), &voters)?;
+            self.shared.sow_founding(&founded(shard), &voters)?;
         }
         self.shared.plant()
     }

@@ -516,11 +516,7 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
         let value = |key: &str| Look::Value(key.into());
         Call::AsOf(AsOf::new(
             moment,
-            vec![
-                value("k"),
-                list(0, 9),
-                Look::Start(oleaph_graph::Vgp::new(7)),
-            ],
+            vec![value("k"), list(0, 9), Look::Start("k".into())],
         ))
     };
     let found = |value: Option<&str>, listed, at| {
@@ -547,7 +543,7 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
     let half = Fake::new(Route::Here);
     half.tick(20);
     let alone = |look| Call::AsOf(AsOf::new(Deadline::new(10), vec![look]));
-    let start = Look::Start(oleaph_graph::Vgp::new(9));
+    let start = Look::Start("z".into());
     for unheld in [Look::Value("z".into()), list(0, 9), start] {
         assert_eq!(
             ask(&half, alone(unheld)),
@@ -570,7 +566,7 @@ fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
     for millis in [10, 15] {
         assert_eq!(ask(&replica, as_of(millis, 7)), found, "as of {millis}");
     }
-    let start = Look::Start(oleaph_graph::Vgp::new(7));
+    let start = Look::Start("k".into());
     let started = ask(
         &replica,
         Call::AsOf(AsOf::new(Deadline::new(15), vec![start])),

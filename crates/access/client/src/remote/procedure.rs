@@ -9,13 +9,17 @@
 //! parameter  = bytes(name) bytes(description) u8(kind) u8(need)
 //! ```
 
+mod route;
+
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{Access, AppName, Card, Kind, Need, Parameter};
 
-use super::route::{put_all, put_named, read_all, read_named, text, utf8};
-use super::{Asking, Chosen, PROCEDURES, Routed, put_count};
+pub use self::route::{Asking, Chosen, Routed};
+use self::route::{put_all, put_named, read_all, read_named, text};
+pub(super) use self::route::{read_route, utf8};
+use super::{PROCEDURES, put_count};
 
 /// The most procedures a [`Reply::Procedures`](super::Reply::Procedures)
 /// names.

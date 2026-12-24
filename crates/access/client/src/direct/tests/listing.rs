@@ -1,0 +1,137 @@
+//! Entries of indexes, read as of a moment and checked as a change commits.
+
+use futures_util::FutureExt as _;
+use oleaph_data::PropertyId;
+use oleaph_gql::{
+    Catalog, Changes, Graph as _, Listing, Mark, Name, Named, Phase, Sharing, Sought, Stretch,
+    Value,
+};
+use oleaph_graph::Vgp;
+use oleaph_shard::NamespaceId;
+use oleaph_storage::KeyValue;
+
+use super::rows::Halves;
+use super::{Reply, Scripted};
+use crate::direct::basis::Unmade;
+use crate::direct::{Basis, Moment, Tries};
+use crate::remote::{Sight, Swept};
+use crate::shards::Error;
+
+/// The mark of a catalog that has an index, and where the entries of `a…`
+/// and of `b…` lie in it.
+fn index() -> (Mark, [Stretch; 2]) {
+    let person = Named::NodeLabel(Name::new("Person").unwrap());
+    let catalog = Catalog::default().learn([&person]).unwrap();
+    let label = catalog.node_label(&Name::new("Person").unwrap()).unwrap();
+    let held = (label, PropertyId::new(1));
+    let name = Name::new("i").unwrap();
+    let (building, id) = catalog.index(&name, held, Sharing::Many).unwrap();
+    let mark = building.advance(id, Phase::Ready).unwrap().mark();
+    let of = |value: &str| Sought::Beginning(Value::Text(value.to_owned()));
+    (mark, ["a", "b"].map(|value| of(value).stretch(id).unwrap()))
+}
+
+/// The `n`th entry in `stretch`, of so many `bytes`.
+fn entry(stretch: &Stretch, n: u8, bytes: usize) -> KeyValue {
+    ([&stretch.start[..], &[n]].concat(), vec![n; bytes])
+}
+
+/// What an index holds of `a…` and of `b…`, on shards of which the second starts
+/// amid the first.
+fn cut() -> (Halves, Mark, [Stretch; 2], [Vec<KeyValue>; 2]) {
+    let (mark, stretches) = index();
+    let [one, two] = &stretches;
+    let entries = [
+        [1, 2, 3, 4].map(|n| entry(one, n, 200_000)).to_vec(),
+        vec![entry(two, 1, 1)],
+    ];
+    let halves = Halves::cut(entries[0][1].0.clone());
+    halves.put(Mark::read_key(), mark.encode());
+    for (key, value) in entries.iter().flatten() {
+        halves.put(key.clone(), value.clone());
+    }
+    halves.pass();
+    (halves, mark, stretches, entries)
+}
+
+#[test]
+fn stretches_are_read_a_part_after_another_wherever_they_lie() {
+    let (halves, mark, stretches, entries) = cut();
+    let whole = Ok(Listing {
+        mark,
+        entries: entries.to_vec(),
+    });
+    let read = || {
+        let graph = Moment::now(&halves, NamespaceId::DEFAULT);
+        graph.listing(&stretches).now_or_never().unwrap()
+    };
+    assert_eq!(read(), whole);
+    halves.forget();
+    assert_eq!(read(), whole, "once told of the other shard");
+    let graph = Moment::now(&halves, NamespaceId::DEFAULT);
+    let none = graph.listing(&[]).now_or_never().unwrap();
+    let alone = Listing {
+        mark,
+        entries: Vec::new(),
+    };
+    assert_eq!(none, Ok(alone));
+}
+
+#[test]
+fn an_answer_that_is_no_part_of_an_index_fails_the_read() {
+    let (_, [one, _]) = index();
+    let past = Swept::new(vec![(one.end.clone(), Vec::new())], None);
+    let swept = || Sight::Swept(Swept::new(Vec::new(), None));
+    for sights in [
+        vec![swept(), swept()],
+        vec![Sight::Value(None), Sight::Value(None)],
+        vec![Sight::Value(None), Sight::Swept(past)],
+        vec![Sight::Value(Some(vec![7])), swept()],
+    ] {
+        let shards = Scripted::new([Reply::AsOf(sights.clone())]);
+        let graph = Moment::now(&shards, NamespaceId::DEFAULT);
+        let read = graph.listing(std::slice::from_ref(&one)).now_or_never();
+        assert!(matches!(read.unwrap(), Err(Error::Failed(_))), "{sights:?}");
+    }
+}
+
+/// Asserts that a change by who read what the index held of `a…` and of `b…`
+/// comes to `wanted` when `meanwhile` happens before it commits.
+fn assert_changed(
+    wanted: &Result<(), Unmade>,
+    meanwhile: impl FnOnce(&Halves, &[Stretch; 2]),
+    why: &str,
+) {
+    let (halves, mark, stretches, _) = cut();
+    let basis = Basis::now(&halves, NamespaceId::DEFAULT);
+    let read = basis.listing(&stretches).now_or_never().unwrap();
+    assert!(read.is_ok(), "{read:?}");
+    meanwhile(&halves, &stretches);
+    let changes = Changes::marking(mark, [Vgp::new(3)]);
+    let tries = Tries::default();
+    let made = basis.commit(&changes, &tries).now_or_never().unwrap();
+    assert_eq!(&made.map(drop), wanted, "{why}");
+    let marked = halves.holds(&Mark::key(Vgp::new(3)), &mark.encode());
+    assert_eq!(marked, wanted.is_ok(), "{why}");
+}
+
+#[test]
+fn a_change_stands_on_every_entry_that_was_read_and_on_none_besides() {
+    let outrun = Err(Unmade::Outrun(Error::Contended));
+    assert_changed(&Ok(()), |_, _| (), "nothing happens");
+    for n in [0, 9] {
+        let more = |halves: &Halves, [one, _]: &[Stretch; 2]| {
+            let (key, value) = entry(one, n, 1);
+            halves.put(key, value);
+        };
+        assert_changed(&outrun, more, "one more, on either shard");
+    }
+    let marked = |halves: &Halves, _: &[Stretch; 2]| {
+        halves.put(Mark::read_key(), index().0.encode());
+    };
+    assert_changed(&outrun, marked, "the mark was read");
+    let beside = |halves: &Halves, [_, two]: &[Stretch; 2]| {
+        halves.put(two.end.clone(), Vec::new());
+    };
+    assert_changed(&Ok(()), beside, "it was not read");
+}

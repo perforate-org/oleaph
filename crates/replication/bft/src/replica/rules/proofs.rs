@@ -45,7 +45,8 @@ impl<'order> Proofs<'order> {
     /// anything.
     ///
     /// A proof stays good however old: the rules rely on it only for a key
-    /// whose value never changes, or that says itself when it is from.
+    /// whose value never changes or only grows, or that says itself when it
+    /// is from.
     #[must_use]
     pub fn value(&self, shard: ShardId, key: &[u8]) -> Option<Vec<u8>> {
         let alone = Window::from(Span::new(key, End::Before([key, &[0]].concat()))?);

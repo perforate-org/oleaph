@@ -965,8 +965,8 @@ impl<H: Host> Replica<H> {
         }
     }
 
-    /// Issues `command`, a decision on a transaction across shards, with
-    /// the `grounds` it needs, as [`Replica::issue`] does.
+    /// Issues `command`, a decision on a transaction across shards, or one
+    /// the shard's rules take on proofs, with the `grounds` it needs, as [`Replica::issue`] does.
     ///
     /// # Errors
     ///

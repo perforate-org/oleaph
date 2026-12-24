@@ -6,9 +6,10 @@ use std::io;
 
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_graph::GlobalVertexId;
 
 use crate::plan::Slot;
-use crate::row::element::Elements;
+use crate::row::element::{Element, Elements};
 
 /// What each variable is in one row, by its place; NULL where it is
 /// nothing yet.
@@ -53,6 +54,18 @@ impl Row {
         row
     }
 
+    /// The vertices it holds, those in lists among them.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = GlobalVertexId> {
+        let held = self.0.iter().flat_map(|value| {
+            if let Value::List(entries) = value {
+                entries.as_slice()
+            } else {
+                std::slice::from_ref(value)
+            }
+        });
+        held.filter_map(Element::node)
+    }
+
     /// Appends it: how many places it has, and what each holds.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.0.len())?;
@@ -86,12 +99,23 @@ pub(crate) fn read_value(reader: &mut Reader<'_>) -> Result<Value, DecodeError> 
 
 #[cfg(test)]
 mod tests {
+    use leaph_gql::Value;
     use oleaph_codec::{DecodeError, Reader};
+    use oleaph_graph::GlobalVertexId;
     use proptest::collection::vec;
     use proptest::prelude::*;
 
     use super::Row;
+    use crate::row::element::Element;
     use crate::row::element::tests::values;
+
+    #[test]
+    fn a_row_holds_the_vertices_in_its_lists_too() {
+        let vertices = [1, 2].map(|bits| GlobalVertexId::from_bits(bits).unwrap());
+        let [one, two] = vertices.map(|vertex| Element::Node(vertex).into_value());
+        let row = Row(vec![Value::Null, one, Value::List(vec![Value::Null, two])]);
+        assert_eq!(row.nodes().collect::<Vec<_>>(), vertices);
+    }
 
     proptest! {
         #[test]
