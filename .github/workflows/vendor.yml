@@ -1,0 +1,23 @@
+name: vendored crates
+
+# Whether the crates in vendor/ are still the newest published. A fix of
+# theirs reaches us only once someone takes it over: vendor/README.md.
+on:
+  workflow_dispatch:
+  schedule:
+    # Off the top of the hour, when GitHub drops scheduled runs under load.
+    - cron: "37 16 * * *" # 01:37 in Japan
+
+permissions:
+  contents: read
+
+jobs:
+  newest:
+    name: newer versions of the vendored crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: vendor/check.sh --newest

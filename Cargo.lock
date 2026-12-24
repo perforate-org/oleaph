@@ -2176,6 +2176,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "libcrux-ml-dsa"
+version = "0.0.13+oleaph.1"
+dependencies = [
+ "core-models",
+ "hax-lib 0.4.2",
+ "libcrux-intrinsics",
+ "libcrux-macros",
+ "libcrux-platform",
+ "libcrux-secrets",
+ "libcrux-sha3",
+ "tls_codec",
+]
+
+[[package]]
 name = "libcrux-platform"
 version = "0.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2738,7 +2752,8 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
  "k256",
- "libcrux-ml-dsa",
+ "libcrux-ml-dsa 0.0.13",
+ "libcrux-ml-dsa 0.0.13+oleaph.1",
  "ml-dsa",
  "oleaph-codec",
  "oleaph-hands",
@@ -2748,6 +2763,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sha2 0.11.2",
+ "shake",
  "slh-dsa",
  "thiserror",
  "verus_builtin_macros",
