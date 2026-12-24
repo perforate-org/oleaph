@@ -688,13 +688,23 @@ mod tests {
     use oleaph_cft::{Entry, Index, Payload, Term};
     use oleaph_shard::ShardId;
 
-    use super::{Early, PAGE, Page, Section};
+    use super::{Archive, Broken, Early, PAGE, Page, Section};
     use crate::backup::rewind::{Played, Unplayable};
 
     /// The entry after `after` alone.
     fn section(after: u64) -> Section {
         let entry = Entry::new(Term::new(1), Payload::Blank);
         Section::new(ShardId::FIRST, Index::new(after), vec![entry])
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_said_to_be_damaged() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("log").join("1")).unwrap();
+        let archive = Archive::new(root.path().to_owned());
+        let failed = archive.get("log", "1").unwrap_err();
+        assert!(matches!(failed, Broken::Io(_)), "{failed}");
+        assert_eq!(archive.get("log", "2").unwrap(), None);
     }
 
     #[test]

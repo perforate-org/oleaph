@@ -42,7 +42,7 @@ enum Fate {
 
 /// How long nobody put a file for it to be sealed anew: a node may be about
 /// to put another in its place, which must not be undone.
-const SETTLED: Duration = Duration::from_secs(10 * 60);
+const SETTLED: Duration = Duration::from_secs(600);
 
 impl Resealed {
     /// Counts one, unless it is gone.
@@ -307,11 +307,13 @@ impl Vault for Sealed {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::io::ErrorKind;
-    use std::path::Path;
-    use std::time::Duration;
+    use std::io::{self, ErrorKind};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
 
-    use oleaph_raft::{Archive, Vault as _};
+    use oleaph_raft::{Archive, Vault};
 
     use super::{Resealed, SETTLED, Sealed};
 
@@ -431,6 +433,85 @@ mod tests {
         old.put("held", &two, b"two").unwrap();
         both.remove("held", &two).unwrap();
         assert_eq!(there(&root.path().join("held")), [""; 0], "under each key");
+    }
+
+    /// The files under a directory, which another node seals anew once this
+    /// one has looked for the first.
+    #[derive(Debug)]
+    struct Overtaken {
+        root: PathBuf,
+        files: Archive,
+        /// How many this one has looked for.
+        looks: Arc<AtomicUsize>,
+        /// When the files are settled.
+        settled: SystemTime,
+    }
+
+    impl Vault for Overtaken {
+        fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+            self.files.vault().put(folder, name, bytes)
+        }
+
+        fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+            let found = self.files.vault().get(folder, name);
+            if self.looks.fetch_add(1, Ordering::Relaxed) == 0 {
+                let _resealed = sealed(&self.root, &["02", "01"]).reseal(self.settled)?;
+            }
+            found
+        }
+
+        fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+            self.files.vault().holds(folder, name)
+        }
+
+        fn names(&self, folder: &str) -> io::Result<Vec<String>> {
+            self.files.vault().names(folder)
+        }
+
+        fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
+            self.files.vault().dated(folder)
+        }
+
+        fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
+            self.files.vault().remove(folder, name)
+        }
+
+        fn place(&self, folder: &str, name: &str) -> String {
+            self.files.vault().place(folder, name)
+        }
+    }
+
+    #[test]
+    fn a_file_sealed_anew_while_it_is_looked_for_is_found() {
+        let root = tempfile::tempdir().unwrap();
+        let one = named(b"one");
+        sealed(root.path(), &["01"])
+            .put("held", &one, b"one")
+            .unwrap();
+        let (_, put) = sealed(root.path(), &["01"])
+            .dated("held")
+            .unwrap()
+            .remove(0);
+        let settled = put + SETTLED;
+        let looks = Arc::new(AtomicUsize::new(0));
+        let overtaken = |keys: &[&str]| {
+            let mut vault = sealed(root.path(), keys);
+            vault.files = Archive::on(Overtaken {
+                root: root.path().to_owned(),
+                files: vault.files,
+                looks: Arc::clone(&looks),
+                settled,
+            });
+            vault
+        };
+        let found = overtaken(&["02", "01"]).get("held", &one).unwrap();
+        assert_eq!(found.unwrap(), b"one");
+        assert_eq!(looks.swap(1, Ordering::Relaxed), 3, "the first name twice");
+
+        // Under the one name of the one key, it is there or not.
+        let missing = overtaken(&["02"]).get("held", &named(b"two")).unwrap();
+        assert_eq!(missing, None);
+        assert_eq!(looks.load(Ordering::Relaxed), 2, "once more");
     }
 
     #[test]
