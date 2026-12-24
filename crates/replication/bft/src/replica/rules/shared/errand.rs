@@ -1,0 +1,304 @@
+//! What the directory of namespaces asks of a shard that many share: to open
+//! one there, or to erase it.
+//!
+//! The directory numbers the errands of each shard from zero, and the shard
+//! runs them in that order, each once: all it keeps of them is how many it
+//! ran.
+
+use std::io::{self, Write};
+use std::ops::Bound;
+
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_shard::ShardId;
+use oleaph_storage::{Command, FieldedState, WriteBatch};
+
+use super::tenant::{ERRANDS_RAN, Tenant};
+use super::{Disallowed, Tenancy};
+use crate::rejection::{Faulty as _, Undone};
+
+/// What the directory's keys of errands start with.
+const ERRANDS: &[u8] = b"tenants/errand/";
+
+const OPEN: u8 = 1;
+const ERASE: u8 = 2;
+
+/// The most keys a step of an errand erases: more would keep the shard from
+/// the writes of its other tenants for too long.
+const MOST_ERASED: usize = 1024;
+
+/// What the directory asks of a shard that many namespaces share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Errand {
+    /// To hold this tenant, which no shard did before, from now on.
+    Open(Tenant, Tenancy),
+    /// To drop all it holds of this tenant.
+    Erase(Tenant),
+}
+
+impl Errand {
+    /// How many errands the shard whose state is `kv` ran.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or holds something else in its place.
+    pub fn ran(kv: &FieldedState) -> Result<u64, Undone<Disallowed>> {
+        let Some(count) = kv.get(ERRANDS_RAN).faulty()? else {
+            return Ok(0);
+        };
+        <[u8; 8]>::try_from(count.as_ref())
+            .map(u64::from_le_bytes)
+            .map_err(|_| Disallowed::new("the count of errands is garbled").into())
+    }
+
+    /// The key the directory holds the errand of `shard` at `place` under,
+    /// counted from zero.
+    #[must_use]
+    pub fn key(shard: ShardId, place: u64) -> Vec<u8> {
+        let (shard, place) = (shard.get().to_be_bytes(), place.to_be_bytes());
+        [ERRANDS, &shard, &place].concat()
+    }
+
+    /// The next step on `kv` of this errand, the shard's next.
+    ///
+    /// One step opens a namespace. Erasing one takes as many as its keys
+    /// need: the first drops its record, so that no one writes to it any
+    /// more, and the last counts the errand as run. An errand that finds
+    /// its work done is only counted, so that those after it go on.
+    ///
+    /// # Errors
+    ///
+    /// When the shard ran as many errands as it counts, or `kv` cannot be
+    /// read.
+    pub(super) fn step(&self, kv: &FieldedState) -> Result<Command, Undone<Disallowed>> {
+        let done = Self::ran(kv)?
+            .checked_add(1)
+            .ok_or_else(|| Disallowed::new("the shard runs no more errands"))?;
+        let counted = |batch: WriteBatch| batch.put(ERRANDS_RAN, done.to_le_bytes());
+        let batch = match self {
+            Self::Open(tenant, tenancy) => counted(opened(kv, *tenant, tenancy)?),
+            Self::Erase(tenant) => {
+                let batch = erased(kv, *tenant)?;
+                if batch.ops().len() < MOST_ERASED {
+                    counted(batch)
+                } else {
+                    batch
+                }
+            }
+        };
+        Ok(Command::Kv(batch))
+    }
+
+    /// Writes a tag, 1 open or 2 erase, the tenant's number, `u64`, and of
+    /// one to open its tenancy.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or as [`Tenancy::encode`].
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Open(tenant, tenancy) => {
+                out.write_all(&[OPEN])?;
+                out.write_all(&tenant.get().to_le_bytes())?;
+                tenancy.encode(out)
+            }
+            Self::Erase(tenant) => {
+                out.write_all(&[ERASE])?;
+                out.write_all(&tenant.get().to_le_bytes())
+            }
+        }
+    }
+
+    /// Reads what [`Errand::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or are no errand.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag = reader.read::<u8>()?;
+        let tenant = Tenant::new(reader.read::<u64>()?);
+        match tag {
+            OPEN => Tenancy::decode(reader).map(|tenancy| Self::Open(tenant, tenancy)),
+            ERASE => Ok(Self::Erase(tenant)),
+            _ => Err(DecodeError::Invalid),
+        }
+    }
+}
+
+/// What opens `tenant` on `kv`; nothing if it is there.
+fn opened(
+    kv: &FieldedState,
+    tenant: Tenant,
+    tenancy: &Tenancy,
+) -> Result<WriteBatch, Undone<Disallowed>> {
+    if kv.get(&tenant.record()).faulty()?.is_some() {
+        return Ok(WriteBatch::new());
+    }
+    let mut record = Vec::new();
+    tenancy
+        .encode(&mut record)
+        .map_err(|error| Disallowed::new(format_args!("no record of {tenant}: {error}")))?;
+    Ok(WriteBatch::new()
+        .put(tenant.record(), record)
+        .put(tenant.fence(), Vec::new()))
+}
+
+/// What erases the first of what `kv` holds of `tenant`: its record comes
+/// first, its fence last.
+fn erased(kv: &FieldedState, tenant: Tenant) -> Result<WriteBatch, Undone<Disallowed>> {
+    let (record, fence) = (tenant.record(), tenant.fence());
+    let held = kv.range(Bound::Included(&record), Bound::Included(&fence));
+    held.take(MOST_ERASED)
+        .try_fold(WriteBatch::new(), |batch, entry| {
+            let (key, _value) = entry.faulty()?;
+            Ok(batch.delete(key))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::Reader;
+    use oleaph_crypto::Principal;
+    use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
+    use proptest::prelude::*;
+
+    use super::{ERRANDS_RAN, Errand, MOST_ERASED, Tenancy, Tenant};
+    use crate::rejection::Undone;
+
+    const SHOP: Tenant = Tenant::new(7);
+    const GAME: Tenant = Tenant::new(8);
+
+    fn tenancy(name: &str) -> Tenancy {
+        Tenancy::new([Principal::from_bytes(name.as_bytes()).unwrap()])
+    }
+
+    fn apply(kv: &mut FieldedState, command: Command) {
+        let version = Version::new(kv.version().get().strict_add(1));
+        let _outcome = kv.apply(version, command).unwrap();
+    }
+
+    /// Runs `errand`, the shard's errand `place`, to its end, and returns
+    /// in how many steps.
+    fn run(kv: &mut FieldedState, place: u64, errand: &Errand) -> usize {
+        let steps = std::iter::from_fn(|| {
+            (Errand::ran(kv).unwrap() == place).then(|| {
+                let step = errand.step(kv).unwrap();
+                apply(kv, step);
+            })
+        });
+        steps.count()
+    }
+
+    /// A shard that ran two errands, which opened `SHOP` and `GAME`.
+    fn shard() -> FieldedState {
+        let mut kv = FieldedState::default();
+        for (place, (tenant, name)) in (0..).zip([(SHOP, "ann"), (GAME, "bob")]) {
+            let steps = run(&mut kv, place, &Errand::Open(tenant, tenancy(name)));
+            assert_eq!(steps, 1, "opened at once");
+        }
+        kv
+    }
+
+    /// The keys `kv` holds.
+    fn keys(kv: &FieldedState) -> Vec<Vec<u8>> {
+        kv.iter()
+            .map(|entry| entry.unwrap().0.into_owned())
+            .collect()
+    }
+
+    fn refusal(kv: &FieldedState, errand: &Errand) -> String {
+        match errand.step(kv) {
+            Err(Undone::Refused(why)) => why.to_string(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_opened_namespace_has_its_record_and_its_fence() {
+        let kv = shard();
+        assert_eq!(Tenancy::of(&kv, SHOP).unwrap(), Some(tenancy("ann")));
+        let held = [
+            ERRANDS_RAN.to_vec(),
+            SHOP.record(),
+            SHOP.fence(),
+            GAME.record(),
+            GAME.fence(),
+        ];
+        assert_eq!(keys(&kv), held);
+    }
+
+    #[test]
+    fn a_namespace_is_erased_a_batch_at_a_time_and_its_neighbour_is_left() {
+        let mut kv = shard();
+        let own = (0..MOST_ERASED).map(|n| SHOP.key(&n.to_be_bytes()));
+        let batch = own
+            .chain([GAME.key(b"a")])
+            .fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
+        apply(&mut kv, Command::Kv(batch));
+
+        let first = Errand::Erase(SHOP).step(&kv).unwrap();
+        apply(&mut kv, first);
+        assert_eq!(Tenancy::of(&kv, SHOP).unwrap(), None, "none may write");
+        assert_eq!(Errand::ran(&kv).unwrap(), 2, "not done");
+
+        assert_eq!(run(&mut kv, 2, &Errand::Erase(SHOP)), 1, "the rest");
+        let left = [
+            ERRANDS_RAN.to_vec(),
+            GAME.record(),
+            GAME.key(b"a"),
+            GAME.fence(),
+        ];
+        assert_eq!(keys(&kv), left);
+    }
+
+    #[test]
+    fn an_errand_already_done_is_only_counted() {
+        let mut kv = shard();
+        let again = Errand::Open(SHOP, tenancy("eve"));
+        assert_eq!(run(&mut kv, 2, &again), 1);
+        assert_eq!(Tenancy::of(&kv, SHOP).unwrap(), Some(tenancy("ann")));
+        assert_eq!(run(&mut kv, 3, &Errand::Erase(Tenant::new(9))), 1);
+        assert_eq!(keys(&kv), keys(&shard()));
+    }
+
+    #[test]
+    fn a_garbled_count_or_the_last_one_runs_nothing() {
+        for (count, why) in [
+            (vec![1], "garbled"),
+            (u64::MAX.to_le_bytes().to_vec(), "no more errands"),
+        ] {
+            let mut kv = FieldedState::default();
+            apply(
+                &mut kv,
+                Command::Kv(WriteBatch::new().put(ERRANDS_RAN, count)),
+            );
+            let refused = refusal(&kv, &Errand::Erase(SHOP));
+            assert!(refused.contains(why), "{refused}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_errand_does_not_decode() {
+        let mut bytes = Vec::new();
+        Errand::Erase(SHOP).encode(&mut bytes).unwrap();
+        for tag in [0, 3] {
+            bytes[0] = tag;
+            assert!(Errand::decode(&mut Reader::new(&bytes)).is_err(), "{tag}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn an_errand_round_trips(number: u64, names in prop::collection::vec("[a-z]{1,8}", 0..4)) {
+            let writers = names.iter().map(|name| Principal::from_bytes(name.as_bytes()).unwrap());
+            let tenant = Tenant::new(number);
+            for errand in [Errand::Open(tenant, Tenancy::new(writers)), Errand::Erase(tenant)] {
+                let mut bytes = Vec::new();
+                errand.encode(&mut bytes).unwrap();
+                let mut reader = Reader::new(&bytes);
+                prop_assert_eq!(Errand::decode(&mut reader).unwrap(), errand);
+                prop_assert!(reader.finish().is_ok());
+            }
+        }
+    }
+}

@@ -38,7 +38,7 @@ use super::rules::apps::{
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::writers::{Admit, Writers};
-use super::rules::{Asker, Commands, Credence, Disallowed, Rules, Unread, Wanted};
+use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
@@ -1415,7 +1415,8 @@ impl Ledger {
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
         let credence = self.credence().owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
-        let command = match wanted.read(seen, signed) {
+        let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
+        let command = match wanted.read(seen, signed, &proofs) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
                 self.keep(id, expiry, &Receipt::Unapplied);
