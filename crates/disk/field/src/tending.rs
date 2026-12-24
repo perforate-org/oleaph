@@ -3,7 +3,7 @@
 
 use std::num::NonZeroUsize;
 
-use oleaph_crypto::merkle::{Leaves, Plot, Tree, Written};
+use oleaph_crypto::merkle::{Leaves, Plot, Tree, Written, tend as tend_tree};
 
 use crate::since::Since;
 use crate::{Bounds, FieldError, Fields, Merged};
@@ -40,7 +40,7 @@ pub fn tend(
     fields: &Fields,
     hands: NonZeroUsize,
 ) -> Result<(), FieldError> {
-    tree.tend(written, hands, |plot, written| {
+    tend_tree(tree, written, hands, |plot, written| {
         let page = fields.page(plot.place())?;
         Since::of(plot)?.with(written).plot(plot, &page)
     })

@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use oleaph_crypto::merkle::{Digest, Sealed, Tree, Written};
+use oleaph_crypto::merkle::{Digest, Sealed, Tree, Written, write};
 use {
     aws_lc_rs as _, blake3 as _, ed25519_dalek as _, k256 as _, ml_dsa as _, oleaph_codec as _,
     p256 as _, pkcs8 as _, proptest as _, sha2 as _, shake as _, slh_dsa as _, thiserror as _,
@@ -101,7 +101,7 @@ fn height(
         .collect();
     chosen.sort_unstable();
     chosen.dedup();
-    held.write(&chosen, hands);
+    write(held, &chosen, hands);
     let root = held.root();
     seals.push_back(held.seal());
     if seals.len() > 16 {

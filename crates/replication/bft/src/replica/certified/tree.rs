@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
 use std::ops::Bound;
 
-use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness};
+use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness, write};
 use oleaph_field::{FieldError, Fields, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
@@ -664,7 +664,7 @@ impl StateTree {
         written.sort_unstable();
         match kv.fields() {
             Some(fields) => tend(&mut self.tree, &written, fields, oleaph_hands::most())?,
-            None => self.tree.write(&written, oleaph_hands::most()),
+            None => write(&mut self.tree, &written, oleaph_hands::most()),
         }
         Ok(())
     }

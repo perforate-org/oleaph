@@ -69,7 +69,8 @@ enum Place {
 
 /// What a lane came to.
 struct Ran<M, N> {
-    state: KvStateOn<M>,
+    keys: M,
+    due: Due,
     /// The last version it made, if it made one.
     made: Option<Version>,
     outcomes: Vec<(usize, Outcome)>,
@@ -162,7 +163,8 @@ impl<M: Lanes> KvStateOn<M> {
             let mut told = N::default();
             state.forget_owed(|change| told.note(change))?;
             Ok(Ran {
-                state,
+                keys: state.keys,
+                due: state.due,
                 made: None,
                 outcomes: Vec::new(),
                 notes: told,
@@ -253,7 +255,8 @@ impl<M: Lanes> KvStateOn<M> {
             }
         }
         Ok(Ran {
-            state: self,
+            keys: self.keys,
+            due: self.due,
             made,
             outcomes,
             notes,
@@ -286,8 +289,8 @@ impl<M: Lanes> KvStateOn<M> {
         let mut keys = Vec::with_capacity(ran.len());
         let mut last = self.version;
         for mut lane in ran {
-            keys.push(lane.state.keys);
-            self.due.join(lane.state.due);
+            keys.push(lane.keys);
+            self.due.join(lane.due);
             outcomes.append(&mut lane.outcomes);
             notes.join(lane.notes);
             last = lane.made.map_or(last, |made| made.max(last));

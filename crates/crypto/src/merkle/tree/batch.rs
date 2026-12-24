@@ -30,7 +30,7 @@ enum Sought {
     Empty,
 }
 
-/// Changes to a [`Tree`] whose hashes are up to date once it drops: until
+/// Changes to a [`Tree`](super::Tree) whose hashes are up to date once it drops: until
 /// then the nodes on its path are not hashed again yet.
 pub struct Batch<'tree> {
     beds: &'tree mut (dyn Nodes<Bed> + Send),

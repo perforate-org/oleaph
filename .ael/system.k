@@ -26,6 +26,11 @@ ael.Component("metrics") {
     statement = "Lock-free latency histograms and the Prometheus text exposition."
 }
 
+ael.Component("hands") {
+    title = "Threads to split work among"
+    statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long."
+}
+
 # --- Disk -------------------------------------------------------------------
 
 ael.Component("disk") {
@@ -303,7 +308,8 @@ impl.Bind(ref.component("crypto")) {
         impl.label("algorithm-name", purpose="The name that starts the text form of a key."),
     ]
 }
-impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/metrics/**")] }
+impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
+impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
 impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }
 impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }

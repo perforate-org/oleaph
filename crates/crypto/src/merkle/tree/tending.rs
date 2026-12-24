@@ -11,11 +11,12 @@
 //! of a branch above them, is left to the end: then it finds its place as in
 //! any batch. Which subtrees there are shows in no hash.
 
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
 
-use super::aside::{Beside, Changed};
+use super::aside::Grown;
 use super::{Batch, Place, Root, Tree};
-use crate::merkle::arena::{At, Nodes as _};
+use crate::merkle::arena::At;
 use crate::merkle::bits::{Position, Side, side, split};
 use crate::merkle::{Digest, Plot};
 
@@ -62,45 +63,69 @@ struct Parted<'w> {
     others: Vec<&'w [Written]>,
 }
 
-/// What a thread made of a subtree.
-struct Grown {
-    share: usize,
-    root: Root,
-    /// How many keys the subtree has more than before, and how many fewer.
-    more: usize,
-    fewer: usize,
-    changed: Changed,
+/// How many keys one thread at least [writes](write), and how many it
+/// [tends](tend), where each may take the page of a plot read: fewer take less
+/// time than handing some to another.
+const WRITTEN: NonZeroUsize = NonZeroUsize::new(160).unwrap();
+const TURNED: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
+/// Has each key of `written`, in their order, hold the digest beside it in
+/// `tree`, or nothing: in up to `hands` threads, each of which changes
+/// subtrees of its own.
+///
+/// `turn` says what becomes of a plot with those of the keys that are in
+/// it: it goes if it is left with no leaf.
+///
+/// The tree holds the same however many threads it takes.
+///
+/// # Errors
+///
+/// When `turn` fails: the tree is then of no use.
+pub fn tend<E: Send>(
+    tree: &mut Tree,
+    written: &[Written],
+    hands: NonZeroUsize,
+    turn: impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E> + Sync,
+) -> Result<(), E> {
+    tend_in(tree, written, enough(hands, written, TURNED), &turn)
+}
+
+/// [`tend`] of a tree without plots: a key in one is left as it is.
+pub fn write(tree: &mut Tree, written: &[Written], hands: NonZeroUsize) {
+    let same = |plot: &Plot, _: &[Written]| Ok::<_, Infallible>(Some(plot.clone()));
+    let hands = enough(hands, written, WRITTEN);
+    tend_in(tree, written, hands, &same).unwrap_or_else(|never| match never {});
 }
 
 /// `hands`, or fewer if `written` is not `few` keys for each: too little work
-/// to be worth starting a thread for.
-pub(super) fn enough(hands: NonZeroUsize, written: &[Written], few: NonZeroUsize) -> NonZeroUsize {
+/// to be worth handing some over.
+fn enough(hands: NonZeroUsize, written: &[Written], few: NonZeroUsize) -> NonZeroUsize {
     let worth = NonZeroUsize::new(written.len().div_ceil(few.get()));
     worth.map_or(NonZeroUsize::MIN, |worth| worth.min(hands))
 }
 
-/// As [`Tree::tend`] says, in `hands` threads, however few keys there are.
-pub(super) fn tend<E: Send>(
+/// As [`tend`] says, in `hands` threads, however few keys there are.
+fn tend_in<E: Send>(
     tree: &mut Tree,
     written: &[Written],
     hands: NonZeroUsize,
     turn: &(impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E> + Sync),
 ) -> Result<(), E> {
     let parted = Parted::of(tree, written, hands.get().saturating_mul(SHARES));
-    let Some(parted) = parted.filter(|parted| hands.get() > 1 && parted.shares.len() > 1) else {
-        return write(&mut tree.batch(), written, turn);
+    let Some(parted) = parted.filter(|parted| hands.get() > 1 && parted.is_several()) else {
+        return change(&mut tree.batch(), written, turn);
     };
     let grown = parted.grow(tree, hands, turn)?;
     parted.join(tree, grown);
     let mut batch = tree.batch();
     for others in parted.others {
-        write(&mut batch, others, turn)?;
+        change(&mut batch, others, turn)?;
     }
     Ok(())
 }
 
 /// Has each key of `written` hold what is beside it.
-fn write<E>(
+fn change<E>(
     batch: &mut Batch<'_>,
     written: &[Written],
     turn: &impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E>,
@@ -146,7 +171,7 @@ impl<'w> Parted<'w> {
     /// `None` when it holds nothing.
     fn of(tree: &Tree, written: &'w [Written], wanted: usize) -> Option<Self> {
         let whole = Share {
-            root: tree.root?,
+            root: tree.top()?,
             written,
         };
         let mut parted = Self {
@@ -170,6 +195,11 @@ impl<'w> Parted<'w> {
         Some(parted)
     }
 
+    /// Whether there is more than one subtree.
+    const fn is_several(&self) -> bool {
+        self.shares.len() > 1
+    }
+
     /// Parts subtree `share` in two at the branch at its top: the left takes
     /// its number.
     fn part(
@@ -182,11 +212,7 @@ impl<'w> Parted<'w> {
         let Place::Fork(node) = parted.root.0 else {
             return None;
         };
-        let fork = tree.forks.get(node)?;
-        let known = tree
-            .beds
-            .get(fork.left.node.edge())?
-            .outermost(Side::Left)?;
+        let (fork, known) = tree.fork_at(node)?;
         let (before, within, after) = around(parted.written, known, fork.at);
         let to_left = within.partition_point(|(key, _)| side(key, fork.at) == Side::Left);
         let (to_left, to_right) = within.split_at(to_left);
@@ -220,37 +246,33 @@ impl<'w> Parted<'w> {
         Some(())
     }
 
-    /// What the subtrees become, those with keys written, in `hands`
-    /// threads.
+    /// What the subtrees become, those with keys written, each with its
+    /// number, in `hands` threads.
     fn grow<E: Send>(
         &self,
         tree: &Tree,
         hands: NonZeroUsize,
         turn: &(impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E> + Sync),
-    ) -> Result<Vec<Grown>, E> {
+    ) -> Result<Vec<(usize, Grown)>, E> {
         let shares = self.shares.iter().enumerate();
         let written = shares.filter(|(_, share)| !share.written.is_empty());
         oleaph_hands::split(written.collect(), hands, |(at, share)| {
-            share.grow(tree, at, turn)
+            let grown = tree.grown(share.root, |batch| change(batch, share.written, turn))?;
+            Ok((at, grown))
         })
     }
 
     /// Puts what the subtrees became in `tree`, below the branches above
     /// them.
-    fn join(&self, tree: &mut Tree, all: Vec<Grown>) {
-        let now = tree.generation;
+    fn join(&self, tree: &mut Tree, all: Vec<(usize, Grown)>) {
         let mut shares: Vec<Root> = self.shares.iter().map(|share| Some(share.root)).collect();
-        for grown in all {
-            let (place, hash) = grown.root.unzip();
-            let nodes = (&mut tree.beds, &mut tree.forks);
-            let place = grown.changed.put_in(nodes, now, place);
-            tree.len = tree.len.saturating_add(grown.more);
-            tree.len = tree.len.saturating_sub(grown.fewer);
-            if let Some(share) = shares.get_mut(grown.share) {
-                *share = place.zip(hash);
+        for (at, grown) in all {
+            let root = tree.graft(grown);
+            if let Some(share) = shares.get_mut(at) {
+                *share = root;
             }
         }
-        // Those below come first.
+        // Those below come first, and the tree's top last.
         let mut tops: Vec<Root> = vec![None; self.tops.len()];
         for (at, top) in self.tops.iter().enumerate().rev() {
             let hung = |hung: Hung| match hung {
@@ -262,30 +284,6 @@ impl<'w> Parted<'w> {
                 *known = joined;
             }
         }
-        tree.root = tops.first().copied().flatten();
-    }
-}
-
-impl Share<'_> {
-    /// What the subtree, the share of number `at` of `tree`, becomes.
-    fn grow<E>(
-        &self,
-        tree: &Tree,
-        at: usize,
-        turn: &impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E>,
-    ) -> Result<Grown, E> {
-        let mut beside = Beside::new((&tree.beds, &tree.forks));
-        let (mut root, mut len) = (Some(self.root), tree.len);
-        let mut batch = beside.batch((&mut root, &mut len), tree.generation);
-        write(&mut batch, self.written, turn)?;
-        drop(batch);
-        Ok(Grown {
-            share: at,
-            root,
-            more: len.saturating_sub(tree.len),
-            fewer: tree.len.saturating_sub(len),
-            changed: beside.into_changed(),
-        })
     }
 }
 
@@ -298,7 +296,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Parted, Written, around, enough, tend};
+    use super::{Parted, Written, around, enough, tend_in};
     use crate::merkle::bits::split;
     use crate::merkle::{Digest, Leaves, Plot, Stand, Tree};
 
@@ -332,7 +330,7 @@ mod tests {
             Ok::<_, Infallible>(plot_of(&leaves.into_iter().collect::<Leaves>()))
         };
         let hands = NonZeroUsize::new(hands).unwrap();
-        tend(tree, written, hands, &turn).unwrap();
+        tend_in(tree, written, hands, &turn).unwrap();
         hold(model, written);
     }
 
@@ -474,7 +472,7 @@ mod tests {
         for hands in 1..3 {
             let mut tree = tree_of(&model, Some(1));
             let written = [vec![(vec![0], Some(Digest::of(b"0")))], leaves.clone()].concat();
-            let failed = tend(
+            let failed = tend_in(
                 &mut tree,
                 &written,
                 NonZeroUsize::new(hands).unwrap(),

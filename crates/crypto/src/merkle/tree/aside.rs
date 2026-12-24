@@ -7,6 +7,7 @@ use std::collections::hash_map::Entry;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use super::{Batch, Below, Child, Fork, Place, Root};
+use crate::merkle::Digest;
 use crate::merkle::arena::{Arena, At, Generation, Node, Nodes};
 use crate::merkle::bits::Side;
 use crate::merkle::plot::Bed;
@@ -159,6 +160,16 @@ impl Settled {
         }
     }
 
+    /// Hands `tell` each of the nodes `made` that is still there, as it was
+    /// beside the arena, with where it is now.
+    fn each<N>(&self, made: Vec<Option<N>>, mut tell: impl FnMut(At, N)) {
+        for (at, node) in self.made.iter().zip(made) {
+            if let Some((at, node)) = at.zip(node) {
+                tell(at, node);
+            }
+        }
+    }
+
     /// Where the node is that was at `at` beside the arena.
     fn of(&self, at: At) -> At {
         let made = at.index().and_then(|at| at.checked_sub(self.before));
@@ -167,20 +178,68 @@ impl Settled {
 }
 
 /// The nodes of a tree with changes that are not in it yet.
-pub(super) struct Beside<'tree> {
+struct Beside<'tree> {
     beds: Aside<'tree, Bed>,
     forks: Aside<'tree, Fork>,
 }
 
 /// What changed in the nodes of a tree.
-pub(super) struct Changed {
+struct Changed {
     beds: Changes<Bed>,
     forks: Changes<Fork>,
 }
 
+/// What a subtree became beside its tree.
+pub(super) struct Grown {
+    /// Where it is among the nodes beside the tree's.
+    root: Root,
+    /// How many keys it has more than before, and how many fewer.
+    more: usize,
+    fewer: usize,
+    changed: Changed,
+}
+
+impl Grown {
+    /// What the subtree at `root` becomes by `change`, beside the nodes `beds`
+    /// and `forks` of its tree, which is in generation `now`.
+    pub(super) fn of<E>(
+        nodes: (&Arena<Bed>, &Arena<Fork>),
+        root: (Place, Digest),
+        now: Generation,
+        change: impl FnOnce(&mut Batch<'_>) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        // Half of all numbers, so that it counts up and down alike.
+        const HAD: usize = usize::MAX >> 1;
+        let mut beside = Beside::new(nodes);
+        let (mut root, mut len) = (Some(root), HAD);
+        let mut batch = beside.batch((&mut root, &mut len), now);
+        change(&mut batch)?;
+        drop(batch);
+        Ok(Self {
+            root,
+            more: len.saturating_sub(HAD),
+            fewer: HAD.saturating_sub(len),
+            changed: beside.into_changed(),
+        })
+    }
+
+    /// Puts it in the nodes `beds` and `forks` of the tree, in generation
+    /// `now`, has `len` count its keys, and gives where it is.
+    pub(super) fn put_in(
+        self,
+        nodes: (&mut Arena<Bed>, &mut Arena<Fork>),
+        len: &mut usize,
+        now: Generation,
+    ) -> Root {
+        *len = len.saturating_add(self.more).saturating_sub(self.fewer);
+        let (place, hash) = self.root.unzip();
+        self.changed.put_in(nodes, now, place).zip(hash)
+    }
+}
+
 impl<'tree> Beside<'tree> {
     /// The nodes `beds` and `forks` of a tree as they are.
-    pub(super) fn new((beds, forks): (&'tree Arena<Bed>, &'tree Arena<Fork>)) -> Self {
+    fn new((beds, forks): (&'tree Arena<Bed>, &'tree Arena<Fork>)) -> Self {
         Self {
             beds: Aside::new(beds),
             forks: Aside::new(forks),
@@ -189,7 +248,7 @@ impl<'tree> Beside<'tree> {
 
     /// Changes to the subtree at `root`, of which `len` counts the keys, to
     /// be put in in generation `now`.
-    pub(super) fn batch<'to>(
+    fn batch<'to>(
         &'to mut self,
         subtree: (&'to mut Root, &'to mut usize),
         now: Generation,
@@ -198,7 +257,7 @@ impl<'tree> Beside<'tree> {
     }
 
     /// What changed.
-    pub(super) fn into_changed(self) -> Changed {
+    fn into_changed(self) -> Changed {
         Changed {
             beds: self.beds.changes,
             forks: self.forks.changes,
@@ -210,7 +269,7 @@ impl Changed {
     /// Puts the changes in the nodes `beds` and `forks` of the tree, in
     /// generation `now`, and gives where the node is that was at `root`
     /// beside them.
-    pub(super) fn put_in(
+    fn put_in(
         self,
         (beds, forks): (&mut Arena<Bed>, &mut Arena<Fork>),
         now: Generation,
@@ -233,13 +292,11 @@ impl Changed {
             };
             (went, Child { node, ..child })
         };
-        for (at, fork) in nodes.made.iter().zip(self.forks.put_in(forks, now, known)) {
-            let Some((at, fork)) = at.zip(fork) else {
-                continue;
-            };
+        let parted = self.forks.put_in(forks, now, known);
+        nodes.each(parted, |at, fork| {
             let _left = forks.change(at, now, known((Side::Left, fork.left)));
             let _right = forks.change(at, now, known((Side::Right, fork.right)));
-        }
+        });
         root.map(|root| match root {
             Place::Bed(bed) => Place::Bed(beds.of(bed)),
             Place::Fork(fork) => Place::Fork(nodes.of(fork)),

@@ -37,15 +37,14 @@ mod reading;
 mod tending;
 
 pub use self::batch::Batch;
-pub use self::tending::Written;
+pub use self::tending::{Written, tend, write};
 
-use std::convert::Infallible;
-use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use crate::merkle::arena::{Arena, At, Generation, Node, Nodes};
 use crate::merkle::bits::{Position, Side, side};
 use crate::merkle::plot::{Bed, Plot};
+use crate::merkle::tree::aside::Grown;
 use crate::merkle::tree::reading::Reading;
 use crate::merkle::twig::Twig;
 use crate::merkle::witness::{Item, Witness};
@@ -151,12 +150,6 @@ impl Node for Fork {
         Some((went, std::mem::replace(self.child_mut(went), child)))
     }
 }
-
-/// How many keys one thread at least [writes](Tree::write), and how many it
-/// [tends](Tree::tend), where each may take the page of a plot read: fewer
-/// take less time than starting another.
-const WRITTEN: NonZeroUsize = NonZeroUsize::new(160).unwrap();
-const TURNED: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 /// The root of a tree and its hash: none of one that holds nothing.
 type Root = Option<(Place, Digest)>;
@@ -347,35 +340,6 @@ impl Tree {
         )
     }
 
-    /// Has each key of `written`, in their order, hold the digest beside it,
-    /// or nothing: in up to `hands` threads, each of which changes subtrees
-    /// of its own.
-    ///
-    /// `turn` says what becomes of a plot with those of the keys that are in
-    /// it: it goes if it is left with no leaf.
-    ///
-    /// The tree holds the same however many threads it takes.
-    ///
-    /// # Errors
-    ///
-    /// When `turn` fails: the tree is then of no use.
-    pub fn tend<E: Send>(
-        &mut self,
-        written: &[Written],
-        hands: NonZeroUsize,
-        turn: impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E> + Sync,
-    ) -> Result<(), E> {
-        let hands = tending::enough(hands, written, TURNED);
-        tending::tend(self, written, hands, &turn)
-    }
-
-    /// [`Tree::tend`] of a tree without plots: a key in one is left as it is.
-    pub fn write(&mut self, written: &[Written], hands: NonZeroUsize) {
-        let same = |plot: &Plot, _: &[Written]| Ok::<_, Infallible>(Some(plot.clone()));
-        let hands = tending::enough(hands, written, WRITTEN);
-        tending::tend(self, written, hands, &same).unwrap_or_else(|never| match never {});
-    }
-
     /// The smallest and the largest key it holds that starts with `prefix`,
     /// if any does and none lies in a plot with others that do not.
     #[must_use]
@@ -417,10 +381,49 @@ impl Tree {
             .unwrap_or_else(|_shut| Witness::new(vec![Item::Pruned(sealed.hash)]))
     }
 
+    /// Where its top is, with the hash there.
+    const fn top(&self) -> Root {
+        self.root
+    }
+
+    /// The branch at `node`, and the first key below it.
+    fn fork_at(&self, node: At) -> Option<(&Fork, &[u8])> {
+        let fork = self.forks.get(node)?;
+        let first = self.beds.get(fork.left.node.edge())?;
+        Some((fork, first.outermost(Side::Left)?))
+    }
+
+    /// What its subtree at `root` becomes by `change`, beside it: nothing of
+    /// the tree changes until that is [put in](Self::graft).
+    fn grown<E>(
+        &self,
+        root: (Place, Digest),
+        change: impl FnOnce(&mut Batch<'_>) -> Result<(), E>,
+    ) -> Result<Grown, E> {
+        Grown::of((&self.beds, &self.forks), root, self.generation, change)
+    }
+
+    /// Puts `grown` in, and gives where it is: the branches above it are yet
+    /// to be [told](Self::joined).
+    fn graft(&mut self, grown: Grown) -> Root {
+        let nodes = (&mut self.beds, &mut self.forks);
+        grown.put_in(nodes, &mut self.len, self.generation)
+    }
+
     /// Hangs `left` and `right`, or nothing, on the sides of the branch at
     /// `node`, and gives what is there then with its hash: one side alone
-    /// takes the branch's place.
-    fn joined(&mut self, node: At, (left, right): (Root, Root)) -> Root {
+    /// takes the branch's place, also at the top.
+    fn joined(&mut self, node: At, sides: (Root, Root)) -> Root {
+        let is_top = matches!(self.root, Some((Place::Fork(top), _)) if top == node);
+        let joined = self.hung(node, sides);
+        if is_top {
+            self.root = joined;
+        }
+        joined
+    }
+
+    /// As [`Tree::joined`], wherever the branch is.
+    fn hung(&mut self, node: At, (left, right): (Root, Root)) -> Root {
         let (Some(left), Some(right)) = (left, right) else {
             self.forks.free(node, self.generation);
             return left.or(right);

@@ -7,10 +7,9 @@ members = [
     "crates/consensus",
     "crates/crypto",
     "crates/disk/*",
-    "crates/hands",
+    "crates/host/*",
     "crates/procedures/*",
     "crates/meta",
-    "crates/metrics",
     "crates/net",
     "crates/node",
     "crates/replication/*",
@@ -36,7 +35,7 @@ categories = ["database-implementations"]
 oleaph-crypto = { path = "crates/crypto" }
 oleaph-wal = { path = "crates/disk/wal" }
 oleaph-codec = { path = "crates/codec" }
-oleaph-metrics = { path = "crates/metrics" }
+oleaph-metrics = { path = "crates/host/metrics" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
 oleaph-consensus = { path = "crates/consensus" }
@@ -66,7 +65,7 @@ oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
-oleaph-hands = { path = "crates/hands" }
+oleaph-hands = { path = "crates/host/hands" }
 oleaph-graph = { path = "crates/disk/graph" }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-field = { path = "crates/disk/field" }
