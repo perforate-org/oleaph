@@ -10,7 +10,7 @@ use std::rc::Rc;
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_codec::Reader;
-use oleaph_gql::{Answered, Broken, Catalog, Graph, Parsed, RecordOf};
+use oleaph_gql::{Answered, Broken, Catalog, Graph, Listing, Mark, Parsed, RecordOf, Stretch};
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
 pub use oleaph_gql::{Answer, Fault, Refused, Unfit, Value};
@@ -147,5 +147,14 @@ impl Graph for Beside {
         let listed = host::nodes(label.map(NodeLabel::id))?;
         let vertex = |bits| GlobalVertexId::from_bits(bits).ok_or(Refusal::Declined);
         listed.into_iter().map(vertex).collect()
+    }
+
+    /// Nothing of any index: the host reads no span of keys yet, and a mark
+    /// older than every index has a query read the vertices instead.
+    async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Refusal> {
+        Ok(Listing {
+            mark: Mark::default(),
+            entries: vec![Vec::new(); stretches.len()],
+        })
     }
 }

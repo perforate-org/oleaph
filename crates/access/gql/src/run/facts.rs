@@ -6,15 +6,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
-use oleaph_graph::{EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels};
+use oleaph_graph::{
+    EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels,
+    Refusal,
+};
 
 use super::Broken;
 use super::changed::{Changed, Changes, is_new};
 use super::fault::Fault;
+use crate::catalog::index::Indexes;
+use crate::catalog::index::entry::Numbered;
+use crate::catalog::index::readable::Readable;
+use crate::catalog::mark::Mark;
 use crate::catalog::numbers::with_properties;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
-use crate::run::graph::{Graph, RecordOf};
+use crate::run::graph::{Graph, Listing, RecordOf};
 
 /// Something to know of a vertex or an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,6 +45,50 @@ pub(crate) struct Facts {
     /// The record of an edge that the graph keeps no properties of.
     bare: Record,
     changed: Changed,
+    /// Whose entries the changes are to keep.
+    indexes: Indexes,
+    /// What the graph says of its indexes, once that is read.
+    mark: Option<Mark>,
+}
+
+/// What was read of some vertices and edges, to be known from now on.
+#[derive(Debug)]
+pub(super) struct Read {
+    labels: Vec<(GlobalVertexId, Result<Vec<NodeLabel>, Refusal>)>,
+    /// The vertices that need not be there.
+    doubted: BTreeSet<GlobalVertexId>,
+    records: Vec<(Owner, Option<Vec<u8>>)>,
+}
+
+impl Read {
+    /// Reads `missing` from `graph`, all at once.
+    pub(super) async fn of<G: Graph>(
+        graph: &G,
+        missing: BTreeSet<Want>,
+    ) -> Result<Self, Broken<G::Error>> {
+        let (mut labels, mut records) = (BTreeSet::new(), Vec::new());
+        let mut doubted = BTreeSet::new();
+        for want in missing {
+            match want {
+                Want::Vertex(vertex) => {
+                    labels.extend([vertex]);
+                    doubted.extend([vertex]);
+                }
+                Want::Labels(vertex) => labels.extend([vertex]),
+                Want::Record(owner) => records.extend(place(owner).map(|record| (owner, record))),
+            }
+        }
+        let (owners, records): (Vec<_>, Vec<_>) = records.into_iter().unzip();
+        let asks: Vec<_> = labels.iter().copied().map(NodeLabels::new).collect();
+        let (found, held) = try_join(graph.read(&asks), graph.records(&records))
+            .await
+            .map_err(Broken::Unread)?;
+        Ok(Self {
+            labels: labels.into_iter().zip(found).collect(),
+            doubted,
+            records: owners.into_iter().zip(held).collect(),
+        })
+    }
 }
 
 /// Where the graph keeps the properties of `owner`; `None` for an edge that
@@ -50,14 +101,38 @@ fn place(owner: Owner) -> Option<RecordOf> {
 }
 
 impl Facts {
+    /// Nothing, where changes keep the entries of `indexes`.
+    pub(super) fn keeping(indexes: Indexes) -> Self {
+        Self {
+            indexes,
+            ..Self::default()
+        }
+    }
+
+    /// What the graph says of its indexes, if that was read.
+    pub(super) const fn mark(&self) -> Option<Mark> {
+        self.mark
+    }
+
+    /// Whether changes keep the entries of indexes of `owner`, so that all of
+    /// it is to be known where some of it is written.
+    pub(super) fn is_indexed(&self, owner: Owner) -> bool {
+        match owner {
+            Owner::Node(_) => self.indexes.are_of_nodes(),
+            Owner::Edge(edge) => self.indexes.are_of_edges(edge.label()),
+        }
+    }
+
     /// Another vertex, which carries `labels`, ascending, and keeps `record`
-    /// beside it; `None` when there are too many.
+    /// beside it, for whoever holds `held`; `None` when there are too many.
     pub(super) fn add_vertex(
         &mut self,
         labels: Vec<NodeLabel>,
         record: Record,
+        held: impl Iterator<Item = GlobalVertexId>,
     ) -> Option<GlobalVertexId> {
-        let vertex = self.changed.add_vertex()?;
+        let near = held.filter(|vertex| !is_new(*vertex)).collect();
+        let vertex = self.changed.add_vertex(near)?;
         let _before = (
             self.labels.insert(vertex, labels),
             self.records.insert(Owner::Node(vertex), record),
@@ -117,9 +192,12 @@ impl Facts {
     }
 
     /// All that was changed.
-    pub(super) fn changes(&self) -> Changes {
-        self.changed
-            .all(|vertex| self.labels(vertex), |owner| self.record(owner))
+    pub(super) fn changes(&self) -> Result<Changes, Fault> {
+        self.changed.all(
+            &self.indexes,
+            |vertex| self.labels(vertex),
+            |owner| self.record(owner),
+        )
     }
 
     /// The vertices that carry `label`, or all of them without one, where
@@ -144,6 +222,60 @@ impl Facts {
         vertices
     }
 
+    /// Whether `index` is to go by, now that the graph says what `listing`
+    /// does of its indexes.
+    pub(super) fn trusts(&mut self, index: &Readable, listing: &Listing) -> bool {
+        self.mark = Some(listing.mark);
+        index.is_whole_by(listing.mark)
+    }
+
+    /// The vertices that carry `label`, or all of them without one, where the
+    /// graph lists `listed`, and what it has of its indexes is `listing`.
+    pub(super) fn listed(
+        &mut self,
+        label: Option<NodeLabel>,
+        listed: Vec<GlobalVertexId>,
+        listing: &Listing,
+    ) -> Vec<GlobalVertexId> {
+        self.mark = Some(listing.mark);
+        self.vertices(label, listed)
+    }
+
+    /// The edges with `label` among those that an index `told` of and those
+    /// that were written, whose values may be others since.
+    pub(super) fn told_edges(
+        &self,
+        label: EdgeLabel,
+        told: impl Iterator<Item = Numbered>,
+    ) -> Vec<Edge> {
+        let told = told.map(|edge| Edge::new(edge.ends, edge.number));
+        let written = self.changed.written_edges();
+        let written = written.filter(|edge| edge.label() == label);
+        let all = told.chain(written);
+        let edges: BTreeSet<_> = all
+            .filter(|edge| !self.changed.is_unlinked(*edge))
+            .collect();
+        edges.into_iter().collect()
+    }
+
+    /// The vertices that carry `label` among those that an index `told` of
+    /// and those that were written, whose values may be others since.
+    pub(super) fn told(
+        &self,
+        label: NodeLabel,
+        told: impl Iterator<Item = GlobalVertexId>,
+    ) -> Vec<GlobalVertexId> {
+        let carries = |vertex: &GlobalVertexId| {
+            let labels = self.labels(*vertex).unwrap_or_default();
+            labels.contains(&label)
+        };
+        let written = self.changed.rewritten_vertices().filter(carries);
+        let listed = told.chain(written).collect();
+        let mut vertices = self.vertices(Some(label), listed);
+        vertices.dedup();
+        vertices
+    }
+
     /// Whether there is such a vertex as `vertex`, if that is known.
     pub(super) fn has(&self, vertex: GlobalVertexId) -> Option<bool> {
         if self.changed.is_gone(vertex) || self.absent.contains(&vertex) {
@@ -164,30 +296,14 @@ impl Facts {
         self.records.get(&owner).or_else(bare)
     }
 
-    /// Reads `missing` from `graph`, all at once.
-    pub(super) async fn read<G: Graph>(
-        &mut self,
-        graph: &G,
-        missing: BTreeSet<Want>,
-    ) -> Result<(), Broken<G::Error>> {
-        let (mut labels, mut records) = (BTreeSet::new(), Vec::new());
-        let mut doubted = BTreeSet::new();
-        for want in missing {
-            match want {
-                Want::Vertex(vertex) => {
-                    labels.extend([vertex]);
-                    doubted.extend([vertex]);
-                }
-                Want::Labels(vertex) => labels.extend([vertex]),
-                Want::Record(owner) => records.extend(place(owner).map(|record| (owner, record))),
-            }
-        }
-        let (owners, records): (Vec<_>, Vec<_>) = records.into_iter().unzip();
-        let asks: Vec<_> = labels.iter().copied().map(NodeLabels::new).collect();
-        let (found, held) = try_join(graph.read(&asks), graph.records(&records))
-            .await
-            .map_err(Broken::Unread)?;
-        for (vertex, carried) in labels.into_iter().zip(found) {
+    /// Knows what was `read`.
+    pub(super) fn learn<E>(&mut self, read: Read) -> Result<(), Broken<E>> {
+        let Read {
+            labels,
+            doubted,
+            records,
+        } = read;
+        for (vertex, carried) in labels {
             if doubted.contains(&vertex)
                 && carried
                     .as_ref()
@@ -198,11 +314,35 @@ impl Facts {
                 let _none = self.labels.insert(vertex, carried?);
             }
         }
-        for (owner, bytes) in owners.into_iter().zip(held) {
+        for (owner, bytes) in records {
             let record = bytes.map_or_else(|| Ok(Record::default()), Record::from_bytes);
             let _none = self.records.insert(owner, record?);
         }
         Ok(())
+    }
+
+    /// What is not known of `vertices` and has to be, for the entries of
+    /// indexes to be kept when they are gone.
+    pub(super) fn unindexed(&self, vertices: &BTreeSet<GlobalVertexId>) -> BTreeSet<Want> {
+        let indexed = |vertex: &&GlobalVertexId| self.is_indexed(Owner::Node(**vertex));
+        let wants = vertices.iter().filter(indexed).flat_map(|vertex| {
+            let owner = Owner::Node(*vertex);
+            let labels = self.labels(*vertex).is_none();
+            let record = self.record(owner).is_none();
+            let labels = labels.then_some(Want::Labels(*vertex));
+            labels
+                .into_iter()
+                .chain(record.then_some(Want::Record(owner)))
+        });
+        wants.collect()
+    }
+
+    /// As [`Self::unindexed`], of `edges`.
+    pub(super) fn unindexed_edges(&self, edges: &BTreeSet<Edge>) -> BTreeSet<Want> {
+        let owners = edges.iter().copied().map(Owner::Edge);
+        let unknown =
+            owners.filter(|owner| self.is_indexed(*owner) && self.record(*owner).is_none());
+        unknown.map(Want::Record).collect()
     }
 
     /// The edges that a hop `along` takes, of those `taken`, from each of
@@ -233,6 +373,30 @@ impl Facts {
             let linked = self.changed.linked(*vertex);
             let linked = linked.filter(|edge| is_taken(*edge, *vertex, ways, taken));
             edges.entry(*vertex).or_default().extend(linked);
+        }
+        Ok(edges)
+    }
+
+    /// The edges between each two that `all` say, by their label, whatever
+    /// they have for properties.
+    pub(super) async fn between<G: Graph>(
+        &self,
+        graph: &G,
+        all: &BTreeSet<Ends>,
+    ) -> Result<BTreeMap<Ends, Vec<Edge>>, Broken<G::Error>> {
+        let old = all
+            .iter()
+            .copied()
+            .filter(|ends| !is_new(ends.from()) && !is_new(ends.to()));
+        let mut edges = between(graph, old).await?;
+        for found in edges.values_mut() {
+            found.retain(|edge| !self.changed.is_unlinked(*edge));
+        }
+        for ends in all {
+            let linked = self.changed.linked(ends.from());
+            let linked =
+                linked.filter(|edge| edge.to() == ends.to() && edge.label() == ends.label());
+            edges.entry(*ends).or_default().extend(linked);
         }
         Ok(edges)
     }
@@ -394,6 +558,44 @@ async fn numbered<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<
     Ok(edges)
 }
 
+/// The edges of `graph` between each two that `all` say, by their label, as
+/// what they have for properties. None leave a vertex that is not there,
+/// which only an id may have named.
+async fn between<G: Graph>(
+    graph: &G,
+    all: impl Iterator<Item = Ends>,
+) -> Result<BTreeMap<Ends, Vec<Edge>>, Broken<G::Error>> {
+    let asked = all.flat_map(|ends| {
+        let labels = [Some(ends.label()), with_properties(ends.label())];
+        let labels = labels.into_iter().flatten();
+        labels.map(move |label| (ends, Ends::new(ends.from(), label, ends.to())))
+    });
+    let asked: Vec<_> = asked.collect();
+    let asks: Vec<_> = asked
+        .iter()
+        .map(|(_, held)| EdgesBetween::new(*held))
+        .collect();
+    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
+    let mut edges: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for ((ends, held), carried) in asked.into_iter().zip(found) {
+        let carried = match carried {
+            Err(refusal) if refusal.is_no_vertex() => Vec::new(),
+            carried => carried?,
+        };
+        // Those without properties are told apart by their place.
+        let number_of = |(nth, value): (u64, Option<EdgeValue>)| match value {
+            None if held == ends => Some(nth),
+            value => value.and_then(|value| value.read::<u64>()),
+        };
+        let numbers = (0..).zip(carried).map(number_of);
+        let between = numbers.map(|number| Some(Edge::new(held, number?)));
+        let between: Option<Vec<_>> = between.collect();
+        let between = between.ok_or(Broken::Unnumbered)?;
+        edges.entry(ends).or_default().extend(between);
+    }
+    Ok(edges)
+}
+
 /// `found` by the vertex that each was taken from, and those alike told
 /// apart by their place among them.
 fn told_apart(found: Hops) -> Edges {
@@ -406,4 +608,34 @@ fn told_apart(found: Hops) -> Edges {
         *nth = nth.saturating_add(1);
     }
     edges
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeId};
+    use oleaph_data::{PropertyId, Record};
+    use oleaph_graph::{Ends, GlobalVertexId, Vgp};
+
+    use super::{Edge, Facts, Owner, Want};
+    use crate::catalog::index::{Indexes, Sharing};
+    use crate::catalog::name::Name;
+    use crate::catalog::numbers::with_properties;
+
+    #[test]
+    fn only_edges_of_an_index_are_to_be_known_and_only_once() {
+        let vertex = |number| GlobalVertexId::new(Vgp::new(3), NodeId::new(number));
+        let [known, other] = [0x8000, 0x8002].map(EdgeLabel::new);
+        let edge = |label, number| {
+            let with = with_properties(label).unwrap();
+            Edge::new(Ends::new(vertex(1), with, vertex(2)), number)
+        };
+        let of = (known.into(), PropertyId::new(1));
+        let name = Name::new("i").unwrap();
+        let (indexes, _) = Indexes::default().with(&name, of, Sharing::Many).unwrap();
+        let mut facts = Facts::keeping(indexes);
+        facts.rewrite(Owner::Edge(edge(known, 1)), Record::default());
+        let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
+        let unknown = Want::Record(Owner::Edge(edge(known, 2)));
+        assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
+    }
 }

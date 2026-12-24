@@ -1,0 +1,729 @@
+//! Indexes: which vertices or edges of a label have which value under a
+//! property.
+//!
+//! The entries of an index are keys of the namespace, in the order of their
+//! values, wherever that is: not beside the vertices they tell of, so that
+//! one look finds all that have a value. They change in the transaction
+//! that changes the vertex. An edge is changed where the vertex is that it
+//! leaves: what is said of a vertex here holds of that one.
+//!
+//! Nobody is told when the catalog says of an index that it is to be kept,
+//! or no more. Each partition keeps a mark beside its vertices instead, the
+//! [`Mark`] of the newest [`Indexes`] that anyone changed them by, which a
+//! transaction that changes one reads and raises. `specs/indexes` has the
+//! rules, and checks that an index is trusted only while it is whole.
+
+pub(crate) mod entry;
+pub(crate) mod readable;
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use lara_graph::{EdgeLabel, NodeLabel};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_data::PropertyId;
+use oleaph_graph::GlobalVertexId;
+
+use self::entry::{Numbered, Place, Seen, Unordered, Upkeep};
+use self::readable::Readable;
+use super::mark::Mark;
+use super::name::Name;
+use super::numbers::with_properties;
+
+/// The number of an index: none has it again, for the entries of one that
+/// is gone may still be there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IndexId(u32);
+
+impl fmt::Display for IndexId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// How many vertices an index lets have one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Sharing {
+    /// As many as there are.
+    Many,
+    /// One.
+    One,
+}
+
+/// How far an index has come, the first first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "the spec has no other")]
+pub enum Phase {
+    /// Writers keep it, and what was there before is being added.
+    Building,
+    /// Queries read it as well.
+    Ready,
+    /// Queries read it no more. Writers keep it still, for the readers that
+    /// do not know better.
+    Leaving,
+    /// Writers do not keep it either, and its entries go.
+    Gone,
+}
+
+impl Phase {
+    /// Whether whoever changes a vertex changes its entry.
+    const fn is_kept(self) -> bool {
+        match self {
+            Self::Building | Self::Ready | Self::Leaving => true,
+            Self::Gone => false,
+        }
+    }
+
+    /// Whether an index goes from here to `next`.
+    const fn leads_to(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Building, Self::Ready | Self::Leaving)
+                | (Self::Ready, Self::Leaving)
+                | (Self::Leaving, Self::Gone)
+        )
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Building => 0,
+            Self::Ready => 1,
+            Self::Leaving => 2,
+            Self::Gone => 3,
+        }
+    }
+
+    const fn of(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Building),
+            1 => Some(Self::Ready),
+            2 => Some(Self::Leaving),
+            3 => Some(Self::Gone),
+            _ => None,
+        }
+    }
+}
+
+/// What carries the label of an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "a graph has nothing else")]
+pub enum Carriers {
+    /// Vertices.
+    Nodes(NodeLabel),
+    /// Edges, whichever way a query goes along them.
+    Edges(EdgeLabel),
+}
+
+impl Carriers {
+    pub(super) const fn number(self) -> u16 {
+        match self {
+            Self::Nodes(label) => label.id(),
+            Self::Edges(label) => label.id(),
+        }
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Nodes(_) => 0,
+            Self::Edges(_) => 1,
+        }
+    }
+
+    const fn of(tag: u8, number: u16) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Nodes(NodeLabel::new(number))),
+            1 => Some(Self::Edges(EdgeLabel::new(number))),
+            _ => None,
+        }
+    }
+}
+
+impl From<NodeLabel> for Carriers {
+    fn from(label: NodeLabel) -> Self {
+        Self::Nodes(label)
+    }
+}
+
+impl From<EdgeLabel> for Carriers {
+    fn from(label: EdgeLabel) -> Self {
+        Self::Edges(label)
+    }
+}
+
+/// An index of the vertices or the edges that carry a label by what they have
+/// under a property. One that has nothing there is not in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Index {
+    name: Name,
+    of: Carriers,
+    property: PropertyId,
+    sharing: Sharing,
+    phase: Phase,
+    /// The mark of the [`Indexes`] that first had it at its phase.
+    since: Mark,
+}
+
+impl Index {
+    /// What it is called.
+    #[must_use]
+    pub const fn name(&self) -> &Name {
+        &self.name
+    }
+
+    /// What it is of.
+    #[must_use]
+    pub const fn carriers(&self) -> Carriers {
+        self.of
+    }
+
+    /// How many may have one value.
+    #[must_use]
+    pub const fn sharing(&self) -> Sharing {
+        self.sharing
+    }
+
+    /// How far it has come.
+    #[must_use]
+    pub const fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// Whether whoever last changed a partition marked `mark` knew how far
+    /// it has come. The next phase begins once that is so of them all.
+    fn is_known_by(&self, mark: Mark) -> bool {
+        self.since <= mark
+    }
+
+    /// The vertex that its entry at `key`, which keeps `value`, tells of.
+    #[must_use]
+    pub fn vertex(&self, key: &[u8], value: &[u8]) -> Option<GlobalVertexId> {
+        entry::vertex(self.sharing, key, value)
+    }
+
+    /// The edge that its entry at `key`, which keeps `value`, tells of.
+    #[must_use]
+    pub fn edge(&self, key: &[u8], value: &[u8]) -> Option<Numbered> {
+        match self.of {
+            Carriers::Edges(label) => {
+                entry::edge(with_properties(label)?, self.sharing, key, value)
+            }
+            Carriers::Nodes(_) => None,
+        }
+    }
+
+    /// What it has of something that is `seen`.
+    fn value_of<'r>(&self, seen: Seen<'r>) -> Option<&'r [u8]> {
+        let (carries, record) = match (self.of, seen) {
+            (Carriers::Nodes(label), Seen::Node(labels, record)) => {
+                (labels.contains(&label), record)
+            }
+            (Carriers::Edges(label), Seen::Edge(carried, record)) => (label == carried, record),
+            (Carriers::Nodes(_), Seen::Edge(..)) | (Carriers::Edges(_), Seen::Node(..)) => {
+                return None;
+            }
+        };
+        carries.then(|| record.get(self.property)).flatten()
+    }
+}
+
+/// Why the indexes do not change. They are as they were.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unindexed {
+    /// Another index has the name.
+    #[error("there is an index called {0}")]
+    Named(Name),
+    /// Another index is of the same.
+    #[error("the index {0} is of the same label and property")]
+    Alike(Name),
+    /// The program that numbers the label itself puts it on vertices and
+    /// edges without a word to any index.
+    #[error("the label {0} is one that a program numbered: what has it is not indexed")]
+    Foreign(u16),
+    /// There is no such index.
+    #[error("there is no index {0}")]
+    Missing(IndexId),
+    /// No index has that name.
+    #[error("there is no index called {0}")]
+    Unknown(Name),
+    /// It has not come that far, or further already.
+    #[error("the index {0} is not at the phase before that")]
+    Untimely(Name),
+    /// Every number there is to give is given.
+    #[error("every number of an index is taken")]
+    Full,
+}
+
+/// An index that is being built: only then is it given the entries of what
+/// was there before it.
+#[derive(Debug, Clone, Copy)]
+pub struct Building<'c> {
+    id: IndexId,
+    index: &'c Index,
+    mark: Mark,
+}
+
+impl Building<'_> {
+    /// Where the index has what is `seen`; `None` where it does not.
+    pub(crate) fn place(self, seen: Seen<'_>) -> Result<Option<Place>, Unordered> {
+        let kept = self.index.value_of(seen);
+        let place = kept.map(|kept| Place::of(self.id, self.index.sharing, kept));
+        Ok(place.transpose()?.flatten())
+    }
+
+    /// The mark of a partition that is changed by the index's catalog.
+    pub(crate) const fn mark(self) -> Mark {
+        self.mark
+    }
+}
+
+/// The indexes of a graph, those on their way in and out among them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Indexes {
+    /// One for each change that made them.
+    mark: Mark,
+    /// The number of the next.
+    next: u32,
+    held: BTreeMap<IndexId, Index>,
+}
+
+impl Indexes {
+    /// The mark of a partition whose vertices are changed by these.
+    #[must_use]
+    pub const fn mark(&self) -> Mark {
+        self.mark
+    }
+
+    /// Each index, by its number.
+    pub fn iter(&self) -> impl Iterator<Item = (IndexId, &Index)> {
+        self.held.iter().map(|(id, index)| (*id, index))
+    }
+
+    /// Index `id`.
+    #[must_use]
+    pub fn get(&self, id: IndexId) -> Option<&Index> {
+        self.held.get(&id)
+    }
+
+    /// The index called `name`.
+    #[must_use]
+    pub fn named(&self, name: &Name) -> Option<(IndexId, &Index)> {
+        self.iter().find(|(_, index)| index.name == *name)
+    }
+
+    /// The index that tells which of `carriers` have a value under
+    /// `property`, if queries read it.
+    pub(crate) fn readable(&self, carriers: Carriers, property: PropertyId) -> Option<Readable> {
+        let (id, index) = self.iter().find(|(_, index)| {
+            index.phase == Phase::Ready && (index.of, index.property) == (carriers, property)
+        })?;
+        Some(Readable::new(id, index.clone(), self.mark))
+    }
+
+    /// Whether whoever changes a vertex is to know all of it, to keep the
+    /// entries of some index.
+    pub(crate) fn are_of_nodes(&self) -> bool {
+        self.kept().any(|of| matches!(of, Carriers::Nodes(_)))
+    }
+
+    /// Whether whoever changes an edge of `label` is to know all of it, as
+    /// for a vertex.
+    pub(crate) fn are_of_edges(&self, label: EdgeLabel) -> bool {
+        self.kept().any(|of| of == Carriers::Edges(label))
+    }
+
+    /// What those are of that writers keep.
+    fn kept(&self) -> impl Iterator<Item = Carriers> {
+        let kept = self.held.values().filter(|index| index.phase.is_kept());
+        kept.map(|index| index.of)
+    }
+
+    /// How the entries of something change that was `before` and is `after`;
+    /// `None` where it is not there.
+    ///
+    /// # Errors
+    ///
+    /// [`Unordered`] when it is to have a value that an index cannot tell
+    /// of.
+    pub fn upkeep(
+        &self,
+        before: Option<Seen<'_>>,
+        after: Option<Seen<'_>>,
+    ) -> Result<Upkeep, Unordered> {
+        let mut upkeep = Upkeep::default();
+        for (id, index) in self.iter().filter(|(_, index)| index.phase.is_kept()) {
+            let [was, is] = [before, after].map(|seen| seen.and_then(|seen| index.value_of(seen)));
+            if was == is {
+                continue;
+            }
+            let place = |kept| Place::of(id, index.sharing, kept);
+            // A value that no index can tell of has no entry to lose.
+            let was = was.and_then(|was| place(was).ok().flatten());
+            let is = is.map(place).transpose()?.flatten();
+            // 1 and 1.0 are kept as different bytes, and are one value.
+            if was != is {
+                upkeep.lost.extend(was);
+                upkeep.gained.extend(is);
+            }
+        }
+        Ok(upkeep)
+    }
+
+    /// Index `id` as it is being built; `None` when it is whole.
+    pub(crate) fn building(&self, id: IndexId) -> Result<Option<Building<'_>>, Unindexed> {
+        let index = self.get(id).ok_or(Unindexed::Missing(id))?;
+        let mark = self.mark();
+        match index.phase {
+            Phase::Building => Ok(Some(Building { id, index, mark })),
+            Phase::Ready => Ok(None),
+            Phase::Leaving | Phase::Gone => Err(Unindexed::Untimely(index.name.clone())),
+        }
+    }
+
+    /// These and an index `name` of what `of` says by a property, which is to
+    /// be built: they alone, when it is being built already.
+    pub(crate) fn with(
+        &self,
+        name: &Name,
+        (of, property): (Carriers, PropertyId),
+        sharing: Sharing,
+    ) -> Result<(Self, IndexId), Unindexed> {
+        for (id, index) in self.iter() {
+            let is_same = (index.of, index.property) == (of, property);
+            let is_begun = index.sharing == sharing && index.phase == Phase::Building;
+            if is_same && is_begun && index.name == *name {
+                return Ok((self.clone(), id));
+            }
+            if index.name == *name {
+                return Err(Unindexed::Named(name.clone()));
+            }
+            // One that goes is no reason not to have another.
+            let stays = index.phase < Phase::Leaving;
+            if stays && is_same {
+                return Err(Unindexed::Alike(index.name.clone()));
+            }
+        }
+        let id = IndexId(self.next);
+        let mut with = self.clone();
+        with.next = self.next.checked_add(1).ok_or(Unindexed::Full)?;
+        with.mark = self.mark.next();
+        let index = Index {
+            name: name.clone(),
+            of,
+            property,
+            sharing,
+            phase: Phase::Building,
+            since: with.mark,
+        };
+        let _none = with.held.insert(id, index);
+        Ok((with, id))
+    }
+
+    /// These with index `id` at `phase`, the next of its own.
+    pub(crate) fn advanced(&self, id: IndexId, phase: Phase) -> Result<Self, Unindexed> {
+        let mut next = self.clone();
+        let index = next.held.get_mut(&id).ok_or(Unindexed::Missing(id))?;
+        if !index.phase.leads_to(phase) {
+            return Err(Unindexed::Untimely(index.name.clone()));
+        }
+        next.mark = self.mark.next();
+        index.phase = phase;
+        index.since = next.mark;
+        Ok(next)
+    }
+
+    /// These without index `id`, which is gone and has no entry left.
+    pub(crate) fn without(&self, id: IndexId) -> Result<Self, Unindexed> {
+        let mut next = self.clone();
+        let index = next.held.remove(&id).ok_or(Unindexed::Missing(id))?;
+        if index.phase != Phase::Gone {
+            return Err(Unindexed::Untimely(index.name));
+        }
+        next.mark = self.mark.next();
+        Ok(next)
+    }
+
+    /// Appends `mark u64 | next u32 | count u32 | (id u32 | name |
+    /// carriers u8 | label u16 | property u16 | sharing u8 | phase u8 |
+    /// since u64) * count`, the numbers ascending.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        let count = u32::try_from(self.held.len()).map_err(std::io::Error::other)?;
+        out.extend_from_slice(&self.mark.encode());
+        out.extend_from_slice(&self.next.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        for (id, index) in self.iter() {
+            out.extend_from_slice(&id.0.to_le_bytes());
+            put_bytes(out, index.name.as_str().as_bytes())?;
+            out.push(index.of.tag());
+            out.extend_from_slice(&index.of.number().to_le_bytes());
+            out.extend_from_slice(&index.property.get().to_le_bytes());
+            out.push(match index.sharing {
+                Sharing::Many => 0,
+                Sharing::One => 1,
+            });
+            out.push(index.phase.tag());
+            out.extend_from_slice(&index.since.encode());
+        }
+        Ok(())
+    }
+
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut indexes = Self {
+            mark: Mark::read(reader)?,
+            next: reader.read()?,
+            held: BTreeMap::new(),
+        };
+        for _ in 0..reader.read::<u32>()? {
+            let id = IndexId(reader.read()?);
+            let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+            let index = Index {
+                name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
+                of: Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?,
+                property: PropertyId::new(reader.read()?),
+                sharing: match reader.read::<u8>()? {
+                    0 => Sharing::Many,
+                    1 => Sharing::One,
+                    _ => return Err(DecodeError::Invalid),
+                },
+                phase: Phase::of(reader.read()?).ok_or(DecodeError::Invalid)?,
+                since: Mark::read(reader)?,
+            };
+            let last = indexes.held.last_key_value();
+            let ascends = last.is_none_or(|(last, _)| *last < id);
+            let was = id.0 < indexes.next && index.since <= indexes.mark;
+            if !ascends || !was || indexes.named(&index.name).is_some() {
+                return Err(DecodeError::Invalid);
+            }
+            let _none = indexes.held.insert(id, index);
+        }
+        Ok(indexes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeLabel};
+    use leaph_gql::Value;
+    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_data::{PropertyId, Record};
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
+    use super::{Carriers, IndexId, Indexes, Name, Phase, Seen, Sharing, Unindexed};
+
+    const LABEL: NodeLabel = NodeLabel::new(0x8000);
+    const OF: (Carriers, PropertyId) = (Carriers::Nodes(LABEL), PropertyId::new(0x8001));
+
+    fn name(text: &str) -> Name {
+        Name::new(text).unwrap()
+    }
+
+    fn encoded(indexes: &Indexes) -> Vec<u8> {
+        let mut out = Vec::new();
+        indexes.encode(&mut out).unwrap();
+        out
+    }
+
+    fn decoded(bytes: &[u8]) -> Result<Indexes, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let indexes = Indexes::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(indexes)
+    }
+
+    /// The indexes with one, and those of each phase it comes to.
+    fn life() -> (IndexId, [Indexes; 5]) {
+        let (building, id) = Indexes::default()
+            .with(&name("i"), OF, Sharing::Many)
+            .unwrap();
+        let ready = building.advanced(id, Phase::Ready).unwrap();
+        let leaving = ready.advanced(id, Phase::Leaving).unwrap();
+        let gone = leaving.advanced(id, Phase::Gone).unwrap();
+        let last = gone.without(id).unwrap();
+        (id, [building, ready, leaving, gone, last])
+    }
+
+    #[test]
+    fn an_index_goes_through_its_phases_in_turn() {
+        let (id, life) = life();
+        let untimely = Err(Unindexed::Untimely(name("i")));
+        let phases = [Phase::Building, Phase::Ready, Phase::Leaving, Phase::Gone];
+        for (at, phase) in life.iter().zip(phases) {
+            assert_eq!(at.get(id).unwrap().phase(), phase);
+            let to = phases.map(|next| at.advanced(id, next).is_ok());
+            let expected = match phase {
+                Phase::Building => [false, true, true, false],
+                Phase::Ready => [false, false, true, false],
+                Phase::Leaving => [false, false, false, true],
+                Phase::Gone => [false; 4],
+            };
+            assert_eq!(to, expected, "from {phase:?}");
+            assert_eq!(at.without(id).is_ok(), phase == Phase::Gone);
+            assert_eq!(at.advanced(id, phase), untimely, "it is there");
+            assert_eq!(phase.is_kept(), phase != Phase::Gone);
+            assert_eq!(at.are_of_nodes(), phase != Phase::Gone);
+            assert!(!at.are_of_edges(EdgeLabel::new(LABEL.id())));
+        }
+        let [.., last] = &life;
+        assert_eq!(last.iter().count(), 0);
+        let missing = Err(Unindexed::Missing(id));
+        assert_eq!(last.advanced(id, Phase::Ready), missing);
+        assert_eq!(last.without(id), missing);
+        let (again, other) = last.with(&name("i"), OF, Sharing::One).unwrap();
+        assert_ne!(other, id, "a number is given once");
+        assert_eq!(again.named(&name("i")).unwrap().0, other);
+        assert_eq!([id, other].map(|id| id.to_string()), ["0", "1"]);
+    }
+
+    #[test]
+    fn a_vertex_that_is_new_to_an_index_gains_its_place_there() {
+        let (id, [building, .., gone, last]) = life();
+        let value = Value::Int64(5).to_binary_bytes().unwrap();
+        let record = Record::of([(OF.1, value)]).unwrap();
+        let seen = Seen::Node(&[LABEL], &record);
+        let place = |node| building.building(id).unwrap().unwrap().place(node);
+        let there = place(seen).unwrap().unwrap();
+        let upkeep = |by: &Indexes| by.upkeep(None, Some(seen)).unwrap();
+        assert_eq!(upkeep(&building).gained, [there]);
+        assert!(upkeep(&gone).is_empty());
+        let elsewhere = place(Seen::Node(&[], &record));
+        assert_eq!(elsewhere.unwrap(), None, "without the label");
+        assert_eq!(last.building(id).unwrap_err(), Unindexed::Missing(id));
+    }
+
+    #[test]
+    fn an_index_of_edges_has_no_vertices_and_those_of_its_label_alone() {
+        let label = EdgeLabel::new(LABEL.id());
+        let (edges, id) = Indexes::default()
+            .with(&name("i"), (label.into(), OF.1), Sharing::Many)
+            .unwrap();
+        let value = Value::Int64(5).to_binary_bytes().unwrap();
+        let record = Record::of([(OF.1, value)]).unwrap();
+        let has = |seen| {
+            edges
+                .building(id)
+                .unwrap()
+                .unwrap()
+                .place(seen)
+                .unwrap()
+                .is_some()
+        };
+        assert!(has(Seen::Edge(label, &record)));
+        assert!(!has(Seen::Edge(EdgeLabel::new(0x8002), &record)));
+        assert!(!has(Seen::Node(&[LABEL], &record)));
+        assert!(!edges.are_of_nodes());
+        assert!(edges.are_of_edges(label));
+        assert!(!edges.are_of_edges(EdgeLabel::new(0x8002)));
+        let (vertices, [building, ..]) = life();
+        assert_eq!(
+            building
+                .building(vertices)
+                .unwrap()
+                .unwrap()
+                .place(Seen::Edge(label, &record)),
+            Ok(None)
+        );
+        assert_eq!(decoded(&encoded(&edges)), Ok(edges.clone()));
+        let (both, _) = edges.with(&name("j"), OF, Sharing::Many).unwrap();
+        assert!(both.are_of_nodes(), "a number of each kind");
+    }
+
+    #[test]
+    fn no_two_indexes_are_called_or_are_the_same() {
+        let (_, [building, ready, leaving, ..]) = life();
+        let other = (OF.0, PropertyId::new(1));
+        let named = Err(Unindexed::Named(name("i")));
+        assert_eq!(building.with(&name("i"), other, Sharing::Many), named);
+        let alike = Err(Unindexed::Alike(name("i")));
+        for at in [&building, &ready] {
+            assert_eq!(at.with(&name("j"), OF, Sharing::One), alike);
+        }
+        assert!(leaving.with(&name("j"), OF, Sharing::One).is_ok());
+        assert!(ready.with(&name("j"), other, Sharing::One).is_ok());
+        let full = Indexes {
+            next: u32::MAX,
+            ..Indexes::default()
+        };
+        assert_eq!(
+            full.with(&name("i"), OF, Sharing::One),
+            Err(Unindexed::Full)
+        );
+    }
+
+    /// Something to do to some indexes: to have another, or one go on.
+    fn change() -> impl Strategy<Value = (u8, u16, u32)> {
+        (0..7_u8, 0..3_u16, 0..4_u32)
+    }
+
+    proptest! {
+        #[test]
+        fn indexes_are_kept_as_bytes(changes in vec(change(), 0..24)) {
+            let mut indexes = Indexes::default();
+            for (what, of, id) in changes {
+                let id = IndexId(id);
+                let next = match what {
+                    0 | 1 => {
+                        let sharing = [Sharing::Many, Sharing::One][usize::from(what)];
+                        let of = (OF.0, PropertyId::new(of));
+                        let name = name(&format!("i{id}"));
+                        indexes.with(&name, of, sharing).map(|(next, _)| next)
+                    }
+                    2 => indexes.advanced(id, Phase::Ready),
+                    3 => indexes.advanced(id, Phase::Leaving),
+                    4 => indexes.advanced(id, Phase::Gone),
+                    _ => indexes.without(id),
+                };
+                if let Ok(next) = next {
+                    prop_assert!(next == indexes || next.mark() > indexes.mark());
+                    indexes = next;
+                }
+                let bytes = encoded(&indexes);
+                prop_assert_eq!(decoded(&bytes), Ok(indexes.clone()));
+                for end in 0..bytes.len() {
+                    prop_assert!(decoded(&bytes[..end]).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_indexes_cannot_be_does_not_decode() {
+        let (id, [building, ready, ..]) = life();
+        let more = (OF.0, PropertyId::new(1));
+        let (two, second) = ready.with(&name("j"), more, Sharing::Many).unwrap();
+        let broken = |change: &dyn Fn(&mut Indexes)| {
+            let mut broken = two.clone();
+            change(&mut broken);
+            decoded(&encoded(&broken))
+        };
+        assert_eq!(broken(&|_| {}), Ok(two.clone()));
+        let invalid = Err(DecodeError::Invalid);
+        let late = |at: &mut Indexes| at.held.get_mut(&id).unwrap().since = two.mark().next();
+        assert_eq!(broken(&late), invalid);
+        assert_eq!(broken(&|at| at.next = second.0), invalid);
+        let alike = |at: &mut Indexes| at.held.get_mut(&id).unwrap().name = name("j");
+        assert_eq!(broken(&alike), invalid);
+        // The bytes of one index, after the 16 of what all have.
+        let bytes = encoded(&building);
+        let (head, one) = bytes.split_at(16);
+        let mut other = one.to_vec();
+        other[8] = b'j';
+        let mut twice = [head, one, one].concat();
+        twice[12] = 2;
+        assert_eq!(decoded(&twice), invalid);
+        let mut same = [head, one, &other].concat();
+        same[12] = 2;
+        assert_eq!(decoded(&same), invalid, "a number twice");
+        same[16 + one.len()] = 1;
+        same[8] = 2;
+        assert!(decoded(&same).is_ok(), "but for that");
+        let phase = bytes.len() - 9;
+        for place in [phase, phase - 1] {
+            let mut unknown = bytes.clone();
+            unknown[place] = 9;
+            assert_eq!(decoded(&unknown), invalid);
+        }
+    }
+}

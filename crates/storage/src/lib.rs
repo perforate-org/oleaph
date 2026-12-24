@@ -113,4 +113,4 @@ pub use state::{
     StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions, View,
     Written,
 };
-pub use version::{Retention, Unreadable, Unsettled, Version};
+pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

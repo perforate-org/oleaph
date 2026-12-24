@@ -4,18 +4,21 @@
 //! A plan holds only steps this crate carries out, so one that exists can
 //! be run. It borrows nothing and may cross threads.
 
+mod access;
 pub(crate) mod change;
 mod early;
 pub(crate) mod expr;
 pub(crate) mod lower;
 mod narrow;
 mod seek;
+mod start;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use leaph_gql::ast::SetOp;
+use leaph_gql::ast::{CmpOp, SetOp};
 
 use self::change::{Change, Merge};
 use self::expr::{Expr, Fold, Labels, Order};
+use crate::catalog::index::readable::Readable;
 
 /// The place of a variable in the rows of one query. No two variables of
 /// the same rows share one, not even those of one name in two scopes; a
@@ -164,6 +167,16 @@ pub(crate) struct Hop {
     pub reach: Reach,
 }
 
+/// A look into an index, for what has a value there that compares so with
+/// each of these. It may find a few others.
+#[derive(Debug, Clone)]
+pub(crate) struct Lookup {
+    /// The index.
+    pub index: Readable,
+    /// What the value stands so to: `value op expr`.
+    pub by: Vec<(CmpOp, Expr)>,
+}
+
 /// Steps carried out for many rows at once, each of which they mark with a
 /// number, so that what came of each can be told apart.
 #[derive(Debug, Clone)]
@@ -190,8 +203,15 @@ pub(crate) enum Step {
     Scan(Slot, Listed),
     /// The rows for which there is a vertex of this id, and the vertex.
     Seek(Slot, Expr),
+    /// A row for each vertex with a label that an index tells of, for each
+    /// row.
+    Lookup(Slot, NodeLabel, Lookup),
     /// A row for each place a hop leads.
     Hop(Hop),
+    /// A row for each place a hop leads by an edge that an index tells of,
+    /// from every vertex, for each row. It puts the vertex where the hop
+    /// sets out from.
+    Along(Hop, Lookup),
     /// The rows for which each of these is true.
     Filter(Vec<Expr>),
     /// Another variable.
@@ -281,7 +301,9 @@ impl Step {
         match self {
             Self::Scan(..)
             | Self::Seek(..)
+            | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Along(..)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -314,6 +336,9 @@ impl Step {
         match self {
             Self::Filter(all) => all.iter_mut().collect(),
             Self::Seek(_, value) | Self::Let(_, value) => vec![value],
+            Self::Lookup(_, _, lookup) | Self::Along(_, lookup) => {
+                lookup.by.iter_mut().map(|(_, value)| value).collect()
+            }
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
                 let folds = folds
@@ -352,7 +377,9 @@ impl Step {
             Self::Merge(matcher, _) => vec![&mut matcher.steps],
             Self::Scan(..)
             | Self::Seek(..)
+            | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Along(..)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -373,8 +400,11 @@ impl Step {
             Landing::Fill(slot) | Landing::Meet(slot) => slot,
         };
         match self {
-            Self::Scan(slot, _) | Self::Seek(slot, _) | Self::Let(slot, _) => vec![*slot],
-            Self::Hop(hop) => {
+            Self::Scan(slot, _)
+            | Self::Seek(slot, _)
+            | Self::Lookup(slot, ..)
+            | Self::Let(slot, _) => vec![*slot],
+            Self::Hop(hop) | Self::Along(hop, _) => {
                 let mut places = vec![hop.from, landed(hop.to)];
                 places.extend(hop.edge.map(landed));
                 if let Reach::Many(walks) = &hop.reach {

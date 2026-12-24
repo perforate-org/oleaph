@@ -5,6 +5,8 @@ use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::sort_order::Incomparable;
 
+use crate::catalog::index::entry::Unordered;
+
 /// Why something could not be computed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
@@ -64,6 +66,12 @@ pub enum Fault {
     /// A property that is a part of the graph, or too large.
     #[error("a property cannot keep this value")]
     NotKept,
+    /// A value for a property with an index, which has no place in it.
+    #[error("the property has an index, which cannot order this value")]
+    Unordered,
+    /// A value that another vertex or edge has, where only one may.
+    #[error("another has this value, and only one may")]
+    Taken,
 }
 
 impl From<ExprEvaluationError> for Fault {
@@ -87,5 +95,11 @@ impl From<Incomparable> for Fault {
 impl From<ValueBinaryError> for Fault {
     fn from(error: ValueBinaryError) -> Self {
         Self::Malformed(error)
+    }
+}
+
+impl From<Unordered> for Fault {
+    fn from(Unordered: Unordered) -> Self {
+        Self::Unordered
     }
 }

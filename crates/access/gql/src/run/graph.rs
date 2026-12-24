@@ -7,6 +7,9 @@ use lara_graph::NodeLabel;
 use oleaph_data::{Beside, NodeId, edge_record_key};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
+use crate::catalog::index::entry::Stretch;
+use crate::catalog::mark::Mark;
+
 /// The place of a record, which keeps the properties of a vertex or an edge:
 /// a key beside a vertex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -63,6 +66,17 @@ impl RecordOf {
 /// What each of several reads finds, or why the graph refused it.
 type Finds<A> = Vec<Result<<A as Ask>::Found, Refusal>>;
 
+/// What a graph has of its indexes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "a graph says both")]
+pub struct Listing {
+    /// What [`Mark::read_key`] holds: which indexes there are to go by.
+    pub mark: Mark,
+    /// The entries in each stretch that was asked for, their keys and what
+    /// they keep, in key order.
+    pub entries: Vec<Vec<(Vec<u8>, Vec<u8>)>>,
+}
+
 /// A graph as of one moment, and the keys beside it, however they are
 /// read.
 ///
@@ -89,6 +103,12 @@ pub trait Graph: Sync {
         &self,
         label: Option<NodeLabel>,
     ) -> impl Future<Output = Result<Vec<GlobalVertexId>, Self::Error>> + Send;
+
+    /// What it has of its indexes in each of `stretches`, in their order.
+    fn listing(
+        &self,
+        stretches: &[Stretch],
+    ) -> impl Future<Output = Result<Listing, Self::Error>> + Send;
 }
 
 #[cfg(test)]

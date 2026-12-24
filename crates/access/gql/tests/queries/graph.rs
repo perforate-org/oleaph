@@ -8,14 +8,16 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
-use lara_graph::{EdgeLabel, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Catalog, Changes, Fragment, Graph, Name, Named,
-    Parsed, Parted, Query, RecordOf, Unfit, Value,
+    Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, Fault, Fragment, Graph,
+    Listing, Mark, Name, Named, Numbered, Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing,
+    Stretch, Unfit, Value,
 };
 use oleaph_graph::{
-    Applied, Ask, Change, Ends, GlobalVertexId, Partitions, Refusal, SharedMemory, Vgp,
+    Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
+    Partitions, Refusal, SharedMemory, Vgp,
 };
 
 /// The partitions of the nodes, one after another.
@@ -57,6 +59,8 @@ pub(crate) enum Failed {
     Unfit(#[from] Unfit),
     #[error(transparent)]
     Broken(#[from] Broken<Infallible>),
+    #[error(transparent)]
+    Fault(#[from] Fault),
     #[error("the answer lacks a name")]
     Nameless,
 }
@@ -70,14 +74,24 @@ pub(crate) struct Held {
     last: u64,
     nodes: Vec<GlobalVertexId>,
     catalog: Catalog,
+    /// The entries of the indexes in the catalog.
+    entries: BTreeMap<Vec<u8>, Vec<u8>>,
     /// How many fragments were sent to a shard.
     trips: AtomicUsize,
     /// How often a shard goes on with a fragment.
     turns: usize,
     /// How many vertices and records were read from outside of their shard.
     fetched: AtomicUsize,
+    /// What it says of its indexes.
+    mark: Mark,
+    /// How many stretches of indexes were looked at.
+    looks: AtomicUsize,
     /// How often all vertices were looked at.
     scans: AtomicUsize,
+    /// How often edges of a vertex were, whatever they lead to.
+    sides: AtomicUsize,
+    /// Why it tells of no edge between two vertices.
+    refusal: Option<Refusal>,
 }
 
 pub(crate) fn name(text: &str) -> Name {
@@ -94,10 +108,15 @@ impl Held {
             last: 0,
             nodes: Vec::new(),
             catalog: Catalog::default().learn(names).unwrap(),
+            entries: BTreeMap::new(),
             trips: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
+            mark: Mark::default(),
+            looks: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
+            sides: AtomicUsize::new(0),
+            refusal: None,
         };
         for vgp in PARTITIONS {
             held.partitions.hold_new(Vgp::new(vgp)).unwrap();
@@ -147,6 +166,12 @@ impl Held {
         let _applied = self.partitions.apply(&Change::AddEdge(ends)).unwrap();
     }
 
+    /// The graph when it tells of no edge between two vertices, for `refusal`.
+    pub(crate) fn refusing(self, refusal: Refusal) -> Self {
+        let refusal = Some(refusal);
+        Self { refusal, ..self }
+    }
+
     /// The graph on shards that take no row on.
     pub(crate) fn idle(self) -> Self {
         Self { turns: 0, ..self }
@@ -167,10 +192,24 @@ impl Held {
         self.scans.load(Ordering::Relaxed)
     }
 
+    /// How often edges of a vertex were looked at, whatever they lead to.
+    pub(crate) fn sides(&self) -> usize {
+        self.sides.load(Ordering::Relaxed)
+    }
+
     /// What there is of each of `asks`.
     fn found<A: Ask>(&self, asks: &[A]) -> Vec<Result<A::Found, Refusal>> {
         let found = asks.iter().map(|ask| {
-            let found = self.partitions.read(&ask.read())?;
+            let read = ask.read();
+            let is_side = !matches!(read, GraphRead::Between(_) | GraphRead::Labels(_));
+            let _before = self
+                .sides
+                .fetch_add(usize::from(is_side), Ordering::Relaxed);
+            assert_ne!(read.vgp(), Vgp::new(u16::MAX), "a node with no place yet");
+            if let (GraphRead::Between(_), Some(refusal)) = (&read, self.refusal) {
+                return Err(refusal);
+            }
+            let found = self.partitions.read(&read)?;
             Ok(A::found(found).unwrap())
         });
         found.collect()
@@ -235,6 +274,98 @@ impl Held {
     /// fails, the graph is as it was.
     pub(crate) fn edits(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
         Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
+    }
+
+    /// This graph with an index of the edges of `label`, or else of the
+    /// vertices, by `property`.
+    pub(crate) fn indexed(mut self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
+        let named = format!("{label}_{property}").parse().unwrap();
+        let [label, property] = [label, property].map(|name| name.parse().unwrap());
+        let edges = self.catalog.edge_label(&label).map(Carriers::Edges);
+        let nodes = || self.catalog.node_label(&label).map(Carriers::Nodes);
+        let of = edges.or_else(nodes).unwrap();
+        let of = (of, self.catalog.property(&property).unwrap());
+        (self.catalog, _) = self.catalog.index(&named, of, sharing).unwrap();
+        self.entries = self.wanted_entries();
+        self
+    }
+
+    /// This graph with its indexes ready for queries, all of whose
+    /// partitions say so.
+    pub(crate) fn ready(mut self) -> Self {
+        let made: Vec<_> = self.catalog.indexes().iter().map(|(id, _)| id).collect();
+        for id in made {
+            self.catalog = self.catalog.advance(id, Phase::Ready).unwrap();
+        }
+        self.mark = self.catalog.mark();
+        self
+    }
+
+    /// This graph as it says `mark` of its indexes.
+    pub(crate) fn marked(self, mark: Mark) -> Self {
+        Self { mark, ..self }
+    }
+
+    /// How many stretches of indexes were looked at.
+    pub(crate) fn looks(&self) -> usize {
+        self.looks.load(Ordering::Relaxed)
+    }
+
+    /// How many entries its indexes have.
+    pub(crate) fn entries(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether all of `entries` are in its indexes.
+    pub(crate) fn has_entries(&self, entries: &BTreeMap<Vec<u8>, Vec<u8>>) -> bool {
+        let mut entries = entries.iter();
+        entries.all(|(key, value)| self.entries.get(key) == Some(value))
+    }
+
+    /// Whether the entries of its indexes are those of its nodes and edges.
+    pub(crate) fn is_indexed_right(&self) -> bool {
+        self.entries == self.wanted_entries()
+    }
+
+    fn wanted_entries(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        let mut entries = BTreeMap::new();
+        for vertex in &self.nodes {
+            let labels = self.partitions.read(&NodeLabels::new(*vertex).read());
+            let labels = NodeLabels::found(labels.unwrap()).unwrap();
+            let record = self.records.get(&RecordOf::vertex(*vertex));
+            let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
+            let seen = Seen::Node(&labels, &record.unwrap_or_default());
+            let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
+            entries.extend(upkeep.gained.iter().map(|place| place.entry(*vertex)));
+            entries.extend(self.wanted_edges(*vertex));
+        }
+        entries
+    }
+
+    /// The entries of the edges that leave `vertex`.
+    fn wanted_edges(&self, vertex: GlobalVertexId) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut entries = Vec::new();
+        let indexes = self.catalog.indexes().iter();
+        let labels = indexes.filter_map(|(_, index)| match index.carriers() {
+            Carriers::Edges(label) => Some(label),
+            Carriers::Nodes(_) => None,
+        });
+        for label in labels {
+            let with = EdgeLabel::new(label.id() + 1);
+            let edges = EdgesDirected::new(Neighbors::new(vertex, with, Direction::Outgoing));
+            let edges = self.partitions.read(&edges.read()).unwrap();
+            for (to, carried) in EdgesDirected::found(edges).unwrap() {
+                let number = carried.unwrap().read::<u64>().unwrap();
+                let ends = Ends::new(vertex, with, to);
+                let record = &self.records[&RecordOf::edge(vertex, number)];
+                let record = Record::from_bytes(record.clone()).unwrap();
+                let seen = Seen::Edge(label, &record);
+                let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
+                let edge = Numbered { ends, number };
+                entries.extend(upkeep.gained.iter().map(|place| place.edge_entry(edge)));
+            }
+        }
+        entries
     }
 
     /// The answer to `text`, made by two shards.
@@ -303,6 +434,10 @@ impl Graph for Half<'_> {
     ) -> Result<Vec<GlobalVertexId>, Apart<Infallible>> {
         Err(Apart::Everywhere)
     }
+
+    async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Apart<Infallible>> {
+        Err(Apart::Everywhere)
+    }
 }
 
 impl Parted for Held {
@@ -358,5 +493,20 @@ impl Graph for Held {
         let mut listed: Vec<_> = self.nodes.iter().copied().filter(carries).collect();
         listed.sort_unstable();
         Ok(listed)
+    }
+
+    async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Infallible> {
+        let _before = self.looks.fetch_add(stretches.len(), Ordering::Relaxed);
+        let entries = stretches.iter().map(|stretch| {
+            let held = self
+                .entries
+                .range(stretch.start.clone()..stretch.end.clone());
+            held.map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        });
+        Ok(Listing {
+            mark: self.mark,
+            entries: entries.collect(),
+        })
     }
 }

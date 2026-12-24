@@ -414,6 +414,7 @@ jobs:
       mutants: ${{ steps.mutants.outputs.shards }}
       verus: ${{ steps.paths.outputs.verus }}
       specs: ${{ steps.paths.outputs.specs }}
+      lattices: ${{ steps.paths.outputs.lattices }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -432,6 +433,8 @@ jobs:
             # The crates with proofs, the proofs' setup, the dependencies.
             echo "verus=$(any '^crates/(codec|consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
             echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
+            # What checks signatures, and with which crates.
+            echo "lattices=$(any '^crates/crypto/|^vendor/|^Cargo\.lock$|^\.github/workflows/ci\.yml$')"
           } >> "$GITHUB_OUTPUT"
       - if: steps.paths.outputs.rust == 'true'
         uses: taiki-e/install-action@v2
@@ -456,6 +459,37 @@ jobs:
           shards="$(jq -nc --argjson count "$count" '[range([($count / 30 | ceil), 10] | min)]')"
           echo "$count mutants, in shards $shards"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+  # Members run on different processors, for which the crates that check
+  # signatures have different code: each has to give the same verdicts.
+  lattices:
+    name: ML-DSA verdicts (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.lattices == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: AVX2, runner: ubuntu-latest, without-avx2: "0" }
+          - { name: x86-64 without AVX2, runner: ubuntu-latest, without-avx2: "1" }
+          - { name: ARM, runner: ubuntu-24.04-arm, without-avx2: "0" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      # What libcrux's build scripts read.
+      LIBCRUX_DISABLE_SIMD256: ${{ matrix.without-avx2 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The vendored crates are the published ones with their patches
+        run: vendor/check.sh
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Many signatures, judged by every implementation
+        env:
+          LATTICE_ROUNDS: 3000
+        run: cargo test -p oleaph-crypto --test lattices --locked
 
   mutants:
     name: mutants
@@ -497,6 +531,7 @@ jobs:
       - simulation-build
       - simulation
       - changes
+      - lattices
       - mutants
       - verus
       - quint-verify

@@ -4,6 +4,7 @@
 mod ahead;
 mod graph;
 mod installs;
+mod listing;
 mod ranges;
 mod rows;
 mod walk;
