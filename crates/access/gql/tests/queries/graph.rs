@@ -31,6 +31,9 @@ const MOST_STEPS: usize = 5;
 const TURNS: usize = 2;
 /// How many rows go to a shard together: fewer than there are.
 const MOST_TOGETHER: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+/// How many fragments are as small as that. Those after them are larger and
+/// larger, so that a query of very many rows comes to its end.
+const PATIENCE: usize = 256;
 
 /// A node: its labels, and its properties by name.
 #[derive(Debug, Clone, Default)]
@@ -306,7 +309,9 @@ impl Parted for Held {
     /// Has each half take its rows, a few steps at a time, all of it over
     /// the wire.
     async fn carry(&self, fragment: Fragment) -> Result<Carried, Infallible> {
-        let Ok(parts) = fragment.divided(MOST_TOGETHER, |vgp| Ok::<_, Infallible>(shard(vgp)));
+        let sooner = self.trips().div_ceil(PATIENCE).pow(2).max(1);
+        let together = MOST_TOGETHER.saturating_mul(NonZeroUsize::new(sooner).unwrap());
+        let Ok(parts) = fragment.divided(together, |vgp| Ok::<_, Infallible>(shard(vgp)));
         let mut carried = Vec::new();
         for (shard, part) in parts {
             let wanted: BTreeSet<_> = part.partitions().map(self::shard).collect();
@@ -317,7 +322,7 @@ impl Parted for Held {
             let half = Half { held: self, shard };
             let mut going = Fragment::decode(&sent).unwrap().begin().unwrap();
             for _ in 0..self.turns {
-                let Ok(_stage) = going.go(&half, MOST_STEPS).await;
+                let Ok(_stage) = going.go(&half, MOST_STEPS * sooner).await;
             }
             let came = going.finish();
             carried.push(Carried::decode(&came.encode().unwrap()).unwrap());
