@@ -4,7 +4,7 @@ import type { Counter, Map } from "@oleaph/data";
 
 import { Writer } from "./frame.ts";
 
-/** The writes a frame can hold, by the tag `Act` in `src/frame.rs` reads. */
+/** The writes a frame can hold, by the tag `Act` in `driver/src/frame.rs` reads. */
 const Act = { put: 0, remove: 1, insert: 2, add: 3, addWithin: 4 } as const;
 
 /** The least and the most a counter may come to hold. */

@@ -84,7 +84,7 @@ crate `oleaph-data` does: Rust and TypeScript programs read each other's.
 ## Working on it
 
 Keys and values become bytes in TypeScript, and a call hands the native half
-one buffer and takes one back. `ts/frame.ts` and `src/frame.rs` are the two
+one buffer and takes one back. `ts/frame.ts` and `driver/src/frame.rs` are the two
 sides of those bytes. The graph's reads and changes cross as they travel
 between nodes, which `ts/graph/wire.ts` and `crates/disk/graph` lay out, and
 the values of queries as `leaph-gql` lays them out (`ts/query/value.ts`).

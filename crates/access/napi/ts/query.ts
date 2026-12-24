@@ -1,6 +1,6 @@
 /**
  * Queries and their answers: a query goes as its text and a record of its
- * parameters, an answer comes as its columns and its rows. `src/query.rs` is
+ * parameters, an answer comes as its columns and its rows. `driver/src/query.rs` is
  * the other side.
  */
 

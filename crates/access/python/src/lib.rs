@@ -1,0 +1,25 @@
+//! The native half of `oleaph`, OleaphDB's client for Python.
+//!
+//! It binds what every language's client shares (`oleaph_driver`) as an
+//! extension module, `oleaph._native`. Python lays keys and values out
+//! itself, so only bytes cross between the two, one `bytes` each way a call.
+//!
+//! - [`bridge`] is what Python sees.
+//! - `answers` settles the futures calls are awaited by, those ready at once
+//!   together.
+
+mod answers;
+pub mod bridge;
+
+use pyo3::prelude::*;
+
+/// What `oleaph` wraps.
+#[pymodule]
+fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(bridge::connect, module)?)?;
+    module.add_function(wrap_pyfunction!(bridge::client_key, module)?)?;
+    module.add_class::<bridge::Cluster>()?;
+    module.add_class::<bridge::Namespace>()?;
+    module.add_class::<bridge::Snapshot>()?;
+    module.add_class::<bridge::Look>()
+}

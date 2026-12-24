@@ -1,0 +1,68 @@
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "oleaph"
+version = "0.0.0"
+description = "OleaphDB's client for Python: typed maps, a graph and queries over it, in as few round trips as each operation allows"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.12"
+# Never published yet: PyPI refuses what is private.
+classifiers = [
+    "Private :: Do Not Upload",
+    "Framework :: AsyncIO",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Typing :: Typed",
+]
+
+[dependency-groups]
+dev = ["maturin==1.17.0", "pyright==1.1.414", "pytest>=9", "ruff>=0.15"]
+
+[tool.maturin]
+module-name = "oleaph._native"
+
+[tool.uv]
+# Built by `maturin develop`, which keeps Cargo's own cache.
+package = false
+
+[tool.pyright]
+include = ["oleaph", "tests"]
+typeCheckingMode = "strict"
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "A",       # `keys.bytes` and `map` are what they are called elsewhere too
+    "ANN401",  # a query's value is of any type until it is read as one
+    "COM812",  # the formatter's own
+    "CPY",
+    "D105",    # what Python defines needs no more said
+    "D107",
+    "D203",
+    "D205",    # a summary may take two lines
+    "D212",
+    "D213",
+    "D401",    # "The value ..." says what is returned
+    "D404",
+    "E501",    # the formatter wraps code; words may run over
+    "EM",
+    "ICN001",
+    "N818",    # errors are called what every language calls them
+    "PLR0911", # a table of types returns once for each
+    "RUF036",
+    "TRY003",
+    "TRY004",  # a value may be wrong whatever its type is
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.per-file-ignores]
+"oleaph/chrono.py" = [
+    "D102",   # each has the same `of` and `to_python`
+    "DTZ001", # what a clock shows has no zone
+]
+"tests/*" = ["D", "DTZ001", "INP001", "PLR2004", "S"]
