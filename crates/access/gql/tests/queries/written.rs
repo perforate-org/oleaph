@@ -391,6 +391,12 @@ const VALUES: &[(&str, &str)] = &[
     ("1 IS NULL", "false"),
     ("NULL IS NOT NULL", "false"),
     ("CAST('a' AS STRING)", "a"),
+    (
+        "CAST('2020-01-02' AS DATE) < CAST('2020-01-03' AS DATE)",
+        "true",
+    ),
+    ("CAST(CAST('2020-01-02' AS DATE) AS STRING)", "2020-01-02"),
+    ("CAST('7' AS INT32) + 1", "8"),
     ("CASE 2 WHEN 1 THEN 'one' WHEN 2 THEN 'two' END", "two"),
     ("CASE 3 WHEN 1 THEN 'one' ELSE 'more' END", "more"),
     ("CASE WHEN 1 = 2 THEN 'one' END", "NULL"),

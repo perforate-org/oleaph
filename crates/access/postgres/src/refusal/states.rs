@@ -92,6 +92,7 @@ impl From<&SqlError> for State {
     fn from(why: &SqlError) -> Self {
         match why {
             SqlError::Unsupported { .. } => Self::Unsupported,
+            SqlError::TooDeep { .. } => Self::TooDeep,
             SqlError::UnknownColumn { .. } => Self::UndefinedColumn,
             SqlError::NoTable { .. } | SqlError::UnknownTable(_) => Self::UndefinedTable,
             SqlError::AmbiguousColumn(_) | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,

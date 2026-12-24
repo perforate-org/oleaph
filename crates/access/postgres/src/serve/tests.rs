@@ -90,6 +90,25 @@ fn what_fails_says_why_and_leaves_nothing() {
 }
 
 #[test]
+fn a_long_statement_is_followed_and_a_deep_one_is_refused() {
+    over(13, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        // As high as a tree may be.
+        let sum = format!("SELECT k{} AS sum FROM t WHERE k = 1", " + 1".repeat(120));
+        let either = vec!["k = 1"; 5000].join(" OR ");
+        let either = format!("SELECT k FROM t WHERE {either}");
+        let nested = format!("SELECT {}1{}", "(".repeat(50_000), ")".repeat(50_000));
+        let script = [
+            (&*sum, "gives [sum:20], (121), SELECT 1, idle"),
+            (&*either, "gives [k:23], (1), SELECT 1, idle"),
+            (&*nested, "error 54001, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
 fn a_transaction_is_done_as_one_or_not_at_all() {
     over(3, async |server| {
         let mut client = Client::of(server).await;
@@ -215,6 +234,30 @@ fn a_value_is_of_the_type_that_its_place_wants() {
         let null = Asks::default().run("SELECT $1::int4 IS NULL AS n", &[None]);
         let is_null = "parsed, bound, (t), SELECT 1, idle";
         assert_eq!(client.told(null.sync()).await, is_null);
+        let kept = [
+            (
+                "CREATE TABLE kept (many TEXT[], long INTERVAL)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "INSERT INTO kept VALUES ('{a,\"b c\",NULL}', '1 day 2 hours')",
+                "INSERT 0 1, idle",
+            ),
+            (
+                "SELECT many, long FROM kept",
+                "gives [many:1009 long:1186], ({a,\"b c\",NULL} 1 day 02:00:00), SELECT 1, idle",
+            ),
+            (
+                "SELECT count(*) AS c FROM kept WHERE long > '1 day' AND many = '{a,b c,NULL}'",
+                "gives [c:20], (0), SELECT 1, idle",
+            ),
+            (
+                "SELECT '2026-01-02'::date + '1 day'::interval > '2026-01-02' AS is_later, \
+                 ARRAY[1, 2]::int[] AS some",
+                "gives [is_later:16 some:1007], (t {1,2}), SELECT 1, idle",
+            ),
+        ];
+        follow(&mut client, &kept).await;
         // What it is only shows once there are rows.
         let vague = Asks::default()
             .parse("", "SELECT 3 AS n, $1 AS a", &[0])

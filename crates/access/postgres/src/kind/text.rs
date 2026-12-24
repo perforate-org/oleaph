@@ -1,12 +1,10 @@
 //! Values as the texts that `PostgreSQL` writes for them.
 
 use std::fmt::Write as _;
-use std::iter::Peekable;
-use std::str::Chars;
 
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::value::temporal::{format_date, format_time};
-use leaph_sql::interval;
+use leaph_sql::{interval, literal};
 use oleaph_gql::{Value, store};
 
 use super::{Kind, Scalar, from_json, to_json};
@@ -135,167 +133,38 @@ fn zone(offset: i32) -> String {
 /// What `spelt` says as `kind`.
 pub(super) fn read(kind: Kind, spelt: &str) -> Option<Value> {
     match kind {
-        Kind::One(scalar) => one(scalar, spelt),
-        Kind::Many(scalar) => {
-            let entries = entries(spelt.trim())?
-                .into_iter()
-                .map(|entry| entry.map_or(Some(Value::Null), |entry| one(scalar, &entry)));
+        Kind::One(Scalar::Json) => from_json(spelt),
+        Kind::Many(Scalar::Json) => {
+            let texts = literal::read(spelt, &list(Scalar::Text))?;
+            let Value::List(texts) = texts else {
+                return None;
+            };
+            let entries = texts.into_iter().map(|entry| {
+                if let Value::Text(entry) = &entry {
+                    from_json(entry)
+                } else {
+                    Some(entry)
+                }
+            });
             entries.collect::<Option<_>>().map(Value::List)
         }
+        Kind::One(scalar) => stored(spelt, &scalar.declared()),
+        Kind::Many(scalar) => stored(spelt, &list(scalar)),
     }
 }
 
-fn one(scalar: Scalar, spelt: &str) -> Option<Value> {
-    match scalar {
-        Scalar::Bytes => bytes(spelt),
-        Scalar::Json => from_json(spelt),
-        Scalar::Interval => {
-            let words =
-                || interval::read(spelt).map(|(months, nanos)| Value::Duration(months, nanos));
-            stored(spelt.to_owned(), &ValueType::Duration).or_else(words)
-        }
-        Scalar::TimestampTz | Scalar::TimeTz => stored(minutes(spelt), &scalar.declared()),
-        // Clients write an instant with its zone for any of these.
-        Scalar::Date => {
-            let (date, _) = halves(spelt);
-            let date = if date.is_empty() { spelt } else { date };
-            stored(date.trim().to_owned(), &scalar.declared())
-        }
-        Scalar::Time => stored(bare(halves(spelt).1).to_owned(), &scalar.declared()),
-        Scalar::Timestamp => {
-            let (date, time) = halves(spelt);
-            let spelt = if date.is_empty() {
-                spelt.to_owned()
-            } else {
-                format!("{date} {}", bare(time))
-            };
-            stored(spelt, &scalar.declared())
-        }
-        Scalar::Bool
-        | Scalar::Int2
-        | Scalar::Int4
-        | Scalar::Int8
-        | Scalar::Float4
-        | Scalar::Float8
-        | Scalar::Numeric
-        | Scalar::Text
-        | Scalar::Varchar
-        | Scalar::Uuid => stored(spelt.to_owned(), &scalar.declared()),
+/// The type of the arrays of `entry`.
+fn list(entry: Scalar) -> ValueType {
+    ValueType::List {
+        keyword: Keyword::new("LIST"),
+        element_type: Box::new(entry.declared()),
+        max_length: None,
     }
-}
-
-/// The date and the time in `spelt`, which may be of the time alone.
-fn halves(spelt: &str) -> (&str, &str) {
-    let spelt = spelt.trim();
-    spelt.split_once(['T', ' ']).unwrap_or(("", spelt))
-}
-
-/// `time` without its zone.
-fn bare(time: &str) -> &str {
-    let zone = time.find(['Z', 'z', '+', '-']);
-    zone.and_then(|end| time.get(..end)).unwrap_or(time)
 }
 
 /// The value that `spelt` is of `declared`.
-fn stored(spelt: String, declared: &ValueType) -> Option<Value> {
-    store(Value::Text(spelt), declared).ok()
-}
-
-/// `spelt`, whose zone may say hours alone, with the minutes of it.
-fn minutes(spelt: &str) -> String {
-    let spelt = spelt.trim();
-    let zone = spelt.rfind(['+', '-']).filter(|at| *at > 0);
-    let zone = zone.and_then(|at| spelt.split_at_checked(at));
-    match zone {
-        Some((time, zone)) if time.contains(':') && zone.len() == 3 => format!("{spelt}:00"),
-        Some((time, zone)) if time.contains(':') && zone.len() == 5 => {
-            let (hours, minutes) = zone.split_at_checked(3).unwrap_or((zone, ""));
-            format!("{time}{hours}:{minutes}")
-        }
-        _ => spelt.to_owned(),
-    }
-}
-
-/// Bytes as `\x` and their hexadecimal digits, or as letters in which `\`
-/// begins three octal digits or is written twice.
-fn bytes(spelt: &str) -> Option<Value> {
-    let Some(digits) = spelt.strip_prefix("\\x") else {
-        return escaped(spelt.as_bytes()).map(Value::Bytes);
-    };
-    let (pairs, rest) = digits.as_bytes().as_chunks::<2>();
-    let byte = |pair: &[u8; 2]| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok();
-    let bytes = pairs.iter().map(byte).collect::<Option<_>>()?;
-    rest.is_empty().then_some(Value::Bytes(bytes))
-}
-
-fn escaped(mut spelt: &[u8]) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    loop {
-        let (byte, length) = match spelt {
-            [] => return Some(bytes),
-            [b'\\', b'\\', ..] => (b'\\', 2),
-            [b'\\', digits @ ..] => {
-                let octal = str::from_utf8(digits.get(..3)?).ok()?;
-                (u8::from_str_radix(octal, 8).ok()?, 4)
-            }
-            [byte, ..] => (*byte, 1),
-        };
-        bytes.push(byte);
-        spelt = spelt.get(length..)?;
-    }
-}
-
-/// The letters of an array that are not read yet.
-type Letters<'a> = Peekable<Chars<'a>>;
-
-/// The entries of the array `{a,"b",NULL}`, `None` for NULL.
-fn entries(spelt: &str) -> Option<Vec<Option<String>>> {
-    let within = spelt.strip_prefix('{')?.strip_suffix('}')?;
-    let mut entries = Vec::new();
-    if within.trim().is_empty() {
-        return Some(entries);
-    }
-    let mut letters = within.chars().peekable();
-    loop {
-        skip(&mut letters);
-        entries.push(if letters.next_if_eq(&'"').is_some() {
-            Some(within_quotes(&mut letters)?)
-        } else {
-            let entry = unquoted(&mut letters)?;
-            (!entry.eq_ignore_ascii_case("null")).then_some(entry)
-        });
-        skip(&mut letters);
-        match letters.next() {
-            Some(',') => {}
-            Some(_) => return None,
-            None => return Some(entries),
-        }
-    }
-}
-
-fn skip(letters: &mut Letters<'_>) {
-    while letters.next_if(|letter| letter.is_whitespace()).is_some() {}
-}
-
-/// The entry up to the quote that ends it.
-fn within_quotes(letters: &mut Letters<'_>) -> Option<String> {
-    let mut entry = String::new();
-    loop {
-        match letters.next()? {
-            '"' => return Some(entry),
-            '\\' => entry.push(letters.next()?),
-            letter => entry.push(letter),
-        }
-    }
-}
-
-/// The entry up to a comma. There are no arrays in it.
-fn unquoted(letters: &mut Letters<'_>) -> Option<String> {
-    let mut entry = String::new();
-    while let Some(letter) = letters.next_if(|letter| *letter != ',') {
-        entry.push(letter);
-    }
-    let entry = entry.trim();
-    let is_plain = !entry.is_empty() && !entry.contains(['{', '}', '"']);
-    is_plain.then(|| entry.to_owned())
+fn stored(spelt: &str, declared: &ValueType) -> Option<Value> {
+    let said = literal::read(spelt, declared);
+    let said = said.unwrap_or_else(|| Value::Text(spelt.to_owned()));
+    store(said, declared).ok()
 }

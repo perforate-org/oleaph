@@ -33,6 +33,8 @@ pub(crate) enum State {
     Depended,
     /// More than one query may take.
     TooLarge,
+    /// Written deeper than is followed.
+    TooDeep,
     /// A value of another type than is wanted.
     Mistyped,
     /// A text that says no value of its type.
@@ -88,6 +90,7 @@ impl State {
             Self::BadPosition => "42P10",
             Self::Depended => "2BP01",
             Self::TooLarge => "54000",
+            Self::TooDeep => "54001",
             Self::Mistyped => "42804",
             Self::Unreadable => "22P02",
             Self::OutOfRange => "22003",
