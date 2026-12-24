@@ -140,6 +140,30 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
+/// Creates the file at `path`, which must not exist, with what `write`
+/// writes, and gives it to read. It is never written again. It is durable
+/// once its directory is synced.
+///
+/// # Errors
+///
+/// When the file is there, or cannot be written or synced, or when `write`
+/// fails.
+pub fn create<F>(path: &Path, write: F) -> io::Result<File>
+where
+    F: FnOnce(&mut File) -> io::Result<()>,
+{
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    note(Event::CreatedFile(path))?;
+    write(&mut file)?;
+    sync(&file, path, Reach::All)?;
+    note(Event::Synced(path, file.metadata()?.len()))?;
+    Ok(file)
+}
+
 /// Links the file at `from`, durable and never written again, to `to`.
 ///
 /// `to` is a path not taken, in another directory or the same one. Where

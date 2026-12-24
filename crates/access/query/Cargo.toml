@@ -11,16 +11,26 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+futures-util.workspace = true
 lara-graph.workspace = true
+leaph-gql.workspace = true
+leaph-gql-eval.workspace = true
+leaph-gql-planner.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-data.workspace = true
+oleaph-graph.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
+[features]
+# Queries and their answers as JSON, as an HTTP client writes and reads them.
+json = ["dep:serde", "dep:serde_json"]
+
 [dev-dependencies]
-futures-util.workspace = true
 oleaph-raft.workspace = true
 oleaph-sdk.workspace = true
 oleaph-sim.workspace = true

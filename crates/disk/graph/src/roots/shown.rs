@@ -305,9 +305,9 @@ mod tests {
     use crate::change::Change;
     use crate::id::{Ends, GlobalVertexId, Vgp};
     use crate::partitions::Applied;
-    use crate::partitions::seen::Seen;
     use crate::read::Neighbors;
     use crate::read::found::Found;
+    use crate::roots::seen::Seen;
     use crate::value::AnyProperty;
 
     #[test]

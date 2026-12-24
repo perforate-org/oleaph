@@ -5,12 +5,12 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::path::Path;
 
-use oleaph_crypto::merkle::{Digest, Plot};
-use oleaph_field::{Changes, FieldError, Fields};
+use oleaph_crypto::merkle::Digest;
+use oleaph_field::{Bounds, FieldError, Fields, Written};
 
-pub use self::gathering::{Gathered, Gathering};
+pub use self::gathering::{Gathered, Gathering, Gathers};
 pub use self::housing::Housing;
-use self::label::{from, key_of, label, labels};
+use self::label::{key_of, keys, label, labels};
 use self::layers::Layers;
 pub use self::layers::{Shelf, Shelved, Shelving};
 pub use self::mending::Mend;
@@ -37,7 +37,7 @@ mod stock;
 /// [`Versions`] as [`Versions::encode`] writes them, under its
 /// [label](Fielded::label) in that tree.
 ///
-/// What changes stays in memory until it is [gathered](Fielded::gathering)
+/// What changes stays in memory until it is [gathered](Gathers::gathering)
 /// into new fields. A field is written whole, so gathering a key costs
 /// less the more keys near it changed: the longer changes stay, the less
 /// is written, and the more memory they take.
@@ -102,7 +102,7 @@ impl Fielded {
     ///
     /// When the directory cannot be read.
     pub fn new(dir: &Path) -> Result<Self, PagedError> {
-        let (fields, _) = Fields::open(dir, labels(), &[])?;
+        let fields = Fields::open(dir, labels(), &[])?;
         Ok(Self {
             changed: Memory::default(),
             kept: Some(Kept {
@@ -149,70 +149,35 @@ impl Fielded {
         self.kept.as_ref().filter(|kept| !kept.fields.is_empty())
     }
 
-    /// How many bytes the keys changed since they were gathered take, as
-    /// [`Footprint`] counts them: about what they take in memory.
+    /// The keys within `within`, bounds of labels, that changed since they
+    /// were gathered, by their labels: what [`oleaph_field::tend`] takes.
     #[must_use]
-    pub fn changed(&self) -> Footprint {
-        Footprint::new(self.changed.0.bytes())
+    pub fn written(&self, within: &Bounds) -> Vec<Written> {
+        let (start, end) = keys(within);
+        let written = self.changed.0.range(start, end);
+        written
+            .map(|(key, versions)| (label(key), digest(&versions.into())))
+            .collect()
     }
 
-    /// The keys of the field most of whose bytes changed, to take into new
-    /// ones in its place: `None` when no key changed, or all are to stay in
-    /// memory. The first takes all there are.
-    ///
-    /// It copies those that changed. They go on changing meanwhile: only
-    /// what is still as it was then leaves memory in the end.
-    #[must_use]
-    pub fn gathering(&self) -> Option<Gathering> {
-        Gathering::most(&self.kept.as_ref()?.fields, &self.changed.0)
-    }
-
-    /// Puts the fields that took some keys in place of those they were in,
-    /// and leaves what they took out of memory. It holds the same after.
-    ///
-    /// # Errors
-    ///
-    /// When the fields those keys were in are no longer there: it is left
-    /// as it was.
-    pub fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
-        let kept = self.kept.as_mut().ok_or(FieldError::Stale)?;
-        let first = kept.fields.is_empty();
-        let before: Vec<_> = kept.fields.ids().collect();
-        kept.fields.install(gathered.merged())?;
-        if first {
-            kept.weight = self.changed.0.weigh(Bound::Unbounded, Bound::Unbounded);
-            gathered.bury(&mut self.changed.0);
-        }
-        kept.layers.left(before, &kept.fields);
-        gathered.settle(&mut self.changed.0);
-        Ok(())
-    }
-
-    /// The keys that `shelf` names in the directory `dir`, with the plots
-    /// of its fields, in order: a tree over the state has them, and then
-    /// what [changed](oleaph_field::Changes) since. No version is newer than
-    /// `newest`. It takes every other file out of the directory.
+    /// The keys that `shelf` names in the directory `dir`, no version newer
+    /// than `newest`. It takes every other file out of the directory.
     ///
     /// # Errors
     ///
     /// When a file is missing or cannot be read.
-    pub fn open(
-        dir: &Path,
-        shelf: &Shelf,
-        newest: Version,
-    ) -> Result<(Self, Vec<Plot>), PagedError> {
-        let (fields, plots) = Fields::open(dir, labels(), shelf.fields())?;
+    pub fn open(dir: &Path, shelf: &Shelf, newest: Version) -> Result<Self, PagedError> {
+        let fields = Fields::open(dir, labels(), shelf.fields())?;
         let (layers, changed) = Layers::open(&fields, shelf, newest)?;
         fields.sweep(&shelf.ids().collect::<Vec<_>>())?;
-        let opened = Self {
+        Ok(Self {
             changed: Memory(changed),
             kept: Some(Kept {
                 fields,
                 weight: shelf.weight(),
                 layers,
             }),
-        };
-        Ok((opened, plots))
+        })
     }
 
     /// Every key and its versions, in order, or `None` where one cannot be
@@ -302,17 +267,27 @@ impl From<Memory> for Fielded {
     }
 }
 
-/// By their labels, as a tree over the state asks.
-impl Changes for Fielded {
-    fn since(&self, start: &[u8]) -> impl Iterator<Item = (Vec<u8>, Option<Digest>)> {
-        from(start)
-            .into_iter()
-            .flat_map(|from| self.changed.0.range(from, Bound::Unbounded))
-            .map(|(key, versions)| (label(key), digest(&versions.into())))
+impl Gathers for Fielded {
+    fn changed(&self) -> Footprint {
+        Footprint::new(self.changed.0.bytes())
     }
 
-    fn of(&self, key: &[u8]) -> Option<Digest> {
-        digest(&self.changed.0.get(key_of(key)?)?.into())
+    fn gathering(&self) -> Option<Gathering> {
+        Gathering::most(&self.kept.as_ref()?.fields, &self.changed.0)
+    }
+
+    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
+        let kept = self.kept.as_mut().ok_or(FieldError::Stale)?;
+        let first = kept.fields.is_empty();
+        let before: Vec<_> = kept.fields.ids().collect();
+        kept.fields.install(gathered.merged())?;
+        if first {
+            kept.weight = self.changed.0.weigh(Bound::Unbounded, Bound::Unbounded);
+            gathered.bury(&mut self.changed.0);
+        }
+        kept.layers.left(before, &kept.fields);
+        gathered.settle(&mut self.changed.0);
+        Ok(())
     }
 }
 

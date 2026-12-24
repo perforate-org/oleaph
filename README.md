@@ -88,7 +88,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/access/charter` | charter の読み書き: BFT シャードの始まり方を書いたファイル。ノードもクライアントも同じ読み方をする |
 | `crates/access/join` | クライアントがクラスタに加わる手順: 秘密鍵、最初に聞くノード、信じる charter から、今の委員会までたどる。ノードのコマンドと他の言語のドライバが同じコードを使う |
 | `crates/access/napi` | TypeScript のドライバ `@oleaph/client`(Node.js): Rust のクライアントを Node-API で呼ぶ。キーと値の並びは TypeScript 側(`crates/access/data/js` の `@oleaph/data`)が決めるので、境界を越えるのはバイト列だけ |
-| `crates/access/query` | GQL・SQL の問い合わせ層(`oleaph-query`)の土台: ラベルとプロパティの名前と番号の対応 `Catalog` と、それを名前空間の中の 1 つのキーに置く `Catalogs`。配る番号は 32768 以上で、一度付いた番号は変わらない。型つきグラフの番号にも後から名前を付けられる |
+| `crates/access/query` | GQL の問い合わせ層(`oleaph-query`)。`Queries::gql` は、構文解析と計画を [leaph](https://github.com/perforate-org/leaph) に任せ、計画をグラフの上で 1 段ずつ動かして、1 つの時点の答えを返す。読むだけで、書き込み・最短路・式の中の問い合わせ・辺のプロパティはまだ断る。名前と番号の対応 `Catalog` は名前空間の中の 1 つのキーにある(`Catalogs`)。配る番号は 32768 以上で、一度付いた番号は変わらない。型つきグラフの番号にも後から名前を付けられる |
 | `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
 | `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ |
@@ -373,6 +373,20 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
 1 つのシャードに収まる呼び出しより合意の回数が多く、返事は遅くなる。またぐ呼び出しから外部への
 HTTP(outcall)と publish はまだできない。
 
+### グラフに GQL で問い合わせる
+
+ノードは `--http <addr> --http-gql <名前空間>` で、その名前空間のグラフへの GQL の問い合わせに HTTP で答える。
+`--http-gql` は名前空間ごとに 1 回ずつ書く。問い合わせはグラフの全部を読めて、だれが聞いたかは確かめないので、
+書かなければ 403 で断る。値は `parameters` に分けて渡し、問い合わせの中では `$` を付けて呼ぶ。
+
+```sh
+curl -X POST 'http://127.0.0.1:8080/default/_gql' \
+  --data '{"query": "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.age > $age RETURN b.name", "parameters": {"age": 30}}'
+# {"columns":["b.name"],"rows":[["Ada"]]}
+```
+
+正しくない問い合わせとまだ支えていない構文は 400、見つけた値で計算できなかったときは 422 になる。
+
 ### アプリから外へ HTTP で呼ぶ(outcall)
 
 書く呼び出しの手続きは HTTP の依頼(メソッド・URL・ヘッダ・本文・応答の上限・応答を受ける
@@ -440,6 +454,11 @@ member 4 127.0.0.1:7004 <通信鍵> <合意鍵> dave
 ID を払い出す(使用中の ID より大きい値を選ぶ)。断られた理由は標準エラーに出る。
 `namespace` 行がなければ、シャードは `default` の中の、クライアントが振り分けられない
 シャードになる(クライアント経路でシャード ID を指定すれば読み書きできる)。
+
+`keys files` 行があると、そのノードはシャードのキーをファイルに置き、最近変わった分だけを
+メモリに持つ。メモリに載りきらない大きさのシャードのためのもので、読むときにファイルを読む分だけ
+遅くなる。行がなければ全部をメモリに置く(どちらも再起動で失われない)。メンバーごとに違っていて
+よく、起動し直すときに変えられる。
 
 ### 委員会を変える
 

@@ -12,7 +12,7 @@ use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
     Failure, GlobalVertexId, Incident, Neighbors, NodeLabels, Partitions, Past, PropertyOf,
-    PropertyType, PropertyValue, Refusal, Vgp,
+    PropertyType, PropertyValue, Refusal, Roster, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -110,6 +110,21 @@ impl Shard {
         let values = PROPERTIES.map(|property| self.seen(PropertyOf::new(vertex, property), sees));
         let edges = sorted(self.seen(Incident::new(vertex, u32::MAX), sees));
         (labels, values, edges)
+    }
+
+    /// Every vertex `label` asks for of partitions 0 to 3 as of `version`,
+    /// read two at a time.
+    fn listed_at(&self, version: u64, label: Option<NodeLabel>) -> Vec<GlobalVertexId> {
+        let all = Vgp::new(0)..=Vgp::new(3);
+        let mut listed = Vec::new();
+        let mut rest = Some(Roster::new(label, all, 2));
+        while let Some(roster) = rest {
+            let page = self.past.list(&self.graph, &roster, |made| made <= version);
+            assert!(page.len() <= 2, "no more than asked for");
+            rest = roster.rest(&page);
+            listed.extend(page);
+        }
+        listed
     }
 
     /// The edges of `vertex` as they are now, told from its neighbors.
@@ -266,6 +281,15 @@ fn a_vertex_gone_since_has_all_it_had() {
 }
 
 #[test]
+fn ghosts_are_not_listed() {
+    let mut shard = Shard::new();
+    let [a, b] = [1, 2].map(|vgp| shard.vertex(vgp));
+    let _linked = shard.apply(&Change::AddEdge(Ends::new(a, LABEL, b)));
+    assert_eq!(shard.listed_at(3, None), [a, b], "but the vertices are");
+    assert_eq!(shard.listed_at(3, Some(oleaph_graph::GHOST)), []);
+}
+
+#[test]
 fn as_many_edges_are_read_as_are_asked_for() {
     let mut shard = Shard::new();
     let [a, b, c, d] = [1, 1, 2, 3].map(|vgp| shard.vertex(vgp));
@@ -412,6 +436,24 @@ proptest! {
         };
         prop_assert!(shard.past.reaches(forgotten) && right.past.reaches(forgotten));
         for (version, found, has) in was.into_iter().filter(|(version, ..)| *version >= forgotten) {
+            let there = |label: Option<NodeLabel>| {
+                let carries = |labels: &Result<Vec<NodeLabel>, _>| {
+                    labels.as_ref().is_ok_and(|labels| label.is_none_or(|label| labels.contains(&label)))
+                };
+                let mut there: Vec<_> = has
+                    .iter()
+                    .filter(|(_, (labels, ..))| carries(labels))
+                    .map(|(vertex, _)| *vertex)
+                    .collect();
+                there.sort_unstable();
+                there
+            };
+            for label in [None, Some(0), Some(1), Some(2)] {
+                let label = label.map(NodeLabel::new);
+                let mut listed = shard.listed_at(version, label);
+                listed.extend(right.listed_at(version, label));
+                prop_assert_eq!(listed, there(label), "{:?} at {}", label, version);
+            }
             for (vertex, expected) in has {
                 let half = if vertex.vgp() < first { &shard } else { &right };
                 prop_assert_eq!(half.contents_at(version, vertex), expected, "{} at {}", vertex, version);

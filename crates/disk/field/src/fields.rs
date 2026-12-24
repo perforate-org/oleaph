@@ -30,54 +30,43 @@ pub struct Fields {
 }
 
 impl Fields {
-    /// The fields `ids` of the files in `dir`, in the order of their keys,
-    /// with their plots: `dir` may hold others too. Together they are of
+    /// The fields `ids` of the files in `dir`, in the order of their keys:
+    /// `dir` may hold others too. Together they are of
     /// the keys within `bounds`, or there are none yet.
     ///
     /// # Errors
     ///
     /// When a file is not there or cannot be read, or the fields are not of
     /// every key within `bounds`.
-    pub fn open(
-        dir: &Path,
-        bounds: Bounds,
-        ids: &[FieldId],
-    ) -> Result<(Self, Vec<Plot>), FieldError> {
+    pub fn open(dir: &Path, bounds: Bounds, ids: &[FieldId]) -> Result<Self, FieldError> {
         Self::opened(Nursery::open(dir)?, bounds, ids)
     }
 
     /// Others of the files in the same directory, `ids`, of keys within the
-    /// same bounds, with their plots: none, for no `ids`. What is written
+    /// same bounds: none, for no `ids`. What is written
     /// of either is numbered apart from the other's.
     ///
     /// # Errors
     ///
     /// As [`Fields::open`].
-    pub fn beside(&self, ids: &[FieldId]) -> Result<(Self, Vec<Plot>), FieldError> {
+    pub fn beside(&self, ids: &[FieldId]) -> Result<Self, FieldError> {
         Self::opened(self.nursery.clone(), self.bounds.clone(), ids)
     }
 
     /// The fields `ids` whose files are in `nursery`, as [`Fields::open`]
     /// says.
-    fn opened(
-        nursery: Nursery,
-        bounds: Bounds,
-        ids: &[FieldId],
-    ) -> Result<(Self, Vec<Plot>), FieldError> {
-        let (mut held, mut plots) = (Vec::new(), Vec::new());
-        for &id in ids {
-            let (field, its) = Field::open(&nursery.path(id), id)?;
-            held.push(Arc::new(field));
-            plots.extend(its);
-        }
-        let held = held.into();
+    fn opened(nursery: Nursery, bounds: Bounds, ids: &[FieldId]) -> Result<Self, FieldError> {
+        let held = ids
+            .iter()
+            .map(|&id| Ok(Arc::new(Field::open(&nursery.path(id), id)?.0)))
+            .collect::<Result<_, FieldError>>()?;
         let fields = Self {
             nursery,
             bounds,
             held,
         };
         if fields.held.is_empty() || fields.bounds.are_all_of(fields.bounds()) {
-            Ok((fields, plots))
+            Ok(fields)
         } else {
             Err(FieldError::Order)
         }
@@ -98,6 +87,25 @@ impl Fields {
     /// The bounds of each, in the order of their keys.
     pub fn bounds(&self) -> impl Iterator<Item = Bounds> {
         self.held.iter().map(|field| field.bounds().clone())
+    }
+
+    /// The bounds of all of them together.
+    #[must_use]
+    pub const fn span(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    /// Their plots, in the order of their keys, read from the files.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn plots(&self) -> Result<Vec<Plot>, FieldError> {
+        let mut plots = Vec::new();
+        for field in &*self.held {
+            plots.extend(field.plots()?);
+        }
+        Ok(plots)
     }
 
     /// Which of them is of `key`, unless there are none.

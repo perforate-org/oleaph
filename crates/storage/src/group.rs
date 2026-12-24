@@ -47,6 +47,8 @@
 //! assert_eq!(group::start(b"plain"), None);
 //! ```
 
+use std::ops::RangeInclusive;
+
 use crate::{Span, Spans};
 
 /// The first byte of every grouped key.
@@ -127,6 +129,19 @@ impl Slot {
 #[must_use]
 pub fn holds_partition(held: &Spans, vgp: oleaph_graph::Vgp) -> bool {
     Slot::new(vgp.get()).is_some_and(|slot| held.contains(&slot.start()))
+}
+
+/// Whether a shard of `held` holds every graph partition from one to
+/// another, as [`holds_partition`] says of one: the slots of the same
+/// numbers, in one span.
+#[must_use]
+pub fn holds_partitions(held: &Spans, vgps: &RangeInclusive<oleaph_graph::Vgp>) -> bool {
+    let [first, last] = [vgps.start(), vgps.end()].map(|vgp| Slot::new(vgp.get()));
+    let holds = |(from, to): (Slot, Slot)| {
+        let mut spans = held.iter();
+        spans.any(|span| span.contains(&from.start()) && span.contains(&to.start()))
+    };
+    first.zip(last).is_some_and(holds)
 }
 
 /// The slots a span of keys holds whole: those whose keys begin in it, as

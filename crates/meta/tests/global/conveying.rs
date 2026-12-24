@@ -165,7 +165,7 @@ impl Party {
         let applied = Said::new(self.ledger.height(), self.ledger.attested());
         let domain = domain_of(self.ledger.shard().id().get(), &MEMBERS);
         Certified::new(
-            self.ledger.prove_txn(conveyance.id()),
+            self.ledger.prove_txn(conveyance.id()).unwrap(),
             certificate(applied, signers, domain),
         )
     }

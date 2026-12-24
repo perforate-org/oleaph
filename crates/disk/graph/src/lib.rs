@@ -57,6 +57,7 @@ pub use partitions::draft::{Draft, Drafted, Touched};
 pub use partitions::memory::{PAGE, SharedMemory};
 pub use partitions::past::Past;
 pub use partitions::removal::MOST_EDGES;
+pub use partitions::roster::{self, Roster};
 pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
 pub use read::found::{self, Finding, Found, TooMany};

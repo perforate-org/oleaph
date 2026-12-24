@@ -1,7 +1,7 @@
 //! Which node of a partition stands for which vertex of another.
 //!
 //! The graph itself says so, under a property of each ghost
-//! ([`STANDS_FOR`](super::STANDS_FOR)), and that is all a client has to go
+//! ([`STANDS_FOR`](crate::partitions::STANDS_FOR)), and that is all a client has to go
 //! by. A replica asks it once, when it takes the partition, and keeps the
 //! answers: a list of neighbors names the vertex behind every node on it,
 //! and a look into the graph for each costs more than the list does.
@@ -12,8 +12,8 @@ use std::sync::Arc;
 use lara_graph::memory::Memory;
 use lara_graph::{Graph, NodeId};
 
-use super::{Error, STANDS_FOR};
 use crate::id::{GlobalVertexId, Vgp};
+use crate::partitions::{Error, STANDS_FOR};
 
 /// How many nodes a block of [`Ghosts`] tells of.
 const BLOCK: usize = 256;

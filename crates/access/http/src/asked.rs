@@ -1,8 +1,9 @@
 //! What a request asks: the call of an app's procedure on a namespace,
-//! a search of its passages, or a question.
+//! a search of its passages, a question, or a query.
 
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Quality, Search};
+use oleaph_query::json::Request;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Call, Face};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
@@ -11,7 +12,7 @@ use crate::signed::{Signing, Witness, target_of};
 use crate::{Apps, Hosting};
 
 /// What a request asks of the namespace it names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Asked {
     /// A call of an app's procedure.
     Call {
@@ -38,6 +39,13 @@ pub(crate) enum Asked {
         /// How a search for it ranks what it finds.
         quality: Quality,
     },
+    /// A query in GQL.
+    Gql {
+        /// The namespace's name.
+        namespace: String,
+        /// The query and its parameters.
+        request: Request,
+    },
 }
 
 /// What a path that names no app asks of its namespace.
@@ -47,6 +55,8 @@ enum Named {
     Search,
     /// `/<namespace>/_ask`: a question, by POST, the body.
     Ask,
+    /// `/<namespace>/_gql`: a query in GQL, by POST, the body.
+    Gql,
 }
 
 /// The path's last part that asks for a search: no app is so named, as
@@ -55,6 +65,9 @@ const SEARCH: &str = "_search";
 
 /// The path's last part that asks a question, as [`SEARCH`].
 const ASK: &str = "_ask";
+
+/// The path's last part that asks a query in GQL, as [`SEARCH`].
+const GQL: &str = "_gql";
 
 /// How many hits a search asks for unless its query says.
 const MOST: u16 = 10;
@@ -85,7 +98,13 @@ impl Asked {
                         .ok_or(Unasked::Malformed)?,
                     quality: ranked(uri.query().unwrap_or_default())?,
                 }),
-                Named::Search | Named::Ask => Err(Unasked::Method),
+                Named::Gql if method == Method::POST => Ok(Self::Gql {
+                    namespace,
+                    request: Request::read(&body)
+                        .filter(|_| uri.query().is_none())
+                        .ok_or(Unasked::Malformed)?,
+                }),
+                Named::Search | Named::Ask | Named::Gql => Err(Unasked::Method),
             };
         }
         let target = target_of(uri);
@@ -244,12 +263,13 @@ impl Visit {
 }
 
 /// The namespace `path` names and what it asks of it, if `path` is
-/// `/<namespace>/_search` or `/<namespace>/_ask`.
+/// `/<namespace>/_search`, `/<namespace>/_ask` or `/<namespace>/_gql`.
 fn named(path: &str) -> Option<(&str, Named)> {
     let mut parts = path.split('/');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(""), Some(namespace), Some(SEARCH), None) => Some((namespace, Named::Search)),
         (Some(""), Some(namespace), Some(ASK), None) => Some((namespace, Named::Ask)),
+        (Some(""), Some(namespace), Some(GQL), None) => Some((namespace, Named::Gql)),
         _ => None,
     }
 }

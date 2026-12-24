@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::dag::{Cadence, Config, Member};
-use oleaph_bft::{Domain, Epoch, Ledger, Pace, Vouchers, Writers};
+use oleaph_bft::{Domain, Epoch, KeysIn, Ledger, Pace, Vouchers, Writers};
 use oleaph_charter::{Charter, CharterError, Keeps, Problem};
 use oleaph_crypto::{KeyPurpose, NodeSecret, Signature, SigningKey, Trust};
 use oleaph_meta::NamespaceName;
@@ -23,6 +23,7 @@ use oleaph_storage::KvState;
 use crate::NodeError;
 
 pub mod amendment;
+pub mod lineage;
 pub mod proposal;
 
 /// This node's replicas of BFT shards, by shard.
@@ -77,6 +78,7 @@ impl<'secret> Seat<'secret> {
         let charter = self.charter;
         let (shard, terms, pace) = (charter.shard(), charter.terms(), charter.pace());
         let (writers, trust) = (charter.writers().clone(), charter.trust().clone());
+        let keys_in = charter.keys_in();
         let first = charter.first();
         let (committee, peers) = (first.committee().clone(), first.peers().clone());
         let (namespace, name) = charter
@@ -97,13 +99,14 @@ impl<'secret> Seat<'secret> {
             quic: quic.clone(),
             tidings: tidings.clone(),
             pace,
+            keys_in,
         };
         let vouchers = Vouchers::new(committee, domain);
         let config = Config::new(self.node, key, vouchers, Epoch::FIRST)
             .led_by_all()
             .paced(Cadence::default());
         let ledger = Ledger::new(state).on(terms).writers(writers).trust(trust);
-        let ledger = named(ledger, name.as_ref());
+        let ledger = named(ledger.keeping_in(keys_in), name.as_ref());
         let ledger = match charter.keeps() {
             Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, first))),
             Keeps::Data | _ => ledger.listed(Arc::new(Listings::new())),
@@ -157,6 +160,7 @@ pub struct Kin {
     quic: Quic,
     tidings: Tidings,
     pace: Pace,
+    keys_in: KeysIn,
 }
 
 impl Kin {
@@ -224,6 +228,7 @@ impl Kin {
         let ledger = ledger
             .writers(self.writers.clone())
             .trust(self.trust.clone())
+            .keeping_in(self.keys_in)
             .listed(Arc::new(Listings::new()));
         let ledger = named(ledger, self.name.as_ref());
         let member = open_member(dir, config, ledger, self.pace)?;

@@ -1,0 +1,158 @@
+//! What a read sees of a shard's state, now and as of a moment.
+
+use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Partitions, Past, Roster};
+use oleaph_storage::{Deadline, Footprint, Keys, KvStateOn, Medium, Unsettled, Version, View};
+
+use crate::shard::Shard;
+use crate::sketch::{Look, Sketch};
+use crate::weight::Weight;
+
+/// What a read sees of a shard's state: the shard, its keys and its graph,
+/// as they are while the read runs.
+#[derive(Debug)]
+pub struct Reading<'s, M> {
+    shard: &'s Shard,
+    kv: &'s KvStateOn<M>,
+    graph: &'s Partitions,
+    past: &'s Past,
+}
+
+impl<M> Clone for Reading<'_, M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for Reading<'_, M> {}
+
+impl<'s, M> Reading<'s, M> {
+    /// What a read sees of `shard`, whose keys are `kv` and whose graph is
+    /// `graph`, with how it was.
+    pub(crate) const fn new(
+        shard: &'s Shard,
+        kv: &'s KvStateOn<M>,
+        (graph, past): (&'s Partitions, &'s Past),
+    ) -> Self {
+        Self {
+            shard,
+            kv,
+            graph,
+            past,
+        }
+    }
+
+    /// The shard, whose keys tell what of its state it answers for: a read
+    /// of any other may find what is left of a span the shard gave away,
+    /// or the first of one on its way in.
+    #[must_use]
+    pub const fn shard(self) -> &'s Shard {
+        self.shard
+    }
+
+    /// The shard's keys.
+    #[must_use]
+    pub const fn kv(self) -> &'s KvStateOn<M> {
+        self.kv
+    }
+
+    /// The shard's graph.
+    #[must_use]
+    pub const fn graph(self) -> &'s Partitions {
+        self.graph
+    }
+
+    /// Its graph for a call that is tried on it as it is now, and whose
+    /// changes come to nothing.
+    #[must_use]
+    pub fn sketch(self) -> Sketch<'s>
+    where
+        M: Keys,
+    {
+        let graph = (self.shard.keys(), self.graph);
+        Sketch::new(graph, Vec::new(), self.kv.version())
+    }
+
+    /// Its graph as of version `at`, for a call that only reads.
+    #[must_use]
+    pub const fn look(self, at: Version) -> Look<'s> {
+        Look::new((self.shard.keys(), self.graph), self.past, at)
+    }
+
+    /// The bytes the shard takes, its keys and its graph.
+    ///
+    /// # Errors
+    ///
+    /// When the medium of its keys fails.
+    pub fn footprint(self) -> Result<Footprint, M::Error>
+    where
+        M: Medium,
+    {
+        Weight::of(self.kv, self.graph).footprint()
+    }
+
+    /// The key to split the shard at so that what it holds, its keys and
+    /// its graph, is cut in two halves as nearly even as whole keys and
+    /// partitions allow, as [`KvStateOn::middle`] cuts its keys. A partition
+    /// stays with the keys of its slot. `None` when no split leaves both
+    /// sides something.
+    ///
+    /// # Errors
+    ///
+    /// When the medium of its keys fails.
+    pub fn middle(self) -> Result<Option<Vec<u8>>, M::Error>
+    where
+        M: Medium,
+    {
+        Weight::of(self.kv, self.graph).middle()
+    }
+
+    /// Runs `read` in the graph as of `moment`, as
+    /// [`KvStateOn::as_of`] reads the keys.
+    ///
+    /// # Errors
+    ///
+    /// The outer error as [`KvStateOn::as_of`] says, and
+    /// [`Unsettled::Forgotten`] when this replica has not held the graph
+    /// since `moment`: another may have. The inner one as
+    /// [`Past::read`] says.
+    pub fn graph_as_of(self, moment: Deadline, read: &GraphRead) -> Result<Finding, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let sees = |version| view.sees(Version::new(version));
+        Ok(self.past.read(self.graph, read, sees))
+    }
+
+    /// The vertices `roster` finds in the graph as of `moment`, as
+    /// [`Self::graph_as_of`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::graph_as_of`]'s outer error.
+    pub fn vertices_as_of(
+        self,
+        moment: Deadline,
+        roster: &Roster,
+    ) -> Result<Vec<GlobalVertexId>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let sees = |version| view.sees(Version::new(version));
+        Ok(self.past.list(self.graph, roster, sees))
+    }
+
+    /// The keys as of `moment`, whose versions the graph's past reaches.
+    fn graph_view(self, moment: Deadline) -> Result<View<'s, M>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.kv.as_of(moment)?;
+        if self.past.reaches(view.at().get()) {
+            Ok(view)
+        } else {
+            Err(Unsettled::Forgotten)
+        }
+    }
+}

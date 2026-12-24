@@ -9,8 +9,11 @@ use crate::merkle::stand::Stand;
 
 /// A subtree of a [`Tree`](super::Tree) whose leaves are kept elsewhere.
 ///
-/// They may be on disk, say: the tree knows its outermost keys and its hash alone,
-/// and `place`, by which the one who keeps the leaves finds them.
+/// They may be on disk, say: the tree knows its outermost keys and its hash
+/// alone, and `place`, by which the one who keeps the leaves finds them. A
+/// tree sealed before the plot [turned](super::Batch::turn) still holds the
+/// plot as it was, so what the keeper needs to know of this very version of
+/// it goes with it, as a [note](Plot::note).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plot {
     first: Box<[u8]>,
@@ -18,6 +21,7 @@ pub struct Plot {
     hash: Digest,
     leaves: usize,
     place: u64,
+    note: Box<[u8]>,
 }
 
 impl Plot {
@@ -30,7 +34,14 @@ impl Plot {
             hash: stand.hash(),
             leaves: stand.leaves(),
             place,
+            note: Box::default(),
         }
+    }
+
+    /// The same, with `note` for the one who keeps its leaves.
+    #[must_use]
+    pub fn noted(self, note: Box<[u8]>) -> Self {
+        Self { note, ..self }
     }
 
     /// The subtree.
@@ -43,6 +54,13 @@ impl Plot {
     #[must_use]
     pub const fn place(&self) -> u64 {
         self.place
+    }
+
+    /// What the one who keeps its leaves [noted](Plot::noted): nothing, if
+    /// nothing.
+    #[must_use]
+    pub fn note(&self) -> &[u8] {
+        &self.note
     }
 }
 
@@ -103,7 +121,19 @@ impl Node for Bed {
 
 #[cfg(test)]
 mod tests {
-    use super::Bed;
+    use super::{Bed, Plot};
+    use crate::merkle::Digest;
+    use crate::merkle::stand::Stand;
+
+    #[test]
+    fn a_note_goes_with_its_plot() {
+        let plot = Plot::new(&Stand::leaf(b"a", Digest::of(b"1")), 7);
+        assert_eq!(plot.note(), b"");
+        let noted = plot.clone().noted(Box::from(*b"seen"));
+        assert_eq!(noted.note(), b"seen");
+        assert_eq!(noted.stand().hash(), plot.stand().hash());
+        assert_eq!(noted.place(), 7);
+    }
 
     #[test]
     fn a_plot_takes_no_room_in_a_bunch() {

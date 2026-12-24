@@ -38,6 +38,8 @@ struct Record {
     pending: Vec<Pending>,
     /// Names the next copy.
     copies: u64,
+    /// How many more syncs count in the directories whose power is to go.
+    going: BTreeMap<PathBuf, u64>,
 }
 
 /// A change of an entry of `dir` that a sync of `dir` makes durable.
@@ -82,6 +84,22 @@ pub fn watch(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(&copies)?;
     lock().watch(dir, copies);
     Ok(())
+}
+
+/// Has the power of `dir`, a watched directory, go after `syncs` more syncs
+/// in it.
+///
+/// Whatever is done there later is recorded, but [`lose`] undoes it, synced
+/// or not. So a test loses the power in the midst of what a store does, and
+/// starts it again as after any other loss.
+pub fn go_after(dir: &Path, syncs: u64) {
+    lock().go_after(dir, syncs);
+}
+
+/// Whether the power of `dir` went, as [`go_after`] had it.
+#[must_use]
+pub fn went(dir: &Path) -> bool {
+    lock().went(dir)
 }
 
 /// Whether `path` is in a watched directory. There the record alone
@@ -129,6 +147,7 @@ impl Record {
             synced: BTreeMap::new(),
             pending: Vec::new(),
             copies: 0,
+            going: BTreeMap::new(),
         }
     }
 
@@ -137,7 +156,32 @@ impl Record {
         drop(self.watched.insert(dir.to_path_buf(), copies));
     }
 
+    fn go_after(&mut self, dir: &Path, syncs: u64) {
+        let _before: Option<u64> = self.going.insert(dir.to_path_buf(), syncs);
+    }
+
+    fn went(&self, dir: &Path) -> bool {
+        self.going.get(dir) == Some(&0)
+    }
+
+    /// Whether a sync at `path` makes anything durable: not once the power
+    /// went. It counts towards when that is.
+    fn is_on(&mut self, path: &Path) -> bool {
+        let mut going = self.going.iter_mut();
+        let Some((_, left)) = going.find(|(dir, _)| path.starts_with(dir)) else {
+            return true;
+        };
+        let was_on = *left > 0;
+        *left = left.saturating_sub(1);
+        was_on
+    }
+
     fn note(&mut self, event: Event<'_>) -> io::Result<()> {
+        if let Event::Synced(path, _) | Event::SyncedDir(path) = event
+            && !self.is_on(path)
+        {
+            return Ok(());
+        }
         match event {
             Event::CreatedFile(path) => {
                 if self.copies_of(path).is_some() {
@@ -245,6 +289,7 @@ impl Record {
             .map(|(path, len)| (path.clone(), *len))
             .collect();
         self.synced.retain(|path, _| !path.starts_with(dir));
+        let _went: Option<u64> = self.going.remove(dir);
         let (lost, kept) = self
             .pending
             .drain(..)
@@ -367,7 +412,7 @@ mod tests {
     use std::fs;
     use std::io::Write as _;
 
-    use super::{lose, watch};
+    use super::{go_after, lose, watch, went};
     use crate::disk::{self, Appender};
 
     #[test]
@@ -410,6 +455,36 @@ mod tests {
         assert_eq!(fs::read(&replaced).unwrap(), b"new", "replaced");
         assert_eq!(fs::read(&removed).unwrap(), b"here", "came back");
         assert!(nested.is_dir(), "durable directories");
+    }
+
+    #[test]
+    fn nothing_done_after_the_power_went_lasts() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("store");
+        fs::create_dir_all(&dir).unwrap();
+        watch(&dir).unwrap();
+        let make = |name: &str| {
+            let path = dir.join(name);
+            drop(disk::create(&path, |new| new.write_all(b"held")).unwrap());
+            disk::sync_dir(&dir).unwrap();
+            path
+        };
+        // Two syncs for each: the second file is never listed.
+        go_after(&dir, 3);
+        let first = make("first");
+        assert!(!went(&dir));
+        let second = make("second");
+        assert!(went(&dir));
+        disk::remove_file(&first).unwrap();
+        disk::sync_dir(&dir).unwrap();
+        lose(&dir).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"held", "came back");
+        assert!(!second.exists());
+        // It is on again.
+        assert!(!went(&dir));
+        let third = make("third");
+        lose(&dir).unwrap();
+        assert!(third.exists());
     }
 
     #[test]

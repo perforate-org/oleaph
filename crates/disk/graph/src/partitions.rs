@@ -21,7 +21,7 @@ pub(crate) mod reads;
 pub(crate) mod removal;
 mod reserved;
 mod room;
-pub(crate) mod seen;
+pub mod roster;
 pub(crate) mod stored;
 
 use crate::change::Change;
@@ -35,6 +35,7 @@ use crate::partitions::memory::SharedMemory;
 use crate::partitions::reads::{Ghost, Unread};
 use crate::partitions::removal::{Lost, MOST_EDGES, Side, Vanished};
 use crate::partitions::room::Adding;
+use crate::partitions::roster::Roster;
 use crate::read::found::Finding;
 use crate::read::{GraphRead, Neighbors};
 use crate::refusal::Refusal;
@@ -746,6 +747,22 @@ impl<M: Memory> Partitions<M> {
             // This names its own ghosts, so it never says so of one.
             Unread::NotGhost(_) => Refusal::Absent,
         })
+    }
+
+    /// The first vertices `roster` asks for that `keeps` holds of, ascending.
+    pub(crate) fn list(
+        &self,
+        roster: &Roster,
+        keeps: impl Fn(GlobalVertexId) -> bool,
+    ) -> Vec<GlobalVertexId> {
+        let mut listed = Vec::new();
+        for (vgp, partition) in self.held.range(roster.partitions()) {
+            if listed.len() >= roster.most() {
+                break;
+            }
+            reads::list_in(&partition.graph, *vgp, roster, &keeps, &mut listed);
+        }
+        listed
     }
 
     /// The ghost of the vertex `read` names in another partition than the one

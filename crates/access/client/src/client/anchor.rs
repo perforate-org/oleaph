@@ -293,7 +293,7 @@ mod tests {
                 | Call::LatestRanking(_)
                 | Call::LatestIndexing(_)
                 | Call::LatestGraph(_)
-                | Call::GraphAsOf(_)
+                | Call::AsOf(_)
                 | Call::Moving(_)
                 | Call::Search(_)
                 | Call::Route(_)

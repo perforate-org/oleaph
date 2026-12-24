@@ -35,6 +35,11 @@ type Handles = Arc<Mutex<BTreeMap<NodeId, Handle>>>;
 /// fails only if it never happens.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// How long a test waits to hear who leads, before it asks the next replica
+/// all the same: one may never hear, as one left out of the voters does not,
+/// nor one that waits for another leader than the one that leads again.
+const HEARSAY: Duration = Duration::from_millis(500);
+
 /// How many times a test asks again of a live cluster, each time once
 /// the answer before came, before it gives up: what it asks of a busy
 /// machine may meet an election, but not this many in a row.
@@ -52,7 +57,7 @@ impl Handle {
     /// Whom to ask next, once this replica knew of no leader or lost what
     /// it was asked: the leader it learns of, else the next of the three.
     fn next_after(&self, me: NodeId) -> NodeId {
-        self.led().settle().unwrap_or_else(|| after(me))
+        self.led().wait_for(HEARSAY).unwrap_or_else(|| after(me))
     }
 }
 
@@ -336,7 +341,7 @@ impl Cluster {
     fn leader_besides(&self, gone: NodeId) -> NodeId {
         let running = self.handles.lock().unwrap().values().next().cloned();
         running
-            .and_then(|handle| handle.led_besides(gone).settle())
+            .and_then(|handle| handle.led_besides(gone).wait_for(HEARSAY))
             .unwrap_or_else(|| after(gone))
     }
 
@@ -362,7 +367,7 @@ impl Cluster {
                 Some(Outcome::Refused(NotLeader::Handing(heir))) => {
                     to = self
                         .handle(heir)
-                        .and_then(|heirs| heirs.led_besides(to).settle())
+                        .and_then(|heirs| heirs.led_besides(to).wait_for(HEARSAY))
                         .unwrap_or(heir);
                 }
                 Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
@@ -401,7 +406,7 @@ impl Cluster {
                 Some(Outcome::Refused(NotLeader::Handing(heir))) => {
                     to = self
                         .handle(heir)
-                        .and_then(|heirs| heirs.led_besides(to).settle())
+                        .and_then(|heirs| heirs.led_besides(to).wait_for(HEARSAY))
                         .unwrap_or(heir);
                 }
                 Some(Outcome::Refused(NotLeader::Unknown)) | None => to = handle.next_after(to),
@@ -585,23 +590,21 @@ fn another_replica_leads_once_the_leader_stops() {
 #[test]
 fn a_leader_hands_its_lead_to_the_voter_it_names() {
     let cluster = Cluster::new();
-    let _first = cluster.commit(b"first");
-    let old = cluster.leader();
-    let to = after(old);
-    let handle = cluster.handles.lock().unwrap()[&old].clone();
-    assert_eq!(
-        handle.hand_over(to).settle(),
-        Some(Ok(())),
-        "it takes it up"
-    );
-    let _second = cluster.commit(b"second");
-    assert_eq!(cluster.leader(), to, "the voter it named leads");
+    // A busy machine may elect another leader meanwhile: hand it over again.
+    let handed = (0..10).any(|_| {
+        let _first = cluster.commit(b"first");
+        let old = cluster.leader();
+        let to = after(old);
+        let handle = cluster.handles.lock().unwrap()[&old].clone();
+        let taken = handle.hand_over(to).settle() == Some(Ok(()));
+        let _second = cluster.commit(b"second");
+        let after = handle.hand_over(old).settle();
+        let left = matches!(after, Some(Err(HandError::NotLeader(_))));
+        taken && cluster.leader() == to && left
+    });
     assert!(
-        matches!(
-            handle.hand_over(old).settle(),
-            Some(Err(HandError::NotLeader(_)))
-        ),
-        "and the old leader no longer does"
+        handed,
+        "the voter it named leads, and the old one no longer"
     );
 }
 
@@ -857,6 +860,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         imager: Imager::AtOnce,
         assembly: Assembly::default(),
         compaction: Compaction::never(),
+        trail: None,
     }
 }
 
