@@ -208,8 +208,7 @@ impl Message {
             }
             Self::Parcel(parcel) => {
                 out.write_all(&[PARCEL_TAG])?;
-                put_count(out, parcel.as_bytes().len())?;
-                out.write_all(parcel.as_bytes())
+                put_bytes(out, parcel.packed())
             }
             Self::Need(named) => {
                 out.write_all(&[NEED_TAG])?;
@@ -304,11 +303,7 @@ impl Message {
             ROUND_TAG => Self::Round(read_node(&mut reader)?, Round::new(reader.read()?)),
             HOLDS_TAG => Self::Holds(held(&mut reader)?),
             ALL_TAG => Self::All(Round::new(reader.read()?)),
-            PARCEL_TAG => {
-                let len = counted(&mut reader, Parcel::LIMIT)?;
-                let load = reader.take(len)?.to_vec();
-                Self::Parcel(Parcel::new(load).map_err(|_| DecodeError::Invalid)?)
-            }
+            PARCEL_TAG => Self::Parcel(Parcel::unpack(reader.bytes()?.to_vec())?),
             NEED_TAG => Self::Need(Carried::new(reader.read()?, Digest::new(reader.read()?))),
             STATE_TAG => Self::State(Box::new(Stated::decode(&mut reader)?)),
             PART_TAG => {

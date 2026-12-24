@@ -155,7 +155,7 @@ mod tests {
     use crate::dag::{Batch, Parcel};
 
     fn parcel(fill: u8, over: usize) -> Parcel {
-        Parcel::new(vec![fill; Batch::LIMIT.saturating_add(over)]).unwrap()
+        Parcel::new(&vec![fill; Batch::LIMIT.saturating_add(over)]).unwrap()
     }
 
     #[test]

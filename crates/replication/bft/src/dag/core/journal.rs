@@ -33,7 +33,7 @@
 //!
 //! ```text
 //! 1 block:  a block as messages encode it
-//! 2 parcel: its bytes
+//! 2 parcel: its bytes as its author packed them
 //! 3 base:   the position of the first record that goes with it, `u64`,
 //!           and the base as it encodes itself
 //! 4 epoch:  as a base, with the epoch the member sits in, as
@@ -147,8 +147,7 @@ impl Kept {
         match tag {
             BLOCK => self.blocks.push(at, Block::decode(&mut reader)?),
             PARCEL => {
-                let parcel = Parcel::new(reader.rest().to_vec());
-                let parcel = parcel.map_err(|_| DecodeError::Invalid)?;
+                let parcel = Parcel::unpack(reader.rest().to_vec())?;
                 self.parcels.push(at, parcel);
             }
             tag @ (BASE | EPOCH) => {
@@ -285,7 +284,7 @@ impl Journal {
             let from = next;
             let named = block.header().payload().apart();
             if let Some(parcel) = named.and_then(|named| core.parcel(named)) {
-                records.push(record(PARCEL, |out| out.write_all(parcel.as_bytes()))?);
+                records.push(record(PARCEL, |out| out.write_all(parcel.packed()))?);
                 next = next.next();
             }
             records.push(record(BLOCK, |out| block.encode(out))?);
