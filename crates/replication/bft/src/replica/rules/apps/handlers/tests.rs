@@ -1,4 +1,3 @@
-use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, MessageId, NamespaceId,
@@ -13,7 +12,7 @@ use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::listing::Parted;
 use crate::replica::rules::apps::{Carried, Turn};
 use crate::replica::rules::fixture::{
-    apply, controlling, proving, shop, side, sided, signed_for, vouched,
+    apply, controlling, proving, seated, shop, side, sided, signed_for, vouched,
 };
 use crate::replica::rules::grounds::{self, Grounds, Ungrounded};
 use crate::replica::terms::{Taking, Terms};
@@ -86,7 +85,7 @@ fn empty(ledger: &mut Ledger, millis: u64) {
 
 /// The handlers member 1 is to run.
 fn handlers(ledger: &Ledger) -> Vec<Handler> {
-    ledger.handlers(NodeId::new(1), &committee())
+    seated(1, |sitting| ledger.handlers(sitting))
 }
 
 /// The only one.
@@ -227,7 +226,7 @@ fn a_proof_of_another_shard_s_part_shows_nothing_of_the_first() {
 fn members_take_turns_to_run_a_handler() {
     let [here, _] = due();
     let turns = |node| {
-        let handlers = here.handlers(NodeId::new(node), &committee());
+        let handlers = seated(node, |sitting| here.handlers(sitting));
         handlers.first().map(Handler::turn)
     };
     let first = (1..=4).filter(|node| turns(*node) == Some(Turn::Now));
@@ -302,12 +301,12 @@ fn carries(ledger: &mut Ledger, carried: &Carried) -> Settled {
 
 /// The only letter of `ledger`, of shard 2, with the proof that it was sent.
 fn letter(ledger: &Ledger) -> (MessageId, Carried) {
-    let letters = ledger.letters(NodeId::new(1), &committee());
+    let letters = seated(1, |sitting| ledger.letters(sitting));
     let [letter] = letters.as_slice() else {
         panic!("{letters:?}");
     };
-    let proof = ledger.prove(&Shown::Sent(letter.id())).unwrap();
-    let carried = Carried::Sent(letter.id(), vouched(ledger, 2, proof));
+    let proof = ledger.prove(&Shown::Sent([letter.id()].into())).unwrap();
+    let carried = Carried::Sent([letter.id()].into(), vouched(ledger, 2, proof));
     (letter.message(), carried)
 }
 
@@ -323,7 +322,7 @@ fn brought(arg: &str) -> ([Ledger; 2], MessageId, Carried) {
 
 /// What `ledger`, of shard 1, shows that message `id` came to, if it does.
 fn taken(ledger: &Ledger, id: MessageId) -> Option<(String, Carried)> {
-    let certified = vouched(ledger, 1, ledger.prove(&Shown::Taken(id)).unwrap());
+    let certified = vouched(ledger, 1, ledger.prove(&Shown::Taken([id].into())).unwrap());
     let terms = proving();
     let Taking::Proven(peers) = terms.taking(NamespaceId::DEFAULT) else {
         panic!("proven");
@@ -332,7 +331,7 @@ fn taken(ledger: &Ledger, id: MessageId) -> Option<(String, Carried)> {
     let Some(Ok(came)) = shown else {
         panic!("{shown:?}");
     };
-    came.map(|came| (format!("{came:?}"), Carried::Taken(id, certified)))
+    came.map(|came| (format!("{came:?}"), Carried::Taken([id].into(), certified)))
 }
 
 /// Decides the transaction, prepared on both shards, at `past`.
@@ -391,7 +390,7 @@ fn a_shard_prepares_only_the_very_message_it_was_brought() {
 fn an_app_s_message_to_its_own_shard_and_another_runs_across_them() {
     let [mut here, mut there] = [1, 2].map(|id| sided(HALF, id, proving()));
     sends(&mut here, (1, "count"), 2, "shop 5 count said");
-    assert_eq!(here.letters(NodeId::new(1), &committee()), []);
+    assert_eq!(seated(1, |sitting| here.letters(sitting)), []);
     let handler = handler(&here);
     let Due::Message(id) = handler.due() else {
         panic!("{handler:?}");
@@ -509,7 +508,7 @@ fn a_ledger_resumes_and_splits_with_the_messages_it_was_brought() {
 fn members_take_turns_to_run_a_message() {
     let ([here, _], _, _) = brought("shop 5 count said");
     let first = (1..=4).filter(|node| {
-        let handlers = here.handlers(NodeId::new(*node), &committee());
+        let handlers = seated(*node, |sitting| here.handlers(sitting));
         handlers.first().map(Handler::turn) == Some(Turn::Now)
     });
     assert_eq!(first.count(), 1, "one goes first");

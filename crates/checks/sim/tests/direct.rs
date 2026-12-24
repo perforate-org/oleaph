@@ -421,14 +421,14 @@ fn counted(holdings: &Holdings, key: &[u8]) -> i64 {
 
 /// The messages `shard`'s leader awaits answers to, as its node's chore
 /// would deliver them.
-async fn awaited(cluster: &Cluster, shard: ShardId) -> Vec<(OutcallId, Sent, Message)> {
+async fn awaited(cluster: &Cluster, shard: ShardId) -> Vec<(OutcallId, Sent)> {
     let now = cluster.now();
     cluster
         .read_in(shard, |state| {
             state
                 .outbox()
                 .filter_map(|(id, sent)| match sent.outcall().sending(now)? {
-                    Recipient::App(message) => Some((id, sent.clone(), message)),
+                    Recipient::App(_) => Some((id, sent.clone())),
                     Recipient::Web(_) | Recipient::Later(_) | _ => None,
                 })
                 .collect()
@@ -449,8 +449,8 @@ enum Answers {
 /// Delivers what `shard` awaits, each message once or twice, and answers
 /// the sender with what came back, unless `answers` lose it.
 async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answers) {
-    for (id, sent, message) in awaited(cluster, shard).await {
-        let call = Call::delivered(&message).expect("stamped");
+    for (id, sent) in awaited(cluster, shard).await {
+        let call = Call::delivered(&sent).expect("stamped");
         for _ in 0..=rng.below(2) {
             let Ok(reply) = Direct::new(cluster)
                 .run_call(NamespaceId::DEFAULT, &call)

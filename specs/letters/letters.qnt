@@ -34,6 +34,11 @@
 /// give them while a part takes one (`Locks::contends`); one it only keeps to
 /// be run, it forgets, and the shard the keys go to is brought it.
 ///
+/// One proof may bring several messages, or several replies
+/// (`Carried::Sent`, `Carried::Taken`): it is of one state, which shows each
+/// of them alike. A shard takes each as if it were brought alone, one after
+/// another, so that the steps here are of one.
+///
 /// The model:
 ///
 /// - One sending shard and one receiving shard, each with a clock that

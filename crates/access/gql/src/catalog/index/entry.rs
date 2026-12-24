@@ -440,7 +440,7 @@ mod tests {
 
     use super::{
         End, IndexId, Layout, Numbered, Place, Seen, Sharing, Shelf, Sought, Stretch, Unordered,
-        Upkeep,
+        Upkeep, as_told, is_cut,
     };
     use crate::catalog::index::{Carriers, Indexes, Phase};
     use crate::catalog::name::Name;
@@ -490,6 +490,13 @@ mod tests {
 
     fn sharing() -> impl Strategy<Value = Sharing> {
         prop_oneof![Just(Sharing::Many), Just(Sharing::One)]
+    }
+
+    #[test]
+    fn values_that_are_told_whole_are_told_apart() {
+        let is_cut = |value| is_cut(&as_told(&value).unwrap());
+        assert!(!is_cut(Value::Text("a".repeat(200))));
+        assert!(is_cut(Value::Text("a".repeat(400))));
     }
 
     proptest! {

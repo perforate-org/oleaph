@@ -63,7 +63,7 @@ impl Swept {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_codec::Order;
+    use oleaph_codec::{Order, Reader};
     use oleaph_storage::{End, KeyValue, Span};
 
     use super::Swept;
@@ -90,6 +90,16 @@ mod tests {
             some.of(all, Order::Ascending),
             Some((span("a", "m"), entries, Some(span("m", "z"))))
         );
+    }
+
+    #[test]
+    fn a_sweep_is_the_same_once_it_was_sent() {
+        for next in [None, Some(b"m".to_vec())] {
+            let swept = Swept::new(vec![entry("b"), entry("c")], next);
+            let mut bytes = Vec::new();
+            swept.encode(&mut bytes).unwrap();
+            assert_eq!(Swept::decode(&mut Reader::new(&bytes)).unwrap(), swept);
+        }
     }
 
     #[test]

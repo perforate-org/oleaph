@@ -299,3 +299,16 @@ impl Ahead {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Ahead;
+    use crate::plan::Slot;
+    use crate::row::Row;
+
+    #[test]
+    fn nothing_is_ahead_of_rows_that_were_told_of_whole() {
+        let ahead = Ahead::of(Slot::FIRST, &mut [Row::default()]);
+        assert_eq!(ahead.before(&[], None), []);
+    }
+}
