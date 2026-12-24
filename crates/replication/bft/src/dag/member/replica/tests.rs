@@ -21,7 +21,7 @@ use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::intake::{Charge, Handed};
+use super::intake::{Charge, Handed, Waiter};
 use super::{Host, LONGEST_WAIT, Replica};
 use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
@@ -29,7 +29,7 @@ use crate::committee::{
 };
 use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round};
 use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
-use crate::order::{Order, SignedIngress};
+use crate::order::{Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, Directory, Disallowed, Granted, Keys,
@@ -374,7 +374,7 @@ fn commands_handed_in_during_a_step_travel_in_one_block() {
         let command = Order::Command(put(nonce, "a", &[nonce])).encode();
         let given = Given::new(command.clone()).unwrap();
         let (sender, receiver) = oneshot::channel();
-        (Handed::new(command, given, sender), receiver)
+        (Handed::new(command, given, Waiter::One(sender)), receiver)
     };
     let ((first, _), (second, mut waits)) = (handed(1), handed(2));
     assert_eq!(replica.intake.put(first), Charge::First);
@@ -397,6 +397,111 @@ fn commands_handed_in_during_a_step_travel_in_one_block() {
     assert!(applied(&mut third));
     let (fourth, _) = handed(4);
     assert_eq!(replica.intake.put(fourth), Charge::First, "none was left");
+}
+
+/// The bytes of a write of `value` under `key`.
+fn write(key: &str, value: &[u8]) -> Vec<u8> {
+    let command = Write::Kv(WriteBatch::new().put(key, value)).encode();
+    command.unwrap().payload().to_vec()
+}
+
+/// The orders `replica` handed its member that wait to run.
+fn handed_in(replica: &Replica<Bus>) -> Vec<Order> {
+    let waiting: Vec<Vec<u8>> = replica.inner.lock().waiting.keys().cloned().collect();
+    let orders = waiting.iter().map(|order| Order::decode(order));
+    orders.map(std::result::Result::unwrap).collect()
+}
+
+#[test]
+fn commands_issued_while_one_waits_for_a_block_go_under_one_signature() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(3);
+    let issue = |key: &str, value| {
+        let mut waited: Waited<'_> = Box::pin(replica.issue(write(key, value)));
+        assert!(poll(&mut waited).is_none());
+        waited
+    };
+    // The member rested: its first block carries nothing, and the command
+    // waits for the next, which the others' blocks let it make.
+    let mut lone = issue("a", b"1");
+    let mut both = [issue("c", b"3"), issue("d", b"4")];
+    assert_eq!(handed_in(replica).len(), 1, "the others wait on the desk");
+    let mut most = 0;
+    let next = || cluster.net.flights.lock().pop_front();
+    while let Some((from, to, message)) = next() {
+        cluster.replica(to.get()).receive(from, message);
+        let orders = handed_in(replica);
+        let batches = orders.iter().filter_map(|order| {
+            let Order::Batch(batch) = order else {
+                return None;
+            };
+            Some(batch.ingresses().len())
+        });
+        most = batches.max().unwrap_or_default().max(most);
+    }
+    assert_eq!(most, 2, "signed together");
+    assert!(applied(&mut lone));
+    let told = both.each_mut().map(|waited| poll(waited).unwrap().unwrap());
+    let [Settled::Applied(one), Settled::Applied(other)] = &told else {
+        panic!("both ran: {told:?}");
+    };
+    assert_ne!(one, other, "each hears of its own");
+    assert_eq!(cluster.read(1, "d"), Some(b"4".to_vec()));
+}
+
+#[test]
+fn a_replica_that_stops_tells_those_whose_commands_wait_to_be_signed() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(3);
+    let issue = |value| {
+        let mut waited: Waited<'_> = Box::pin(replica.issue(write("a", value)));
+        let told = poll(&mut waited);
+        (waited, told)
+    };
+    let mut waiting = [b"1", b"2", b"3"].map(|value| issue(value).0);
+    assert!(replica.inner.lock().member.loaded());
+    replica.inner.lock().halt();
+    let (_, told) = issue(b"4");
+    assert!(told.is_none(), "after the third, which no step has told");
+    replica.expire(Round::FIRST);
+    for waited in &mut waiting {
+        assert!(failed(waited).contains("stopped"));
+    }
+    let (_, refused) = issue(b"5");
+    assert!(
+        refused
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("stopped")
+    );
+}
+
+#[test]
+fn a_command_longer_than_a_batch_waits_for_no_other_to_sign() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(3);
+    let (sender, _waits) = oneshot::channel();
+    let draft = replica.draft(write("a", b"1"));
+    assert_eq!(replica.desk.put(draft, sender), Charge::First);
+    let mut fits: Waited<'_> = Box::pin(replica.issue(vec![7; SignedBatch::ROOM]));
+    assert!(poll(&mut fits).is_none());
+    assert_eq!(handed_in(replica), [], "it waits with the first");
+    // What does not fit with the first goes under a signature of its own.
+    replica.draw(&mut replica.inner.lock());
+    assert_eq!(handed_in(replica).len(), 2);
+    // One too long to travel is refused, not lost.
+    let mut refused: Waited<'_> = Box::pin(replica.issue(vec![7; Parcel::LIMIT]));
+    assert!(failed(&mut refused).contains("bytes"));
+}
+
+#[test]
+fn all_of_a_batch_that_settled_as_one_hear_the_same() {
+    let (senders, mut waits): (Vec<_>, Vec<_>) = (0..2).map(|_| oneshot::channel()).unzip();
+    Waiter::Each(senders).tell(&Settled::Garbled);
+    for each in &mut waits {
+        assert_eq!(each.try_recv(), Ok(Some(Settled::Garbled)));
+    }
 }
 
 #[test]
@@ -506,9 +611,7 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
 #[test]
 fn a_replica_signs_what_its_node_issues_as_its_caller() {
     let cluster = Cluster::new();
-    let command = Write::Kv(WriteBatch::new().put("a", b"1")).encode();
-    let command = command.unwrap().payload().to_vec();
-    let mut waited: Waited<'_> = Box::pin(cluster.replica(3).issue(command));
+    let mut waited: Waited<'_> = Box::pin(cluster.replica(3).issue(write("a", b"1")));
     assert!(poll(&mut waited).is_none());
     cluster.carry();
     assert!(applied(&mut waited));
@@ -676,7 +779,7 @@ fn whoever_waits_when_the_epoch_ends_learns_the_replica_knows_no_outcome() {
         .inner
         .lock()
         .waiting
-        .insert(b"unheld".to_vec(), vec![sender]);
+        .insert(b"unheld".to_vec(), vec![Waiter::One(sender)]);
     assert!(unheld.is_none());
     let change = Order::Change(change_to(1, &[1, 2, 3, 4])).encode();
     let mut changed = cluster.give(1, change);
