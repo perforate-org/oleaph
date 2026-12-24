@@ -618,6 +618,16 @@ mod tests {
     }
 
     #[test]
+    fn a_succession_covers_one_whose_every_closing_it_has() {
+        let of = |signers: &[u64]| succession_in(DOMAIN, 1, signers);
+        let three = of(&[1, 2, 3]);
+        assert!(three.covers(&three), "itself");
+        assert!(three.covers(&of(&[1, 3])), "one with fewer");
+        assert!(!three.covers(&of(&[4])), "fewer, but another's");
+        assert!(!three.covers(&of(&[1, 2, 3, 4])), "one with more");
+    }
+
+    #[test]
     fn a_chain_of_successions_leads_from_a_committee_to_who_decides_now() {
         let first = succession_in(DOMAIN, 1, &[1, 2, 3]);
         let one = vouchers().after(&first.change);
