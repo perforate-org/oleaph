@@ -2948,6 +2948,7 @@ name = "oleaph-napi"
 version = "0.0.1"
 dependencies = [
  "lara-graph",
+ "leaph-gql",
  "napi",
  "napi-build",
  "napi-derive",
@@ -2958,6 +2959,7 @@ dependencies = [
  "oleaph-join",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-query",
  "oleaph-sdk",
  "oleaph-shard",
  "oleaph-storage",

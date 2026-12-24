@@ -2,12 +2,15 @@
 
 use std::fmt;
 use std::io;
+use std::str::Utf8Error;
 
+use leaph_gql::value::ValueBinaryError;
 use napi::{Env, JsError};
 use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
 use oleaph_graph::{Failure as Unapplied, Refusal, TooMany};
 use oleaph_join::Error as JoinError;
+use oleaph_query::{BadName, Broken, Error as CatalogError, Unanswered, Unnamed};
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Failure as Held};
 
@@ -38,7 +41,8 @@ macro_rules! codes {
 
 codes! {
     /// What was asked for makes no sense: an address or a name that does
-    /// not read, or a charter that leads nowhere.
+    /// not read, a charter that leads nowhere, or a query that is not valid
+    /// or not supported.
     Invalid = "invalid",
     /// The client was closed.
     Closed = "closed",
@@ -51,7 +55,7 @@ codes! {
     /// The namespace is Byzantine fault tolerant, and no charter given
     /// leads to it.
     Unanchored = "unanchored",
-    /// An insert found its key taken.
+    /// An insert found its key taken, or a label its name or its number.
     Taken = "taken",
     /// A counter does not hold an integer.
     NotAnInteger = "not-an-integer",
@@ -74,6 +78,8 @@ codes! {
     /// A shard no longer knows what it held at a snapshot's moment: a new
     /// snapshot may do.
     Unsettled = "unsettled",
+    /// A query failed over the values it found, or came to too many rows.
+    Faulted = "faulted",
     /// The write may or may not have applied.
     Uncertain = "uncertain",
     /// The shard refused, as it does a client that may not write.
@@ -174,6 +180,35 @@ impl From<TooMany> for Failure {
     }
 }
 
+impl From<Unanswered> for Failure {
+    fn from(unanswered: Unanswered) -> Self {
+        let code = match unanswered {
+            Unanswered::Catalog(error) => return error.into(),
+            Unanswered::Broken(Broken::Client(error)) => return error.into(),
+            Unanswered::Broken(Broken::Graph(refusal)) => return refusal.into(),
+            Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::Faulted,
+            Unanswered::Invalid(_) | Unanswered::Unplanned(_) | Unanswered::Refused(_) => {
+                Code::Invalid
+            }
+            Unanswered::Broken(_) | _ => Code::Failed,
+        };
+        Self::new(code, &unanswered)
+    }
+}
+
+impl From<CatalogError> for Failure {
+    fn from(error: CatalogError) -> Self {
+        let code = match error {
+            CatalogError::Client(error) => return error.into(),
+            CatalogError::Unnamed(Unnamed::Taken { .. }) => Code::Taken,
+            CatalogError::Unnamed(Unnamed::Full) => Code::Full,
+            CatalogError::Unnamed(Unnamed::Reserved(_)) => Code::Invalid,
+            CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Failed,
+        };
+        Self::new(code, &error)
+    }
+}
+
 impl From<SdkError> for Failure {
     fn from(error: SdkError) -> Self {
         if let SdkError::Client(error) = error {
@@ -204,6 +239,27 @@ impl From<DecodeError> for Failure {
     }
 }
 
+/// What JavaScript laid out as text is none.
+impl From<Utf8Error> for Failure {
+    fn from(error: Utf8Error) -> Self {
+        Self::new(Code::Invalid, &error)
+    }
+}
+
+/// A value JavaScript laid out does not read.
+impl From<ValueBinaryError> for Failure {
+    fn from(error: ValueBinaryError) -> Self {
+        Self::new(Code::Invalid, &error)
+    }
+}
+
+/// What a label is to be called is no name.
+impl From<BadName> for Failure {
+    fn from(error: BadName) -> Self {
+        Self::new(Code::Invalid, &error)
+    }
+}
+
 /// An answer is too long to lay out.
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
@@ -214,8 +270,10 @@ impl From<io::Error> for Failure {
 #[cfg(test)]
 mod tests {
     use oleaph_client::Error as ClientError;
+    use oleaph_codec::DecodeError;
     use oleaph_graph::{Failure as Unapplied, GlobalVertexId, Refusal, Vgp};
     use oleaph_join::Error as JoinError;
+    use oleaph_query::{Broken, Error as CatalogError, Fault, Refused, Unanswered, Unnamed};
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Failure as Held, Unsettled};
 
@@ -250,6 +308,39 @@ mod tests {
             (Refusal::Crowded(vertex), Code::Refused),
         ] {
             assert_eq!(Failure::from(refusal), Failure::new(code, &refusal));
+        }
+    }
+
+    #[test]
+    fn what_a_query_comes_to_names_its_kind() {
+        let client = || ClientError::Unanswered;
+        let taken = Unnamed::Taken {
+            number: 1,
+            name: "a".parse().unwrap(),
+        };
+        let refusal = Refusal::Unheld(Vgp::new(1));
+        for (unanswered, code) in [
+            (Broken::Client(client()).into(), Code::Unanswered),
+            (Broken::Graph(refusal).into(), Code::NoNode),
+            (Broken::Fault(Fault::NotAList).into(), Code::Faulted),
+            (Broken::TooMany.into(), Code::Faulted),
+            (Broken::Lost.into(), Code::Failed),
+            (Refused::Unsupported("it".to_owned()).into(), Code::Invalid),
+            (CatalogError::Client(client()).into(), Code::Unanswered),
+            (CatalogError::Unnamed(taken).into(), Code::Taken),
+            (CatalogError::Unnamed(Unnamed::Full).into(), Code::Full),
+            (
+                CatalogError::Unnamed(Unnamed::Reserved(9)).into(),
+                Code::Invalid,
+            ),
+            (
+                CatalogError::Malformed(DecodeError::Invalid).into(),
+                Code::Failed,
+            ),
+        ] {
+            let unanswered: Unanswered = unanswered;
+            let what = unanswered.to_string();
+            assert_eq!(Failure::from(unanswered).code, code, "{what}");
         }
     }
 

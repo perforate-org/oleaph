@@ -7,7 +7,7 @@
  * so what a Rust client or an app wrote reads the same here.
  *
  * `Namespace.graph` is the namespace's {@link Graph}: nodes, and labeled
- * edges between them.
+ * edges between them. {@link Namespace.gql} asks it queries.
  */
 
 export { fixed, keys, values, Malformed, Map, NodeId } from "@oleaph/data";
@@ -19,3 +19,9 @@ export { OleaphError, type Code } from "./error.ts";
 export { Graph, Snapshot } from "./graph.ts";
 export { EdgeLabel, NodeLabel, Property, type Step } from "./graph/label.ts";
 export type { Direction } from "./graph/wire.ts";
+export { Answer } from "./query.ts";
+export { Chrono, type ChronoParts } from "./query/chrono.ts";
+export { Decimal } from "./query/decimal.ts";
+export * as types from "./query/types.ts";
+export type { Edge, Node, Path, Row, Shape, Type } from "./query/types.ts";
+export type { Parameter, Queried } from "./query/value.ts";

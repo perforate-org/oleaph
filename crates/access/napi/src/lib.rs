@@ -10,6 +10,7 @@
 //! - `frame` reads the writes a call hands over and lays out what it is
 //!   answered.
 //! - `graph` does the same for reads and changes of the graph.
+//! - `query` does so for queries and their answers.
 //! - `failure` names what went wrong by the code JavaScript tells errors
 //!   apart by.
 //! - `answers` hands them over, those ready at once together.
@@ -22,3 +23,4 @@ pub mod bridge;
 mod failure;
 mod frame;
 mod graph;
+mod query;

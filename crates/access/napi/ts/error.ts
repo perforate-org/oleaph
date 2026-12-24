@@ -25,6 +25,7 @@ export type Code =
   | "mistyped"
   | "full"
   | "unsettled"
+  | "faulted"
   | "uncertain"
   | "refused"
   | "failed";

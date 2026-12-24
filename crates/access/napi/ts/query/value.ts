@@ -1,0 +1,274 @@
+/**
+ * How the values of queries lie as bytes: as `leaph_gql`'s
+ * `Value::to_binary_bytes` lays them, a tag for the type and then the value.
+ */
+
+import { OleaphError } from "../error.ts";
+import { type Reader, Writer } from "../frame.ts";
+import { Chrono } from "./chrono.ts";
+import { Decimal } from "./decimal.ts";
+
+/**
+ * A value in the answer to a query, by its type in GQL: an integer of up to
+ * 32 bits and a float are a number, a wider integer a bigint, so that none
+ * is rounded and what a column holds does not hang on how large it is; a
+ * list is an array, and a record an object.
+ */
+export type Queried =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | Uint8Array
+  | Decimal
+  | Chrono
+  | readonly Queried[]
+  | { readonly [field: string]: Queried };
+
+/**
+ * A value to give a query as a parameter. A number is an integer if it is
+ * integral and a float otherwise, a bigint an integer of up to 256 bits, a
+ * `Date` a datetime, and an object a record of its fields.
+ */
+export type Parameter =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | Uint8Array
+  | Date
+  | Decimal
+  | Chrono
+  | readonly Parameter[]
+  | { readonly [field: string]: Parameter };
+
+/** The tag each type lies as. */
+const Tag = {
+  null: 0,
+  bool: 1,
+  int8: 2,
+  int16: 3,
+  int32: 4,
+  int64: 5,
+  int128: 6,
+  int256: 7,
+  uint8: 8,
+  uint16: 9,
+  uint32: 10,
+  uint64: 11,
+  uint128: 12,
+  uint256: 13,
+  float16: 14,
+  float32: 15,
+  float64: 16,
+  decimal: 17,
+  text: 18,
+  bytes: 19,
+  date: 20,
+  time: 21,
+  localTime: 22,
+  datetime: 23,
+  localDatetime: 24,
+  zonedDatetime: 25,
+  zonedTime: 26,
+  duration: 27,
+  list: 28,
+  record: 30,
+} as const;
+
+/** The integers a bigint may lie as, the narrower first. */
+const WIDE = [
+  { tag: Tag.int64, bits: 64, as: BigInt.asIntN },
+  { tag: Tag.uint64, bits: 64, as: BigInt.asUintN },
+  { tag: Tag.int128, bits: 128, as: BigInt.asIntN },
+  { tag: Tag.uint128, bits: 128, as: BigInt.asUintN },
+  { tag: Tag.int256, bits: 256, as: BigInt.asIntN },
+  { tag: Tag.uint256, bits: 256, as: BigInt.asUintN },
+] as const;
+
+/** Lays out `value`, after its tag. */
+export function putParameter(out: Writer, value: Parameter): Writer {
+  switch (typeof value) {
+    case "boolean":
+      return out.byte(Tag.bool).byte(value ? 1 : 0);
+    case "number":
+      return Number.isSafeInteger(value) && !Object.is(value, -0)
+        ? out.byte(Tag.int64).signed(BigInt(value))
+        : out.byte(Tag.float64).float(value);
+    case "bigint":
+      return putInteger(out, value);
+    case "string":
+      return out.byte(Tag.text).text(value);
+    case "object":
+      return value === null ? out.byte(Tag.null) : putObject(out, value);
+    default:
+      throw new TypeError(`a query takes no ${typeof value}`);
+  }
+}
+
+function putObject(out: Writer, value: Extract<Parameter, object>): Writer {
+  if (value instanceof Uint8Array) {
+    return out.byte(Tag.bytes).bytes(value);
+  }
+  if (value instanceof Date) {
+    return putChrono(out, Chrono.from(value));
+  }
+  if (value instanceof Chrono) {
+    return putChrono(out, value);
+  }
+  if (value instanceof Decimal) {
+    return putDecimal(out, value);
+  }
+  if (isList(value)) {
+    return value.reduce<Writer>(putParameter, out.byte(Tag.list).unsigned(value.length));
+  }
+  return putRecord(out, value);
+}
+
+/** Tells a list by its type as well: `Array.isArray` knows no readonly one. */
+const isList = (value: object): value is readonly Parameter[] => Array.isArray(value);
+
+/** Lays out a record of the fields of `value`. */
+export function putRecord(out: Writer, value: { readonly [field: string]: Parameter }): Writer {
+  const fields = Object.entries(value);
+  return fields.reduce(
+    (record, [name, field]) => putParameter(record.text(name), field),
+    out.byte(Tag.record).unsigned(fields.length),
+  );
+}
+
+function putInteger(out: Writer, value: bigint): Writer {
+  const fits = WIDE.find(({ bits, as }) => as(bits, value) === value);
+  if (fits === undefined) {
+    throw new RangeError(`${value} does not fit in 256 bits`);
+  }
+  out.byte(fits.tag);
+  for (let shift = 0; shift < fits.bits; shift += 64) {
+    out.signed(BigInt.asIntN(64, value >> BigInt(shift)));
+  }
+  return out;
+}
+
+/** The bit of a decimal's first 32 that says it is negative, and its scale. */
+const NEGATIVE = 2 ** 31;
+const SCALE = 2 ** 16;
+
+function putDecimal(out: Writer, { units, scale }: Decimal): Writer {
+  const magnitude = units < 0n ? -units : units;
+  out.byte(Tag.decimal).unsigned(scale * SCALE + (units < 0n ? NEGATIVE : 0));
+  return [0n, 32n, 64n].reduce(
+    (laid, shift) => laid.unsigned(Number(BigInt.asUintN(32, magnitude >> shift))),
+    out,
+  );
+}
+
+function readDecimal(read: Reader): Decimal {
+  const flags = read.unsigned();
+  const magnitude = BigInt(read.unsigned()) | (read.long() << 32n);
+  const scale = Math.floor((flags % NEGATIVE) / SCALE);
+  return new Decimal(flags >= NEGATIVE ? -magnitude : magnitude, scale);
+}
+
+function putChrono(out: Writer, { parts }: Chrono): Writer {
+  switch (parts.kind) {
+    case "date":
+      return out.byte(Tag.date).unsigned(parts.days);
+    case "time":
+      return out.byte(Tag.time).signed(parts.nanos);
+    case "local-time":
+      return out.byte(Tag.localTime).signed(parts.nanos);
+    case "datetime":
+      return out.byte(Tag.datetime).signed(parts.seconds).unsigned(parts.nanos);
+    case "local-datetime":
+      return out.byte(Tag.localDatetime).signed(parts.seconds).unsigned(parts.nanos);
+    case "zoned-datetime":
+      out.byte(Tag.zonedDatetime).signed(parts.seconds);
+      return out.unsigned(parts.nanos).unsigned(parts.offset);
+    case "zoned-time":
+      return out.byte(Tag.zonedTime).signed(parts.nanos).unsigned(parts.offset);
+    case "duration":
+      return out.byte(Tag.duration).unsigned(parts.months).signed(parts.nanos);
+  }
+}
+
+/** The value `read` is at. */
+export function readValue(read: Reader): Queried {
+  const tag = read.byte();
+  switch (tag) {
+    case Tag.null:
+      return null;
+    case Tag.bool:
+      return read.byte() !== 0;
+    case Tag.int8:
+      return read.small(1);
+    case Tag.int16:
+      return read.small(2);
+    case Tag.int32:
+      return read.small(4);
+    case Tag.int64:
+      return read.signed();
+    case Tag.int128:
+      return read.signed(128);
+    case Tag.int256:
+      return read.signed(256);
+    case Tag.uint8:
+      return read.byte();
+    case Tag.uint16:
+      return read.short();
+    case Tag.uint32:
+      return read.unsigned();
+    case Tag.uint64:
+      return read.long();
+    case Tag.uint128:
+      return read.long(128);
+    case Tag.uint256:
+      return read.long(256);
+    case Tag.float16:
+      return read.float(2);
+    case Tag.float32:
+      return read.float(4);
+    case Tag.float64:
+      return read.float(8);
+    case Tag.decimal:
+      return readDecimal(read);
+    case Tag.text:
+      return read.text();
+    case Tag.bytes:
+      return read.bytes().slice();
+    case Tag.list:
+      return Array.from({ length: read.unsigned() }, () => readValue(read));
+    case Tag.record:
+      return Object.fromEntries(
+        Array.from({ length: read.unsigned() }, () => [read.text(), readValue(read)]),
+      );
+    default:
+      return new Chrono(chronoParts(read, tag));
+  }
+}
+
+function chronoParts(read: Reader, tag: number): Chrono["parts"] {
+  switch (tag) {
+    case Tag.date:
+      return { kind: "date", days: read.small(4) };
+    case Tag.time:
+      return { kind: "time", nanos: read.long() };
+    case Tag.localTime:
+      return { kind: "local-time", nanos: read.long() };
+    case Tag.datetime:
+      return { kind: "datetime", seconds: read.signed(), nanos: read.unsigned() };
+    case Tag.localDatetime:
+      return { kind: "local-datetime", seconds: read.signed(), nanos: read.unsigned() };
+    case Tag.zonedDatetime: {
+      const [seconds, nanos] = [read.signed(), read.unsigned()];
+      return { kind: "zoned-datetime", seconds, nanos, offset: read.small(4) };
+    }
+    case Tag.zonedTime:
+      return { kind: "zoned-time", nanos: read.long(), offset: read.small(4) };
+    case Tag.duration:
+      return { kind: "duration", months: read.small(4), nanos: read.signed() };
+    default:
+      throw new OleaphError("failed", `a value of a type unknown here, ${tag}`);
+  }
+}
