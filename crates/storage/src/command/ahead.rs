@@ -288,6 +288,12 @@ impl Claim {
         })
     }
 
+    /// The call.
+    #[must_use]
+    pub const fn call(&self) -> &Call {
+        &self.call
+    }
+
     /// The keys of all the shards it touched.
     fn keys(&self) -> Spans {
         let mut all = Spans::default();

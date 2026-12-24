@@ -13,8 +13,8 @@ use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
-    Command, Deadline, Decision, Fielded, FieldedState, KvState, NamespaceId, Noted, OutcallId,
-    Outcome, PartDigest, Request, TxnId, Version,
+    Abort, Command, Deadline, Decision, Fielded, FieldedState, KvState, NamespaceId, Noted,
+    OutcallId, Outcalled, Outcome, PartDigest, Request, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};

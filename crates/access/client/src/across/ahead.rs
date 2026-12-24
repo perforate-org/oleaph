@@ -5,8 +5,8 @@
 use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{
-    Abort, Access, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout,
-    Settling, Spans, Version,
+    Abort, Access, Ahead, Cause, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary,
+    Scout, Settling, Spans, Version,
 };
 
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
@@ -139,6 +139,14 @@ async fn claim<S: Shards>(
     let Some(claim) = Claim::new(call, ran, read, shards) else {
         return Ending::Out(Transacted::Rejected);
     };
+    // The shard that awaits an answer alone knows it: the others prepare a
+    // part of its handler's call once shown that one did.
+    let first = matches!(claim.call().cause(), Some(Cause::Answer(_))).then(|| claim.call().home());
+    let first = first.and_then(|home| {
+        let mut touched = touched.iter();
+        let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
+        Some(*id)
+    });
     let prepares = touched
         .into_iter()
         .enumerate()
@@ -148,9 +156,10 @@ async fn claim<S: Shards>(
             Some((id, part.shard, command.into_command()))
         })
         .collect::<Option<Vec<Outgoing>>>();
-    match prepares {
-        Some(prepares) => coordinator.carry_out(plan, prepares).await,
-        None => Ending::Out(Transacted::Rejected),
+    match (prepares, first) {
+        (Some(prepares), Some(first)) => coordinator.carry_out_after(plan, first, prepares).await,
+        (Some(prepares), None) => coordinator.carry_out(plan, prepares).await,
+        (None, _) => Ending::Out(Transacted::Rejected),
     }
 }
 

@@ -37,7 +37,9 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
-use oleaph_storage::{Ahead, Cause, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Stage, Standing, TxnId};
+use oleaph_storage::{
+    Ahead, Cause, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Stage, Standing, TxnId,
+};
 
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Vouched};

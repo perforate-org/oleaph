@@ -47,8 +47,8 @@ use crate::committee::{ChangeCertificate, Vouchers};
 use crate::order::{IngressId, Order};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
-    Claim as Shown, Depot, Disallowed, Haul, Helping, Ledger, Letter, Listed, Lookup, Posted,
-    Proof, Settled, Terms, Turn, Unlisted, Written, moment, start,
+    Claim as Shown, Depot, Disallowed, Handler, Haul, Helping, Ledger, Letter, Listed, Lookup,
+    Posted, Proof, Settled, Terms, Turn, Unlisted, Written, moment, start,
 };
 use crate::view::{Epoch, Time};
 
@@ -374,8 +374,7 @@ impl Member {
 
     /// The handlers of the shard's apps it is to run across shards.
     pub(super) fn handlers(&self) -> Vec<Handler> {
-        self.ledger
-            .handlers(self.node(), self.vouchers.committee())
+        self.ledger.handlers(self.node(), self.vouchers.committee())
     }
 
     /// Whether the shard would take `carried` now, a proof from another.

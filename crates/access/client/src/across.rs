@@ -44,7 +44,7 @@ use oleaph_storage::{
 };
 
 use self::ahead::too_many;
-use self::resolve::{decide, decision, proving, resolve_expired};
+use self::resolve::{decide, decision, grounded, proving, resolve_expired};
 use crate::remote::{Call, Reply, bounds};
 use crate::shards::{Error, Shards};
 
@@ -190,6 +190,12 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     /// deadline passed is resolved, for a later transaction to pass.
     async fn prepare(self, shard: &Shard, prepare: Command) -> Prepared {
         let reply = self.shards.call(shard.id(), Call::Propose(prepare)).await;
+        self.answered(shard, reply).await
+    }
+
+    /// What `reply` of `shard`'s leader to a prepare says. A lock in the way
+    /// whose deadline passed is resolved.
+    async fn answered(self, shard: &Shard, reply: Option<Reply>) -> Prepared {
         match prepared(reply) {
             Prepared::Aborted(abort) => {
                 let _resolved: bool = resolve_expired(self.shards, shard, &abort).await;
@@ -212,16 +218,46 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     /// Commits `plan` in two phases: sends each of `prepares`, then decides
     /// it at the primary, and tells the other shards.
     async fn carry_out(self, plan: Plan, prepares: Vec<Outgoing>) -> Ending {
-        let assurance = self.shards.assurance(plan.primary.namespace());
-        let (id, primary_key, deadline) = plan.txn();
-        let answers = join_all(
+        let answers = self.prepare_all(prepares).await;
+        self.conclude(plan, answers).await
+    }
+
+    /// As [`Coordinator::carry_out`], but has the shard `first` prepare
+    /// before the others, which are shown that it did.
+    async fn carry_out_after(self, plan: Plan, first: ShardId, prepares: Vec<Outgoing>) -> Ending {
+        let (leads, follow): (Vec<_>, Vec<_>) = prepares
+            .into_iter()
+            .partition(|(shard, ..)| *shard == first);
+        let mut answers = self.prepare_all(leads).await;
+        let is_held = |(_, answer): &(ShardId, Prepared)| matches!(answer, Prepared::Locked(_));
+        if answers.iter().all(is_held) {
+            let shown = follow.into_iter().map(|(shard, held, prepare)| async move {
+                let told = (shard, prepare, &[first][..]);
+                let reply = grounded(self.shards, told, (plan.id, Progress::Prepared)).await;
+                (shard, self.answered(&held, reply).await)
+            });
+            answers.extend(join_all(shown).await);
+        }
+        self.conclude(plan, answers).await
+    }
+
+    /// What each of `prepares`, sent at once, came to.
+    async fn prepare_all(self, prepares: Vec<Outgoing>) -> Vec<(ShardId, Prepared)> {
+        join_all(
             prepares
                 .into_iter()
                 .map(|(shard, held, prepare)| async move {
                     (shard, self.prepare(&held, prepare).await)
                 }),
         )
-        .await;
+        .await
+    }
+
+    /// Decides `plan`, whose shards answered `answers` to its prepares, at
+    /// the primary, and tells the other shards.
+    async fn conclude(self, plan: Plan, answers: Vec<(ShardId, Prepared)>) -> Ending {
+        let assurance = self.shards.assurance(plan.primary.namespace());
+        let (id, primary_key, deadline) = plan.txn();
         let others: Vec<ShardId> = answers
             .iter()
             .filter(|(shard, prepared)| *shard != plan.shard && prepared.may_hold())

@@ -35,9 +35,9 @@ use crate::dag::{Certificate, Given, Message, Round, Standing, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
-    Amendment, AmendmentCertificate, Carried, Certified, Claim, Disallowed, Grounds, LIFETIME,
-    Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms, Turn, Unlisted, given,
-    statement,
+    Amendment, AmendmentCertificate, Carried, Certified, Claim, Disallowed, Grounds, Handler,
+    LIFETIME, Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms, Turn,
+    Unlisted, given, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};

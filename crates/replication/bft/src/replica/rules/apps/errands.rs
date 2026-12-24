@@ -123,10 +123,7 @@ impl Errands {
     ///
     /// When this member failed.
     pub(crate) fn run(self, ledger: &mut impl Runs) -> Result<(), Fault> {
-        let ran = self
-            .0
-            .into_iter()
-            .try_for_each(|errand| errand.run(ledger));
+        let ran = self.0.into_iter().try_for_each(|errand| errand.run(ledger));
         Undone::apart(ran).map(|_spent| ())
     }
 }
@@ -144,9 +141,7 @@ impl Errand {
             Self::Drop(outcalled) => ledger.write(Command::Outcalled(outcalled)).map(drop),
             Self::Deliver(id, call) => {
                 let applied = ledger.write(Command::Call(*call))?;
-                replied(applied).map_or(Ok(()), |reply| {
-                    ledger.tell(Outcalled::replied(id, reply))
-                })
+                replied(applied).map_or(Ok(()), |reply| ledger.tell(Outcalled::replied(id, reply)))
             }
         }
     }

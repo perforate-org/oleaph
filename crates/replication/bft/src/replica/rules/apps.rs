@@ -8,8 +8,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, FieldedState, MessageId, OutcallId, Outcalled, Published, Request,
-    Unhanded, Way,
+    Abort, AppName, Call, Command, Deadline, FieldedState, MessageId, OutcallId, Outcalled,
+    Published, Request, Unhanded, Way,
 };
 
 use super::Disallowed;

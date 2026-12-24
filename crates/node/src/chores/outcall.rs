@@ -19,7 +19,9 @@
 //! A BFT shard has no leader its members would take the word of. Its
 //! members fire its timers and deliver its messages themselves, several
 //! send each request, and one after another carries a message for keys of
-//! another shard there, and the reply back, each with its shard's proof.
+//! another shard there, and the reply back, each with its shard's proof. A
+//! handler whose keys lie on several shards one after another runs across
+//! them, with the answer the members agreed on.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -104,8 +106,8 @@ impl Sending {
     }
 
     /// Starts sending each request the apps of the BFT shards of
-    /// `committees` await an answer to, and carrying each message they
-    /// sent to another shard, if it is this node's turn to and it is not
+    /// `committees` await an answer to, carrying each message they sent to
+    /// another shard, and running each handler that lies on several, if it is this node's turn to and it is not
     /// at it yet.
     pub fn share(&mut self, committees: &Committees) {
         let now = Deadline::of(SystemTime::now());
@@ -114,8 +116,13 @@ impl Sending {
             let requests = requests.map(|(id, request, turn)| (id, turn, Asked::Web(request)));
             let letters = replica.letters().into_iter();
             let letters = letters.map(|letter| (letter.id(), letter.turn(), Asked::App(letter)));
+            let handlers = replica.handlers().into_iter().map(|handler| {
+                let (id, turn) = (handler.id(), handler.turn());
+                (id, turn, Asked::Handler(handler.into_call()))
+            });
             requests
                 .chain(letters)
+                .chain(handlers)
                 .map(move |(id, turn, asked)| (*shard, replica, id, turn, asked))
         });
         let mut awaited = BTreeSet::new();
@@ -181,6 +188,8 @@ enum Asked {
     Web(Request),
     /// Carries a message to another shard.
     App(Letter),
+    /// Runs the handler of an answer across shards.
+    Handler(Call),
 }
 
 impl Asked {
@@ -195,6 +204,9 @@ impl Asked {
         match self {
             Self::Web(request) => shared::fetch(sender, replica, id, request).await,
             Self::App(letter) => shared::carry(&client, &replica, &letter).await,
+            Self::Handler(call) => {
+                shared::run(&client, replica.shard().namespace(), &call).await;
+            }
         }
     }
 }

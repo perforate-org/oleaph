@@ -35,6 +35,7 @@ use oleaph_storage::{
     Replied, Span, Unanswered,
 };
 
+use super::answers::whole;
 use super::{Turn, answers};
 use crate::committee::Committee;
 use crate::replica::certified::Certified;
@@ -220,10 +221,7 @@ struct Came {
 impl Came {
     /// The content of its leaf, and its chunk in a checkpoint.
     fn content(&self) -> Vec<u8> {
-        let mut content = Vec::new();
-        // A reply that did not encode could not have been given.
-        let _encoded = self.to.encode(&mut content);
-        content
+        whole(&self.to)
     }
 }
 

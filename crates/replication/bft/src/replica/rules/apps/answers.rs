@@ -59,6 +59,14 @@ pub(crate) fn given(outcalled: &Outcalled) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// `outcalled` as it encodes, for a chunk of its own.
+pub(super) fn whole(outcalled: &Outcalled) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    // One that did not encode could not have been given.
+    let _encoded = outcalled.encode(&mut bytes);
+    bytes
+}
+
 /// The requests to the web the apps of `kv` await answers to.
 pub(super) fn requests(kv: &FieldedState) -> impl Iterator<Item = (OutcallId, Request)> + '_ {
     kv.outbox().filter_map(

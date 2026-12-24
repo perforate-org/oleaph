@@ -29,8 +29,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_storage::{Call, Cause, Deadline, FieldedState, OutcallId, Outcalled};
 
-use super::answers::{self, Turn};
-use super::content;
+use super::answers::{self, Turn, whole};
 use crate::committee::Committee;
 use crate::replica::pieces::{Handed, Piece};
 use crate::wire::{put_count, read_count};
@@ -140,14 +139,21 @@ impl Handlers {
         (kv, now): (&FieldedState, Deadline),
         (member, committee): (NodeId, &Committee),
     ) -> Vec<Handler> {
-        let trying = self.0.iter().filter(|(_, owed)| !owed.until.has_passed(now));
+        let trying = self
+            .0
+            .iter()
+            .filter(|(_, owed)| !owed.until.has_passed(now));
         let turns = trying.filter_map(|(id, owed)| {
             let turn = match answers::place(*id, member, committee)? {
                 0 => Turn::Now,
                 _ => Turn::Later,
             };
             let call = handing(kv, &owed.outcalled)?;
-            Some(Handler { id: *id, call, turn })
+            Some(Handler {
+                id: *id,
+                call,
+                turn,
+            })
         });
         turns.collect()
     }
@@ -165,7 +171,7 @@ impl Handlers {
         }
         let owed = self.0.values_mut();
         Ok(owed
-            .map(|owed| owed.handed.cut(|| content(&owed.outcalled)))
+            .map(|owed| owed.handed.cut(|| whole(&owed.outcalled)))
             .collect())
     }
 
