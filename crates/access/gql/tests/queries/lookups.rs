@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
-use oleaph_gql::{Answer, Mark, Sharing, Value, fill, fill_edges, numbered_edges};
+use oleaph_gql::{Answer, Mark, Parsed, Query, Sharing, Value, fill, fill_edges, numbered_edges};
 
 use crate::graph::{Failed, Held};
 use crate::written::people;
@@ -364,6 +364,17 @@ fn an_index_is_not_gone_by_where_the_graph_says_another_thing() {
         assert_eq!(names(&ask(&held, text, &bob()).unwrap()), "Bob");
         assert_eq!([held.looks(), held.scans()], [0, 1], "it is being built");
     }
+}
+
+#[test]
+fn a_query_says_the_newest_mark_that_it_met() {
+    let held = indexed().ready();
+    let newer = held.catalog().mark();
+    let text = "MATCH (a:Person) RETURN a.name";
+    let query = Query::new(&Parsed::of(text).unwrap(), held.catalog(), &BTreeMap::new());
+    let query = query.unwrap();
+    let found = query.run(&held).now_or_never().unwrap().unwrap();
+    assert_eq!(found.mark(), Some(newer));
 }
 
 #[test]

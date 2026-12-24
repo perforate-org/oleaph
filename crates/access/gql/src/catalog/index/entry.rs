@@ -410,14 +410,16 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_is_no_longer_for_a_longer_text() {
+    fn an_entry_has_all_of_a_text_of_253_bytes_and_as_much_of_any_longer_one() {
         let (indexes, _) = indexed(Sharing::Many);
-        let [long, longer] = [400, 4000].map(|length| {
+        let lengths = [252, 253, 254, 4000].map(|length| {
             let text = Value::Text("x".repeat(length));
-            entry(&indexes, vertex(1), &text).0
+            entry(&indexes, vertex(1), &text).0.len()
         });
-        assert_eq!(long.len(), longer.len());
-        assert_ne!(long, longer);
+        let [short, whole, cut, longer] = lengths;
+        assert_eq!(whole, short + 1);
+        assert_eq!(cut, whole + 32, "a hash is added");
+        assert_eq!(longer, cut);
     }
 
     #[test]
