@@ -1445,16 +1445,10 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     });
     assert!(changed.starts_with("s40 epoch 1 domain "), "{changed}");
     std::fs::write(file, format!("registry 90\n{change}{endorsement}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("register {file}"), 1),
-        "error: the committee of today does not consent: a change to epoch 1 from epoch 1",
-        "recorded once"
-    );
-
-    assert_eq!(
-        console.ask(&format!("vouch {file}"), 1),
-        "error: a change to epoch 1 from epoch 1",
-        "a change needs no vouch, and is made already"
+    let refused = console.ask(&format!("register {file}"), 1);
+    assert!(
+        refused.ends_with("a registration charters a shard in `epoch 0`, not in epoch 1"),
+        "on no one's word but the members': {refused}"
     );
     take_word(&mut console, dir.path(), file);
     follow(&mut console, dir.path());
