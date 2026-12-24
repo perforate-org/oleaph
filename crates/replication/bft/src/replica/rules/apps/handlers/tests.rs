@@ -1,22 +1,22 @@
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, NamespaceId, OutcallId,
-    Outcalled, Outcome, Primary, Scout, Stamp, TxnId, Version,
+    Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, MessageId, NamespaceId,
+    OutcallId, Outcalled, Outcome, Primary, Scout, Stamp, TxnId, Version,
 };
 
-use super::{Handler, Handlers, TRIES};
-use crate::fixture::{Tick, committee, vouchers};
-use crate::order::Order;
-use crate::replica::certified::Certified;
+use super::{Due, Handler, Handlers, TRIES};
+use crate::fixture::{Tick, caller, committee, ingress, vouchers};
+use crate::order::{Order, SignedIngress};
+use crate::replica::certified::{Certified, Claim as Shown};
 use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::listing::Parted;
-use crate::replica::rules::apps::Turn;
+use crate::replica::rules::apps::{Carried, Turn};
 use crate::replica::rules::fixture::{
     apply, controlling, proving, shop, side, sided, signed_for, vouched,
 };
-use crate::replica::rules::grounds::{Grounds, Ungrounded};
-use crate::replica::terms::Terms;
+use crate::replica::rules::grounds::{self, Grounds, Ungrounded};
+use crate::replica::terms::{Taking, Terms};
 use crate::view::Time;
 
 /// Where shard 2 starts: past the first of the keys the app's handler
@@ -238,7 +238,9 @@ fn members_take_turns_to_run_a_handler() {
 #[test]
 fn a_handler_no_member_could_run_for_an_hour_is_dropped() {
     let [mut here, _] = due();
-    let id = handler(&here).id();
+    let Due::Answer(id) = handler(&here).due() else {
+        panic!("an answer");
+    };
     let sent: Vec<_> = here.kv().outbox().map(|(sent, _)| sent).collect();
     assert_eq!(sent, [id]);
     assert_eq!(
@@ -278,14 +280,255 @@ fn a_shard_that_proves_nothing_drops_a_handler_it_cannot_run() {
     assert_eq!(here.kv().outbox().count(), 0);
 }
 
+/// How long a message may wait: an hour.
+const LIFE: u64 = 3_600_000;
+
+/// Has the app on shard `id` send `hear` a message as `arg` says, in a call
+/// that declares `prefix`, whose keys that shard holds.
+fn sends(ledger: &mut Ledger, (id, prefix): (u64, &str), nonce: u8, arg: &str) {
+    let args = vec![arg.as_bytes().to_vec()];
+    let call = Call::app(shop(), b"tell".to_vec(), vec![prefix.into()], args);
+    let settled = tells(ledger, id, &Command::Call(call), &[], nonce);
+    let called = matches!(
+        &settled,
+        Settled::Applied(Applied::Data(Outcome::Called { .. }))
+    );
+    assert!(called, "{settled:?}");
+}
+
+/// Brings `ledger` what shard `id` shows.
+fn carries(ledger: &mut Ledger, carried: &Carried) -> Settled {
+    let settled = apply(ledger, Order::Carry(carried.encode().unwrap()).encode());
+    assert_eq!(ledger.attested(), ledger.afresh());
+    settled
+}
+
+/// The only letter of `ledger`, of shard 2, with the proof that it was sent.
+fn letter(ledger: &Ledger) -> (MessageId, Carried) {
+    let letters = ledger.letters(NodeId::new(1), &committee());
+    let [letter] = letters.as_slice() else {
+        panic!("{letters:?}");
+    };
+    let proof = ledger.prove(&Shown::Sent(letter.id())).unwrap();
+    let carried = Carried::Sent(letter.id(), vouched(ledger, 2, proof));
+    (letter.message(), carried)
+}
+
+/// Both shards, of which the second sent the first a message for keys on
+/// both, as `arg` says, and brought it: with which message.
+fn brought(arg: &str) -> ([Ledger; 2], MessageId, Carried) {
+    let [mut here, mut there] = [1, 2].map(|id| sided(HALF, id, proving()));
+    sends(&mut there, (2, "said"), 2, arg);
+    let (id, message) = letter(&there);
+    assert_eq!(carries(&mut here, &message), Settled::Carried);
+    ([here, there], id, message)
+}
+
+/// What `ledger`, of shard 1, shows that message `id` came to, if it does.
+fn taken(ledger: &Ledger, id: MessageId) -> Option<(String, Carried)> {
+    let certified = vouched(ledger, 1, ledger.prove(&Shown::Taken(id)).unwrap());
+    let terms = proving();
+    let Taking::Proven(peers) = terms.taking(NamespaceId::DEFAULT) else {
+        panic!("proven");
+    };
+    let shown = grounds::open(peers, &certified).map(|open| open.taken(id));
+    let Some(Ok(came)) = shown else {
+        panic!("{shown:?}");
+    };
+    came.map(|came| (format!("{came:?}"), Carried::Taken(id, certified)))
+}
+
+/// Decides the transaction, prepared on both shards, at `past`.
+fn commits([here, there]: [&mut Ledger; 2], past: u64, nonce: u8) {
+    let decide = |decision| Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
+    let commit = decide(Decision::Commit(Deadline::new(past)));
+    let others = [standing(there, 2)];
+    let at = decided(&tells(here, 1, &commit, &others, nonce));
+    let told = decide(Decision::Committed(at.moment()));
+    let decision = [standing(here, 1)];
+    let _at = decided(&tells(there, 2, &told, &decision, nonce));
+}
+
+#[test]
+fn a_message_runs_across_shards_and_its_sender_is_shown_the_reply() {
+    let ([mut here, mut there], id, message) = brought("shop 5 count said");
+    assert!(taken(&here, id).is_none(), "did not run yet");
+    let handler = handler(&here);
+    assert_eq!(handler.due(), Due::Message(id));
+    assert_eq!(carries(&mut here, &message), Settled::Carried, "again");
+    assert_eq!(handlers(&here).len(), 1);
+
+    let [first, second] = parts(&handler.into_call(), 0);
+    let unheard = Settled::Ungrounded(Ungrounded::Unheard);
+    assert_eq!(tells(&mut there, 2, &second, &[], 3), unheard);
+    prepares(&mut here, (1, &first), &[], 2);
+    let shown = [standing(&here, 1)];
+    prepares(&mut there, (2, &second), &shown, 4);
+    commits([&mut here, &mut there], 1, 5);
+
+    assert_eq!(handlers(&here), []);
+    let (came, reply) = taken(&here, id).unwrap();
+    assert!(came.contains("Replied"), "{came}");
+    assert_eq!(carries(&mut there, &reply), Settled::Carried);
+    assert_eq!(there.kv().outbox().count(), 0);
+    // Brought again, it is known, and does not run again.
+    assert_eq!(carries(&mut here, &message), Settled::Carried);
+    assert_eq!(handlers(&here), []);
+    let again = tells(&mut here, 1, &first, &[], 7);
+    assert!(!is_prepared(&again), "{again:?}");
+}
+
+#[test]
+fn a_shard_prepares_only_the_very_message_it_was_brought() {
+    let ([mut here, _], _, _) = brought("shop 5 count said");
+    let call = handler(&here).into_call();
+    let delivery = call.delivery().unwrap();
+    let prefixes = vec![b"count".to_vec(), b"said".to_vec()];
+    let args = vec![b"6".to_vec()];
+    let other = Call::app(shop(), b"hear".to_vec(), prefixes, args).delivering(delivery);
+    let refused = tells(&mut here, 1, &parts(&other, 0)[0], &[], 2);
+    assert!(matches!(refused, Settled::Disallowed(_)), "{refused:?}");
+}
+
+#[test]
+fn an_app_s_message_to_its_own_shard_and_another_runs_across_them() {
+    let [mut here, mut there] = [1, 2].map(|id| sided(HALF, id, proving()));
+    sends(&mut here, (1, "count"), 2, "shop 5 count said");
+    assert_eq!(here.letters(NodeId::new(1), &committee()), []);
+    let handler = handler(&here);
+    let Due::Message(id) = handler.due() else {
+        panic!("{handler:?}");
+    };
+    let [first, second] = parts(&handler.into_call(), 0);
+    prepares(&mut here, (1, &first), &[], 3);
+    let shown = [standing(&here, 1)];
+    prepares(&mut there, (2, &second), &shown, 2);
+    commits([&mut here, &mut there], 1, 4);
+    assert_eq!(handlers(&here), []);
+    assert_eq!(here.kv().outbox().count(), 0, "the reply was handed on");
+    assert!(taken(&here, id).is_none(), "no other shard asks");
+}
+
+/// The keys the message is for lie on one shard, and what it asks for is
+/// handled on another.
+#[test]
+fn a_message_that_turns_out_to_reach_another_shard_runs_across_them() {
+    let ([here, _], id, _) = brought("shop far count");
+    assert!(taken(&here, id).is_none(), "not refused");
+    assert_eq!(handler(&here).due(), Due::Message(id));
+}
+
+#[test]
+fn a_message_no_member_could_run_in_time_came_too_late() {
+    let ([mut here, _], id, message) = brought("shop 5 count said");
+    let until = handler(&here).into_call().delivery().unwrap().until();
+    let late = until.millis().checked_add(1).unwrap();
+    assert!(late > LIFE);
+    assert_eq!(here.errand(&committee()), Some(Deadline::new(late)));
+    empty(&mut here, until.millis());
+    assert_eq!(handlers(&here).len(), 1, "until just then");
+    empty(&mut here, late);
+    assert_eq!(handlers(&here), []);
+    assert_eq!(here.attested(), here.afresh());
+    let (came, _) = taken(&here, id).unwrap();
+    assert!(came.contains("Expired"), "{came}");
+    assert_eq!(carries(&mut here, &message), Settled::Carried);
+    assert_eq!(handlers(&here), []);
+}
+
+/// Its sender is not told that it came too late while a part prepared in
+/// time takes it.
+#[test]
+fn a_message_prepared_in_time_is_not_late_until_it_is_decided() {
+    for commit in [true, false] {
+        let ([mut here, mut there], id, _) = brought("shop 5 count said");
+        let call = handler(&here).into_call();
+        let [first, second] = parts(&call, 0);
+        prepares(&mut here, (1, &first), &[], 2);
+        assert_eq!(here.errand(&committee()), None, "nothing to wake for");
+        let shown = [standing(&here, 1)];
+        prepares(&mut there, (2, &second), &shown, 3);
+        let late = call.delivery().unwrap().until().millis();
+        let late = late.checked_add(1).unwrap();
+        empty(&mut here, late);
+        assert!(taken(&here, id).is_none());
+        assert_eq!(handlers(&here).len(), 1, "for a member to resolve");
+        // Signed as late as it comes.
+        let decision = if commit {
+            Decision::Commit(Deadline::new(late))
+        } else {
+            Decision::Abort
+        };
+        let decide = Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
+        let payload = decide.encode().unwrap().payload().to_vec();
+        let expiry = late.saturating_mul(1_000_000).saturating_add(100);
+        let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(expiry, 4, payload));
+        let grounds = Grounds::new(vec![standing(&there, 2)]).unwrap();
+        let time = Time::new(late.saturating_mul(1_000_000));
+        let order = grounds.order(signed).unwrap().encode();
+        let settled = here.apply(&Tick::at(time, vec![order]), &vouchers());
+        assert_eq!(here.attested(), here.afresh());
+        let (came, _) = taken(&here, id).unwrap_or_else(|| panic!("{settled:?}"));
+        assert_eq!(came.contains("Replied"), commit, "{came}");
+        assert_eq!(came.contains("Expired"), !commit, "{came}");
+    }
+}
+
+#[test]
+fn a_message_for_no_app_there_is_refused_at_once() {
+    let ([here, _], id, _) = brought("cart 5 count said");
+    assert_eq!(handlers(&here), []);
+    let (came, _) = taken(&here, id).unwrap();
+    assert!(came.contains("Refused"), "{came}");
+}
+
+#[test]
+fn a_shard_that_proves_nothing_refuses_a_message_for_several() {
+    let mut here = sided(HALF, 1, Terms::first());
+    sends(&mut here, (1, "count"), 2, "shop 5 count said");
+    assert_eq!(handlers(&here), []);
+    assert_eq!(here.kv().outbox().count(), 0);
+}
+
+#[test]
+fn a_ledger_resumes_and_splits_with_the_messages_it_was_brought() {
+    let ([mut here, _], id, _) = brought("shop 5 count said");
+    sets(&mut here, 2);
+    let resumed = Ledger::new(ShardState::default())
+        .resume(here.encoded().stored(here.height()))
+        .unwrap();
+    assert_eq!(resumed.attested(), here.attested());
+    assert_eq!(handlers(&resumed), handlers(&here));
+    assert_eq!(handlers(&resumed).len(), 2);
+    let mut kept = here.apps().split_off().handlers;
+    kept.clear_but((here.shard(), here.kv()));
+    assert!(kept.until(Due::Message(id)).is_some());
+    // The other half takes only those whose first key it holds.
+    kept.clear_but((&side(HALF, 2), here.kv()));
+    assert!(kept.until(Due::Message(id)).is_none());
+}
+
+#[test]
+fn members_take_turns_to_run_a_message() {
+    let ([here, _], _, _) = brought("shop 5 count said");
+    let first = (1..=4).filter(|node| {
+        let handlers = here.handlers(NodeId::new(*node), &committee());
+        handlers.first().map(Handler::turn) == Some(Turn::Now)
+    });
+    assert_eq!(first.count(), 1, "one goes first");
+}
+
 #[test]
 fn a_handler_whose_answer_no_app_awaits_is_owed_nothing() {
     let [here, there] = due();
+    let Due::Answer(id) = handler(&here).due() else {
+        panic!("a timer's");
+    };
     let mut owed = Handlers::new();
-    owed.owe(Outcalled::fired(handler(&here).id()), Deadline::new(0));
+    owed.owe(Outcalled::fired(id), Deadline::new(0));
     let kept = owed.clone();
-    owed.clear_but(here.kv());
+    owed.clear_but((here.shard(), here.kv()));
     assert_eq!(owed, kept);
-    owed.clear_but(there.kv());
+    owed.clear_but((here.shard(), there.kv()));
     assert_eq!(owed, Handlers::new());
 }

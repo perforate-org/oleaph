@@ -90,11 +90,16 @@ pub enum Turn {
 /// How many of `committee` go before `member` with the outcall `id`: each
 /// has others go first, so that none does more than its share.
 pub(super) fn place(id: OutcallId, member: NodeId, committee: &Committee) -> Option<usize> {
-    let size = committee.members().count();
     let (at, _) = id.parts();
-    let first = usize::try_from(at.get())
-        .unwrap_or_default()
-        .checked_rem(size)?;
+    place_from(at.get(), member, committee)
+}
+
+/// How many of `committee` go before `member`, when the one that `first`
+/// falls on goes first.
+pub(super) fn place_from(first: u64, member: NodeId, committee: &Committee) -> Option<usize> {
+    let size = committee.members().count();
+    let first = usize::try_from(first).unwrap_or_default();
+    let first = first.checked_rem(size)?;
     committee
         .members()
         .skip(first)

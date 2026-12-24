@@ -7,7 +7,7 @@
 //! answered, they know from the [`Answers`] the heights hold. A message
 //! for keys of another shard is carried there, and its reply back, with
 //! proofs ([`letters`](super::letters)). What a handler that lies on several
-//! shards is owed, one member after another runs it with
+//! shards is owed, an answer or a message, one member after another runs it with
 //! ([`handlers`](super::handlers)).
 
 use crate::rejection::{Fault, Undone};
@@ -19,7 +19,7 @@ use oleaph_storage::{
 };
 
 use super::answers::{self, Answers};
-use super::handlers::Handlers;
+use super::handlers::{Due, Handlers};
 use super::letters::{is_away, replied};
 use crate::committee::Committee;
 use crate::replica::terms::Terms;
@@ -47,16 +47,25 @@ pub(super) fn due(
 ) -> Errands {
     let refused = |id| Errand::Tell(Outcalled::replied(id, Err(Unanswered::Refused)));
     let due = kv.outbox().filter_map(|(id, sent)| {
-        if let Some(until) = handlers.until(id) {
+        if let Some(until) = handlers.until(Due::Answer(id)) {
             let passed = until.has_passed(now).then(|| handlers.answer(id));
             return passed.flatten().cloned().map(Errand::Drop);
         }
         Some(match sent.outcall().sending(now)? {
             Recipient::Later(_) => Errand::Tell(Outcalled::fired(id)),
             Recipient::App(message) => match Call::delivered(&message) {
-                Some(call) if call.fits(shard.keys()) => Errand::Deliver(id, Box::new(call)),
                 Some(call) if is_away(&call, (shard, terms)) => return None,
-                Some(_) | None => refused(id),
+                Some(call) => {
+                    let delivery = call.delivery()?;
+                    if let Some(outcome) = kv.became(delivery, now) {
+                        Errand::Tell(Outcalled::replied(id, replied(Applied::Data(outcome))?))
+                    } else if handlers.until(Due::Message(delivery.id())).is_some() {
+                        return None;
+                    } else {
+                        Errand::Deliver(id, Box::new(call))
+                    }
+                }
+                None => refused(id),
             },
             Recipient::Web(_) => Errand::Tell(answers.verdict(id, committee, now)?),
             _ => refused(id),
@@ -73,13 +82,20 @@ pub(super) fn next(
     (answers, handlers, committee): (&Answers, &Handlers, &Committee),
 ) -> Option<Deadline> {
     let awaited: BTreeSet<OutcallId> = answers::requests(kv).map(|(id, _)| id).collect();
-    kv.outbox()
+    // One it keeps for members to run is no errand but once it lapses.
+    let is_theirs = |call: &Call| {
+        let id = call.delivery().map(|delivery| Due::Message(delivery.id()));
+        id.is_some_and(|due| handlers.until(due).is_some())
+    };
+    let asked = kv
+        .outbox()
         .filter_map(|(id, sent)| {
             let carried = sent.outcall().message().and_then(Call::delivered);
-            let until = handlers.until(id);
+            let until = handlers.until(Due::Answer(id));
             if until.is_some() {
                 until.map(|until| Deadline::new(until.millis().saturating_add(1)))
-            } else if carried.is_some_and(|call| is_away(&call, (shard, terms))) {
+            } else if carried.is_some_and(|call| is_away(&call, (shard, terms)) || is_theirs(&call))
+            {
                 None
             } else if awaited.contains(&id) {
                 answers.decided(id, committee)
@@ -87,7 +103,8 @@ pub(super) fn next(
                 Some(sent.outcall().due().unwrap_or(Deadline::new(0)))
             }
         })
-        .min()
+        .min();
+    asked.into_iter().chain(handlers.lapse(kv)).min()
 }
 
 /// What a shard's members can do now of what its apps asked for, in the
@@ -111,6 +128,14 @@ pub(crate) trait Runs {
     ///
     /// As [`Runs::carry_out`].
     fn hand(&mut self, outcalled: Outcalled) -> Result<(), Undone<Spent>>;
+
+    /// Makes `call`, which delivers the message an app of its own sent as
+    /// `id`, and hands on the reply, if there is one yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runs::carry_out`].
+    fn deliver(&mut self, id: OutcallId, call: Box<Call>) -> Result<(), Undone<Spent>>;
 }
 
 impl Errands {
@@ -140,10 +165,7 @@ impl Errand {
         match self {
             Self::Tell(outcalled) => ledger.hand(outcalled),
             Self::Drop(outcalled) => ledger.carry_out(Command::Outcalled(outcalled)).map(drop),
-            Self::Deliver(id, call) => {
-                let applied = ledger.carry_out(Command::Call(*call))?;
-                replied(applied).map_or(Ok(()), |reply| ledger.hand(Outcalled::replied(id, reply)))
-            }
+            Self::Deliver(id, call) => ledger.deliver(id, call),
         }
     }
 }

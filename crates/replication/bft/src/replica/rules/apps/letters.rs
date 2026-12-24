@@ -9,7 +9,9 @@
 //! 2. That shard runs the call the message makes, once, and keeps what it
 //!    came to, with a leaf of its own too, until an hour after the message
 //!    may be delivered no longer. A proof of that leaf is what the first
-//!    shard takes the reply on, and hands it to the app.
+//!    shard takes the reply on, and hands it to the app. A call that reaches
+//!    keys or vertices of other shards too, its members run across them
+//!    ([`handlers`](super::handlers)).
 //!
 //! Anyone may carry the proofs, as often as they like: the members of the
 //! first shard's committee take turns, so that one that does not is
@@ -155,6 +157,18 @@ pub(super) fn is_away(call: &Call, (here, terms): (&Shard, &Terms)) -> bool {
     proven && !here.keys().contains(&call.home())
 }
 
+/// The outcall that message `id` was sent as, if an app of `kv` sent it and
+/// awaits the reply.
+pub(super) fn awaiting(kv: &FieldedState, id: MessageId) -> Option<OutcallId> {
+    let mut outbox = kv.outbox();
+    let sent = outbox.find(|(_, sent)| {
+        let call = sent.outcall().message().and_then(Call::delivered);
+        let delivery = call.and_then(|call| call.delivery());
+        delivery.is_some_and(|delivery| delivery.id() == id)
+    });
+    sent.map(|(sent, _)| sent)
+}
+
 /// The messages the apps of `kv` sent from `here`, on `terms`, to keys of
 /// other shards, for `member` of `committee` to carry.
 pub(super) fn letters(
@@ -181,10 +195,8 @@ pub(super) fn letters(
 /// What a proof brought a shard.
 #[derive(Debug)]
 pub(crate) enum Brought {
-    /// A message, which makes this call.
-    Message(Incoming, Box<Call>),
-    /// A message for more keys than the shard's own, which no shard runs.
-    Stray(Incoming),
+    /// A message sent as this outcall, which makes this call.
+    Message(OutcallId, Box<Call>),
     /// A message it had before.
     Known,
     /// The reply to a message, for the app that sent it.
@@ -202,6 +214,20 @@ pub(crate) struct Incoming {
 }
 
 impl Incoming {
+    /// The message sent as `sent` that `call` delivers, if it delivers one.
+    pub(crate) fn of(sent: OutcallId, call: &Call) -> Option<Self> {
+        Some(Self {
+            sent,
+            delivery: call.delivery()?,
+            home: call.home(),
+        })
+    }
+
+    /// How it is delivered.
+    pub(super) const fn delivery(&self) -> Delivery {
+        self.delivery
+    }
+
     /// Which message it is.
     pub(crate) const fn message(&self) -> MessageId {
         self.delivery.id()
@@ -268,34 +294,22 @@ impl Letters {
         match carried {
             Carried::Sent(id, _) => {
                 let sent = vouched.sent(*id).ok().flatten();
-                let sent = sent.and_then(|call| Some((call.delivery()?, call)));
-                let (delivery, call) = sent.ok_or_else(|| Disallowed::new("no message"))?;
-                let incoming = Incoming {
-                    sent: *id,
-                    delivery,
-                    home: call.home(),
-                };
+                let sent = sent.and_then(|call| Some((Incoming::of(*id, &call)?, call)));
+                let (incoming, call) = sent.ok_or_else(|| Disallowed::new("no message"))?;
                 if self.0.contains_key(&incoming.message()) {
                     Ok(Brought::Known)
                 } else if !here.keys().contains(&incoming.home) {
                     Err(Disallowed::new("it is for another shard"))
                 } else if kv.shuts(&incoming.home).is_some() {
                     Err(Disallowed::new("its keys are changing hands"))
-                } else if call.fits(here.keys()) {
-                    Ok(Brought::Message(incoming, Box::new(call)))
                 } else {
-                    Ok(Brought::Stray(incoming))
+                    Ok(Brought::Message(*id, Box::new(call)))
                 }
             }
             Carried::Taken(id, _) => {
                 let came = vouched.taken(*id).ok().flatten();
                 let came = came.ok_or_else(|| Disallowed::new("no reply"))?;
-                let awaits = kv.outbox().any(|(sent, asked)| {
-                    let call = asked.outcall().message().and_then(Call::delivered);
-                    let delivery = call.and_then(|call| call.delivery());
-                    sent == came.id() && delivery.is_some_and(|delivery| delivery.id() == *id)
-                });
-                if awaits {
+                if awaiting(kv, *id) == Some(came.id()) {
                     Ok(Brought::Reply(came))
                 } else {
                     Err(Disallowed::new("no app awaits the reply"))
@@ -310,16 +324,11 @@ impl Letters {
         self.0.values().any(|came| span.contains(&came.home))
     }
 
-    /// Keeps what `incoming` came to at `now`: `applied`, or refused without it. Whether it came to
-    /// anything: one that met a prepared transaction's keys is to be
+    /// Keeps what `incoming` came to at `now`, as `applied` says. Whether it
+    /// came to anything: one that met a prepared transaction's keys is to be
     /// brought again.
-    pub(super) fn keep(
-        &mut self,
-        incoming: Incoming,
-        applied: Option<Applied>,
-        now: Deadline,
-    ) -> bool {
-        let Some(reply) = applied.map_or(Some(Err(Unanswered::Refused)), replied) else {
+    pub(super) fn keep(&mut self, incoming: Incoming, applied: Applied, now: Deadline) -> bool {
+        let Some(reply) = replied(applied) else {
             return false;
         };
         let message = incoming.message();
@@ -404,7 +413,7 @@ impl Letters {
 /// What a delivery that `applied` so tells its sender, or `None` when it
 /// is to be made again: only a prepared transaction's keys give way with
 /// time on the shard's own word.
-pub(super) fn replied(applied: Applied) -> Option<Replied> {
+pub(crate) fn replied(applied: Applied) -> Option<Replied> {
     match applied {
         Applied::Data(Outcome::Called { reply, .. }) => Some(Ok(reply)),
         Applied::Data(Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })) => None,

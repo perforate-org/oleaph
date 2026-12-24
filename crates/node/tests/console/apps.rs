@@ -1121,8 +1121,8 @@ fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
     let keeps = (dir.path(), client_dir.path());
     let (mut console, addr, [registry, file]) = registered_committee(keeps);
     let installed = (true, "ok: ledger's shards installed it".to_owned());
+    let ours = ("apps", client_dir.path(), registry.as_str());
     for app in ["cart", "shop"] {
-        let ours = ("apps", client_dir.path(), registry.as_str());
         assert_eq!(on_ledger(ours, &["install", app, GUEST]), installed);
         let target = format!("/ledger/{app}/set-get?key=k&arg=v");
         let set = http(&addr, "POST", &target, "");
@@ -1130,19 +1130,25 @@ fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
     }
     split_ledger(&mut console, dir.path(), (&file, "app/shop/k"));
 
-    let mut told = |from: &str, to: &str| {
-        let target = format!("/ledger/{from}/tell?key=k&arg={to}&arg=echo&arg=hi");
+    assert_eq!(on_ledger(ours, &["install", "till", GUEST]), installed);
+
+    let mut told = |from: &str, to: &str, keys: &str| {
+        let target = format!("/ledger/{from}/tell?{keys}&arg={to}&arg=echo&arg=hi");
         let sent = http(&addr, "POST", &target, "");
         assert!(sent.ends_with("\r\n\r\nsent"), "{sent}");
         let mut taken = String::new();
         let took = console.rounds_within("send", 100, |_| {
-            taken = http(&addr, "POST", &format!("/ledger/{from}/take?key=k"), "");
+            taken = http(&addr, "POST", &format!("/ledger/{from}/take?{keys}"), "");
             taken.ends_with("\r\n\r\nctx ok hi")
         });
         assert!(took, "{from} to {to}: {taken}");
     };
-    told("shop", "cart");
-    told("cart", "shop");
+    told("shop", "cart", "key=k");
+    told("cart", "shop", "key=k");
+    // One for keys on both shards runs across them, whether the shard of the
+    // first of them sent it or the other did.
+    told("cart", "shop", "key=a&key=z");
+    told("till", "shop", "key=a&key=z");
     // A timer's handler that writes on both shards of an app runs across
     // them, though only one knows that it fired.
     let both = http(&addr, "POST", "/ledger/shop/ring?key=a&key=z&arg=1", "");

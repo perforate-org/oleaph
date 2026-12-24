@@ -26,11 +26,11 @@ pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
 use self::errands::Errands;
 pub(crate) use self::errands::{Runs, Spent};
-pub use self::handlers::Handler;
 use self::handlers::Handlers;
+pub use self::handlers::{Due, Handler};
 pub use self::letters::Letter;
 use self::letters::Letters;
-pub(crate) use self::letters::{Brought, Carried, Incoming};
+pub(crate) use self::letters::{Brought, Carried, Incoming, replied};
 pub use self::posts::Posted;
 use self::posts::Posts;
 
@@ -78,13 +78,17 @@ impl Apps {
         }
     }
 
-    /// Starts a height at `now`, on `kv`: drops what nothing awaits any
-    /// more, and gives the calls the height's fuel. Tells which messages
-    /// it forgot what they came to.
-    pub(crate) fn advance(&mut self, kv: &FieldedState, now: Time) -> Vec<MessageId> {
+    /// Starts a height at `now`, on `here` with the keys `kv`: drops what
+    /// nothing awaits any more, and gives the calls the height's fuel. Tells
+    /// which messages it forgot what they came to.
+    pub(crate) fn advance(
+        &mut self,
+        (here, kv): (&Shard, &FieldedState),
+        now: Time,
+    ) -> Vec<MessageId> {
         self.bodies.advance(now);
         self.answers.clear_but(kv);
-        self.handlers.clear_but(kv);
+        self.handlers.clear_but((here, kv));
         self.burned = Burned::new();
         self.posts = Posts::new();
         self.letters.advance(moment(now))
@@ -104,8 +108,14 @@ impl Apps {
         let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
         let brought = self.letters.read(&carried, on)?;
         // The handler of one it holds runs across shards.
-        let is_held = matches!(&brought, Brought::Reply(reply)
-            if self.handlers.until(reply.id()).is_some());
+        let due = match &brought {
+            Brought::Reply(reply) => Some(Due::Answer(reply.id())),
+            Brought::Message(_, call) => {
+                call.delivery().map(|delivery| Due::Message(delivery.id()))
+            }
+            Brought::Known => None,
+        };
+        let is_held = due.is_some_and(|due| self.handlers.until(due).is_some());
         Ok(if is_held { Brought::Known } else { brought })
     }
 
@@ -118,6 +128,26 @@ impl Apps {
     /// As [`Handlers::owe`].
     pub(crate) fn owe(&mut self, outcalled: Outcalled, now: Deadline) {
         self.handlers.owe(outcalled, now);
+    }
+
+    /// As [`Handlers::owe_message`].
+    pub(crate) fn owe_message(&mut self, sent: OutcallId, call: Box<Call>) {
+        self.handlers.owe_message(sent, call);
+    }
+
+    /// Keeps what the messages for handlers across shards came to that `kv`
+    /// tells it of at `now`, and tells which. One that an app of `kv` sent
+    /// itself is no other shard's to be shown.
+    pub(crate) fn settle(&mut self, kv: &FieldedState, now: Deadline) -> Vec<MessageId> {
+        let mut kept = Vec::new();
+        for (incoming, outcome) in self.handlers.settle(kv, now) {
+            let id = incoming.message();
+            let is_own = letters::awaiting(kv, id).is_some();
+            if !is_own && self.letters.keep(incoming, Applied::Data(outcome), now) {
+                kept.push(id);
+            }
+        }
+        kept
     }
 
     /// As [`Handlers::owes`].
@@ -135,12 +165,7 @@ impl Apps {
     }
 
     /// As [`Letters::keep`].
-    pub(crate) fn came(
-        &mut self,
-        incoming: Incoming,
-        applied: Option<Applied>,
-        now: Deadline,
-    ) -> bool {
+    pub(crate) fn came(&mut self, incoming: Incoming, applied: Applied, now: Deadline) -> bool {
         self.letters.keep(incoming, applied, now)
     }
 
@@ -219,7 +244,7 @@ impl Apps {
         sitting: (NodeId, &Committee),
     ) -> Vec<Letter> {
         let mut letters = letters::letters(kv, (shard, terms), sitting);
-        letters.retain(|letter| self.handlers.until(letter.id()).is_none());
+        letters.retain(|letter| self.handlers.until(Due::Answer(letter.id())).is_none());
         letters
     }
 
@@ -231,7 +256,7 @@ impl Apps {
         (member, committee): (NodeId, &Committee),
     ) -> Vec<(OutcallId, Request, Turn)> {
         answers::requests(kv)
-            .filter(|(id, _)| self.handlers.until(*id).is_none())
+            .filter(|(id, _)| self.handlers.until(Due::Answer(*id)).is_none())
             .filter_map(|(id, request)| {
                 let turn = self.answers.turn(id, member, committee)?;
                 Some((id, request, turn))

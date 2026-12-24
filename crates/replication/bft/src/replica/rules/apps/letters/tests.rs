@@ -19,8 +19,7 @@ use crate::replica::rules::apps::Turn;
 use crate::replica::rules::fixture::{
     apply, controlling, peer, proving, shop, side, sided, signed_for, vouched,
 };
-use crate::replica::rules::grounds;
-use crate::replica::terms::{Granted, Peers, Setting, Taking, Terms};
+use crate::replica::terms::{Granted, Peers, Setting, Terms};
 use crate::view::Time;
 
 /// Where shard 2 starts: past what the app notes.
@@ -198,30 +197,6 @@ fn a_reply_is_not_for_a_message_another_shard_sent_as_the_same_outcall() {
     assert_eq!(letters(&there), [other]);
 }
 
-#[test]
-fn a_message_for_more_than_the_shard_holds_is_refused_to_its_app() {
-    let (mut here, mut there) = (ledger(1), ledger(2));
-    asks(&mut there, 2, &["x"], 2, "shop 5");
-    let letter = letter(&there);
-    let message = sent(&there, 2, letter.id());
-    assert_eq!(carry(&mut here, &message), Settled::Carried);
-    assert_eq!(noted(&here).0, 0, "did not run");
-    let reply = taken(&here, 1, letter.message());
-    let Carried::Taken(id, certified) = &reply else {
-        panic!("taken");
-    };
-    let terms = proving();
-    let Taking::Proven(peers) = terms.taking(NamespaceId::DEFAULT) else {
-        panic!("proven");
-    };
-    let came = grounds::open(peers, certified).unwrap().taken(*id).unwrap();
-    assert!(format!("{came:?}").contains("Refused"), "{came:?}");
-    // The handler may not note on shard 2, which answers the message
-    // all the same.
-    assert_eq!(carry(&mut there, &reply), Settled::Carried);
-    assert_eq!(letters(&there), []);
-}
-
 /// The keys of the app before those shard 2 holds, which a message for all
 /// its keys is for first, and those after them.
 fn spans() -> [Span; 2] {
@@ -261,12 +236,16 @@ fn giving(span: &Span) -> (Ledger, [Command; 2]) {
 
 #[test]
 fn keys_a_message_came_for_are_not_given_away() {
-    let mut there = ledger(2);
-    asks(&mut there, 2, &["x"], 2, "shop 5");
-    let message = sent(&there, 2, letter(&there).id());
     let busy = Abort::Unhanded(Unhanded::Busy);
     let [first, beside] = spans();
-    for (span, is_busy) in [(first, true), (beside, false)] {
+    // One that members are yet to run across shards is brought to the shard
+    // its first key goes to.
+    let waiting = (first.clone(), "shop 5", false);
+    let cases = [(first, "shop 5 a", true), (beside, "shop 5 a", false)];
+    for (span, arg, is_busy) in cases.into_iter().chain([waiting]) {
+        let mut there = ledger(2);
+        asks(&mut there, 2, &["x"], 2, arg);
+        let message = sent(&there, 2, letter(&there).id());
         let (mut here, [_, prepare]) = giving(&span);
         assert_eq!(carry(&mut here, &message), Settled::Carried);
         let settled = commands(&mut here, 1, &prepare, 2);
@@ -280,7 +259,7 @@ fn keys_a_message_came_for_are_not_given_away() {
 #[test]
 fn a_message_for_keys_that_change_hands_is_brought_again() {
     let mut there = ledger(2);
-    asks(&mut there, 2, &["x"], 2, "shop 5");
+    asks(&mut there, 2, &["x"], 2, "shop 5 a");
     let message = sent(&there, 2, letter(&there).id());
     let [first, beside] = spans();
     let (mut here, [still, _]) = giving(&first);
@@ -362,9 +341,10 @@ fn a_message_that_met_a_locked_key_is_brought_again() {
         home: b"k".to_vec(),
     };
     let now = Deadline::new(1);
-    assert!(!letters.keep(incoming(), Some(Applied::Locked), now));
+    assert!(!letters.keep(incoming(), Applied::Locked, now));
     assert_eq!(letters.content(delivery.id()), None);
-    assert!(letters.keep(incoming(), None, now));
+    let late = Applied::Data(Outcome::Aborted(Abort::Expired));
+    assert!(letters.keep(incoming(), late, now));
     assert!(letters.content(delivery.id()).is_some());
 }
 

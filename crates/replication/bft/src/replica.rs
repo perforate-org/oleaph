@@ -18,7 +18,7 @@ pub use self::ledger::{KeysIn, Ledger, Settled, Slack};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::Carried;
-pub use self::rules::apps::{Handler, Letter, Posted, Turn};
+pub use self::rules::apps::{Due, Handler, Letter, Posted, Turn};
 pub(crate) use self::rules::apps::{given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;

@@ -55,8 +55,7 @@ impl Received {
 
     /// Whether to run the call that makes `delivery` at `now`: `None`
     /// when it is to run, or the version and reply of the call that
-    /// took the message before. Forgets each message whose memory passed
-    /// by `now`.
+    /// took the message before.
     ///
     /// # Errors
     ///
@@ -65,17 +64,15 @@ impl Received {
     /// [`Abort::Unrecalled`] when its memory passed too, so that the shard
     /// cannot tell.
     pub(crate) fn admit(
-        &mut self,
+        &self,
         delivery: Delivery,
         now: Deadline,
     ) -> Result<Option<(Version, Interpreted)>, Abort> {
-        self.0
-            .retain(|_, taken| !remembered(taken.until).has_passed(now));
-        if let Some(recalled) = self.recall(delivery) {
-            return Ok(Some(recalled));
-        }
         if remembered(delivery.until()).has_passed(now) {
             return Err(Abort::Unrecalled);
+        }
+        if let Some(recalled) = self.recall(delivery) {
+            return Ok(Some(recalled));
         }
         if delivery.until().has_passed(now) {
             return Err(Abort::Expired);
@@ -90,8 +87,12 @@ impl Received {
         Some((taken.at, taken.reply.clone()))
     }
 
-    /// Notes that a call applied at `at` took a message, as `took` says.
-    pub(crate) fn took(&mut self, took: Took, at: Version) {
+    /// Notes that a call applied at `at` on the shard's clock `now` took a
+    /// message, as `took` says, and forgets each message whose memory passed
+    /// by then.
+    pub(crate) fn took(&mut self, took: Took, (at, now): (Version, Deadline)) {
+        self.0
+            .retain(|_, taken| !remembered(taken.until).has_passed(now));
         let delivery = took.delivery();
         let (home, reply) = took.into_parts();
         let _new = self.0.insert(
@@ -178,7 +179,7 @@ mod tests {
                 b"z".to_vec(),
                 Interpreted::Failed(b"no".to_vec()),
             ),
-            Version::new(4),
+            (Version::new(4), Deadline::new(0)),
         );
         received.took(
             Took::new(
@@ -186,7 +187,7 @@ mod tests {
                 b"a".to_vec(),
                 Interpreted::Replied(b"ok".to_vec()),
             ),
-            Version::new(3),
+            (Version::new(3), Deadline::new(0)),
         );
         let mut out = Vec::new();
         received.encode(&mut out).unwrap();
@@ -201,7 +202,7 @@ mod tests {
                 b"a".to_vec(),
                 Interpreted::Replied(b"ok".to_vec()),
             ),
-            Version::new(3),
+            (Version::new(3), Deadline::new(0)),
         );
         let mut single = Vec::new();
         one.encode(&mut single).unwrap();
@@ -214,7 +215,7 @@ mod tests {
         );
         let mut low = received.clone();
         // A message whose call begins at the split goes with the keys from it.
-        let mut high = low.split_off(b"z");
+        let high = low.split_off(b"z");
         let replied = Some((Version::new(3), Interpreted::Replied(b"ok".to_vec())));
         assert_eq!(low.admit(delivery(1), Deadline::new(0)), Ok(replied));
         assert_eq!(low.admit(delivery(2), Deadline::new(0)), Ok(None));
@@ -247,5 +248,15 @@ mod tests {
             Err(Abort::Unrecalled),
             "then forgotten"
         );
+        // Taking another drops what is remembered no more, and nothing sooner.
+        let mut later = high;
+        let another = |id: u8, until: u64| {
+            let longer = Delivery::new(MessageId::new([id; 20]), Deadline::new(until));
+            Took::new(longer, b"z".to_vec(), Interpreted::Replied(Vec::new()))
+        };
+        later.took(another(4, 9_000_000), (Version::new(5), last));
+        assert!(later.recall(delivery(2)).is_some());
+        later.took(another(5, 9_000_000), (Version::new(6), past));
+        assert_eq!(later.recall(delivery(2)), None);
     }
 }

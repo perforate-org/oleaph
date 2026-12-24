@@ -12,7 +12,7 @@ use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decision, Fielded, FieldedState, KvState, NamespaceId, Noted,
+    Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, NamespaceId, Noted,
     OutcallId, Outcalled, Outcome, PartDigest, Request, TxnId, Version,
 };
 
@@ -30,7 +30,9 @@ use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
-use super::rules::apps::{self, Apps, Brought, Handler, Letter, Posted, Runs, Spent, Turn};
+use super::rules::apps::{
+    self, Apps, Brought, Handler, Incoming, Letter, Posted, Runs, Spent, Turn,
+};
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Rules, Unread};
@@ -456,11 +458,11 @@ impl Ledger {
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
         self.receipts.advance(time, |page| touched.page(page));
-        for forgotten in self.apps.advance(self.state.kv(), self.receipts.now()) {
+        let held = (self.state.shard(), self.state.kv());
+        for forgotten in self.apps.advance(held, self.receipts.now()) {
             self.touched.taken(forgotten, None);
         }
         let mut dropped = Vec::new();
-        let held = (self.state.shard(), self.state.kv());
         let aborts = self
             .imports
             .advance(self.receipts.now(), held, |id| dropped.push(id));
@@ -506,6 +508,9 @@ impl Ledger {
     /// now.
     fn run_errands(&mut self, committee: &Committee) -> Result<(), Fault> {
         let now = moment(self.receipts.now());
+        for settled in self.apps.settle(self.state.kv(), now) {
+            self.touched.taken(settled, self.apps.came_to(settled));
+        }
         let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
         errands.run(self)
@@ -522,9 +527,7 @@ impl Ledger {
         let Some(handler) = Apps::handing(self.state.kv(), &outcalled) else {
             return Ok(Some(()));
         };
-        let here = self.state.shard();
-        let apart = matches!(self.terms.taking(here.namespace()), Taking::Proven(_));
-        let ran = if handler.fits(here.keys()) {
+        let ran = if handler.fits(self.state.shard().keys()) {
             match self.write(Command::Call(handler))? {
                 Some(Applied::Data(Outcome::Aborted(abort))) => Some(abort),
                 Some(_) => None,
@@ -535,12 +538,47 @@ impl Ledger {
         };
         match ran {
             None | Some(Abort::Held { .. } | Abort::Locked { .. }) => Ok(Some(())),
-            Some(Abort::Ungraphed) if apart => {
+            Some(Abort::Ungraphed) if self.proves() => {
                 self.apps.owe(outcalled, moment(self.receipts.now()));
                 Ok(Some(()))
             }
             Some(_) => Ok(self.write(Command::Outcalled(outcalled))?.map(drop)),
         }
+    }
+
+    /// Whether its members run calls of its apps across shards, which take
+    /// each other's word for nothing.
+    fn proves(&self) -> bool {
+        let namespace = self.state.shard().namespace();
+        matches!(self.terms.taking(namespace), Taking::Proven(_))
+    }
+
+    /// Makes `call`, which delivers a message to an app whose first key is
+    /// here, unless only members can, across the shards it reaches. `None` when
+    /// the shard used every version there is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn receive(&mut self, call: &Call) -> Result<Option<Received>, Fault> {
+        let refused = |abort| Some(Received::Ran(Applied::Data(Outcome::Aborted(abort))));
+        if !call.fits(self.state.shard().keys()) {
+            let unmade = self.state.kv().resolve(call).err();
+            let unmade = unmade.or_else(|| (!self.proves()).then_some(Abort::Ungraphed));
+            return Ok(unmade.map_or(Some(Received::Apart), refused));
+        }
+        let applied = self.write(Command::Call(call.clone()))?;
+        let is_apart = |came: &Applied| {
+            let beyond = Applied::Data(Outcome::Aborted(Abort::Ungraphed));
+            *came == beyond && self.proves()
+        };
+        Ok(applied.map(|applied| {
+            if is_apart(&applied) {
+                Received::Apart
+            } else {
+                Received::Ran(applied)
+            }
+        }))
     }
 
     /// What the shard's apps published at the height it applied last, in
@@ -1293,19 +1331,24 @@ impl Ledger {
             )));
         }
         let now = moment(self.receipts.now());
-        let (incoming, applied) = match brought {
+        let (sent, call) = match brought {
             Brought::Known => return Ok(Settled::Carried),
             Brought::Reply(reply) => {
                 let told = self.tell(reply)?;
                 return Ok(told.map_or(Settled::Exhausted, |()| Settled::Carried));
             }
-            Brought::Stray(incoming) => (incoming, None),
-            Brought::Message(incoming, call) => {
-                let Some(applied) = self.write(Command::Call(*call))? else {
-                    return Ok(Settled::Exhausted);
-                };
-                (incoming, Some(applied))
+            Brought::Message(sent, call) => (sent, call),
+        };
+        let applied = match self.receive(&call)? {
+            None => return Ok(Settled::Exhausted),
+            Some(Received::Apart) => {
+                self.apps.owe_message(sent, call);
+                return Ok(Settled::Carried);
             }
+            Some(Received::Ran(applied)) => applied,
+        };
+        let Some(incoming) = Incoming::of(sent, &call) else {
+            return Ok(Settled::Disallowed(Disallowed::new("no message")));
         };
         let message = incoming.message();
         if self.apps.came(incoming, applied, now) {
@@ -1473,6 +1516,14 @@ impl Ledger {
     }
 }
 
+/// What came of a message an app here is sent.
+enum Received {
+    /// The call that delivers it ran, or cannot.
+    Ran(Applied),
+    /// It reaches other shards too: members are to run it across them.
+    Apart,
+}
+
 impl Runs for Ledger {
     fn carry_out(&mut self, command: Command) -> Result<Applied, Undone<Spent>> {
         if self.apps.rests() {
@@ -1488,6 +1539,23 @@ impl Runs for Ledger {
         }
         let told = self.tell(outcalled).map_err(Undone::Fault)?;
         told.ok_or_else(|| Spent.into())
+    }
+
+    fn deliver(&mut self, id: OutcallId, call: Box<Call>) -> Result<(), Undone<Spent>> {
+        if self.apps.rests() {
+            return Err(Spent.into());
+        }
+        let received = self.receive(&call).map_err(Undone::Fault)?;
+        match received.ok_or(Spent)? {
+            Received::Apart => {
+                self.apps.owe_message(id, call);
+                Ok(())
+            }
+            Received::Ran(applied) => {
+                let reply = apps::replied(applied);
+                reply.map_or(Ok(()), |reply| self.hand(Outcalled::replied(id, reply)))
+            }
+        }
     }
 }
 

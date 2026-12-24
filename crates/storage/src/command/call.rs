@@ -350,6 +350,13 @@ impl Call {
         self.beyond.as_ref().and_then(|beyond| beyond.cause)
     }
 
+    /// Whether a shard makes it, of a message or an answer it holds: no
+    /// caller signed a request that tells another shard so.
+    #[must_use]
+    pub fn is_by_shard(&self) -> bool {
+        self.cause().is_some() && self.proof().is_none()
+    }
+
     /// That it ran and replied `reply`, if it is to run once.
     pub(crate) fn once(&self, reply: &Interpreted) -> Option<Once> {
         Some(match self.cause()? {
