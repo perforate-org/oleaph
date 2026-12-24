@@ -556,6 +556,14 @@ impl<C: Config> Replica<C> {
         self.trail.as_ref()?.term(index)
     }
 
+    /// How many bytes of what it applied it keeps for the archive, which may
+    /// not hold them yet: none, unless its settings have it keep them
+    /// ([`Settings::trailing`]).
+    #[must_use]
+    pub fn unarchived(&self) -> u64 {
+        self.trail.as_ref().map_or(0, Trail::bytes)
+    }
+
     /// Lets go of what it keeps of the entries up to `index`: the archive
     /// holds them.
     pub(crate) fn archived(&self, index: Index) {

@@ -153,7 +153,9 @@ fn the_next_leader_writes_past_what_the_last_may_have_answered() {
         let archive = Archive::new(root.path().join("archive"));
         let sent = |now| {
             for store in &stores {
-                let _sent = archive.round(store.id(), &store.replicas(), now).unwrap();
+                let _sent = archive
+                    .round(store.id(), &store.replicas(), || now)
+                    .unwrap();
             }
         };
         let former = leader(&stores, ShardId::FIRST).await;
