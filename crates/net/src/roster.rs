@@ -80,6 +80,17 @@ impl Roster {
             .or_else(|| self.clients.contains(key).then_some(Caller::Client))
     }
 
+    /// Who holds `key`, as [`Roster::identify`] tells, which said `last`
+    /// when it was asked before. A node that one replica's membership still
+    /// lists, as nearly every caller is, it finds without going through
+    /// every member of every replica.
+    pub(crate) fn identify_again(&self, last: Caller, key: &VerifyingKey) -> Option<Caller> {
+        match last {
+            Caller::Node(id) if self.memberships.lists(id, key) => Some(last),
+            Caller::Node(_) | Caller::Member(_) | Caller::Client => self.identify(key),
+        }
+    }
+
     /// The node that holds `key`, if it is trusted.
     fn node(&self, key: &VerifyingKey) -> Option<NodeId> {
         let members = self.memberships.nodes();
@@ -105,4 +116,42 @@ fn holder(keys: &BTreeMap<NodeId, VerifyingKey>, key: &VerifyingKey) -> Option<N
     keys.iter()
         .find(|(_, trusted)| *trusted == key)
         .map(|(id, _)| *id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_raft::{Member, NodeId, Settings};
+
+    use super::{Caller, Roster};
+    use crate::{Endpoint, Store};
+
+    #[tokio::test]
+    async fn a_caller_is_whom_the_membership_lists_now_whoever_it_was() {
+        let secret = |seed| NodeSecret::from_seed([seed; 32]);
+        let key = |seed| secret(seed).public_key(KeyPurpose::Transport);
+        let node = NodeId::new(1);
+        let member = Member::new(node, secret(1));
+        let loopback = "127.0.0.1:0".parse().unwrap();
+        let endpoint = Endpoint::bind(loopback, member.secret(), BTreeMap::new()).unwrap();
+        let peer = member.peer(endpoint.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let located = member.at(peer.addr());
+        let settings = Settings::default();
+        let store = Store::open(located, dir.path(), settings, endpoint.transport()).unwrap();
+        store.found([(node, peer)]).unwrap();
+        let memberships = store.inbox().memberships();
+        let roster = Roster::new(BTreeMap::new(), memberships, None, vec![key(3)]);
+
+        let listed = Caller::Node(node);
+        let gone = Caller::Node(NodeId::new(2));
+        assert_eq!(roster.identify_again(listed, &key(1)), Some(listed));
+        assert_eq!(roster.identify_again(gone, &key(2)), None, "left");
+        assert_eq!(roster.identify_again(gone, &key(1)), Some(listed), "moved");
+        let client = Some(Caller::Client);
+        assert_eq!(roster.identify_again(gone, &key(3)), client, "now a client");
+        assert_eq!(roster.identify_again(Caller::Client, &key(3)), client);
+    }
 }

@@ -53,7 +53,7 @@ export type NodeStart = {
  * Each method asks the shards that hold the nodes, in one round trip unless
  * it says otherwise. One that reads a node reads it as its shard applied it
  * last; {@link Graph.snapshot} reads many as of one moment. A node that is
- * not there fails the call as `"no-node"`.
+ * not there fails the call as `"node-not-found"`.
  */
 export class Graph extends Reads {
   readonly #native: native.Namespace;
@@ -110,7 +110,7 @@ export class Graph extends Reads {
    * {@link Graph.addEdge} adds one that carries none.
    *
    * The edges of a label all carry values of one type, or all none: fails as
-   * `"mistyped"` when there are others.
+   * `"type-mismatch"` when there are others.
    */
   async addEdgeWithValue<V>(a: NodeId, b: NodeId, label: EdgeLabel<V>, value: V): Promise<void> {
     const edge = putEdge("addEdgeWithValue", a, b, label);
@@ -129,7 +129,7 @@ export class Graph extends Reads {
 
   /**
    * Gives `node` `value` under `property`, in place of any it had. The
-   * values of a property are all of one type: fails as `"mistyped"` when
+   * values of a property are all of one type: fails as `"type-mismatch"` when
    * there are others.
    */
   async setProperty<V>(node: NodeId, property: Property<V>, value: V): Promise<void> {
@@ -157,7 +157,7 @@ export class Graph extends Reads {
   /**
    * Calls `label` what queries (`Namespace.gql`) are to know it by: one
    * round trip when it is called so already, two otherwise. A name is for
-   * good: fails as `"taken"` when the label has another, or another label
+   * good: fails as `"already-exists"` when the label has another, or another label
    * has the name. A label below 32,768 may have one; the others are for
    * the names that queries themselves add.
    */
@@ -186,7 +186,7 @@ export class Graph extends Reads {
  *
  * Its reads agree with each other: an edge added or removed meanwhile is
  * seen by all of them or by none. A shard remembers its graph a while back
- * only, so take one, read, and drop it: later reads fail as `"unsettled"`,
+ * only, so take one, read, and drop it: later reads fail as `"snapshot-expired"`,
  * and a new snapshot may do.
  */
 export class Snapshot extends Reads {

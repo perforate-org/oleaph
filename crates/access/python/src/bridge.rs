@@ -21,34 +21,34 @@ type Future<'py> = PyResult<Bound<'py, PyAny>>;
 
 /// Joins a cluster, whose calls are awaited on the event loop that runs now.
 ///
-/// It is joined as the client whose secret is in `dir`, asking `peers`, each
+/// It is joined as the client whose secret is in `key_dir`, asking `peers`, each
 /// `<id>=<addr>,<key>`, first, and believing the charters in the files
 /// `charters`.
 #[pyfunction]
 pub fn connect(
     py: Python<'_>,
-    dir: PathBuf,
+    key_dir: PathBuf,
     peers: Vec<String>,
     charters: Vec<PathBuf>,
 ) -> Future<'_> {
     let asyncio = py.import(intern!(py, "asyncio"))?;
     let event_loop = asyncio.call_method0(intern!(py, "get_running_loop"))?;
     let answers = Answers::on(event_loop.unbind()).map_err(PyOSError::new_err)?;
-    let work = oleaph_driver::Cluster::join(dir, peers, charters);
+    let work = oleaph_driver::Cluster::join(key_dir, peers, charters);
     answers.clone().answer(py, work, |py, joined| {
         answers.hold(py)?;
         Cluster { joined, answers }.into_py_any(py)
     })
 }
 
-/// The public key a node lets the client whose secret is in `dir` in by.
+/// The public key a node lets the client whose secret is in `key_dir` in by.
 #[pyfunction]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "PyO3 hands a path over by value"
 )]
-pub fn client_key(py: Python<'_>, dir: PathBuf) -> PyResult<String> {
-    oleaph_driver::client_key(&dir).map_err(|failure| raised(py, &failure))
+pub fn client_key(py: Python<'_>, key_dir: PathBuf) -> PyResult<String> {
+    oleaph_driver::client_key(&key_dir).map_err(|failure| raised(py, &failure))
 }
 
 /// A cluster joined.
@@ -96,8 +96,8 @@ impl Namespace {
     }
 
     /// The values the keys of the frame `keys` hold, as a frame.
-    pub fn get_all<'py>(&self, py: Python<'py>, keys: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.get_all(keys))
+    pub fn get_many<'py>(&self, py: Python<'py>, keys: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.get_many(keys))
     }
 
     /// The entries from `start` on, before `end` if there is one.
@@ -111,15 +111,10 @@ impl Namespace {
         self.answers.bytes(py, self.here.page(start, end))
     }
 
-    /// Applies the puts and removes of the frame `writes`, all or none.
+    /// Applies the writes of the frame `writes`, all or none: what its adds
+    /// came to, as a frame.
     pub fn write<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
         self.answers.bytes(py, self.here.write(writes))
-    }
-
-    /// Applies the writes of the frame `writes` on their one shard, if
-    /// their conditions hold.
-    pub fn run<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.run(writes))
     }
 
     /// What the graph read of the frame `read` finds.
@@ -203,9 +198,9 @@ impl Look {
         self.seen.held()
     }
 
-    /// Applies the writes of the frame `writes` as [`Namespace::run`]
-    /// does, if the key was not written since.
-    pub fn run<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.seen.run(writes))
+    /// Applies the writes of the frame `writes` if the key was
+    /// not written since.
+    pub fn write<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.seen.write(writes))
     }
 }

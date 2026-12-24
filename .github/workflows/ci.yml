@@ -90,6 +90,10 @@ jobs:
           crates/procedures/wasm/tests/js-node/build.sh
       - run: cargo clippy -p oleaph-wasm --all-targets --features js-guest --locked
       - run: cargo test -p oleaph-wasm --release --features js-guest --test js --locked
+        # Tests, quicker to build than what ships.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
   driver:
     name: JS and Python clients, and the signer, against a node
@@ -320,6 +324,10 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo nextest archive -p oleaph-sim --release --locked --archive-file "$RUNNER_TEMP/simulations.tar.zst"
+        # Tests, quicker to build than what ships.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       - uses: actions/upload-artifact@v4
         with:
           name: simulations

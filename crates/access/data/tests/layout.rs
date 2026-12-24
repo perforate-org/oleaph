@@ -63,6 +63,8 @@ fn key(kind: &Json, value: &Json, out: &mut Vec<u8>) {
         "i16" => part(&number::<i16>(value), out),
         "i32" => part(&number::<i32>(value), out),
         "i64" => part(&number::<i64>(value), out),
+        "u128" => part(&number::<u128>(value), out),
+        "i128" => part(&number::<i128>(value), out),
         "text" => part(&value.as_str().unwrap().to_owned(), out),
         "bytes" => part(&unhex(value.as_str().unwrap()), out),
         "bool" => part(&value.as_bool().unwrap(), out),
@@ -119,7 +121,12 @@ fn values_lie_as_the_layout_says() {
     for each in layout()["values"].as_array().unwrap() {
         let said = &each["value"];
         let bytes = match each["kind"].as_str().unwrap() {
+            "u8" => value(&number::<u8>(said)),
+            "u32" => value(&number::<u32>(said)),
+            "u128" => value(&number::<u128>(said)),
+            "i32" => value(&number::<i32>(said)),
             "i64" => value(&number::<i64>(said)),
+            "i128" => value(&number::<i128>(said)),
             "u64" => value(&number::<u64>(said)),
             "text" => value(&said.as_str().unwrap().to_owned()),
             "bool" => value(&said.as_bool().unwrap()),

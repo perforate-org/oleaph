@@ -12,7 +12,8 @@
 
 use oleaph_cft::Members;
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::Deadline;
+use oleaph_shard::Split;
+use oleaph_storage::{Command, Deadline};
 
 use crate::proposal::{Body, Proposal};
 use crate::types::{NodeId, Peer};
@@ -22,7 +23,8 @@ const SPLIT: u8 = 1;
 const MEET: u8 = 2;
 const PLEDGE: u8 = 3;
 
-/// One command of a shard's log.
+/// One command of a shard's log, as its leader puts it there: replicas read
+/// it back as [`Logged`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Order {
     /// A client's command for the keys: a proposal of
@@ -52,6 +54,7 @@ impl Order {
         let mut out = Vec::new();
         match self {
             Self::Command(proposal) => {
+                out.reserve_exact(proposal.body().len().saturating_add(1));
                 let Body::Command(..) = proposal.body() else {
                     return Err(mismatched());
                 };
@@ -79,6 +82,29 @@ impl Order {
         Ok(out)
     }
 
+    /// The moment the command `encoded` holds is stamped with, when it is
+    /// one for the keys, without decoding it.
+    pub(crate) fn moment(encoded: &[u8]) -> Option<Deadline> {
+        let command = encoded.strip_prefix(&[COMMAND])?;
+        Reader::new(command).read().ok().map(Deadline::from_micros)
+    }
+}
+
+/// An order as a replica reads it from its log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Logged {
+    /// A client's command for the keys, and the moment its leader stamped
+    /// it with.
+    Command(Deadline, Command),
+    /// A split of the shard, and the members the new shard starts with.
+    Split(Split, Members),
+    /// A member is reached at a peer.
+    Meet(NodeId, Peer),
+    /// The leader may answer reads up to a moment past the shard's clock.
+    Pledge(Deadline),
+}
+
+impl Logged {
     /// Reads what [`Order::encode`] wrote, all of `bytes`.
     ///
     /// # Errors
@@ -88,11 +114,13 @@ impl Order {
         let (&tag, rest) = bytes.split_first().ok_or(DecodeError::Truncated)?;
         let mut reader = Reader::new(rest);
         let order = match tag {
-            COMMAND => Self::Command(Proposal::decode_command(&mut reader)?),
+            COMMAND => {
+                let moment = Deadline::from_micros(reader.read()?);
+                return Ok(Self::Command(moment, Command::decode(reader.rest())?));
+            }
             SPLIT => {
                 let members = Members::decode(&mut reader)?;
-                let split = Proposal::decode_split(reader.rest().to_vec())?;
-                return Ok(Self::Split(split, members));
+                Self::Split(Split::decode(&mut reader)?, members)
             }
             MEET => {
                 let id = NodeId::new(reader.read()?);
@@ -103,13 +131,6 @@ impl Order {
         };
         reader.finish()?;
         Ok(order)
-    }
-
-    /// The moment the command `encoded` holds is stamped with, when it is
-    /// one for the keys, without decoding it.
-    pub(crate) fn moment(encoded: &[u8]) -> Option<Deadline> {
-        let command = encoded.strip_prefix(&[COMMAND])?;
-        Reader::new(command).read().ok().map(Deadline::from_micros)
     }
 }
 
@@ -130,21 +151,25 @@ mod tests {
     use oleaph_shard::{Epoch, ShardId, Split};
     use oleaph_storage::{Command, Deadline, WriteBatch};
 
-    use super::Order;
+    use super::{Logged, Order};
     use crate::proposal::Proposal;
     use crate::types::NodeId;
     use crate::types::testing::peer;
 
+    fn put() -> Command {
+        Command::Kv(WriteBatch::new().put("k", "v"))
+    }
+
     fn command() -> Proposal {
-        Proposal::new(
-            Command::Kv(WriteBatch::new().put("k", "v")),
-            Deadline::new(7),
-        )
-        .unwrap()
+        Proposal::new(put(), Deadline::new(7)).unwrap()
+    }
+
+    fn at_m() -> Split {
+        Split::new("m", ShardId::new(2), Epoch::ZERO)
     }
 
     fn split() -> Proposal {
-        Proposal::split(Split::new("m", ShardId::new(2), Epoch::ZERO)).unwrap()
+        Proposal::split(at_m()).unwrap()
     }
 
     fn members() -> Members {
@@ -152,20 +177,28 @@ mod tests {
         Members::new(voters, [NodeId::new(4)].into())
     }
 
-    fn orders() -> Vec<Order> {
+    /// Each kind of order, and what a replica reads of it.
+    fn orders() -> Vec<(Order, Logged)> {
+        let (third, moment) = (NodeId::new(3), Deadline::from_micros(1_234));
         vec![
-            Order::Command(command()),
-            Order::Split(split(), members()),
-            Order::Meet(NodeId::new(3), peer(3)),
-            Order::Pledge(Deadline::from_micros(1_234)),
+            (
+                Order::Command(command()),
+                Logged::Command(Deadline::new(7), put()),
+            ),
+            (
+                Order::Split(split(), members()),
+                Logged::Split(at_m(), members()),
+            ),
+            (Order::Meet(third, peer(3)), Logged::Meet(third, peer(3))),
+            (Order::Pledge(moment), Logged::Pledge(moment)),
         ]
     }
 
     #[test]
     fn every_order_reads_back_as_written() {
-        for order in orders() {
+        for (order, logged) in orders() {
             let bytes = order.encode().unwrap();
-            assert_eq!(Order::decode(&bytes), Ok(order), "{bytes:?}");
+            assert_eq!(Logged::decode(&bytes), Ok(logged), "{bytes:?}");
         }
     }
 
@@ -183,18 +216,18 @@ mod tests {
 
     #[test]
     fn an_order_with_bytes_missing_or_left_over_is_refused() {
-        assert_eq!(Order::decode(&[]), Err(DecodeError::Truncated), "nothing");
+        assert_eq!(Logged::decode(&[]), Err(DecodeError::Truncated), "nothing");
         assert_eq!(
-            Order::decode(&[9]),
+            Logged::decode(&[9]),
             Err(DecodeError::Invalid),
             "no such tag"
         );
-        for order in orders() {
+        for (order, _) in orders() {
             let mut bytes = order.encode().unwrap();
             bytes.push(0);
-            assert!(Order::decode(&bytes).is_err(), "one byte too many");
+            assert!(Logged::decode(&bytes).is_err(), "one byte too many");
             bytes.truncate(bytes.len().saturating_sub(2));
-            assert!(Order::decode(&bytes).is_err(), "one byte short");
+            assert!(Logged::decode(&bytes).is_err(), "one byte short");
         }
     }
 }

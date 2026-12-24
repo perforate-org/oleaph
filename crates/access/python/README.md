@@ -9,25 +9,37 @@ is checked against its committee before it is handed over.
 import asyncio
 
 import oleaph
-from oleaph import Batch, Guarded, Map, keys, values
+from oleaph import Batch, Map, t
 
-scores = Map.named("scores", keys.tuple(keys.text, keys.u32), values.i64)
+users = Map("users", t.text, t.json)
+scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 
 
 async def main() -> None:
     peers = ["1=10.0.0.1:7000,<key>"]
-    async with await oleaph.connect("client", peers=peers) as cluster:
+    async with oleaph.connect(key_dir="client", peers=peers) as cluster:
         db = await cluster.namespace("default")
 
-        await db.write(Batch().put(scores, ("alice", 1), 120))
-        await db.get(scores, ("alice", 1))  # 120
-        await db.range(scores, ge=("alice", 0), lt=("bob", 0))  # [(("alice", 1), 120)]
+        await db.put(users, "alice", {"name": "Alice", "visits": 0})
+        await db.get(users, "alice")  # {"name": "Alice", "visits": 0}, or None
+        await db.insert(users, "alice", {})  # raises AlreadyExistsError
+        await db.delete(users, "bob")
 
-        # Checked by the shard as it writes: taken only while from 0 to 1000 stays.
-        await db.run(Guarded().add_within(scores, ("alice", 1), -20, range(1001)))
+        # Entries in key order.
+        await db.range(scores, prefix=("alice",))
+        await db.range(scores, ge=("alice", 1), lt=("alice", 10))
 
-        # Read, decided here, and written while the value read still stands.
-        await db.change(scores, ("alice", 1), lambda held: (held or 0) * 2)
+        # The shard adds, and only if what is left is enough.
+        await db.add(scores, ("alice", 1), 120)  # 120
+        await db.add(scores, ("alice", 1), -20, min=0)  # 100
+
+        # Read, decided here, and written unless another write came between:
+        # then again.
+        await db.update(scores, ("alice", 1), lambda held: (held or 0) * 2)
+
+        # Several writes, all or none.
+        batch = Batch().delete(scores, ("alice", 1)).put(scores, ("alice", 2), 100)
+        await db.write(batch)
 
 
 asyncio.run(main())
@@ -43,7 +55,7 @@ FOLLOWS = EdgeLabel(0)
 RATED = EdgeLabel(1, fixed.f32)  # edges that carry a float
 AGE = Property(0, fixed.u32)
 
-graph = db.graph()
+graph = db.graph
 alice = await graph.add_node(labels=[PERSON])
 bob = await graph.add_node(labels=[PERSON], near=[alice])
 await graph.add_edge(alice, bob, FOLLOWS)
@@ -56,7 +68,7 @@ now = graph.snapshot()
 await now.follow([alice], [Step(FOLLOWS), Step(FOLLOWS)])
 ```
 
-A node is a plain integer, and `keys.node` makes it the key of a `Map`: what a
+A node is a plain integer, and `t.node_id` makes it the key of a `Map`: what a
 program keeps about its nodes.
 
 Queries in GQL ask the graph by names, so its labels are given some first:
@@ -79,14 +91,14 @@ await graph.name_label(FOLLOWS, "FOLLOWS")
 query = (
     "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n"
 )
-answer = await db.gql(query, a=alice)
-answer.columns  # ("b", "n")
-answer.into(Followed)  # [Followed(b=Node(id=bob, ...), n=1)]
+result = await db.gql(query, a=alice)
+result.rows  # [{"b": {"id": bob, ...}, "n": 1}]
+result.into(Followed)  # [Followed(b=Node(id=bob, ...), n=1)]
 ```
 
-`answer.rows` holds the values as they came. `answer.into` makes each row a
+`result.rows` holds the values as they came. `result.into` makes each row a
 dataclass, and checks every value against the type of its field. Dates and
-times come to the nanosecond, as `oleaph.chrono` has them, and `into` gives
+times come to the nanosecond, as `oleaph.temporal` has them, and `into` gives
 `datetime`'s where a field asks for one.
 
 Queries change the graph too, each making all of its changes or none:
@@ -104,13 +116,19 @@ await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", "Dan", 41)
 older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 ```
 
-- `dir`, the first argument of `connect`, keeps the client's secret, made when
-  there is none. `oleaph.client_key(dir)` is the public key a node lets it in
-  by (`oleaph run --client <key>`).
+- `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers
+  `u8` to `u128` and `i8` to `i128`, `json` for values, and `tuple`, `node_id`
+  and `raw` for keys.
+- `key_dir` keeps the client's secret key, made when there is none.
+  `oleaph.client_key(key_dir)` is the public key a node lets it in by
+  (`oleaph run --client <key>`).
 - `charters` names the charter files of Byzantine fault tolerant namespaces.
 - A call that fails raises an `OleaphError`, of the class in `oleaph.errors`
-  that says what kind of failure it was: `except errors.Taken`.
-- `range` reads a whole range at once; `entries` reads it a page at a time.
+  that says what kind of failure it was: `except
+  errors.AlreadyExistsError`.
+- `range` reads a whole range at once; `scan` reads it a page at a time.
+- A batch with an `insert` or an `add` must keep to one shard. Keys of a map
+  `in_plot` always share one.
 - It runs on Linux, macOS and Windows.
 - A cluster is used on the event loop it was joined on: asyncio's own or
   uvloop. A process that forks joins after it did.
