@@ -155,8 +155,8 @@ fn agreed(columns: &[(Rows, &Column)], value: &[u8]) -> Result<Vec<u8>, Breach> 
         agreed = keep(column, *rows, &agreed)?;
     }
     // What one table makes of a value another may not keep.
-    let mut others = columns.iter().filter(|_| columns.len() > 1);
-    others.try_for_each(|(rows, column)| {
+    let several = if let [_, _, ..] = columns { columns } else { &[] };
+    several.iter().try_for_each(|(rows, column)| {
         let is_so = keep(column, *rows, &agreed)? == agreed;
         let why = Why::Value(column.property, NotStored::Mistyped);
         is_so.then_some(()).ok_or_else(|| Breach::new(*rows, why))

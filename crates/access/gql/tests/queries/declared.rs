@@ -75,6 +75,7 @@ impl Asked {
         if let Failed::Fault(Fault::Breach(breach))
         | Failed::Broken(Broken::Fault(Fault::Breach(breach))) = error
         {
+            assert!(!breach.to_string().is_empty(), "it is told by numbers too");
             return breach.told(self.0.catalog());
         }
         error.to_string()
@@ -231,6 +232,28 @@ fn edges_go_between_the_rows_they_are_declared_to() {
     for table in ["lives", "city", "knows"] {
         asked.writes(&format!("MATCH (n:{table}) DELETE n"));
         asked.does(&format!("DROP TABLE {table}"));
+    }
+}
+
+#[test]
+fn an_edit_looks_at_the_ends_of_the_edges_that_it_has_to() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.does("CREATE EDGE TABLE knows (FROM person TO person, since INTEGER)");
+    asked.writes(
+        "INSERT (a:person {no: 1, name: 'Ann'})-[:knows]->(b:person {no: 2, name: 'Bob'}), \
+         (a)-[:likes {much: 1}]->(:thing)",
+    );
+    for (text, fetched) in [
+        // An edge that is there goes between its ends already.
+        ("MATCH ()-[e:knows]->() SET e.since = 5", 6),
+        // Of a node that leaves a table, only edges of tables are held to.
+        ("MATCH (t:thing) SET t:person, t.no = 3, t.name = 'It'", 2),
+        ("MATCH (t:thing) REMOVE t:person", 4),
+    ] {
+        let before = asked.0.fetched();
+        let _done = asked.0.edit(text, &BTreeMap::new()).unwrap();
+        assert_eq!(asked.0.fetched() - before, fetched, "{text}");
     }
 }
 
