@@ -1094,6 +1094,7 @@ mod batches {
         let share = |lengths: &[usize]| SignedBatch::share(lengths.iter().copied());
         assert_eq!(share(&[]), 0, "none");
         assert_eq!(share(&[1; 100]), SignedBatch::MAX, "the most");
+        assert_eq!(share(&[1024; 100]), SignedBatch::MAX, "of 1 KiB each");
         assert_eq!(share(&[ROOM - 1, 1, 1]), 2, "the room, full");
         assert_eq!(share(&[ROOM, 1]), 1, "no room for the next");
         assert_eq!(share(&[ROOM + 1, 0]), 1, "the first, however long");
