@@ -8,6 +8,7 @@ use std::ops::Bound;
 use super::Left;
 use crate::command::txn::{KeyRange, WriteBatch};
 use crate::lifetime::Lifetime;
+use crate::span::Span;
 
 /// Why a script could not read a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -23,6 +24,9 @@ pub enum Unread {
     #[error("the call may not reach the graph")]
     Ungraphed,
 }
+
+/// Keys with their values, in key order.
+pub(crate) type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// A value a key holds, with its lifetime.
 pub(crate) type Held = (Vec<u8>, Lifetime);
@@ -49,6 +53,38 @@ pub trait Holding {
     /// When the keys cannot be read.
     fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Held>>, Self::Error> {
         keys.iter().map(|key| self.held(key)).collect()
+    }
+
+    /// The keys of each of `spans` that hold a value, with it, in their
+    /// order: keys as those of [`Holding::beside`], and read at once as they
+    /// are. `None` when they are more than `most` between them.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn stretches(
+        &mut self,
+        spans: &[Span],
+        most: usize,
+    ) -> Result<Option<Vec<Entries>>, Self::Error> {
+        let mut left = most;
+        let mut found = Vec::with_capacity(spans.len());
+        for span in spans {
+            let (start, end) = (Bound::Included(span.start()), span.end().bound());
+            let take = u64::try_from(left).unwrap_or(u64::MAX).saturating_add(1);
+            let keys = self.some_between(start, end, 0, take)?;
+            let Some(rest) = left.checked_sub(keys.len()) else {
+                return Ok(None);
+            };
+            left = rest;
+            let mut entries = Entries::with_capacity(keys.len());
+            for key in keys {
+                let held = self.held(&key)?;
+                entries.extend(held.map(|(value, _lasting)| (key, value)));
+            }
+            found.push(entries);
+        }
+        Ok(Some(found))
     }
 
     /// The keys between `start` and `end` that hold a value, in order.
@@ -174,6 +210,16 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
     /// What each of `keys`, which lie beside the graph, holds.
     pub(super) fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Held>>, H::Error> {
         self.holding.beside(keys)
+    }
+
+    /// What the keys of each of `spans`, which lie beside the graph, hold, if
+    /// they are not more than `most`.
+    pub(super) fn stretches(
+        &mut self,
+        spans: &[Span],
+        most: usize,
+    ) -> Result<Option<Vec<Entries>>, H::Error> {
+        self.holding.stretches(spans, most)
     }
 
     /// Leaves `key` as `left` says.

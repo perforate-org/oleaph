@@ -72,6 +72,15 @@ fn call() -> Call {
     Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new())
 }
 
+/// The keys of `span` on `states`, with what they hold.
+fn within(states: &[KvState; 2], span: &Span) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let (start, end) = (std::ops::Bound::Included(span.start()), span.end().bound());
+    let states = states.iter();
+    let held = states.flat_map(|state| state.range(start, end).map(Result::unwrap));
+    held.map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect()
+}
+
 /// Everything the app of `body` reads on `states`, as a coordinator finds
 /// it.
 fn read(states: &[KvState; 2], body: &str) -> Scout {
@@ -92,13 +101,10 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
                     scout.read(key, value);
                 }
             }
-            Err(Missing::Span(span)) => {
-                let start = std::ops::Bound::Included(span.start());
-                let entries = states.iter().flat_map(|state| {
-                    let held = state.range(start, span.end().bound()).map(Result::unwrap);
-                    held.map(|(key, value)| (key.into_owned(), value.into_owned()))
-                });
-                scout.scanned(&span, entries.collect());
+            Err(Missing::Spans(spans)) => {
+                for span in spans.iter() {
+                    scout.scanned(&span, within(states, &span));
+                }
             }
             Err(missing @ (Missing::Graph(_) | Missing::Listed(_))) => {
                 panic!("{missing:?}: it reads no graph")

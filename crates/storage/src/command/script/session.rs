@@ -11,16 +11,14 @@ use oleaph_graph::{Answer as GraphAnswer, Change, Finding, GlobalVertexId, Graph
 use super::asked::{Asked, Published};
 use super::beside::Beside;
 use super::graphing::{Bounded, Graphing};
-use super::holding::{Holding, Overlay, Unread};
+use super::holding::{Entries, Holding, Overlay, Unread};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::body::Access;
 use crate::command::outcall::Outcall;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch};
 use crate::outcome::{Abort, Answer, Failure};
-
-/// Keys with their values, in key order.
-type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+use crate::span::Span;
 
 /// What a session leaves: what it wrote, what else it asked for, what it did
 /// beside the graph, and why it cannot go on, if it cannot.
@@ -160,6 +158,30 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         let held = held.into_iter();
         let held = held.map(|held| held.map(|(value, _lasting)| value));
         Ok(self.beside.over(keys, held))
+    }
+
+    /// The keys of each of `spans` that hold a value, with it, in key order:
+    /// keys as those of [`Session::read_beside`], read as they are. `None`
+    /// when more than `most` held one before the session.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_beside`].
+    pub fn stretches_beside(
+        &mut self,
+        spans: &[Span],
+        most: usize,
+    ) -> Result<Option<Vec<Entries>>, H::Error>
+    where
+        H::Error: From<Unread>,
+    {
+        self.graphed()?.stretches(spans)?;
+        let Some(held) = self.keys.stretches(spans, most)? else {
+            return Ok(None);
+        };
+        let each = spans.iter().zip(held);
+        let over = each.map(|(span, entries)| self.beside.over_span(span, entries));
+        Ok(Some(over.collect()))
     }
 
     /// Has each key of `writes` hold its value, or nothing: keys that the

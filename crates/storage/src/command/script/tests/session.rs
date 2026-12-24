@@ -295,3 +295,27 @@ fn keys_beside_the_graph_are_read_as_the_session_left_them() {
     let (_batch, _asked, _beside, stopped) = session.into_parts();
     assert_eq!(stopped, Some(Abort::Ungraphed));
 }
+
+#[test]
+fn stretches_beside_the_graph_are_read_as_the_session_left_them() {
+    let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+    let lasting = |key: &str| (key.into(), (key.into(), Lifetime::Lasting));
+    let mut held = Fallible(["a", "b", "c", "d"].map(lasting).into());
+    let mut graph = Bare(Span::new("", End::Before(b"m".to_vec())).unwrap().into());
+    let session = Session::new(Deadline::new(0), &mut held);
+    let mut session = session.beside(&mut graph, Some(Access::Write));
+    let entry = |key: &str| (key.as_bytes().to_vec(), key.as_bytes().to_vec());
+    let spans = [span("a", "c"), span("d", "f")];
+    let before = vec![vec![entry("a"), entry("b")], vec![entry("d")]];
+    assert_eq!(session.stretches_beside(&spans, 3), Ok(Some(before)));
+    assert_eq!(session.stretches_beside(&spans, 2), Ok(None));
+    let writes = [("b", None), ("e", Some(b"e".to_vec()))];
+    let writes = writes.map(|(key, value)| (key.as_bytes().to_vec(), value));
+    assert_eq!(session.write_beside(writes), Ok(()));
+    let after = vec![vec![entry("a")], vec![entry("d"), entry("e")]];
+    assert_eq!(session.stretches_beside(&spans, 3), Ok(Some(after)));
+    let past = session.stretches_beside(&[span("l", "n")], 9);
+    assert_eq!(past, Err(Unread::Ungraphed), "it is not all here");
+    let (_batch, _asked, _beside, stopped) = session.into_parts();
+    assert_eq!(stopped, Some(Abort::Ungraphed));
+}

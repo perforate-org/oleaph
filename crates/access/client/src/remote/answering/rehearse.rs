@@ -43,7 +43,7 @@ const MOST_READ: usize = 2 << 20;
 const MOST_DRAWN: usize = 1 << 20;
 
 const LACKS_KEYS: u8 = 0;
-const LACKS_SPAN: u8 = 1;
+const LACKS_SPANS: u8 = 1;
 const RAN: u8 = 2;
 const LACKS_GRAPH: u8 = 3;
 const LACKS_LISTED: u8 = 4;
@@ -269,9 +269,9 @@ impl Rehearsed {
                 put_count(out, keys.len())?;
                 keys.iter().try_for_each(|key| put_bytes(out, key))
             }
-            Self::Lacks(Missing::Span(span)) => {
-                out.push(LACKS_SPAN);
-                span.encode(out)
+            Self::Lacks(Missing::Spans(spans)) => {
+                out.push(LACKS_SPANS);
+                spans.encode(out)
             }
             Self::Lacks(Missing::Graph(reads)) => {
                 out.push(LACKS_GRAPH);
@@ -317,7 +317,13 @@ impl Rehearsed {
                 }
                 Self::Lacks(Missing::Keys(keys))
             }
-            LACKS_SPAN => Self::Lacks(Missing::Span(Span::decode(reader)?)),
+            LACKS_SPANS => {
+                let spans = Spans::decode(reader)?;
+                if spans.is_empty() {
+                    return Err(DecodeError::Invalid);
+                }
+                Self::Lacks(Missing::Spans(spans))
+            }
             LACKS_GRAPH => {
                 let mut reads = Vec::new();
                 for _ in 0..reader.read::<u32>()? {
@@ -401,8 +407,7 @@ impl<'state, M: Medium> Home<'state, M> {
         }
     }
 
-    /// Reads `missing` of the shard, if it holds it, or the part of it from
-    /// its first key on that it holds.
+    /// Reads what the shard holds of `missing`, if it holds any.
     fn fill(&mut self, missing: Missing) -> Result<(), Stopped<M::Error>> {
         match missing {
             Missing::Keys(keys) => {
@@ -420,22 +425,28 @@ impl<'state, M: Medium> Home<'state, M> {
                     Err(Stopped::Lacks(Missing::Keys(others)))
                 }
             }
-            Missing::Span(asked) => {
-                let Some((own, _rest)) = self.keys.head(&asked) else {
-                    return Err(Stopped::Lacks(Missing::Span(asked)));
-                };
-                let (start, end) = bounds(&own);
-                let mut entries = Vec::new();
-                for entry in self.view.range(start, end) {
-                    let (key, value) = entry.map_err(Stopped::Medium)?;
-                    self.spend((&key, &value))?;
-                    entries.push((key.into_owned(), value.into_owned()));
+            Missing::Spans(asked) => {
+                let held = asked.within(self.keys);
+                if held.is_empty() {
+                    return Err(Stopped::Lacks(Missing::Spans(asked)));
                 }
-                self.read.scanned(&own, entries);
-                Ok(())
+                held.iter().try_for_each(|own| self.scan(&own))
             }
             missing @ (Missing::Graph(_) | Missing::Listed(_)) => Err(Stopped::Lacks(missing)),
         }
+    }
+
+    /// Reads the keys of `own`, all of which the shard holds.
+    fn scan(&mut self, own: &Span) -> Result<(), Stopped<M::Error>> {
+        let (start, end) = bounds(own);
+        let mut entries = Vec::new();
+        for entry in self.view.range(start, end) {
+            let (key, value) = entry.map_err(Stopped::Medium)?;
+            self.spend((&key, &value))?;
+            entries.push((key.into_owned(), value.into_owned()));
+        }
+        self.read.scanned(own, entries);
+        Ok(())
     }
 
     /// Counts an entry it read.
@@ -523,13 +534,13 @@ mod tests {
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
         Abort, Call, Command, Deadline, Delivery, Digest, End, Holding as _, Interpreted,
-        MessageId, Missing, Outcome, Scout, Span, Version, WriteBatch,
+        MessageId, Missing, Outcome, Scout, Span, Spans, Version, WriteBatch,
     };
 
     use lara_graph::NodeLabel;
     use oleaph_graph::{Answer, Applied, Change, Found, GraphRead, Vgp, found};
 
-    use super::{Home, MOST_READ, Near, Rehearsal, Rehearse, Rehearsed};
+    use super::{Home, MOST_READ, Near, Rehearsal, Rehearse, Rehearsed, Stopped};
     use crate::fixture::call;
     use crate::remote::Reply;
     use crate::remote::tests::{Fake, NOW, applied, with_app};
@@ -603,7 +614,7 @@ mod tests {
         let past = Span::new("app/shop/m", End::past_prefix(b"app/shop/")).unwrap();
         assert_eq!(
             rehearsed(&replica, ("all", &[]), Scout::default()),
-            lacks(Missing::Span(past.clone())),
+            lacks(Missing::Spans(Spans::from(&past))),
             "what lies past the shard"
         );
         let entry = |key: &str, value: &str| (key.as_bytes().to_vec(), value.as_bytes().to_vec());
@@ -616,6 +627,26 @@ mod tests {
             rehearsed(&replica, ("all", &[]), others),
             ran("126", read, &[])
         );
+    }
+
+    #[test]
+    fn of_several_spans_those_are_lacking_that_the_shard_does_not_hold() {
+        let replica = home();
+        let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+        let read = replica.read(|state| {
+            let view = state.kv().latest();
+            let mut home = Home::new(view, state.shard().keys(), Scout::default());
+            let spans = [
+                span("app/shop/a", "app/shop/b"),
+                span("app/shop/y", "app/shop/z"),
+            ];
+            home.stretches(&spans, 9)
+        });
+        let Err(Stopped::Lacks(Missing::Spans(lacks))) = read.now_or_never().unwrap().unwrap()
+        else {
+            panic!("one is another shard's")
+        };
+        assert_eq!(lacks, Spans::from(&span("app/shop/y", "app/shop/z")));
     }
 
     #[test]

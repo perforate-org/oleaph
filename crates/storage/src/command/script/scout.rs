@@ -32,8 +32,9 @@ pub enum Missing {
     /// The values of keys, one at least: all the call could name before it
     /// went on ([`Holding::beside`]).
     Keys(Vec<Vec<u8>>),
-    /// The keys of a span.
-    Span(Span),
+    /// The keys of spans, one at least: all the call could name before it
+    /// went on ([`Holding::stretches`]).
+    Spans(Spans),
     /// What reads of the graph find, one at least: all the call could name
     /// before it went on ([`Graphing::read_each`](crate::Graphing::read_each)).
     Graph(Vec<GraphRead>),
@@ -206,6 +207,26 @@ impl Scout {
         Span::new(start, end)
     }
 
+    /// That the keys of `asked` were read, or those in no span read whole.
+    fn spanned<'a>(&self, asked: impl IntoIterator<Item = &'a Span>) -> Result<(), Missing> {
+        let mut lacks = Spans::default();
+        for span in asked {
+            let mut rest = Some(span.clone());
+            while let Some(gap) = rest.and_then(|rest| self.gap(&rest)) {
+                lacks.insert(&gap);
+                rest = match gap.end() {
+                    End::Before(end) => Span::new(end.clone(), span.end().clone()),
+                    End::Unbounded => None,
+                };
+            }
+        }
+        if lacks.is_empty() {
+            Ok(())
+        } else {
+            Err(Missing::Spans(lacks))
+        }
+    }
+
     /// The entries between `start` and `end`, unless some of them were not
     /// read.
     fn entries(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<&[Entry], Missing> {
@@ -213,9 +234,7 @@ impl Scout {
         let Some(asked) = Span::between(start, end) else {
             return Ok(&[]);
         };
-        if let Some(gap) = self.gap(&asked) {
-            return Err(Missing::Span(gap));
-        }
+        self.spanned([&asked])?;
         let held = self.spanning(asked.start());
         Ok(held.map_or(&[], |(_, entries)| between(entries, &asked)))
     }
@@ -455,6 +474,21 @@ impl Holding for Scout {
         }
     }
 
+    /// Goes on past a span it lacks, likewise.
+    fn stretches(&mut self, spans: &[Span], most: usize) -> Result<Option<Vec<Entries>>, Missing> {
+        self.spanned(spans)?;
+        let held = spans.iter().map(|span| {
+            let held = self.spanning(span.start());
+            held.map_or(&[][..], |(_, entries)| between(entries, span))
+        });
+        let held: Vec<_> = held.collect();
+        let count = held.iter().fold(0, |count: usize, entries| {
+            count.saturating_add(entries.len())
+        });
+        let told = || held.iter().map(|entries| entries.to_vec()).collect();
+        Ok((count <= most).then(told))
+    }
+
     fn keys_between(
         &mut self,
         start: Bound<&[u8]>,
@@ -569,7 +603,7 @@ mod tests {
         let mut scout = Scout::default();
         assert_eq!(
             scout.keys_between(Included(b"b"), Excluded(b"d")),
-            Err(Missing::Span(span("b", Some("d"))))
+            Err(Missing::Spans(held([span("b", Some("d"))])))
         );
         scout.scanned(&span("b", Some("e")), entries(&["b", "c"]));
         scout.read(b"d".to_vec(), None);
@@ -596,17 +630,17 @@ mod tests {
         assert_eq!(scout.nth_between(whole.0, whole.1, 2), Ok(None));
         assert_eq!(
             scout.keys_between(Included(b"b"), Included(b"e")),
-            Err(Missing::Span(span("e", Some("e\x00")))),
+            Err(Missing::Spans(held([span("e", Some("e\x00"))]))),
             "one key past it"
         );
         assert_eq!(
             scout.keys_between(Included(b"a"), Excluded(b"c")),
-            Err(Missing::Span(span("a", Some("b")))),
+            Err(Missing::Spans(held([span("a", Some("b"))]))),
             "from before it"
         );
         assert_eq!(
             scout.keys_between(Included(b"c"), Unbounded),
-            Err(Missing::Span(span("e", None))),
+            Err(Missing::Spans(held([span("e", None)]))),
             "to no end"
         );
         assert_eq!(scout.held(b"e"), Err(Missing::Keys(vec![b"e".to_vec()])));
@@ -759,6 +793,28 @@ mod tests {
     }
 
     #[test]
+    fn spans_beside_the_graph_that_were_not_read_are_all_named() {
+        let mut scout = Scout::default();
+        scout.scanned(&span("c", Some("e")), entries(&["c", "d"]));
+        scout.scanned(&span("g", Some("h")), entries(&["g"]));
+        let asked = [span("b", Some("i")), span("k", Some("l"))];
+        let gaps = [("b", "c"), ("e", "g"), ("h", "i"), ("k", "l")];
+        let gaps = gaps.map(|(from, to)| span(from, Some(to)));
+        assert_eq!(
+            scout.stretches(&asked, 0),
+            Err(Missing::Spans(held(gaps.clone()))),
+            "whatever is held in between"
+        );
+        for gap in &gaps {
+            scout.scanned(gap, entries(&[]));
+        }
+        scout.scanned(&asked[1], entries(&["k"]));
+        let found = vec![entries(&["c", "d", "g"]), entries(&["k"])];
+        assert_eq!(scout.stretches(&asked, 4), Ok(Some(found)));
+        assert_eq!(scout.stretches(&asked, 3), Ok(None), "one too many");
+    }
+
+    #[test]
     fn a_call_another_came_before_settles_around() {
         let first = Settling::default();
         assert_eq!(first.after(&Abort::Reinstalled), Settling::Beside);
@@ -845,10 +901,12 @@ mod tests {
             for (start, end) in &reads {
                 if let Some(end) = end {
                     let (from, to) = (Included(start.as_slice()), Excluded(end.as_slice()));
-                    while let Err(Missing::Span(asked)) = scout.keys_between(from, to) {
-                        let within = held.iter().filter(|(key, _)| asked.contains(key));
-                        let entries = within.map(|(key, value)| (key.clone(), value.clone()));
-                        scout.scanned(&asked, entries.collect());
+                    if let Err(Missing::Spans(lacks)) = scout.keys_between(from, to) {
+                        for asked in lacks.iter() {
+                            let within = held.iter().filter(|(key, _)| asked.contains(key));
+                            let entries = within.map(|(key, value)| (key.clone(), value.clone()));
+                            scout.scanned(&asked, entries.collect());
+                        }
                     }
                     prop_assert_eq!(scout.keys_between(from, to).unwrap(), truth.keys_between(from, to).unwrap());
                 } else {

@@ -96,7 +96,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
 | `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ。アプリが持ち歩く GQL の実行器は、中身ごとに 1 度だけコンパイルし、問い合わせた呼び出しの中で、その燃料で動かす。グラフを変える問い合わせでは、実行器が言うのは何を書くかだけで、辺の番号、索引の項、ほかと重なってはいけない値の確認は、ホストが今のグラフから決める |
 | `crates/procedures/web` | HTTP の要求がアプリのどの呼び出しになるか(`oleaph-web`)と、要求に署名した本人がその呼び出しを頼んだかの検査。要求を受けたノードと、BFT 委員会のメンバーが同じ読み方をするための定義 |
-| `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す。機能 `gql` を付けると、`Query::gql` で名前空間のグラフに GQL で問い合わせ、`Update::gql` で変えることもできる。実行器は手続きと同じ Wasm の中で動くので、どのレプリカでも同じ答えになり、呼び出しの燃料で数える |
+| `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す。機能 `gql` を付けると、`Query::gql` で名前空間のグラフに GQL で問い合わせ、`Update::gql` で変えることもできる。索引があれば、アプリからの問い合わせも索引で探す。実行器は手続きと同じ Wasm の中で動くので、どのレプリカでも同じ答えになり、呼び出しの燃料で数える |
 | `crates/procedures/engine` | GQL の実行器を 1 つの Wasm コンポーネントにしたもの(`oleaph-engine`)。実行器を自分の中に組み込めない言語のアプリが、自分のコンポーネントのカスタムセクション `oleaph:gql` に入れて持ち歩く。`build.sh` で作る |
 | `crates/access/http` | HTTP の入口(`oleaph-http`): `/<名前空間>/<アプリ>/<手続き>` への要求をアプリの手続きの呼び出しにする。`GET` は読むだけ、他は書く。手続きが失敗すれば 422。アプリの outcall を送る送り手(`Sender`)も持つ |
 | `crates/access/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |

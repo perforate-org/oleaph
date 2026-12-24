@@ -15,7 +15,6 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
-use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
 
@@ -32,7 +31,7 @@ use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::graphing::{Graphing, Graphless};
 use super::script::library::Library;
-use super::script::{Holding, Session, Unread};
+use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
 use crate::error::{Error, Result};
@@ -926,8 +925,8 @@ pub struct Ran {
     stopped: Option<Abort>,
     asked: Asked,
     burned: u64,
-    /// The keys it read that lie beside the graph.
-    beside: BTreeSet<Vec<u8>>,
+    /// What it read of the keys that lie beside the graph.
+    beside: ReadSet,
 }
 
 impl Ran {
@@ -940,7 +939,7 @@ impl Ran {
     /// Adds to `reads`, those of its call, what it read beside the graph: a
     /// transaction that holds any of it holds the call back.
     pub(crate) fn add_reads(&self, reads: &mut ReadSet) {
-        self.beside.iter().for_each(|key| reads.add_key(key));
+        reads.add(&self.beside);
     }
 
     /// Whether what it did is done: one that failed changes nothing.
@@ -1427,6 +1426,12 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
     /// The session let the call at them.
     fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Unread> {
         let read = self.holding.beside(keys);
+        self.kept(read)
+    }
+
+    /// The session let the call at them.
+    fn stretches(&mut self, spans: &[Span], most: usize) -> Result<Option<Vec<Entries>>, Unread> {
+        let read = self.holding.stretches(spans, most);
         self.kept(read)
     }
 

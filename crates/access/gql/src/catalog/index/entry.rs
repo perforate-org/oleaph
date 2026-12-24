@@ -157,6 +157,16 @@ pub struct Stretch {
 }
 
 impl Stretch {
+    /// That from `start` up to `end`; `None` unless there are keys in it, all
+    /// of them of indexes.
+    #[must_use]
+    pub fn new(start: Vec<u8>, end: Vec<u8>) -> Option<Self> {
+        let past = after(&INDEXED)?;
+        let stretch = Self { start, end };
+        let is_indexed = stretch.start.starts_with(&INDEXED) && stretch.end <= past;
+        (is_indexed && !stretch.is_empty()).then_some(stretch)
+    }
+
     /// What is in both, which may be nothing.
     pub(crate) fn and(self, other: Self) -> Self {
         Self {
@@ -287,10 +297,27 @@ mod tests {
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
     use proptest::prelude::*;
 
-    use super::{IndexId, Numbered, Place, Seen, Sharing, Sought, Unordered, Upkeep, all};
+    use super::{IndexId, Numbered, Place, Seen, Sharing, Sought, Stretch, Unordered, Upkeep, all};
     use crate::catalog::index::{Indexes, Phase};
     use crate::catalog::name::Name;
     use crate::catalog::numbers::with_properties;
+
+    #[test]
+    fn a_stretch_is_of_the_keys_of_indexes_alone() {
+        let key = |bytes: &[u8]| [&[0xFF, 0xFF], bytes].concat();
+        let [first, past] = [b"X", b"Y"].map(|bytes| key(bytes));
+        let all = Stretch::new(first.clone(), past.clone());
+        assert!(all.is_some_and(|all| (all.start, all.end) == (first.clone(), past.clone())));
+        for (start, end) in [
+            (key(b"W"), past.clone()),
+            (first.clone(), key(b"Y\0")),
+            (first.clone(), first.clone()),
+            (key(b"X1"), first),
+            (past, key(b"Z")),
+        ] {
+            assert_eq!(Stretch::new(start.clone(), end), None, "{start:?}");
+        }
+    }
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
     const PROPERTY: PropertyId = PropertyId::new(0x8001);

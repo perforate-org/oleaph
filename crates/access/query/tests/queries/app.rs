@@ -3,6 +3,7 @@
 //! both.
 
 mod edits;
+mod sought;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

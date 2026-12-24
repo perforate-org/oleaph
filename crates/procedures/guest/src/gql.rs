@@ -3,7 +3,7 @@
 //! The engine is linked into the component that asks, so that every replica
 //! runs the same one, and what it does counts against the call's fuel.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -229,12 +229,24 @@ impl Graph for Beside {
         listed.into_iter().map(vertex).collect()
     }
 
-    /// Nothing of any index: the host reads no span of keys yet, and a mark
-    /// older than every index has a query read the vertices instead.
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Refusal> {
+        let mark = Cell::new(Mark::default());
+        let ask = |part: &[Stretch]| {
+            let of = part.iter();
+            let of: Vec<_> = of.map(|of| (of.start.clone(), of.end.clone())).collect();
+            let listing = host::entries(&of)?;
+            let read = Mark::decode(listing.mark.as_deref());
+            mark.set(read.map_err(|_malformed| Refusal::Declined)?);
+            Ok(listing.entries)
+        };
+        let entries = if stretches.is_empty() {
+            ask(stretches)?
+        } else {
+            in_parts(stretches, &ask)?
+        };
         Ok(Listing {
-            mark: Mark::default(),
-            entries: vec![Vec::new(); stretches.len()],
+            mark: mark.get(),
+            entries,
         })
     }
 }

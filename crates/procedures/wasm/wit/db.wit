@@ -215,6 +215,20 @@ interface engine {
   /// they are more than 65536.
   nodes: func(label: option<u16>) -> result<list<node>, refusal>;
 
+  /// What the graph has of its indexes.
+  record listing {
+    /// Which indexes there are to go by, a `Mark` of `oleaph-gql`; nothing
+    /// when there are none yet.
+    mark: option<list<u8>>,
+    /// The entries of each stretch, their keys and what they keep, in key
+    /// order.
+    entries: list<list<tuple<list<u8>, list<u8>>>>,
+  }
+  /// The entries of indexes in each of `stretches`, from its first key up to
+  /// the other, each a `Stretch` of `oleaph-gql`: `crowded` when they are more
+  /// than 65536. What lies on other shards is read at once.
+  entries: func(stretches: list<tuple<list<u8>, list<u8>>>) -> result<listing, refusal>;
+
   /// A label of nodes or of edges, or a property, by its name.
   variant named {
     node-label(string),

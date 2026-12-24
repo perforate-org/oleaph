@@ -9,13 +9,13 @@ mod edit;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::Reader;
-use oleaph_gql::{Outline, RecordOf};
+use oleaph_gql::{Mark, Outline, RecordOf, Stretch};
 use oleaph_graph::{GlobalVertexId, GraphRead, found};
-use oleaph_storage::{Calling, Unread, group};
+use oleaph_storage::{Calling, End, Span, Unread, group};
 
 use super::graph::{MOST_READ, on, vertex};
 use crate::host::Host;
-use crate::host::oleaph::db::engine::{self, Named};
+use crate::host::oleaph::db::engine::{self, Listing, Named};
 use crate::host::oleaph::db::graph::Refusal;
 
 /// What a host call answers, once the session could reach the graph.
@@ -64,6 +64,37 @@ fn keys(of: &[(u64, Option<u64>)]) -> Result<Vec<Vec<u8>>, Refusal> {
     of.iter().map(key).collect()
 }
 
+/// The spans of `stretches`, after that of the mark alone.
+fn spans(stretches: Vec<(Vec<u8>, Vec<u8>)>) -> Result<Vec<Span>, Refusal> {
+    if stretches.len() > MOST_READ {
+        return Err(Refusal::Crowded);
+    }
+    let mark = Mark::read_key();
+    let after = [mark.as_slice(), &[0]].concat();
+    let stretches = stretches.into_iter().map(|(start, end)| {
+        let Stretch { start, end, .. } = Stretch::new(start, end)?;
+        Span::new(start, End::Before(end))
+    });
+    let mark = Span::new(mark, End::Before(after));
+    let spans = std::iter::once(mark).chain(stretches);
+    spans.collect::<Option<_>>().ok_or(Refusal::Declined)
+}
+
+/// What the keys of `spans` hold: those of the first, a mark, and those of the
+/// others, entries of indexes.
+fn listed(session: &mut Calling<'_, '_>, spans: &[Span]) -> Served<Listing> {
+    let most = MOST_READ.saturating_add(1);
+    let Some(held) = session.stretches_beside(spans, most)? else {
+        return Ok(Err(Refusal::Crowded));
+    };
+    let mut held = held.into_iter();
+    let mark = held.next().into_iter().flatten().next();
+    Ok(Ok(Listing {
+        mark: mark.map(|(_key, mark)| mark),
+        entries: held.collect(),
+    }))
+}
+
 impl engine::Host for Host {
     async fn catalog(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
         on(self.mailbox(), |session, _| {
@@ -97,6 +128,11 @@ impl engine::Host for Host {
         })
         .await?;
         Ok(listed.into_iter().map(GlobalVertexId::to_bits).collect())
+    }
+
+    async fn entries(&mut self, stretches: Vec<(Vec<u8>, Vec<u8>)>) -> Result<Listing, Refusal> {
+        let spans = spans(stretches)?;
+        on(self.mailbox(), move |session, _| listed(session, &spans)).await
     }
 
     async fn learn(&mut self, names: Vec<Named>) -> Result<(), Refusal> {

@@ -3,10 +3,10 @@
 
 use lara_graph::NodeLabel;
 use oleaph_codec::Reader;
-use oleaph_gql::RecordOf;
+use oleaph_gql::{Mark, RecordOf};
 use oleaph_graph::{Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Vgp, found};
 use oleaph_shard::ShardState;
-use oleaph_storage::{Call, Command, Digest, Outcome, Sizes, WriteBatch, group};
+use oleaph_storage::{Call, Command, Digest, Outcome, Sizes, Version, WriteBatch, group};
 use wasm_encoder::{ComponentSection as _, CustomSection};
 
 use super::graph::{FRIEND, command, text};
@@ -206,4 +206,41 @@ fn an_engine_reads_the_graph_and_lists_its_nodes() {
     assert_ne!(told(&mut state, 16, reads(&[labels; 16])), crowded);
     assert_eq!(told(&mut state, 17, reads(&[labels; 17])), crowded, "reads");
     assert_eq!(told(&mut state, 18, b"r\xff".to_vec()), b"declined");
+}
+
+/// The query for the entries in each of `stretches`.
+fn entries(stretches: &[[&[u8]; 2]]) -> Vec<u8> {
+    let keys = stretches.iter().flatten();
+    let keys = keys.flat_map(|key| {
+        let long = u8::try_from(key.len()).unwrap();
+        std::iter::once(long).chain(key.iter().copied())
+    });
+    b"i".iter().copied().chain(keys).collect()
+}
+
+#[test]
+fn an_engine_reads_the_entries_of_indexes_and_nothing_else() {
+    let mut state = ShardState::default();
+    let [first, second, past] = [&b"\xFF\xFFX1"[..], b"\xFF\xFFX2", b"\xFF\xFFY"];
+    let batch = WriteBatch::new().put(first, "\x01").put(second, "\x02");
+    let _put = command(&mut state, 1, Command::Kv(batch));
+    let told_of = |key: &[u8], value: u8| format!("({key:?}, [{value}])");
+    let [one, two] = [told_of(first, 1), told_of(second, 2)];
+    let all = entries(&[[first, second], [second, past]]);
+    let wanted = format!("None [[{one}], [{two}]]");
+    assert_eq!(told(&mut state, 2, all), wanted.as_bytes());
+    let mark = WriteBatch::new().put(Mark::read_key(), "\x03");
+    let marked = command(&mut state, 3, Command::Kv(mark));
+    assert_eq!(marked, Outcome::Committed(Version::new(3)));
+    assert_eq!(told(&mut state, 4, entries(&[])), b"Some([3]) []");
+    let key = Mark::read_key();
+    let elsewhere = entries(&[[&key, past]]);
+    assert_eq!(told(&mut state, 5, elsewhere), b"declined");
+    let whole = entries(&[[first, past]; 8]);
+    assert_ne!(told(&mut state, 6, whole), b"crowded", "as many as may be");
+    let more = entries(&[[first, past]; 9]);
+    assert_eq!(told(&mut state, 7, more), b"crowded", "two more");
+    let nothing: [&[u8]; 2] = [b"\xFF\xFFX3", past];
+    assert_ne!(told(&mut state, 8, entries(&[nothing; 16])), b"crowded");
+    assert_eq!(told(&mut state, 9, entries(&[nothing; 17])), b"crowded");
 }

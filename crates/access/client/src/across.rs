@@ -39,7 +39,7 @@ pub(crate) mod resolve;
 pub(crate) mod telling;
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use futures_util::future::{join, join_all, try_join_all};
@@ -619,28 +619,41 @@ impl<S: Shards> Across<'_, S> {
         namespace: NamespaceId,
         span: &Span,
     ) -> Result<Vec<KeyValue>, Error> {
+        let pieces = self.scan_each(namespace, [span.clone()]).await?;
+        Ok(pieces
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect())
+    }
+
+    /// What [`Across::scan_in`] finds of each of `spans`, by the pieces of
+    /// them that lie on a shard each, all asked for at once.
+    async fn scan_each(
+        &mut self,
+        namespace: NamespaceId,
+        spans: impl IntoIterator<Item = Span>,
+    ) -> Result<Vec<(Span, Vec<KeyValue>)>, Error> {
         let shards = self.coordinator.shards;
-        let mut entries = Vec::new();
-        let mut rest = Some(span.clone());
-        while let Some(left) = rest.take() {
-            let part = self.part(namespace, left.start()).await?;
-            let Some((piece, after)) = part.shard.keys().head(&left) else {
+        let mut asked = Vec::new();
+        let mut left: VecDeque<_> = spans.into_iter().collect();
+        while let Some(span) = left.pop_front() {
+            let part = self.part(namespace, span.start()).await?;
+            let Some((piece, rest)) = part.shard.keys().head(&span) else {
                 return Err(Error::Misrouted(Box::new(part.shard.clone())));
             };
-            let call = Call::Scan {
-                at: part.draft.read_at(),
-                window: piece.clone().into(),
-            };
-            let found = match shards.call(part.shard.id(), call).await {
-                Some(Reply::Entries(found)) => found,
-                Some(other) => return Err(Error::of(other)),
-                None => return Err(Error::Unanswered),
-            };
-            let (from, to) = bounds(&piece);
-            entries.extend(part.draft.scan(from, to, found));
-            rest = after;
+            let from = (part.shard.id(), part.draft.read_at());
+            asked.push(entries_at(shards, from, piece));
+            if let Some(rest) = rest {
+                left.push_front(rest);
+            }
         }
-        Ok(entries)
+        let mut found = try_join_all(asked).await?;
+        for (piece, entries) in &mut found {
+            let (from, to) = bounds(piece);
+            let part = self.part(namespace, piece.start()).await?;
+            *entries = part.draft.scan(from, to, std::mem::take(entries));
+        }
+        Ok(found)
     }
 
     /// Runs `call` of `namespace` ahead, on the keys the transaction reads,
@@ -715,9 +728,10 @@ impl<S: Shards> Across<'_, S> {
                     read.read(key, value);
                 }
             }
-            Missing::Span(span) => {
-                let entries = self.scan_in(namespace, &span).await?;
-                read.scanned(&span, entries);
+            Missing::Spans(spans) => {
+                for (piece, entries) in self.scan_each(namespace, spans.iter()).await? {
+                    read.scanned(&piece, entries);
+                }
             }
             Missing::Graph(reads) => {
                 for (asked, finding) in self.look_each(namespace, reads).await? {
@@ -1072,6 +1086,20 @@ impl<S: Shards> Across<'_, S> {
 
 /// A key, and the value it holds.
 type Valued = (Vec<u8>, Option<Vec<u8>>);
+
+/// The entries of `piece`, all of it on `shard`, as of the version `at`.
+async fn entries_at(
+    shards: &impl Shards,
+    (shard, at): (ShardId, Version),
+    piece: Span,
+) -> Result<(Span, Vec<KeyValue>), Error> {
+    let window = piece.clone().into();
+    match shards.call(shard, Call::Scan { at, window }).await {
+        Some(Reply::Entries(found)) => Ok((piece, found)),
+        Some(other) => Err(Error::of(other)),
+        None => Err(Error::Unanswered),
+    }
+}
 
 /// `key` and what `shard` holds under it as of `at`.
 async fn value_at(

@@ -38,9 +38,11 @@ function answered(asked: Uint8Array): Uint8Array {
  * const { rows } = db.gql(query, { age: 30 }); // [{ name: "Alice" }, ...]
  * ```
  *
- * The query only reads, and the namespace grants the app its graph. Give what
- * comes from outside as a parameter, never as a part of `query`. A query
- * that has no answer throws `QueryFailed`.
+ * In an update the query may change the graph too: later queries see that, and
+ * it applies with the call's other writes. The namespace grants the app its
+ * graph (`read-graph`, `write-graph`). Give what comes from outside as a
+ * parameter, never as a part of `query`. A query that has no answer throws
+ * `QueryFailed`, and leaves the graph as it was.
  */
 export function gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
   const { frame, read } = asks.gql(query, parameters);

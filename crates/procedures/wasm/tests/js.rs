@@ -14,10 +14,11 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Access, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Header, Incoming,
     Install, Interpreted, KvState, Language, Method, Noted, OutcallId, Outcalled, Outcome,
-    Response, Said, Version,
+    Response, Said, Sure as _, Version,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -612,40 +613,66 @@ fn express_and_hono_apps_share_their_engines_code() {
     assert_eq!(codes, 1, "one engine's code for both: {kept:?}");
 }
 
-/// What the JS app's procedure `ask` says of the query `text`.
-fn asked(state: &mut KvState, version: u64, text: &str) -> Interpreted {
+/// What `command` comes to on `state`, a shard that keeps a graph.
+fn done(state: &mut ShardState, version: u64, command: Command) -> Outcome {
+    let applied = state.apply_noting(Version::new(version), Deadline::new(1_000), command, |_| {});
+    let Applied::Data(outcome) = applied.sure() else {
+        panic!("a command of the data")
+    };
+    outcome
+}
+
+/// What the JS app's procedure `ask` says of the query `text`, when it may do
+/// `access`.
+fn asked(state: &mut ShardState, version: u64, (access, text): (Access, &str)) -> Interpreted {
     let args = vec![text.as_bytes().to_vec(), b"ann".to_vec()];
-    let call = Call::app(js(), "ask".into(), Vec::new(), args).with_access(Access::Read);
-    called(state, (version, 1_000), call)
+    let call = Call::app(js(), "ask".into(), Vec::new(), args).with_access(access);
+    let outcome = done(state, version, Command::Call(call));
+    let Outcome::Called { reply, .. } = outcome else {
+        panic!("not called: {outcome:?}");
+    };
+    reply
 }
 
 #[test]
 fn a_js_app_asks_gql_of_the_engine_it_carries() {
-    let mut state = installed();
+    interpreting();
+    let mut state = ShardState::default();
+    let grants = "write-graph".parse().unwrap();
+    for (version, install) in [
+        (
+            1,
+            Install::App {
+                app: js(),
+                body: js_guest(),
+            },
+        ),
+        (2, Install::Grants { app: js(), grants }),
+    ] {
+        let installed = done(&mut state, version, Command::Install(install));
+        assert_eq!(installed, Outcome::Committed(Version::new(version)));
+    }
     let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";
-    let grants = Command::Install(Install::Grants {
-        app: js(),
-        grants: "read-graph".parse().unwrap(),
-    });
-    let granted = state
-        .apply(Version::new(2), grants)
-        .unwrap_or_else(|never| match never {});
-    assert_eq!(granted, Outcome::Committed(Version::new(2)));
     let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    let people = "MATCH (p:Person) RETURN p.name AS name";
     assert_eq!(
-        asked(&mut state, 3, text),
+        asked(&mut state, 3, (Access::Read, text)),
         told(
             r#"{"columns":["name","next","some"],"rows":[{"name":"ann","next":"8n","some":["1n",null]}]}"#
         )
     );
     assert_eq!(
-        asked(&mut state, 4, "MATCH (p:Person) RETURN p.name AS name"),
+        asked(&mut state, 4, (Access::Read, people)),
         told(r#"{"columns":["name"],"rows":[]}"#),
         "an empty graph"
     );
-    let Interpreted::Failed(why) = asked(&mut state, 5, "INSERT (:Person)") else {
-        panic!("a change")
+    let insert = "INSERT (p:Person {name: $name}) RETURN p.name AS name";
+    let Interpreted::Failed(why) = asked(&mut state, 5, (Access::Read, insert)) else {
+        panic!("a query changes nothing")
     };
     let why = String::from_utf8(why).unwrap();
-    assert!(why.contains("a change is not supported"), "{why}");
+    assert!(why.contains("may not write"), "{why}");
+    let ann = told(r#"{"columns":["name"],"rows":[{"name":"ann"}]}"#);
+    assert_eq!(asked(&mut state, 6, (Access::Write, insert)), ann);
+    assert_eq!(asked(&mut state, 7, (Access::Read, people)), ann);
 }

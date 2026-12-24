@@ -71,12 +71,16 @@ app.get("/following/:name", (c) => {
 });
 ```
 
-- The namespace grants the app its graph with `read-graph`.
+- The namespace grants the app its graph with `read-graph`, and with
+  `write-graph` if it changes it.
 - Give what comes from outside as a parameter (`$name`), never as a part of
   the query.
-- A query reads, whichever shards hold what it reads; one that changes the
-  graph is not supported yet. One that has no answer throws `QueryFailed`,
-  whose message says why.
+- A query reads, whichever shards hold what it reads, and finds what it can
+  by the namespace's indexes. In a handler that writes it may change the
+  graph too (`INSERT`, `SET`, `DELETE`, `MERGE`): the next query sees the
+  change, and all of it applies with the call's other writes or not at all.
+- A query that has no answer throws `QueryFailed`, whose message says why, and
+  leaves the graph as it was. `CREATE INDEX` and `CREATE CONSTRAINT` are for clients.
 - An integer is a `bigint`, which `JSON.stringify` refuses.
   `result.as({ name: t.text, age: t.number })` checks the columns, types
   them, and reads integers as numbers.

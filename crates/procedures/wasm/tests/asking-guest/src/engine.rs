@@ -4,7 +4,8 @@
 //! `c` asks for the names, `r` makes the reads that follow, `v` asks for the
 //! record of the node, and of its edge if it is not all ones, in each 16
 //! bytes that follow, and `n` lists the nodes, of the label that follows if
-//! one does. `l` gives a number to the name of a label of nodes, or `e` to one
+//! one does. `i` asks for the entries of indexes in each stretch that follows,
+//! the length of a key before it and then the key, twice. `l` gives a number to the name of a label of nodes, or `e` to one
 //! of edges, that follows, and `m` makes the changes of the outline that
 //! follows. Anything else asks nothing: how many queries the instance was
 //! asked, this one included, and the query.
@@ -48,6 +49,18 @@ impl exports::oleaph::db::gql::Guest for Engine {
             b'n' => {
                 let label = (!rest.is_empty()).then(|| number(rest) as u16);
                 host::nodes(label).map(|listed| format!("{listed:?}"))
+            }
+            b'i' => {
+                let mut rest = rest;
+                let mut keys = Vec::new();
+                while let Some((long, after)) = rest.split_first() {
+                    let (key, after) = after.split_at(usize::from(*long));
+                    keys.push(key.to_vec());
+                    rest = after;
+                }
+                let of = keys.chunks(2).map(|of| (of[0].clone(), of[1].clone()));
+                let listing = host::entries(&of.collect::<Vec<_>>());
+                listing.map(|listing| format!("{:?} {:?}", listing.mark, listing.entries))
             }
             b'l' | b'e' => {
                 let name = String::from_utf8_lossy(rest).into_owned();

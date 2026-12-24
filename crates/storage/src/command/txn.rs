@@ -364,6 +364,9 @@ pub(crate) struct ReadSet {
 }
 
 impl ReadSet {
+    /// Nothing.
+    pub(crate) const NONE: Self = Self::new(BTreeSet::new(), Vec::new());
+
     pub(crate) const fn new(keys: BTreeSet<Vec<u8>>, ranges: Vec<KeyRange>) -> Self {
         Self { keys, ranges }
     }
@@ -387,6 +390,12 @@ impl ReadSet {
 
     pub(crate) fn add_range(&mut self, range: KeyRange) {
         self.ranges.push(range);
+    }
+
+    /// Adds what `other` read.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.keys.extend(other.keys.iter().cloned());
+        self.ranges.extend_from_slice(&other.ranges);
     }
 }
 
