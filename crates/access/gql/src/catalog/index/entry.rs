@@ -3,17 +3,19 @@
 //! ```text
 //! many to a value: 0xFF 0xFF | 'X' | index u32 | value | vertex u64 -> nothing
 //! one to a value:  0xFF 0xFF | 'X' | index u32 | value              -> vertex u64
+//! edges:           0xFF 0xFF | 'X' | index u32 | value | from u64 | number u64 -> to u64
+//! one to a value:  0xFF 0xFF | 'X' | index u32 | value -> from u64 | number u64 | to u64
 //! ```
 //!
 //! Integers are big-endian, and `value` sorts as GQL compares values. No
 //! slot begins with these bytes ([`Slot`](oleaph_graph::Vgp)s end long
 //! before), so a shard may split an index anywhere.
 
-use lara_graph::NodeLabel;
+use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::CmpOp;
 use leaph_gql::{Value, range_bounds, text_prefix_range_bounds, value_to_index_key_bytes};
 use oleaph_data::Record;
-use oleaph_graph::GlobalVertexId;
+use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::{IndexId, Sharing};
 
@@ -35,7 +37,7 @@ const WHOLE: &str = "oleaph 2026-12 the whole of an indexed value";
 #[non_exhaustive]
 pub struct Unordered;
 
-/// Where an index has a value, whichever vertices have it.
+/// Where an index has a value, whatever has it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Place {
     key: Vec<u8>,
@@ -58,7 +60,7 @@ impl Place {
         }))
     }
 
-    /// How many vertices may have the value: with [`Sharing::One`], there
+    /// How many may have the value: with [`Sharing::One`], there
     /// must be nothing yet where an entry goes.
     #[must_use]
     pub const fn sharing(&self) -> Sharing {
@@ -78,9 +80,23 @@ impl Place {
             Sharing::One => (key, vertex.to_vec()),
         }
     }
+
+    /// The entry there that tells of `edge`.
+    #[must_use]
+    pub fn edge_entry(&self, edge: Numbered) -> (Vec<u8>, Vec<u8>) {
+        let (mut key, mut value) = (self.key.clone(), Vec::new());
+        let which = match self.sharing {
+            Sharing::Many => &mut key,
+            Sharing::One => &mut value,
+        };
+        which.extend_from_slice(&edge.ends.from().to_bits().to_be_bytes());
+        which.extend_from_slice(&edge.number.to_be_bytes());
+        value.extend_from_slice(&edge.ends.to().to_bits().to_be_bytes());
+        (key, value)
+    }
 }
 
-/// How the entries of a vertex change with it.
+/// How the entries of a vertex or an edge change with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Upkeep {
@@ -98,8 +114,26 @@ impl Upkeep {
     }
 }
 
-/// What a vertex is to indexes: the labels it carries, and what it keeps.
-pub type Seen<'v> = (&'v [NodeLabel], &'v Record);
+/// What something is to indexes: its label or labels, and what it keeps.
+#[derive(Debug, Clone, Copy)]
+#[expect(clippy::exhaustive_enums, reason = "a graph has nothing else")]
+pub enum Seen<'v> {
+    /// A vertex.
+    Node(&'v [NodeLabel], &'v Record),
+    /// An edge, by the label that queries know.
+    Edge(EdgeLabel, &'v Record),
+}
+
+/// An edge that has properties: its ends, with the label of such edges, and
+/// the number that it carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_structs, reason = "that says which it is")]
+pub struct Numbered {
+    /// Its ends.
+    pub ends: Ends,
+    /// Its number, which no other edge that leaves the same vertex has.
+    pub number: u64,
+}
 
 /// What a query looks for in an index.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +205,28 @@ pub(super) fn vertex(sharing: Sharing, key: &[u8], value: &[u8]) -> Option<Globa
     GlobalVertexId::from_bits(u64::from_be_bytes(*vertex?))
 }
 
+/// The edge, of those with properties of `label`, that the entry at `key`,
+/// which keeps `value`, tells of in an index of such `sharing`.
+pub(super) fn edge(
+    label: EdgeLabel,
+    sharing: Sharing,
+    key: &[u8],
+    value: &[u8],
+) -> Option<Numbered> {
+    let (which, to) = value.split_last_chunk::<8>()?;
+    let which = match sharing {
+        Sharing::Many => key,
+        Sharing::One => which,
+    };
+    let (from, number) = which.split_last_chunk::<8>()?;
+    let end = |bytes: &[u8; 8]| GlobalVertexId::from_bits(u64::from_be_bytes(*bytes));
+    let [from, to] = [from.last_chunk::<8>()?, to].map(end);
+    Some(Numbered {
+        ends: Ends::new(from?, label, to?),
+        number: u64::from_be_bytes(*number),
+    })
+}
+
 /// The values from and up to which something is `sought`; `None` for an
 /// inequality, which is no one stretch, and what has no order.
 fn bounds(sought: &Sought) -> Option<(Vec<u8>, Vec<u8>)> {
@@ -223,17 +279,18 @@ pub fn all(id: IndexId) -> Option<Stretch> {
 mod tests {
     use std::cmp::Ordering;
 
-    use lara_graph::{NodeId, NodeLabel};
+    use lara_graph::{EdgeLabel, NodeId, NodeLabel};
     use leaph_gql::Value;
     use leaph_gql::ast::CmpOp;
     use leaph_gql_eval::scalar::compare_property_values;
     use oleaph_data::{PropertyId, Record};
-    use oleaph_graph::{GlobalVertexId, Vgp};
+    use oleaph_graph::{Ends, GlobalVertexId, Vgp};
     use proptest::prelude::*;
 
-    use super::{IndexId, Place, Sharing, Sought, Unordered, Upkeep, all};
+    use super::{IndexId, Numbered, Place, Seen, Sharing, Sought, Unordered, Upkeep, all};
     use crate::catalog::index::{Indexes, Phase};
     use crate::catalog::name::Name;
+    use crate::catalog::numbers::with_properties;
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
     const PROPERTY: PropertyId = PropertyId::new(0x8001);
@@ -245,7 +302,7 @@ mod tests {
     fn indexed(sharing: Sharing) -> (Indexes, IndexId) {
         let name = Name::new("i").unwrap();
         Indexes::default()
-            .with(&name, (LABEL, PROPERTY), sharing)
+            .with(&name, (LABEL.into(), PROPERTY), sharing)
             .unwrap()
     }
 
@@ -255,7 +312,7 @@ mod tests {
 
     /// The entry of `vertex` when it has `value`.
     fn entry(indexes: &Indexes, of: GlobalVertexId, has: &Value) -> (Vec<u8>, Vec<u8>) {
-        let upkeep = indexes.upkeep(None, Some((&[LABEL], &record(has))));
+        let upkeep = indexes.upkeep(None, Some(Seen::Node(&[LABEL], &record(has))));
         match upkeep.unwrap().gained.as_slice() {
             [place] => place.entry(of),
             other => panic!("one entry comes: {other:?}"),
@@ -404,15 +461,27 @@ mod tests {
             [false, false, true]
         );
         let labels = [NodeLabel::new(0x8003), LABEL];
-        let had = Some((labels.as_slice(), &first));
+        let had = Some(Seen::Node(&labels, &first));
         for (after, expected, why) in [
-            (Some((labels.as_slice(), &second)), &both, "another value"),
+            (Some(Seen::Node(&labels, &second)), &both, "another value"),
             (had, &none, "nothing changed"),
-            (Some((&labels, &equal)), &none, "it is as much"),
+            (Some(Seen::Node(&labels, &equal)), &none, "it is as much"),
             (None, &lost, "the vertex goes"),
-            (Some((&labels[..1], &first)), &lost, "its label goes"),
-            (Some((&labels, &nothing)), &lost, "the property goes"),
-            (Some((&labels, &null)), &lost, "a null is no value"),
+            (
+                Some(Seen::Node(&labels[..1], &first)),
+                &lost,
+                "its label goes",
+            ),
+            (
+                Some(Seen::Node(&labels, &nothing)),
+                &lost,
+                "the property goes",
+            ),
+            (
+                Some(Seen::Node(&labels, &null)),
+                &lost,
+                "a null is no value",
+            ),
         ] {
             assert_eq!(indexes.upkeep(had, after).as_ref(), Ok(expected), "{why}");
         }
@@ -431,10 +500,35 @@ mod tests {
     }
 
     #[test]
+    fn the_entry_of_an_edge_tells_which_it_is_and_its_ends() {
+        let label = EdgeLabel::new(0x8000);
+        let edge = |number| Numbered {
+            ends: Ends::new(vertex(1), with_properties(label).unwrap(), vertex(2)),
+            number,
+        };
+        let kept = Value::Int64(1).to_binary_bytes().unwrap();
+        for sharing in [Sharing::Many, Sharing::One] {
+            let name = Name::new("i").unwrap();
+            let of = (label.into(), PROPERTY);
+            let (indexes, id) = Indexes::default().with(&name, of, sharing).unwrap();
+            let place = Place::of(id, sharing, &kept).unwrap().unwrap();
+            let entries = [7, 1 << 40].map(|number| place.edge_entry(edge(number)));
+            let index = indexes.get(id).unwrap();
+            let told = entries
+                .each_ref()
+                .map(|(key, value)| index.edge(key, value));
+            assert_eq!(told, [7, 1 << 40].map(|number| Some(edge(number))));
+            let [first, second] = entries;
+            assert_eq!(first.0 == second.0, sharing == Sharing::One);
+            assert_eq!(index.edge(b"key", b"value"), None);
+        }
+    }
+
+    #[test]
     fn a_value_without_an_order_is_refused_and_leaves_no_entry() {
         let (indexes, _) = indexed(Sharing::Many);
         let endless = record(&Value::Float64(f64::INFINITY));
-        let seen = Some(([LABEL].as_slice(), &endless));
+        let seen = Some(Seen::Node(&[LABEL], &endless));
         assert_eq!(indexes.upkeep(None, seen), Err(Unordered));
         assert_eq!(indexes.upkeep(seen, None), Ok(Upkeep::default()));
     }

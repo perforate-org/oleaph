@@ -82,12 +82,12 @@ impl<'f> Sight<'f> {
     /// Asks for all of `owner` that has to be known when some of it is
     /// written, for the entries of indexes to be kept.
     pub(super) fn keep(&self, owner: Owner) -> Result<(), Fault> {
-        let Owner::Node(vertex) = owner else {
+        if !self.facts.is_indexed(owner) {
             return Ok(());
-        };
-        if self.facts.is_indexed() {
+        }
+        let _record = self.record(owner)?;
+        if let Owner::Node(vertex) = owner {
             let _labels = self.labels(vertex)?;
-            let _record = self.record(owner)?;
         }
         Ok(())
     }

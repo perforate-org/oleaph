@@ -167,7 +167,7 @@ pub(crate) struct Hop {
     pub reach: Reach,
 }
 
-/// A look into an index, for the vertices whose value there compares so with
+/// A look into an index, for what has a value there that compares so with
 /// each of these. It may find a few others.
 #[derive(Debug, Clone)]
 pub(crate) struct Lookup {
@@ -203,10 +203,15 @@ pub(crate) enum Step {
     Scan(Slot, Listed),
     /// The rows for which there is a vertex of this id, and the vertex.
     Seek(Slot, Expr),
-    /// A row for each vertex that an index tells of, for each row.
-    Lookup(Slot, Lookup),
+    /// A row for each vertex with a label that an index tells of, for each
+    /// row.
+    Lookup(Slot, NodeLabel, Lookup),
     /// A row for each place a hop leads.
     Hop(Hop),
+    /// A row for each place a hop leads by an edge that an index tells of,
+    /// from every vertex, for each row. It puts the vertex where the hop
+    /// sets out from.
+    Along(Hop, Lookup),
     /// The rows for which each of these is true.
     Filter(Vec<Expr>),
     /// Another variable.
@@ -298,6 +303,7 @@ impl Step {
             | Self::Seek(..)
             | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Along(..)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -330,7 +336,9 @@ impl Step {
         match self {
             Self::Filter(all) => all.iter_mut().collect(),
             Self::Seek(_, value) | Self::Let(_, value) => vec![value],
-            Self::Lookup(_, lookup) => lookup.by.iter_mut().map(|(_, value)| value).collect(),
+            Self::Lookup(_, _, lookup) | Self::Along(_, lookup) => {
+                lookup.by.iter_mut().map(|(_, value)| value).collect()
+            }
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
                 let folds = folds
@@ -371,6 +379,7 @@ impl Step {
             | Self::Seek(..)
             | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Along(..)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -393,9 +402,9 @@ impl Step {
         match self {
             Self::Scan(slot, _)
             | Self::Seek(slot, _)
-            | Self::Lookup(slot, _)
+            | Self::Lookup(slot, ..)
             | Self::Let(slot, _) => vec![*slot],
-            Self::Hop(hop) => {
+            Self::Hop(hop) | Self::Along(hop, _) => {
                 let mut places = vec![hop.from, landed(hop.to)];
                 places.extend(hop.edge.map(landed));
                 if let Reach::Many(walks) = &hop.reach {

@@ -7,8 +7,8 @@
 //! to them outruns.
 //!
 //! Where an index tells of the vertices that a condition wants, those are
-//! read of it. A pattern is gone through from the vertex that is found the
-//! soonest ([`start`]).
+//! read of it. A pattern is gone through from the vertex, or the edge, that is
+//! found the soonest ([`start`]).
 
 use std::collections::BTreeSet;
 
@@ -108,6 +108,7 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             // Past these it is another row, or may be there whatever comes.
             Step::Seek(..)
             | Step::Lookup(..)
+            | Step::Along(..)
             | Step::Optional(_)
             | Step::Each { .. }
             | Step::Fold { .. }
@@ -128,10 +129,7 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
 fn found(slot: Slot, listed: Listed, access: Access) -> Vec<Step> {
     let (step, told) = match access {
         Access::Id(id) => (Step::Seek(slot, id), None),
-        Access::Lookup(lookup) => {
-            let told = lookup.index.label();
-            (Step::Lookup(slot, lookup), Some(told))
-        }
+        Access::Lookup(label, lookup) => (Step::Lookup(slot, label, lookup), Some(label)),
         Access::Listed(fewer) => return vec![Step::Scan(slot, fewer)],
     };
     match listed {

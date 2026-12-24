@@ -3,10 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_gql::{Changes, Mark, Place, Sharing};
+use oleaph_gql::{Changes, Mark, Numbered, Place, Revised, Sharing};
 use oleaph_graph::GlobalVertexId;
 
 use super::Error;
+use super::drawn::Link;
 use super::places::{Numbers, numbered};
 use super::tries::Unmade;
 
@@ -28,42 +29,59 @@ pub(super) struct Indexed {
 }
 
 impl Indexed {
-    /// Those of `changes`, the vertices they add numbered as in `numbers`.
-    pub(super) fn of(changes: &Changes, numbers: &Numbers) -> Self {
+    /// Those of `changes`, the vertices they add numbered as in `numbers` and
+    /// the edges being `links`.
+    pub(super) fn of(changes: &Changes, numbers: &Numbers, links: &[Link<'_>]) -> Self {
         let added = changes.added.iter();
         let added = added.map(|added| numbered(added.vertex, numbers));
         let rewritten = changes.rewritten.iter().map(|rewritten| rewritten.vertex);
         let vertices = added
             .chain(rewritten)
             .chain(changes.removed.iter().copied());
-        let entries = |vertex: GlobalVertexId, places: &[Place]| -> Vec<Entry> {
-            let vertex = numbered(vertex, numbers);
-            let entry = |place: &Place| {
-                let (key, value) = place.entry(vertex);
-                (place.sharing(), key, value)
-            };
-            places.iter().map(entry).collect()
-        };
-        let moved = changes.moved.iter();
-        Self {
+        let mut indexed = Self {
             marks: vertices
                 .map(GlobalVertexId::vgp)
                 .chain(changes.marked.iter().copied())
                 .map(Mark::key)
                 .collect(),
             mark: changes.mark,
-            lost: moved
-                .clone()
-                .flat_map(|moved| entries(moved.vertex, &moved.upkeep.lost))
-                .collect(),
-            gained: moved
-                .flat_map(|moved| entries(moved.vertex, &moved.upkeep.gained))
-                .collect(),
+            lost: Vec::new(),
+            gained: Vec::new(),
+        };
+        for moved in &changes.moved {
+            let vertex = numbered(moved.vertex, numbers);
+            let entries = |places| entries(places, |place| place.entry(vertex));
+            indexed.lost.extend(entries(&moved.upkeep.lost));
+            indexed.gained.extend(entries(&moved.upkeep.gained));
         }
+        for (edge, gained) in links.iter().filter_map(Link::gains) {
+            indexed.turn(edge, &[], gained);
+        }
+        for unlinked in &changes.unlinked {
+            if let Some(number) = unlinked.number {
+                let ends = unlinked.ends;
+                indexed.turn(Numbered { ends, number }, &unlinked.lost, &[]);
+            }
+        }
+        for Revised { edge, upkeep, .. } in &changes.revised {
+            indexed.turn(*edge, &upkeep.lost, &upkeep.gained);
+        }
+        for (edge, place) in &changes.entered {
+            indexed.turn(*edge, &[], std::slice::from_ref(place));
+        }
+        indexed
+    }
+
+    /// Takes the entries of `edge` in `lost`, and adds those in `gained`.
+    fn turn(&mut self, edge: Numbered, lost: &[Place], gained: &[Place]) {
+        let _new = self.marks.insert(Mark::key(edge.ends.from().vgp()));
+        let entries = |places| entries(places, |place| place.edge_entry(edge));
+        self.lost.extend(entries(lost));
+        self.gained.extend(entries(gained));
     }
 
     /// The keys whose values tell whether the changes may be made: those of
-    /// the marks, and of entries that another vertex may have.
+    /// the marks, and of entries that another may have.
     pub(super) fn doubted(&self) -> Vec<Vec<u8>> {
         let entries = self.lost.iter().chain(&self.gained);
         let single = entries.filter(|(sharing, ..)| *sharing == Sharing::One);
@@ -83,7 +101,7 @@ impl Indexed {
     /// # Errors
     ///
     /// [`Unmade::Outdated`] when someone knew of newer indexes, and
-    /// [`Unmade::Taken`] when a value that one vertex may have is another's.
+    /// [`Unmade::Taken`] when a value that only one may have is another's.
     pub(super) fn writes(self, held: &Held) -> Result<BTreeMap<Vec<u8>, Option<Vec<u8>>>, Unmade> {
         let holds = |key: &Vec<u8>| held.get(key).and_then(Option::as_ref);
         let mut writes = BTreeMap::new();
@@ -114,6 +132,15 @@ impl Indexed {
         }
         Ok(writes)
     }
+}
+
+/// What `entry` says is in each of `places`.
+fn entries(places: &[Place], entry: impl Fn(&Place) -> (Vec<u8>, Vec<u8>)) -> Vec<Entry> {
+    let entries = places.iter().map(|place| {
+        let (key, value) = entry(place);
+        (place.sharing(), key, value)
+    });
+    entries.collect()
 }
 
 #[cfg(test)]
@@ -148,7 +175,7 @@ mod tests {
         Indexed {
             lost: lost.to_vec(),
             gained: gained.to_vec(),
-            ..Indexed::of(&changes, &Numbers::new())
+            ..Indexed::of(&changes, &Numbers::new(), &[])
         }
     }
 
@@ -188,7 +215,7 @@ mod tests {
     fn the_partition_of_each_vertex_that_changes_is_marked() {
         let mut changes = Changes::marking(marks()[1], [Vgp::new(3)]);
         changes.removed = vec![GlobalVertexId::new(Vgp::new(9), NodeId::new(1))];
-        let indexed = Indexed::of(&changes, &Numbers::new());
+        let indexed = Indexed::of(&changes, &Numbers::new(), &[]);
         let marked = [3, 9].map(|vgp| Mark::key(Vgp::new(vgp)));
         assert_eq!(indexed.doubted(), marked);
     }

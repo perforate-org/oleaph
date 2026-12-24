@@ -7,11 +7,10 @@
 use std::sync::Arc;
 
 use futures_util::future::try_join_all;
-use lara_graph::NodeLabel;
-use oleaph_client::{Basis, Direct, Shards, Snapshot, Tries, Unmade};
+use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_gql::{
-    Catalog, Changes, IndexChange, IndexId, Name, Named, Otherwise, Phase, Sharing, Unindexed,
-    entries, fill,
+    Carriers, Catalog, Changes, IndexChange, IndexId, Labeled, Name, Named, Numbered, Otherwise,
+    Phase, Sharing, Unindexed, entries, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{GlobalVertexId, Roster, Vgp};
 use oleaph_shard::NamespaceId;
@@ -34,8 +33,8 @@ pub(crate) struct Indexing<'shards, S> {
     namespace: NamespaceId,
 }
 
-/// What an index is to be of: the vertices with a label, by a property.
-type Of<'n> = (&'n Name, &'n Name);
+/// What an index is to be of: what carries a label, by a property.
+type Of<'n> = (&'n Labeled, &'n Name);
 
 /// What a roster of a shard listed.
 type Listed = (Roster, Vec<GlobalVertexId>);
@@ -47,6 +46,15 @@ enum Work<'w> {
     Mark(&'w [Vgp]),
     /// Adds these vertices to the index, which is being built.
     Fill(IndexId, &'w [GlobalVertexId]),
+    /// Adds these edges to it.
+    Enter(IndexId, &'w [Numbered]),
+}
+
+impl<'w> Work<'w> {
+    /// What `work` makes of each part of `all` that one transaction takes.
+    fn each<T>(all: &'w [T], work: impl Fn(&'w [T]) -> Self) -> Vec<Self> {
+        all.chunks(EACH).map(work).collect()
+    }
 }
 
 impl<'shards, S: Shards> Indexing<'shards, S> {
@@ -64,14 +72,11 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         let (done, otherwise) = match change {
             IndexChange::Make {
                 name,
-                label,
+                of,
                 property,
                 sharing,
                 otherwise,
-            } => (
-                self.make(name, (label, property), *sharing).await,
-                otherwise,
-            ),
+            } => (self.make(name, (of, property), *sharing).await, otherwise),
             IndexChange::Drop {
                 name,
                 sharing,
@@ -89,34 +94,31 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         }
     }
 
-    /// Makes an index `name` of the vertices with `label` by `property`. It
-    /// holds all of them once this is done.
+    /// Makes an index `name` of what `of` says by `property`. It holds all of
+    /// that once this is done.
     ///
     /// # Errors
     ///
-    /// [`Unanswered`]. There is no such index when a vertex has a value that
+    /// [`Unanswered`]. There is no such index when something has a value that
     /// it cannot have, a [`Fault`](oleaph_gql::Fault).
     async fn make(
         &self,
         name: &Name,
-        (label, property): Of<'_>,
+        (of, property): Of<'_>,
         sharing: Sharing,
     ) -> Result<(), Unanswered> {
         let catalogs = Catalogs::new(self.shards);
-        let names = [
-            Named::NodeLabel(label.clone()),
-            Named::Property(property.clone()),
-        ];
+        let names = [of.named(), Named::Property(property.clone())];
         let learnt = catalogs.learn(self.namespace, &names).await?;
-        let (Some(label), Some(property)) = (learnt.node_label(label), learnt.property(property))
+        let (Some(carriers), Some(property)) = (of.carriers(&learnt), learnt.property(property))
         else {
             return Err(Unindexed::Unknown(name.clone()).into());
         };
-        let of = (label, property);
-        let begin = |catalog: &Catalog| Ok(catalog.index(name, of, sharing)?.0);
+        let by = (carriers, property);
+        let begin = |catalog: &Catalog| Ok(catalog.index(name, by, sharing)?.0);
         let catalog = catalogs.index(self.namespace, begin).await?;
         let id = called(&catalog, name, sharing)?;
-        match self.build(id, label, catalog).await {
+        match self.build(id, carriers, catalog).await {
             Err(Unanswered::Broken(Broken::Fault(fault))) => {
                 self.end(id).await?;
                 Err(Broken::Fault(fault).into())
@@ -135,23 +137,33 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         self.end(called(&catalog, name, sharing)?).await
     }
 
-    /// Adds each vertex with `label` to index `id`, which `catalog` is the
-    /// first to know, and has queries read it.
+    /// Adds each of `carriers` to index `id`, which `catalog` is the first to
+    /// know, and has queries read it.
     async fn build(
         &self,
         id: IndexId,
-        label: NodeLabel,
+        carriers: Carriers,
         catalog: Catalog,
     ) -> Result<(), Unanswered> {
         let catalog = Arc::new(catalog);
         self.mark(&catalog).await?;
-        // Whoever changes a vertex from here on keeps its entry.
-        let mut left = vec![Snapshot::<S>::roster(Some(label))];
+        // Whoever changes something from here on keeps its entry.
+        let label = match carriers {
+            Carriers::Nodes(label) => Some(label),
+            Carriers::Edges(_) => None,
+        };
+        let mut left = vec![Snapshot::<S>::roster(label)];
         while !left.is_empty() {
             let (pages, rest) = self.page(&left).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
-            let work = vertices.chunks(EACH).map(|some| Work::Fill(id, some));
-            self.carry_out(&work.collect::<Vec<_>>(), &catalog).await?;
+            for some in vertices.chunks(EACH * AT_ONCE) {
+                let edges = self.edges(carriers, some).await?;
+                let work = match carriers {
+                    Carriers::Nodes(_) => Work::each(some, |each| Work::Fill(id, each)),
+                    Carriers::Edges(_) => Work::each(&edges, |each| Work::Enter(id, each)),
+                };
+                self.carry_out(&work, &catalog).await?;
+            }
             left = rest;
         }
         let ready = self.advance(id, Phase::Ready).await?;
@@ -233,6 +245,24 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         }
     }
 
+    /// The edges that are of `carriers` and leave `vertices`, as far as an
+    /// index may tell of them.
+    async fn edges(
+        &self,
+        carriers: Carriers,
+        vertices: &[GlobalVertexId],
+    ) -> Result<Vec<Numbered>, Unanswered> {
+        let mut tries = Tries::default();
+        loop {
+            let graph = Moment::now(self.shards, self.namespace);
+            match numbered_edges(&graph, carriers, vertices).await {
+                Ok(edges) => return Ok(edges),
+                Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
+                Err(other) => return Err(other.into()),
+            }
+        }
+    }
+
     /// Does each of `work`, by `catalog` or a newer one.
     async fn carry_out(&self, work: &[Work<'_>], catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
         for some in work.chunks(AT_ONCE) {
@@ -275,8 +305,11 @@ async fn changes<S: Shards>(
         Work::Fill(id, vertices) if catalog.is_building(id)? => {
             Ok(fill(basis, (catalog, id), vertices).await?)
         }
+        Work::Enter(id, edges) if catalog.is_building(id)? => {
+            Ok(fill_edges(basis, (catalog, id), edges).await?)
+        }
         // Someone else built it as well.
-        Work::Fill(..) => Ok(Changes::default()),
+        Work::Fill(..) | Work::Enter(..) => Ok(Changes::default()),
     }
 }
 

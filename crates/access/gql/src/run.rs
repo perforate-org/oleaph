@@ -176,8 +176,14 @@ impl<'run, G: Graph> Run<'run, G> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
             Step::Seek(slot, id) => self.seek(*slot, id, rows).await,
-            Step::Lookup(slot, lookup) => {
-                lookup::lookup(&mut self.known, *slot, lookup, rows).await
+            Step::Lookup(slot, label, lookup) => {
+                lookup::lookup(&mut self.known, (*slot, *label), lookup, rows).await
+            }
+            Step::Along(hop, lookup) => {
+                let (mut found, others) = lookup::along(&mut self.known, hop, lookup, rows).await?;
+                let others = self.scan(hop.from, Listed::Every, &others).await?;
+                found.extend(walk::hop(self.known.parts(), hop, &others).await?);
+                Ok(found)
             }
             Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
             Step::Filter(conditions) => self.filter(conditions, rows).await,

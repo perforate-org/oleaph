@@ -10,7 +10,7 @@ use super::early::reads;
 use super::expr::{Expr, Function, Labels};
 use super::{Listed, Lookup, Slot, Step};
 use crate::catalog::Catalog;
-use crate::catalog::index::Sharing;
+use crate::catalog::index::{Carriers, Sharing};
 
 /// A way to find vertices.
 #[derive(Debug, Clone)]
@@ -18,15 +18,17 @@ pub(super) enum Access {
     /// The one of an id.
     Id(Expr),
     /// Those that an index tells of.
-    Lookup(Lookup),
+    Lookup(NodeLabel, Lookup),
     /// All of a list.
     Listed(Listed),
 }
 
-/// How many vertices a way may find, the fewest first. No number is known of
+/// How many vertices or edges a way may find, the fewest first. No number is known of
 /// any, so it goes by what is asked of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Extent {
+    /// None.
+    Nothing,
     /// The one that has an id, or none.
     Id,
     /// The one that has a value which only one may.
@@ -48,15 +50,16 @@ impl Access {
     pub(super) fn extent(&self) -> Extent {
         match self {
             Self::Id(_) => Extent::Id,
-            Self::Lookup(lookup) => extent(lookup),
+            Self::Lookup(_, lookup) => extent(lookup),
             Self::Listed(Listed::Every) => Extent::Every,
-            Self::Listed(Listed::With(_) | Listed::None) => Extent::Labeled,
+            Self::Listed(Listed::With(_)) => Extent::Labeled,
+            Self::Listed(Listed::None) => Extent::Nothing,
         }
     }
 }
 
 /// How many `lookup` may find.
-fn extent(lookup: &Lookup) -> Extent {
+pub(super) fn extent(lookup: &Lookup) -> Extent {
     let is = |wanted: &[CmpOp]| lookup.by.iter().any(|(op, _)| wanted.contains(op));
     if is(&[CmpOp::Eq]) {
         match lookup.index.sharing() {
@@ -95,9 +98,9 @@ impl Clues<'_> {
             Listed::Every | Listed::None => None,
         };
         let all = own.into_iter().chain(labels.iter().copied());
-        let lookups = all.flat_map(|label| self.lookups(slot, label));
-        if let Some(lookup) = lookups.min_by_key(extent) {
-            return Access::Lookup(lookup);
+        let lookups = all.filter_map(|label| Some((label, self.lookup(slot, label.into())?)));
+        if let Some((label, lookup)) = lookups.min_by_key(|(_, lookup)| extent(lookup)) {
+            return Access::Lookup(label, lookup);
         }
         let label = own.or_else(|| labels.first().copied());
         Access::Listed(label.map_or(Listed::Every, Listed::With))
@@ -123,8 +126,8 @@ impl Clues<'_> {
         labels
     }
 
-    /// Looks into the indexes of `label` for the vertices in `slot`.
-    fn lookups(&self, slot: Slot, label: NodeLabel) -> Vec<Lookup> {
+    /// The best look into an index of `carriers` for what is in `slot`.
+    pub(super) fn lookup(&self, slot: Slot, carriers: Carriers) -> Option<Lookup> {
         let mut by: BTreeMap<PropertyId, Vec<_>> = BTreeMap::new();
         for (property, op, value) in self.compared(|expr| property_of(expr, slot)) {
             if op != CmpOp::Ne {
@@ -132,10 +135,10 @@ impl Clues<'_> {
             }
         }
         let lookups = by.into_iter().filter_map(|(property, by)| {
-            let index = self.catalog.readable(label, property)?;
+            let index = self.catalog.readable(carriers, property)?;
             Some(Lookup { index, by })
         });
-        lookups.collect()
+        lookups.min_by_key(extent)
     }
 
     /// Each of the facts that says how something of `wanted` compares with

@@ -15,15 +15,29 @@ use crate::model_of_edits::{At, Clause, Edit, Found, Model, Worth};
 /// How many nodes or edges a graph has when it is not edited again.
 const MOST_SEEN: usize = 24;
 
-/// The queries for what [`Model::seen`] says.
-fn sights() -> [String; 2] {
+/// The queries for what [`seen`] says.
+fn sights() -> [String; 3] {
     let is = |what: &str| format!("CASE WHEN {what} THEN 1 ELSE 0 END");
     let [a, b] = NODE_LABELS.map(|label| is(&format!("p IS LABELED {label}")));
     let label = is(&format!("r IS LABELED {}", EDGE_LABELS[0]));
+    let columns = format!("p.id, p.x, {label} AS label, r.x AS weight, q.id, q.x");
     [
         format!("MATCH (p) RETURN p.id, p.x, {a} AS one, {b} AS other"),
-        format!("MATCH (p)-[r]->(q) RETURN p.id, p.x, {label} AS label, r.x AS weight, q.id, q.x"),
+        format!("MATCH (p)-[r]->(q) RETURN {columns}"),
+        // An index tells of these.
+        format!(
+            "MATCH (q)<-[r:{}]-(p) WHERE r.x >= 1 RETURN {columns}",
+            EDGE_LABELS[0]
+        ),
     ]
+}
+
+/// What `model` has, and of its edges those that the last of [`sights`] wants.
+fn seen(model: &Model) -> [Vec<Vec<Option<i64>>>; 3] {
+    let [nodes, edges] = model.seen();
+    let mut heavy = edges.clone();
+    heavy.retain(|row| row[2] == Some(1) && row[3] >= Some(1));
+    [nodes, edges, heavy]
 }
 
 fn sorted(answer: &Answer) -> Vec<Vec<Option<i64>>> {
@@ -86,7 +100,7 @@ fn edits() -> impl Strategy<Value = Edit> {
 fn check(held: &mut Held, model: &mut Model, edit: &Edit) -> Result<(), TestCaseError> {
     let mut after = model.clone();
     let wanted = after.edit(edit);
-    for (sight, seen) in sights().iter().zip(after.seen()) {
+    for (sight, seen) in sights().iter().zip(seen(&after)) {
         let mut copy = held.clone();
         let text = format!("{} {sight}", edit.text());
         match (&wanted, copy.edit(&text, &BTreeMap::new())) {
@@ -111,7 +125,7 @@ fn check(held: &mut Held, model: &mut Model, edit: &Edit) -> Result<(), TestCase
     if wanted.is_ok() {
         *model = after;
     }
-    for (sight, seen) in sights().iter().zip(model.seen()) {
+    for (sight, seen) in sights().iter().zip(seen(model)) {
         let answer = held.gql(sight, &BTreeMap::new());
         let answer = answer.map_err(|error| TestCaseError::fail(error.to_string()))?;
         prop_assert_eq!(sorted(&answer), seen, "after {}", &text);
@@ -133,7 +147,7 @@ proptest! {
         edits in vec(edits(), 1..=4),
     ) {
         let mut held = held(&drawing);
-        for label in NODE_LABELS {
+        for label in NODE_LABELS.into_iter().chain(EDGE_LABELS) {
             held = held.indexed([label, "x"], Sharing::Many);
         }
         held = held.ready();

@@ -93,6 +93,81 @@ const ANSWERS: &[(&str, &str, [usize; 2])] = &[
     ),
 ];
 
+/// As [`ANSWERS`], of edges that some have an age or a name of.
+const EDGES: &[(&str, &str, [usize; 2])] = &[
+    (
+        "MATCH (a)-[e:KNOWS]->(b) WHERE e.age = 2 RETURN a.name, b.name",
+        "Ada, Cyd; Cyd, Ada",
+        [1, 0],
+    ),
+    (
+        "MATCH (a)<-[e:KNOWS {age: 1}]-(b) RETURN a.name, b.name",
+        "Bob, Ada",
+        [1, 0],
+    ),
+    // Either way, but a loop once.
+    (
+        "MATCH (a)-[e:KNOWS]-(b) WHERE e.age >= 2 RETURN a.name, b.name",
+        "Ada, Cyd; Ada, Cyd; Bob, Bob; Cyd, Ada; Cyd, Ada",
+        [1, 0],
+    ),
+    (
+        "MATCH (a)-[e:KNOWS]->(a) WHERE e.age > 0 RETURN a.name",
+        "Bob",
+        [1, 0],
+    ),
+    (
+        "MATCH (a:Admin)-[e:KNOWS]->(b) WHERE e.age = 2 RETURN a.name, b.name",
+        "Ada, Cyd",
+        [1, 0],
+    ),
+    // It is in the middle of a pattern.
+    (
+        "MATCH (a:Person)-[:KNOWS]->(b)-[e:KNOWS]->(c)-[:LIVES]->(d) \
+         WHERE e.age = 2 RETURN a.name, b.name, c.name, d.name",
+        "Ada, Cyd, Ada, Rome; Bob, Cyd, Ada, Rome; Cyd, Ada, Cyd, Oslo",
+        [1, 0],
+    ),
+    (
+        "FOR x IN [1, 7, 1, NULL] MATCH (a)-[e:KNOWS]->(b) WHERE e.age = x RETURN a.name, b.name",
+        "Ada, Bob; Ada, Bob",
+        [2, 0],
+    ),
+    // One of a value that only one may have is before those of another, and
+    // a node of as wide a condition before an edge.
+    (
+        "MATCH (a)-[e:KNOWS]->(b) WHERE e.age > 0 AND e.name = 'x' RETURN a.name, b.name",
+        "Cyd, Ada",
+        [1, 0],
+    ),
+    (
+        "MATCH (a:Person)-[e:KNOWS]->(b) WHERE a.age = 25 AND e.name = 'x' RETURN a.name",
+        "",
+        [1, 0],
+    ),
+    (
+        "MATCH (a:Person)-[e:KNOWS]->(b) WHERE a.age = 25 AND e.age = 3 RETURN a.name",
+        "Bob",
+        [1, 0],
+    ),
+    // No index is of these.
+    (
+        "MATCH (a)-[e:LIVES]->(b) WHERE e.age = 2 RETURN a.name",
+        "",
+        [0, 1],
+    ),
+    (
+        "MATCH (a)-[e:KNOWS|LIVES]->(b) WHERE e.age = 1 RETURN a.name",
+        "Ada",
+        [0, 1],
+    ),
+    (
+        "MATCH (a)~[e:KNOWS]~(b) WHERE e.age = 1 RETURN a.name",
+        "",
+        [0, 1],
+    ),
+];
+
 /// A way to ask a graph a query.
 type Ask = fn(&Held, &str, &BTreeMap<String, Value>) -> Result<Answer, Failed>;
 
@@ -102,6 +177,19 @@ fn indexed() -> Held {
     let (held, _) = people();
     let held = held.indexed(["Person", "age"], Sharing::Many);
     held.indexed(["Person", "name"], Sharing::One)
+}
+
+/// People some of whose ties have an age, which an index keeps, and one a
+/// name, as another does.
+fn tied() -> Held {
+    let mut held = indexed();
+    let text = "MATCH (a:Person {name: 'Ada'})-[e:KNOWS]->(b:Person {name: 'Bob'}) SET e.age = 1 \
+                NEXT MATCH (a:Person {name: 'Ada'})-[f:KNOWS]->(c:Person {name: 'Cyd'}), (c)-[g:KNOWS]->(a) \
+                SET f.age = 2, g.age = 2, g.name = 'x' \
+                NEXT MATCH (b:Person {name: 'Bob'}) INSERT (b)-[:KNOWS {age: 3}]->(b)";
+    let _edited = held.edit(text, &BTreeMap::new()).unwrap();
+    let held = held.indexed(["KNOWS", "age"], Sharing::Many);
+    held.indexed(["KNOWS", "name"], Sharing::One)
 }
 
 fn bob() -> BTreeMap<String, Value> {
@@ -120,6 +208,64 @@ fn nodes_of_a_value_are_found_in_its_index() {
                 "{text}"
             );
         }
+    }
+}
+
+#[test]
+fn edges_of_a_value_are_found_in_their_index_with_both_ends() {
+    for ask in ASKS {
+        for (text, wanted, looks) in EDGES {
+            let held = tied().ready();
+            let looked = || [held.looks(), held.scans()];
+            let before = looked();
+            let answer = ask(&held, text, &BTreeMap::new()).unwrap();
+            let after = looked();
+            assert_eq!(
+                (
+                    names(&answer).as_str(),
+                    [after[0] - before[0], after[1] - before[1]]
+                ),
+                (*wanted, *looks),
+                "{text}"
+            );
+            // Where the index is not to go by, each vertex is looked at.
+            let unmarked = tied().ready().marked(Mark::default());
+            let looked_for = ask(&unmarked, text, &BTreeMap::new()).unwrap();
+            assert_eq!(names(&looked_for), *wanted, "without it: {text}");
+        }
+    }
+}
+
+#[test]
+fn an_edit_sees_the_edges_that_it_changed_through_an_index() {
+    for (change, wanted) in [
+        (
+            "MATCH ()-[e:KNOWS {age: 1}]->() SET e.age = 2",
+            "Ada, Bob; Ada, Cyd; Cyd, Ada",
+        ),
+        (
+            "MATCH ()-[e:KNOWS {name: 'x'}]->() SET e.age = 1",
+            "Ada, Cyd",
+        ),
+        ("MATCH ()-[e:KNOWS {name: 'x'}]->() DELETE e", "Ada, Cyd"),
+        ("MATCH (n:Person {name: 'Cyd'}) DETACH DELETE n", ""),
+        (
+            "MATCH (:Person {name: 'Bob'})-[e:KNOWS]->(:Person {name: 'Cyd'}) SET e.age = 2",
+            "Ada, Cyd; Bob, Cyd; Cyd, Ada",
+        ),
+        (
+            "MATCH (n:Admin) INSERT (n)-[:KNOWS {age: 2}]->(:City {name: 'New'}), \
+             (n)-[:LIVES {age: 2}]->(n)",
+            "Ada, Cyd; Ada, New; Cyd, Ada",
+        ),
+    ] {
+        let mut held = tied().ready();
+        let text = format!(
+            "{change} RETURN 1 AS one \
+             NEXT MATCH (a)-[e:KNOWS]->(b) WHERE e.age = 2 RETURN DISTINCT a.name, b.name"
+        );
+        let (answer, _) = held.edit(&text, &BTreeMap::new()).unwrap();
+        assert_eq!(names(&answer), wanted, "{change}");
     }
 }
 

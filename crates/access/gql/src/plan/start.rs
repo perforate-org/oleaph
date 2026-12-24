@@ -1,44 +1,92 @@
-//! Patterns gone through from the vertex that is found the soonest.
+//! Patterns gone through from the vertex or the edge that is found the
+//! soonest.
 //!
 //! The planner writes a pattern from one end to the other. A hop leads as
 //! well from where it comes to back to where it set out from, so any vertex
-//! that single hops lead to can be the first.
+//! that single hops lead to can be the first, or any edge that one of them
+//! takes, with both its ends.
 
 use std::collections::BTreeSet;
 
-use super::access::{Clues, Extent, labeled};
+use super::access::{Clues, extent, labeled};
 use super::early::mentions;
-use super::{Along, Hop, Landing, Listed, Reach, Slot, Step};
+use super::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
 
-/// The vertex that `steps`, a scan and what follows it, are to begin with,
-/// where that is another than the scan's.
-pub(super) fn better(steps: &[Step], clues: &Clues<'_>) -> Option<Slot> {
+/// What a pattern begins with.
+#[derive(Debug)]
+pub(super) enum Start {
+    /// The vertex in a place.
+    Vertex(Slot),
+    /// The edge of a hop, which an index tells of.
+    Edge(Box<(Hop, Lookup)>),
+}
+
+/// What `steps`, a scan and what follows it, are to begin with, where that is
+/// better than the scan's vertex.
+pub(super) fn better(steps: &[Step], clues: &Clues<'_>) -> Option<Start> {
     let Some((Step::Scan(first, listed), rest)) = steps.split_first() else {
         return None;
     };
-    let extent = clues.access(*first, *listed).extent();
-    // From one vertex on, a hop reads the edges of one.
-    if extent <= Extent::One || *listed == Listed::None {
-        return None;
-    }
+    let own = clues.access(*first, *listed).extent();
     let mut reached = BTreeSet::from([*first]);
-    let mut best = (extent, None);
+    let mut best = (own, None);
     for step in rest.iter().take(length(rest)) {
-        let Some((_, to)) = single(step).filter(|(from, _)| reached.contains(from)) else {
+        let Step::Hop(hop) = step else { continue };
+        if !reached.contains(&hop.from) {
+            continue;
+        }
+        if let Some(lookup) = by_edge(hop, clues)
+            && extent(&lookup) < best.0
+        {
+            best = (
+                extent(&lookup),
+                Some(Start::Edge(Box::new((hop.clone(), lookup)))),
+            );
+        }
+        let Some((_, to)) = single(step) else {
             continue;
         };
         let _new = reached.insert(to);
         let other = clues.access(to, Listed::Every).extent();
         if other < best.0 {
-            best = (other, Some(to));
+            best = (other, Some(Start::Vertex(to)));
         }
     }
     best.1
 }
 
-/// `steps`, a scan and what follows it, from the vertex in `slot` on, to
-/// which single hops lead.
-pub(super) fn from(mut steps: Vec<Step>, slot: Slot) -> Vec<Step> {
+/// The best look into an index for the edge that `hop` takes, if it takes one
+/// of a label.
+fn by_edge(hop: &Hop, clues: &Clues<'_>) -> Option<Lookup> {
+    let (Taken::Of(label), Reach::One, Some(edge)) = (&hop.taken, &hop.reach, hop.edge) else {
+        return None;
+    };
+    if hop.along == Along::Neither {
+        return None;
+    }
+    clues.lookup(edge.filled()?, (*label).into())
+}
+
+/// `steps`, a scan and what follows it, from `start` on, to which single hops
+/// lead.
+pub(super) fn from(steps: Vec<Step>, start: Start) -> Vec<Step> {
+    match start {
+        Start::Vertex(slot) => from_vertex(steps, slot),
+        Start::Edge(found) => {
+            let (hop, lookup) = *found;
+            let mut steps = from_vertex(steps, hop.from);
+            // The hop goes on from that vertex as it did.
+            steps.retain(|step| !matches!(step, Step::Hop(other) if *other == hop));
+            if let Some(first) = steps.first_mut() {
+                *first = Step::Along(hop, lookup);
+            }
+            steps
+        }
+    }
+}
+
+/// As [`from`], from the vertex in `slot` on.
+fn from_vertex(mut steps: Vec<Step>, slot: Slot) -> Vec<Step> {
     let many = steps.get(1..).map_or(0, length).saturating_add(1);
     let after = steps.split_off(many);
     let mut ahead = Vec::with_capacity(many);

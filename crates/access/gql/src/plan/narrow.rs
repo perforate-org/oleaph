@@ -94,6 +94,7 @@ const fn is_widening(step: &Step) -> bool {
         Step::Scan(..)
             | Step::Lookup(..)
             | Step::Hop(_)
+            | Step::Along(..)
             | Step::Unnest { .. }
             | Step::Optional(_)
             | Step::Pair { .. }
@@ -133,6 +134,10 @@ impl Held {
         {
             self.edges.extend(hop.edge.and_then(Landing::filled));
             self.apart.extend(hop.to.filled());
+        } else if let Step::Along(hop, _) = step {
+            self.edges.extend(hop.edge.and_then(Landing::filled));
+            self.apart
+                .extend(hop.to.filled().into_iter().chain([hop.from]));
         } else {
             mentions(step, &mut self.apart);
         }

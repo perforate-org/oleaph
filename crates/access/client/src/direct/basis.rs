@@ -133,7 +133,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         let mut writes: Vec<Write> = writes
             .map(|(record, bytes)| (record.key(), bytes))
             .collect();
-        let indexed = Indexed::of(changes, numbers);
+        let indexed = Indexed::of(changes, numbers, &links);
         let mut keys = Vec::from_iter(keys);
         let doubted = indexed.doubted();
         keys.extend_from_slice(&doubted);

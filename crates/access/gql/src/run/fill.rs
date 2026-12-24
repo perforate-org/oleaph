@@ -10,8 +10,10 @@ use super::facts::{Facts, Read, Want};
 use super::fault::Fault;
 use super::graph::Graph;
 use crate::catalog::Catalog;
-use crate::catalog::index::IndexId;
-use crate::row::element::Owner;
+use crate::catalog::index::entry::{Numbered, Seen};
+use crate::catalog::index::{Carriers, IndexId};
+use crate::plan::{Along, Taken};
+use crate::row::element::{Edge, Owner};
 
 /// The changes that give each of `vertices` the entry that it is to have in
 /// index `id` of `catalog`, which is being built, by what `graph` has. One
@@ -40,9 +42,67 @@ pub async fn fill<G: Graph>(
         let seen = facts
             .labels(*vertex)
             .zip(facts.record(Owner::Node(*vertex)));
+        let seen = seen.map(|(labels, record)| Seen::Node(labels, record));
         let place = seen.map(|seen| indexes.place(id, seen)).transpose();
         let place = place.map_err(Fault::from)?.flatten();
         gained.extend(place.map(|place| (*vertex, place)));
     }
     Ok(Changes::filling(&indexes, gained)?)
+}
+
+/// The changes that give each of `edges` the entry that it is to have in index
+/// `id` of `catalog`, as [`fill`] does for vertices.
+///
+/// # Errors
+///
+/// As [`fill`].
+pub async fn fill_edges<G: Graph>(
+    graph: &G,
+    (catalog, id): (&Catalog, IndexId),
+    edges: &[Numbered],
+) -> Result<Changes, Broken<G::Error>> {
+    let indexes = catalog.indexes();
+    let owner = |edge: &Numbered| Edge::new(edge.ends, edge.number);
+    let wants = edges.iter().map(owner).map(Owner::Edge).map(Want::Record);
+    let mut facts = Facts::default();
+    facts.learn(Read::of(graph, wants.collect()).await?)?;
+    let mut entered = Vec::new();
+    for edge in edges {
+        let known = owner(edge);
+        // One that is gone keeps nothing.
+        let seen = facts.record(Owner::Edge(known));
+        let seen = seen.map(|record| Seen::Edge(known.label(), record));
+        let place = seen.map(|seen| indexes.place(id, seen)).transpose();
+        let place = place.map_err(Fault::from)?.flatten();
+        entered.extend(place.map(|place| (*edge, place)));
+    }
+    Ok(Changes::entering(indexes, entered)?)
+}
+
+/// The edges with properties that are of `carriers` and leave `vertices`, by
+/// what `graph` has.
+///
+/// # Errors
+///
+/// [`Broken`].
+pub async fn numbered_edges<G: Graph>(
+    graph: &G,
+    carriers: Carriers,
+    vertices: &[GlobalVertexId],
+) -> Result<Vec<Numbered>, Broken<G::Error>> {
+    let Carriers::Edges(label) = carriers else {
+        return Ok(Vec::new());
+    };
+    let vertices = vertices.iter().copied().collect();
+    let taken = Taken::Of(label);
+    let edges = Facts::default()
+        .edges(graph, &vertices, Along::Out, &taken)
+        .await?;
+    let numbered = edges.into_values().flatten().filter_map(|edge| {
+        Some(Numbered {
+            ends: edge.ends(),
+            number: edge.number()?,
+        })
+    });
+    Ok(numbered.collect())
 }

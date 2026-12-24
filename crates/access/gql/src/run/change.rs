@@ -253,6 +253,7 @@ impl Doomed {
         if !bare.iter().flat_map(of).all(|edge| edges.contains(&edge)) {
             return Err(Fault::HasEdges.into());
         }
+        know(known, &edges).await?;
         for edge in edges {
             known.facts_mut().remove_edge(edge);
         }
@@ -261,6 +262,16 @@ impl Doomed {
         }
         Ok(())
     }
+}
+
+/// Has `known` know all of `edges` that is to be known when they are gone.
+async fn know<G: Graph>(
+    known: &mut Known<'_, G>,
+    edges: &BTreeSet<Edge>,
+) -> Result<(), Broken<G::Error>> {
+    let (graph, facts) = known.parts();
+    let read = Read::of(graph, facts.unindexed_edges(edges)).await?;
+    known.facts_mut().learn(read)
 }
 
 impl Outcome {

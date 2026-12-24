@@ -17,6 +17,11 @@
 ///   of the same moment, and trusts the index only if that is no newer than
 ///   its own catalog, and no older than what first said it is ready.
 ///
+/// An index of edges is kept in the same way, by the partition of the vertex
+/// that each of them leaves, where its properties are: `a vertex` stands for
+/// such an edge as well. One that is added or taken away is one that has
+/// nothing before or after.
+///
 /// The spec is about one index, over the values of vertices; the catalog
 /// changes for others too, which makes it newer and is no reason to trust
 /// this one less. The code is `crates/access/gql/src/catalog/index.rs`

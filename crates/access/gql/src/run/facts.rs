@@ -15,6 +15,7 @@ use super::Broken;
 use super::changed::{Changed, Changes, is_new};
 use super::fault::Fault;
 use crate::catalog::index::Indexes;
+use crate::catalog::index::entry::Numbered;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::with_properties;
@@ -113,10 +114,13 @@ impl Facts {
         self.mark
     }
 
-    /// Whether changes keep the entries of indexes, so that all of a vertex
-    /// is to be known where some of it is written.
-    pub(super) fn is_indexed(&self) -> bool {
-        self.indexes.are_kept()
+    /// Whether changes keep the entries of indexes of `owner`, so that all of
+    /// it is to be known where some of it is written.
+    pub(super) fn is_indexed(&self, owner: Owner) -> bool {
+        match owner {
+            Owner::Node(_) => self.indexes.are_of_nodes(),
+            Owner::Edge(edge) => self.indexes.are_of_edges(edge.label()),
+        }
     }
 
     /// Another vertex, which carries `labels`, ascending, and keeps `record`
@@ -218,38 +222,45 @@ impl Facts {
         vertices
     }
 
-    /// The vertices that `index` tells of in each stretch of `listing`, and
-    /// maybe others with its label; `None` when the graph says that it is
-    /// not to go by, or no more.
-    pub(super) fn told_by(
-        &mut self,
-        index: &Readable,
-        listing: &Listing,
-    ) -> Option<Vec<Vec<GlobalVertexId>>> {
+    /// Whether `index` is to go by, now that the graph says what `listing`
+    /// does of its indexes.
+    pub(super) fn trusts(&mut self, index: &Readable, listing: &Listing) -> bool {
         self.mark = Some(listing.mark);
-        if !index.is_whole_by(listing.mark) {
-            return None;
-        }
-        let entries = listing.entries.iter();
-        let told = entries.map(|entries| self.told(index.label(), index.vertices(entries)));
-        Some(told.collect())
+        index.is_whole_by(listing.mark)
     }
 
-    /// The vertices that carry `label` where the graph lists `listed`, and
-    /// what it has of its indexes is `listing`.
+    /// The vertices that carry `label`, or all of them without one, where the
+    /// graph lists `listed`, and what it has of its indexes is `listing`.
     pub(super) fn listed(
         &mut self,
-        label: NodeLabel,
+        label: Option<NodeLabel>,
         listed: Vec<GlobalVertexId>,
         listing: &Listing,
     ) -> Vec<GlobalVertexId> {
         self.mark = Some(listing.mark);
-        self.vertices(Some(label), listed)
+        self.vertices(label, listed)
+    }
+
+    /// The edges with `label` among those that an index `told` of and those
+    /// that were written, whose values may be others since.
+    pub(super) fn told_edges(
+        &self,
+        label: EdgeLabel,
+        told: impl Iterator<Item = Numbered>,
+    ) -> Vec<Edge> {
+        let told = told.map(|edge| Edge::new(edge.ends, edge.number));
+        let written = self.changed.written_edges();
+        let written = written.filter(|edge| edge.label() == label);
+        let all = told.chain(written);
+        let edges: BTreeSet<_> = all
+            .filter(|edge| !self.changed.is_unlinked(*edge))
+            .collect();
+        edges.into_iter().collect()
     }
 
     /// The vertices that carry `label` among those that an index `told` of
     /// and those that were written, whose values may be others since.
-    fn told(
+    pub(super) fn told(
         &self,
         label: NodeLabel,
         told: impl Iterator<Item = GlobalVertexId>,
@@ -313,10 +324,8 @@ impl Facts {
     /// What is not known of `vertices` and has to be, for the entries of
     /// indexes to be kept when they are gone.
     pub(super) fn unindexed(&self, vertices: &BTreeSet<GlobalVertexId>) -> BTreeSet<Want> {
-        if !self.is_indexed() {
-            return BTreeSet::new();
-        }
-        let wants = vertices.iter().flat_map(|vertex| {
+        let indexed = |vertex: &&GlobalVertexId| self.is_indexed(Owner::Node(**vertex));
+        let wants = vertices.iter().filter(indexed).flat_map(|vertex| {
             let owner = Owner::Node(*vertex);
             let labels = self.labels(*vertex).is_none();
             let record = self.record(owner).is_none();
@@ -326,6 +335,14 @@ impl Facts {
                 .chain(record.then_some(Want::Record(owner)))
         });
         wants.collect()
+    }
+
+    /// As [`Self::unindexed`], of `edges`.
+    pub(super) fn unindexed_edges(&self, edges: &BTreeSet<Edge>) -> BTreeSet<Want> {
+        let owners = edges.iter().copied().map(Owner::Edge);
+        let unknown =
+            owners.filter(|owner| self.is_indexed(*owner) && self.record(*owner).is_none());
+        unknown.map(Want::Record).collect()
     }
 
     /// The edges that a hop `along` takes, of those `taken`, from each of

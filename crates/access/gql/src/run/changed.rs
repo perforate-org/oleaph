@@ -8,7 +8,7 @@ use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
 use super::fault::Fault;
 use super::graph::RecordOf;
-use crate::catalog::index::entry::{Place, Upkeep};
+use crate::catalog::index::entry::{Numbered, Place, Seen, Unordered, Upkeep};
 use crate::catalog::index::{Indexes, Sharing};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::with_properties;
@@ -50,6 +50,8 @@ pub struct Changes {
     pub revised: Vec<Revised>,
     /// The vertices whose entries in indexes change.
     pub moved: Vec<Moved>,
+    /// The edges that get an entry in an index though they stay as they are.
+    pub entered: Vec<(Numbered, Place)>,
     /// Partitions that are marked though none of their vertices changes.
     pub marked: Vec<Vgp>,
     /// What marks them from now on, and the partitions of all the vertices
@@ -68,7 +70,20 @@ impl Changes {
             && self.unlinked.is_empty()
             && self.revised.is_empty()
             && self.moved.is_empty()
+            && self.entered.is_empty()
             && self.marked.is_empty()
+    }
+
+    /// As [`Self::filling`], of edges.
+    pub(super) fn entering(
+        indexes: &Indexes,
+        entered: Vec<(Numbered, Place)>,
+    ) -> Result<Self, Fault> {
+        one_each(entered.iter().map(|(_, place)| place))?;
+        Ok(Self {
+            entered,
+            ..Self::marking(indexes.mark(), [])
+        })
     }
 
     /// Those that mark each of `partitions` with `mark`, so that whoever
@@ -100,9 +115,7 @@ impl Changes {
             Moved { vertex, upkeep }
         });
         let moved: Vec<_> = moved.collect();
-        if is_one_shared(&moved) {
-            return Err(Fault::Taken);
-        }
+        one_each(moved.iter().flat_map(|moved| &moved.upkeep.gained))?;
         let partitions: BTreeSet<_> = moved.iter().map(|moved| moved.vertex.vgp()).collect();
         Ok(Self {
             moved,
@@ -159,26 +172,40 @@ pub struct Linked {
     /// that no other edge from the same vertex does, and they are to lie at
     /// its [`RecordOf::edge`](crate::RecordOf::edge).
     pub record: Record,
+    /// Where indexes are to have an entry of it.
+    pub gained: Vec<Place>,
 }
 
 /// An edge that a query takes away.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Unlinked {
     /// Its ends and its label.
     pub ends: Ends,
     /// The number it carries, if it has properties: they go too.
     pub number: Option<u64>,
+    /// Where indexes have an entry of it.
+    pub lost: Vec<Place>,
 }
 
 /// An edge with properties that a query writes others for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Revised {
-    /// Where they are.
-    pub place: RecordOf,
+    /// The edge.
+    pub edge: Numbered,
     /// The properties.
     pub record: Shift<Record>,
+    /// How its entries in indexes change.
+    pub upkeep: Upkeep,
+}
+
+impl Revised {
+    /// Where its properties are.
+    #[must_use]
+    pub const fn place(&self) -> RecordOf {
+        RecordOf::edge(self.edge.ends.from(), self.edge.number)
+    }
 }
 
 /// What something was and what it is to be.
@@ -305,6 +332,16 @@ impl Changed {
         self.linked.get(&vertex).into_iter().flatten().copied()
     }
 
+    /// The edges that are new or whose properties were written, those that are
+    /// gone since among them.
+    pub(super) fn written_edges(&self) -> impl Iterator<Item = Edge> {
+        let old = self.records.keys().filter_map(|owner| match owner {
+            Owner::Node(_) => None,
+            Owner::Edge(edge) => Some(*edge),
+        });
+        self.linked.values().flatten().copied().chain(old)
+    }
+
     /// The new vertices that are not gone.
     pub(super) fn new_vertices(&self) -> impl Iterator<Item = GlobalVertexId> {
         let new = (0..self.added).filter_map(new_vertex);
@@ -370,15 +407,25 @@ impl Changed {
             }),
         });
         let removed = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));
-        let mut linking = self.edges(&record);
+        let mut linking = self.edges(indexes, &record)?;
         // Each is under both of its ends, and counts at the one it leaves.
         let new = self.linked.iter().flat_map(|(vertex, edges)| {
             let edges = edges.iter().filter(|edge| edge.from() == *vertex);
-            edges.filter_map(|edge| linked(*edge, record(Owner::Edge(*edge))?.clone()))
+            edges.filter_map(|edge| Some((*edge, record(Owner::Edge(*edge))?)))
         });
-        linking.linked.extend(new);
-        let gone = self.unlinked.iter().filter(|edge| self.is_old(**edge));
-        linking.unlinked.extend(gone.copied().map(unlinked));
+        for (edge, kept) in new {
+            let all = linked(indexes, edge, kept)?;
+            linking.linked.extend(all);
+        }
+        for edge in self.unlinked.iter().filter(|edge| self.is_old(**edge)) {
+            let owner = Owner::Edge(*edge);
+            let before = self.records.get(&owner).or_else(|| record(owner));
+            linking.unlinked.push(unlinked(indexes, *edge, before)?);
+        }
+        let linked = linking.linked.iter().flat_map(|linked| &linked.gained);
+        let revised = &linking.revised;
+        let revised = revised.iter().flat_map(|revised| &revised.upkeep.gained);
+        one_each(linked.chain(revised))?;
         Ok(Changes {
             added: added.collect(),
             rewritten: rewritten
@@ -399,7 +446,7 @@ impl Changed {
         labels: impl Fn(GlobalVertexId) -> Option<&'f [NodeLabel]>,
         record: impl Fn(Owner) -> Option<&'f Record>,
     ) -> Result<Vec<Moved>, Fault> {
-        if !indexes.are_kept() {
+        if !indexes.are_of_nodes() {
             return Ok(Vec::new());
         }
         let gone = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));
@@ -417,20 +464,23 @@ impl Changed {
                 now.map(|(carries, holds)| (carried.unwrap_or(carries), held.unwrap_or(holds)))
             };
             let after = now.filter(|_| !self.is_gone(vertex));
-            let upkeep = indexes.upkeep(before, after)?;
+            let seen = |(carries, holds)| Seen::Node(carries, holds);
+            let upkeep = indexes.upkeep(before.map(seen), after.map(seen))?;
             if !upkeep.is_empty() {
                 moved.push(Moved { vertex, upkeep });
             }
         }
-        if is_one_shared(&moved) {
-            return Err(Fault::Taken);
-        }
+        one_each(moved.iter().flat_map(|moved| &moved.upkeep.gained))?;
         Ok(moved)
     }
 
     /// What was written of the properties of edges that the graph has, which
     /// keep `record` now.
-    fn edges<'f>(&self, record: impl Fn(Owner) -> Option<&'f Record>) -> Changes {
+    fn edges<'f>(
+        &self,
+        indexes: &Indexes,
+        record: impl Fn(Owner) -> Option<&'f Record>,
+    ) -> Result<Changes, Fault> {
         let mut changes = Changes::default();
         for (owner, before) in &self.records {
             let Owner::Edge(edge) = *owner else { continue };
@@ -438,47 +488,59 @@ impl Changed {
             let shift = now.and_then(|now| Shift::between(before.clone(), now.clone()));
             let Some(shift) = shift else { continue };
             if let Some(number) = edge.number() {
+                let seen = |kept| Some(Seen::Edge(edge.label(), kept));
                 changes.revised.push(Revised {
-                    place: RecordOf::edge(edge.from(), number),
+                    edge: Numbered {
+                        ends: edge.ends(),
+                        number,
+                    },
+                    upkeep: indexes.upkeep(seen(&shift.from), seen(&shift.to))?,
                     record: shift,
                 });
             } else {
-                changes.unlinked.push(unlinked(edge));
-                changes.linked.extend(linked(edge, shift.to));
+                changes.unlinked.push(unlinked(indexes, edge, None)?);
+                changes.linked.extend(linked(indexes, edge, &shift.to)?);
             }
         }
-        changes
+        Ok(changes)
     }
 }
 
-/// Whether two of `moved` come to one place that only one may have.
-fn is_one_shared(moved: &[Moved]) -> bool {
-    let mut gained = moved.iter().flat_map(|moved| &moved.upkeep.gained);
+/// Nothing, unless a place that only one may have is twice among `gained`.
+fn one_each<'p>(mut gained: impl Iterator<Item = &'p Place>) -> Result<(), Fault> {
     let mut taken = BTreeSet::new();
-    !gained.all(|place| place.sharing() == Sharing::Many || taken.insert(place))
+    let are_free = gained.all(|place| place.sharing() == Sharing::Many || taken.insert(place));
+    are_free.then_some(()).ok_or(Fault::Taken)
 }
 
 /// `edge`, without properties so far, added with those of `record`; `None`
 /// where edges of its label cannot have them.
-fn linked(edge: Edge, record: Record) -> Option<Linked> {
+fn linked(indexes: &Indexes, edge: Edge, record: &Record) -> Result<Option<Linked>, Unordered> {
     let ends = edge.ends();
     let label = if record.is_empty() {
-        ends.label()
+        Some(ends.label())
     } else {
-        with_properties(ends.label())?
+        with_properties(ends.label())
     };
-    Some(Linked {
+    let Some(label) = label else {
+        return Ok(None);
+    };
+    let seen = Seen::Edge(edge.label(), record);
+    Ok(Some(Linked {
         ends: Ends::new(ends.from(), label, ends.to()),
-        record,
-    })
+        gained: indexes.upkeep(None, Some(seen))?.gained,
+        record: record.clone(),
+    }))
 }
 
-/// `edge`, taken away.
-fn unlinked(edge: Edge) -> Unlinked {
-    Unlinked {
+/// `edge`, which kept `record` if it had properties, taken away.
+fn unlinked(indexes: &Indexes, edge: Edge, record: Option<&Record>) -> Result<Unlinked, Unordered> {
+    let seen = record.map(|record| Seen::Edge(edge.label(), record));
+    Ok(Unlinked {
         ends: edge.ends(),
         number: edge.number(),
-    }
+        lost: indexes.upkeep(seen, None)?.lost,
+    })
 }
 
 /// `labels` in order.
@@ -495,10 +557,12 @@ mod tests {
     use oleaph_data::{PropertyId, Record};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-    use super::{Added, Changes, Linked, Revised, Rewritten, Shift, Unlinked, new_vertex};
+    use super::{
+        Added, Changes, Linked, Numbered, Revised, Rewritten, Seen, Shift, Unlinked, Upkeep,
+        new_vertex,
+    };
     use crate::catalog::index::{Indexes, Sharing};
     use crate::run::fault::Fault;
-    use crate::run::graph::RecordOf;
 
     #[test]
     fn there_are_changes_as_soon_as_there_is_one_of_any_kind() {
@@ -520,9 +584,11 @@ mod tests {
         let linked = Linked {
             ends,
             record: Record::default(),
+            gained: Vec::new(),
         };
         let revised = Revised {
-            place: RecordOf::vertex(vertex),
+            edge: Numbered { ends, number: 0 },
+            upkeep: Upkeep::default(),
             record: Shift {
                 from: Record::default(),
                 to: Record::default(),
@@ -546,7 +612,11 @@ mod tests {
                 ..none()
             },
             Changes {
-                unlinked: vec![Unlinked { ends, number: None }],
+                unlinked: vec![Unlinked {
+                    ends,
+                    number: None,
+                    lost: Vec::new(),
+                }],
                 ..none()
             },
             Changes {
@@ -562,7 +632,7 @@ mod tests {
     fn what_marks_partitions_and_what_fills_an_index_says_so() {
         let (label, property) = (NodeLabel::new(0x8000), PropertyId::new(0x8000));
         let name = "i".parse().unwrap();
-        let made = Indexes::default().with(&name, (label, property), Sharing::One);
+        let made = Indexes::default().with(&name, (label.into(), property), Sharing::One);
         let (indexes, id) = made.unwrap();
         let partitions = [1, 2].map(Vgp::new);
         let vertices = partitions.map(|vgp| GlobalVertexId::new(vgp, NodeId::new(0)));
@@ -574,7 +644,10 @@ mod tests {
         let place = |value| {
             let value = Value::Int64(value).to_binary_bytes().unwrap();
             let record = Record::of([(property, value)]).unwrap();
-            indexes.place(id, (&[label], &record)).unwrap().unwrap()
+            indexes
+                .place(id, Seen::Node(&[label], &record))
+                .unwrap()
+                .unwrap()
         };
         let [one, other] = vertices;
         let filling = Changes::filling(&indexes, [(one, place(1)), (other, place(2))]);

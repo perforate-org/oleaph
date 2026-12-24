@@ -44,6 +44,29 @@ async fn assert_whole(cluster: &Cluster, of: &str, property: &str, why: &str) {
     assert_eq!(told, wanted, "{why}");
 }
 
+/// As [`assert_whole`], of the edges that people are tied by, with their ends.
+async fn assert_tied(cluster: &Cluster, why: &str) {
+    let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+    let (_, index) = catalog.indexes().named(&name("since")).unwrap();
+    let entries = entries(cluster).await;
+    let told = entries.iter().map(|(key, value)| {
+        let ends = index.edge(key, value).unwrap().ends;
+        [ends.from(), ends.to()].map(|end| Value::Uint64(end.to_bits()))
+    });
+    let mut told: Vec<_> = told.collect();
+    let text = "MATCH (a)-[e:TIED]->(b) WHERE e.at IS NOT NULL \
+                RETURN ELEMENT_ID(a) AS a, ELEMENT_ID(b) AS b, e.at AS at ORDER BY at";
+    let rows = ask(cluster, text).await;
+    let mut wanted: Vec<_> = rows
+        .into_iter()
+        .map(|row| [row[0].clone(), row[1].clone()])
+        .collect();
+    let in_order = |ends: &[Value; 2]| format!("{ends:?}");
+    told.sort_by_key(in_order);
+    wanted.sort_by_key(in_order);
+    assert_eq!(told, wanted, "{why}");
+}
+
 fn failed(answer: Result<oleaph_query::Answer, Unanswered>) -> Unanswered {
     answer.unwrap_err()
 }
@@ -79,6 +102,83 @@ fn an_index_holds_what_was_there_and_what_comes() {
         let catalog = Catalogs::new(&cluster).read(HERE).await.unwrap();
         assert_eq!(catalog.indexes().iter().count(), 0);
     });
+}
+
+const TIES: &str = "CREATE INDEX since FOR ()-[e:TIED]->() ON (e.at)";
+
+#[test]
+fn an_index_of_edges_holds_what_was_there_and_what_comes() {
+    SimRuntime::with_seed(79).block_on(async {
+        let cluster = cluster(79).await;
+        change(
+            &cluster,
+            "INSERT (a:Person {name: 'Ann'})-[:TIED {at: 1}]->(b:Person {name: 'Bob'}), \
+             (b)-[:TIED {at: 2}]->(a), (b)-[:TIED]->(c:Person {name: 'Cy'}), \
+             (a)-[:OTHER {at: 1}]->(c)",
+        )
+        .await;
+        change(&cluster, TIES).await;
+        assert_eq!(entries(&cluster).await.len(), 2);
+        assert_tied(&cluster, "what was there").await;
+        for text in [
+            "MATCH (a:Person {name: 'Ann'}) INSERT (a)-[:TIED {at: 2}]->(:Person {name: 'Di'})",
+            "MATCH ()-[e:TIED]->(:Person {name: 'Cy'}) SET e.at = 7",
+            "MATCH ()-[e:TIED]->() WHERE e.at = 1 SET e.at = 3",
+            "MATCH ()-[e:TIED]->(:Person {name: 'Cy'}) REMOVE e.at",
+            "MATCH ()-[e:TIED {at: 3}]->() DELETE e",
+            "MATCH (n:Person {name: 'Bob'}) DETACH DELETE n",
+        ] {
+            change(&cluster, text).await;
+            assert_tied(&cluster, text).await;
+        }
+        let ends = ask(
+            &cluster,
+            "MATCH (a)-[e:TIED]->(b) WHERE e.at = 2 RETURN a.name, b.name",
+        );
+        let named = ["Ann", "Di"].map(|name| Value::Text(name.to_owned()));
+        assert_eq!(ends.await, [named]);
+        change(&cluster, "DROP INDEX since").await;
+        assert_eq!(entries(&cluster).await, []);
+    });
+}
+
+/// Changes ties between those called `who`, by names that no other knows of.
+async fn tying(cluster: &Cluster, who: usize) {
+    let queries = Queries::knowing(cluster, Arc::default());
+    let none = BTreeMap::new();
+    for turn in 0..8 {
+        let at = (turn * 7 + who) % 5;
+        for text in [
+            format!(
+                "INSERT (:Person {{name: '{who}'}})-[:TIED {{at: {at}, turn: {turn}}}]->\
+                 (:Person {{name: '{who}'}})"
+            ),
+            format!(
+                "MATCH (:Person {{name: '{who}'}})-[e:TIED]->() WHERE e.at > 2 SET e.at = {turn}"
+            ),
+            format!("MATCH (:Person {{name: '{who}'}})-[e:TIED {{at: {at}}}]->() DELETE e"),
+        ] {
+            let answer = queries.gql(HERE, &text, &none).await;
+            assert!(answer.is_ok(), "{text}: {answer:?}");
+        }
+    }
+}
+
+#[test]
+fn an_index_of_edges_is_made_while_others_write() {
+    for seed in 80..82 {
+        SimRuntime::with_seed(seed).block_on(async {
+            let cluster = cluster(seed).await;
+            change(
+                &cluster,
+                "INSERT (:Person {name: 'Ann'})-[:TIED {at: 3}]->(:Person {name: 'Bob'})",
+            )
+            .await;
+            let busy = join_all((0..3).map(|who| tying(&cluster, who)));
+            let _made = join(busy, change(&cluster, TIES)).await;
+            assert_tied(&cluster, "it was made meanwhile").await;
+        });
+    }
 }
 
 /// Changes people, as `who`, by names that no other knows of.

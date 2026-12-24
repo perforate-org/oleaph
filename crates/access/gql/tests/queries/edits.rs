@@ -775,3 +775,72 @@ fn an_edge_that_should_have_a_number_and_does_not_is_not_read() {
         assert!(matches!(failed, Err(Failed::Broken(Broken::Unnumbered))));
     }
 }
+
+/// People who know each other since some year, which an index keeps, and by a
+/// number of which another keeps one each.
+fn since() -> Held {
+    let (mut held, _known) = people();
+    for text in [
+        "MATCH (a:Person)-[e:KNOWS]->(b:Person {name: 'Cyd'}) SET e.age = a.age",
+        "MATCH (:Person {name: 'Bob'})-[e:KNOWS]->(b) SET e.name = 'b'",
+        "MATCH (:Person)-[e:LIVES]->() SET e.age = 1",
+    ] {
+        let _edited = held.edit(text, &BTreeMap::new()).unwrap();
+    }
+    let held = held.indexed(["KNOWS", "age"], Sharing::Many);
+    held.indexed(["KNOWS", "name"], Sharing::One).ready()
+}
+
+#[test]
+fn an_edit_keeps_the_entries_of_the_edges_it_changes() {
+    let changes: [(&[&str], isize); 12] = [
+        (
+            &["MATCH (a:Admin) INSERT (a)-[:KNOWS {age: 1, name: 'n'}]->(a)"],
+            2,
+        ),
+        (&["MATCH (a:Admin) INSERT (a)-[:LIVES {age: 1}]->(a)"], 0),
+        (&["MATCH (a:Admin) INSERT (a)-[:KNOWS]->(a)"], 0),
+        // Two of the five had one.
+        (&["MATCH ()-[e:KNOWS]->() SET e.age = 1"], 3),
+        (&["MATCH ()-[e:KNOWS]->() REMOVE e.age"], -2),
+        // Some have nothing left, and are other edges to the graph.
+        (&["MATCH ()-[e:KNOWS]->() REMOVE e.age, e.name"], -3),
+        (&["MATCH ()-[e:LIVES]->() SET e.age = 2"], 0),
+        (&["MATCH ()-[e:KNOWS]->() DELETE e"], -3),
+        (&["MATCH (n:Person {name: 'Bob'}) DETACH DELETE n"], -2),
+        (
+            &[
+                "MATCH ()-[e:KNOWS {name: 'b'}]->() SET e.age = 1",
+                "MATCH ()-[e:KNOWS {name: 'b'}]->() DELETE e",
+            ],
+            -2,
+        ),
+        // One gives its number to another.
+        (
+            &[
+                "MATCH ()-[e:KNOWS {name: 'b'}]->(), (:Admin)-[f:KNOWS]->({name: 'Bob'}) \
+               SET f.name = e.name, e.name = 'f'",
+            ],
+            1,
+        ),
+        (
+            &[
+                "MATCH ()-[e:KNOWS {name: 'b'}]->(), (:Admin)-[f:KNOWS]->({name: 'Bob'}) \
+               SET f.name = e.name DELETE e",
+            ],
+            -1,
+        ),
+    ];
+    for (texts, gained) in changes {
+        let mut held = since();
+        let before = held.entries();
+        assert_eq!(before, 3);
+        let _edited = held.edits(texts).unwrap();
+        assert!(held.is_indexed_right(), "{texts:?}");
+        let wanted = before.checked_add_signed(gained);
+        assert_eq!(Some(held.entries()), wanted, "{texts:?}");
+    }
+    let twice = "MATCH ()-[e:KNOWS]->() SET e.name = 'x'";
+    let failed = since().edit(twice, &BTreeMap::new()).unwrap_err();
+    assert!(matches!(failed, Failed::Fault(Fault::Taken)), "{failed}");
+}

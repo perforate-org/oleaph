@@ -11,7 +11,7 @@ use super::facts::Facts;
 use super::{Broken, within_bounds};
 use crate::plan::{Along, Hop, Landing, Reach, Repeats, Slot, Taken, Walks};
 use crate::row::Row;
-use crate::row::element::{Element, Walk};
+use crate::row::element::{Edge, Element, Walk};
 use crate::run::graph::Graph;
 
 /// A walk that a row takes.
@@ -45,6 +45,26 @@ pub(super) async fn hop<G: Graph>(
         landed(hop, row, taking.walk)
     });
     Ok(landed.collect())
+}
+
+/// A row for each way that `hop` takes `edge`, of `row` with the vertex that it
+/// sets out from then.
+pub(super) fn by_edge(hop: &Hop, row: &Row, edge: Edge) -> impl Iterator<Item = Row> {
+    let ends = match hop.along {
+        Along::Out => [Some(edge.from()), None],
+        Along::In => [None, Some(edge.to())],
+        Along::Either => [
+            Some(edge.from()),
+            Some(edge.to()).filter(|to| *to != edge.from()),
+        ],
+        Along::Neither => [None, None],
+    };
+    let rows = ends.map(|start| {
+        let start = start?;
+        let row = row.with(hop.from, Element::Node(start).into_value());
+        landed(hop, &row, Walk::at(start).along(edge))
+    });
+    rows.into_iter().flatten()
 }
 
 /// The place of the vertex that `hop` leads to and the label of its edges, if

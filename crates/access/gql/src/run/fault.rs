@@ -69,8 +69,8 @@ pub enum Fault {
     /// A value for a property with an index, which has no place in it.
     #[error("the property has an index, which cannot order this value")]
     Unordered,
-    /// A value that another vertex has, where only one may.
-    #[error("another node has this value, and only one may")]
+    /// A value that another vertex or edge has, where only one may.
+    #[error("another has this value, and only one may")]
     Taken,
 }
 

@@ -1,9 +1,11 @@
-//! Indexes: which vertices of a label have which value under a property.
+//! Indexes: which vertices or edges of a label have which value under a
+//! property.
 //!
 //! The entries of an index are keys of the namespace, in the order of their
 //! values, wherever that is: not beside the vertices they tell of, so that
 //! one look finds all that have a value. They change in the transaction
-//! that changes the vertex.
+//! that changes the vertex. An edge is changed where the vertex is that it
+//! leaves: what is said of a vertex here holds of that one.
 //!
 //! Nobody is told when the catalog says of an index that it is to be kept,
 //! or no more. Each partition keeps a mark beside its vertices instead, the
@@ -17,15 +19,16 @@ pub(crate) mod readable;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use lara_graph::NodeLabel;
+use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_data::{PropertyId, Record};
+use oleaph_data::PropertyId;
 use oleaph_graph::GlobalVertexId;
 
-use self::entry::{Place, Seen, Unordered, Upkeep};
+use self::entry::{Numbered, Place, Seen, Unordered, Upkeep};
 use self::readable::Readable;
 use super::mark::Mark;
 use super::name::Name;
+use super::numbers::with_properties;
 
 /// The number of an index: none has it again, for the entries of one that
 /// is gone may still be there.
@@ -102,12 +105,58 @@ impl Phase {
     }
 }
 
-/// An index of the vertices that carry a label by what they have under a
-/// property. One that has nothing there is not in it.
+/// What carries the label of an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "a graph has nothing else")]
+pub enum Carriers {
+    /// Vertices.
+    Nodes(NodeLabel),
+    /// Edges, whichever way a query goes along them.
+    Edges(EdgeLabel),
+}
+
+impl Carriers {
+    pub(super) const fn number(self) -> u16 {
+        match self {
+            Self::Nodes(label) => label.id(),
+            Self::Edges(label) => label.id(),
+        }
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Nodes(_) => 0,
+            Self::Edges(_) => 1,
+        }
+    }
+
+    const fn of(tag: u8, number: u16) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Nodes(NodeLabel::new(number))),
+            1 => Some(Self::Edges(EdgeLabel::new(number))),
+            _ => None,
+        }
+    }
+}
+
+impl From<NodeLabel> for Carriers {
+    fn from(label: NodeLabel) -> Self {
+        Self::Nodes(label)
+    }
+}
+
+impl From<EdgeLabel> for Carriers {
+    fn from(label: EdgeLabel) -> Self {
+        Self::Edges(label)
+    }
+}
+
+/// An index of the vertices or the edges that carry a label by what they have
+/// under a property. One that has nothing there is not in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Index {
     name: Name,
-    label: NodeLabel,
+    of: Carriers,
     property: PropertyId,
     sharing: Sharing,
     phase: Phase,
@@ -122,10 +171,10 @@ impl Index {
         &self.name
     }
 
-    /// The label of its vertices.
+    /// What it is of.
     #[must_use]
-    pub const fn label(&self) -> NodeLabel {
-        self.label
+    pub const fn carriers(&self) -> Carriers {
+        self.of
     }
 
     /// How many may have one value.
@@ -152,9 +201,28 @@ impl Index {
         entry::vertex(self.sharing, key, value)
     }
 
-    /// What a vertex that carries `labels` and keeps `record` has for it.
-    fn value_of<'r>(&self, labels: &[NodeLabel], record: &'r Record) -> Option<&'r [u8]> {
-        let carries = labels.contains(&self.label);
+    /// The edge that its entry at `key`, which keeps `value`, tells of.
+    #[must_use]
+    pub fn edge(&self, key: &[u8], value: &[u8]) -> Option<Numbered> {
+        match self.of {
+            Carriers::Edges(label) => {
+                entry::edge(with_properties(label)?, self.sharing, key, value)
+            }
+            Carriers::Nodes(_) => None,
+        }
+    }
+
+    /// What it has of something that is `seen`.
+    fn value_of<'r>(&self, seen: Seen<'r>) -> Option<&'r [u8]> {
+        let (carries, record) = match (self.of, seen) {
+            (Carriers::Nodes(label), Seen::Node(labels, record)) => {
+                (labels.contains(&label), record)
+            }
+            (Carriers::Edges(label), Seen::Edge(carried, record)) => (label == carried, record),
+            (Carriers::Nodes(_), Seen::Edge(..)) | (Carriers::Edges(_), Seen::Node(..)) => {
+                return None;
+            }
+        };
         carries.then(|| record.get(self.property)).flatten()
     }
 }
@@ -166,12 +234,12 @@ pub enum Unindexed {
     /// Another index has the name.
     #[error("there is an index called {0}")]
     Named(Name),
-    /// Another index is of the same label and property.
+    /// Another index is of the same.
     #[error("the index {0} is of the same label and property")]
     Alike(Name),
-    /// The program that numbers the label itself puts it on vertices
-    /// without a word to any index.
-    #[error("the label {0} is one that a program numbered: its vertices are not indexed")]
+    /// The program that numbers the label itself puts it on vertices and
+    /// edges without a word to any index.
+    #[error("the label {0} is one that a program numbered: what has it is not indexed")]
     Foreign(u16),
     /// There is no such index.
     #[error("there is no index {0}")]
@@ -221,22 +289,34 @@ impl Indexes {
         self.iter().find(|(_, index)| index.name == *name)
     }
 
-    /// The index that tells which vertices of `label` have a value under
+    /// The index that tells which of `carriers` have a value under
     /// `property`, if queries read it.
-    pub(crate) fn readable(&self, label: NodeLabel, property: PropertyId) -> Option<Readable> {
+    pub(crate) fn readable(&self, carriers: Carriers, property: PropertyId) -> Option<Readable> {
         let (id, index) = self.iter().find(|(_, index)| {
-            index.phase == Phase::Ready && index.label == label && index.property == property
+            index.phase == Phase::Ready && (index.of, index.property) == (carriers, property)
         })?;
         Some(Readable::new(id, index.clone(), self.mark))
     }
 
     /// Whether whoever changes a vertex is to know all of it, to keep the
     /// entries of some index.
-    pub(crate) fn are_kept(&self) -> bool {
-        self.held.values().any(|index| index.phase.is_kept())
+    pub(crate) fn are_of_nodes(&self) -> bool {
+        self.kept().any(|of| matches!(of, Carriers::Nodes(_)))
     }
 
-    /// How the entries of a vertex change that was `before` and is `after`;
+    /// Whether whoever changes an edge of `label` is to know all of it, as
+    /// for a vertex.
+    pub(crate) fn are_of_edges(&self, label: EdgeLabel) -> bool {
+        self.kept().any(|of| of == Carriers::Edges(label))
+    }
+
+    /// What those are of that writers keep.
+    fn kept(&self) -> impl Iterator<Item = Carriers> {
+        let kept = self.held.values().filter(|index| index.phase.is_kept());
+        kept.map(|index| index.of)
+    }
+
+    /// How the entries of something change that was `before` and is `after`;
     /// `None` where it is not there.
     ///
     /// # Errors
@@ -250,8 +330,7 @@ impl Indexes {
     ) -> Result<Upkeep, Unordered> {
         let mut upkeep = Upkeep::default();
         for (id, index) in self.iter().filter(|(_, index)| index.phase.is_kept()) {
-            let [was, is] = [before, after]
-                .map(|seen| seen.and_then(|(labels, record)| index.value_of(labels, record)));
+            let [was, is] = [before, after].map(|seen| seen.and_then(|seen| index.value_of(seen)));
             if was == is {
                 continue;
             }
@@ -268,27 +347,26 @@ impl Indexes {
         Ok(upkeep)
     }
 
-    /// Where index `id` has a vertex that is `seen`; `None` where it does
-    /// not.
+    /// Where index `id` has what is `seen`; `None` where it does not.
     pub(crate) fn place(&self, id: IndexId, seen: Seen<'_>) -> Result<Option<Place>, Unordered> {
         let Some(index) = self.held.get(&id) else {
             return Ok(None);
         };
-        let kept = index.value_of(seen.0, seen.1);
+        let kept = index.value_of(seen);
         let place = kept.map(|kept| Place::of(id, index.sharing, kept));
         Ok(place.transpose()?.flatten())
     }
 
-    /// These and an index `name` of the vertices of `label` by `property`,
-    /// which is to be built: they alone, when it is being built already.
+    /// These and an index `name` of what `of` says by a property, which is to
+    /// be built: they alone, when it is being built already.
     pub(crate) fn with(
         &self,
         name: &Name,
-        (label, property): (NodeLabel, PropertyId),
+        (of, property): (Carriers, PropertyId),
         sharing: Sharing,
     ) -> Result<(Self, IndexId), Unindexed> {
         for (id, index) in self.iter() {
-            let is_same = (index.label, index.property) == (label, property);
+            let is_same = (index.of, index.property) == (of, property);
             let is_begun = index.sharing == sharing && index.phase == Phase::Building;
             if is_same && is_begun && index.name == *name {
                 return Ok((self.clone(), id));
@@ -308,7 +386,7 @@ impl Indexes {
         with.mark = self.mark.next();
         let index = Index {
             name: name.clone(),
-            label,
+            of,
             property,
             sharing,
             phase: Phase::Building,
@@ -343,8 +421,8 @@ impl Indexes {
     }
 
     /// Appends `mark u64 | next u32 | count u32 | (id u32 | name |
-    /// label u16 | property u16 | sharing u8 | phase u8 | since u64) *
-    /// count`, the numbers ascending.
+    /// carriers u8 | label u16 | property u16 | sharing u8 | phase u8 |
+    /// since u64) * count`, the numbers ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         let count = u32::try_from(self.held.len()).map_err(std::io::Error::other)?;
         out.extend_from_slice(&self.mark.encode());
@@ -353,7 +431,8 @@ impl Indexes {
         for (id, index) in self.iter() {
             out.extend_from_slice(&id.0.to_le_bytes());
             put_bytes(out, index.name.as_str().as_bytes())?;
-            out.extend_from_slice(&index.label.id().to_le_bytes());
+            out.push(index.of.tag());
+            out.extend_from_slice(&index.of.number().to_le_bytes());
             out.extend_from_slice(&index.property.get().to_le_bytes());
             out.push(match index.sharing {
                 Sharing::Many => 0,
@@ -377,7 +456,7 @@ impl Indexes {
             let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
             let index = Index {
                 name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
-                label: NodeLabel::new(reader.read()?),
+                of: Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?,
                 property: PropertyId::new(reader.read()?),
                 sharing: match reader.read::<u8>()? {
                     0 => Sharing::Many,
@@ -401,16 +480,17 @@ impl Indexes {
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::NodeLabel;
+    use lara_graph::{EdgeLabel, NodeLabel};
     use leaph_gql::Value;
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_data::{PropertyId, Record};
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{IndexId, Indexes, Name, Phase, Seen, Sharing, Unindexed};
+    use super::{Carriers, IndexId, Indexes, Name, Phase, Seen, Sharing, Unindexed};
 
-    const OF: (NodeLabel, PropertyId) = (NodeLabel::new(0x8000), PropertyId::new(0x8001));
+    const LABEL: NodeLabel = NodeLabel::new(0x8000);
+    const OF: (Carriers, PropertyId) = (Carriers::Nodes(LABEL), PropertyId::new(0x8001));
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -459,7 +539,8 @@ mod tests {
             assert_eq!(at.without(id).is_ok(), phase == Phase::Gone);
             assert_eq!(at.advanced(id, phase), untimely, "it is there");
             assert_eq!(phase.is_kept(), phase != Phase::Gone);
-            assert_eq!(at.are_kept(), phase != Phase::Gone);
+            assert_eq!(at.are_of_nodes(), phase != Phase::Gone);
+            assert!(!at.are_of_edges(EdgeLabel::new(LABEL.id())));
         }
         let [.., last] = &life;
         assert_eq!(last.iter().count(), 0);
@@ -477,15 +558,39 @@ mod tests {
         let (id, [building, .., gone, last]) = life();
         let value = Value::Int64(5).to_binary_bytes().unwrap();
         let record = Record::of([(OF.1, value)]).unwrap();
-        let labels = [OF.0];
-        let seen: Seen<'_> = (&labels, &record);
+        let seen = Seen::Node(&[LABEL], &record);
         let place = building.place(id, seen).unwrap().unwrap();
         let upkeep = |by: &Indexes| by.upkeep(None, Some(seen)).unwrap();
         assert_eq!(upkeep(&building).gained, [place]);
         assert!(upkeep(&gone).is_empty());
-        let elsewhere = building.place(id, (&[], &record));
+        let elsewhere = building.place(id, Seen::Node(&[], &record));
         assert_eq!(elsewhere.unwrap(), None, "without the label");
         assert_eq!(last.place(id, seen).unwrap(), None);
+    }
+
+    #[test]
+    fn an_index_of_edges_has_no_vertices_and_those_of_its_label_alone() {
+        let label = EdgeLabel::new(LABEL.id());
+        let (edges, id) = Indexes::default()
+            .with(&name("i"), (label.into(), OF.1), Sharing::Many)
+            .unwrap();
+        let value = Value::Int64(5).to_binary_bytes().unwrap();
+        let record = Record::of([(OF.1, value)]).unwrap();
+        let has = |seen| edges.place(id, seen).unwrap().is_some();
+        assert!(has(Seen::Edge(label, &record)));
+        assert!(!has(Seen::Edge(EdgeLabel::new(0x8002), &record)));
+        assert!(!has(Seen::Node(&[LABEL], &record)));
+        assert!(!edges.are_of_nodes());
+        assert!(edges.are_of_edges(label));
+        assert!(!edges.are_of_edges(EdgeLabel::new(0x8002)));
+        let (vertices, [building, ..]) = life();
+        assert_eq!(
+            building.place(vertices, Seen::Edge(label, &record)),
+            Ok(None)
+        );
+        assert_eq!(decoded(&encoded(&edges)), Ok(edges.clone()));
+        let (both, _) = edges.with(&name("j"), OF, Sharing::Many).unwrap();
+        assert!(both.are_of_nodes(), "a number of each kind");
     }
 
     #[test]

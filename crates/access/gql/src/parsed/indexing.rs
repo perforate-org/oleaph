@@ -4,23 +4,24 @@ use leaph_gql::ast::{CreateIndex, DropIndex, IndexKind, IndexStatement, IndexedE
 use leaph_gql::parser;
 
 use super::Unfit;
-use crate::catalog::index::Sharing;
+use crate::catalog::index::{Carriers, Sharing};
 use crate::catalog::name::{BadName, Name};
+use crate::catalog::{Catalog, Named};
 use crate::plan::lower::Refused;
 
 /// What is to become of an index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "one comes or goes")]
 pub enum IndexChange {
-    /// There is to be one of the vertices with a label, by a property.
+    /// There is to be one of what carries a label, by a property.
     Make {
         /// What it is called.
         name: Name,
-        /// The label.
-        label: Name,
+        /// The label, and what carries it.
+        of: Labeled,
         /// The property.
         property: Name,
-        /// How many vertices may have one value.
+        /// How many may have one value.
         sharing: Sharing,
         /// What if there is one already.
         otherwise: Otherwise,
@@ -29,12 +30,42 @@ pub enum IndexChange {
     Drop {
         /// What it is called.
         name: Name,
-        /// How many vertices may have one value, which tells an index from
+        /// How many may have one value, which tells an index from
         /// a constraint.
         sharing: Sharing,
         /// What if there is none.
         otherwise: Otherwise,
     },
+}
+
+/// A label by its name, and what carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "a graph has nothing else")]
+pub enum Labeled {
+    /// Vertices.
+    Nodes(Name),
+    /// Edges.
+    Edges(Name),
+}
+
+impl Labeled {
+    /// The name, among those of its kind.
+    #[must_use]
+    pub fn named(&self) -> Named {
+        match self {
+            Self::Nodes(label) => Named::NodeLabel(label.clone()),
+            Self::Edges(label) => Named::EdgeLabel(label.clone()),
+        }
+    }
+
+    /// What carries the label, by its number in `catalog`, if it has one.
+    #[must_use]
+    pub fn carriers(&self, catalog: &Catalog) -> Option<Carriers> {
+        match self {
+            Self::Nodes(label) => catalog.node_label(label).map(Carriers::Nodes),
+            Self::Edges(label) => catalog.edge_label(label).map(Carriers::Edges),
+        }
+    }
 }
 
 /// What a change comes to that has nothing to do.
@@ -68,15 +99,20 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
             property,
             ..
         }) => {
-            let IndexedElements::Nodes { label } = elements else {
-                return Err(refuse("an index of edges"));
+            let of = match elements {
+                IndexedElements::Nodes { label } => Labeled::Nodes(named(&label)?),
+                // It finds an edge whichever way a query goes along it.
+                IndexedElements::Edges { label, .. } => Labeled::Edges(named(&label)?),
+                IndexedElements::EdgesOfNode { .. } => {
+                    return Err(refuse("an index of the edges of each node"));
+                }
             };
             let [property] = property.as_slice() else {
                 return Err(refuse("an index of what lies in a record"));
             };
             Ok(IndexChange::Make {
                 name: named(&name)?,
-                label: named(&label)?,
+                of,
                 property: named(property)?,
                 sharing: sharing(kind),
                 otherwise: if if_not_exists {
@@ -116,7 +152,7 @@ const fn sharing(kind: IndexKind) -> Sharing {
 
 #[cfg(test)]
 mod tests {
-    use super::{IndexChange, Otherwise, Sharing};
+    use super::{IndexChange, Labeled, Otherwise, Sharing};
     use crate::parsed::{Parsed, Unfit};
 
     fn changes(text: &str) -> Vec<IndexChange> {
@@ -131,10 +167,12 @@ mod tests {
         let name = |text: &str| text.parse().unwrap();
         let text = "CREATE INDEX i FOR (n:L) ON (n.p) \
                     NEXT CREATE CONSTRAINT c IF NOT EXISTS FOR (n:L) REQUIRE n.q IS UNIQUE \
+                    NEXT CREATE INDEX e FOR ()<-[e:L]-() ON (e.p) \
                     NEXT DROP INDEX i IF EXISTS NEXT DROP CONSTRAINT c";
-        let make = |called, property, sharing, otherwise| IndexChange::Make {
+        let nodes = Labeled::Nodes(name("L"));
+        let make = |called, of: &Labeled, property, sharing, otherwise| IndexChange::Make {
             name: name(called),
-            label: name("L"),
+            of: of.clone(),
             property: name(property),
             sharing,
             otherwise,
@@ -145,8 +183,15 @@ mod tests {
             otherwise,
         };
         let wanted = [
-            make("i", "p", Sharing::Many, Otherwise::Fails),
-            make("c", "q", Sharing::One, Otherwise::Holds),
+            make("i", &nodes, "p", Sharing::Many, Otherwise::Fails),
+            make("c", &nodes, "q", Sharing::One, Otherwise::Holds),
+            make(
+                "e",
+                &Labeled::Edges(name("L")),
+                "p",
+                Sharing::Many,
+                Otherwise::Fails,
+            ),
             drop("i", Sharing::Many, Otherwise::Holds),
             drop("c", Sharing::One, Otherwise::Fails),
         ];
@@ -156,7 +201,7 @@ mod tests {
     #[test]
     fn some_indexes_are_not_there_yet() {
         for text in [
-            "CREATE INDEX i FOR ()-[e:L]->() ON (e.p)",
+            "CREATE INDEX i FOR (n)-[e:L]->() ON (n, e.p)",
             "CREATE INDEX i FOR (n:L) ON (n.p.q)",
         ] {
             let parsed = Parsed::of(text);

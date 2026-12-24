@@ -12,7 +12,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
 use self::index::readable::Readable;
-use self::index::{Index, IndexId, Indexes, Phase, Sharing, Unindexed};
+use self::index::{Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
 use self::mark::Mark;
 use self::name::Name;
 use self::numbers::{Kind, Numbers, is_given};
@@ -184,10 +184,14 @@ impl Catalog {
         &self.indexes
     }
 
-    /// The index that tells which vertices of `label` have a value under
+    /// The index that tells which of `carriers` have a value under
     /// `property`, if queries read it.
-    pub(crate) fn readable(&self, label: NodeLabel, property: PropertyId) -> Option<Readable> {
-        self.indexes.readable(label, property)
+    pub(crate) fn readable(
+        &self,
+        carriers: impl Into<Carriers>,
+        property: PropertyId,
+    ) -> Option<Readable> {
+        self.indexes.readable(carriers.into(), property)
     }
 
     /// The mark of a partition whose vertices are changed by this catalog.
@@ -217,7 +221,7 @@ impl Catalog {
         }
     }
 
-    /// The next catalog, with an index `name` of the vertices of `label` by
+    /// The next catalog, with an index `name` of what carries a label, `of`, by
     /// `property`, which is to be built, and its number: this one, when it
     /// has that index and someone left it half built.
     ///
@@ -228,13 +232,14 @@ impl Catalog {
     pub fn index(
         &self,
         name: &Name,
-        (label, property): (NodeLabel, PropertyId),
+        (of, property): (impl Into<Carriers>, PropertyId),
         sharing: Sharing,
     ) -> Result<(Self, IndexId), Unindexed> {
-        if !is_given(label.id()) {
-            return Err(Unindexed::Foreign(label.id()));
+        let of = of.into();
+        if !is_given(of.number()) {
+            return Err(Unindexed::Foreign(of.number()));
         }
-        let (indexes, id) = self.indexes.with(name, (label, property), sharing)?;
+        let (indexes, id) = self.indexes.with(name, (of, property), sharing)?;
         Ok((self.indexed(indexes), id))
     }
 

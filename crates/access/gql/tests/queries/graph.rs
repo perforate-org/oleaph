@@ -8,15 +8,16 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
-use lara_graph::{EdgeLabel, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Catalog, Changes, Fault, Fragment, Graph, Listing,
-    Mark, Name, Named, Parsed, Parted, Phase, Query, RecordOf, Sharing, Stretch, Unfit, Value,
+    Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, Fault, Fragment, Graph,
+    Listing, Mark, Name, Named, Numbered, Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing,
+    Stretch, Unfit, Value,
 };
 use oleaph_graph::{
-    Applied, Ask, Change, Ends, GlobalVertexId, GraphRead, NodeLabels, Partitions, Refusal,
-    SharedMemory, Vgp,
+    Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
+    Partitions, Refusal, SharedMemory, Vgp,
 };
 
 /// The partitions of the nodes, one after another.
@@ -262,11 +263,14 @@ impl Held {
         Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
     }
 
-    /// This graph with an index of the vertices of `label` by `property`.
+    /// This graph with an index of the edges of `label`, or else of the
+    /// vertices, by `property`.
     pub(crate) fn indexed(mut self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
         let named = format!("{label}_{property}").parse().unwrap();
         let [label, property] = [label, property].map(|name| name.parse().unwrap());
-        let of = self.catalog.node_label(&label).unwrap();
+        let edges = self.catalog.edge_label(&label).map(Carriers::Edges);
+        let nodes = || self.catalog.node_label(&label).map(Carriers::Nodes);
+        let of = edges.or_else(nodes).unwrap();
         let of = (of, self.catalog.property(&property).unwrap());
         (self.catalog, _) = self.catalog.index(&named, of, sharing).unwrap();
         self.entries = self.wanted_entries();
@@ -299,7 +303,7 @@ impl Held {
         self.entries.len()
     }
 
-    /// Whether the entries of its indexes are those of its nodes.
+    /// Whether the entries of its indexes are those of its nodes and edges.
     pub(crate) fn is_indexed_right(&self) -> bool {
         self.entries == self.wanted_entries()
     }
@@ -311,9 +315,36 @@ impl Held {
             let labels = NodeLabels::found(labels.unwrap()).unwrap();
             let record = self.records.get(&RecordOf::vertex(*vertex));
             let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
-            let seen = (labels.as_slice(), &record.unwrap_or_default());
+            let seen = Seen::Node(&labels, &record.unwrap_or_default());
             let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
             entries.extend(upkeep.gained.iter().map(|place| place.entry(*vertex)));
+            entries.extend(self.wanted_edges(*vertex));
+        }
+        entries
+    }
+
+    /// The entries of the edges that leave `vertex`.
+    fn wanted_edges(&self, vertex: GlobalVertexId) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut entries = Vec::new();
+        let indexes = self.catalog.indexes().iter();
+        let labels = indexes.filter_map(|(_, index)| match index.carriers() {
+            Carriers::Edges(label) => Some(label),
+            Carriers::Nodes(_) => None,
+        });
+        for label in labels {
+            let with = EdgeLabel::new(label.id() + 1);
+            let edges = EdgesDirected::new(Neighbors::new(vertex, with, Direction::Outgoing));
+            let edges = self.partitions.read(&edges.read()).unwrap();
+            for (to, carried) in EdgesDirected::found(edges).unwrap() {
+                let number = carried.unwrap().read::<u64>().unwrap();
+                let ends = Ends::new(vertex, with, to);
+                let record = &self.records[&RecordOf::edge(vertex, number)];
+                let record = Record::from_bytes(record.clone()).unwrap();
+                let seen = Seen::Edge(label, &record);
+                let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
+                let edge = Numbered { ends, number };
+                entries.extend(upkeep.gained.iter().map(|place| place.edge_entry(edge)));
+            }
         }
         entries
     }

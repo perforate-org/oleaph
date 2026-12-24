@@ -16,7 +16,7 @@ pub enum Unmade {
     #[error("the indexes changed")]
     Outdated,
     /// Another vertex has a value that only one may.
-    #[error("another node has this value, and only one may")]
+    #[error("another has this value, and only one may")]
     Taken,
     /// Running it again would not help, or may make the changes twice.
     #[error(transparent)]

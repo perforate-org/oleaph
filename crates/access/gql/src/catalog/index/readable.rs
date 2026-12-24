@@ -1,9 +1,8 @@
 //! An index as queries read it.
 
-use lara_graph::NodeLabel;
 use oleaph_graph::GlobalVertexId;
 
-use super::entry::{Sought, Stretch};
+use super::entry::{Numbered, Sought, Stretch};
 use super::{Index, IndexId, Sharing};
 use crate::catalog::mark::Mark;
 
@@ -29,11 +28,6 @@ impl Readable {
         self.index.is_known_by(mark) && mark <= self.by
     }
 
-    /// The label of its vertices.
-    pub(crate) const fn label(&self) -> NodeLabel {
-        self.index.label()
-    }
-
     /// How many may have one value.
     pub(crate) const fn sharing(&self) -> Sharing {
         self.index.sharing()
@@ -53,6 +47,15 @@ impl Readable {
     ) -> impl Iterator<Item = GlobalVertexId> + use<'_, 'e> {
         let entries = entries.iter();
         entries.filter_map(|(key, value)| self.index.vertex(key, value))
+    }
+
+    /// The edges that `entries` of it tell of.
+    pub(crate) fn edges<'e>(
+        &self,
+        entries: &'e [(Vec<u8>, Vec<u8>)],
+    ) -> impl Iterator<Item = Numbered> + use<'_, 'e> {
+        let entries = entries.iter();
+        entries.filter_map(|(key, value)| self.index.edge(key, value))
     }
 }
 
