@@ -22,8 +22,8 @@ pub(crate) mod callers;
 /// It encodes as a tag byte, then the [`SignedIngress`]; the change
 /// certificate; the grounds, `u32` length prefixed, and the signed
 /// ingress; or the amendment's bytes, to the end. A block may carry the
-/// first and a batch with a number in place of the keys, which
-/// [`callers::Callers`] says more of.
+/// first and a batch with a number in place of the keys, one the ledger
+/// gave them when it heard from the caller before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Order {
