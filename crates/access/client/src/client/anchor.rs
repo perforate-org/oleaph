@@ -295,6 +295,7 @@ mod tests {
                 | Call::LatestGraph(_)
                 | Call::AsOf(_)
                 | Call::Moving(_)
+                | Call::Fate(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures

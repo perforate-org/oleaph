@@ -41,7 +41,7 @@ pub use self::medium::{
 };
 use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::parcel::Export;
-pub use self::standing::{Stage, Standing};
+pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};

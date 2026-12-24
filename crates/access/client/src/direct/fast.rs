@@ -173,6 +173,8 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Graph(_)
         | Reply::AsOf(_)
         | Reply::Moved(_)
+        | Reply::Beside(..)
+        | Reply::Fate(_)
         | Reply::Unsettled(_)
         | Reply::Found(..)
         | Reply::Judged(_)

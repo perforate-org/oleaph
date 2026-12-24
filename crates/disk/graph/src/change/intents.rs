@@ -240,7 +240,8 @@ impl EdgeIntents {
     }
 
     /// Whether `read` may find something else once these are carried out.
-    pub(crate) fn changes(&self, read: &GraphRead) -> bool {
+    #[must_use]
+    pub fn changes(&self, read: &GraphRead) -> bool {
         // How many vertices a partition numbered changed as these were
         // prepared.
         let Some(vertex) = read.vertex() else {

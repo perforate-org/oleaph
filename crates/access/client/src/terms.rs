@@ -31,6 +31,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::LatestIndexing(_)
         | Call::AsOf(_)
         | Call::Moving(_)
+        | Call::Fate(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures

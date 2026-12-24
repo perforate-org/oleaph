@@ -179,6 +179,7 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
         applied(Outcome::Prepared(stamp)),
         rolled_back.clone(),
         rolled_back,
+        Reply::Fate(oleaph_storage::Fate::Open),
     ];
     let shards = two(first);
     let again = two([
@@ -584,10 +585,6 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
     let aborted = || Reply::Applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(3))));
     let shards = Scripted::new([
         Reply::Refused(held),
-        Reply::Begun {
-            shard: Shard::first(),
-            at: Version::new(1),
-        },
         aborted(),
         aborted(),
         came(2, Vec::new()),

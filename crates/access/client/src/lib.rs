@@ -36,7 +36,7 @@ mod signed;
 mod terms;
 
 pub use across::collect::{Collected, Collector};
-pub use across::resolve::{Lock, resolve_expired};
+pub use across::resolve::{resolve, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 #[cfg(feature = "bft")]
 pub use client::{Carriage, Carried, Uncarried, Unresolved};
