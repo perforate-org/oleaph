@@ -70,7 +70,7 @@ fn members(term: ItfTerm<'_>) -> Result<Members> {
 fn entry(term: ItfTerm<'_>) -> Result<Entry> {
     let (tag, body) = term.field("payload")?.variant()?;
     let payload = match tag {
-        "Command" => Payload::Command(body.text()?.as_bytes().to_vec()),
+        "Command" => Payload::Command(body.text()?.as_bytes().into()),
         "Change" => Payload::Change(members(body)?),
         _ => Payload::Blank,
     };

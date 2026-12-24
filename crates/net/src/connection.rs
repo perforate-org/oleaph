@@ -254,7 +254,7 @@ impl Post<'_> {
     /// It as the next frame on a stream that said `said` before.
     fn framed(self, said: &mut Said) -> io::Result<Vec<u8>> {
         match self {
-            Self::Mail(message) => frame::framed(&message.encode_after(said)?),
+            Self::Mail(message) => frame::framing(|out| message.encode_after(said, out)),
             Self::Bytes(_, bytes) => frame::framed(bytes),
         }
     }
@@ -315,7 +315,7 @@ impl QuicLink {
         let frame = post.framed(&mut posting.said)?;
         posting
             .stream
-            .write_all(&frame)
+            .write_chunk(frame.into())
             .await
             .map_err(io::Error::other)
     }
