@@ -19,6 +19,9 @@ pub enum FieldError {
     /// The fields a merge was of are no longer all there.
     #[error("the fields merged are no longer there")]
     Stale,
+    /// What a plot notes is not what [`tend`](crate::tend) wrote.
+    #[error("the note of a plot does not read")]
+    Note,
     /// The file, or a part of it, is not what was written.
     #[error("{path} is damaged: {error}")]
     Damaged {

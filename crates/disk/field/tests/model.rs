@@ -66,11 +66,15 @@ proptest! {
         prop_assert_eq!(tree.root(), whole(&model).root());
         prop_assert_eq!(tree.len(), model.len());
         for key in model.keys().chain(other.keys()) {
-            let held = tree.plot(key).and_then(|plot| {
-                let page = field.read(plot.place()).unwrap();
-                page.get(key).map(|held| field.content(held).unwrap().into_owned())
-            });
+            let held = field.get(key).unwrap();
             prop_assert_eq!(held.as_ref(), model.get(key));
+        }
+        for plot in &plots {
+            let page = field.read(plot.place()).unwrap();
+            for (key, held) in page.leaves() {
+                let content = field.content(held).unwrap().into_owned();
+                prop_assert_eq!(Some(&content), model.get(key));
+            }
         }
         let everything = (Bound::Unbounded, Bound::Unbounded);
         let sealed = tree.seal();

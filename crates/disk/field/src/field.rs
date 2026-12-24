@@ -18,10 +18,11 @@ use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Plot, Stand};
+use oleaph_wal::disk;
 
 use crate::FieldError;
 use crate::bounds::Bounds;
-use crate::page::{Held, Page, encode, long, plots};
+use crate::page::{Held, Page, encode, find, long, plots};
 
 const FIELD: Format = Format::new(*b"OLFD", 1);
 
@@ -238,21 +239,16 @@ impl Field {
             pages.push(page);
         }
         let index = FIELD.write(Vec::new(), |out| out.write_all(&index))?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        let mut out = BufWriter::new(&file);
-        out.write_all(&size(index.len()).to_le_bytes())?;
-        out.write_all(&index)?;
-        for (plot, page) in plots.iter().zip(&pages) {
-            out.write_all(page)?;
-            long(plot).try_for_each(|content| out.write_all(content))?;
-        }
-        out.flush()?;
-        drop(out);
-        file.sync_all()?;
+        let file = disk::create(path, |file| {
+            let mut out = BufWriter::new(file);
+            out.write_all(&size(index.len()).to_le_bytes())?;
+            out.write_all(&index)?;
+            for (plot, page) in plots.iter().zip(&pages) {
+                out.write_all(page)?;
+                long(plot).try_for_each(|content| out.write_all(content))?;
+            }
+            out.flush()
+        })?;
         Self::with(file, path, id, &index)
     }
 
@@ -264,18 +260,22 @@ impl Field {
     /// When the file cannot be read or is not a field.
     pub fn open(path: &Path, id: FieldId) -> Result<(Self, Vec<Plot>), FieldError> {
         let file = File::open(path)?;
-        let mut lead = [0; 8];
-        file.read_exact_at(&mut lead, 0)?;
-        let len = u64::from_le_bytes(lead);
-        if file.metadata()?.len().checked_sub(len).is_none() {
-            return Err(FieldError::Damaged {
-                path: path.to_path_buf(),
-                error: DecodeError::Truncated,
-            });
-        }
-        let mut index = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-        file.read_exact_at(&mut index, LEAD)?;
+        let index = framed(&file, path)?;
         Self::with(file, path, id, &index)
+    }
+
+    /// Its plots, in the order of their keys: it reads them again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Field::open`].
+    pub fn plots(&self) -> Result<Vec<Plot>, FieldError> {
+        let read = Index::read(&framed(&self.file, &self.path)?, self.id);
+        let (_, _, plots) = read.map_err(|error| FieldError::Damaged {
+            path: self.path.clone(),
+            error,
+        })?;
+        Ok(plots)
     }
 
     /// The field in `file`, whose index is `framed`.
@@ -350,9 +350,9 @@ impl Field {
         let Some(plot) = plot else {
             return Ok(None);
         };
-        let page = self.read(self.id.place(plot))?;
-        page.get(key)
-            .map(|held| Ok(self.content(held)?.into_owned()))
+        let (page, after) = self.page(self.id.place(plot))?;
+        let held = find(&page, after, key).map_err(|error| self.damaged(error))?;
+        held.map(|held| Ok(self.content(held)?.into_owned()))
             .transpose()
     }
 
@@ -369,6 +369,21 @@ impl Field {
     ///
     /// When the file cannot be read, is damaged there, or has no such plot.
     pub fn read(&self, place: u64) -> Result<Page, FieldError> {
+        let (page, after) = self.page(place)?;
+        Page::decode(page, after).map_err(|error| self.damaged(error))
+    }
+
+    /// What there is to say of `error` in the file.
+    fn damaged(&self, error: DecodeError) -> FieldError {
+        FieldError::Damaged {
+            path: self.path.clone(),
+            error,
+        }
+    }
+
+    /// The bytes of the page of the plot at `place`, and where the file
+    /// goes on after it.
+    fn page(&self, place: u64) -> Result<(Vec<u8>, u64), FieldError> {
         let missing = || FieldError::Missing {
             path: self.path.clone(),
             place,
@@ -381,10 +396,7 @@ impl Field {
         let mut page = vec![0; usize::try_from(spot.len).map_err(io::Error::other)?];
         self.file.read_exact_at(&mut page, spot.at)?;
         let after = spot.at.saturating_add(u64::from(spot.len));
-        Page::decode(page, after).map_err(|error| FieldError::Damaged {
-            path: self.path.clone(),
-            error,
-        })
+        Ok((page, after))
     }
 
     /// The content that `held`, of a page of this field, names.
@@ -400,13 +412,26 @@ impl Field {
         let mut content = vec![0; long.size()];
         self.file.read_exact_at(&mut content, long.at())?;
         if Digest::of(&content) != held.digest() {
-            return Err(FieldError::Damaged {
-                path: self.path.clone(),
-                error: DecodeError::Checksum,
-            });
+            return Err(self.damaged(DecodeError::Checksum));
         }
         Ok(Cow::Owned(content))
     }
+}
+
+/// The index of the field in `file`, at `path`, framed.
+fn framed(file: &File, path: &Path) -> Result<Vec<u8>, FieldError> {
+    let mut lead = [0; 8];
+    file.read_exact_at(&mut lead, 0)?;
+    let len = u64::from_le_bytes(lead);
+    if file.metadata()?.len().checked_sub(len).is_none() {
+        return Err(FieldError::Damaged {
+            path: path.to_path_buf(),
+            error: DecodeError::Truncated,
+        });
+    }
+    let mut index = vec![0; usize::try_from(len).map_err(io::Error::other)?];
+    file.read_exact_at(&mut index, LEAD)?;
+    Ok(index)
 }
 
 /// `len` as a file has it.
