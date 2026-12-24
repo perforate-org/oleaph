@@ -132,10 +132,9 @@ pub(super) fn edges_in<M: Memory>(
 ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Error> {
     let vertex = of.vertex();
     is_vertex(view.graph(), vertex)?;
-    edges::directed(view.graph(), vertex.node(), of.label(), of.direction())
-        .into_iter()
-        .map(|(node, value)| Ok((view.vertex(vertex.vgp(), node)?, value)))
-        .collect()
+    let named = |node, value| Ok((view.vertex(vertex.vgp(), node)?, value));
+    let (label, direction) = (of.label(), of.direction());
+    edges::directed(view.graph(), vertex.node(), label, direction, named)
 }
 
 /// What [`Partitions::degree`] reads, from the graph alone.
