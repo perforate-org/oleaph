@@ -39,7 +39,7 @@ pub use self::snapshot::Snapshot;
 pub use self::watched::Watched;
 use crate::across::glance::glance;
 use crate::across::resolve::clear;
-use crate::across::telling::caught_up;
+use crate::across::telling::caught_up_on;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
@@ -1318,7 +1318,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         loop {
             let shard = self.locate(namespace, &key)?;
             let meets = |changed: &Changed| changed.meets_call(call);
-            caught_up(self.shards, |on, changed| on == shard && meets(changed)).await;
+            caught_up_on(self.shards, shard, meets).await;
             // The committee vouches for a state a little later than its
             // members apply it. A replica beside the client tells of the
             // newest at once, and the members agree on what it is.
@@ -1591,7 +1591,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         shard: ShardId,
         matters: impl Fn(&Changed) -> bool + Send + Sync,
     ) -> Result<(Shard, Version), Error> {
-        caught_up(self.shards, |on, changed| on == shard && matters(changed)).await;
+        caught_up_on(self.shards, shard, matters).await;
         let reply = self.call(shard, Call::Begin).await?;
         let Reply::Begun { shard: held, at } = reply else {
             return Err(Error::of(reply));

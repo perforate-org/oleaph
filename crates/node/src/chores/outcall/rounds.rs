@@ -153,13 +153,33 @@ impl Moves {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::future::ready;
+    use std::future::{pending, ready};
+    use std::time::Duration;
 
     use futures_util::FutureExt as _;
     use oleaph_shard::ShardId;
-    use tokio::sync::oneshot;
+    use tokio::sync::{oneshot, watch};
 
-    use super::Moves;
+    use super::{Moves, Rounds};
+
+    #[tokio::test]
+    async fn rounds_tell_of_those_that_end_after_the_ask_and_stop_when_dropped() {
+        let (ends, ended) = watch::channel(());
+        let (held, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _held = held;
+            pending::<()>().await;
+        });
+        let mut rounds = Rounds { task, ended };
+        ends.send_replace(());
+        rounds.skip();
+        assert_eq!(rounds.ended().now_or_never(), None, "one before");
+        ends.send_replace(());
+        assert_eq!(rounds.ended().now_or_never(), Some(()));
+        drop(rounds);
+        let soon = tokio::time::timeout(Duration::from_secs(5), stopped).await;
+        assert!(matches!(soon, Ok(Err(_))), "the looks stopped");
+    }
 
     #[test]
     fn the_shards_whose_ledgers_moved_are_told_together_and_waited_for_again() {

@@ -360,6 +360,8 @@ impl Reach for Nodes {
 struct Stopped {
     pauses: Mutex<u32>,
     moved: Mutex<u64>,
+    /// Waits longer than this last for good, if a test says so.
+    longest: Mutex<Option<Duration>>,
 }
 
 #[cfg(feature = "bft")]
@@ -384,13 +386,19 @@ impl Time for Stopped {
     }
 
     /// The stopped clock never moves: a future not done at once never
-    /// will be in time.
-    async fn within<F>(&self, _limit: Duration, future: F) -> Option<F::Output>
+    /// will be in time, or its wait never ends.
+    async fn within<F>(&self, limit: Duration, future: F) -> Option<F::Output>
     where
         F: Future + Send,
         F::Output: Send,
     {
-        future.now_or_never()
+        let mut future = Box::pin(future);
+        let done = future.as_mut().now_or_never();
+        let lasts = self.longest.lock().is_some_and(|longest| limit > longest);
+        if done.is_none() && lasts {
+            return Some(future.await);
+        }
+        done
     }
 }
 
@@ -1040,6 +1048,23 @@ fn a_member_that_does_not_answer_soon_has_another_asked_beside_it() {
     client.time.move_on(Duration::from_secs(3));
     assert_eq!(asked(), unproved(2, &[1, 2, 3]), "is it back?");
     assert_eq!(asked(), unproved(3, &[2, 3]), "it went away");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
+    let client = committee(&[
+        (1, Node::says(value(1))),
+        (2, Node::Hangs),
+        (3, Node::says(value(1))),
+        (4, Node::says(value(1))),
+    ]);
+    *client.time.longest.lock() = Some(crate::signed::STATUS_PAUSE);
+    assert_eq!(agreed(&client, read()), Some(value(1)));
+    assert_eq!(client.reach.calls(), unproved(1, &[1, 2, 3]), "one more");
+    client.time.move_on(Duration::from_secs(3));
+    let is_away = |id| client.absent.all_away([&NodeId::new(id)], client.time.now());
+    assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
 }
 
 #[cfg(feature = "bft")]
