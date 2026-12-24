@@ -4,6 +4,7 @@
 //! partition's root follows from its pages alone, wherever it is held,
 //! and a read of it is proved by the pages it reads.
 
+mod seen;
 mod shown;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,10 +19,10 @@ use oleaph_crypto::merkle::{Branches, Dense, Digest, Tree, Witness};
 use crate::id::{Vgp, number};
 use crate::partitions::Partitions;
 use crate::partitions::memory::PAGE;
-use crate::partitions::seen::Seen;
 use crate::read::GraphRead;
 use crate::read::found::Finding;
 use crate::refusal::Refusal;
+use crate::roots::seen::Seen;
 
 /// The label of partition `vgp` in the tree of roots: its number,
 /// big-endian.
