@@ -463,6 +463,59 @@ fn a_base_is_what_the_last_and_the_entries_since_give() {
     });
 }
 
+/// A shard's clock counts microseconds, and so must what the archive says
+/// of it: a base is of no moment before it, and the one before it serves
+/// those.
+#[test]
+fn an_archive_gives_back_the_moments_within_the_millisecond_of_a_base() {
+    SimRuntime::with_seed(16).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().join("archive"));
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1], 1 << 20);
+        let day = 24 * 60 * 60 * 1_000_000;
+        // A round of every shard, with its clock at `micros`.
+        let round = async |micros| {
+            let now = Deadline::from_micros(micros);
+            MOMENT.set(Some(now));
+            for shard in [ShardId::META, ShardId::FIRST] {
+                let led = leader(&stores, shard).await;
+                drop(led.replicate(Command::Tick).await.unwrap());
+            }
+            let sent = archive.round(id(1), &stores[0].replicas(), || now);
+            sent.unwrap().bases.len()
+        };
+        at(1_000);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        let first = 2_000_700;
+        assert_eq!(round(first).await, 2, "each shard's first");
+        let since = archive.since(ShardId::FIRST).unwrap();
+        assert_eq!(since, Some(Deadline::from_micros(first)));
+        let early = archive.rewind(Deadline::from_micros(first - 1));
+        assert!(
+            matches!(early, Err(Broken::Unplayable(Unplayable::Early))),
+            "{early:?}"
+        );
+
+        put(&stores, ShardId::FIRST, "b", "one").await;
+        let second = first + day;
+        assert_eq!(round(second).await, 2, "a day later");
+        assert_eq!(round(second + 1).await, 0);
+        let kept = Deadline::from_micros(second - 1);
+        for to in [first, second - 1, second] {
+            let backup = archive.rewind(Deadline::from_micros(to)).unwrap();
+            let one = value(&backup, ShardId::FIRST, "b");
+            assert_eq!(one, Some(b"one".to_vec()), "{to}");
+        }
+        let trimmed = Trim::of(archive.clone()).before(kept, SystemTime::UNIX_EPOCH);
+        assert_eq!(trimmed.unwrap().bases, 0, "the first serves it still");
+        assert!(archive.rewind(kept).is_ok());
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
 #[test]
 fn an_archive_finds_what_a_node_whose_clock_is_behind_sent() {
     SimRuntime::with_seed(16).block_on(async {
