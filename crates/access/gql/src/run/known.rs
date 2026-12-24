@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::Broken;
 use super::eval::Sight;
-use super::facts::Facts;
+use super::facts::{Facts, Read};
 use super::fault::Fault;
 use super::graph::Graph;
 
@@ -19,10 +19,12 @@ pub(crate) struct Known<'run, G> {
 impl<'run, G: Graph> Known<'run, G> {
     /// `graph`, of which nothing is known.
     pub(super) fn new(graph: &'run G) -> Self {
-        Self {
-            graph,
-            facts: Facts::default(),
-        }
+        Self::with(graph, Facts::default())
+    }
+
+    /// `graph`, of which `facts` are known.
+    pub(super) const fn with(graph: &'run G, facts: Facts) -> Self {
+        Self { graph, facts }
     }
 
     /// What is known.
@@ -62,7 +64,7 @@ impl<'run, G: Graph> Known<'run, G> {
                 return Err(Broken::Lost);
             }
             asked.extend(missing.iter().copied());
-            self.facts.read(self.graph, missing).await?;
+            self.facts.learn(Read::of(self.graph, missing).await?)?;
         }
     }
 }

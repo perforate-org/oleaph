@@ -21,6 +21,11 @@ const INVALID: Fault = Fault::Value(ExprEvaluationError::InvalidValue);
 pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, Fault> {
     match function {
         Function::List => return Ok(Value::List(arguments)),
+        // The id of a new vertex is something, if not known yet.
+        Function::IsNull => {}
+        _ => known(&arguments)?,
+    }
+    match function {
         Function::AllDifferent => return all_different(&arguments),
         Function::Same => return same(&arguments),
         Function::Trim(spec) => return trim(spec, &arguments),
@@ -32,6 +37,14 @@ pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, 
         (Some(one), Some(other)) => binary(function, one, other),
         (None, _) => Err(INVALID),
     }
+}
+
+/// Refuses `values` if one is the id of a new vertex: nothing can be told by
+/// it before the query is over.
+pub(super) fn known(values: &[Value]) -> Result<(), Fault> {
+    let is_known = |value| !matches!(Element::of(value), Some(Element::Id(_)));
+    let are_known = values.iter().all(is_known);
+    are_known.then_some(()).ok_or(Fault::NoId)
 }
 
 /// What `function` makes of `value`.
@@ -93,10 +106,13 @@ fn of_one(function: Function, value: &Value) -> Result<Value, Fault> {
         (Function::PathLength, _, Some(Element::Walk(walk))) => count(walk.len()),
         (Function::Elements, _, Some(Element::Walk(walk))) => Ok(Value::List(walk.elements())),
         (Function::ElementId, _, Some(Element::Node(vertex))) if is_new(*vertex) => {
-            Err(Fault::NoId)
+            Ok(Element::Id(*vertex).into_value())
         }
         (Function::ElementId, _, Some(Element::Node(vertex))) => {
             Ok(Value::Uint64(vertex.to_bits()))
+        }
+        (Function::VertexOf, id, _) => {
+            Ok(vertex(id)?.map_or(Value::Null, |vertex| Element::Node(vertex).into_value()))
         }
         (Function::IsDirected, _, Some(Element::Edge(_))) => Ok(Value::Bool(true)),
         _ => Err(INVALID),

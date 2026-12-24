@@ -52,18 +52,22 @@ impl Kind {
     }
 }
 
+/// Whether a catalog gave `number`, and no program chose it.
+pub(super) const fn is_given(number: u16) -> bool {
+    *GIVEN.start() <= number && number <= *GIVEN.end()
+}
+
 /// The number of the edges that have properties among those that go by
 /// `label`; `None` for a label that a program numbered, whose edges carry
 /// what the program says.
 pub(crate) fn with_properties(label: EdgeLabel) -> Option<EdgeLabel> {
-    let is_given = GIVEN.contains(&label.id());
-    is_given.then(|| EdgeLabel::new(label.id() | 1))
+    is_given(label.id()).then(|| EdgeLabel::new(label.id() | 1))
 }
 
 /// The number that the edges of `label` go by in a query, whether they have
 /// properties or not.
-pub(crate) fn as_named(label: EdgeLabel) -> EdgeLabel {
-    if GIVEN.contains(&label.id()) {
+pub(crate) const fn as_named(label: EdgeLabel) -> EdgeLabel {
+    if is_given(label.id()) {
         EdgeLabel::new(label.id() & !1)
     } else {
         label

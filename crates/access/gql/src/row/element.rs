@@ -7,6 +7,7 @@
 //! node = 1 u64(vertex)
 //! edge = 2 u64(from) u64(to) u16(label) u64(nth)
 //! walk = 3 u64(start) edge*, each without its kind
+//! id   = 4 u64(vertex)
 //! ```
 //!
 //! What a client writes under a property never holds any of it: only what
@@ -72,7 +73,7 @@ impl Edge {
     }
 
     /// Its label, as queries know it.
-    pub(crate) fn label(self) -> EdgeLabel {
+    pub(crate) const fn label(self) -> EdgeLabel {
         as_named(self.label)
     }
 
@@ -185,6 +186,9 @@ pub(crate) enum Element {
     Edge(Edge),
     /// A walk.
     Walk(Arc<Walk>),
+    /// The id of a new vertex, which is not known before the query is over: it
+    /// can only be put into the answer.
+    Id(GlobalVertexId),
 }
 
 impl Element {
@@ -207,7 +211,7 @@ impl Element {
         match Self::of(value)? {
             Self::Node(vertex) => Some(Owner::Node(*vertex)),
             Self::Edge(edge) => Some(Owner::Edge(*edge)),
-            Self::Walk(_) => None,
+            Self::Walk(_) | Self::Id(_) => None,
         }
     }
 
@@ -227,6 +231,7 @@ impl fmt::Display for Element {
             Self::Node(vertex) => write!(f, "({vertex})"),
             Self::Edge(edge) => write!(f, "({})-[]->({})", edge.from, edge.to),
             Self::Walk(walk) => write!(f, "a walk of {} edges", walk.len()),
+            Self::Id(vertex) => write!(f, "the id of ({vertex})"),
         }
     }
 }
@@ -237,6 +242,7 @@ impl ExtensionValue for Element {
             Self::Node(_) => "NODE",
             Self::Edge(_) => "EDGE",
             Self::Walk(_) => "PATH",
+            Self::Id(_) => "ID",
         }
     }
 
@@ -272,6 +278,7 @@ impl ExtensionValue for Element {
 const NODE: u8 = 1;
 const EDGE: u8 = 2;
 const WALK: u8 = 3;
+const ID: u8 = 4;
 
 /// The kind of `element`.
 const fn kind(element: &Element) -> u8 {
@@ -279,6 +286,7 @@ const fn kind(element: &Element) -> u8 {
         Element::Node(_) => NODE,
         Element::Edge(_) => EDGE,
         Element::Walk(_) => WALK,
+        Element::Id(_) => ID,
     }
 }
 
@@ -286,7 +294,7 @@ const fn kind(element: &Element) -> u8 {
 fn payload(element: &Element) -> Vec<u8> {
     let mut out = Vec::new();
     match element {
-        Element::Node(vertex) => put_vertex(&mut out, *vertex),
+        Element::Node(vertex) | Element::Id(vertex) => put_vertex(&mut out, *vertex),
         Element::Edge(edge) => put_edge(&mut out, *edge),
         Element::Walk(walk) => {
             put_vertex(&mut out, walk.start);
@@ -330,6 +338,7 @@ fn read(kind: u8, payload: &[u8]) -> Result<Element, DecodeError> {
         NODE => Element::Node(read_vertex(&mut reader)?),
         EDGE => Element::Edge(read_edge(&mut reader)?),
         WALK => Element::Walk(Arc::new(Walk::read(&mut reader)?)),
+        ID => Element::Id(read_vertex(&mut reader)?),
         other => return Err(DecodeError::Tag(other)),
     };
     reader.finish()?;
@@ -360,9 +369,9 @@ pub(crate) mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{EDGE, Edge, Element, Elements, NODE, WALK, Walk, put_edge, read};
+    use super::{EDGE, Edge, Element, Elements, ID, NODE, WALK, Walk, put_edge, read};
 
-    fn parts() -> [Element; 3] {
+    fn parts() -> [Element; 4] {
         let [one, other] = [1, 2].map(|bits| GlobalVertexId::from_bits(bits).unwrap());
         let edge = Edge::new(Ends::new(one, EdgeLabel::new(3), other), 0);
         let walk = Walk::at(one).along(edge);
@@ -370,16 +379,18 @@ pub(crate) mod tests {
             Element::Node(one),
             Element::Edge(edge),
             Element::Walk(Arc::new(walk)),
+            Element::Id(one),
         ]
     }
 
     #[test]
     fn a_part_of_the_graph_says_what_it_is() {
         let kinds = parts().map(|part| part.type_name().to_owned());
-        assert_eq!(kinds, ["NODE", "EDGE", "PATH"]);
-        let [node, edge, walk] = parts().map(|part| part.into_value().to_string());
+        assert_eq!(kinds, ["NODE", "EDGE", "PATH", "ID"]);
+        let [node, edge, walk, id] = parts().map(|part| part.into_value().to_string());
         assert!(edge.contains(&node), "{edge} begins at {node}");
         assert!(walk.contains("1 edge"), "{walk}");
+        assert!(id.contains(&node), "{id} is of {node}");
     }
 
     #[test]
@@ -389,7 +400,7 @@ pub(crate) mod tests {
             part.hash_join_key(&mut hasher);
             hasher.finish()
         };
-        let [node, edge, walk] = parts();
+        let [node, edge, walk, _] = parts();
         assert_eq!(node.cmp_ext(&edge), Some(Ordering::Less));
         assert_eq!(walk.cmp_ext(&walk), Some(Ordering::Equal));
         assert_eq!(hash(&node), hash(&parts()[0]));
@@ -474,10 +485,11 @@ pub(crate) mod tests {
 
     #[test]
     fn what_is_too_long_or_of_no_kind_is_nothing() {
-        for (kind, length) in [(NODE, 9), (EDGE, 27), (0, 8), (4, 8)] {
+        for (kind, length) in [(NODE, 9), (EDGE, 27), (ID, 9), (0, 8), (5, 8)] {
             assert!(read(kind, &vec![0; length]).is_err(), "{kind} of {length}");
         }
         assert!(read(NODE, &[0; 8]).is_ok());
+        assert!(read(ID, &[0; 8]).is_ok());
         assert!(read(EDGE, &[0; 26]).is_ok());
     }
 
