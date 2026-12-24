@@ -222,31 +222,61 @@ where
 }
 
 /// Puts what `write` writes at `path`, in `dir`, in place of any file
-/// there, whole or not at all: durable once `dir` is synced, so that a
-/// store placing many files syncs it once.
+/// there, whole or not at all.
 ///
-/// It writes to a temporary file in `dir` whose name starts with
-/// `prefix`, syncs it, and renames it over `path`. A crash leaves the old
-/// file or the new one, and perhaps the temporary file, which the store
-/// removes when it opens.
+/// It is durable once `dir` is synced, so that a store placing many files
+/// syncs it once. It is a [`Draft`] put in place at once.
 ///
 /// # Errors
 ///
-/// When the file cannot be written, synced or renamed, or when `write`
-/// fails.
+/// As [`Draft::write`] and [`Draft::place`].
 pub fn place<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
 where
     F: FnOnce(&mut File) -> io::Result<()>,
 {
-    let mut temp = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
-    note(Event::CreatedFile(temp.path()))?;
-    write(temp.as_file_mut())?;
-    let file = temp.as_file();
-    sync(file, temp.path(), Reach::All)?;
-    note(Event::Synced(temp.path(), file.metadata()?.len()))?;
-    note(Event::Renaming(temp.path(), path))?;
-    drop(temp.persist(path).map_err(|error| error.error)?);
-    Ok(())
+    Draft::write(dir, prefix, write)?.place(path).map(drop)
+}
+
+/// A file written and synced, but not in its place yet: dropping it removes
+/// it.
+///
+/// It is a temporary file, in the directory it goes to, whose name starts
+/// with a prefix. A crash may leave it, for the store to remove when it
+/// opens.
+#[derive(Debug)]
+pub struct Draft(tempfile::NamedTempFile);
+
+impl Draft {
+    /// What `write` writes, in a temporary file in `dir` whose name starts
+    /// with `prefix`, synced.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written or synced, or when `write` fails.
+    pub fn write<F>(dir: &Path, prefix: &str, write: F) -> io::Result<Self>
+    where
+        F: FnOnce(&mut File) -> io::Result<()>,
+    {
+        let mut temp = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
+        note(Event::CreatedFile(temp.path()))?;
+        write(temp.as_file_mut())?;
+        let file = temp.as_file();
+        sync(file, temp.path(), Reach::All)?;
+        note(Event::Synced(temp.path(), file.metadata()?.len()))?;
+        Ok(Self(temp))
+    }
+
+    /// Renames it to `path`, over any file there, which is durable once its
+    /// directory is synced: a crash leaves the old file or this one. Returns
+    /// the file, open, to read.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be renamed.
+    pub fn place(self, path: &Path) -> io::Result<File> {
+        note(Event::Renaming(self.0.path(), path))?;
+        self.0.persist(path).map_err(|error| error.error)
+    }
 }
 
 /// A file a store appends to, such as a log segment. It writes at its
