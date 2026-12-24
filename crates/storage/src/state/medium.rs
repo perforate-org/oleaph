@@ -11,7 +11,7 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
-pub(super) use self::due::{Due, Forgetting, Reached};
+pub(super) use self::due::{Due, Forgetting};
 pub use self::fielded::{
     Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Shelf, Shelved, Shelving,
     StateLeaves, Stock,

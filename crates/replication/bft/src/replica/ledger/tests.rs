@@ -6,7 +6,7 @@ mod states;
 
 use crate::rejection::Faulty as _;
 use oleaph_shard::{Applied, ShardState};
-use oleaph_storage::{Command, Outcome, Version, WriteBatch};
+use oleaph_storage::{Command, Draft, Finished, Outcome, Version, WriteBatch};
 
 use super::super::receipts::{Lookup, Receipt};
 use std::collections::BTreeSet;
@@ -83,6 +83,64 @@ fn the_tree_follows_a_key_written_often_in_a_block() {
     let _settled = ledger.apply(&block, &vouchers());
     let versions = ledger.kv().versions(b"a").unwrap().unwrap();
     assert_eq!(versions.count(), 6, "more than are hashed as they change");
+    assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
+}
+
+/// A transaction that read `key` at `at` and writes it.
+fn rewrite(key: &str, at: u64, nonce: u8) -> Vec<u8> {
+    let mut draft = Draft::new(Version::new(at));
+    draft.note_read(key.as_bytes());
+    draft.put(key, "rewritten");
+    let Finished::Writes(transaction) = draft.finish() else {
+        panic!("it writes");
+    };
+    let command = Command::Txn(transaction).encode().unwrap();
+    order(&ingress(1, nonce, command.payload().to_vec()))
+}
+
+/// The version each of the height's `commands` made: none for one that
+/// aborted.
+fn versions(ledger: &mut Ledger, commands: Vec<Vec<u8>>) -> Vec<Option<u64>> {
+    let settled = ledger.apply(&Tick::untimed(commands), &vouchers());
+    let version = |one| {
+        if let Settled::Applied(Applied::Data(Outcome::Committed(at))) = one {
+            Some(at.get())
+        } else {
+            None
+        }
+    };
+    settled.into_iter().map(version).collect()
+}
+
+#[test]
+fn a_command_that_aborts_leaves_its_version_unused() {
+    let mut ledger = Ledger::new(ShardState::default());
+    let first = vec![put("a", "1"), rewrite("a", 0, 1), put("b", "1")];
+    let made = versions(&mut ledger, first);
+    assert_eq!(made, [Some(1), None, Some(3)], "by its place");
+    let second = vec![put("c", "1"), rewrite("a", 0, 2)];
+    assert_eq!(versions(&mut ledger, second), [Some(4), None]);
+    // As a member does that took the state, which holds no more than the
+    // version it reached.
+    let third = vec![put("d", "1")];
+    assert_eq!(versions(&mut ledger, third), [Some(5)], "from the state's");
+}
+
+#[test]
+fn a_height_forgets_what_its_last_version_leaves_unread() {
+    let state = KvState::new(Retention::new(NonZeroU64::new(3).unwrap()));
+    let mut ledger = Ledger::new(ShardState::new(
+        ShardState::default().shard().clone(),
+        state,
+    ));
+    let _first = ledger.apply(
+        &Tick::untimed(vec![put("k", "1"), put("k", "2")]),
+        &vouchers(),
+    );
+    let others = ["a", "b", "c", "d"].map(|key| put(key, "1"));
+    let _others = ledger.apply(&Tick::untimed(others.to_vec()), &vouchers());
+    let versions = ledger.kv().versions(b"k").unwrap().unwrap();
+    assert_eq!(versions.count(), 1, "the first is gone");
     assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
 }
 

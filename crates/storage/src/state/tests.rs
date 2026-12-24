@@ -393,6 +393,34 @@ fn untouched_keys_are_swept_once_the_horizon_passes_them() {
     assert!(swept(&state), "swept once the horizon reached the removal");
 }
 
+/// What several commands owe is forgotten at once, and comes to what
+/// forgetting after each of them would have.
+#[test]
+fn what_is_owed_is_forgotten_once_for_several_commands() {
+    let mut each = KvState::new(retention(3));
+    let mut owing = each.clone();
+    let mut owed = Vec::new();
+    for version in 1..=5 {
+        let writes = match version {
+            1 => WriteBatch::new().put("k", "1"),
+            2 => WriteBatch::new().delete("k"),
+            _ => WriteBatch::new().put("other", "x"),
+        };
+        let command = Command::Kv(writes);
+        let stamp = (Version::new(version), Deadline::new(0));
+        let expected = each.apply(stamp.0, command.clone()).sure();
+        let outcome = owing.apply_owing(stamp, command, |_| {}).sure();
+        assert_eq!(outcome, expected, "version {version}");
+    }
+    assert!(owing.versions(b"k").sure().is_some(), "still owed");
+    owing
+        .forget_owed(|noted| owed.push(format!("{noted:?}")))
+        .sure();
+    assert_eq!(owed.len(), 1, "told of the key that went: {owed:?}");
+    assert!(owing.versions(b"k").sure().is_none(), "forgotten");
+    assert_eq!(owing, each);
+}
+
 /// A key written at every version stays in the list of keys due a bounded
 /// number of times: reaching a stale entry does not add another one, so
 /// the work each write does stays flat however often the key is written.
