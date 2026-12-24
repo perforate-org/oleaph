@@ -188,7 +188,13 @@ const MAX_SPANS: usize = 16;
 
 /// The most ingresses one [`Call::Watch`] watches: as many as one signed
 /// batch carries.
-pub(crate) const MOST_WATCHED: usize = 64;
+pub(crate) const MOST_WATCHED: usize = 256;
+
+#[cfg(feature = "bft")]
+const _: () = assert!(
+    MOST_WATCHED == oleaph_bft::SignedBatch::MAX,
+    "a client watches for each ingress of a batch it signed"
+);
 
 /// The most keys a [`Call::Latest`] reads.
 pub const MOST_LATEST: usize = 1 << 10;
