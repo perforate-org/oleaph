@@ -400,12 +400,14 @@ impl fmt::Display for Moment {
 mod tests {
     use std::collections::BTreeSet;
 
+    use oleaph_client::Chunk;
     use oleaph_consensus::NodeId;
+    use oleaph_objects::{Store as _, When};
     use oleaph_raft::{Archive, Backup, Check, Deadline, Verdict};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{Command, KvState, Memory, Sure as _, Version, WriteBatch};
 
-    use super::{Moment, Unrestored, reconciled, registry};
+    use super::{Moment, Still, Unrestored, reconciled, registry};
 
     fn read(text: &str) -> Option<u64> {
         text.parse().ok().map(|Moment(at)| at.millis())
@@ -488,6 +490,24 @@ mod tests {
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
         let (_, right) = left.split(&split, Memory::default()).sure().unwrap();
         [(left, 7), (right, 7)]
+    }
+
+    #[tokio::test]
+    async fn the_keys_restored_are_read_and_not_changed() {
+        let [(left, _), (mut right, _)] = halves();
+        let last = WriteBatch::new().put("z", "2");
+        let _applied = right.apply(Version::new(9), Command::Kv(last));
+        let still = Still(vec![right.kv(), left.kv()]);
+        assert_eq!(still.get(b"a").await.unwrap(), Some(b"1".to_vec()));
+        assert_eq!(still.get(b"z").await.unwrap(), Some(b"2".to_vec()));
+        assert_eq!(still.get(b"b").await.unwrap(), None);
+
+        let chunk = Chunk::new(b"body".to_vec()).unwrap();
+        assert_eq!(still.chunk(b"a", chunk.name()).await.unwrap(), None);
+        assert!(still.hold(b"a", &chunk).await.is_err());
+        assert!(still.delete(b"a".to_vec()).await.is_err());
+        let put = still.put(b"b".to_vec(), Vec::new(), When::Always);
+        assert!(put.await.is_err());
     }
 
     /// The meta shard, which recorded nothing.
