@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use lara_graph::NodeLabel;
+use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
@@ -14,7 +14,7 @@ use super::fault::Fault;
 use super::function;
 use crate::plan::expr::{Expr, Labels, Property};
 use crate::row::Row;
-use crate::row::element::Element;
+use crate::row::element::{Edge, Element};
 
 /// `AND` or `OR`, of three truth values.
 type Join = fn(Value, Value) -> Result<Value, ExprEvaluationError>;
@@ -49,19 +49,29 @@ impl<'f> Sight<'f> {
     }
 
     /// The labels of `vertex`, none while they are not known.
-    pub(crate) fn labels(&self, vertex: GlobalVertexId) -> &'f [NodeLabel] {
-        self.or_miss(self.facts.labels(vertex), Want::Labels(vertex))
-            .unwrap_or_default()
+    pub(crate) fn labels(&self, vertex: GlobalVertexId) -> Result<&'f [NodeLabel], Fault> {
+        self.facts.is_there(vertex)?;
+        let labels = self.or_miss(self.facts.labels(vertex), Want::Labels(vertex));
+        Ok(labels.unwrap_or_default())
+    }
+
+    /// The label of `edge`.
+    pub(crate) fn label(&self, edge: Edge) -> Result<EdgeLabel, Fault> {
+        self.facts.is_linked(edge).map(|()| edge.label())
+    }
+
+    /// The record beside `vertex`, if it is known.
+    fn record(&self, vertex: GlobalVertexId) -> Result<Option<&'f Record>, Fault> {
+        self.facts.is_there(vertex)?;
+        Ok(self.or_miss(self.facts.record(vertex), Want::Record(vertex)))
     }
 
     /// What `vertex` keeps beside it, nothing while it is not known.
     pub(crate) fn properties(
         &self,
         vertex: GlobalVertexId,
-    ) -> impl Iterator<Item = (PropertyId, &'f [u8])> + use<'f> {
-        self.or_miss(self.facts.record(vertex), Want::Record(vertex))
-            .into_iter()
-            .flat_map(Record::iter)
+    ) -> Result<impl Iterator<Item = (PropertyId, &'f [u8])> + use<'f>, Fault> {
+        Ok(self.record(vertex)?.into_iter().flat_map(Record::iter))
     }
 
     /// Whether each of `conditions` is true for `row`.
@@ -152,8 +162,7 @@ impl<'f> Sight<'f> {
         let Some(number) = property.number else {
             return Ok(Value::Null);
         };
-        let record = self.or_miss(self.facts.record(vertex), Want::Record(vertex));
-        let kept = record.and_then(|record| record.get(number));
+        let kept = self.record(vertex)?.and_then(|record| record.get(number));
         Ok(kept.map_or(Ok(Value::Null), Value::from_binary_bytes)?)
     }
 
@@ -162,9 +171,9 @@ impl<'f> Sight<'f> {
         match (of, Element::of(of)) {
             (Value::Null, _) => Ok(Value::Null),
             (_, Some(Element::Node(vertex))) => {
-                Ok(Value::Bool(labels.fit_node(self.labels(*vertex))))
+                Ok(Value::Bool(labels.fit_node(self.labels(*vertex)?)))
             }
-            (_, Some(Element::Edge(edge))) => Ok(Value::Bool(labels.fit_edge(edge.label()))),
+            (_, Some(Element::Edge(edge))) => Ok(Value::Bool(labels.fit_edge(self.label(*edge)?))),
             _ => Err(Fault::NoLabels),
         }
     }

@@ -1,5 +1,7 @@
 //! Graphs held in memory.
 
+mod edited;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -9,8 +11,8 @@ use futures_util::FutureExt as _;
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Catalog, Fragment, Graph, Name, Named, Parsed,
-    Parted, Query, Unfit, Value,
+    Answer, Answered, Apart, Broken, Carried, Catalog, Changes, Fragment, Graph, Name, Named,
+    Parsed, Parted, Query, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, Ends, GlobalVertexId, Partitions, Refusal, SharedMemory, Vgp,
@@ -57,6 +59,7 @@ pub(crate) enum Failed {
 }
 
 /// A graph, what lies beside its nodes, and the names in it.
+#[derive(Debug)]
 pub(crate) struct Held {
     partitions: Partitions<SharedMemory>,
     records: BTreeMap<GlobalVertexId, Vec<u8>>,
@@ -172,6 +175,16 @@ impl Held {
     ) -> Result<Answer, Failed> {
         let query = Query::new(&Parsed::of(text)?, &self.catalog, parameters)?;
         named(self.shown_by(&self.catalog, &query)?)
+    }
+
+    /// Carries out the edit `text`, and says what it answers and what it
+    /// changed. When it fails, the graph is as it was.
+    pub(crate) fn edit(
+        &mut self,
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<(Answer, Changes), Failed> {
+        edited::edit(self, text, parameters)
     }
 
     /// The answer to `text`, made by two shards.

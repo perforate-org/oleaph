@@ -4,6 +4,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, TrimSpec, TruthValue, ValueType};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 
+use super::changed::is_new;
 use super::fault::Fault;
 use crate::plan::expr::Function;
 use crate::row::element::Element;
@@ -90,6 +91,9 @@ fn of_one(function: Function, value: &Value) -> Result<Value, Fault> {
         (Function::Cardinality, Value::Record(fields), _) => count(fields.len()),
         (Function::PathLength, _, Some(Element::Walk(walk))) => count(walk.len()),
         (Function::Elements, _, Some(Element::Walk(walk))) => Ok(Value::List(walk.elements())),
+        (Function::ElementId, _, Some(Element::Node(vertex))) if is_new(*vertex) => {
+            Err(Fault::NoId)
+        }
         (Function::ElementId, _, Some(Element::Node(vertex))) => {
             Ok(Value::Uint64(vertex.to_bits()))
         }

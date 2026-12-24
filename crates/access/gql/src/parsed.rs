@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use leaph_gql::ast::{Statement, StatementBlock};
+use leaph_gql::ast::{ResultStatement, Statement, StatementBlock};
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 
 use crate::catalog::Catalog;
-use crate::plan::lower::{self, Lowered, Refused};
+use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +29,7 @@ pub enum Unfit {
 pub struct Parsed {
     text: String,
     plan: PhysicalPlan,
+    ending: Ending,
 }
 
 impl Parsed {
@@ -58,6 +59,7 @@ impl Parsed {
         Ok(Self {
             text: text.to_owned(),
             plan: build_block_plan(&block, None)?,
+            ending: ending(&block),
         })
     }
 
@@ -66,14 +68,41 @@ impl Parsed {
         &self.text
     }
 
-    /// Its plan by the names in `catalog`, its parameters `$name` the values
+    /// Whether it changes the graph, so that it is an [`Edit`](crate::Edit)
+    /// and no [`Query`](crate::Query).
+    #[must_use]
+    pub fn is_edit(&self) -> bool {
+        self.plan.has_dml()
+    }
+
+    /// How it ends.
+    pub(crate) const fn ending(&self) -> Ending {
+        self.ending
+    }
+
+    /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
     /// of `parameters`.
     pub(crate) fn lowered(
         &self,
+        purpose: Purpose,
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Lowered, Refused> {
-        lower::lower(&self.plan, catalog, parameters)
+        lower::lower(&self.plan, purpose, catalog, parameters)
+    }
+}
+
+/// How `block` ends.
+fn ending(block: &StatementBlock) -> Ending {
+    let last = block.next.last();
+    let last = last.map_or(&block.first, |next| &next.statement);
+    let returns = |result: &ResultStatement| !matches!(result, ResultStatement::Finish);
+    let is_returned = matches!(last, Statement::Query(query)
+        if query.left.result.as_ref().is_some_and(returns));
+    if is_returned {
+        Ending::Result
+    } else {
+        Ending::Silent
     }
 }
 
