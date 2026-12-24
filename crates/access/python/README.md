@@ -96,8 +96,9 @@ times come to the nanosecond, as `oleaph.chrono` has them, and `into` gives
 - A call that fails raises an `OleaphError`, of the class in `oleaph.errors`
   that says what kind of failure it was: `except errors.Taken`.
 - `range` reads a whole range at once; `entries` reads it a page at a time.
+- It runs on Linux, macOS and Windows.
 - A cluster is used on the event loop it was joined on: asyncio's own or
-  uvloop, on Linux and macOS. A process that forks joins after it did.
+  uvloop. A process that forks joins after it did.
 
 `oleaph-data` lays keys and values out alike in every language: Rust,
 TypeScript and Python programs read each other's.

@@ -13,12 +13,11 @@ use std::borrow::Cow;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Plot, Stand};
-use oleaph_wal::disk;
+use oleaph_wal::{At as _, disk};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
