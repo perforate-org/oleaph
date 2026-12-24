@@ -191,6 +191,15 @@ fn each_shard_takes_on_the_rows_that_want_it() {
 }
 
 #[test]
+fn a_shard_hands_rows_back_that_want_every_node() {
+    let halves = pairs();
+    let text = "MATCH (a:N) WHERE a.x > 0 CALL (a) { MATCH (b:N) RETURN b.x AS x } \
+                RETURN sum(a.x * x) AS all";
+    assert_eq!(halves.value(text), Value::Int64(1111 * 1111));
+    assert!(!halves.trips.lock().is_empty(), "a shard was asked");
+}
+
+#[test]
 fn rows_go_where_what_they_want_moved_to() {
     let halves = pairs();
     let fragment = sent(&halves.query(SUM), vec![1, 9]);
