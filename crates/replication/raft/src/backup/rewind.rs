@@ -87,7 +87,7 @@ pub enum Unplayable {
     #[error("the archive begins after the moment asked for")]
     Early,
     /// The image was taken after the moment.
-    #[error("the image of {shard} is of {}, after the moment asked for", clock.millis())]
+    #[error("the image of {shard} is of {} µs, after the moment asked for", clock.micros())]
     Late {
         /// The shard.
         shard: ShardId,
@@ -116,7 +116,7 @@ pub enum Unplayable {
         found: Index,
     },
     /// The entries of the shard's log end before the moment.
-    #[error("the entries of {shard} reach {} alone", clock.millis())]
+    #[error("the entries of {shard} reach {} µs alone", clock.micros())]
     Short {
         /// The shard.
         shard: ShardId,
