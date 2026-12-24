@@ -39,20 +39,20 @@ use crate::wire::{put_count, read_count};
 /// The tag of an abridged order.
 const ABRIDGED: u8 = 13;
 
-/// How many bytes of chains are kept at most.
-const ROOM: usize = 4 * 1024 * 1024;
+/// How many bytes of chains are kept at most: 4 MiB.
+const ROOM: usize = 4_194_304;
 
 /// How long after the ledger last heard from a caller its chain is sure to
 /// be kept: many times longer than an ingress may wait to apply.
-const IDLE: Duration = Duration::from_secs(15 * 60);
+const IDLE: Duration = Duration::from_secs(900);
 
 /// How far what is written down of when a caller was last heard from may
 /// lag behind: it is not written down anew with every order.
 const LAG: Duration = Duration::from_secs(60);
 
 /// How many bytes of chains go in one chunk of a checkpoint, unless one is
-/// longer.
-const CHUNK: usize = 256 * 1024;
+/// longer: 256 KiB.
+const CHUNK: usize = 262_144;
 
 /// The number of a caller's chain: one more than the last given before.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
