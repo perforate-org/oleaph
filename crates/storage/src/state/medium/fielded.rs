@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::path::Path;
 
+use oleaph_codec::Order;
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, FieldError, Fields, Written};
 
@@ -21,7 +22,7 @@ use super::paged::decode;
 use super::sweeping::sweep_in_batches;
 use super::{
     History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept, holding_of_all,
-    nth_holding_of_all, reaching_of_all,
+    is_ordered, nth_holding_of_all, reaching_of_all,
 };
 use crate::state::{Footprint, Version, Versions};
 
@@ -373,22 +374,25 @@ impl Keys for Fielded {
         }
     }
 
-    fn range<'a>(
+    fn walk<'a>(
         &'a self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> FieldedRange<'a> {
-        let first = match start {
+        let (first, last) = order.ends(start, end);
+        let first = match first {
             Bound::Included(key) => Bound::Included(label(key)),
             Bound::Excluded(key) => Bound::Excluded(label(key)),
             Bound::Unbounded => Bound::Unbounded,
         };
         let first = first.as_ref().map(Vec::as_slice);
-        FieldedRange::new((start, end), newest, || {
-            let gathered = self.fields().map(|fields| fields.leaves(first));
-            (self.changed.0.range(start, end), gathered)
-        })
+        if !is_ordered(start, end) {
+            return FieldedRange::empty();
+        }
+        let gathered = self.fields().map(|fields| fields.walk(order, first));
+        let changed = self.changed.0.walk(order, start, end);
+        FieldedRange::new(order, last, newest, (changed, gathered))
     }
 
     fn count(&self) -> u64 {

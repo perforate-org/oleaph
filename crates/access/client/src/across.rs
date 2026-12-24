@@ -639,7 +639,7 @@ impl<S: Shards> Across<'_, S> {
             };
             let call = Call::Scan {
                 at: part.draft.read_at(),
-                span: piece.clone(),
+                window: piece.clone().into(),
             };
             let found = match shards.call(part.shard.id(), call).await {
                 Some(Reply::Entries(found)) => found,

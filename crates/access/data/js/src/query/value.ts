@@ -3,7 +3,7 @@
  * `Value::to_binary_bytes` lays them, a tag for the type and then the value.
  */
 
-import { OleaphError } from "../error.ts";
+import { DecodeError } from "../decode-error.ts";
 import { type Reader, Writer } from "../frame.ts";
 import { TemporalValue } from "./temporal.ts";
 import { Decimal } from "./decimal.ts";
@@ -269,6 +269,6 @@ function temporalParts(read: Reader, tag: number): TemporalValue["parts"] {
     case Tag.duration:
       return { kind: "duration", months: read.small(4), nanos: read.signed() };
     default:
-      throw new OleaphError("internal", `a value of a type unknown here, ${tag}`);
+      throw new DecodeError(`a value of a type unknown here, ${tag}`);
   }
 }

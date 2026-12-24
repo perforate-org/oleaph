@@ -15,13 +15,16 @@ use oleaph_gql::{
 use oleaph_graph::{GlobalVertexId, Roster, Vgp};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::group::Slot;
-use oleaph_storage::{End, Span, WriteBatch};
+use oleaph_storage::{End, Limit, Order, Span, Window, WriteBatch};
 
 use crate::catalogs::{Catalogs, Error};
 use crate::unanswered::{Broken, Unanswered};
 
 /// How many partitions or vertices one transaction marks or adds.
 const EACH: usize = 512;
+
+/// About how many bytes of entries one transaction removes.
+const PAGE: u64 = 1 << 20;
 
 /// How many transactions are under way at once.
 const AT_ONCE: usize = 8;
@@ -219,20 +222,18 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         let Some(stretch) = entries(id) else {
             return Ok(());
         };
-        let mut start = Some(stretch.start);
-        while let Some(from) = start {
-            let Some(span) = Span::new(from, End::Before(stretch.end.clone())) else {
-                return Ok(());
-            };
-            let page = direct.page_of(self.namespace, &span).await;
-            let (held, next) = page.map_err(Broken::Unread)?.into_parts();
+        let mut left = Span::new(stretch.start, End::Before(stretch.end));
+        while let Some(span) = left {
+            let page = Window::new(span, Order::Ascending, Limit::bytes(PAGE));
+            let held = direct.window(self.namespace, &page).await;
+            let held = held.map_err(Broken::Unread)?;
+            left = held.last().and_then(|(last, _)| page.past(last));
             let batch = held.into_iter().map(|(key, _)| key);
             let batch = batch.fold(WriteBatch::new(), WriteBatch::delete);
             if !batch.ops().is_empty() {
                 let gone = direct.write(self.namespace, batch).await;
                 let _at = gone.map_err(Broken::Unread)?;
             }
-            start = next;
         }
         Ok(())
     }

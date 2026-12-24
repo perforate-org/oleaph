@@ -290,7 +290,7 @@ fn a_leader_names_the_locks_beside_each_read_of_its_newest_values() {
     let indexing = || Indexing::new(list.clone(), Place::Ahead(0), Place::Behind(0));
     for (key, call) in [
         (b"k".to_vec(), Call::Latest(vec![b"k".to_vec()])),
-        (b"k".to_vec(), Call::LatestRange(range)),
+        (b"k".to_vec(), Call::LatestRange(range.into())),
         (score, Call::LatestRanking(ranking())),
         (item, Call::LatestIndexing(indexing())),
     ] {

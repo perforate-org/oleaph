@@ -3,18 +3,21 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use oleaph_client::{Direct, Page};
+use oleaph_client::Direct;
 use oleaph_graph::{Answer as GraphAnswer, Applied, Found};
 use oleaph_query::{Catalogs, Queries};
 use oleaph_sdk::{Raw, Watched};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::Deadline;
+use oleaph_storage::{Deadline, KeyValue, Window};
 
 use crate::failure::Failure;
 use crate::frame::{self, Answer, Writes};
 use crate::graph;
 use crate::link::{Joined, Link};
 use crate::query::{self, Query};
+
+/// About how many bytes of keys and values a page holds.
+const PAGE: u64 = 1 << 20;
 
 /// A namespace of a cluster joined, whose keys and values are bytes.
 #[derive(Debug, Clone)]
@@ -56,39 +59,28 @@ impl Namespace {
         })
     }
 
-    /// The entries from `start` on, before `end` if there is one, as a
-    /// frame.
-    pub fn range(
-        &self,
-        start: &[u8],
-        end: Option<&[u8]>,
-    ) -> impl Future<Output = Answer> + Send + use<> {
-        let (start, end) = (Raw::new(start), end.map(Raw::new));
+    /// The entries the window of the frame `asked` asks for, as a frame.
+    pub fn range(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+        let window = frame::window(asked);
         self.answer(move |here, joined| async move {
-            let (db, map) = (joined.db(), frame::whole(here));
-            let entries = match end {
-                Some(end) => db.range(&map, start..end).await?,
-                None => db.range(&map, start..).await?,
-            };
+            let direct = Direct::new(joined.client());
+            let entries = direct.window(here, &window?).await?;
             Ok(Some(frame::entries(&entries)?))
         })
     }
 
-    /// The first of the entries from `start` on, before `end` if there is
-    /// one, about a megabyte of them, and where the next page starts, as a
-    /// frame.
-    pub fn page(
-        &self,
-        start: &[u8],
-        end: Option<&[u8]>,
-    ) -> impl Future<Output = Answer> + Send + use<> {
-        let span = frame::span(start, end);
+    /// The first of the entries [`Namespace::range`] answers, about a megabyte
+    /// of them, and the frame to ask for the next with, as a frame.
+    pub fn page(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+        let window = frame::window(asked);
         self.answer(move |here, joined| async move {
-            let page = match span {
-                Some(span) => Direct::new(joined.client()).page_of(here, &span).await?,
-                None => Page::new(Vec::new(), None),
-            };
-            Ok(Some(frame::page(page)?))
+            let window = window?;
+            let direct = Direct::new(joined.client());
+            let entries = direct.window(here, &paged(&window)).await?;
+            Ok(Some(frame::page(
+                &entries,
+                rest(&window, &entries).as_ref(),
+            )?))
         })
     }
 
@@ -199,6 +191,23 @@ impl Namespace {
     }
 }
 
+/// The first page of `window`.
+fn paged(window: &Window) -> Window {
+    let limit = window.limit().within(PAGE);
+    Window::new(window.span().clone(), window.order(), limit)
+}
+
+/// What of `window` its first page, `entries`, leaves to read, if there may be
+/// more.
+fn rest(window: &Window, entries: &[KeyValue]) -> Option<Window> {
+    let _full = paged(window).full(entries)?;
+    let limit = entries
+        .iter()
+        .fold(window.limit(), |left, (key, value)| left.after(key, value));
+    let (last, _) = entries.last().filter(|_| !limit.is_reached())?;
+    Some(Window::new(window.past(last)?, window.order(), limit))
+}
+
 /// The graph of a namespace as of one moment.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -257,5 +266,31 @@ impl Look {
             joined.db().run_while(guarded?, watched).await?;
             Ok(None)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::{End, Limit, Order, Span, Window};
+
+    use super::{PAGE, rest};
+
+    #[test]
+    fn a_page_leaves_what_comes_after_it() {
+        let big = vec![0; usize::try_from(PAGE).unwrap()];
+        let small = |key: &str| (key.as_bytes().to_vec(), vec![1]);
+        let large = (b"m".to_vec(), big);
+        let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+        let window = |within, order, most| Window::new(within, order, Limit::entries(most));
+        let back = window(span("a", "z"), Order::Descending, 5);
+        assert_eq!(
+            rest(&back, &[small("n"), large.clone()]),
+            Some(window(span("a", "m"), Order::Descending, 3))
+        );
+        assert_eq!(rest(&back, &[small("n")]), None, "it was all there is");
+        let two = window(span("a", "z"), Order::Ascending, 2);
+        assert_eq!(rest(&two, &[small("b"), large.clone()]), None, "enough");
+        let first = window(span("a", "m\0"), Order::Ascending, 5);
+        assert_eq!(rest(&first, &[large]), None, "no key is left");
     }
 }

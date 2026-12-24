@@ -22,31 +22,30 @@ use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Scout, holds_just};
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
-use crate::lifetime::{Lifetime, Stored, alive};
+use crate::lifetime::{Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::{Span, Spans};
 use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
-use self::clock::{Clock, Seen, Stamped};
+use self::clock::{Clock, Stamped};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, Gathers, History, Housing,
-    Keeping, Keys, Lanes, Medium, Memory, MemoryRange, Mend, Merged, Merging, Paged,
-    PagedCheckpoint, PagedError, PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock,
-    Sure, Swept, Written,
+    AnyMedium, AnyRange, Budget, Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering,
+    Gathers, History, Housing, Keeping, Keys, Lanes, Layering, Medium, Memory, MemoryRange, Mend,
+    Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange, Record, Restrata, Shelf,
+    Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
-pub use self::strata::{
-    AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
-};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::versions::{Footprint, Versions};
+pub use self::view::{Entry, View};
+pub use self::window::{Limit, Window};
 
 mod chunks;
 mod clock;
@@ -56,9 +55,10 @@ mod locks;
 mod medium;
 mod parcel;
 mod standing;
-mod strata;
 mod transit;
 mod versions;
+mod view;
+mod window;
 
 /// What applying a command changed, as
 /// [`KvState::apply_noting`] tells it.
@@ -1253,8 +1253,23 @@ impl<M: Keys> KvStateOn<M> {
     /// When `at` is behind [`KvState::horizon`] or ahead of
     /// [`KvState::version`].
     pub fn view(&self, at: Version) -> Result<View<'_, M>, Unreadable> {
+        self.view_by(at, Deadline::new(0))
+    }
+
+    /// As [`KvState::view`], at `moment` if that is later: for a reader that
+    /// saw version `at` while it was the newest, and judges deadlines by the
+    /// clock it saw it at.
+    ///
+    /// # Errors
+    ///
+    /// As [`KvState::view`].
+    pub fn view_by(&self, at: Version, moment: Deadline) -> Result<View<'_, M>, Unreadable> {
         self.readable(at)?;
-        Ok(View::new(self, self.clock.at_version(at)))
+        Ok(View::new(
+            &self.keys,
+            self.version,
+            self.clock.at_version_by(at, moment),
+        ))
     }
 
     /// The last moment nothing can still commit at here, on the clock the
@@ -1312,7 +1327,7 @@ impl<M: Keys> KvStateOn<M> {
         }
         let seen = self.clock.as_of(moment, self.version);
         self.readable(seen.at()).map_err(|_| Unsettled::Forgotten)?;
-        Ok(View::new(self, seen))
+        Ok(View::new(&self.keys, self.version, seen))
     }
 
     /// The state at its newest version, at the moment the last command
@@ -1328,7 +1343,11 @@ impl<M: Keys> KvStateOn<M> {
     /// the clock it reads by, such as a leader's.
     #[must_use]
     pub fn latest_by(&self, moment: Deadline) -> View<'_, M> {
-        View::new(self, self.clock.latest_by(moment, self.version))
+        View::new(
+            &self.keys,
+            self.version,
+            self.clock.latest_by(moment, self.version),
+        )
     }
 
     /// The moment the last command applied at, on the clock the shard's
@@ -1845,153 +1864,6 @@ impl<M: Keys> KvStateOn<M> {
 /// The keys [`KvStateOn::expired`] found expired, and the key to look on
 /// from.
 pub type Expired = (Vec<Vec<u8>>, Option<Vec<u8>>);
-
-/// The state as it was at one version.
-#[derive(Debug)]
-pub struct View<'a, M = Memory> {
-    state: &'a KvStateOn<M>,
-    seen: Seen<'a>,
-}
-
-impl<M> Clone for View<'_, M> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<M> Copy for View<'_, M> {}
-
-/// A key and its value.
-pub type Entry<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
-
-impl<'a, M> View<'a, M> {
-    /// What `state` holds of the versions `seen`.
-    const fn new(state: &'a KvStateOn<M>, seen: Seen<'a>) -> Self {
-        Self { state, seen }
-    }
-}
-
-impl<'a, M: Keys> View<'a, M> {
-    /// The version it shows.
-    #[must_use]
-    pub const fn at(self) -> Version {
-        self.seen.at()
-    }
-
-    /// Whether it shows what `version` wrote: every version up to the one
-    /// it shows, and, as of a moment, the later ones that had committed
-    /// by then.
-    #[must_use]
-    pub fn sees(self, version: Version) -> bool {
-        self.seen.sees(version)
-    }
-
-    /// The moment it judges deadlines at.
-    #[must_use]
-    pub const fn moment(self) -> Deadline {
-        self.seen.moment()
-    }
-
-    /// What a key with `history` holds in this view, as the state stores
-    /// it.
-    fn shown(self, history: History<'a>) -> Option<Cow<'a, [u8]>> {
-        let last = self.seen.last_of(&history);
-        history.into_value(last)
-    }
-
-    /// The value of `key` at this version, if it is there at its moment.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails.
-    pub fn get(self, key: &[u8]) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
-        let versions = self.state.keys.versions(key, self.state.version)?;
-        Ok(versions
-            .and_then(|versions| self.shown(versions))
-            .and_then(|stored| alive(stored, self.seen.moment())))
-    }
-
-    /// The value of `key` at this version and its lifetime, alive or not.
-    fn stored(self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
-        let versions = self.state.keys.versions(key, self.state.version)?;
-        let shown = versions.and_then(|versions| self.shown(versions));
-        Ok(shown
-            .as_deref()
-            .and_then(Stored::read)
-            .map(|stored| (stored.value().to_vec(), stored.lifetime())))
-    }
-
-    /// The entries with keys between `start` and `end` at this version
-    /// whose values are there at its moment, in key order. An empty or
-    /// reversed range yields nothing.
-    pub fn range(
-        self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
-        let moment = self.seen.moment();
-        self.stored_range(start, end)
-            .filter_map(move |record| match record {
-                Ok((key, stored)) => Some(Ok((key, alive(stored, moment)?))),
-                Err(error) => Some(Err(error)),
-            })
-    }
-
-    /// The entries as [`View::range`] reads them, but with their values
-    /// as the state stores them, lifetime and all: alive or not.
-    fn stored_range(
-        self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
-        self.state
-            .histories(start, end)
-            .filter_map(move |record| match record {
-                Ok((key, history)) => Some(Ok((key, self.shown(history)?))),
-                Err(error) => Some(Err(error)),
-            })
-    }
-
-    /// How many keys between `start` and `end` hold a value at this
-    /// version, alive or not: as [`View::range`] reads them but for their
-    /// lifetimes. At the newest version from the medium's tally, if it
-    /// keeps one; at older ones by walking them.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails.
-    pub fn count_stored(self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
-        if self.at() == self.state.version {
-            return self.state.keys.holding(start, end, self.at());
-        }
-        self.stored_range(start, end)
-            .try_fold(0_u64, |count, record| {
-                record.map(|_| count.saturating_add(1))
-            })
-    }
-
-    /// The key at `index`, from zero, among those [`View::count_stored`]
-    /// counts between `start` and `end`.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails.
-    pub fn nth_stored(
-        self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-        index: u64,
-    ) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
-        if self.at() == self.state.version {
-            let found = self.state.keys.nth_holding(start, index, self.at())?;
-            // Within the end as a range from just past the key would be.
-            return Ok(found.filter(|key| is_ordered(Bound::Excluded(key), end)));
-        }
-        let skip = usize::try_from(index).unwrap_or(usize::MAX);
-        let found = self.stored_range(start, end).nth(skip);
-        found.map(|record| record.map(|(key, _)| key)).transpose()
-    }
-}
 
 /// A key and what a write records there: its value, or none for a removal.
 type Recorded = (Vec<u8>, Option<Vec<u8>>);

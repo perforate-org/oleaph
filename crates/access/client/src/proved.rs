@@ -52,10 +52,10 @@ pub(crate) fn answer(
                 at: summary.version(),
             })
         }
-        Call::Get { at, key } => read(vouched.keys(*at, &one(key)?).ok()?, |entries| {
+        Call::Get { at, key } => read(vouched.keys(*at, &one(key)?.into()).ok()?, |entries| {
             Reply::Value(entries.into_iter().next().map(|(_, value)| value))
         }),
-        Call::Scan { at, span } => read(vouched.keys(*at, span).ok()?, Reply::Entries),
+        Call::Scan { at, window } => read(vouched.keys(*at, window).ok()?, Reply::Entries),
         Call::Latest(keys) => {
             // The newest the client may read: as fresh as a transaction
             // begins at, and after its own writes.
@@ -66,7 +66,7 @@ pub(crate) fn answer(
             if !fresh || at < floor {
                 return None;
             }
-            read(vouched.keys(at, &one(key)?).ok()?, |entries| {
+            read(vouched.keys(at, &one(key)?.into()).ok()?, |entries| {
                 Reply::Values(at, vec![entries.into_iter().next().map(|(_, value)| value)])
             })
         }
@@ -382,7 +382,7 @@ mod tests {
     fn scan(at: u64, start: &str, end: End) -> Call {
         Call::Scan {
             at: Version::new(at),
-            span: Span::new(start, end).unwrap(),
+            window: Span::new(start, end).unwrap().into(),
         }
     }
 

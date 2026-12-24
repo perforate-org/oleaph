@@ -12,7 +12,7 @@ import * as outcalls from "oleaph:db/outcalls@0.1.0";
 import * as own from "oleaph:db/keys@0.1.0";
 import * as granted from "oleaph:db/shared@0.1.0";
 
-import type { Bounds, TypedMap } from "@oleaph/data";
+import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
@@ -47,6 +47,9 @@ function asking<T>(ask: () => T): T {
     return refused(error);
   }
 }
+
+/** The most entries one read answers: the host counts them in 32 bits. */
+const MOST_ENTRIES = 2 ** 32 - 1;
 
 /** Keys outside the app's space, which its namespace grants it. */
 export class Shared<K, V> {
@@ -105,14 +108,24 @@ export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
   return asking(() => keys.add(typed.key(key), BigInt.asUintN(64, by)));
 }
 
-/** The entries of `map` within `bounds`, in key order, at most `limit`. */
-export function range<K, V>(map: Placed<K, V>, bounds: Bounds<K>, limit: number): Array<[K, V]> {
+/**
+ * The entries of `map` that `options` ask for, in key order:
+ *
+ * ```ts
+ * db.range(scores, { prefix: ["alice"], reverse: true, limit: 10 }); // the last ten
+ * ```
+ */
+export function range<K, V>(map: Placed<K, V>, options: RangeOptions<K> = {}): Array<[K, V]> {
   const [typed, keys] = place(map);
-  const span = typed.span(bounds);
+  const limit = Math.min(readLimit(options) ?? MOST_ENTRIES, MOST_ENTRIES);
+  const span = typed.span(options);
   if (span === undefined) {
     return [];
   }
-  const entries = asking(() => keys.entries(span.start, span.end, limit));
+  const { start, end } = span;
+  const entries = asking(() =>
+    options.reverse ? keys.entriesBack(start, end, limit) : keys.entries(start, end, limit),
+  );
   return entries.map(([key, value]) => [typed.readKey(key), typed.value.fromBytes(value)]);
 }
 

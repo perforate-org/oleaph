@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::path::Path;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
@@ -145,13 +145,13 @@ impl Keys for Paged {
         versions_in(self.tree.get(key)?, newest)
     }
 
-    fn range<'a>(
+    fn walk<'a>(
         &'a self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> PagedRange<'a> {
-        PagedRange::new(start, end, newest, || self.tree.range(start, end))
+        PagedRange::new(start, end, newest, || self.tree.walk(order, start, end))
     }
 
     fn count(&self) -> u64 {
@@ -203,13 +203,13 @@ impl Keys for PagedCheckpoint {
         versions_in(self.tree.get(key)?, newest)
     }
 
-    fn range<'a>(
+    fn walk<'a>(
         &'a self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> PagedRange<'a> {
-        PagedRange::new(start, end, newest, || self.tree.range(start, end))
+        PagedRange::new(start, end, newest, || self.tree.walk(order, start, end))
     }
 
     fn count(&self) -> u64 {

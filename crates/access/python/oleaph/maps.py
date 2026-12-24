@@ -30,6 +30,20 @@ class Bounds[K](TypedDict, total=False):
     prefix: K | tuple[Any, ...]
 
 
+class RangeOptions[K](Bounds[K], total=False):
+    """Which entries of a map a range reads: those within the bounds.
+
+    They come in key order, or against it when ``reverse`` is true; the first
+    ``limit`` of them in that order, or all.
+    """
+
+    limit: int | None
+    reverse: bool
+
+
+_BOUNDS = frozenset(Bounds.__annotations__)
+
+
 @dataclass(frozen=True, slots=True)
 class Span:
     """The keys a range covers, as bytes: no ``end`` past the last key."""
@@ -83,7 +97,7 @@ class Map[K, V]:
     def span(self, bounds: Bounds[K]) -> Span | None:
         """The keys ``bounds`` cover, or ``None`` when they cover none."""
         if "prefix" in bounds:
-            if len(bounds) > 1:
+            if len(_BOUNDS & bounds.keys()) > 1:
                 raise TypeError("prefix is given with another bound")
             start = self.prefix + self._key.encode_start(bounds["prefix"])
             return Span(start, _past(start))
