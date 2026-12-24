@@ -6,7 +6,7 @@ use oleaph_storage::{
     NamespaceId, OutcallId, Outcome, Passage, Prepare, Primary, Span, Unhanded, Version, Way,
 };
 
-use super::{Carried, Incoming, Letter, Letters, Unbrought};
+use super::{Carried, Incoming, Letter, Letters, Unbrought, run};
 use crate::committee::Conveyance;
 use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Order;
@@ -269,6 +269,12 @@ fn a_message_for_keys_that_change_hands_is_brought_again() {
     let (mut other, [aside, _]) = giving(&beside);
     let _held = commands(&mut other, 1, &aside, 2);
     assert_eq!(carry(&mut other, &message), Settled::Carried);
+}
+
+#[test]
+fn messages_of_versions_near_one_another_are_of_one_run() {
+    let sent = |at| run(OutcallId::new(Version::new(at), 1));
+    assert_eq!([0, 63, 64, 127, 128].map(sent), [0, 0, 1, 1, 2]);
 }
 
 #[test]
