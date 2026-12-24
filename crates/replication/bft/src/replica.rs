@@ -25,7 +25,7 @@ pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};
 pub use self::rules::shared::{Errand, Shared, Tenancy};
 pub use self::rules::writers::{Admit, Writers};
-pub use self::rules::{Disallowed, Rules};
+pub use self::rules::{Disallowed, Proofs, Rules};
 pub(crate) use self::states::Snapshot;
 pub(crate) use self::states::{Depot, Haul, States, Written, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};

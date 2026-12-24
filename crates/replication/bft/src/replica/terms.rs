@@ -216,6 +216,11 @@ impl Terms {
         self.peers.of(shard)
     }
 
+    /// The peers whose proofs the terms believe.
+    pub(crate) const fn trusted(&self) -> &Peers {
+        &self.peers
+    }
+
     /// Who may import keys into the shard, and where.
     #[must_use]
     pub const fn feeds(&self) -> &Feeds {

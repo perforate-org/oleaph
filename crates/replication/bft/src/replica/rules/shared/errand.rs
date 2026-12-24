@@ -9,11 +9,15 @@ use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_shard::ShardId;
 use oleaph_storage::tenant::{ERRANDS_RAN, Tenant};
 use oleaph_storage::{Command, FieldedState, WriteBatch};
 
 use super::{Disallowed, Tenancy};
 use crate::rejection::{Faulty as _, Undone};
+
+/// What the directory's keys of errands start with.
+const ERRANDS: &[u8] = b"tenants/errand/";
 
 const OPEN: u8 = 1;
 const ERASE: u8 = 2;
@@ -47,7 +51,15 @@ impl Errand {
             .map_err(|_| Disallowed::new("the count of errands is garbled").into())
     }
 
-    /// The next step of this errand, the shard's errand `place`, on `kv`.
+    /// The key the directory holds the errand of `shard` at `place` under,
+    /// counted from zero.
+    #[must_use]
+    pub fn key(shard: ShardId, place: u64) -> Vec<u8> {
+        let (shard, place) = (shard.get().to_be_bytes(), place.to_be_bytes());
+        [ERRANDS, &shard, &place].concat()
+    }
+
+    /// The next step on `kv` of this errand, the shard's next.
     ///
     /// One step opens a namespace. Erasing one takes as many as its keys
     /// need: the first drops its record, so that no one writes to it any
@@ -56,14 +68,10 @@ impl Errand {
     ///
     /// # Errors
     ///
-    /// When it is not the shard's next errand, or `kv` cannot be read.
-    pub fn step(&self, kv: &FieldedState, place: u64) -> Result<Command, Undone<Disallowed>> {
-        let ran = Self::ran(kv)?;
-        if ran != place {
-            let why = format_args!("errand {place} is not next: the shard ran {ran}");
-            return Err(Disallowed::new(why).into());
-        }
-        let done = ran
+    /// When the shard ran as many errands as it counts, or `kv` cannot be
+    /// read.
+    pub(super) fn step(&self, kv: &FieldedState) -> Result<Command, Undone<Disallowed>> {
+        let done = Self::ran(kv)?
             .checked_add(1)
             .ok_or_else(|| Disallowed::new("the shard runs no more errands"))?;
         let counted = |batch: WriteBatch| batch.put(ERRANDS_RAN, done.to_le_bytes());
@@ -175,7 +183,7 @@ mod tests {
     fn run(kv: &mut FieldedState, place: u64, errand: &Errand) -> usize {
         let steps = std::iter::from_fn(|| {
             (Errand::ran(kv).unwrap() == place).then(|| {
-                let step = errand.step(kv, place).unwrap();
+                let step = errand.step(kv).unwrap();
                 apply(kv, step);
             })
         });
@@ -199,8 +207,8 @@ mod tests {
             .collect()
     }
 
-    fn refusal(kv: &FieldedState, place: u64, errand: &Errand) -> String {
-        match errand.step(kv, place) {
+    fn refusal(kv: &FieldedState, errand: &Errand) -> String {
+        match errand.step(kv) {
             Err(Undone::Refused(why)) => why.to_string(),
             other => panic!("{other:?}"),
         }
@@ -221,16 +229,6 @@ mod tests {
     }
 
     #[test]
-    fn errands_run_in_their_order_each_once() {
-        let kv = shard();
-        for place in [0, 1, 3] {
-            let refused = refusal(&kv, place, &Errand::Erase(SHOP));
-            assert!(refused.contains("is not next"), "{refused}");
-        }
-        assert!(Errand::Erase(SHOP).step(&kv, 2).is_ok(), "the next");
-    }
-
-    #[test]
     fn a_namespace_is_erased_a_batch_at_a_time_and_its_neighbour_is_left() {
         let mut kv = shard();
         let own = (0..MOST_ERASED).map(|n| SHOP.key(&n.to_be_bytes()));
@@ -239,7 +237,7 @@ mod tests {
             .fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
         apply(&mut kv, Command::Kv(batch));
 
-        let first = Errand::Erase(SHOP).step(&kv, 2).unwrap();
+        let first = Errand::Erase(SHOP).step(&kv).unwrap();
         apply(&mut kv, first);
         assert_eq!(Tenancy::of(&kv, SHOP).unwrap(), None, "none may write");
         assert_eq!(Errand::ran(&kv).unwrap(), 2, "not done");
@@ -275,7 +273,7 @@ mod tests {
                 &mut kv,
                 Command::Kv(WriteBatch::new().put(ERRANDS_RAN, count)),
             );
-            let refused = refusal(&kv, u64::MAX, &Errand::Erase(SHOP));
+            let refused = refusal(&kv, &Errand::Erase(SHOP));
             assert!(refused.contains(why), "{refused}");
         }
     }

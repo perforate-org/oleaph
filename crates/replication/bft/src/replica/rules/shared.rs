@@ -14,10 +14,11 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
+use oleaph_shard::ShardId;
 use oleaph_storage::tenant::Tenant;
 use oleaph_storage::{Command, FieldedState};
 
-use super::{Disallowed, Rules};
+use super::{Disallowed, Proofs, Rules};
 use crate::rejection::{Faulty as _, Undone};
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
@@ -93,9 +94,22 @@ impl Tenancy {
 /// A command is a [`Command`] as it encodes, and reads and writes the keys
 /// of one [`Tenant`] alone, under the keys the shard holds them by: so its
 /// signature covers which tenant it is for, and it does nothing to another.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Shared;
+///
+/// An empty command that comes with a proof of the shard's next [`Errand`],
+/// as the directory of namespaces holds it, runs a step of that errand.
+/// Anyone may bring one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shared {
+    directory: ShardId,
+}
+
+impl Shared {
+    /// The rules of a shard whose errands the shard `directory` gives.
+    #[must_use]
+    pub const fn new(directory: ShardId) -> Self {
+        Self { directory }
+    }
+}
 
 impl Rules for Shared {
     fn read(
@@ -115,6 +129,26 @@ impl Rules for Shared {
         }
         Ok(command)
     }
+
+    fn shown(
+        &self,
+        kv: &FieldedState,
+        proofs: &Proofs<'_>,
+        command: &[u8],
+    ) -> Result<Command, Undone<Disallowed>> {
+        if !command.is_empty() {
+            return Err(Disallowed::new("an errand comes with no command of its own").into());
+        }
+        let place = Errand::ran(kv)?;
+        let shown = proofs.value(self.directory, &Errand::key(proofs.here(), place));
+        let bytes =
+            shown.ok_or_else(|| Disallowed::new(format_args!("no proof shows errand {place}")))?;
+        let mut reader = Reader::new(&bytes);
+        let errand = Errand::decode(&mut reader)
+            .and_then(|errand| reader.finish().map(|()| errand))
+            .map_err(|_| Disallowed::new(format_args!("errand {place} is garbled")))?;
+        errand.step(kv)
+    }
 }
 
 #[cfg(test)]
@@ -123,17 +157,21 @@ mod tests {
 
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
-    use oleaph_shard::ShardState;
+    use oleaph_shard::{ShardId, ShardState};
     use oleaph_storage::tenant::Tenant;
-    use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
+    use oleaph_storage::{Command, End, FieldedState, KvState, Span, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{Shared, Tenancy};
+    use super::{Errand, Shared, Tenancy};
     use crate::fixture::{Tick, caller, ingress, order, vouchers};
+    use crate::order::SignedIngress;
     use crate::rejection::Undone;
-    use crate::replica::{Ledger, Rules as _, Settled};
+    use crate::replica::rules::fixture::{apply, proving, side, vouched};
+    use crate::replica::{Grounds, Ledger, Rules as _, Settled};
     use crate::view::Time;
 
+    /// The rules of a shard whose errands shard 2 gives.
+    const RULES: Shared = Shared::new(ShardId::new(2));
     const SHOP: Tenant = Tenant::new(7);
     const GAME: Tenant = Tenant::new(8);
 
@@ -164,7 +202,7 @@ mod tests {
     fn refusal(kv: &FieldedState, name: &str, key: Vec<u8>) -> String {
         let command = Command::Kv(WriteBatch::new().put(key, "v"));
         let bytes = command.clone().encode().unwrap().payload().to_vec();
-        match Shared.read(kv, principal(name), &bytes) {
+        match RULES.read(kv, principal(name), &bytes) {
             Ok(read) => {
                 assert_eq!(read, command, "as it is");
                 String::new()
@@ -193,8 +231,8 @@ mod tests {
             assert!(refused.contains("keys of one namespace"), "{refused}");
         }
         let tick = Command::Tick.encode().unwrap().payload().to_vec();
-        assert!(Shared.read(&kv, principal("ann"), &tick).is_err(), "tick");
-        assert!(Shared.read(&kv, principal("ann"), b"?").is_err(), "garbled");
+        assert!(RULES.read(&kv, principal("ann"), &tick).is_err(), "tick");
+        assert!(RULES.read(&kv, principal("ann"), b"?").is_err(), "garbled");
     }
 
     #[test]
@@ -233,7 +271,7 @@ mod tests {
             .put(GAME.record(), encoded(&Tenancy::new([principal("bob")])));
         let mut state = ShardState::default();
         let _applied = state.apply(Version::new(1), Command::Kv(records)).unwrap();
-        let mut ledger = Ledger::new(state).ruled(Arc::new(Shared));
+        let mut ledger = Ledger::new(state).ruled(Arc::new(RULES));
         let write = |tenant: Tenant| {
             let batch = WriteBatch::new().put(tenant.key(b"a"), "v");
             let command = Command::Kv(batch).encode().unwrap();
@@ -250,6 +288,94 @@ mod tests {
         );
         let held = |tenant: Tenant| ledger.kv().get(&tenant.key(b"a")).unwrap().is_some();
         assert_eq!((held(SHOP), held(GAME)), (true, false), "applied");
+    }
+
+    /// The directory, shard 2, which holds `errands` for shard 1.
+    fn directory(errands: &[Vec<u8>]) -> Ledger {
+        let batch = (0..)
+            .zip(errands)
+            .fold(WriteBatch::new(), |batch, (place, errand)| {
+                batch.put(Errand::key(ShardId::new(1), place), errand.as_slice())
+            });
+        let mut state = ShardState::new(side(b"m", 2), KvState::default());
+        let _applied = state.apply(Version::new(1), Command::Kv(batch)).unwrap();
+        let mut ledger = Ledger::new(state);
+        // A ledger proves what it holds once it applied a block.
+        let _settled = ledger.apply(&Tick::at(Time::ZERO, vec![]), &vouchers());
+        ledger
+    }
+
+    /// Shard 1, which holds no namespace yet and believes shard 2.
+    fn empty() -> Ledger {
+        let state = ShardState::new(side(b"m", 1), KvState::default());
+        Ledger::new(state).on(proving()).ruled(Arc::new(RULES))
+    }
+
+    /// What `errand` encodes as.
+    fn bytes(errand: &Errand) -> Vec<u8> {
+        let mut out = Vec::new();
+        errand.encode(&mut out).unwrap();
+        out
+    }
+
+    /// The proof of the errand of shard 1 at `place` in `directory`, as the
+    /// committee of shard `by` certifies it.
+    fn proof(directory: &Ledger, place: u64, by: u64) -> Grounds {
+        let key = Errand::key(ShardId::new(1), place);
+        let end = End::Before([key.as_slice(), &[0]].concat());
+        let proof = directory.prove_keys(&Span::new(key, end).unwrap()).unwrap();
+        Grounds::new(vec![vouched(directory, by, proof)]).unwrap()
+    }
+
+    #[test]
+    fn a_shard_runs_the_errands_the_directory_is_proved_to_ask() {
+        let key = caller();
+        let open = Errand::Open(SHOP, Tenancy::new([Principal::of(&key.verifying_key())]));
+        let directory = directory(&[open, Errand::Erase(SHOP)].map(|errand| bytes(&errand)));
+        let mut here = empty();
+        let mut nonces = 0..;
+        let mut bring = |command: &[u8], grounds: &Grounds| {
+            let ingress = ingress(100, nonces.next().unwrap(), command.to_vec());
+            let signed = SignedIngress::sign(&key, &side(b"m", 1), ingress);
+            let settled = apply(&mut here, grounds.order(signed).unwrap().encode());
+            let ran = Errand::ran(here.kv()).unwrap();
+            let there = Tenancy::of(here.kv(), SHOP).unwrap().is_some();
+            match settled {
+                Settled::Applied(_) => (String::new(), ran, there),
+                Settled::Disallowed(why) => (why.to_string(), ran, there),
+                other @ (Settled::Garbled | _) => panic!("{other:?}"),
+            }
+        };
+        let unproved = |place, there| (format!("no proof shows errand {place}"), place, there);
+        let (first, second) = (proof(&directory, 0, 2), proof(&directory, 1, 2));
+
+        assert_eq!(bring(b"", &second), unproved(0, false), "not its turn");
+        let forged = proof(&directory, 0, 1);
+        assert_eq!(bring(b"", &forged), unproved(0, false), "another's word");
+        let (why, ran, _) = bring(b"?", &first);
+        assert!(why.contains("no command of its own"), "{why}");
+        assert_eq!(ran, 0, "nothing ran");
+
+        assert_eq!(bring(b"", &first), (String::new(), 1, true), "opened");
+        assert_eq!(bring(b"", &first), unproved(1, true), "once");
+        assert_eq!(bring(b"", &second), (String::new(), 2, false), "erased");
+        assert_eq!(bring(b"", &second), unproved(2, false), "no more");
+    }
+
+    #[test]
+    fn a_garbled_errand_does_not_run() {
+        let mut long = bytes(&Errand::Erase(SHOP));
+        long.push(0);
+        for garbled in [b"?".to_vec(), long] {
+            let ingress = ingress(100, 0, vec![]);
+            let signed = SignedIngress::sign(&caller(), &side(b"m", 1), ingress);
+            let shown = proof(&directory(&[garbled]), 0, 2);
+            let order = shown.order(signed).unwrap().encode();
+            let Settled::Disallowed(why) = apply(&mut empty(), order) else {
+                panic!("it ran");
+            };
+            assert_eq!(why.to_string(), "errand 0 is garbled");
+        }
     }
 
     proptest! {

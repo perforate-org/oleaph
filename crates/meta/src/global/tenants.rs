@@ -42,7 +42,6 @@ const OPENED: &[u8] = b"tenants/opened";
 const ENTRIES: &[u8] = b"tenants/entry/";
 const NAMES: &[u8] = b"tenants/name/";
 const SHARED: &[u8] = b"tenants/shared/";
-const ERRANDS: &[u8] = b"tenants/errand/";
 
 const SHARE: u8 = 1;
 const OPEN: u8 = 2;
@@ -211,7 +210,7 @@ impl Load {
             .map_err(|_| Unlistable::Exhausted)?;
         Ok(WriteBatch::new()
             .put(numbered(SHARED, shard.get()), after.to_bytes())
-            .put(Tenants::errand_key(shard, self.asked), bytes))
+            .put(Errand::key(shard, self.asked), bytes))
     }
 }
 
@@ -299,12 +298,6 @@ impl Tenants {
         held(kv, &Self::name_key(name), tenant)
     }
 
-    /// The key of the errand of `shard` at `place`, counted from zero.
-    #[must_use]
-    pub fn errand_key(shard: ShardId, place: u64) -> Vec<u8> {
-        numbered(&numbered(ERRANDS, shard.get()), place)
-    }
-
     /// The errand of `shard` at `place`, if `kv` holds one.
     ///
     /// # Errors
@@ -315,7 +308,7 @@ impl Tenants {
         shard: ShardId,
         place: u64,
     ) -> Result<Option<Errand>, Unlistable> {
-        held(kv, &Self::errand_key(shard, place), Errand::decode)
+        held(kv, &Errand::key(shard, place), Errand::decode)
     }
 
     fn name_key(name: &NamespaceName) -> Vec<u8> {
