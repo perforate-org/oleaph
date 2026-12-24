@@ -53,8 +53,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    ChangeCertificate, Division, Domain, Endorsement, Epoch, Feed, Feeds, Height, Ledger, Setting,
-    Settled, Terms, Time, Vouchers,
+    Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Setting, Settled, Terms, Time, Vouchers,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
@@ -69,7 +68,7 @@ use oleaph_meta::global::{
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{End, KvState, Outcome, Span, Version};
 
-use self::fixture::{Operator, certificate, change, key, listed, settle, signed};
+use self::fixture::{Operator, certificate, change, closed, key, listed, settle, signed};
 
 #[path = "global/fixture.rs"]
 mod fixture;
@@ -786,8 +785,8 @@ impl Replay {
         Mutation::Charter(CharterCertificate::new(charter, by_meta, own))
     }
 
-    /// The change of `shard` to `members` in `epoch`, endorsed by the
-    /// members of its committee among `signers`.
+    /// The change of `shard` to `members` in `epoch`, with which the
+    /// members of its committee among `signers` closed the epoch before.
     fn handover(
         &self,
         shard: u64,
@@ -798,14 +797,9 @@ impl Replay {
         let ids: Vec<u64> = members.iter().map(|m| machine(m).id).collect();
         let next = change(epoch, &ids);
         let domain = self.domain(shard);
-        let endorsements: Vec<_> = self
-            .among(shard, signers)
-            .into_iter()
-            .map(|id| Endorsement::sign(&key(id), domain, NodeId::new(id), &next))
-            .collect();
         Mutation::Change {
             shard: ShardId::new(shard),
-            certificate: ChangeCertificate::new(next, endorsements),
+            succession: closed(next, domain, &self.among(shard, signers)),
         }
     }
 

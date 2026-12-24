@@ -12,8 +12,6 @@ use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 
 use crate::checkpoint::Succession;
-use crate::dag::Handover;
-use crate::vertex::attest::Certificate;
 use crate::view::Epoch;
 use crate::wire::{put_count, read_count};
 
@@ -51,19 +49,19 @@ impl Eras {
         later.filter(|era| era.epoch() > epoch).cloned().collect()
     }
 
-    /// Notes that the committee of the epoch `handover` began signed
-    /// the headers of `entered`, which shows the epoch began as it
-    /// says: once for each epoch, and written down before it returns.
+    /// Notes how an epoch began, which the committee before shows with
+    /// `succession`: once for each epoch, and written down before it
+    /// returns.
     ///
     /// # Errors
     ///
     /// When the file cannot be written.
-    pub(super) fn entered(&mut self, handover: &Handover, entered: &Certificate) -> io::Result<()> {
+    pub(super) fn entered(&mut self, succession: &Succession) -> io::Result<()> {
         let last = self.known.last().map(Succession::epoch);
-        if last.is_some_and(|last| last >= handover.epoch()) {
+        if last.is_some_and(|last| last >= succession.epoch()) {
             return Ok(());
         }
-        self.known.push(handover.succession(entered.clone()));
+        self.known.push(succession.clone());
         let surplus = self.known.len().saturating_sub(KEPT);
         drop(self.known.drain(..surplus));
         self.write()
@@ -240,9 +238,8 @@ mod tests {
 
     use super::{Eras, KEPT, OWN_TURNS, Track, Tracks};
     use crate::checkpoint::Succession;
-    use crate::dag::{Applied, Config, Handover, Scores};
-    use crate::fixture::{change_in, key, vouchers};
-    use crate::vertex::attest::Certificate;
+    use crate::dag::{Config, Handover, Scores};
+    use crate::fixture::{closed_in, key, vouchers};
     use crate::view::Epoch;
 
     #[test]
@@ -277,16 +274,12 @@ mod tests {
     fn handovers(count: u64) -> Vec<Handover> {
         let mut member = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
         let began = (1..=count).map(|epoch| {
-            let change = change_in(member.vouchers().domain(), epoch, &[1, 2, 3, 4]);
+            let change = closed_in(member.vouchers().domain(), epoch, &[1, 2, 3, 4], &[1, 2, 3]);
             let handover = Handover::after(&member, &change, Scores::default()).unwrap();
             member = handover.seat(member.clone());
             handover
         });
         began.collect()
-    }
-
-    fn headers() -> Certificate {
-        Certificate::of(Applied::NONE, [])
     }
 
     fn epochs(began: &[Succession]) -> Vec<u64> {
@@ -300,26 +293,26 @@ mod tests {
         let mut eras = Eras::open(path.clone()).unwrap();
         assert!(eras.since(Epoch::FIRST).is_empty(), "no file");
         let began = handovers(3);
-        eras.entered(&began[0], &headers()).unwrap();
-        eras.entered(&began[1], &headers()).unwrap();
+        eras.entered(began[0].succession()).unwrap();
+        eras.entered(began[1].succession()).unwrap();
         let written = fs::read(&path).unwrap();
         // What it noted already, it does not note or write again.
-        eras.entered(&began[1], &headers()).unwrap();
-        eras.entered(&began[0], &headers()).unwrap();
+        eras.entered(began[1].succession()).unwrap();
+        eras.entered(began[0].succession()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), written);
         assert_eq!(epochs(&eras.since(Epoch::FIRST)), [1, 2]);
         assert_eq!(epochs(&eras.since(Epoch::new(1))), [2], "those after");
         assert!(eras.since(Epoch::new(2)).is_empty());
         assert_eq!(
             eras.since(Epoch::FIRST)[0],
-            began[0].succession(headers()),
+            *began[0].succession(),
             "the change, and what shows it"
         );
 
         // A member that starts again holds them.
         let mut again = Eras::open(path.clone()).unwrap();
         assert_eq!(again.since(Epoch::FIRST), eras.since(Epoch::FIRST));
-        again.entered(&began[2], &headers()).unwrap();
+        again.entered(began[2].succession()).unwrap();
         assert_eq!(epochs(&again.since(Epoch::FIRST)), [1, 2, 3]);
         assert!(!path.with_extension("new").exists(), "moved into place");
 
@@ -340,7 +333,7 @@ mod tests {
         let mut eras = Eras::open(path.clone()).unwrap();
         let most = u64::try_from(KEPT).unwrap();
         for handover in handovers(most.saturating_add(2)) {
-            eras.entered(&handover, &headers()).unwrap();
+            eras.entered(handover.succession()).unwrap();
         }
         let kept: Vec<u64> = (3..=most.saturating_add(2)).collect();
         assert_eq!(epochs(&eras.since(Epoch::FIRST)), kept);

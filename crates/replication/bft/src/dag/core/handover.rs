@@ -1,8 +1,9 @@
 //! How a committee hands a shard over to the next.
 //!
 //! An epoch ends at the height whose commands hold the first change a
-//! quorum of its committee consents to ([`ChangeCertificate`]). The
-//! committee the change names goes on from the ledger at that height,
+//! quorum of its committee consents to
+//! ([`ChangeCertificate`](crate::ChangeCertificate)), and a quorum of it
+//! says so ([`Closing`](super::Closing)). The committee the change names goes on from the ledger at that height,
 //! in a domain of its own and with a DAG of its own, led by the members
 //! that helped the ended epoch's ledger on most ([`Scores`]).
 
@@ -13,40 +14,40 @@ use oleaph_consensus::{NodeId, Peer};
 
 use super::Config;
 use crate::checkpoint::Succession;
-use crate::committee::{ChangeCertificate, Vouchers};
+use crate::committee::Vouchers;
 use crate::dag::ledger::Scores;
 use crate::rejection::Rejection;
-use crate::vertex::attest::Certificate;
 use crate::view::Epoch;
 
 /// The epoch a committee starts after another ended, and what the
-/// ended one leaves it: its consent, and the votes its members gave.
+/// ended one leaves it: its word that it ended so, and the votes its
+/// members gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handover {
-    change: ChangeCertificate,
+    succession: Succession,
     vouchers: Vouchers,
     scores: Scores,
 }
 
 impl Handover {
-    /// The epoch `change` starts after the one `from`'s member sits
+    /// The epoch `succession` starts after the one `from`'s member sits
     /// in, whose sub-DAGs up to the one that committed the change gave
     /// `scores`.
     ///
     /// # Errors
     ///
-    /// As [`ChangeCertificate::verify`]: the change is not the consent
-    /// of a quorum of that committee to the epoch after its own.
+    /// As [`Succession::verify`]: no quorum of that committee closed its
+    /// epoch so.
     pub fn after(
         from: &Config,
-        change: &ChangeCertificate,
+        succession: &Succession,
         scores: Scores,
     ) -> Result<Self, Rejection> {
         let vouchers = &from.vouchers;
-        change.verify(vouchers.committee(), vouchers.domain(), from.epoch)?;
+        succession.verify(vouchers.committee(), vouchers.domain(), from.epoch)?;
         Ok(Self {
-            change: change.clone(),
-            vouchers: vouchers.after(change),
+            succession: succession.clone(),
+            vouchers: vouchers.after(succession.change()),
             scores,
         })
     }
@@ -54,26 +55,19 @@ impl Handover {
     /// The epoch.
     #[must_use]
     pub const fn epoch(&self) -> Epoch {
-        self.change.epoch()
+        self.succession.epoch()
     }
 
     /// Where the members of the epoch's committee are.
     pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
-        self.change.peers()
+        self.succession.peers()
     }
 
-    /// The consent of the committee before to the epoch: what shows a
-    /// member still in that one who decides next.
+    /// How the epoch began: what shows whoever believes the committee
+    /// before who decides next.
     #[must_use]
-    pub const fn change(&self) -> &ChangeCertificate {
-        &self.change
-    }
-
-    /// How the epoch began, as `entered` shows it: headers its
-    /// committee signed in its domain.
-    #[must_use]
-    pub fn succession(&self, entered: Certificate) -> Succession {
-        Succession::new(self.change.clone(), self.vouchers.domain(), entered)
+    pub const fn succession(&self) -> &Succession {
+        &self.succession
     }
 
     /// Whether `node` sits in the epoch's committee.
@@ -92,14 +86,14 @@ impl Handover {
         next.led_after(&self.scores)
     }
 
-    /// Writes the change, who vouches for the shard in its epoch, and
+    /// Writes the succession, who vouches for the shard in its epoch, and
     /// the votes.
     ///
     /// # Errors
     ///
     /// When `out` takes no more, or a part is too long for its count.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        self.change.encode(out)?;
+        self.succession.encode(out)?;
         self.vouchers.encode(out)?;
         self.scores.encode(out)
     }
@@ -110,11 +104,11 @@ impl Handover {
     ///
     /// When the bytes end early, or a part does not parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let change = ChangeCertificate::decode(reader)?;
+        let succession = Succession::decode(reader)?;
         let vouchers = Vouchers::decode(reader)?;
         let scores = Scores::decode(reader)?;
         Ok(Self {
-            change,
+            succession,
             vouchers,
             scores,
         })
@@ -128,7 +122,7 @@ mod tests {
 
     use super::Handover;
     use crate::dag::{Config, Round, Scores};
-    use crate::fixture::{change_in, change_to, key, vouchers};
+    use crate::fixture::{closed_in, closed_to, key, vouchers};
     use crate::rejection::Rejection;
     use crate::view::Epoch;
 
@@ -137,8 +131,8 @@ mod tests {
     }
 
     #[test]
-    fn a_handover_is_to_the_committee_the_one_before_consented_to() {
-        let change = change_to(1, &[1, 2, 3]);
+    fn a_handover_is_to_the_committee_the_one_before_closed_with() {
+        let change = closed_to(1, &[1, 2, 3]);
         let handover = Handover::after(&member(1), &change, Scores::default()).unwrap();
         assert_eq!(handover.epoch(), Epoch::new(1));
         assert!(handover.seats(NodeId::new(3)));
@@ -148,16 +142,16 @@ mod tests {
         let seated = handover.seat(member(2));
         assert_eq!(seated.epoch(), Epoch::new(1));
         assert_eq!(seated.node(), NodeId::new(2));
-        assert_eq!(seated.vouchers(), &vouchers().after(&change));
+        assert_eq!(seated.vouchers(), &vouchers().after(change.change()));
         assert_ne!(seated.vouchers().domain(), vouchers().domain());
         // Not to the epoch after the next, nor on the word of another
         // domain's signers.
-        let far = Handover::after(&member(1), &change_to(2, &[1, 2, 3]), Scores::default());
+        let far = Handover::after(&member(1), &closed_to(2, &[1, 2, 3]), Scores::default());
         assert_eq!(far, Err(Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST)));
-        let other = change_in(seated.vouchers().domain(), 1, &[1, 2, 3]);
+        let other = closed_in(seated.vouchers().domain(), 1, &[1, 2, 3], &[1, 2, 3]);
         assert!(Handover::after(&member(1), &other, Scores::default()).is_err());
         // The one after that follows it in turn.
-        let second = change_in(seated.vouchers().domain(), 2, &[1, 2, 3]);
+        let second = closed_in(seated.vouchers().domain(), 2, &[1, 2, 3], &[1, 2, 3]);
         let after = Handover::after(&seated, &second, Scores::default()).unwrap();
         assert_eq!(after.epoch(), Epoch::new(2));
     }
@@ -172,7 +166,7 @@ mod tests {
                 votes.extend(9_u64.to_le_bytes());
             }
             let scores = Scores::decode(&mut Reader::new(&votes)).unwrap();
-            let change = change_to(1, &[1, 2, 3, 4]);
+            let change = closed_to(1, &[1, 2, 3, 4]);
             let rota = Handover::after(&member(1), &change, scores).unwrap();
             let rota = rota.seat(member(1)).rota;
             let leads =
@@ -185,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_handover_reads_back_as_it_was_written() {
-        let change = change_to(1, &[1, 2, 3, 4]);
+        let change = closed_to(1, &[1, 2, 3, 4]);
         let handover = Handover::after(&member(1), &change, Scores::default()).unwrap();
         let mut bytes = Vec::new();
         handover.encode(&mut bytes).unwrap();

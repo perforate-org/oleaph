@@ -23,11 +23,9 @@ use oleaph_bft::dag::{
     Base, Block, BlockId, Cadence, Command, Config, Decision, Depth, Event, Message, Parcel, Quota,
     Round, Scores, Slot, Subdag,
 };
-use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Domain, Endorsement, Epoch, Height, Vouchers,
-};
+use oleaph_bft::{Change, Committee, Domain, Epoch, Height, Succession, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::KeyPurpose;
+use oleaph_crypto::{KeyPurpose, SigningKey};
 use oleaph_shard::ShardId;
 
 use self::record::Record;
@@ -331,12 +329,14 @@ impl Assembly {
             .map_or(Ok(()), |seat| self.act(*seat, Event::given(command)))
     }
 
-    /// The committee consents to go on as it is in the next epoch, and
+    /// The committee is to go on as it is in the next epoch, and
     /// a client gives `member` the command that ends this one,
     /// `command`: the height that runs it is the epoch's last, and what
     /// the committee commits after it is no height. The members then
     /// start in the next epoch, led by those that voted most in this
-    /// one. A member with two faces stays behind.
+    /// one. A member with two faces stays behind. Whoever ends the epoch
+    /// has the whole committee's word for it at once: the wait for a
+    /// quorum's is the node's, and `Member`'s tests have it.
     ///
     /// # Errors
     ///
@@ -356,12 +356,11 @@ impl Assembly {
         let Some(change) = Change::new(next, committee, peers) else {
             return Ok(());
         };
-        let domain = self.vouchers.domain();
-        let consent = |id: &NodeId| Endorsement::sign(&key(id), domain, *id, &change);
-        let endorsements: Vec<Endorsement> = members.iter().map(consent).collect();
-        let change = ChangeCertificate::new(change, endorsements);
-        self.vouchers = self.vouchers.after(&change);
-        self.record.ends(command.clone(), change);
+        let keys: Vec<SigningKey> = members.iter().map(key).collect();
+        let signers = members.iter().copied().zip(&keys);
+        let succession = Succession::sign(change, self.vouchers.domain(), signers);
+        self.vouchers = self.vouchers.after(succession.change());
+        self.record.ends(command.clone(), succession);
         self.submit(member, command)
     }
 
@@ -682,7 +681,7 @@ impl Assembly {
     /// sits in, by the ledger as of the state that one's node holds, if
     /// `member` sits in the epoch before.
     fn cross(&mut self, member: NodeId, ahead: usize) -> Result<(), Discord> {
-        let Some(change) = self.record.ending().map(|(_, change)| change.clone()) else {
+        let Some(succession) = self.record.ending().map(|(_, ending)| ending.clone()) else {
             return Ok(());
         };
         let base = self.seats.get(ahead).and_then(Seat::succession);
@@ -691,7 +690,7 @@ impl Assembly {
         };
         for seat in self.seated(member) {
             let found = self.seats.get_mut(seat);
-            if found.is_some_and(|found| found.crosses(&change, &base, &self.record)) {
+            if found.is_some_and(|found| found.crosses(&succession, &base, &self.record)) {
                 self.leaps = self.leaps.saturating_add(1);
                 self.act(seat, Event::Start)?;
             }

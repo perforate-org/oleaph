@@ -9,10 +9,10 @@ use super::{Journal, Kept};
 use crate::checkpoint::Height;
 use crate::dag::Base;
 use crate::dag::{
-    Batch, Block, BlockId, Command, Config, Core, Depth, Event, Handover, Parcel, Round, Step,
+    Batch, Block, BlockId, Closing, Command, Config, Core, Depth, Event, Handover, Parcel, Round, Step,
     Subdag,
 };
-use crate::fixture::{change_to, key, vouchers};
+use crate::fixture::{closed_to, key, vouchers};
 use crate::view::Epoch;
 
 fn config(node: u64) -> Config {
@@ -285,18 +285,27 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     let last = *bases.last().unwrap();
     assert_eq!(cores[0].base(last), None, "saved, and asked for no more");
     let ended = cores[1].base(last).unwrap();
-    let change = change_to(1, &[1, 2, 3, 4]);
+    let change = closed_to(1, &[1, 2, 3, 4]);
     let handover = Handover::after(&shedding(1), &change, ended.scores().clone()).unwrap();
     assert_eq!(handover.epoch(), Epoch::new(1));
     let opening = ended.opening(handover.epoch());
     let next = |node| handover.seat(shedding(node));
     let seated = (1..=4).map(|node| Core::resume(next(node), opening.clone(), [], []));
     let mut seated: Vec<Core> = seated.collect();
+    // It closed the epoch first, and starts again there until it goes on.
+    let closing = Closing::new(&shedding(1), change.change().clone(), &ended);
+    journal.close(&closing).unwrap();
+    drop(journal);
+    let (mut journal, kept) = open(&dir);
+    assert_eq!(kept.closing(), Some(&closing));
+    assert_eq!(kept.handover(), None);
+    assert!(!kept.blocks().is_empty(), "the others may lack them");
     let epoch = handover.clone();
     journal.succeed(epoch, &seated[0], &opening).unwrap();
     drop(journal);
     let (mut later, kept) = open(&dir);
     assert_eq!(kept.handover(), Some(&handover));
+    assert_eq!(kept.closing(), None);
     assert_eq!(kept.base(), Some(&opening));
     assert!(kept.blocks().is_empty(), "none of the epoch before");
     // It goes on, and starts again where it kept a state since: in the

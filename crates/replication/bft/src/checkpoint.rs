@@ -26,12 +26,12 @@ use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::SigningKey;
 use oleaph_crypto::merkle::{Digest, Path};
 use oleaph_shard::FieldedShard;
 
-use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
+use crate::committee::{Change, Committee, Domain, Signatures, Vouchers};
 use crate::rejection::Rejection;
-use crate::vertex::attest::Certificate;
 use crate::view::Epoch;
 pub use crate::view::Height;
 use crate::wire::{put_count, read_count};
@@ -146,31 +146,61 @@ impl Milestone {
     }
 }
 
-/// How an epoch succeeded the one before.
+/// How an epoch succeeded the one before, on the word of that epoch's
+/// committee: the change that ended it, and the closings of its members.
 ///
-/// It holds the change that epoch's committee made, and what shows the
-/// change is the one that ended it, since a committee may consent to
-/// more than one: headers that more than `f` members of the committee
-/// the change starts signed in the domain it leads to. A member signs
-/// there only once the change ended the epoch before, and a committee a
-/// quorum consented to has no more than `f` that lie.
+/// A committee may consent to more changes than the one it makes, so its
+/// consent shows nobody which epoch follows. A member signs its closing
+/// only once it applied the change, and nothing in that epoch after it.
+/// Those of a quorum therefore show that the epoch ended with this change,
+/// and that its committee decides nothing more
+/// (`specs/tenure/tenure.qnt`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Succession {
-    change: ChangeCertificate,
-    domain: Domain,
-    entered: Certificate,
+    change: Change,
+    closings: Signatures,
 }
 
 impl Succession {
-    /// The epoch `change` starts, decided in `domain`, which the
-    /// headers of `entered` show its committee went on to.
+    /// `change`, which ended the epoch before on the word of `closings`:
+    /// [`Succession::verify`] checks that they are enough.
     #[must_use]
-    pub const fn new(change: ChangeCertificate, domain: Domain, entered: Certificate) -> Self {
-        Self {
-            change,
-            domain,
-            entered,
+    pub const fn new(change: Change, closings: Signatures) -> Self {
+        Self { change, closings }
+    }
+
+    /// `change` with the closing of each of `signers`, members of the
+    /// committee of the epoch it ended, which decided in `domain`.
+    #[must_use]
+    pub fn sign<'a>(
+        change: Change,
+        domain: Domain,
+        signers: impl IntoIterator<Item = (NodeId, &'a SigningKey)>,
+    ) -> Self {
+        let statement = change.closed(domain);
+        let signed = |(signer, key): (NodeId, &SigningKey)| (signer, key.sign(&statement));
+        let closings = Signatures::new(signers.into_iter().map(signed));
+        Self { change, closings }
+    }
+
+    /// Takes in the closings that `other` has of members of the committee
+    /// of `before` and this lacks, if both are of one change.
+    pub(crate) fn gather(&mut self, other: &Self, before: &Vouchers) {
+        if self.change == other.change {
+            let statement = self.change.closed(before.domain());
+            self.closings
+                .gather(&other.closings, before.committee(), &statement);
         }
+    }
+
+    /// Whether it has the closing of every member `other` has one of.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.closings.covers(&other.closings)
+    }
+
+    /// Whether it has fewer closings than `other`.
+    pub(crate) fn fewer(&self, other: &Self) -> bool {
+        self.closings.fewer(&other.closings)
     }
 
     /// The epoch it starts.
@@ -181,53 +211,34 @@ impl Succession {
 
     /// The change.
     #[must_use]
-    pub const fn change(&self) -> &ChangeCertificate {
+    pub const fn change(&self) -> &Change {
         &self.change
-    }
-
-    /// The committee it starts.
-    #[must_use]
-    pub const fn committee(&self) -> &Committee {
-        self.change.committee()
     }
 
     /// Where the members of the committee it starts listen.
     pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
-        self.change.peers()
+        let peers = self.change.peers().iter();
+        peers.map(|(node, peer)| (*node, peer.clone()))
     }
 
-    /// The domain the epoch decides in.
-    #[must_use]
-    pub const fn domain(&self) -> Domain {
-        self.domain
-    }
-
-    /// Who decides the epoch: the committee it starts, in its domain.
-    #[must_use]
-    pub fn vouchers(&self) -> Vouchers {
-        Vouchers::new(self.change.committee().clone(), self.domain)
-    }
-
-    /// Checks that the epoch before, `epoch` decided by `committee` in
-    /// `domain`, made the change, that the change leads to the domain it
-    /// names, and that its headers are the next committee's in it.
+    /// Checks that a quorum of `committee`, which decided `epoch` in
+    /// `domain`, closed it with the change, and that the change starts
+    /// the epoch after.
     ///
     /// # Errors
     ///
-    /// When the change is not that committee's, or leads to another
-    /// domain, or the headers are not those of more than `f` members of
-    /// the committee it starts.
+    /// When it starts another epoch, a signer is not a member, a closing
+    /// is not its signer's, or they are fewer than a quorum.
     pub fn verify(
         &self,
         committee: &Committee,
         domain: Domain,
         epoch: Epoch,
     ) -> Result<(), Rejection> {
-        self.change.verify(committee, domain, epoch)?;
-        if domain.next(&self.change) != self.domain {
-            return Err(Rejection::Unended(self.epoch()));
+        if epoch.next() != Some(self.epoch()) {
+            return Err(Rejection::OtherEpoch(self.epoch(), epoch));
         }
-        self.entered.verify(self.change.committee(), self.domain)
+        self.closings.verify(committee, &self.change.closed(domain))
     }
 
     /// Who decides after `successions`, and the epoch they decide, from
@@ -249,21 +260,19 @@ impl Succession {
                 continue;
             }
             succession.verify(deciding.committee(), deciding.domain(), at)?;
-            (at, deciding) = (succession.epoch(), succession.vouchers());
+            (at, deciding) = (succession.epoch(), deciding.after(&succession.change));
         }
         Ok((at, deciding))
     }
 
-    /// Writes the change, the domain it leads to and the headers signed
-    /// in it.
+    /// Writes the change, then the closings.
     ///
     /// # Errors
     ///
     /// When a part is too long for its prefix, or `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.change.encode(out)?;
-        out.write_all(self.domain.as_bytes())?;
-        self.entered.encode(out)
+        self.closings.encode(out)
     }
 
     /// Reads what [`Succession::encode`] wrote.
@@ -272,10 +281,8 @@ impl Succession {
     ///
     /// When the bytes end early or do not parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let change = ChangeCertificate::decode(reader)?;
-        let domain = Domain::new(reader.read()?);
-        let entered = Certificate::decode(reader)?;
-        Ok(Self::new(change, domain, entered))
+        let change = Change::decode(reader)?;
+        Ok(Self::new(change, Signatures::decode(reader)?))
     }
 }
 
@@ -514,7 +521,6 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::num::NonZeroU64;
 
     use oleaph_codec::{DecodeError, Reader};
@@ -524,13 +530,10 @@ mod tests {
     use oleaph_storage::{Version, WriteBatch};
 
     use super::{Framed, Height, Interval, Manifest, Succession, cut};
-    use crate::committee::{Domain, Vouchers};
-    use crate::fixture::{DOMAIN, change_in, change_to, committee, key, vouchers};
-    use crate::header::Round;
+    use crate::committee::{Domain, Endorsement, Signatures, Vouchers};
+    use crate::fixture::{DOMAIN, change_to, closed_in, closed_to, committee, key, vouchers};
     use crate::rejection::Rejection;
-    use crate::vertex::attest::Certificate;
-    use crate::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
-    use crate::view::{Epoch, Time};
+    use crate::view::Epoch;
 
     /// The root of the tree over some keys.
     const KEYS: Digest = Digest::new([4; 32]);
@@ -539,70 +542,57 @@ mod tests {
         Interval::new(NonZeroU64::new(blocks).unwrap())
     }
 
-    /// Headers the members `authors` signed in `domain`, each saying it
-    /// applied the same ledger.
-    fn headers(domain: Domain, authors: &[u64]) -> Certificate {
-        let applied = Applied::new(Height::new(4), Digest::new([7; 32]));
-        let refs = BTreeSet::new();
-        let blocks: Vec<Block> = authors
-            .iter()
-            .map(|author| {
-                let origin = Origin::new(
-                    NodeId::new(*author),
-                    Epoch::new(1),
-                    Round::new(2),
-                    Time::new(5),
-                );
-                let said = Attested::new(applied, applied);
-                let header = BlockHeader::new(origin, &refs, Claims::NONE, Payload::Empty, said);
-                Block::sign(&key(*author), domain, header, refs.clone())
-            })
-            .collect();
-        Certificate::of(applied, &blocks)
-    }
-
-    /// The epoch `change_in(domain, epoch, members)` starts, which the
-    /// first two of `members` show they went on to.
+    /// The epoch that `change_in(domain, epoch, members)` starts, which
+    /// nodes 1 to 3 closed the one before with.
     fn succession_in(domain: Domain, epoch: u64, members: &[u64]) -> Succession {
-        let change = change_in(domain, epoch, members);
-        let next = domain.next(&change);
-        Succession::new(change, next, headers(next, &members[..2]))
+        closed_in(domain, epoch, members, &[1, 2, 3])
     }
 
     #[test]
-    fn a_succession_is_the_word_of_the_committee_it_starts() {
-        let change = change_to(1, &[1, 2, 3, 4]);
-        let next = DOMAIN.next(&change);
-        let succession = Succession::new(change.clone(), next, headers(next, &[2, 3]));
-        assert_eq!(succession.domain(), next, "where the change leads");
+    fn a_succession_is_the_word_of_a_quorum_of_the_committee_it_ends() {
+        let succession = closed_to(1, &[1, 2, 3, 4]);
         assert_eq!(
             succession.verify(&committee(), DOMAIN, Epoch::FIRST),
             Ok(()),
-            "two of the four it starts signed there"
+            "three of the four closed their epoch"
         );
         assert_eq!(
             Succession::chain(&vouchers(), Epoch::FIRST, [&succession]),
-            Ok((Epoch::new(1), succession.vouchers())),
+            Ok((Epoch::new(1), vouchers().after(succession.change()))),
             "it leads on"
         );
-        let alone = Succession::new(change.clone(), next, headers(next, &[2]));
+        let verified = |signers: &[u64]| {
+            let closed = closed_in(DOMAIN, 1, &[1, 2, 3, 4], signers);
+            closed.verify(&committee(), DOMAIN, Epoch::FIRST)
+        };
         assert_eq!(
-            alone.verify(&committee(), DOMAIN, Epoch::FIRST),
-            Err(Rejection::Short { have: 1, need: 2 }),
-            "one member's word"
+            verified(&[2, 3]),
+            Err(Rejection::Short { have: 2, need: 3 }),
+            "more than may be faulty, and no quorum"
         );
-        let before = Succession::new(change.clone(), next, headers(DOMAIN, &[2, 3]));
         assert_eq!(
-            before.verify(&committee(), DOMAIN, Epoch::FIRST),
-            Err(Rejection::Forged(NodeId::new(2))),
-            "headers of the epoch before show nothing"
+            verified(&[1, 2, 9]),
+            Err(Rejection::Stranger(NodeId::new(9))),
+            "one of no seat"
         );
-        let other = Domain::new([3; 32]);
-        let elsewhere = Succession::new(change, other, headers(other, &[2, 3]));
+        let elsewhere = closed_in(Domain::new([3; 32]), 1, &[1, 2, 3, 4], &[1, 2, 3]);
         assert_eq!(
             elsewhere.verify(&committee(), DOMAIN, Epoch::FIRST),
-            Err(Rejection::Unended(Epoch::new(1))),
-            "a domain the change does not lead to"
+            Err(Rejection::Forged(NodeId::new(1))),
+            "closings in another domain"
+        );
+        // What the committee consented to, it may not have made.
+        let change = change_to(1, &[1, 2, 3, 4]).change().clone();
+        let consents = (1..=3).map(|node| {
+            let by = Endorsement::sign(&key(node), DOMAIN, NodeId::new(node), &change);
+            (by.signer(), by.signature().clone())
+        });
+        let consents = Signatures::new(consents);
+        let consented = Succession::new(change, consents);
+        assert_eq!(
+            consented.verify(&committee(), DOMAIN, Epoch::FIRST),
+            Err(Rejection::Forged(NodeId::new(1))),
+            "consent alone"
         );
 
         let mut bytes = Vec::new();
@@ -625,15 +615,16 @@ mod tests {
     #[test]
     fn a_chain_of_successions_leads_from_a_committee_to_who_decides_now() {
         let first = succession_in(DOMAIN, 1, &[1, 2, 3]);
-        let second = succession_in(first.domain(), 2, &[1, 2, 3, 4]);
-        let now = (Epoch::new(2), second.vouchers());
+        let one = vouchers().after(first.change());
+        let second = succession_in(one.domain(), 2, &[1, 2, 3, 4]);
+        let now = (Epoch::new(2), one.after(second.change()));
         assert_eq!(
             Succession::chain(&vouchers(), Epoch::FIRST, [&first, &second]),
             Ok(now.clone()),
             "each from the one before"
         );
         assert_eq!(
-            Succession::chain(&first.vouchers(), Epoch::new(1), [&first, &second]),
+            Succession::chain(&one, Epoch::new(1), [&first, &second]),
             Ok(now),
             "those it knows are passed over"
         );
