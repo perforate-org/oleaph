@@ -17,8 +17,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_cft::{FastId, GivenUp};
+use oleaph_cft::{Fast, FastId, GivenUp};
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_shard::Applied;
+use oleaph_storage::Outcome;
 
 /// How far below a gateway's highest write applied the state keeps the
 /// numbers it applied.
@@ -27,6 +29,17 @@ pub(crate) const WINDOW: u64 = FastId::WINDOW;
 /// The writes applied, by gateway.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Gates(BTreeMap<u64, Gate>);
+
+/// What becomes of a write on the fast path the log commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Passage {
+    /// It applies.
+    Applies,
+    /// The state holds it already.
+    Held,
+    /// The state withholds it.
+    Withheld,
+}
 
 /// One gateway's writes applied: the highest number, and those within
 /// the window below it; and those it withholds within the window.
@@ -61,6 +74,30 @@ impl Gates {
         Self(BTreeMap::new())
     }
 
+    /// What becomes of `fast`, which commits: whichever it is, the state
+    /// withholds from now on what the gateway of `fast` gave up on before
+    /// it sent it.
+    pub(crate) fn pass(&mut self, fast: &Fast) -> Passage {
+        let id = fast.id();
+        self.give_up(id.gate(), fast.given_up().clone());
+        if self.withholds(id) {
+            Passage::Withheld
+        } else if self.holds(id) {
+            Passage::Held
+        } else {
+            Passage::Applies
+        }
+    }
+
+    /// Notes what came of `id`, which applied: the state holds a write
+    /// once it committed. One that aborted, or did not fit the shard,
+    /// changed nothing, and applies if it comes again.
+    pub(crate) fn passed(&mut self, id: FastId, applied: &Applied) {
+        if matches!(applied, Applied::Data(Outcome::Committed(_))) {
+            let _new = self.admit(id);
+        }
+    }
+
     /// Whether the state holds the write `id`.
     pub(crate) fn holds(&self, id: FastId) -> bool {
         self.0
@@ -70,7 +107,7 @@ impl Gates {
 
     /// Whether the state withholds the write `id`: its gateway gave up on
     /// it, or a leader dropped it, before it applied.
-    pub(crate) fn withholds(&self, id: FastId) -> bool {
+    fn withholds(&self, id: FastId) -> bool {
         self.0
             .get(&id.gate())
             .is_some_and(|gate| gate.withheld.contains(&id.seq()))
@@ -78,7 +115,7 @@ impl Gates {
 
     /// Notes that the state applies `id`, unless it holds it already:
     /// whether it is new.
-    pub(crate) fn admit(&mut self, id: FastId) -> bool {
+    pub(super) fn admit(&mut self, id: FastId) -> bool {
         let gate = self.0.entry(id.gate()).or_default();
         if gate.holds(id.seq()) {
             return false;
@@ -94,7 +131,7 @@ impl Gates {
     /// Notes that the gateway `gate` gave up on the writes `given_up`: the
     /// state withholds them from now on, so that none applies after,
     /// though a new leader may take one back.
-    pub(crate) fn give_up(&mut self, gate: u64, given_up: GivenUp) {
+    fn give_up(&mut self, gate: u64, given_up: GivenUp) {
         let mut seqs = given_up.into_iter().peekable();
         if seqs.peek().is_none() {
             return;

@@ -2,15 +2,13 @@
 //! asks: each chore runs on its own interval, and one that fails runs
 //! again on the next.
 
+pub mod archive;
 pub mod balance;
-pub mod convey;
-pub mod endorse;
-pub mod follow;
+pub mod committees;
 pub mod index;
 pub mod install;
 pub mod outcall;
 pub mod reap;
-pub mod record;
 pub mod report;
 pub mod split;
 pub mod sweep;
@@ -44,11 +42,13 @@ pub enum Chore {
     /// Sends the requests the apps of the shards the node leads asked for,
     /// and wakes the BFT shards whose apps asked for something due.
     Send,
+    /// Sends what the shards the node leads applied to the archive.
+    Archive,
 }
 
 impl Chore {
     /// Every chore, as the console names them.
-    const NAMED: [(&str, Self); 10] = [
+    const NAMED: [(&str, Self); 11] = [
         ("beat", Self::Beat),
         ("keep", Self::Keep),
         ("reap", Self::Reap),
@@ -59,6 +59,7 @@ impl Chore {
         ("index", Self::Index),
         ("record", Self::Record),
         ("send", Self::Send),
+        ("archive", Self::Archive),
     ];
 }
 

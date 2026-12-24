@@ -20,21 +20,21 @@ use oleaph_cft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
-use oleaph_storage::{Abort, AnyMedium, Outcome, Restrata, Spans, Version};
+use oleaph_storage::{Abort, AnyMedium, Deadline, Outcome, Restrata, Spans, Version};
 use parking_lot::{Mutex, RwLock};
 
-use crate::codec::Meta;
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::keys::{empty, keys_at, paged_at, restrata, sow_pages};
 use crate::layout::Home;
 use crate::proposal::Body;
+use crate::snapshot::codec::Meta;
 use crate::snapshot::staging::Staging;
 use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
 use self::feed::Feed;
 pub use self::feed::Followed;
-use self::gates::Gates;
+pub(crate) use self::gates::{Gates, Passage};
 use self::herald::Announcing;
 pub use self::herald::Herald;
 pub(crate) use self::herald::Heralds;
@@ -86,6 +86,12 @@ impl Held {
             founding: Some(Base::new(last, Some((index, members)))),
             gates: Gates::new(),
         }
+    }
+
+    /// How far the state holds the log, and the writes on the fast path it
+    /// applied.
+    pub(crate) fn into_applied(self) -> (Index, Gates) {
+        (self.applied, self.gates)
     }
 }
 
@@ -154,6 +160,30 @@ struct Inner {
     feed: Feed,
     /// What the last command published.
     announcing: Announcing,
+}
+
+/// What a copy of a shard's state is of: see [`ShardMachine::picture`].
+#[derive(Debug)]
+pub(crate) struct Picture {
+    held: Held,
+    clock: Deadline,
+}
+
+impl Picture {
+    /// The last entry the state holds.
+    pub(crate) const fn applied(&self) -> Index {
+        self.held.applied
+    }
+
+    /// What the shard's clock shows.
+    pub(crate) const fn clock(&self) -> Deadline {
+        self.clock
+    }
+
+    /// What the replica keeps with the state, encoded.
+    pub(crate) fn into_meta(self) -> Vec<u8> {
+        meta_of(&self.held).1
+    }
 }
 
 /// The image a replica stores, and where its state ends.
@@ -266,6 +296,25 @@ impl ShardMachine {
         (inner.held.applied, read(&inner.state))
     }
 
+    /// Gives a copy of the shard's state to `put`, a chunk at a time, while
+    /// the replica goes on applying: what a base in an archive holds.
+    /// `put` keeps what it needs in a `T`, which begins anew when the copy
+    /// must.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read, or `put` fails.
+    pub(crate) fn picture<T: Default>(
+        &self,
+        mut put: impl FnMut(&mut T, Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<(Picture, T)> {
+        ShardStateOn::copy(
+            || self.0.write(),
+            |inner: &Inner| (inner.picture(), T::default()),
+            |(_, kept), chunk| put(kept, chunk),
+        )
+    }
+
     /// Moves its keys a step towards keeping the keys of the spans
     /// `paged` in pages and the rest in memory (see
     /// [`restrata`](crate::keys::restrata)).
@@ -321,6 +370,14 @@ const fn checkpointed(_kept: &Held, _stored: &Held) -> bool {
 }
 
 impl Inner {
+    /// What a copy of the state as it is now is of.
+    fn picture(&self) -> Picture {
+        Picture {
+            held: self.held.clone(),
+            clock: self.state.kv().now(),
+        }
+    }
+
     fn apply(&mut self, index: Index, command: &[u8]) -> Result<Applied> {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
         let order = Order::decode(command).map_err(|error| Error::Io(io::Error::other(error)))?;
@@ -469,29 +526,23 @@ impl Machine for ShardMachine {
         applied
     }
 
-    /// Applies the write `fast` unless the state holds it. It holds a
-    /// write once it committed: one that aborted, or did not fit the
-    /// shard, changed nothing, and applies if it comes again. It holds
-    /// too, whatever became of `fast`, each write its gateway gave up on
-    /// before it sent it, which it withholds: one of those, or one a
-    /// leader dropped, aborts as withheld.
+    /// Applies the write `fast` unless the state holds or withholds it
+    /// ([`Gates::pass`]). One it withholds aborts so.
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
-        let (id, command) = (fast.id(), fast.command());
         let mut inner = self.0.write();
         inner.announcing.begin();
-        inner.held.gates.give_up(id.gate(), fast.given_up().clone());
-        let applied = if inner.held.gates.withholds(id) {
-            Ok(Applied::Data(Outcome::Aborted(Abort::Withheld)))
-        } else if inner.held.gates.holds(id) {
-            Ok(Applied::Data(Outcome::Committed(
+        let applied = match inner.held.gates.pass(fast) {
+            Passage::Withheld => Ok(Applied::Data(Outcome::Aborted(Abort::Withheld))),
+            Passage::Held => Ok(Applied::Data(Outcome::Committed(
                 inner.state.kv().version(),
-            )))
-        } else {
-            let applied = inner.apply(index, command);
-            if matches!(applied, Ok(Applied::Data(Outcome::Committed(_)))) {
-                let _new = inner.held.gates.admit(id);
+            ))),
+            Passage::Applies => {
+                let applied = inner.apply(index, fast.command());
+                if let Ok(applied) = &applied {
+                    inner.held.gates.passed(fast.id(), applied);
+                }
+                applied
             }
-            applied
         };
         inner.held.applied = index;
         inner.held.founding = None;

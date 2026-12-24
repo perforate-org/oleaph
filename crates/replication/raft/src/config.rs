@@ -2,6 +2,7 @@
 //! [`declare_config!`](crate::declare_config) binds it to.
 
 use std::fmt::Debug;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
@@ -64,6 +65,7 @@ pub struct Settings {
     election: (Duration, Duration),
     compaction: Compaction,
     waiting: Waiting,
+    trailing: Option<NonZeroU64>,
 }
 
 /// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
@@ -78,6 +80,7 @@ impl Default for Settings {
             election: (Duration::from_millis(150), Duration::from_millis(300)),
             compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get()),
             waiting: Waiting::Asleep,
+            trailing: None,
         }
     }
 }
@@ -132,6 +135,20 @@ impl Settings {
     pub const fn awaiting(mut self, waiting: Waiting) -> Self {
         self.waiting = waiting;
         self
+    }
+
+    /// The same, each replica keeping what it applied lately, up to `bytes`
+    /// bytes, for an [`Archive`](crate::Archive) to take.
+    #[must_use]
+    pub const fn trailing(mut self, bytes: NonZeroU64) -> Self {
+        self.trailing = Some(bytes);
+        self
+    }
+
+    /// How many bytes of what it applied a replica keeps, if it does.
+    #[must_use]
+    pub const fn trail(&self) -> Option<NonZeroU64> {
+        self.trailing
     }
 
     /// How a task that awaits an answer waits.
