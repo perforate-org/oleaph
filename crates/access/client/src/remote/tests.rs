@@ -13,8 +13,8 @@ use oleaph_graph::Partitions;
 use oleaph_meta::Registry;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Scout, Span, Unreadable,
-    Unsettled, Version, WriteBatch,
+    Abort, Command, Deadline, End, KeyValue, KvState, Outcome, ParcelDigest, Scout, Span, Stamp,
+    Unreadable, Unsettled, Version, WriteBatch,
 };
 use proptest::prelude::*;
 use std::sync::Mutex;
@@ -39,7 +39,7 @@ pub(crate) struct Fake {
     route: Route,
     shard: Shard,
     /// The moment its next command applies at.
-    clock: Mutex<oleaph_storage::Deadline>,
+    clock: Mutex<Deadline>,
     /// How many commands apply before its clock moves on by one, if it
     /// does.
     moves: Mutex<Option<u64>>,
@@ -91,14 +91,14 @@ impl Fake {
             state: Mutex::new(ShardState::new(shard.clone(), KvState::default())),
             route,
             shard,
-            clock: Mutex::new(oleaph_storage::Deadline::new(0)),
+            clock: Mutex::new(Deadline::new(0)),
             moves: Mutex::new(None),
         }
     }
 
     /// Has the commands from now on apply at `millis`.
     pub(crate) fn tick(&self, millis: u64) {
-        *self.clock.lock().unwrap() = oleaph_storage::Deadline::new(millis);
+        *self.clock.lock().unwrap() = Deadline::new(millis);
     }
 
     /// Has the clock move on by one once `commands` applied from now on.
@@ -446,10 +446,7 @@ fn as_of(millis: u64, vgp: u16) -> Call {
         lara_graph::EdgeLabel::new(2),
         lara_graph::Direction::Outgoing,
     );
-    Call::AsOf(AsOf::new(
-        oleaph_storage::Deadline::new(millis),
-        vec![Look::Vertex(read)],
-    ))
+    Call::AsOf(AsOf::new(Deadline::new(millis), vec![Look::Vertex(read)]))
 }
 
 fn look() -> impl Strategy<Value = Look> {
@@ -526,7 +523,7 @@ fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
         "once the clock moved past it"
     );
     assert!(applied(&replica) > at, "by a tick");
-    let closed = oleaph_storage::Deadline::new(10);
+    let closed = Deadline::new(10);
     assert_eq!(
         ask(&replica, as_of(11, 7)),
         Reply::Unsettled(Unsettled::Open { closed }),
@@ -557,7 +554,7 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
         Look::Vertices(oleaph_graph::Roster::new(None, vgps[0]..=vgps[1], 9))
     };
     let looks = |moment| {
-        let moment = oleaph_storage::Deadline::new(moment);
+        let moment = Deadline::new(moment);
         let value = |key: &str| Look::Value(key.into());
         Call::AsOf(AsOf::new(
             moment,
@@ -577,7 +574,7 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
     assert_eq!(ask(&replica, looks(25)), found(Some("w"), vertices));
     let half = Fake::new(Route::Here);
     half.tick(20);
-    let alone = |look| Call::AsOf(AsOf::new(oleaph_storage::Deadline::new(10), vec![look]));
+    let alone = |look| Call::AsOf(AsOf::new(Deadline::new(10), vec![look]));
     for unheld in [Look::Value("z".into()), list(0, 9)] {
         assert_eq!(
             ask(&half, alone(unheld)),
@@ -604,7 +601,7 @@ fn a_leader_ticks_until_the_moment_the_clock_is_at_closes() {
         Vec::new(),
     )))]);
     let open = |millis| {
-        let closed = oleaph_storage::Deadline::new(millis);
+        let closed = Deadline::new(millis);
         Reply::Unsettled(Unsettled::Open { closed })
     };
     assert_eq!(read(Some(0), 10), (found.clone(), 1), "at once");
@@ -621,7 +618,7 @@ fn a_read_as_of_a_moment_names_the_transaction_in_its_way() {
         oleaph_storage::TxnId::new(3),
         oleaph_storage::Primary::new(NamespaceId::DEFAULT, "z"),
     );
-    let deadline = oleaph_storage::Deadline::new(50);
+    let deadline = Deadline::new(50);
     let mut draft = oleaph_storage::Draft::new(Version::ZERO);
     draft.put("z", "1");
     let part = draft.into_part(NamespaceId::DEFAULT);
@@ -788,7 +785,7 @@ fn txn() -> impl Strategy<Value = Call> {
 fn query() -> impl Strategy<Value = Call> {
     (any::<(u64, u64)>(), any::<String>()).prop_map(|((at, now), arg)| {
         let call = crate::fixture::call("get", &[&arg]).with_access(oleaph_storage::Access::Read);
-        let now = oleaph_storage::Deadline::new(now);
+        let now = Deadline::new(now);
         Call::Query(Box::new(Query::new(Version::new(at), now, call).unwrap()))
     })
 }
@@ -812,7 +809,7 @@ fn scout() -> impl Strategy<Value = Scout> {
 fn rehearse() -> impl Strategy<Value = Call> {
     (any::<(u64, u64)>(), any::<String>(), scout()).prop_map(|((at, now), arg, read)| {
         let call = crate::fixture::call("get", &[&arg]);
-        let when = (Version::new(at), oleaph_storage::Deadline::new(now));
+        let when = (Version::new(at), Deadline::new(now));
         Call::Rehearse(Box::new(Rehearse::new(when, call, read).unwrap()))
     })
 }
@@ -855,7 +852,7 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
 
 fn looking() -> impl Strategy<Value = AsOf> {
     (any::<u64>(), proptest::collection::vec(look(), 0..4))
-        .prop_map(|(moment, looks)| AsOf::new(oleaph_storage::Deadline::new(moment), looks))
+        .prop_map(|(moment, looks)| AsOf::new(Deadline::new(moment), looks))
 }
 
 fn call() -> impl Strategy<Value = Call> {
@@ -1007,7 +1004,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         proptest::collection::vec(sight(), 0..4).prop_map(Reply::AsOf),
         Just(Reply::Unsettled(Unsettled::Forgotten)),
         any::<u64>().prop_map(|closed| Reply::Unsettled(Unsettled::Open {
-            closed: oleaph_storage::Deadline::new(closed)
+            closed: Deadline::new(closed)
         })),
         proptest::collection::vec((bytes(), any::<u16>(), ".{0,8}", any::<u64>()), 0..3).prop_map(
             |hits| Reply::Found(
@@ -1018,8 +1015,7 @@ fn reply() -> impl Strategy<Value = Reply> {
             )
         ),
         (any::<u64>(), any::<u64>()).prop_map(|(at, moment)| {
-            let at =
-                oleaph_storage::Stamp::new(Version::new(at), oleaph_storage::Deadline::new(moment));
+            let at = Stamp::new(Version::new(at), Deadline::new(moment));
             Reply::Applied(Outcome::Prepared(at))
         }),
         node.clone().prop_map(Reply::NotLeader),
@@ -1233,7 +1229,7 @@ fn a_call_reads_at_most_so_many_vertices_as_of_a_moment() {
         lara_graph::EdgeLabel::new(2),
         lara_graph::Direction::Outgoing,
     );
-    let moment = oleaph_storage::Deadline::new(4);
+    let moment = Deadline::new(4);
     let reads = |count| Call::AsOf(AsOf::new(moment, vec![Look::Vertex(read); count]));
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), reads(count)),
@@ -1604,7 +1600,7 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
     assert_eq!(
         read,
         Reply::Applied(Outcome::Called {
-            at: kept,
+            at: Stamp::new(kept, Deadline::new(0)),
             reply: oleaph_storage::Interpreted::Replied(b"1".to_vec())
         })
     );
@@ -1663,9 +1659,9 @@ pub(crate) const NOW: u64 = 1_000_000;
 /// `replica` as of `at`, told that it is `now`.
 fn queried(replica: &Fake, at: Version, now: u64, (name, args): (&str, &[&str])) -> Reply {
     let call = crate::fixture::call(name, args).with_access(oleaph_storage::Access::Read);
-    let query = Query::new(at, oleaph_storage::Deadline::new(now), call).unwrap();
+    let query = Query::new(at, Deadline::new(now), call).unwrap();
     query
-        .answer(replica, oleaph_storage::Deadline::new(NOW))
+        .answer(replica, Deadline::new(NOW))
         .now_or_never()
         .unwrap()
 }
@@ -1678,25 +1674,26 @@ fn a_query_runs_as_of_its_version_and_its_moment() {
     let write = crate::fixture::call("put", &["app/shop/a"]);
     let _wrote = replica.apply(Command::Call(write));
     let after = applied(&replica);
-    let told = |at: Version, reply: String| {
+    let told = |at: Version, value: &str, now: u64| {
+        let reply = format!("{value}@{now}");
         Reply::Applied(Outcome::Called {
-            at,
+            at: Stamp::new(at, Deadline::new(now)),
             reply: oleaph_storage::Interpreted::Replied(reply.into_bytes()),
         })
     };
     let get = ("get", ["app/shop/a"].as_slice());
     assert_eq!(
         queried(&replica, before, NOW, get),
-        told(before, format!("@{NOW}")),
+        told(before, "", NOW),
         "before the write"
     );
     assert_eq!(
         queried(&replica, after, NOW + 9, get),
-        told(after, format!("1@{}", NOW + 9))
+        told(after, "1", NOW + 9)
     );
     assert_eq!(
         queried(&replica, after, NOW, get),
-        told(after, format!("1@{}", NOW + 5)),
+        told(after, "1", NOW + 5),
         "no earlier than the version was made"
     );
     assert_eq!(applied(&replica), after, "a query writes nothing");
@@ -1743,9 +1740,13 @@ fn a_call_reads_the_graph_and_changes_it_through_the_log() {
     assert_eq!(applied(&replica), after, "a read does not");
     for (at, found) in [(before, "false"), (after, "true")] {
         let reply = oleaph_storage::Interpreted::Replied(found.into());
+        let told = Outcome::Called {
+            at: Stamp::new(at, Deadline::new(NOW)),
+            reply,
+        };
         assert_eq!(
             queried(&replica, at, NOW, ("there", &[&vertex])),
-            Reply::Applied(Outcome::Called { at, reply })
+            Reply::Applied(told)
         );
     }
 }

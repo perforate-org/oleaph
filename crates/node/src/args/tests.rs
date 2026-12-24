@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::args::archival::{Archival, Place};
 use crate::args::installation::Installation;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_meta::NamespaceName;
@@ -294,14 +295,18 @@ fn a_run_line_parses() {
         &Start::Restore("b".into()),
         "restores a backup"
     );
-    let rewind =
-        "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c";
+    let rewind = "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c --archive-days 30";
     let Ok(Invocation::Run(rewinding)) = parse(args(rewind)) else {
         panic!("parses");
     };
     let epoch = "1970-01-01T00:00Z".parse().unwrap();
-    assert_eq!(rewinding.start(), &Start::Rewind("b".into(), epoch));
-    assert_eq!(rewinding.archive(), Some(Path::new("c")));
+    assert_eq!(
+        rewinding.start(),
+        &Start::Rewind(Place::Directory("b".into()), epoch)
+    );
+    let archive = rewinding.archive().unwrap();
+    assert_eq!(archive.place(), &Place::Directory("c".into()));
+    assert_eq!(archive.kept(), Duration::from_hours(30 * 24));
     assert_eq!(waiting.archive(), None, "keeps none by default");
     assert!(waiting.peers().is_empty(), "no peers");
     assert!(waiting.clients().is_empty(), "no clients");
@@ -582,9 +587,62 @@ fn a_redis_line_parses() {
 fn an_archive_is_looked_at_alone() {
     assert_eq!(
         parse(args("archive a")),
-        Ok(Invocation::Archive("a".into()))
+        Ok(Invocation::Archive(Place::Directory("a".into())))
     );
+    let line = "run --id 4 --dir d --listen [::1]:1 --archive a";
+    let Ok(Invocation::Run(archiving)) = parse(args(line)) else {
+        panic!("parses");
+    };
+    let week = Duration::from_hours(7 * 24);
+    assert_eq!(archiving.archive().map(Archival::kept), Some(week));
+    let bucket = Place::Bucket("https://h/b/c".parse().unwrap(), "k".into());
+    assert_eq!(
+        parse(args("archive https://h/b/c --archive-keys k")),
+        Ok(Invocation::Archive(bucket.clone()))
+    );
+    let rewind = "run --id 4 --dir d --listen [::1]:1 --archive-keys k --archive a --restore https://h/b/c/ --at 1970-01-01T00:00Z";
+    let Ok(Invocation::Run(rewinding)) = parse(args(rewind)) else {
+        panic!("parses");
+    };
+    let epoch = "1970-01-01T00:00Z".parse().unwrap();
+    assert_eq!(rewinding.start(), &Start::Rewind(bucket.clone(), epoch));
+    let send = "run --id 4 --dir d --listen [::1]:1 --archive https://h/b/c --archive-keys k";
+    let Ok(Invocation::Run(sending)) = parse(args(send)) else {
+        panic!("parses");
+    };
+    assert_eq!(sending.archive().map(Archival::place), Some(&bucket));
     for (bad, error) in [
+        (
+            "archive https://h/b",
+            UsageError::Without("archive", "--archive-keys"),
+        ),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive https://h/b",
+            UsageError::Without("--archive", "--archive-keys"),
+        ),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive a --archive-keys k",
+            UsageError::Without("--archive-keys", "--archive"),
+        ),
+        (
+            "archive s3://b --archive-keys k",
+            UsageError::Value {
+                option: "archive",
+                value: "s3://b".to_owned(),
+            },
+        ),
+        (
+            "archive a --archive-keys",
+            UsageError::Missing("--archive-keys"),
+        ),
+        (
+            "archive a --archive-keys k b",
+            UsageError::Option("b".to_owned()),
+        ),
+        (
+            "run --id 4 --dir d --listen [::1]:1 --archive-days 3",
+            UsageError::Without("--archive-days", "--archive"),
+        ),
         ("archive", UsageError::Missing("archive")),
         ("archive a b", UsageError::Option("b".to_owned())),
         (

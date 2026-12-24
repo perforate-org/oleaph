@@ -3023,6 +3023,7 @@ dependencies = [
  "hmac",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "md-5",
  "oleaph-client",
@@ -3034,10 +3035,12 @@ dependencies = [
  "oleaph-storage",
  "openraft-rt-sim",
  "proptest",
+ "rustls",
  "sha2 0.11.2",
  "tempfile",
  "thiserror",
  "tokio",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use oleaph_codec::{DecodeError, Reader};
 
 use super::{apply, interpreting};
+use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Callee, Language};
@@ -172,7 +173,7 @@ fn a_handler_that_gives_no_response_fails() {
     assert_eq!(
         apply(&mut state, 2, call),
         Outcome::Called {
-            at: Version::new(2),
+            at: Stamp::new(Version::new(2), Deadline::new(0)),
             reply: Interpreted::Failed(b"failed".to_vec()),
         }
     );
@@ -186,7 +187,7 @@ fn a_call_of_a_handler_with_no_request_fails() {
     assert_eq!(
         apply(&mut state, 2, call),
         Outcome::Called {
-            at: Version::new(2),
+            at: Stamp::new(Version::new(2), Deadline::new(0)),
             reply: Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec()),
         }
     );

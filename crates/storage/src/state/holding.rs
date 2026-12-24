@@ -10,6 +10,7 @@ use oleaph_graph::Touched;
 
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted, View};
+use crate::across::Stamp;
 use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
@@ -209,6 +210,7 @@ impl<M> KvStateOn<M> {
             return None;
         };
         let (at, reply) = self.procedures.recall(call.delivery()?)?;
+        let at = Stamp::new(at, self.clock.now());
         Some(Outcome::Called { at, reply })
     }
 
@@ -281,7 +283,10 @@ impl<M: Medium> KvStateOn<M> {
     ) -> Result<Outcome, M::Error> {
         match call.delivery().map_or(Ok(None), |of| self.untaken(of)) {
             Ok(None) => {}
-            Ok(Some((at, reply))) => return Ok(Outcome::Called { at, reply }),
+            Ok(Some((at, reply))) => {
+                let at = Stamp::new(at, self.clock.now());
+                return Ok(Outcome::Called { at, reply });
+            }
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         }
         let kept = match self.procedures.resolve(call) {
@@ -337,7 +342,10 @@ impl<M: Medium> KvStateOn<M> {
                 noted(Noted::Published(app, message));
             }
         }
-        Ok(Outcome::Called { at: version, reply })
+        Ok(Outcome::Called {
+            at: Stamp::new(version, self.clock.now()),
+            reply,
+        })
     }
 
     /// Hands `outcalled` to the procedure that awaits it, at `version`. A

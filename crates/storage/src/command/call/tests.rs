@@ -9,7 +9,7 @@ use super::{
     Readiness, Response, Unadmitted, admit, interpret_with,
 };
 use crate::Access;
-use crate::across::Deadline;
+use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::install::Sizes;
 use crate::command::outcall::{Outcall, Recipient};
@@ -187,14 +187,14 @@ fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
 
 fn called(at: u64, reply: &str) -> Outcome {
     Outcome::Called {
-        at: Version::new(at),
+        at: Stamp::new(Version::new(at), Deadline::new(0)),
         reply: Interpreted::Replied(reply.as_bytes().to_vec()),
     }
 }
 
 fn failed(at: u64, reply: &str) -> Outcome {
     Outcome::Called {
-        at: Version::new(at),
+        at: Stamp::new(Version::new(at), Deadline::new(0)),
         reply: Interpreted::Failed(reply.as_bytes().to_vec()),
     }
 }

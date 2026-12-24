@@ -16,11 +16,13 @@ pub(crate) mod txn;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Change;
 
+use crate::across::Deadline;
 use crate::command::ahead::Ahead;
 use crate::command::call::Call;
 use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
+use crate::command::outcall::message::{Delivery, Took};
 use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
@@ -182,6 +184,29 @@ impl Command {
             Self::Graph(change) => change.vgps().all(|vgp| holds_partition(held, vgp)),
             Self::Hand(step) => step.fits(held),
         }
+    }
+
+    /// The moment on another shard's clock of what led to it, when it
+    /// tells: a leader stamps it to follow that ([`Deadline::following`]).
+    #[must_use]
+    pub fn follows(&self) -> Option<Deadline> {
+        let delivery = match self {
+            Self::Call(call) => call.delivery(),
+            // It commits after it was prepared, on every shard.
+            Self::Prepare(prepare) => prepare.part().took().map(Took::delivery),
+            Self::Kv(_)
+            | Self::Txn(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Script(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => None,
+        };
+        delivery.map(Delivery::sent)
     }
 
     /// The keys it acts on, from the first to the last, where they say

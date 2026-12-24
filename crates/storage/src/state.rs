@@ -131,12 +131,6 @@ pub struct KvStateOn<M> {
     due: Due,
 }
 
-/// How far past a command's moment a shard follows a commit of a transaction
-/// across shards, in milliseconds: further than the clocks of leaders kept
-/// on time drift apart, and short enough that a wrong moment does not
-/// spoil the deadlines of the shard's values.
-const MOST_AHEAD: u64 = 10_000;
-
 /// The key-value state in memory.
 pub type KvState = KvStateOn<Memory>;
 
@@ -623,7 +617,7 @@ impl<M: Keys> KvStateOn<M> {
             Decision::Committed(at) => (at, at),
             Decision::Abort => return Ok(None),
         };
-        if told.millis() > moment.millis().saturating_add(MOST_AHEAD) {
+        if told > moment.furthest() {
             return Err(Abort::Skewed(decide.id()));
         }
         Ok(Some(commits))

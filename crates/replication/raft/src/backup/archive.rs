@@ -8,9 +8,13 @@
 //! <archive>/base/<shard>/<clock>-<index> an image of a shard, whose clock
 //!                                        was at `clock` after entry `index`
 //! <archive>/chunk/<digest>               a chunk of an image
-//! <archive>/mark/<shard>                 how far the archive holds a shard
+//! <archive>/mark/<node>                  how far the archive holds each shard,
+//!                                        as far as `node` knows
 //! <archive>/check/<shard>/<base>         whether `base` is what the one before
 //!                                        it and the entries between give
+//! <archive>/held/<namespace>-<digest>    a chunk that shards of a namespace
+//!                                        name, which lies beside them
+//! <archive>/gone/<namespace>-<digest>    since when none does
 //! ```
 //!
 //! Numbers in names are 16 hexadecimal digits, so that names sort as they
@@ -20,7 +24,10 @@
 //! - **Rounds.** Each node sends, every so often, what the shards it leads
 //!   applied since their marks ([`Archive::round`]), all in one file, then
 //!   moves the marks. A leader that stops in between sends the same entries
-//!   again, or the next one does: a [`Rewind`] skips those it knows. Its
+//!   again, or the next one does: a [`Rewind`] skips those it knows. The
+//!   marks of all shards are one file for each node, and those that reach
+//!   furthest hold: however many shards there are, a round reads and writes
+//!   as few files, each of which an object store charges for. The leader's
 //!   followers keep what they applied until the mark says it was sent, so
 //!   whoever leads next goes on from it.
 //! - **Bases.** A shard gets a base when the archive first sees it, when
@@ -32,11 +39,13 @@
 //!   must give: [`Audit::check`](audit::Audit::check) plays them, and compares. So an archive
 //!   that would not restore, or a replica that went astray, shows while the
 //!   cluster still runs.
+//! - **Trims.** Files that no moment to be kept needs are removed
+//!   ([`Trim`](trim::Trim)).
 //! - **What it covers.** Every moment from a shard's first base to its
 //!   mark's `closed`. A shard nobody writes to closes no moment, so its
 //!   leader has it apply a `Tick` before a round.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,12 +64,14 @@ use crate::replica::cft::Replica;
 use crate::snapshot::SnapshotBytes;
 use crate::types::NodeId;
 
-use self::format::{Digest, Manifest, Mark, Section, page, sections};
-use self::vault::Vault;
+use self::format::{Digest, Manifest, Mark, Marks, Section, page, sections};
+use self::vault::{Directory, Vault};
 
 pub(crate) mod audit;
 mod format;
-mod vault;
+pub(crate) mod held;
+pub(crate) mod trim;
+pub(crate) mod vault;
 
 const LOG: &str = "log";
 const CHUNK: &str = "chunk";
@@ -77,7 +88,7 @@ const APART: Duration = Duration::from_secs(10 * 60);
 /// The archive of a cluster.
 #[derive(Debug, Clone)]
 pub struct Archive {
-    vault: Vault,
+    vault: Arc<dyn Vault>,
 }
 
 /// Why an archive could not be written, or gives nothing back.
@@ -89,16 +100,16 @@ pub enum Broken {
     #[error("archive I/O failed: {0}")]
     Io(#[from] io::Error),
     /// A file is damaged.
-    #[error("{} is damaged: {error}", path.display())]
+    #[error("{path} is damaged: {error}")]
     Damaged {
         /// The file.
-        path: PathBuf,
+        path: String,
         /// What is wrong.
         error: DecodeError,
     },
     /// A file is gone.
-    #[error("{} is missing", .0.display())]
-    Missing(PathBuf),
+    #[error("{0} is missing")]
+    Missing(String),
     /// It holds entries of the shard that the shard's log does not: it is
     /// another cluster's, or this one's from before it lost its last
     /// entries, or was restored. Archive to a new directory.
@@ -124,9 +135,15 @@ pub struct Sent {
 impl Archive {
     /// The archive in the directory `root`, which need not exist yet.
     #[must_use]
-    pub const fn new(root: PathBuf) -> Self {
+    pub fn new(root: PathBuf) -> Self {
+        Self::on(Directory::new(root))
+    }
+
+    /// The archive whose files `vault` holds.
+    #[must_use]
+    pub fn on(vault: impl Vault + 'static) -> Self {
         Self {
-            vault: Vault::new(root),
+            vault: Arc::new(vault),
         }
     }
 
@@ -167,6 +184,7 @@ impl Archive {
             now,
             part: 0,
             page: Page::default(),
+            marks: self.marks()?,
             sent: Sent::default(),
         };
         for replica in replicas {
@@ -175,14 +193,12 @@ impl Archive {
             }
         }
         round.send()?;
-        let sent = round.sent;
         for replica in replicas {
-            if let Some(mark) = self.mark(replica.shard_id())? {
-                same(replica, &mark)?;
-                replica.archived(mark.last());
-            }
+            let mark = round.marks.of(replica.shard_id());
+            same(replica, &mark)?;
+            replica.archived(mark.last());
         }
-        Ok(sent)
+        Ok(round.sent)
     }
 
     /// The first moment `shard` can be restored at from an image of its
@@ -203,17 +219,8 @@ impl Archive {
     ///
     /// When it cannot be read.
     pub fn until(&self) -> Result<Option<Deadline>> {
-        let mut until = None;
-        for name in self.vault.names(MARKS)? {
-            let Some(mark) = number(&name).map(ShardId::new) else {
-                continue;
-            };
-            if let Some(mark) = self.mark(mark)? {
-                let closed = mark.closed().before();
-                until = Some(until.map_or(closed, |until: Deadline| until.min(closed)));
-            }
-        }
-        Ok(until)
+        let marks = self.marks()?;
+        Ok(marks.iter().map(|mark| mark.closed().before()).min())
     }
 
     /// Every shard as it was at the moment `to`.
@@ -255,25 +262,32 @@ impl Archive {
     /// The pages that may hold entries applied at `clock` or later, in
     /// order.
     fn pages(&self, clock: Deadline) -> Result<impl Iterator<Item = String> + use<>> {
-        let apart = u64::try_from(APART.as_millis()).unwrap_or(u64::MAX);
-        let from = Deadline::new(clock.millis().saturating_sub(apart));
+        let from = apart_from(clock);
         let names = self.vault.names(LOG)?.into_iter();
         Ok(names.filter(move |name| moment(name).is_some_and(|sent| sent >= from)))
     }
 
-    /// How far it holds `shard`, if it does.
-    fn mark(&self, shard: ShardId) -> Result<Option<Mark>> {
-        let name = named(shard.get());
-        self.vault
-            .get(MARKS, &name)?
-            .map(|framed| Mark::decode(&framed).map_err(|error| self.damaged(MARKS, &name, error)))
-            .transpose()
+    /// How far it holds every shard.
+    fn marks(&self) -> Result<Marks> {
+        let mut marks = Marks::default();
+        for name in self.vault.names(MARKS)? {
+            marks.learn(self.read(MARKS, &name, Marks::decode)?);
+        }
+        Ok(marks)
     }
 
-    /// Notes how far it holds `shard`.
-    fn put_mark(&self, shard: ShardId, mark: &Mark) -> Result<()> {
-        let name = named(shard.get());
-        Ok(self.vault.put(MARKS, &name, &mark.encode()?)?)
+    /// The chunks of the last base of `shard`, as far as it can be read:
+    /// none, when it has none.
+    fn chunks(&self, shard: ShardId) -> Result<BTreeSet<Digest>> {
+        let folder = bases(shard);
+        let Some(last) = self.vault.names(&folder)?.pop() else {
+            return Ok(BTreeSet::new());
+        };
+        match self.read(&folder, &last, Manifest::decode) {
+            Ok(base) => Ok(base.chunks().iter().copied().collect()),
+            Err(Broken::Damaged { .. } | Broken::Missing(_)) => Ok(BTreeSet::new()),
+            Err(error) => Err(error),
+        }
     }
 
     /// The image of the base `name` in `folder`, its chunks put together.
@@ -285,7 +299,7 @@ impl Archive {
             let chunk = self
                 .vault
                 .get(CHUNK, &named)?
-                .ok_or_else(|| Broken::Missing(self.vault.path(CHUNK, &named)))?;
+                .ok_or_else(|| Broken::Missing(self.vault.place(CHUNK, &named)))?;
             if blake3::hash(&chunk) != *digest {
                 return Err(self.damaged(CHUNK, &named, DecodeError::Checksum));
             }
@@ -304,14 +318,14 @@ impl Archive {
         let framed = self
             .vault
             .get(folder, name)?
-            .ok_or_else(|| Broken::Missing(self.vault.path(folder, name)))?;
+            .ok_or_else(|| Broken::Missing(self.vault.place(folder, name)))?;
         decode(&framed).map_err(|error| self.damaged(folder, name, error))
     }
 
     /// The error for a damaged file.
     fn damaged(&self, folder: &str, name: &str, error: DecodeError) -> Broken {
         Broken::Damaged {
-            path: self.vault.path(folder, name),
+            path: self.vault.place(folder, name),
             error,
         }
     }
@@ -326,6 +340,8 @@ struct Round<'a> {
     /// How many files it sent.
     part: u64,
     page: Page,
+    /// How far the archive holds each shard.
+    marks: Marks,
     sent: Sent,
 }
 
@@ -344,6 +360,8 @@ struct Page {
 struct Pile {
     chunks: Vec<Digest>,
     bytes: u64,
+    /// Those it put, as the last base does not have them.
+    sent: BTreeSet<Digest>,
 }
 
 impl Round<'_> {
@@ -354,7 +372,7 @@ impl Round<'_> {
         // What applies while it sends waits for the next round.
         let status = replica.status();
         let applied = Index::new(status.applied().unwrap_or_default());
-        let mut mark = self.archive.mark(shard)?.unwrap_or(Mark::none());
+        let mut mark = self.marks.of(shard);
         // A leader's log holds every entry that was ever applied.
         if mark.last().get() > status.last_log().unwrap_or_default() {
             return Err(Broken::Foreign(shard));
@@ -382,7 +400,8 @@ impl Round<'_> {
             // the last base's and this one's.
             self.send()?;
             mark.ground(self.now, self.base(replica)?);
-            self.archive.put_mark(shard, &mark)?;
+            self.marks.set(shard, mark);
+            self.note()?;
             self.sent.bases.push(shard);
         }
         Ok(())
@@ -393,15 +412,15 @@ impl Round<'_> {
     fn base<C: Config>(&self, replica: &Replica<C>) -> Result<u64> {
         let shard = replica.shard_id();
         let vault = &self.archive.vault;
+        let there = self.archive.chunks(shard)?;
         let (picture, pile) = replica.picture(|pile: &mut Pile, chunk| {
             let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
             pile.bytes = pile.bytes.saturating_add(len);
-            let digest = blake3::hash(&chunk);
-            let name = hex(digest.as_bytes());
-            if !vault.holds(CHUNK, &name)? {
-                vault.put(CHUNK, &name, &chunk)?;
+            let digest = blake3::hash(&chunk).into();
+            if !there.contains(&digest) && pile.sent.insert(digest) {
+                vault.put(CHUNK, &hex(&digest), &chunk)?;
             }
-            pile.chunks.push(digest.into());
+            pile.chunks.push(digest);
             Ok(())
         })?;
         let name = format!(
@@ -432,9 +451,15 @@ impl Round<'_> {
         let framed = page(filled.count, &filled.sections)?;
         self.archive.vault.put(LOG, &name, &framed)?;
         for (shard, mark) in filled.marks {
-            self.archive.put_mark(shard, &mark)?;
+            self.marks.set(shard, mark);
         }
-        Ok(())
+        self.note()
+    }
+
+    /// Notes how far the archive holds each shard.
+    fn note(&self) -> Result<()> {
+        let (name, marks) = (named(self.node.get()), self.marks.encode()?);
+        Ok(self.archive.vault.put(MARKS, &name, &marks)?)
     }
 }
 
@@ -519,6 +544,13 @@ fn same<C: Config>(replica: &Replica<C>, mark: &Mark) -> Result<()> {
         }
         Some(_) | None => Ok(()),
     }
+}
+
+/// The earliest moment a page may be sent at, on another node's clock, that
+/// holds an entry applied at `clock` or later.
+fn apart_from(clock: Deadline) -> Deadline {
+    let apart = u64::try_from(APART.as_millis()).unwrap_or(u64::MAX);
+    Deadline::new(clock.millis().saturating_sub(apart))
 }
 
 /// The folder of the bases of `shard`.

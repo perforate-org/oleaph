@@ -94,6 +94,23 @@ pub(crate) fn xml(text: &str) -> String {
     out
 }
 
+/// What [`xml`] escaped as `text`, as other servers escape it too.
+pub(crate) fn unxml(text: &str) -> String {
+    [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#34;", "\""),
+        ("&apos;", "'"),
+        ("&#39;", "'"),
+        ("&amp;", "&"),
+    ]
+    .iter()
+    .fold(text.to_owned(), |text, (escaped, sign)| {
+        text.replace(escaped, sign)
+    })
+}
+
 /// The civil date and time of `moment`: year, month, day, hours,
 /// minutes, seconds, milliseconds, and the day of the week (0 for
 /// Sunday).

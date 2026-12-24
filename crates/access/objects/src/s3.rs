@@ -19,10 +19,13 @@
 //! `aws-chunked` chunks with trailing checksums, as the AWS SDKs send it
 //! by default. A request whose signature does not check out, or that is
 //! dated more than 15 minutes from now, answers `403`.
+//!
+//! [`Remote`] is the other side: a bucket at an S3 server elsewhere.
 
 mod fault;
 mod keyring;
 mod opening;
+mod remote;
 mod reply;
 mod request;
 mod sigv4;
@@ -47,6 +50,7 @@ use crate::multipart::Uploads;
 use crate::s3::fault::Fault;
 pub use crate::s3::keyring::{Keyed, Keyring, LEAST_SECRET, Unreadable};
 use crate::s3::opening::Opening;
+pub use crate::s3::remote::{Address, Credentials, Illegible, Listing, NotAnAddress, Remote};
 use crate::s3::reply::{Carried, Reply};
 use crate::s3::request::{Asked, At, Read};
 use crate::s3::sigv4::Signed;

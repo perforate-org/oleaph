@@ -16,16 +16,19 @@ blake3.workspace = true
 hmac.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
-hyper-util.workspace = true
+hyper-rustls.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "http1"] }
 md5.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+rustls.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "time"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
+webpki-roots.workspace = true
 
 [dev-dependencies]
 oleaph-raft.workspace = true
@@ -33,7 +36,7 @@ oleaph-sim.workspace = true
 openraft-rt-sim.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
 
 [lints]
 workspace = true

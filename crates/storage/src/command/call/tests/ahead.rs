@@ -477,6 +477,18 @@ fn taking() -> Command {
     Command::Prepare(Prepare::alone(TxnId::new(8), primary, deadline, part).unwrap())
 }
 
+#[test]
+fn a_part_that_takes_a_message_follows_its_sender() {
+    let sent = Some(delivery().sent());
+    assert_eq!(taking().follows(), sent);
+    assert_eq!(Command::Call(delivered()).follows(), sent, "as a call does");
+    let [mut left, right] = shards(PUTS);
+    let claim = claim_of(call(), PUTS, read(&[left.clone(), right], PUTS));
+    assert_eq!(send(&mut left, &claim, 0), prepared());
+    let other = Command::Prepare(part(&left).clone());
+    assert_eq!(other.follows(), None, "it takes none");
+}
+
 /// The shards, sent the parts of the call that delivers the message.
 fn delivering() -> [KvState; 2] {
     let mut states = shards(PUTS);
@@ -508,7 +520,7 @@ fn a_call_across_shards_takes_its_message_as_it_commits() {
     let Some(Outcome::Called { at, reply }) = left.recalled(&again) else {
         panic!("it took it");
     };
-    assert_eq!(at, Version::new(6));
+    assert_eq!(at.version(), Version::new(6));
     assert!(matches!(reply, Interpreted::Replied(_)), "{reply:?}");
     let told = Outcome::Called { at, reply };
     assert_eq!(command(&mut left, 7, again.clone()), told, "runs nothing");
