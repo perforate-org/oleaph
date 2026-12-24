@@ -1,5 +1,7 @@
 //! An archive, sent to by a node and restored from by another.
 
+use std::cell::Cell;
+use std::net::UdpSocket;
 use std::path::Path;
 use std::process::Command;
 
@@ -195,7 +197,7 @@ fn shard_past(console: &mut Console, archive: &[&str], (shard, moment): (&str, &
 /// keeps its keys in `dir`: where that listens, and the path.
 pub(super) fn chartered(dir: &Path, path: &Path, lines: &str) -> (String, String) {
     let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let listen = socket.local_addr().unwrap().to_string();
     let member = format!("member 1 {listen} {transport} {consensus} alice\n");
     std::fs::write(path, format!("{lines}{member}")).unwrap();
@@ -305,16 +307,22 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
 struct Four {
     homes: [tempfile::TempDir; 4],
     listens: [String; 4],
+    /// Hold where each is to listen until it starts: any other test may be
+    /// given an address that no one holds.
+    sockets: [Cell<Option<UdpSocket>>; 4],
 }
 
 impl Four {
     fn new() -> Self {
         let homes = std::array::from_fn(|_| tempfile::tempdir().unwrap());
-        // Held until all are picked, so that no two are the same.
-        let sockets: [_; 4] =
-            std::array::from_fn(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
-        let listens = sockets.map(|socket| socket.local_addr().unwrap().to_string());
-        Self { homes, listens }
+        let sockets: [_; 4] = std::array::from_fn(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let listens = sockets.each_ref();
+        let listens = listens.map(|socket| socket.local_addr().unwrap().to_string());
+        Self {
+            homes,
+            listens,
+            sockets: sockets.map(|socket| Cell::new(Some(socket))),
+        }
     }
 
     /// The path of `name` in the directory of each.
@@ -339,13 +347,14 @@ impl Four {
         });
         let charter = format!("{lines}{}", members.collect::<String>());
         let paths = self.each("charter");
-        let seats = self.seats().zip(&paths).zip(more);
+        let seats = self.seats().zip(&paths).zip(more).zip(&self.sockets);
         seats
-            .map(|(((id, home, listen), path), told)| {
+            .map(|((((id, home, listen), path), told), socket)| {
                 std::fs::write(path, &charter).unwrap();
                 let id = id.to_string();
                 let run = ["--id", &id, "--listen", listen, "--client", client_key];
                 let run = [&run[..], &["--bft", path, "--found"], &told].concat();
+                drop(socket.take());
                 Console::start(&run, home)
             })
             .collect()
