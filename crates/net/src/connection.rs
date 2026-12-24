@@ -89,6 +89,11 @@ impl Channel {
 /// included.
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a client's request waits for a connection to a node before the
+/// client asks another. QUIC itself takes about three seconds to give up on
+/// a machine that drops every packet, and that is all the time a call has.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// The server name sent in the handshake. Peers are known by key, not
 /// name, so it is the same for all.
 const SERVER_NAME: &str = "oleaph";
@@ -399,7 +404,7 @@ impl Reach for Quic {
         };
         let request = request.encode()?;
         let mut link = self.reaching(node, peer);
-        let reply = match timeout(patience, link.connection()).await {
+        let reply = match timeout(DIAL_TIMEOUT, link.connection()).await {
             Ok(Ok(_)) => timeout(patience, link.exchange(Channel::Client, &request))
                 .await
                 .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))

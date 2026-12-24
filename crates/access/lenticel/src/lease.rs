@@ -1,6 +1,8 @@
 //! [`Lease`] on a key of a shard.
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use lenticel_core::{Held, Holder, Lease, LeaseError};
@@ -20,7 +22,7 @@ use crate::reached::Reached;
 #[derive(Debug)]
 pub struct OleaphLease<S> {
     reached: Reached<S>,
-    key: Vec<u8>,
+    tenant: Tenant,
 }
 
 impl<S: Shards + Send + 'static> OleaphLease<S> {
@@ -35,15 +37,20 @@ impl<S: Shards + Send + 'static> OleaphLease<S> {
     ) -> Self {
         Self {
             reached: Reached::new(shards, namespace, runtime),
-            key: Names::of(worker).single(Single::Lease),
+            tenant: Tenant::new(Names::of(worker).single(Single::Lease)),
         }
+    }
+
+    /// The runner that asks for this lease.
+    pub(crate) const fn tenant(&self) -> &Tenant {
+        &self.tenant
     }
 
     /// Writes `number` for as long as `ends` says if nobody holds the lease:
     /// what the holder is otherwise.
     fn take(&self, number: Vec<u8>, ends: Ends) -> Result<Option<Vec<u8>>, LeaseError> {
         let script = Script::new().then(Op::Put {
-            key: self.key.clone(),
+            key: self.tenant.key.clone(),
             value: number,
             when: When::Absent,
             lives: Lives::Ending(ends),
@@ -61,13 +68,41 @@ impl<S: Shards + Send + 'static> OleaphLease<S> {
 
     /// Runs `op` only if `holder` has the lease then: whether it had.
     fn if_held(&self, holder: Holder, op: Op) -> Result<Had, LeaseError> {
-        let guard = only_if(self.key.clone(), holder.get().get())
+        let guard = only_if(self.tenant.key.clone(), holder.get().get())
             .ok_or_else(|| LeaseError::new("the holder's number is too large"))?;
         match self.reached.run(Script::new().then(guard).then(op)) {
             Ok(_) => Ok(Had::Lease),
             Err(Error::Refused(Abort::Failed(Failure::OutOfBounds(_)))) => Ok(Had::Nothing),
             Err(error) => Err(failed(&error)),
         }
+    }
+}
+
+/// The runner that asks for a lease, known to its Plot too.
+#[derive(Debug, Clone)]
+pub(crate) struct Tenant {
+    key: Vec<u8>,
+    /// The number it last asked with, or zero, which no holder has.
+    number: Arc<AtomicU64>,
+}
+
+impl Tenant {
+    fn new(key: Vec<u8>) -> Self {
+        Self {
+            key,
+            number: Arc::default(),
+        }
+    }
+
+    fn is(&self, holder: Holder) {
+        self.number.store(holder.get().get(), Ordering::Relaxed);
+    }
+
+    /// Fails the script it is in unless this runner has the lease as it
+    /// applies, or `None` if it never asked for the lease.
+    pub(crate) fn has_lease(&self) -> Option<Op> {
+        let number = NonZeroU64::new(self.number.load(Ordering::Relaxed))?;
+        only_if(self.key.clone(), number.get())
     }
 }
 
@@ -79,11 +114,12 @@ enum Had {
 
 impl<S: Shards + Send + 'static> Lease for OleaphLease<S> {
     fn hold(&mut self, holder: Holder, term: Duration) -> Result<Held, LeaseError> {
+        self.tenant.is(holder);
         let millis =
             u64::try_from(term.as_millis()).map_err(|_| LeaseError::new("the term is too long"))?;
         let ends = Ends::After(millis);
         let number = holder.get().to_string().into_bytes();
-        let read = self.reached.get(self.key.clone());
+        let read = self.reached.get(self.tenant.key.clone());
         let before = match read.map_err(|error| failed(&error))? {
             None => self.take(number.clone(), ends)?,
             held @ Some(_) => held,
@@ -94,7 +130,7 @@ impl<S: Shards + Send + 'static> Lease for OleaphLease<S> {
             Some(_) => {}
         }
         let renewed = Op::Expire {
-            key: self.key.clone(),
+            key: self.tenant.key.clone(),
             ends,
             when: Renew::Always,
         };
@@ -106,7 +142,7 @@ impl<S: Shards + Send + 'static> Lease for OleaphLease<S> {
 
     fn release(&mut self, holder: Holder) -> Result<(), LeaseError> {
         let freed = Op::Take {
-            key: self.key.clone(),
+            key: self.tenant.key.clone(),
         };
         self.if_held(holder, freed).map(drop)
     }
