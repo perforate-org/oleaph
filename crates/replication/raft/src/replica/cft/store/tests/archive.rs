@@ -333,9 +333,10 @@ impl Vault for Busy {
 }
 
 /// How many bases the round after one sends in which `each` MiB were
-/// written to a shard with each chunk of its base, and whether the archive
-/// gives back what lies between that base and the next.
-fn written_to(each: usize) -> (usize, Vec<Verdict>) {
+/// written to a shard with each chunk of its base, whether the archive gives
+/// back what lies between that base and the next, and how many pages the
+/// first round sent.
+fn written_to(each: usize) -> (usize, Vec<Verdict>, usize) {
     SimRuntime::with_seed(17).block_on(async {
         let root = tempfile::tempdir().unwrap();
         let posts = Posts::default();
@@ -353,6 +354,7 @@ fn written_to(each: usize) -> (usize, Vec<Verdict>) {
             each,
         });
         assert_eq!(round(&stores, &busy, 2_000).await, 2);
+        let pages = files(&root.path().join("archive").join("log"));
         drop(busy);
         let next = round(&stores, &archive, 3_000).await;
         let day = 24 * 60 * 60 * 1_000;
@@ -360,7 +362,7 @@ fn written_to(each: usize) -> (usize, Vec<Verdict>) {
         for store in stores {
             store.shutdown().unwrap();
         }
-        (next, checks(&archive, ShardId::FIRST))
+        (next, checks(&archive, ShardId::FIRST), pages)
     })
 }
 
@@ -368,12 +370,21 @@ fn written_to(each: usize) -> (usize, Vec<Verdict>) {
 fn a_shard_written_to_while_its_base_is_sent_loses_nothing() {
     // More in all than it keeps. As the entries outweigh the base, another
     // follows.
-    assert_eq!(written_to(5), (1, vec![Verdict::Sound; 2]));
+    let (next, verdicts, _) = written_to(5);
+    assert_eq!((next, verdicts), (1, vec![Verdict::Sound; 2]));
+}
+
+#[test]
+fn entries_go_beside_a_base_once_they_fill_a_page() {
+    assert_eq!(written_to(0).2, 1, "none came");
+    // Some ten MiB, one with each chunk: a page before the base, one amid
+    // it and one after, not one with each chunk.
+    assert_eq!(written_to(1).2, 3);
 }
 
 #[test]
 fn a_base_that_entries_were_lost_after_calls_for_another() {
-    let (next, verdicts) = written_to(30);
+    let (next, verdicts, _) = written_to(30);
     assert_eq!(next, 1);
     assert!(
         matches!(&*verdicts, [Verdict::Unsound(_), Verdict::Sound]),

@@ -551,9 +551,30 @@ mod tests {
     use oleaph_shard::{NamespaceId, ShardId};
 
     use super::{
-        Archiving, Checks, Duty, Health, KEPT, MUCH, Pace, Reach, TRIMMED, Tally, Those, Trimming,
-        Trims, led_by,
+        Archiving, Checks, Duty, Health, KEPT, Lines, MUCH, Pace, Reach, Round, TRIMMED, Tally,
+        Those, Trimming, Trims, led_by,
     };
+
+    #[tokio::test]
+    async fn a_round_goes_on_until_it_ended() {
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let round = Round {
+            began: SystemTime::UNIX_EPOCH,
+            going: tokio::spawn(async move {
+                ended.await.unwrap();
+                let archive = Archive::new(PathBuf::new());
+                let lines = Lines::new(archive, Duration::ZERO, PathBuf::new());
+                (lines, Ok(Sent::default()))
+            }),
+        };
+        tokio::task::yield_now().await;
+        assert!(round.goes_on());
+        end.send(()).unwrap();
+        while round.goes_on() {
+            tokio::task::yield_now().await;
+        }
+        assert!(round.going.await.unwrap().1.is_ok());
+    }
 
     #[test]
     fn a_round_comes_every_ten_seconds_or_once_much_waits() {
