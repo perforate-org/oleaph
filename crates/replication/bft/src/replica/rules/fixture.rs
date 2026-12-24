@@ -1,8 +1,10 @@
 //! An app the tests of the rules install, and a ledger that has it. One
 //! interpreter serves every test of the process.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use oleaph_consensus::NodeId;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     AppName, Body, Call, Calling, Command, Deadline, Digest, End, Install, Interpret, Interpreted,
@@ -15,6 +17,7 @@ use crate::fixture::{Tick, caller, certificate, committee, ingress, tick, vouche
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Proof};
 use crate::replica::ledger::{Ledger, Settled};
+use crate::replica::rules::apps::Sitting;
 use crate::replica::terms::{Setting, Terms};
 use crate::view::Time;
 
@@ -217,6 +220,15 @@ pub(crate) fn proving() -> Terms {
 pub(crate) fn vouched(ledger: &Ledger, id: u64, proof: Proof) -> Certified {
     let certificate = certificate(ledger, &[1, 2, 3], domain(id), Time::new(1));
     Certified::new(proof, certificate)
+}
+
+/// What `does` makes of the seat of `node`, which hears every other.
+pub(crate) fn seated<T>(node: u64, does: impl FnOnce(Sitting<'_>) -> T) -> T {
+    does(Sitting::new(
+        NodeId::new(node),
+        &committee(),
+        &BTreeSet::new(),
+    ))
 }
 
 /// `command` for `shard`, signed by the tests' client under `nonce`.

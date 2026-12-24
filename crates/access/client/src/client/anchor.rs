@@ -146,6 +146,24 @@ impl Anchor {
     }
 }
 
+/// Why a client resolves a namespace's name to none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unresolved {
+    /// Nothing the client asked names it.
+    #[error("no namespace goes by the name")]
+    Unnamed,
+    /// Only a region meta tells of it, a Byzantine fault tolerant one:
+    /// neither a charter nor the global meta shard vouches for its
+    /// committee.
+    #[error("no charter vouches for the namespace's committee")]
+    Unanchored,
+    /// The global meta shard's members, or the nodes of the region meta,
+    /// did not answer.
+    #[error("no registry that may name it answered")]
+    Unanswered,
+}
+
 /// Following a shard through the successions its members give, each new
 /// committee's once the one before handed on, until a quorum of the newest
 /// committee said that it sits in its epoch. A member that does not
@@ -1007,7 +1025,7 @@ mod tests {
         let delivers = |client: &Client<Members, Now>, home: &[u8]| {
             let to = (NamespaceId::new(5), home);
             let id = oleaph_storage::MessageId::new([1; 20]);
-            let came = client.deliver(to, id, vec![9]).now_or_never();
+            let came = client.deliver(to, &[id].into(), vec![9]).now_or_never();
             assert_eq!(came, Some(None), "these members prove nothing");
             std::mem::take(&mut *client.reach.delivered.lock())
         };

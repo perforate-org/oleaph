@@ -166,6 +166,11 @@ const BEHIND: u64 = 4;
 /// hold what it is given.
 const LAGGING: u64 = 32;
 
+/// How many rounds behind the others a member's blocks are when it seems to
+/// have stopped: what one does alone is not to wait for it. One that is
+/// merely far away or slow for a moment is a few rounds behind.
+const SILENT: u64 = 8;
+
 /// Whether a member keeps up with the rounds the others make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -986,6 +991,14 @@ impl Core {
     #[must_use]
     pub fn holds(&self) -> BTreeMap<NodeId, Round> {
         self.first.last().clone()
+    }
+
+    /// The members that seem to have stopped: those whose last block it took
+    /// in is 8 rounds (`SILENT`) or more before the last of all.
+    #[must_use]
+    pub fn silent(&self) -> BTreeSet<NodeId> {
+        let members = self.config.vouchers.committee().members();
+        self.first.behind(SILENT, members).collect()
     }
 
     /// The blocks of the rounds after `round` it took in, the earliest

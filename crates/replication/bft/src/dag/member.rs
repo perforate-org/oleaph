@@ -38,7 +38,7 @@ use std::time::Duration;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::merkle::Twig;
 use oleaph_shard::{Ceiling, Reading, Shard, Split};
-use oleaph_storage::{Call, Deadline, Fielded, OutcallId, Request};
+use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request};
 use oleaph_wal::Options;
 
 use super::past::trail::Trail;
@@ -57,7 +57,7 @@ use crate::order::{IngressId, Order};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Claim as Shown, Depot, Disallowed, Handler, Helping, Ledger, Letter, Listed, Lookup, Posted,
-    Proof, Settled, Terms, Turn, Unlisted, Written, moment, start,
+    Proof, Settled, Sitting, Terms, Turn, Unbrought, Unlisted, Written, moment, start,
 };
 use crate::view::{Epoch, Time};
 
@@ -515,24 +515,40 @@ impl Member {
         self.ledger.errand(self.vouchers.committee())
     }
 
+    /// What `does` makes of its seat in the committee, as it hears the others.
+    fn at_seat<T>(&self, does: impl FnOnce(Sitting<'_>) -> T) -> T {
+        let silent = self.core.silent();
+        does(Sitting::new(
+            self.node(),
+            self.vouchers.committee(),
+            &silent,
+        ))
+    }
+
     /// The messages of the shard's apps it is to carry to other shards.
     pub(super) fn letters(&self) -> Vec<Letter> {
-        self.ledger.letters(self.node(), self.vouchers.committee())
+        self.at_seat(|sitting| self.ledger.letters(sitting))
     }
 
     /// The handlers of the shard's apps it is to run across shards.
     pub(super) fn handlers(&self) -> Vec<Handler> {
-        self.ledger.handlers(self.node(), self.vouchers.committee())
+        self.at_seat(|sitting| self.ledger.handlers(sitting))
+    }
+
+    /// Which of the messages `ids`, sent to apps of the shard, came to
+    /// something here.
+    pub(super) fn took(&self, ids: &BTreeSet<MessageId>) -> BTreeSet<MessageId> {
+        self.ledger.came_to(ids).map(|(id, _)| id).collect()
     }
 
     /// Whether the shard would take `carried` now, a proof from another.
-    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
+    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
         self.ledger.takes(carried)
     }
 
     /// The requests to the web it is to send for the shard's apps.
     pub(super) fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
-        self.ledger.requests(self.node(), self.vouchers.committee())
+        self.at_seat(|sitting| self.ledger.requests(sitting))
     }
 
     /// Whether it checked the block `id` already ([`Core::knows`]).

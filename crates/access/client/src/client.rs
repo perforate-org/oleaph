@@ -73,6 +73,8 @@ mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
 #[cfg(feature = "bft")]
+pub use self::anchor::Unresolved;
+#[cfg(feature = "bft")]
 mod batch;
 #[cfg(feature = "bft")]
 mod budget;
@@ -312,25 +314,6 @@ impl Known {
     }
 }
 
-/// Why a client resolves a namespace's name to none.
-#[cfg(feature = "bft")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unresolved {
-    /// Nothing the client asked names it.
-    #[error("no namespace goes by the name")]
-    Unnamed,
-    /// Only a region meta tells of it, a Byzantine fault tolerant one:
-    /// neither a charter nor the global meta shard vouches for its
-    /// committee.
-    #[error("no charter vouches for the namespace's committee")]
-    Unanchored,
-    /// The global meta shard's members, or the nodes of the region meta,
-    /// did not answer.
-    #[error("no registry that may name it answered")]
-    Unanswered,
-}
-
 impl<R: Reach, T: Time> Client<R, T> {
     /// A client that first asks `entry` where the shards are; until it
     /// learns, it knows the default namespace as a new cluster holds it.
@@ -438,9 +421,10 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// Has the Byzantine fault tolerant shard of `namespace` that holds
-    /// `home` take the message `message` for it, which an app of another
-    /// shard sent as `proof` shows: the proof of what the message came to,
-    /// for that shard to take, or `None` when it is to be brought again. The
+    /// `home` take the messages `messages` for it, which apps of another
+    /// shard sent as `proof` shows: the proof of what they came to, for that
+    /// shard to take, or `None` when they are to be brought again. It may
+    /// show some of them alone: the others are to be brought again. The
     /// keys may have moved: when it does not come, the client finds the
     /// shards of `namespace` in the global meta shard again, and has the one
     /// that holds them now take it.
@@ -448,14 +432,14 @@ impl<R: Reach, T: Time> Client<R, T> {
     pub async fn deliver(
         &self,
         (namespace, home): (NamespaceId, &[u8]),
-        message: MessageId,
+        messages: &BTreeSet<MessageId>,
         proof: Vec<u8>,
     ) -> Option<Certified> {
         let mut located = self.locate(namespace, home);
         loop {
             let came = match located {
                 Some(shard) => {
-                    let deliver = Call::Deliver(message, proof.clone());
+                    let deliver = Call::Deliver(messages.clone(), proof.clone());
                     self.call(shard, deliver).await
                 }
                 None => None,
@@ -1254,8 +1238,9 @@ impl<R: Reach, T: Time> Client<R, T> {
             let standing = vouched.txn(*id).ok()?;
             let stage = standing.map(|standing| standing.stage());
             Some(progress.is_reached_at(stage))
-        } else if let Call::Deliver(id, _) = call {
-            Some(vouched.taken(*id).ok()?.is_some())
+        } else if let Call::Deliver(ids, _) = call {
+            let came = |id: &MessageId| matches!(vouched.taken(*id), Ok(Some(_)));
+            Some(ids.iter().any(came))
         } else {
             None
         };
