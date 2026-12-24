@@ -13,7 +13,9 @@ use oleaph_graph::Vgp;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled};
+use oleaph_storage::{
+    Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled, Version,
+};
 
 use crate::remote::{Call, Judging, Placed, Reply};
 
@@ -101,6 +103,12 @@ pub trait Shards: Sync {
         _node: NodeId,
         _call: Call,
     ) -> impl Future<Output = Option<Reply>> + Send {
+        async { None }
+    }
+
+    /// The shard `shard` and the newest version of it that the replica beside
+    /// this client applied, as it says: `None` when there is none beside it.
+    fn applied(&self, _shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
         async { None }
     }
 
@@ -211,6 +219,10 @@ impl<S: Shards + Send> Shards for Arc<S> {
         call: Call,
     ) -> impl Future<Output = Option<Reply>> + Send {
         S::call_on(self, shard, node, call)
+    }
+
+    fn applied(&self, shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
+        S::applied(self, shard)
     }
 
     fn finished(&self, write: &Witnesses, end: Ended) {

@@ -1311,10 +1311,19 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, &key)?;
-            let (held, at) = self.begin(shard).await?;
-            let query = Query::new(at, self.shards.now(), call.clone())
-                .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
-            let reply = self.call(held.id(), Call::Query(Box::new(query))).await?;
+            // The committee vouches for a state a little later than its
+            // members apply it. A replica beside the client tells of the
+            // newest at once, and the members agree on what it is.
+            let told = match self.shards.applied(shard).await {
+                Some(newest) => self.replied(&newest, call).await.ok(),
+                None => None,
+            };
+            let reply = if let Some(reply) = told {
+                reply
+            } else {
+                let begun = self.begin(shard).await?;
+                self.replied(&begun, call).await?
+            };
             let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
                 return Ok(replied);
             } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
@@ -1332,6 +1341,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// What the members of the shard `held` agree that `call` of an app, which
+    /// only reads, comes to as of version `at`.
+    async fn replied(
+        self,
+        (held, at): &(Shard, Version),
+        call: &oleaph_storage::Call,
+    ) -> Result<Reply, Error> {
+        let query = Query::new(*at, self.shards.now(), call.clone())
+            .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
+        self.call(held.id(), Call::Query(Box::new(query))).await
     }
 
     /// How `app`, as the shards of `namespace` installed it, meets the
