@@ -74,7 +74,7 @@ fn a_node_pledges_each_key_once_and_a_seat_redeems_it() {
     assert_eq!(meta.make(&next), meta.applied(3));
     assert_eq!(pledged(&meta, 21), None, "redeemed");
     assert_eq!(pledged(&meta, 22), public(92), "the one after");
-    assert_eq!(pledged(&meta, 12), public(12), "seated before");
+    assert_eq!(pledged(&meta, 12), None, "seated under it, as before");
     assert_eq!(
         meta.make(&pledging(21, &key(21), &key(21), domain)),
         refused(&Refusal::Pledged(NodeId::new(21))),

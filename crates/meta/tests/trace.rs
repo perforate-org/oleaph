@@ -70,7 +70,8 @@ use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{End, KvState, Outcome, Span, Version};
 
 use self::fixture::{
-    Operator, attested, change, heirs, key, keys, listed, pledging, settle, signed, voted, voting,
+    Operator, attested, change, heirs, key, listing, numbered, pledging, settle, signed, voted,
+    voting,
 };
 
 #[path = "global/fixture.rs"]
@@ -1039,16 +1040,16 @@ impl Replay {
         let believed = replica.terms().believes(ShardId::META).unwrap().clone();
         // The committee the follower believes of s0 attests s0's state.
         let attesters: Vec<u64> = believed.committee().members().map(NodeId::get).collect();
-        let listed = listed(
+        let listed = listing(
             &self.at[usize::try_from(v).unwrap()],
             ShardId::new(s),
-            &attesters,
+            voting(believed.committee(), &attesters),
             believed.domain(),
         );
         self.view += 1;
-        let listing = listed.order().unwrap().encode();
+        let order = listed.order().unwrap().encode();
         let settled = replica
-            .advance(Time::ZERO, [listing.as_slice()], &first)
+            .advance(Time::ZERO, [order.as_slice()], &first)
             .unwrap();
         let [Settled::Listed(version, born)] = settled.as_slice() else {
             panic!(
@@ -1280,9 +1281,10 @@ impl Replay {
     }
 }
 
-/// The `nth` key node `node` pledges, from 1.
+/// The `nth` key node `node` pledges, from 1: none that a charter seats it
+/// under, and none that it votes with in a shard split from another.
 fn pledged(node: u64, nth: u64) -> SigningKey {
-    keys(node).nth(usize::try_from(nth - 1).unwrap()).unwrap()
+    numbered(node, u8::try_from(nth * 4).unwrap())
 }
 
 /// The model's names of the members of the committee of `vouchers`.

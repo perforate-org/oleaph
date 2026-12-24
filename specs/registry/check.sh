@@ -75,9 +75,9 @@ if runs replay; then
   record_traces "$spec" n4f1
   # Random runs seldom split shard 1 twice before it follows: a run that
   # does hands two new shards on in one step, the second split off the
-  # span the first left. It breaks the invariant below; finding one takes
-  # seconds.
-  quint run "${backend[@]}" --main n4f1 --mbt --max-samples 100000 --max-steps "$trace_steps" \
+  # span the first left. It breaks the invariant below; steps that only
+  # charter and split find one in seconds.
+  quint run "${backend[@]}" --main n4f1 --step parting --mbt --max-samples 100000 --max-steps "$trace_steps" \
     --invariant 'held.keys().size() < 3' \
     --out-itf "$replayed/n4f1-parted.itf.json" "$spec" > /dev/null 2>&1 || true
   if [ ! -f "$replayed/n4f1-parted.itf.json" ]; then

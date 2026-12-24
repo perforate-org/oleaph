@@ -32,7 +32,7 @@ use oleaph_storage::{End, Span};
 use proptest::prelude::*;
 
 use self::fixture::{
-    Operator, certificate, change, committee, heirs, key, pledging, settle, signed, voting,
+    Operator, attested, change, committee, heirs, key, pledging, settle, signed, voting,
 };
 
 #[path = "global/conveying.rs"]
@@ -340,7 +340,11 @@ fn ledger_at(height: u64) -> Said {
 /// The ledger of `shard` at `height`, to anchor, which `signers` say in
 /// `domain` that they applied.
 fn anchoring(shard: u64, height: u64, domain: Domain, signers: &[u64]) -> Mutation {
-    let certificate = certificate(ledger_at(height), signers, domain);
+    let certificate = attested(
+        ledger_at(height),
+        voting(&committee(signers), signers),
+        domain,
+    );
     Mutation::Anchor(AnchorCertificate::new(ShardId::new(shard), certificate))
 }
 
@@ -1743,10 +1747,10 @@ fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
 /// Proofs of what the registry in `meta` lists for shard `here`, which
 /// nodes 1 and 2 attest in the meta shard's domain.
 fn listed(meta: &Meta, here: u64) -> Listed {
-    fixture::listed(
+    fixture::listing(
         &meta.ledger,
         ShardId::new(here),
-        &[1, 2, 3],
+        voting(&committee(&[1, 2, 3]), &[1, 2, 3]),
         self::meta().domain(),
     )
 }

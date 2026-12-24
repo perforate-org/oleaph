@@ -683,9 +683,7 @@ impl Registry {
                 }
                 Self::arrive(kv, before, committee)?;
                 let batch = WriteBatch::new().put(shard_key(*shard), standing.to_bytes());
-                seats(committee)
-                    .filter(|seat| before.key(seat.node()) != Some(seat.key()))
-                    .try_fold(batch, |batch, seat| Self::redeem(kv, batch, &seat))
+                seats(committee).try_fold(batch, |batch, seat| Self::redeem(kv, batch, &seat))
             }
             Mutation::Operator(certificate) => self.admit(kv, certificate),
             Mutation::Node(certificate) => self.vouch(kv, certificate),

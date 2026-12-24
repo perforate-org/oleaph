@@ -24,16 +24,19 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 /// The key of `node`, seeded by its id: the one it is enrolled under, and
 /// the first it votes with.
 pub(crate) fn key(node: u64) -> SigningKey {
-    keys(node).next().unwrap()
+    numbered(node, 0)
 }
 
 /// The keys `node` votes with, one after another.
 pub(crate) fn keys(node: u64) -> impl Iterator<Item = SigningKey> {
-    (0..=u8::MAX).map(move |nth| {
-        let mut seed = [u8::try_from(node).unwrap(); 32];
-        seed[0] ^= nth;
-        SigningKey::from_seed(Algorithm::MlDsa65, seed).repeatable()
-    })
+    (0..=u8::MAX).map(move |nth| numbered(node, nth))
+}
+
+/// The `nth` of the [`keys`] of `node`, from 0.
+pub(crate) fn numbered(node: u64, nth: u8) -> SigningKey {
+    let mut seed = [u8::try_from(node).unwrap(); 32];
+    seed[0] ^= nth;
+    SigningKey::from_seed(Algorithm::MlDsa65, seed).repeatable()
 }
 
 /// The members of `committee` under the keys they vote with after those:
@@ -198,17 +201,8 @@ pub(crate) fn settle(
     settled.pop().unwrap()
 }
 
-/// The headers of `attesters`, each of a block that says in `domain`
-/// that its author applied `applied`.
-pub(crate) fn certificate(
-    applied: Applied,
-    attesters: &[u64],
-    domain: Domain,
-) -> HeaderCertificate {
-    attested(applied, voting(&committee(attesters), attesters), domain)
-}
-
-/// As [`certificate`], of the members `attesters` that vote with those keys.
+/// The headers of `attesters`, who vote with those keys, each of a block
+/// that says in `domain` that its author applied `applied`.
 pub(crate) fn attested(
     applied: Applied,
     attesters: BTreeMap<NodeId, SigningKey>,
@@ -229,9 +223,14 @@ pub(crate) fn attested(
 
 /// Proofs of what the meta shard's ledger `meta` lists for shard `here`,
 /// which `attesters` say they applied, in `domain`.
-pub(crate) fn listed(meta: &Ledger, here: ShardId, attesters: &[u64], domain: Domain) -> Listed {
+pub(crate) fn listing(
+    meta: &Ledger,
+    here: ShardId,
+    attesters: BTreeMap<NodeId, SigningKey>,
+    domain: Domain,
+) -> Listed {
     let applied = Applied::new(meta.height(), meta.attested());
-    let certificate = certificate(applied, attesters, domain);
+    let certificate = attested(applied, attesters, domain);
     let proofs = Listings::new()
         .spans(here)
         .iter()

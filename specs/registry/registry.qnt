@@ -570,13 +570,24 @@ module registry {
 
   pure val Correct: Set[str] = Principals.filter(p => not(faulty(p)))
 
-  action step = any {
+  action step = among(Mutations)
+
+  /// Steps that charter shards and split them, and nothing else: those of
+  /// a run that hands two new shards on at once, which `step` seldom finds.
+  action parting = among(Mutations.filter(m => match m {
+    | Charter(_) => true
+    | Split(_) => true
+    | _ => false
+  }))
+
+  /// A step that consents to one of `mutations`, records one, or follows.
+  action among(mutations: Set[Mutation]): bool = any {
     nondet ps = Correct.powerset().oneOf()
-    nondet m = Mutations.oneOf()
+    nondet m = mutations.oneOf()
     consent(ps, m),
     // Mostly what someone consented to: anything else needs a quorum of
     // faulty signers, which the state machine refuses.
-    nondet m = (if (consented == Set()) Mutations else consented.map(c => c._2)).oneOf()
+    nondet m = (if (consented == Set()) mutations else consented.map(c => c._2)).oneOf()
     // Everyone who may sign it: who consented varies, and a subset of
     // every size would cost the simulation most of its speed.
     val signers = Principals.filter(p => faulty(p) or consented.contains((p, m)))
