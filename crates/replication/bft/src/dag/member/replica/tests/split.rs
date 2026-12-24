@@ -43,6 +43,26 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
     let known = cluster.replica(1).reshape(Reshaping::Split(known));
     let refused = cluster.finish(known).unwrap_err().to_string();
     assert!(refused.contains("keep an old key"), "{refused}");
+    // Nor on to one under a key it did not post for that.
+    let theirs = division(&cluster, b"m").heirs().clone();
+    let named = theirs.members().map(|node| {
+        let posted = theirs.key(node).unwrap().clone();
+        let other = (node == NodeId::new(2)).then(|| caller().verifying_key());
+        (node, other.unwrap_or(posted))
+    });
+    let heirs = Committee::new(named.collect()).unwrap();
+    let other = Division::new(shard().id(), shard().epoch(), b"m", heirs);
+    let endorsed = |of| {
+        cluster
+            .replica(1)
+            .inner
+            .lock()
+            .member
+            .consent()
+            .reshape(&of)
+    };
+    let unposted = Err(Rejection::Unposted(NodeId::new(2)));
+    assert_eq!(endorsed(Reshaping::Split(other)), unposted);
     for node in [1, 2] {
         divide(&cluster, node, &split);
     }

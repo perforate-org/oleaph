@@ -74,6 +74,26 @@ fn a_member_that_lost_its_key_votes_again_once_the_committee_seats_it_under_anot
 }
 
 #[test]
+fn a_replica_posts_the_key_it_votes_with_next_once() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    let renew = |tenure| -> Waited<'_> {
+        Box::pin(async move {
+            let posted = replica.renew(tenure).await;
+            posted.map(|()| Settled::Endorsed)
+        })
+    };
+    assert!(poll(&mut renew(Tenure::Next)).is_none(), "it is on its way");
+    cluster.posted(Tenure::Next);
+    assert!(
+        poll(&mut renew(Tenure::Next)).is_some(),
+        "a height holds it"
+    );
+    let heir = Tenure::Heir(shard().epoch());
+    assert!(poll(&mut renew(heir)).is_none(), "that is another");
+}
+
+#[test]
 fn a_replica_tells_how_long_its_epoch_lasts() {
     let cluster = Cluster::new();
     let age = |node| cluster.replica(node).course().age();

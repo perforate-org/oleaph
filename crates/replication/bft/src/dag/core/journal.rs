@@ -147,10 +147,9 @@ impl Kept {
     /// before it wrote that down.
     #[must_use]
     pub fn reaching(mut self, base: Base) -> Self {
-        let own = self.base.as_ref().map(Base::height);
-        if own < Some(base.height()) {
-            self.base = Some(base);
-        }
+        let own = self.base.take();
+        let own = own.filter(|own| own.height() >= base.height());
+        self.base = Some(own.unwrap_or(base));
         self
     }
 

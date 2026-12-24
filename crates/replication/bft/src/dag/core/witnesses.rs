@@ -142,7 +142,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::Digest;
 
-    use super::Witnesses;
+    use super::{Certificate, Witnesses, Words};
     use crate::checkpoint::Height;
     use crate::dag::{
         Applied, Attested, Block, BlockHeader, Claims, Origin, Payload, Round, Weight,
@@ -258,6 +258,17 @@ mod tests {
         let last = note(&mut witnesses, &block(4, 3, applied(10), applied(9)));
         let higher = Some((applied(10), vec![up[0], up[1], last]));
         assert_eq!(witnesses.ripe(Weight::Quorum), higher, "what stayed counts");
+    }
+
+    #[test]
+    fn the_committees_words_are_told_apart_by_the_ledgers_they_are_of() {
+        let word = |height| Certificate::of(applied(height), []);
+        let mut words = Words::new(Some(word(10)), Some(word(9)));
+        assert_eq!(words.applied(), [Some(applied(10)), Some(applied(9))]);
+        // Of the one it learns nothing of, it keeps the last.
+        words.learn(&Words::new(None, Some(word(10))));
+        assert_eq!(words.applied(), [Some(applied(10)); 2]);
+        assert_eq!(Words::default().applied(), [None; 2]);
     }
 
     #[test]
