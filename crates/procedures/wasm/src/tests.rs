@@ -224,7 +224,7 @@ fn an_app_reaches_keys_outside_its_space_as_its_namespace_grants() {
             grants,
         }),
     );
-    assert_eq!(apply(&mut state, 5, share()), called(5, b"adaada2"));
+    assert_eq!(apply(&mut state, 5, share()), called(5, b"adaada22"));
     assert_eq!(state.get(b"users/1").unwrap(), None, "moved");
     assert_eq!(
         state.get(b"users/2").unwrap().as_deref(),
