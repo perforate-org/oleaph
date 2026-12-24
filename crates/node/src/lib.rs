@@ -371,7 +371,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut reaps = tokio::time::interval(reap::EVERY);
     let mut sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
-        anchors.give(client(&store, &quic)),
+        // A message or an answer may be handled across shards.
+        transacting(&store, &quic, &anchors)?,
     );
     let waking = outcall::wake::Waking::default();
     let mut archives = tokio::time::interval(archive::EVERY);
