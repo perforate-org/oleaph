@@ -111,13 +111,15 @@ impl Facts {
     }
 
     /// Another vertex, which carries `labels`, ascending, and keeps `record`
-    /// beside it; `None` when there are too many.
+    /// beside it, for whoever holds `held`; `None` when there are too many.
     pub(super) fn add_vertex(
         &mut self,
         labels: Vec<NodeLabel>,
         record: Record,
+        held: impl Iterator<Item = GlobalVertexId>,
     ) -> Option<GlobalVertexId> {
-        let vertex = self.changed.add_vertex()?;
+        let near = held.filter(|vertex| !is_new(*vertex)).collect();
+        let vertex = self.changed.add_vertex(near)?;
         let _before = (
             self.labels.insert(vertex, labels),
             self.records.insert(Owner::Node(vertex), record),

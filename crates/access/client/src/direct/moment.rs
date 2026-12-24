@@ -4,6 +4,7 @@ use lara_graph::NodeLabel;
 use oleaph_gql::{Carried, Fragment, Graph, Parted, RecordOf};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
+use oleaph_storage::Deadline;
 
 use super::Snapshot;
 use crate::shards::{Error, Shards};
@@ -17,6 +18,12 @@ impl<'shards, S: Shards> Moment<'shards, S> {
     #[must_use]
     pub fn now(shards: &'shards S, namespace: NamespaceId) -> Self {
         Self(Snapshot::now(shards, namespace))
+    }
+
+    /// The graph of `namespace` on `shards` as it was at `moment`.
+    #[must_use]
+    pub const fn at(shards: &'shards S, namespace: NamespaceId, moment: Deadline) -> Self {
+        Self(Snapshot::at(shards, namespace, moment))
     }
 }
 

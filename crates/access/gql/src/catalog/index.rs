@@ -464,12 +464,14 @@ impl Indexes {
 #[cfg(test)]
 mod tests {
     use lara_graph::NodeLabel;
+    use leaph_gql::Value;
     use oleaph_codec::{DecodeError, Reader};
-    use oleaph_data::PropertyId;
+    use oleaph_data::{PropertyId, Record, index_mark_key};
+    use oleaph_graph::Vgp;
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{IndexId, Indexes, Mark, Name, Phase, Sharing, Unindexed};
+    use super::{IndexId, Indexes, Mark, Name, Phase, Seen, Sharing, Unindexed};
 
     const OF: (NodeLabel, PropertyId) = (NodeLabel::new(0x8000), PropertyId::new(0x8001));
 
@@ -534,6 +536,28 @@ mod tests {
         assert_ne!(other, id, "a number is given once");
         assert_eq!(again.named(&name("i")).unwrap().0, other);
         assert_eq!([id, other].map(|id| id.to_string()), ["0", "1"]);
+    }
+
+    #[test]
+    fn the_mark_of_a_partition_is_beside_its_vertices() {
+        let keys = [0, 7].map(|partition| Mark::key(Vgp::new(partition)));
+        assert_eq!(keys, [0, 7].map(index_mark_key));
+    }
+
+    #[test]
+    fn a_vertex_that_is_new_to_an_index_gains_its_place_there() {
+        let (id, [building, .., gone, last]) = life();
+        let value = Value::Int64(5).to_binary_bytes().unwrap();
+        let record = Record::of([(OF.1, value)]).unwrap();
+        let labels = [OF.0];
+        let seen: Seen<'_> = (&labels, &record);
+        let place = building.place(id, seen).unwrap().unwrap();
+        let upkeep = |by: &Indexes| by.upkeep(None, Some(seen)).unwrap();
+        assert_eq!(upkeep(&building).gained, [place]);
+        assert!(upkeep(&gone).is_empty());
+        let elsewhere = building.place(id, (&[], &record));
+        assert_eq!(elsewhere.unwrap(), None, "without the label");
+        assert_eq!(last.place(id, seen).unwrap(), None);
     }
 
     /// The rules of `specs/indexes`, with another index that comes later.

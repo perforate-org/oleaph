@@ -389,8 +389,13 @@ impl<'run, G: Graph> Run<'run, G> {
         let values = self
             .known
             .settle(|sight| {
-                let of = |row| keys.iter().map(|(key, _)| sight.eval(key, row)).collect();
-                rows.iter().map(of).collect::<Result<Vec<Vec<_>>, _>>()
+                let of = |row| -> Result<Vec<_>, Fault> {
+                    let keys = keys.iter().map(|(key, _)| sight.eval(key, row));
+                    let keys: Vec<_> = keys.collect::<Result<_, _>>()?;
+                    function::known(&keys)?;
+                    Ok(keys)
+                };
+                rows.iter().map(of).collect::<Result<Vec<_>, _>>()
             })
             .await?;
         let orders: Vec<_> = keys.iter().map(|(_, order)| *order).collect();

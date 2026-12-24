@@ -9,6 +9,7 @@ mod catalogs;
 mod indexing;
 mod queries;
 mod sent;
+mod statement;
 mod unanswered;
 
 pub use catalogs::{Catalogs, Error};
@@ -18,4 +19,5 @@ pub use oleaph_gql::{
     Answer, BadName, Catalog, Fault, Name, Named, Refused, Unfit, Unindexed, Unnamed, Value,
 };
 pub use queries::{Known, Queries};
+pub use statement::{Hop, Statement, Way};
 pub use unanswered::{Broken, Unanswered};

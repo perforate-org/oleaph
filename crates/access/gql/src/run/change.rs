@@ -159,7 +159,7 @@ async fn add_nodes<G: Graph>(
         .await?;
     for (row, record) in rows.iter_mut().zip(records) {
         let labels = labels.iter().copied().collect();
-        let vertex = known.facts_mut().add_vertex(labels, record);
+        let vertex = known.facts_mut().add_vertex(labels, record, row.nodes());
         let vertex = vertex.ok_or(Broken::TooMany)?;
         row.put(slot, Element::Node(vertex).into_value());
     }

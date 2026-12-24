@@ -15,6 +15,7 @@ use oleaph_gql::{
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
+use oleaph_storage::Deadline;
 
 use crate::catalogs::{self, Catalogs};
 use crate::indexing::Indexing;
@@ -146,6 +147,26 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         self.look(namespace, &Parsed::of(text)?, parameters).await
     }
 
+    /// As [`Self::read`], of `namespace` as it was at `moment`: each query of
+    /// one moment sees the same, whatever changes meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`], and with
+    /// [`Error::Unsettled`](oleaph_client::Error::Unsettled) when a shard
+    /// no longer knows the moment.
+    pub async fn read_at(
+        &self,
+        (namespace, moment): (NamespaceId, Deadline),
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let parsed = Parsed::of(text)?;
+        let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
+        let graph = Moment::at(self.shards, namespace, moment);
+        self.run((namespace, graph), &query, &catalog).await
+    }
+
     /// Makes `changes` to the indexes of `namespace`, one after another.
     async fn index(
         &self,
@@ -167,30 +188,41 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parsed: &Parsed,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
+        let (query, catalog) = self.query(namespace, parsed, parameters).await?;
+        let now = || (namespace, Moment::now(self.shards, namespace));
+        for _ in 1..TRIES {
+            match self.run(now(), &query, &catalog).await {
+                Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))) => {}
+                answered => return answered,
+            }
+        }
+        self.run(now(), &query, &catalog).await
+    }
+
+    /// `parsed` by the names of `namespace`, and the names.
+    async fn query(
+        &self,
+        namespace: NamespaceId,
+        parsed: &Parsed,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<(Query, Arc<Catalog>), Unanswered> {
         let mut catalog = self.known.get(namespace);
         let mut query = Query::new(parsed, &catalog, parameters)?;
         if !query.unknown().is_empty() {
             catalog = self.catalog(namespace).await?;
             query = Query::new(parsed, &catalog, parameters)?;
         }
-        for _ in 1..TRIES {
-            match self.run(namespace, &query, &catalog).await {
-                Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))) => {}
-                answered => return answered,
-            }
-        }
-        self.run(namespace, &query, &catalog).await
+        Ok((query, catalog))
     }
 
-    /// The answer of `namespace` to `query` as it is now, by the names in
+    /// The answer of `graph`, that of `namespace`, to `query`, by the names in
     /// `catalog` or a newer one.
     async fn run(
         &self,
-        namespace: NamespaceId,
+        (namespace, graph): (NamespaceId, Moment<'_, S>),
         query: &Query,
         catalog: &Catalog,
     ) -> Result<Answer, Unanswered> {
-        let graph = Moment::now(self.shards, namespace);
         let mut found = query.spread(&graph).await?;
         match found.answer(catalog).await? {
             Answered::Named(answer) => Ok(answer),

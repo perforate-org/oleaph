@@ -293,6 +293,13 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "MATCH (n:Admin) RETURN n.age",
         "1",
     ),
+    (
+        "INSERT (n:Robot {model: 1}) LET id = ELEMENT_ID(n) \
+         RETURN id IS NULL AS no, CARDINALITY(COLLECT_LIST(id)) AS ids",
+        "false, 1",
+        "MATCH (n:Robot) RETURN n.model",
+        "1",
+    ),
     // One statement after another.
     (
         "INSERT (n:Robot {model: 1}) RETURN n NEXT SET n.model = n.model + 1 RETURN n.model AS m",
@@ -364,7 +371,19 @@ const FAILING: &[(&str, &str)] = &[
         "an edge wants a node at each end",
     ),
     (
-        "INSERT (n:Robot) RETURN ELEMENT_ID(n) AS id",
+        "INSERT (n:Robot) RETURN ELEMENT_ID(n) + 1 AS id",
+        "a new node has no id before its query is over",
+    ),
+    (
+        "INSERT (n:Robot) RETURN ELEMENT_ID(n) = 1 AS is",
+        "a new node has no id before its query is over",
+    ),
+    (
+        "INSERT (n:Robot) RETURN n.model ORDER BY ELEMENT_ID(n)",
+        "a new node has no id before its query is over",
+    ),
+    (
+        "INSERT (n:Robot) RETURN MIN(ELEMENT_ID(n)) AS id",
         "a new node has no id before its query is over",
     ),
     (

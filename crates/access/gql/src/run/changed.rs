@@ -130,6 +130,9 @@ pub struct Added {
     pub labels: Vec<NodeLabel>,
     /// What it keeps beside it.
     pub record: Record,
+    /// The vertices that the query held as it added it: near them is a good
+    /// place for it, if no edge says a better one.
+    pub near: Vec<GlobalVertexId>,
 }
 
 /// A vertex that a query writes something else for.
@@ -199,6 +202,8 @@ impl<T: PartialEq> Shift<T> {
 pub(super) struct Changed {
     /// How many vertices were added, those that are gone again included.
     added: usize,
+    /// The vertices that a new one was added beside, if any.
+    near: BTreeMap<GlobalVertexId, Vec<GlobalVertexId>>,
     /// What the labels of a vertex were, if they were written.
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
     /// What the properties of a vertex or an edge were, if they were
@@ -226,10 +231,13 @@ impl Default for Unlike {
 }
 
 impl Changed {
-    /// Another vertex, if there may be one more.
-    pub(super) fn add_vertex(&mut self) -> Option<GlobalVertexId> {
+    /// Another vertex, added beside `near`, if there may be one more.
+    pub(super) fn add_vertex(&mut self, near: Vec<GlobalVertexId>) -> Option<GlobalVertexId> {
         let vertex = new_vertex(self.added)?;
         self.added = self.added.saturating_add(1);
+        if !near.is_empty() {
+            let _none = self.near.insert(vertex, near);
+        }
         Some(vertex)
     }
 
@@ -340,6 +348,7 @@ impl Changed {
                 vertex,
                 labels: labels(vertex)?.to_vec(),
                 record: record(Owner::Node(vertex))?.clone(),
+                near: self.near.get(&vertex).cloned().unwrap_or_default(),
             })
         });
         let written = self.written_vertices().into_iter();
@@ -475,11 +484,14 @@ fn ascending(labels: &[NodeLabel]) -> Vec<NodeLabel> {
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::EdgeLabel;
-    use oleaph_data::Record;
-    use oleaph_graph::Ends;
+    use lara_graph::{EdgeLabel, NodeId, NodeLabel};
+    use leaph_gql::Value;
+    use oleaph_data::{PropertyId, Record};
+    use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
     use super::{Added, Changes, Linked, Revised, Rewritten, Shift, Unlinked, new_vertex};
+    use crate::catalog::index::{Indexes, Sharing};
+    use crate::run::fault::Fault;
     use crate::run::graph::RecordOf;
 
     #[test]
@@ -492,6 +504,7 @@ mod tests {
             vertex,
             labels: Vec::new(),
             record: Record::default(),
+            near: Vec::new(),
         };
         let rewritten = Rewritten {
             vertex,
@@ -538,5 +551,33 @@ mod tests {
         for changes in some {
             assert!(!changes.is_empty(), "{changes:?}");
         }
+    }
+    #[test]
+    fn what_marks_partitions_and_what_fills_an_index_says_so() {
+        let (label, property) = (NodeLabel::new(0x8000), PropertyId::new(0x8000));
+        let name = "i".parse().unwrap();
+        let made = Indexes::default().with(&name, (label, property), Sharing::One);
+        let (indexes, id) = made.unwrap();
+        let partitions = [1, 2].map(Vgp::new);
+        let vertices = partitions.map(|vgp| GlobalVertexId::new(vgp, NodeId::new(0)));
+        let marking = Changes::marking(indexes.mark(), partitions);
+        assert!(!marking.is_empty());
+        assert_eq!(marking.mark, indexes.mark());
+        assert_ne!(marking.mark, Changes::default().mark);
+
+        let place = |value| {
+            let value = Value::Int64(value).to_binary_bytes().unwrap();
+            let record = Record::of([(property, value)]).unwrap();
+            indexes.place(id, (&[label], &record)).unwrap().unwrap()
+        };
+        let [one, other] = vertices;
+        let filling = Changes::filling(&indexes, [(one, place(1)), (other, place(2))]);
+        let filling = filling.unwrap();
+        let moved = filling.moved.iter().map(|moved| moved.vertex);
+        assert_eq!(moved.collect::<Vec<_>>(), vertices);
+        assert_eq!(filling.mark, indexes.mark());
+        assert_eq!(filling.marked, partitions);
+        let twice = Changes::filling(&indexes, [(one, place(1)), (other, place(1))]);
+        assert_eq!(twice, Err(Fault::Taken));
     }
 }
