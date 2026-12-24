@@ -33,6 +33,11 @@ impl<'run, G: Graph> Known<'run, G> {
         &self.facts
     }
 
+    /// What is known, without where it is from.
+    pub(super) fn into_facts(self) -> Facts {
+        self.facts
+    }
+
     /// What is known, to change it.
     pub(super) const fn facts_mut(&mut self) -> &mut Facts {
         &mut self.facts

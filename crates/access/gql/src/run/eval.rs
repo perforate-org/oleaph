@@ -12,7 +12,7 @@ use oleaph_graph::GlobalVertexId;
 use super::facts::{Facts, Want};
 use super::fault::Fault;
 use super::function;
-use crate::plan::expr::{Expr, Labels, Property};
+use crate::plan::expr::{Expr, Function, Labels, Property};
 use crate::row::Row;
 use crate::row::element::{Edge, Element, Owner};
 
@@ -56,11 +56,17 @@ impl<'f> Sight<'f> {
     /// The vertex whose id is `id`, if there is one; none while that is not
     /// known.
     pub(super) fn vertex(&self, id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
-        let vertex = function::vertex(id)?;
+        let vertex = function::vertex(id)?.map(|id| self.facts.vertex(id));
         Ok(vertex.filter(|vertex| {
             let has = self.or_miss(self.facts.has(*vertex), Want::Vertex(*vertex));
             has.unwrap_or_default()
         }))
+    }
+
+    /// The id of `vertex`, which stands for itself while it has none.
+    pub(crate) fn id(&self, vertex: GlobalVertexId) -> Value {
+        let id = self.facts.id(vertex).map(|id| Value::Uint64(id.to_bits()));
+        id.unwrap_or_else(|| Element::Id(vertex).into_value())
     }
 
     /// What is known.
@@ -135,7 +141,14 @@ impl<'f> Sight<'f> {
             Expr::Or(either) => self.either(either, scalar::eval_or_expr, row),
             Expr::Apply(function, arguments) => {
                 let arguments = arguments.iter().map(|argument| self.eval(argument, row));
-                function::apply(*function, arguments.collect::<Result<_, _>>()?)
+                let value = function::apply(*function, arguments.collect::<Result<_, _>>()?)?;
+                Ok(match (function, Element::of(&value)) {
+                    (Function::ElementId, Some(Element::Id(vertex))) => self.id(*vertex),
+                    (Function::VertexOf, Some(Element::Node(id))) => {
+                        Element::Node(self.facts.vertex(*id)).into_value()
+                    }
+                    _ => value,
+                })
             }
             Expr::Cast(of, target) => function::cast(self.eval(of, row)?, target),
             Expr::Case(cases, otherwise) => {

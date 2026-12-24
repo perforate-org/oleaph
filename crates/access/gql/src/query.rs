@@ -64,7 +64,7 @@ impl Query {
     pub async fn spread<'q, G: Parted>(
         &'q self,
         graph: &'q G,
-    ) -> Result<Found<'q, G>, Broken<G::Error>> {
+    ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         let plan = &self.lowered.plan;
         let mut run = Run::new(graph);
         let rows = Spread::new(graph, &self.asked)
@@ -90,23 +90,26 @@ impl Query {
     pub async fn run<'q, G: Graph>(
         &'q self,
         graph: &'q G,
-    ) -> Result<Found<'q, G>, Broken<G::Error>> {
+    ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         Found::of(&self.lowered.plan, Run::new(graph)).await
     }
 }
 
 /// What a query found: rows that still hold vertices and edges.
 #[derive(Debug)]
-pub struct Found<'q, G> {
-    run: Run<'q, G>,
+pub struct Found<'q, 'run, G> {
+    run: Run<'run, G>,
     columns: &'q [(String, Slot)],
     rows: Vec<Row>,
 }
 
-impl<'q, G: Graph> Found<'q, G> {
+impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
     /// What `plan` finds in the graph as `run` knows it, all of which is read
     /// from here.
-    pub(crate) async fn of(plan: &'q Plan, mut run: Run<'q, G>) -> Result<Self, Broken<G::Error>> {
+    pub(crate) async fn of(
+        plan: &'q Plan,
+        mut run: Run<'run, G>,
+    ) -> Result<Self, Broken<G::Error>> {
         let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
         Ok(Self {
             run,
@@ -129,7 +132,7 @@ impl<'q, G: Graph> Found<'q, G> {
     }
 
     /// The graph as it is known now.
-    pub(crate) fn into_run(self) -> Run<'q, G> {
+    pub(crate) fn into_run(self) -> Run<'run, G> {
         self.run
     }
 

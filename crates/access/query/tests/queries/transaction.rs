@@ -1,0 +1,167 @@
+//! Transactions whose queries are asked one by one.
+
+use std::collections::BTreeMap;
+
+use oleaph_client::Error::Contended;
+use oleaph_query::{Broken, Queries, Text, Transaction, Unanswered, Value};
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_sim::Cluster;
+use openraft_rt_sim::SimRuntime;
+
+use crate::edits::{ask, change};
+use crate::graph::{HERE, cluster};
+
+/// The rows that `text` comes to in `transaction`.
+async fn rows(
+    transaction: &mut Transaction<'_, Cluster>,
+    text: &str,
+    parameters: &[(&str, Value)],
+) -> Result<Vec<Vec<Value>>, Unanswered> {
+    let parameters = parameters.iter().cloned();
+    let parameters: BTreeMap<_, _> = parameters
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
+    let answer = transaction.ask(Text::gql(text), &parameters).await?;
+    Ok(answer.rows().to_vec())
+}
+
+const COUNT: &str = "MATCH (n:Person) RETURN count(*) AS n";
+
+/// A row of `number`.
+fn number(number: i64) -> [Vec<Value>; 1] {
+    [vec![Value::Int64(number)]]
+}
+
+#[test]
+fn a_query_sees_what_those_before_it_changed_and_nobody_else_does() {
+    SimRuntime::with_seed(61).block_on(async {
+        let cluster = cluster(61).await;
+        change(&cluster, "INSERT (:Person {name: 'Ann'})").await;
+        let mut kept = Queries::new(&cluster).begin(HERE);
+        let mut dropped = Queries::new(&cluster).begin(HERE);
+        for transaction in [&mut kept, &mut dropped] {
+            let insert = "INSERT (:Person {name: 'Bob'})";
+            assert!(rows(transaction, insert, &[]).await.unwrap().is_empty());
+            assert_eq!(rows(transaction, COUNT, &[]).await.unwrap(), number(2));
+            let link = "MATCH (a {name: 'Ann'}), (b {name: 'Bob'}) INSERT (a)-[:KNOWS]->(b)";
+            assert!(rows(transaction, link, &[]).await.unwrap().is_empty());
+        }
+        drop(dropped);
+        assert_eq!(ask(&cluster, COUNT).await, number(1));
+        kept.commit().await.unwrap();
+        let known = "MATCH (:Person {name: 'Ann'})-[:KNOWS]->(b) RETURN count(*) AS n";
+        assert_eq!(ask(&cluster, known).await, number(1));
+        assert_eq!(ask(&cluster, COUNT).await, number(2));
+    });
+}
+
+#[test]
+fn a_new_vertex_is_known_by_its_id_from_the_start() {
+    SimRuntime::with_seed(62).block_on(async {
+        let cluster = cluster(62).await;
+        let mut transaction = Queries::new(&cluster).begin(HERE);
+        let insert = "INSERT (n:Person {name: 'Ann'}) RETURN ELEMENT_ID(n) AS id";
+        let ann = rows(&mut transaction, insert, &[]).await.unwrap();
+        let id = ann[0][0].clone();
+        assert!(matches!(id, Value::Uint64(_)), "{id:?}");
+        let more = "INSERT (n:Person {name: 'Bob'}) RETURN ELEMENT_ID(n) AS id";
+        let bob = rows(&mut transaction, more, &[]).await.unwrap();
+        assert_ne!(ann, bob);
+
+        let by_id =
+            "MATCH (n) WHERE ELEMENT_ID(n) = $id RETURN n.name AS name, ELEMENT_ID(n) AS id";
+        let wanted = [("id", id.clone())];
+        let named = [vec![Value::Text("Ann".to_owned()), id.clone()]];
+        let found = rows(&mut transaction, by_id, &wanted).await.unwrap();
+        assert_eq!(found, named);
+        let whole = "MATCH (n) WHERE ELEMENT_ID(n) = $id RETURN n";
+        let whole = rows(&mut transaction, whole, &wanted).await.unwrap();
+        let link =
+            "MATCH (a {name: 'Bob'}), (b) WHERE ELEMENT_ID(b) = $id INSERT (a)-[:KNOWS]->(b)";
+        let _none = rows(&mut transaction, link, &wanted).await.unwrap();
+        transaction.commit().await.unwrap();
+
+        let parameters = BTreeMap::from([("id".to_owned(), id)]);
+        let queries = Queries::new(&cluster);
+        let answer = queries.gql(HERE, by_id, &parameters).await.unwrap();
+        assert_eq!(answer.rows(), named);
+        let known = "MATCH (:Person {name: 'Bob'})-[:KNOWS]->(n) RETURN n";
+        assert_eq!(ask(&cluster, known).await, whole);
+    });
+}
+
+#[test]
+fn a_vertex_whose_id_was_told_may_go_again() {
+    SimRuntime::with_seed(63).block_on(async {
+        let cluster = cluster(63).await;
+        let mut transaction = Queries::new(&cluster).begin(HERE);
+        let insert = "INSERT (n:Person) RETURN ELEMENT_ID(n) AS id";
+        let _id = rows(&mut transaction, insert, &[]).await.unwrap();
+        let delete = "MATCH (n:Person) DELETE n";
+        let _none = rows(&mut transaction, delete, &[]).await.unwrap();
+        transaction.commit().await.unwrap();
+        assert_eq!(ask(&cluster, COUNT).await, number(0));
+    });
+}
+
+#[test]
+fn a_transaction_is_begun_anew_when_what_it_read_changed() {
+    SimRuntime::with_seed(64).block_on(async {
+        let cluster = cluster(64).await;
+        change(&cluster, "INSERT (:Person {age: 1})").await;
+        let older = "MATCH (n:Person) SET n.age = n.age + 1";
+        let mut transaction = Queries::new(&cluster).begin(HERE);
+        let _none = rows(&mut transaction, older, &[]).await.unwrap();
+        change(&cluster, older).await;
+        let late = transaction.commit().await;
+        let is_contended = matches!(late, Err(Unanswered::Broken(Broken::Unread(Contended))));
+        assert!(is_contended, "{late:?}");
+        let ages = "MATCH (n:Person) RETURN n.age AS age";
+        assert_eq!(ask(&cluster, ages).await, number(2));
+
+        let mut transaction = Queries::new(&cluster).begin(HERE);
+        assert_eq!(rows(&mut transaction, ages, &[]).await.unwrap(), number(2));
+        change(&cluster, older).await;
+        assert_eq!(rows(&mut transaction, ages, &[]).await.unwrap(), number(2));
+        transaction.commit().await.unwrap();
+    });
+}
+
+#[test]
+fn a_transaction_goes_back_after_a_query_that_failed() {
+    SimRuntime::with_seed(65).block_on(async {
+        let cluster = cluster(65).await;
+        let mut transaction = Queries::new(&cluster).begin(HERE);
+        let insert = "INSERT (:Person)";
+        let _none = rows(&mut transaction, insert, &[]).await.unwrap();
+        let so_far = transaction.so_far().unwrap();
+        let _none = rows(&mut transaction, insert, &[]).await.unwrap();
+        let index = "CREATE INDEX i FOR (n:Person) ON (n.name)";
+        let alone = rows(&mut transaction, index, &[]).await;
+        assert!(matches!(alone, Err(Unanswered::Alone)), "{alone:?}");
+        assert!(transaction.so_far().is_none());
+        let undone = rows(&mut transaction, COUNT, &[]).await;
+        assert!(matches!(undone, Err(Unanswered::Undone)), "{undone:?}");
+        transaction.back(so_far);
+        let count = rows(&mut transaction, COUNT, &[]).await.unwrap();
+        assert_eq!(count, number(1));
+        transaction.commit().await.unwrap();
+        assert_eq!(ask(&cluster, COUNT).await, number(1));
+
+        let mut failed = Queries::new(&cluster).begin(HERE);
+        let _none = rows(&mut failed, insert, &[]).await.unwrap();
+        assert!(rows(&mut failed, "MATCH", &[]).await.is_err());
+        let undone = failed.commit().await;
+        assert!(matches!(undone, Err(Unanswered::Undone)), "{undone:?}");
+        assert_eq!(ask(&cluster, COUNT).await, number(1));
+    });
+}
+
+#[test]
+fn a_transaction_that_was_asked_nothing_changes_nothing() {
+    SimRuntime::with_seed(66).block_on(async {
+        let cluster = cluster(66).await;
+        Queries::new(&cluster).begin(HERE).commit().await.unwrap();
+        assert!(ask(&cluster, "MATCH (n) RETURN n").await.is_empty());
+    });
+}

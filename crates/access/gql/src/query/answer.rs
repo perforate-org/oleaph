@@ -14,7 +14,6 @@ use crate::plan::Slot;
 use crate::row::element::{Edge, Element, Owner, Walk};
 use crate::row::{Row, put_count, put_value, read_value};
 use crate::run::Broken;
-use crate::run::changed::is_new;
 use crate::run::eval::Sight;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
@@ -103,6 +102,12 @@ impl Unplaced {
         self.0
     }
 
+    /// Whether it has the id of a new vertex.
+    #[must_use]
+    pub fn is_awaiting(&self) -> bool {
+        self.0.rows.iter().flatten().any(is_awaiting)
+    }
+
     /// It as the answer, each vertex of
     /// [`Changes::added`](crate::Changes::added) by what `placed` has for it.
     /// The id of one that was taken away again, and so never has a place, is
@@ -114,6 +119,16 @@ impl Unplaced {
             place(value, placed);
         }
         answer
+    }
+}
+
+/// Whether `value` has the id of a new vertex: that is all that it has left
+/// of the graph.
+fn is_awaiting(value: &Value) -> bool {
+    match value {
+        Value::List(entries) => entries.iter().any(is_awaiting),
+        Value::Record(fields) => fields.iter().any(|(_, field)| is_awaiting(field)),
+        value => Element::of(value).is_some(),
     }
 }
 
@@ -180,7 +195,7 @@ impl Shown<'_> {
             .map(|label| self.name(self.catalog.node_label_name(*label), label.id()))
             .map(Value::Text);
         Ok(record([
-            ("id", Self::id(vertex)),
+            ("id", self.sight.id(vertex)),
             ("labels", Value::List(labels.collect())),
             ("properties", self.properties(Owner::Node(vertex))?),
         ]))
@@ -195,23 +210,13 @@ impl Shown<'_> {
         Ok(Value::Record(properties.collect::<Result<_, Fault>>()?))
     }
 
-    /// What `vertex` goes by in the graph, which stands for itself where it has
-    /// no place there yet.
-    fn id(vertex: GlobalVertexId) -> Value {
-        if is_new(vertex) {
-            Element::Id(vertex).into_value()
-        } else {
-            Value::Uint64(vertex.to_bits())
-        }
-    }
-
     fn edge(&self, edge: Edge) -> Result<Value, Fault> {
         let label = self.sight.label(edge)?;
         let name = self.name(self.catalog.edge_label_name(label), label.id());
         Ok(record([
             ("label", Value::Text(name)),
-            ("from", Self::id(edge.from())),
-            ("to", Self::id(edge.to())),
+            ("from", self.sight.id(edge.from())),
+            ("to", self.sight.id(edge.to())),
             ("properties", self.properties(Owner::Edge(edge))?),
         ]))
     }

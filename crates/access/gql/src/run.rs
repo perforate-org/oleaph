@@ -9,7 +9,7 @@ mod branch;
 pub(crate) mod change;
 pub(crate) mod changed;
 pub(crate) mod eval;
-mod facts;
+pub(crate) mod facts;
 pub(crate) mod fault;
 mod function;
 pub(crate) mod graph;
@@ -133,6 +133,18 @@ impl<'run, G: Graph> Run<'run, G> {
         Self {
             known: Known::with(graph, Facts::keeping(catalog)),
         }
+    }
+
+    /// One of `graph` that goes on from `facts`.
+    pub(crate) const fn resumed(graph: &'run G, facts: Facts) -> Self {
+        Self {
+            known: Known::with(graph, facts),
+        }
+    }
+
+    /// What is known and was changed.
+    pub(crate) fn into_facts(self) -> Facts {
+        self.known.into_facts()
     }
 
     /// Nothing, unless what was changed since the last time does not keep to

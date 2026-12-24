@@ -42,7 +42,7 @@ pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
-pub use query::edit::{Draft, Edit, Edited};
+pub use query::edit::{Draft, Edit, Edited, Written};
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::{Found, Query};

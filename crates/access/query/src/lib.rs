@@ -12,6 +12,7 @@ mod queries;
 mod sent;
 mod statement;
 mod tabling;
+mod transaction;
 mod unanswered;
 
 pub use catalogs::{Catalogs, Error};
@@ -23,4 +24,5 @@ pub use oleaph_gql::{
 };
 pub use queries::{Known, Queries};
 pub use statement::{Hop, Statement, Way};
+pub use transaction::{SoFar, Transaction};
 pub use unanswered::{Broken, Unanswered};

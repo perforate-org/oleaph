@@ -24,6 +24,41 @@ pub(super) fn numbered(vertex: GlobalVertexId, numbers: &Numbers) -> GlobalVerte
     numbers.get(&vertex).copied().unwrap_or(vertex)
 }
 
+/// The numbers of new vertices, and what is left of the partitions that they
+/// are in.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Placed {
+    rooms: Rooms,
+    numbers: Numbers,
+}
+
+impl Placed {
+    /// What is known of the partitions, to note more of it.
+    pub(super) const fn rooms(&mut self) -> &mut Rooms {
+        &mut self.rooms
+    }
+
+    /// Whether a number is left out before one of `added`, all that are to be
+    /// added, in its partition, which gives them in order.
+    pub(super) fn is_broken(&self, added: impl Iterator<Item = GlobalVertexId>) -> bool {
+        let added: BTreeSet<_> = added.filter_map(|vertex| self.numbers.get(&vertex).copied())
+            .collect();
+        let mut left_out = self
+            .numbers
+            .values()
+            .filter(|number| !added.contains(number));
+        left_out.any(|number| {
+            let mut later = added.range(*number..);
+            later.next().is_some_and(|next| next.vgp() == number.vgp())
+        })
+    }
+
+    /// The numbers.
+    pub(super) const fn numbers(&self) -> &Numbers {
+        &self.numbers
+    }
+}
+
 /// What there is of some partitions.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Rooms(BTreeMap<Vgp, Room>);
@@ -115,19 +150,24 @@ impl Newcomers {
         }
     }
 
-    /// The number of each, near those of its neighbors that have one, `rooms`
-    /// being what is known of the partitions; or else those that it takes to
-    /// know besides. `drawn` says where those without neighbors go.
+    /// The number of each, near those of its neighbors that have one, after
+    /// those that are `placed` already; or else the partitions that it takes
+    /// to know besides. `drawn` says where those without neighbors go.
     pub(super) fn place(
         &self,
         (shards, namespace): (&impl Shards, NamespaceId),
         (drawn, settling): (Slot, Settling),
-        rooms: &Rooms,
-    ) -> Result<Result<Numbers, BTreeSet<Vgp>>, Error> {
-        let mut rooms = rooms.clone();
-        let mut numbers = Numbers::new();
+        placed: &Placed,
+    ) -> Result<Result<Placed, BTreeSet<Vgp>>, Error> {
+        let Placed {
+            mut rooms,
+            mut numbers,
+        } = placed.clone();
         let mut unknown = BTreeSet::new();
         for vertex in &self.vertices {
+            if numbers.contains_key(vertex) {
+                continue;
+            }
             let near: Vec<_> = self.near(*vertex, &numbers).collect();
             let (_, place) = place(shards, namespace, &near, drawn)?;
             let place = settled(place, settling);
@@ -139,7 +179,7 @@ impl Newcomers {
             }
         }
         Ok(if unknown.is_empty() {
-            Ok(numbers)
+            Ok(Placed { rooms, numbers })
         } else {
             Err(unknown)
         })
@@ -177,7 +217,7 @@ mod tests {
     use oleaph_graph::{Ends, Failure, Found, GlobalVertexId, Refusal, Vgp};
     use oleaph_storage::Abort;
 
-    use super::{Newcomers, Numbers, Rooms, VERTEX};
+    use super::{Newcomers, Numbers, Placed, Rooms, VERTEX};
     use crate::shards::Error;
 
     #[test]
@@ -196,6 +236,22 @@ mod tests {
         })));
         assert_eq!(rooms.take(vgp), full);
         assert!(rooms.take(Vgp::new(4)).is_err(), "nothing is known of it");
+    }
+
+    #[test]
+    fn a_partition_leaves_out_no_number_but_the_last() {
+        let vertex = |vgp, number| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(number));
+        let new = [0, 1, 2].map(|nth| vertex(u16::MAX, nth));
+        let ids = [vertex(3, 7), vertex(3, 8), vertex(4, 0)];
+        let placed = Placed {
+            numbers: new.into_iter().zip(ids).collect(),
+            ..Placed::default()
+        };
+        let [one, two, three] = new;
+        assert!(!placed.is_broken(new.into_iter()));
+        assert!(!placed.is_broken([one, three].into_iter()));
+        assert!(!placed.is_broken([one].into_iter()));
+        assert!(placed.is_broken([two, three].into_iter()));
     }
 
     #[test]

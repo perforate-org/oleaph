@@ -27,7 +27,7 @@ use parking_lot::Mutex;
 pub use self::errand::{Errand, Fate, Returned};
 use self::indexed::Indexed;
 use self::noted::{Noted, Read};
-use self::places::{Newcomers, Numbers, Rooms};
+use self::places::{Newcomers, Numbers, Placed};
 pub use self::tries::{Tries, Unmade};
 use super::placing::draw;
 use super::{Snapshot, answer_to, misrouted, outrun};
@@ -45,6 +45,8 @@ pub struct Basis<'shards, S> {
     namespace: NamespaceId,
     graph: Snapshot<'shards, S>,
     noted: Mutex<Noted>,
+    /// The vertices that have a number before they are added.
+    placed: Mutex<Placed>,
 }
 
 impl<'shards, S: Shards> Basis<'shards, S> {
@@ -56,6 +58,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             namespace,
             graph: Snapshot::now(shards, namespace),
             noted: Mutex::default(),
+            placed: Mutex::default(),
         }
     }
 
@@ -63,6 +66,21 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     #[must_use]
     pub const fn namespace(&self) -> NamespaceId {
         self.namespace
+    }
+
+    /// The number that each vertex `changes` adds is to get, by what it goes
+    /// by there: once somebody was told it, it gets no other.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub async fn number(
+        &self,
+        changes: &Changes,
+        tries: &Tries,
+    ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Error> {
+        self.place(changes, (draw(self.shards), tries.settling()))
+            .await
     }
 
     /// Makes `changes`, which a query came to over this graph, in one
@@ -85,9 +103,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         if changes.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let numbers = self
-            .place(changes, (draw(self.shards), tries.settling()))
-            .await?;
+        let numbers = self.number(changes, tries).await?;
         let across = self.across(changes, &numbers).await?;
         settled(across.settle().await)?;
         Ok(numbers)
@@ -179,25 +195,33 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         Ok(across)
     }
 
-    /// The numbers that the vertices `changes` adds are to get. Those
-    /// without neighbors go to `drawn`.
+    /// The numbers that the vertices `changes` adds are to get, those that
+    /// have one already as they are. Others without neighbors go to `drawn`.
     async fn place(
         &self,
         changes: &Changes,
         (drawn, settling): (Slot, Settling),
     ) -> Result<Numbers, Error> {
         let newcomers = Newcomers::of(changes);
-        let mut rooms = Rooms::default();
+        let mut placed = self.placed.lock().clone();
         loop {
             let sites = (self.shards, self.namespace);
-            let unknown = match newcomers.place(sites, (drawn, settling), &rooms)? {
-                Ok(numbers) => return Ok(numbers),
+            let unknown = match newcomers.place(sites, (drawn, settling), &placed)? {
+                Ok(all) => {
+                    if all.is_broken(changes.added.iter().map(|added| added.vertex)) {
+                        let why = "a vertex whose id was told is gone again before another";
+                        return Err(Error::Failed(why.to_owned()));
+                    }
+                    let numbers = all.numbers().clone();
+                    *self.placed.lock() = all;
+                    return Ok(numbers);
+                }
                 Err(unknown) => unknown,
             };
             let reads = unknown.iter().copied().map(GraphRead::Room).collect();
             let found = self.graph.find(reads).await?;
             for (vgp, finding) in unknown.into_iter().zip(found) {
-                rooms.note(vgp, &finding)?;
+                placed.rooms().note(vgp, &finding)?;
             }
         }
     }

@@ -9,8 +9,8 @@ use futures_util::future::{Either, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Fault, IndexChange, Mark, Named, Parsed,
-    Query, Refused, Text, Unfit, Unplaced, Value, numbered,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
+    Parsed, Query, Refused, Text, Unfit, Unplaced, Value, numbered,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
@@ -21,6 +21,7 @@ use crate::catalogs::{self, Catalogs};
 use crate::indexing::Indexing;
 use crate::sent::{self, Asked, Report};
 use crate::tabling::Tabling;
+use crate::transaction::Transaction;
 use crate::unanswered::{Broken, Unanswered};
 
 /// How often a query is begun again, at a new moment, when a shard no
@@ -171,6 +172,18 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, *parameters)));
         let parsed: Vec<_> = parsed.collect::<Result<_, Unfit>>()?;
         self.edit(namespace, &parsed).await
+    }
+
+    /// A transaction of `namespace` whose queries are asked one by one.
+    #[must_use]
+    pub fn begin(&self, namespace: NamespaceId) -> Transaction<'shards, S> {
+        let queries = Self::knowing(self.shards, Arc::clone(&self.known));
+        Transaction::new(queries, namespace)
+    }
+
+    /// The graph of `namespace` as it is now, for changes to be made to it.
+    pub(crate) fn basis(&self, namespace: NamespaceId) -> Basis<'shards, S> {
+        Basis::now(self.shards, namespace)
     }
 
     /// As [`Self::gql`], for whoever may read the namespace but not change
@@ -328,7 +341,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
 
     /// `asked` by the names of `namespace`, and the names. It learns those
     /// that they write.
-    async fn edits(
+    pub(crate) async fn edits(
         &self,
         namespace: NamespaceId,
         asked: &[Asked<'_>],
@@ -469,7 +482,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// which is not changed yet.
     async fn found(
         &self,
-        basis: &Basis<'_, S>,
+        basis: &Basis<'shards, S>,
         (edits, catalog): (&[Edit], &Arc<Catalog>),
     ) -> Result<Result<(Vec<Unplaced>, Changes), Unmade>, Unanswered> {
         let mut catalog = Arc::clone(catalog);
@@ -477,28 +490,45 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut changes = Changes::default();
         let mut answers = Vec::new();
         for edit in edits {
-            let mut edited = match edit.run(draft).await {
-                Ok(edited) => edited,
-                Err(Broken::Unread(error)) => return Ok(Err(error.into())),
-                Err(broken @ Broken::Fault(Fault::Breach(_))) => {
-                    return self.breached(basis.namespace(), broken, &catalog).await;
-                }
-                Err(broken) => return Err(broken.into()),
+            let step = self.step(basis.namespace(), (edit, draft), &mut catalog);
+            let (answer, edited) = match step.await? {
+                Ok(done) => done,
+                Err(unmade) => return Ok(Err(unmade)),
             };
-            // It is answered before anything changes, so that nothing can go
-            // wrong with that any more once it has.
-            self.heed(basis.namespace(), edited.mark(), &catalog).await;
-            let mut answered = edited.answer(&catalog).await?;
-            if matches!(answered, Answered::Numbered(_)) {
-                catalog = self.catalog(basis.namespace()).await?;
-                answered = edited.answer(&catalog).await?;
-            }
-            let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
             answers.push(answer);
             changes = edited.changes().map_err(Broken::from)?;
             draft = edited.into_draft();
         }
         Ok(Ok((answers, changes)))
+    }
+
+    /// Runs `edit` on `draft`, of the graph of `namespace`: its answer by the
+    /// names in `catalog`, or in a newer one which that becomes, but for the
+    /// ids of new vertices, and what the edits come to with it.
+    pub(crate) async fn step<'q, 'run>(
+        &self,
+        namespace: NamespaceId,
+        (edit, draft): (&'q Edit, Draft<'run, Basis<'shards, S>>),
+        catalog: &mut Arc<Catalog>,
+    ) -> Result<Result<(Unplaced, Ran<'q, 'run, 'shards, S>), Unmade>, Unanswered> {
+        let mut edited = match edit.run(draft).await {
+            Ok(edited) => edited,
+            Err(Broken::Unread(error)) => return Ok(Err(error.into())),
+            Err(broken @ Broken::Fault(Fault::Breach(_))) => {
+                return self.breached(namespace, broken, catalog).await;
+            }
+            Err(broken) => return Err(broken.into()),
+        };
+        // It is answered before anything changes, so that nothing can go
+        // wrong with that any more once it has.
+        self.heed(namespace, edited.mark(), catalog).await;
+        let mut answered = edited.answer(catalog).await?;
+        if matches!(answered, Answered::Numbered(_)) {
+            *catalog = self.catalog(namespace).await?;
+            answered = edited.answer(catalog).await?;
+        }
+        let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
+        Ok(Ok((answer, edited)))
     }
 
     /// What becomes of edits by `catalog` that `broken` says do not keep to a
@@ -533,6 +563,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         Ok(catalog)
     }
 }
+
+/// An edit that ran over a namespace.
+type Ran<'q, 'run, 'shards, S> = Edited<'q, 'run, Basis<'shards, S>>;
 
 /// What edits that ran once came to: their answers, or why nothing is
 /// changed.
