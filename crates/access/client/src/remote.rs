@@ -359,12 +359,12 @@ pub enum Call {
     /// [`Reply::Certified`] of it. The member waits until its committee
     /// vouches for a state that shows the transaction this far.
     Txn(TxnId, Progress),
-    /// Has the shard take a message an app of another Byzantine fault
-    /// tolerant shard sent, on the proof that shard gives of it, which only
-    /// a member answers, with a proof of what the message came to: a
-    /// [`Reply::Certified`], or [`Reply::Uncertified`] when it is to be
-    /// brought again.
-    Deliver(MessageId, Vec<u8>),
+    /// Has the shard take the messages apps of another Byzantine fault
+    /// tolerant shard sent, on the proof that shard gives of them, which
+    /// only a member answers, with a proof of what they came to: a
+    /// [`Reply::Certified`], which may show some of them alone, or
+    /// [`Reply::Uncertified`] when they are to be brought again.
+    Deliver(BTreeSet<MessageId>, Vec<u8>),
     /// [`Call::Propose`], with the proofs from other shards that a
     /// Byzantine fault tolerant shard needs to decide a transaction
     /// across shards: each a [`Reply::Certified`]'s bytes. A crash fault
@@ -853,9 +853,12 @@ impl Call {
                 out.extend_from_slice(&id.get().to_le_bytes());
                 out.push(progress.tag());
             }
-            Self::Deliver(id, proof) => {
+            Self::Deliver(ids, proof) => {
                 out.push(DELIVER);
-                out.extend_from_slice(id.bytes());
+                put_count(out, ids.len())?;
+                for id in ids {
+                    out.extend_from_slice(id.bytes());
+                }
                 put_bytes(out, proof)?;
             }
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
@@ -993,8 +996,10 @@ impl Call {
             }
             TXN => read_txn(reader),
             DELIVER => {
-                let id = MessageId::new(reader.read()?);
-                Ok(Self::Deliver(id, reader.bytes()?.to_vec()))
+                let count: u32 = reader.read()?;
+                let ids = (0..count).map(|_| Ok(MessageId::new(reader.read()?)));
+                let ids = ids.collect::<Result<_, DecodeError>>()?;
+                Ok(Self::Deliver(ids, reader.bytes()?.to_vec()))
             }
             GROUNDED => read_grounded(reader),
             LIST => read_listed(reader),

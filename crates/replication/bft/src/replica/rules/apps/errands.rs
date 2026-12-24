@@ -53,7 +53,7 @@ pub(super) fn due(
         }
         Some(match sent.outcall().sending(now)? {
             Recipient::Later(_) => Errand::Tell(Outcalled::fired(id)),
-            Recipient::App(message) => match Call::delivered(&message) {
+            Recipient::App(_) => match Call::delivered(sent) {
                 Some(call) if is_away(&call, (shard, terms)) => return None,
                 Some(call) => {
                     let delivery = call.delivery()?;
@@ -90,7 +90,7 @@ pub(super) fn next(
     let asked = kv
         .outbox()
         .filter_map(|(id, sent)| {
-            let carried = sent.outcall().message().and_then(Call::delivered);
+            let carried = Call::delivered(sent);
             let until = handlers.until(Due::Answer(id));
             if until.is_some() {
                 until.map(Deadline::next)

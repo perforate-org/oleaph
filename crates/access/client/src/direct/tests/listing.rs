@@ -14,6 +14,7 @@ use oleaph_storage::KeyValue;
 use super::rows::Halves;
 use super::{Reply, Scripted};
 use crate::direct::basis::Unmade;
+use crate::direct::swept::Sweeping;
 use crate::direct::{Basis, Moment, Tries};
 use crate::remote::{Sight, Swept};
 use crate::shards::Error;
@@ -191,4 +192,19 @@ fn a_change_stands_on_every_entry_that_was_read_and_on_none_besides() {
         halves.put(two.end.clone(), Vec::new());
     };
     assert_changed(&Ok(()), beside, "it was not read");
+}
+
+#[test]
+fn nothing_is_asked_for_a_page_that_has_nothing() {
+    let (_mark, [some, _other]) = index();
+    let bare = Stretch::default();
+    for (stretch, most, asked) in [(&some, 1, 1), (&some, 0, 0), (&bare, 1, 0)] {
+        let page = Page {
+            partition: Vgp::new(0),
+            stretch: stretch.clone(),
+            order: Order::Descending,
+            most,
+        };
+        assert_eq!(Sweeping::paged(&[page]).looks().len(), asked);
+    }
 }

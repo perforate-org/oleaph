@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
-use oleaph_gql::{Answer, Mark, Parsed, Query, Sharing, Value, fill, fill_edges, numbered_edges};
+use oleaph_gql::{
+    Answer, Carriers, End, Mark, Parsed, Query, Sharing, Value, fill, fill_edges, numbered_edges,
+};
 
 use crate::graph::{Failed, Held};
 use crate::written::people;
@@ -303,6 +305,34 @@ fn an_index_is_filled_with_an_entry_of_each_edge_that_has_the_property() {
         assert!(held.has_entries(&entries), "{called}");
         assert_eq!(changes.mark, catalog.mark());
     }
+}
+
+#[test]
+fn an_index_of_each_vertex_is_filled_with_edges_that_lack_the_property_too() {
+    let mut held = tied();
+    let label = held
+        .catalog()
+        .edge_label(&"KNOWS".parse().unwrap())
+        .unwrap();
+    let edges = numbered_edges(&held, Carriers::Edges(label), held.nodes());
+    let edges = edges.now_or_never().unwrap().unwrap();
+    for text in [
+        "MATCH (:Person {name: 'Ada'})-[e:KNOWS]->(:Person {name: 'Bob'}) REMOVE e.age",
+        "MATCH (:Person {name: 'Bob'})-[e:KNOWS {age: 3}]->() DELETE e",
+    ] {
+        let _edited = held.edit(text, &BTreeMap::new()).unwrap();
+    }
+    let held = held.indexed_at(End::From, ["KNOWS", "age"]);
+    let catalog = held.catalog();
+    let named = catalog.indexes().named(&"KNOWS_age_From".parse().unwrap());
+    let building = catalog.building(named.unwrap().0).unwrap().unwrap();
+    let filled = fill_edges(&held, building, &edges).now_or_never();
+    let changes = filled.unwrap().unwrap();
+    let entries = changes.entered.iter();
+    let entries = entries.map(|(edge, place)| place.edge_entry(*edge));
+    let entries: BTreeMap<_, _> = entries.collect();
+    assert_eq!((edges.len(), entries.len()), (4, 3), "one is gone");
+    assert!(held.has_entries(&entries));
 }
 
 #[test]

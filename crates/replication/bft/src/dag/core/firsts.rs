@@ -48,6 +48,21 @@ impl Firsts {
         self.last.values().max().copied()
     }
 
+    /// Those of `members` whose last block it holds is `by` rounds or more
+    /// before the last of all, or that it holds none of by then.
+    pub(super) fn behind(
+        &self,
+        by: u64,
+        members: impl Iterator<Item = NodeId>,
+    ) -> impl Iterator<Item = NodeId> {
+        let round = |last: Option<&Round>| last.map_or(0, |round| round.get());
+        let newest = round(self.top().as_ref());
+        members.filter(move |member| {
+            let last = round(self.last.get(member));
+            last.saturating_add(by) <= newest
+        })
+    }
+
     /// The blocks from `round` on, the earliest first.
     pub(super) fn since(&self, round: Round) -> impl Iterator<Item = BlockId> {
         self.blocks
@@ -101,6 +116,13 @@ mod tests {
         let last = [(one, Round::new(5)), (two, Round::new(2))];
         assert_eq!(*firsts.last(), last.into());
         assert_eq!(firsts.top(), Some(Round::new(5)));
+        let behind = |by| {
+            firsts
+                .behind(by, [one, two].into_iter())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(behind(3), [two]);
+        assert_eq!(behind(4), []);
         let since: Vec<BlockId> = firsts.since(Round::new(3)).collect();
         assert_eq!(since, [block(3), block(4), block(5)]);
         firsts.forget(Round::new(2));
