@@ -2,7 +2,7 @@ use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, NamespaceId, OutcallId,
-    Outcalled, Outcome, Primary, Scout, TxnId, Version,
+    Outcalled, Outcome, Primary, Scout, Stamp, TxnId, Version,
 };
 
 use super::{Handler, TRIES};
@@ -122,6 +122,21 @@ fn is_prepared(settled: &Settled) -> bool {
     )
 }
 
+/// Has `ledger`, of the shard named, prepare the part of it told with
+/// `proofs`.
+fn prepares(ledger: &mut Ledger, (id, part): (u64, &Command), proofs: &[Certified], nonce: u8) {
+    let settled = tells(ledger, id, part, proofs, nonce);
+    assert!(is_prepared(&settled), "{settled:?}");
+}
+
+/// The moment of the decision that `settled` tells.
+fn decided(settled: &Settled) -> Stamp {
+    let Settled::Applied(Applied::Data(Outcome::Decided(at))) = settled else {
+        panic!("{settled:?}");
+    };
+    *at
+}
+
 fn held(ledger: &Ledger, key: &[u8]) -> Option<Vec<u8>> {
     ledger.kv().get(key).unwrap().map(|held| held.to_vec())
 }
@@ -136,26 +151,17 @@ fn a_handler_runs_across_shards_once_the_other_is_shown_that_the_first_prepared_
     let early = standing(&here, 1);
     assert_eq!(tells(&mut there, 2, &second, &[early], 3), unheard);
 
-    let prepared = tells(&mut here, 1, &first, &[], 3);
-    assert!(is_prepared(&prepared), "{prepared:?}");
-    let shown = standing(&here, 1);
-    let prepared = tells(&mut there, 2, &second, &[shown], 4);
-    assert!(is_prepared(&prepared), "{prepared:?}");
+    prepares(&mut here, (1, &first), &[], 3);
+    let shown = [standing(&here, 1)];
+    prepares(&mut there, (2, &second), &shown, 4);
 
     let decide = |decision| Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
     let commit = decide(Decision::Commit(Deadline::new(1)));
-    let shown = standing(&there, 2);
-    let decided = tells(&mut here, 1, &commit, &[shown], 4);
-    let Settled::Applied(Applied::Data(Outcome::Decided(at))) = decided else {
-        panic!("{decided:?}");
-    };
-    let shown = standing(&here, 1);
+    let others = [standing(&there, 2)];
+    let at = decided(&tells(&mut here, 1, &commit, &others, 4));
     let told = decide(Decision::Committed(at.moment()));
-    let decided = tells(&mut there, 2, &told, &[shown], 5);
-    assert!(matches!(
-        decided,
-        Settled::Applied(Applied::Data(Outcome::Decided(_)))
-    ));
+    let decision = [standing(&here, 1)];
+    let _at = decided(&tells(&mut there, 2, &told, &decision, 5));
     assert_eq!(held(&here, b"app/shop/count"), Some(b".".to_vec()));
     assert!(held(&there, b"app/shop/said").is_some());
 
@@ -182,12 +188,12 @@ fn a_shard_prepares_only_the_very_call_it_owes_the_handler() {
     // it as run at no other.
     let call = handler.into_call();
     let [first, _] = parts(&call, 0);
-    assert!(is_prepared(&tells(&mut here, 1, &first, &[], 4)));
+    prepares(&mut here, (1, &first), &[], 4);
     let shown = standing(&here, 1);
     let [_, changed] = parts(&call, 1);
-    let refused = tells(&mut there, 2, &changed, &[shown], 2);
+    let other_moment = tells(&mut there, 2, &changed, &[shown], 2);
     let unfounded = Outcome::Aborted(Abort::Unfounded(txn()));
-    assert_eq!(refused, Settled::Applied(Applied::Data(unfounded)));
+    assert_eq!(other_moment, Settled::Applied(Applied::Data(unfounded)));
 }
 
 #[test]
@@ -195,7 +201,7 @@ fn a_proof_of_another_shard_s_part_shows_nothing_of_the_first() {
     let [mut here, mut there] = due();
     let call = handler(&here).into_call();
     let [first, second] = parts(&call, 0);
-    assert!(is_prepared(&tells(&mut here, 1, &first, &[], 3)));
+    prepares(&mut here, (1, &first), &[], 3);
     let unheard = Settled::Ungrounded(Ungrounded::Unheard);
     // No committee it believes certified it.
     let forged = vouched(&here, 2, here.prove_txn(txn()).unwrap());
@@ -212,7 +218,7 @@ fn members_take_turns_to_run_a_handler() {
     let [here, _] = due();
     let turns = |node| {
         let handlers = here.handlers(NodeId::new(node), &committee());
-        handlers.first().map(|handler| handler.turn())
+        handlers.first().map(Handler::turn)
     };
     let first = (1..=4).filter(|node| turns(*node) == Some(Turn::Now));
     assert_eq!(first.count(), 1, "one goes first");
@@ -223,7 +229,7 @@ fn members_take_turns_to_run_a_handler() {
 fn a_handler_no_member_could_run_for_an_hour_is_dropped() {
     let [mut here, _] = due();
     let id = handler(&here).id();
-    let sent: Vec<_> = here.kv().outbox().map(|(id, _)| id).collect();
+    let sent: Vec<_> = here.kv().outbox().map(|(sent, _)| sent).collect();
     assert_eq!(sent, [id]);
     assert_eq!(
         here.errand(&committee()),

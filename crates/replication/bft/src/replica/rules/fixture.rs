@@ -69,8 +69,8 @@ impl Interpret for Shop {
                 let mut words = text.split(' ');
                 let app = words.next().unwrap_or_default().parse().unwrap();
                 let args = vec![words.next().unwrap_or("0").as_bytes().to_vec()];
-                let prefixes = words.map(|prefix| prefix.as_bytes().to_vec()).collect();
-                Recipient::App(Message::new(app, b"hear", prefixes, args))
+                let reached = words.map(|prefix| prefix.as_bytes().to_vec()).collect();
+                Recipient::App(Message::new(app, b"hear", reached, args))
             }
             Some(b"fetch") => {
                 let method = oleaph_storage::Method::Get;

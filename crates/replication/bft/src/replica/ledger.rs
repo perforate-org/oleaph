@@ -555,14 +555,14 @@ impl Ledger {
         };
         let here = self.state.shard();
         let apart = matches!(self.terms.taking(here.namespace()), Taking::Proven(_));
-        let ran = if apart && !handler.fits(here.keys()) {
-            Some(Abort::Ungraphed)
-        } else {
+        let ran = if handler.fits(here.keys()) {
             match self.write(Command::Call(handler))? {
                 Some(Applied::Data(Outcome::Aborted(abort))) => Some(abort),
                 Some(_) => None,
                 None => return Ok(None),
             }
+        } else {
+            Some(Abort::Ungraphed)
         };
         match ran {
             None | Some(Abort::Held { .. } | Abort::Locked { .. }) => Ok(Some(())),
