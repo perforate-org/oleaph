@@ -302,7 +302,7 @@ fn the_members_apply_the_commands_they_are_given_to_the_same_state() {
 fn commands_too_long_for_a_block_run_as_one() {
     let mut table = Table::new();
     let long = vec![7; crate::vertex::Batch::LIMIT + 1_000];
-    let parcel = Parcel::new(put(1, "long", &long)).unwrap();
+    let parcel = Parcel::new(&put(1, "long", &long)).unwrap();
     table.tell(1, Told::given(parcel));
     table.submit(1, put(2, "a", b"1"));
     table.carry();

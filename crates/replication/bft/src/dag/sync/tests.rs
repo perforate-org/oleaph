@@ -437,7 +437,7 @@ fn a_message_reads_as_it_was_written() {
         Message::All(Round::new(7)),
         Message::Holds(BTreeMap::new()),
         Message::Parcel(load(1)),
-        Message::Parcel(Parcel::new(vec![9; Parcel::LIMIT]).unwrap()),
+        Message::Parcel(Parcel::new(&vec![9; Parcel::LIMIT]).unwrap()),
         Message::Need(load(1).named()),
         Message::Need(Carried::new(u32::MAX, Digest::new([0xFF; 32]))),
     ] {
@@ -483,7 +483,7 @@ fn a_message_reads_as_it_was_written() {
 
 /// A parcel a byte longer than a batch, of `tag`.
 fn load(tag: u8) -> Parcel {
-    Parcel::new(vec![tag; Batch::LIMIT + 1]).unwrap()
+    Parcel::new(&vec![tag; Batch::LIMIT + 1]).unwrap()
 }
 
 /// The block of `core` that names the parcel `named`.
