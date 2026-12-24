@@ -97,6 +97,16 @@ test("the graph is asked in SQL as well", async () => {
   await assert.rejects(db.sql("SELECT"), failing("invalid-argument"));
 });
 
+test("a table refuses what it does not hold", async () => {
+  await db.sql("CREATE TABLE owners (id INTEGER PRIMARY KEY, name TEXT NOT NULL)");
+  const add = "INSERT INTO owners (id, name) VALUES ($1, $2)";
+  await db.sql(add, [1, "Ann"]);
+  await assert.rejects(db.sql(add, [1, "Bob"]), failing("already-exists"));
+  await assert.rejects(db.sql(add, [2, null]), failing("constraint-violation"));
+  await assert.rejects(db.sql(add, ["two", "Bob"]), failing("type-mismatch"));
+  assert.deepEqual((await db.sql("SELECT * FROM owners")).rows, [{ id: 1n, name: "Ann" }]);
+});
+
 for (const kind of ["default", "ledger"]) {
   test(`${kind}: a query sees nodes, edges and paths by their names`, async () => {
     const here = await cluster.namespace(kind);
