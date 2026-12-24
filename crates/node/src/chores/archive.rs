@@ -1,12 +1,14 @@
 //! Sending what the shards apply to the cluster's archive: see
 //! [`oleaph_raft::Archive`].
 //!
-//! Every so often, on tasks of its own, each node has the shards it leads
+//! Every ten seconds, on tasks of its own, each node has the shards it leads
 //! that applied nothing since the last round apply a tick, so that the
 //! archive covers the time that passed, then sends what they applied. Beside
 //! that, it checks the bases of those shards, one at a time, since a check
 //! holds a shard's state in memory once more. Every hour, the node that
 //! leads the meta shard removes what the archive need not keep any more.
+//! A round comes sooner when the shards are written to so much that they
+//! would let go of what they applied before it was sent (`Pace`).
 //! What lies there of the bodies of a BFT shard's objects, each member sees to
 //! itself, and gets those it missed from the others.
 //! The bodies of large objects, which lie beside the shards, go before what
@@ -38,11 +40,18 @@ pub mod bodies;
 pub mod lines;
 pub mod tally;
 
-/// How often a node sends.
+/// How often a node sends, at least.
 pub const EVERY: Duration = Duration::from_secs(10);
+
+/// How often a node looks whether it should send.
+pub const LOOKS: Duration = Duration::from_secs(1);
 
 /// How many bytes of what it applied each replica keeps to be sent.
 pub const KEPT: u64 = 64 << 20;
+
+/// How many bytes a replica keeps that are not sent when a round comes
+/// sooner: as many more fit thrice, while it begins and sends them.
+const MUCH: u64 = 16 << 20;
 
 /// A node's rounds, one at a time.
 #[derive(Debug)]
@@ -51,6 +60,7 @@ pub struct Archiving {
     /// How far each shard was after the last round.
     seen: BTreeMap<ShardId, Option<u64>>,
     round: Option<Round>,
+    pace: Pace,
     /// The records of BFT shards, unless a round has them.
     lines: Lines,
     checks: Checks,
@@ -67,6 +77,13 @@ pub struct Archiving {
 struct Round {
     began: SystemTime,
     going: JoinHandle<(Lines, Result<Sent, Broken>)>,
+}
+
+/// When rounds begin: a look at a time, each [`LOOKS`] after the last.
+#[derive(Debug)]
+struct Pace {
+    /// How long ago the last round began: `None` before the first.
+    since: Option<Duration>,
 }
 
 /// A node's checks, one at a time.
@@ -107,7 +124,7 @@ enum Health {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Looked {
-    /// The last round is still going on.
+    /// No round began: the last is still going on, or began not long ago.
     Busy,
     /// It ended, and another began: with what the console should say, when
     /// rounds began to fail, or to succeed again, or a base is not what the
@@ -125,6 +142,7 @@ impl Archiving {
             archive,
             seen: BTreeMap::new(),
             round: None,
+            pace: Pace { since: None },
             checks: Checks::new(),
             trims: Trims::new(kept),
             bodies: None,
@@ -149,19 +167,25 @@ impl Archiving {
     }
 
     /// Begins a round of what `store` and `committees`, this node's replicas
-    /// of BFT shards, hold, unless one is going on.
+    /// of BFT shards, hold, unless one is going on, or none is due. To be
+    /// called every [`LOOKS`].
     pub async fn next(&mut self, store: &Store, committees: &Committees) -> Looked {
+        let replicas = store.replicas();
+        let unsent = unsent(&replicas, committees);
+        self.pace.look();
+        if self.round.as_ref().is_some_and(Round::goes_on) || !self.pace.is_due(self.health, unsent)
+        {
+            return Looked::Busy;
+        }
+        self.pace.begin();
         let mut said = Vec::new();
-        if let Some(round) = self.round.take_if(|round| round.going.is_finished()) {
+        if let Some(round) = self.round.take() {
             let ended = round.going.await.map(|(lines, ended)| {
                 self.lines = lines;
                 ended
             });
             said.extend(self.heard(round.began, ended));
-        } else if self.round.is_some() {
-            return Looked::Busy;
         }
-        let replicas = store.replicas();
         let new = replicas.iter().map(|replica| replica.shard_id());
         let new = new.filter(|shard| !self.seen.contains_key(shard));
         self.checks.expect(new);
@@ -260,6 +284,32 @@ impl Archiving {
             (Health::Failing, None) => Some("archive: sending again".to_owned()),
             (Health::Sending, None) | (Health::Failing, Some(_)) => None,
         }
+    }
+}
+
+impl Round {
+    fn goes_on(&self) -> bool {
+        !self.going.is_finished()
+    }
+}
+
+impl Pace {
+    /// Another look: [`LOOKS`] went by.
+    fn look(&mut self) {
+        self.since = self.since.map(|since| since.saturating_add(LOOKS));
+    }
+
+    /// Whether a round should begin, when `unsent` bytes wait in one
+    /// replica: every [`EVERY`], or at once when they are [`MUCH`], unless
+    /// rounds fail anyway.
+    fn is_due(&self, health: Health, unsent: u64) -> bool {
+        let presses = health == Health::Sending && unsent >= MUCH;
+        presses || self.since.is_none_or(|since| since >= EVERY)
+    }
+
+    /// A round begins.
+    const fn begin(&mut self) {
+        self.since = Some(Duration::ZERO);
     }
 }
 
@@ -396,8 +446,16 @@ fn sent(
         bodies.send(archive.clone(), namespaces, reach)
     });
     // What the shards applied goes whether the bodies did or not.
-    let sent = archive.round(node, replicas, Deadline::of(SystemTime::now()))?;
+    let sent = archive.round(node, replicas, || Deadline::of(SystemTime::now()))?;
     bodies.map(|()| sent)
+}
+
+/// How many bytes the replica of `replicas` and `committees` keeps that
+/// keeps most of what the archive may not hold yet.
+fn unsent(replicas: &[Arc<Replica>], committees: &Committees) -> u64 {
+    let applied = replicas.iter().map(|replica| replica.unarchived());
+    let decided = committees.values().map(|replica| replica.unrecorded());
+    applied.chain(decided).max().unwrap_or_default()
 }
 
 /// The namespaces of the shards of `committees`.
@@ -492,7 +550,26 @@ mod tests {
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Archiving, Checks, Duty, Reach, TRIMMED, Tally, Those, Trimming, Trims, led_by};
+    use super::{
+        Archiving, Checks, Duty, Health, KEPT, MUCH, Pace, Reach, TRIMMED, Tally, Those, Trimming,
+        Trims, led_by,
+    };
+
+    #[test]
+    fn a_round_comes_every_ten_seconds_or_once_much_waits() {
+        let mut pace = Pace { since: None };
+        assert!(pace.is_due(Health::Failing, 0), "the first");
+        pace.begin();
+        for second in 1..10 {
+            pace.look();
+            assert!(!pace.is_due(Health::Sending, MUCH - 1), "after {second} s");
+        }
+        assert!(pace.is_due(Health::Sending, MUCH), "much waits");
+        assert!(!pace.is_due(Health::Failing, MUCH), "it could not go");
+        pace.look();
+        assert!(pace.is_due(Health::Failing, 0), "ten");
+        assert_eq!(MUCH * 4, KEPT);
+    }
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {

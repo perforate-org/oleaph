@@ -326,6 +326,7 @@ fn a_trail_holds_as_many_bytes_as_it_may() {
     trail.pass(record[0].clone());
     trail.pass(record[1].clone());
     assert_eq!(held(&mut trail, 0).0, [1, 2]);
+    assert_eq!(trail.bytes(), two);
     let one = trail.past(Height::ZERO, Height::ZERO, record[0].len());
     let one = Trailed::Heights(Stretch::new(record[..1].to_vec(), Vec::new())) == one;
     assert!(one, "as many bytes as asked for");

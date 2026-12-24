@@ -386,7 +386,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         anchors.give(client(&store, &quic)),
     );
     let waking = outcall::wake::Waking::default();
-    let mut archives = tokio::time::interval(archive::EVERY);
+    let mut archives = tokio::time::interval(archive::LOOKS);
     let mut archiving = settings
         .archive()
         .map(|kept| {
