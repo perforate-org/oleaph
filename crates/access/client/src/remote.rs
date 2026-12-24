@@ -64,7 +64,6 @@ mod locked;
 mod moving;
 mod places;
 mod procedure;
-mod route;
 mod search;
 
 pub use self::answering::answer;
@@ -73,7 +72,7 @@ pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub(crate) use self::as_of::Reached;
-pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
+pub use self::as_of::{AsOf, Common, Look, Sight, Sweep, Swept, Walk, Walked};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
@@ -81,8 +80,7 @@ pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Order, Place, Ranked, Ranking, Slice, Sliced,
     Slicing, Sorted, Standing,
 };
-pub use self::procedure::{MOST_PROCEDURES, Procedure};
-pub use self::route::{Asking, Chosen, Routed};
+pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
@@ -955,7 +953,7 @@ impl Call {
             FATE => Ok(Self::Fate(Lock::decode(reader)?)),
             LOCKED => Ok(Self::Locked(locked::read_spans(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
-            ROUTE => Ok(Self::Route(route::read_route(reader)?)),
+            ROUTE => Ok(Self::Route(procedure::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
@@ -1230,13 +1228,7 @@ impl Reply {
                 }
                 Self::Values(at, values)
             }
-            ENTRIES => {
-                let mut entries = Vec::new();
-                for _ in 0..reader.read::<u32>()? {
-                    entries.push((reader.bytes()?.to_vec(), reader.bytes()?.to_vec()));
-                }
-                Self::Entries(entries)
-            }
+            ENTRIES => Self::Entries(read_pairs(&mut reader)?),
             APPLIED => Self::Applied(Outcome::decode(&mut reader)?),
             RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
             SLICE => Self::Slice(Slice::decode(&mut reader)?),
@@ -1737,11 +1729,25 @@ fn put_span(out: &mut Vec<u8>, tag: u8, span: &Span) -> io::Result<()> {
 /// Appends `entries`, tagged.
 fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
     out.push(ENTRIES);
+    put_pairs(out, entries)
+}
+
+/// Appends `entries` as [`read_pairs`] reads them.
+fn put_pairs(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
     put_count(out, entries.len())?;
     entries.iter().try_for_each(|(key, value)| {
         put_bytes(out, key)?;
         put_bytes(out, value)
     })
+}
+
+/// Reads entries: `count u32 (bytes(key) bytes(value))*`.
+fn read_pairs(reader: &mut Reader<'_>) -> Result<Vec<KeyValue>, DecodeError> {
+    let mut entries = Vec::new();
+    for _ in 0..reader.read::<u32>()? {
+        entries.push((reader.bytes()?.to_vec(), reader.bytes()?.to_vec()));
+    }
+    Ok(entries)
 }
 
 /// The keys at the ends of `span`.

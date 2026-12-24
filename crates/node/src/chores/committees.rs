@@ -3,5 +3,6 @@
 
 pub mod convey;
 pub mod endorse;
+pub mod errand;
 pub mod follow;
 pub mod record;

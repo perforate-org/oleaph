@@ -68,6 +68,16 @@ const ANSWERS: &[(&str, &str)] = &[
         "Ada, Bob; Ada, Cyd; Bob, Cyd; Cyd, Ada; Cyd, Dan",
     ),
     ("MATCH (a {name: 'Ada'})<-[:KNOWS]-(b) RETURN b.name", "Cyd"),
+    // Nodes without a name are not one.
+    ("MATCH (), (:Admin) RETURN count(*) AS some", "6"),
+    (
+        "MATCH ()-[:KNOWS]->(b), ()-[:KNOWS]->(b) RETURN count(*) AS some",
+        "7",
+    ),
+    (
+        "MATCH ()-[:KNOWS]->(b) MATCH ()-[:KNOWS]->(b) RETURN count(*) AS some",
+        "7",
+    ),
     (
         "MATCH (a {name: 'Ada'})-[:KNOWS]-(b) RETURN b.name",
         "Bob; Cyd; Cyd",

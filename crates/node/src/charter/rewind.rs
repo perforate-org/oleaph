@@ -174,7 +174,7 @@ pub async fn rewind(rewinding: &Rewinding) -> Result<String, NodeError> {
     let (path, at) = (rewinding.charter(), rewinding.at());
     let charter = Charter::read(path)?;
     let shard = charter.shard();
-    if charter.keeps() == Keeps::Registry {
+    if *charter.keeps() == Keeps::Registry {
         return Err(Unwound::Registry(shard).into());
     }
     let ledger = founding::ledger(&charter, founding::state(&charter, path)?)?;

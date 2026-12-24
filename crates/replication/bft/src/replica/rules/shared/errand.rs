@@ -13,7 +13,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState, WriteBatch};
 
 use super::tenant::{ERRANDS_RAN, Tenant};
-use super::{Disallowed, Tenancy};
+use super::{Disallowed, Proofs, Tenancy};
 use crate::rejection::{Faulty as _, Undone};
 
 /// What the directory's keys of errands start with.
@@ -37,6 +37,9 @@ pub enum Errand {
 }
 
 impl Errand {
+    /// The key a shard holds how many errands it ran under.
+    pub const COUNT: &[u8] = ERRANDS_RAN;
+
     /// How many errands the shard whose state is `kv` ran.
     ///
     /// # Errors
@@ -46,9 +49,14 @@ impl Errand {
         let Some(count) = kv.get(ERRANDS_RAN).faulty()? else {
             return Ok(0);
         };
-        <[u8; 8]>::try_from(count.as_ref())
-            .map(u64::from_le_bytes)
-            .map_err(|_| Disallowed::new("the count of errands is garbled").into())
+        counted(&count).ok_or_else(|| Disallowed::new("the count of errands is garbled").into())
+    }
+
+    /// How many errands `proofs` show that `shard` ran at least; `None`
+    /// when they show it ran none.
+    #[must_use]
+    pub fn shown_run(proofs: &Proofs<'_>, shard: ShardId) -> Option<u64> {
+        counted(&proofs.value(shard, ERRANDS_RAN)?)
     }
 
     /// The key the directory holds the errand of `shard` at `place` under,
@@ -74,13 +82,13 @@ impl Errand {
         let done = Self::ran(kv)?
             .checked_add(1)
             .ok_or_else(|| Disallowed::new("the shard runs no more errands"))?;
-        let counted = |batch: WriteBatch| batch.put(ERRANDS_RAN, done.to_le_bytes());
+        let ran = |batch: WriteBatch| batch.put(ERRANDS_RAN, done.to_le_bytes());
         let batch = match self {
-            Self::Open(tenant, tenancy) => counted(opened(kv, *tenant, tenancy)?),
+            Self::Open(tenant, tenancy) => ran(opened(kv, *tenant, tenancy)?),
             Self::Erase(tenant) => {
                 let batch = erased(kv, *tenant)?;
                 if batch.ops().len() < MOST_ERASED {
-                    counted(batch)
+                    ran(batch)
                 } else {
                     batch
                 }
@@ -123,6 +131,11 @@ impl Errand {
             _ => Err(DecodeError::Invalid),
         }
     }
+}
+
+/// The count of errands a shard holds as `bytes`.
+fn counted(bytes: &[u8]) -> Option<u64> {
+    <[u8; 8]>::try_from(bytes).ok().map(u64::from_le_bytes)
 }
 
 /// What opens `tenant` on `kv`; nothing if it is there.

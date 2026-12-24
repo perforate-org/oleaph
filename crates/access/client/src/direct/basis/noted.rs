@@ -3,13 +3,15 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_gql::RecordOf;
+use oleaph_gql::{Mark, RecordOf};
 use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Roster, Sightings};
+use oleaph_storage::Span;
 
+use crate::direct::swept::Entries;
 use crate::shards::Error;
 
 /// The most that a query may read and change something: vertices listed,
-/// reads of vertices and records. A shard does it all again before it
+/// entries of indexes, reads of vertices and records. A shard does it all again before it
 /// commits.
 const MOST: usize = 1 << 16;
 
@@ -20,8 +22,20 @@ pub(super) struct Noted {
     count: usize,
     gathered: Gathered,
     listed: Sightings,
-    /// The records that were read.
-    records: BTreeSet<RecordOf>,
+    /// The keys that were read.
+    keys: BTreeSet<Vec<u8>>,
+    /// The spans of keys that were, each on one shard.
+    spans: Vec<Span>,
+}
+
+/// What tells whether all is as a query read it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Read {
+    pub keys: BTreeSet<Vec<u8>>,
+    /// Spans of keys, each on one shard as it was read.
+    pub spans: Vec<Span>,
+    /// The graph.
+    pub seen: Sightings,
 }
 
 impl Noted {
@@ -47,7 +61,17 @@ impl Noted {
     /// Notes that `records` are read.
     pub(super) fn records(&mut self, records: &[RecordOf]) -> Result<(), Error> {
         self.count(records.len())?;
-        self.records.extend(records);
+        self.keys.extend(records.iter().map(RecordOf::key));
+        Ok(())
+    }
+
+    /// Notes that the indexes held `entries`, and the mark beside them.
+    pub(super) fn entries(&mut self, entries: &Entries) -> Result<(), Error> {
+        let _again = self.keys.insert(Mark::read_key());
+        for (span, held) in entries.pieces() {
+            self.count(held.len().saturating_add(1))?;
+            self.spans.push(span.clone());
+        }
         Ok(())
     }
 
@@ -61,12 +85,15 @@ impl Noted {
         Ok(())
     }
 
-    /// The records that were read, and what tells whether the
-    /// graph is as it was.
-    pub(super) fn into_parts(self) -> Result<(BTreeSet<RecordOf>, Sightings), Error> {
+    /// All of it.
+    pub(super) fn into_read(self) -> Result<Read, Error> {
         let seen = self.gathered.sightings();
         let seen = seen.map_err(|error| Error::Failed(error.to_string()))?;
-        Ok((self.records, seen.and(self.listed)))
+        Ok(Read {
+            keys: self.keys,
+            spans: self.spans,
+            seen: seen.and(self.listed),
+        })
     }
 }
 
@@ -74,8 +101,9 @@ impl Noted {
 mod tests {
     use lara_graph::NodeId;
     use oleaph_graph::{Found, GlobalVertexId, GraphRead, Roster, Sightings, Vgp};
+    use oleaph_storage::{End, Span};
 
-    use super::{MOST, Noted, RecordOf};
+    use super::{Entries, MOST, Mark, Noted, Read, RecordOf};
     use crate::shards::Error;
 
     fn vertex(node: u32) -> GlobalVertexId {
@@ -94,19 +122,23 @@ mod tests {
             Roster::new(None, Vgp::new(1)..=Vgp::new(2), 9),
             vec![vertex(1)],
         );
+        let span = Span::new("a", End::Unbounded).unwrap();
+        let entries = Entries::new(None, vec![vec![(span.clone(), Vec::new())]]);
         for _ in 0..2 {
             noted
                 .reads(vec![read], &[Ok(Found::Labels(vec![]))])
                 .unwrap();
             noted.records(&[record(2), record(1)]).unwrap();
+            noted.entries(&entries).unwrap();
         }
         noted.lists(std::slice::from_ref(&page)).unwrap();
         let mut gathered = oleaph_graph::Gathered::default();
         gathered.note(read, Ok(Found::Labels(vec![])));
         let seen = gathered.sightings().unwrap();
         let seen = seen.and(Sightings::NONE.listing(page.0, &page.1));
-        let records = [record(1), record(2)].into();
-        assert_eq!(noted.into_parts(), Ok((records, seen)));
+        let keys = [record(1).key(), record(2).key(), Mark::read_key()].into();
+        let spans = vec![span; 2];
+        assert_eq!(noted.into_read(), Ok(Read { keys, spans, seen }));
     }
 
     #[test]
@@ -116,5 +148,8 @@ mod tests {
         noted.records(&most).unwrap();
         noted.lists(&[]).unwrap();
         assert_eq!(noted.records(&[record(0)]), Err(Error::Overread));
+        let span = Span::new("a", End::Unbounded).unwrap();
+        let entries = Entries::new(None, vec![vec![(span, Vec::new())]]);
+        assert_eq!(noted.entries(&entries), Err(Error::Overread));
     }
 }

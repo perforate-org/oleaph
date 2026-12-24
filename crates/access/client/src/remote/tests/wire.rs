@@ -16,7 +16,7 @@ use proptest::prelude::*;
 
 #[cfg(feature = "bft")]
 use super::super::STATUSED;
-use super::super::{AsOf, Look, Sight};
+use super::super::{AsOf, Look, Sight, Sweep, Swept};
 use super::super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
     Rehearsed, Reply, Request, Status,
@@ -50,7 +50,7 @@ fn look() -> impl Strategy<Value = Look> {
         )
             .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most)),
         bytes().prop_map(Look::Value),
-        any::<u16>().prop_map(|vgp| Look::Start(oleaph_graph::Vgp::new(vgp))),
+        bytes().prop_map(Look::Start),
         any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
             vec![vertex(vgp, node)],
             vec![step]
@@ -58,6 +58,10 @@ fn look() -> impl Strategy<Value = Look> {
         any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Common(crate::Common::new(
             [vertex(vgp, node), vertex(vgp, 0)],
             step
+        ))),
+        (bytes(), 0..9_usize).prop_map(|(start, beside)| Look::Sweep(Sweep::new(
+            Span::new(start, End::Unbounded).unwrap(),
+            beside
         ))),
     ]
 }
@@ -88,6 +92,11 @@ fn sight() -> impl Strategy<Value = Sight> {
             taken,
             Ok(vec![vertex(vgp, node)])
         ))),
+        (
+            proptest::collection::vec((bytes(), bytes()), 0..3),
+            proptest::option::of(bytes())
+        )
+            .prop_map(|(held, next)| Sight::Swept(Swept::new(held, next))),
     ]
 }
 

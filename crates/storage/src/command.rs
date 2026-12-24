@@ -173,6 +173,18 @@ impl Command {
         }
     }
 
+    /// The call of an app it makes, on this shard alone or across several.
+    #[must_use]
+    pub fn call(&self) -> Option<&Call> {
+        if let Self::Call(call) = self {
+            Some(call)
+        } else if let Self::Ahead(ahead) = self {
+            Some(ahead.call())
+        } else {
+            None
+        }
+    }
+
     /// Whether proposing the command again, when it is not known whether
     /// it applied, changes nothing more: a step of a protocol that names
     /// the transaction or the passage it is of finds itself taken. Any

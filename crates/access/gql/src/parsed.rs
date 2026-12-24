@@ -1,5 +1,7 @@
 //! The text of a query, and its plan before its names mean anything.
 
+pub(crate) mod indexing;
+
 use std::collections::BTreeMap;
 
 use leaph_gql::ast::{
@@ -9,6 +11,7 @@ use leaph_gql::ast::{
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 
+use self::indexing::IndexChange;
 use crate::catalog::Catalog;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
@@ -25,6 +28,10 @@ pub enum Unfit {
     /// It is more than a query, or asks for what is not supported yet.
     #[error(transparent)]
     Refused(#[from] Refused),
+    /// It is no query: it makes or drops indexes. That is no part of a
+    /// transaction, and nothing for one who may only read.
+    #[error("a text that makes or drops an index goes by itself, from one who may write")]
+    Indexing(Vec<IndexChange>),
 }
 
 /// A query that has a plan, whose names may mean anything yet.
@@ -42,7 +49,11 @@ impl Parsed {
     ///
     /// [`Unfit`].
     pub fn of(text: &str) -> Result<Self, Unfit> {
-        let program = parser::parse(text)?;
+        let program = parser::parse(text).map_err(|error| match indexing::changes(text) {
+            Some(Ok(changes)) => Unfit::Indexing(changes),
+            Some(Err(unfit)) => unfit,
+            None => error.into(),
+        })?;
         validate::validate(&program)?;
         let refuse = |what: &str| Refused::Unsupported(what.to_owned());
         if !program.session_activity.is_empty() {

@@ -1,0 +1,232 @@
+//! The statements that make and drop indexes.
+
+use leaph_gql::ast::{CreateIndex, DropIndex, IndexKind, IndexStatement, IndexedElements};
+use leaph_gql::parser;
+
+use super::Unfit;
+use crate::catalog::index::{Carriers, Sharing};
+use crate::catalog::name::{BadName, Name};
+use crate::catalog::{Catalog, Named};
+use crate::plan::lower::Refused;
+
+/// What is to become of an index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "one comes or goes")]
+pub enum IndexChange {
+    /// There is to be one of what carries a label, by a property.
+    Make {
+        /// What it is called.
+        name: Name,
+        /// The label, and what carries it.
+        of: Labeled,
+        /// The property.
+        property: Name,
+        /// How many may have one value.
+        sharing: Sharing,
+        /// What if there is one already.
+        otherwise: Otherwise,
+    },
+    /// There is to be none any more.
+    Drop {
+        /// What it is called.
+        name: Name,
+        /// How many may have one value, which tells an index from
+        /// a constraint.
+        sharing: Sharing,
+        /// What if there is none.
+        otherwise: Otherwise,
+    },
+}
+
+/// A label by its name, and what carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "a graph has nothing else")]
+pub enum Labeled {
+    /// Vertices.
+    Nodes(Name),
+    /// Edges.
+    Edges(Name),
+}
+
+impl Labeled {
+    /// The name, among those of its kind.
+    #[must_use]
+    pub fn named(&self) -> Named {
+        match self {
+            Self::Nodes(label) => Named::NodeLabel(label.clone()),
+            Self::Edges(label) => Named::EdgeLabel(label.clone()),
+        }
+    }
+
+    /// What carries the label, by its number in `catalog`, if it has one.
+    #[must_use]
+    pub fn carriers(&self, catalog: &Catalog) -> Option<Carriers> {
+        match self {
+            Self::Nodes(label) => catalog.node_label(label).map(Carriers::Nodes),
+            Self::Edges(label) => catalog.edge_label(label).map(Carriers::Edges),
+        }
+    }
+}
+
+/// What a change comes to that has nothing to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "it is an error, or none")]
+pub enum Otherwise {
+    /// An error.
+    Fails,
+    /// Nothing.
+    Holds,
+}
+
+/// The changes of indexes that `text` asks for, one after another; `None`
+/// when it is of something else.
+pub(super) fn changes(text: &str) -> Option<Result<Vec<IndexChange>, Unfit>> {
+    let statements = match parser::parse_index_statements(text)? {
+        Ok(statements) => statements.into_iter(),
+        Err(error) => return Some(Err(error.into())),
+    };
+    Some(statements.map(|statement| Ok(change(statement)?)).collect())
+}
+
+fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
+    let refuse = |what: &str| Refused::Unsupported(what.to_owned());
+    match statement {
+        IndexStatement::Create(CreateIndex {
+            kind,
+            name,
+            if_not_exists,
+            elements,
+            property,
+            ..
+        }) => {
+            let of = match elements {
+                IndexedElements::Nodes { label } => Labeled::Nodes(named(&label)?),
+                // It finds an edge whichever way a query goes along it.
+                IndexedElements::Edges { label, .. } => Labeled::Edges(named(&label)?),
+                IndexedElements::EdgesOfNode { .. } => {
+                    return Err(refuse("an index of the edges of each node"));
+                }
+            };
+            let [property] = property.as_slice() else {
+                return Err(refuse("an index of what lies in a record"));
+            };
+            Ok(IndexChange::Make {
+                name: named(&name)?,
+                of,
+                property: named(property)?,
+                sharing: sharing(kind),
+                otherwise: if if_not_exists {
+                    Otherwise::Holds
+                } else {
+                    Otherwise::Fails
+                },
+            })
+        }
+        IndexStatement::Drop(DropIndex {
+            kind,
+            name,
+            if_exists,
+            ..
+        }) => Ok(IndexChange::Drop {
+            name: named(&name)?,
+            sharing: sharing(kind),
+            otherwise: if if_exists {
+                Otherwise::Holds
+            } else {
+                Otherwise::Fails
+            },
+        }),
+    }
+}
+
+fn named(name: &str) -> Result<Name, Refused> {
+    Name::new(name).map_err(|error: BadName| Refused::Unsupported(error.to_string()))
+}
+
+const fn sharing(kind: IndexKind) -> Sharing {
+    match kind {
+        IndexKind::Index => Sharing::Many,
+        IndexKind::Unique => Sharing::One,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IndexChange, Labeled, Name, Otherwise, Sharing};
+    use crate::catalog::Catalog;
+    use crate::catalog::index::Carriers;
+    use crate::parsed::{Parsed, Unfit};
+
+    fn changes(text: &str) -> Vec<IndexChange> {
+        match Parsed::of(text) {
+            Err(Unfit::Indexing(changes)) => changes,
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_text_may_change_indexes() {
+        let name = |text: &str| text.parse().unwrap();
+        let text = "CREATE INDEX i FOR (n:L) ON (n.p) \
+                    NEXT CREATE CONSTRAINT c IF NOT EXISTS FOR (n:L) REQUIRE n.q IS UNIQUE \
+                    NEXT CREATE INDEX e FOR ()<-[e:L]-() ON (e.p) \
+                    NEXT DROP INDEX i IF EXISTS NEXT DROP CONSTRAINT c";
+        let nodes = Labeled::Nodes(name("L"));
+        let make = |called, of: &Labeled, property, sharing, otherwise| IndexChange::Make {
+            name: name(called),
+            of: of.clone(),
+            property: name(property),
+            sharing,
+            otherwise,
+        };
+        let drop = |called, sharing, otherwise| IndexChange::Drop {
+            name: name(called),
+            sharing,
+            otherwise,
+        };
+        let wanted = [
+            make("i", &nodes, "p", Sharing::Many, Otherwise::Fails),
+            make("c", &nodes, "q", Sharing::One, Otherwise::Holds),
+            make(
+                "e",
+                &Labeled::Edges(name("L")),
+                "p",
+                Sharing::Many,
+                Otherwise::Fails,
+            ),
+            drop("i", Sharing::Many, Otherwise::Holds),
+            drop("c", Sharing::One, Otherwise::Fails),
+        ];
+        assert_eq!(changes(text), wanted);
+    }
+
+    #[test]
+    fn what_an_index_is_of_goes_by_the_numbers_of_a_catalog() {
+        let labels: [Name; 2] = ["L", "M"].map(|label| label.parse().unwrap());
+        let [node, edge] = [Labeled::Nodes, Labeled::Edges];
+        let named = [node(labels[0].clone()), edge(labels[1].clone())];
+        let catalog = Catalog::default().learn(&named.each_ref().map(Labeled::named));
+        let catalog = catalog.unwrap();
+        let nodes = catalog.node_label(&labels[0]).map(Carriers::Nodes);
+        let edges = catalog.edge_label(&labels[1]).map(Carriers::Edges);
+        assert!(nodes.is_some() && edges.is_some());
+        assert_eq!(
+            named.each_ref().map(|of| of.carriers(&catalog)),
+            [nodes, edges]
+        );
+        assert_eq!(edge(labels[0].clone()).carriers(&catalog), None);
+    }
+
+    #[test]
+    fn some_indexes_are_not_there_yet() {
+        for text in [
+            "CREATE INDEX i FOR (n)-[e:L]->() ON (n, e.p)",
+            "CREATE INDEX i FOR (n:L) ON (n.p.q)",
+        ] {
+            let parsed = Parsed::of(text);
+            assert!(matches!(parsed, Err(Unfit::Refused(_))), "{text}");
+        }
+        let wrong = Parsed::of("CREATE INDEX i FOR (n) ON (n.p)");
+        assert!(matches!(wrong, Err(Unfit::Invalid(_))), "{wrong:?}");
+    }
+}

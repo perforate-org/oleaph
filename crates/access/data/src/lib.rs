@@ -32,7 +32,7 @@ mod node;
 mod record;
 mod value;
 
-pub use beside::{Beside, edge_record_key};
+pub use beside::{Beside, edge_record_key, index_mark_key};
 pub use error::{Malformed, TooLarge};
 pub use key::{Key, KeyPart, KeyReader, Raw};
 pub use map::{Map, Range};

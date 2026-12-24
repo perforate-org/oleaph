@@ -12,6 +12,7 @@
 
 mod edits;
 mod graph;
+mod lookups;
 mod made_up;
 mod made_up_edits;
 mod model;

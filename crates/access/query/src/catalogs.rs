@@ -2,7 +2,7 @@
 
 use oleaph_client::{Direct, Next, Shards};
 use oleaph_codec::DecodeError;
-use oleaph_gql::{Catalog, Named, Unnamed};
+use oleaph_gql::{Catalog, Named, Unindexed, Unnamed};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::group::{self, Slot};
 
@@ -32,6 +32,9 @@ pub enum Error {
     /// A name could not be given a number. Nothing changed.
     #[error(transparent)]
     Unnamed(#[from] Unnamed),
+    /// The indexes did not change.
+    #[error(transparent)]
+    Unindexed(#[from] Unindexed),
 }
 
 impl<S> Clone for Catalogs<'_, S> {
@@ -87,11 +90,28 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
             .await
     }
 
-    async fn change(
+    /// Makes `change` to the indexes in the catalog of `namespace`: the
+    /// catalog that has it, as [`Self::learn`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::learn`], and why `change` was not made.
+    pub(crate) async fn index(
         self,
         namespace: NamespaceId,
-        change: impl Fn(&Catalog) -> Result<Catalog, Unnamed> + Send + Sync,
+        change: impl Fn(&Catalog) -> Result<Catalog, Unindexed> + Send + Sync,
     ) -> Result<Catalog, Error> {
+        self.change(namespace, change).await
+    }
+
+    async fn change<E>(
+        self,
+        namespace: NamespaceId,
+        change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync,
+    ) -> Result<Catalog, Error>
+    where
+        Error: From<E>,
+    {
         let next = |held: Option<&[u8]>| {
             let catalog = kept(held)?;
             let next = change(&catalog)?;
