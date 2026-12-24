@@ -74,6 +74,6 @@ pub use field::{Field, FieldId, Leaf};
 pub use fields::Fields;
 pub use leaves::Leaves;
 pub use merge::{Merged, Merging};
+pub use oleaph_crypto::merkle::Written;
 pub use page::{Held, Long, Page};
-pub use since::Written;
 pub use tending::{leaves, plant, replant, tend};
