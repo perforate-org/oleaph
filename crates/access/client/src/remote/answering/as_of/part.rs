@@ -48,7 +48,7 @@ impl<'s, M: Keys> Part<'s, M> {
 
     /// The last version of which the moment sees all.
     pub(super) fn version(&self) -> Result<Version, Unread<M::Error>> {
-        Ok(self.state.kv().as_of(self.moment)?.at())
+        Ok(self.state.as_of(self.moment)?.at())
     }
 
     /// Whether the shard holds partition `vgp`.

@@ -667,6 +667,15 @@ fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
     for millis in [10, 15] {
         assert_eq!(ask(&replica, as_of(millis, 7)), found, "as of {millis}");
     }
+    let start = Look::Start(oleaph_graph::Vgp::new(7));
+    let started = ask(
+        &replica,
+        Call::AsOf(AsOf::new(Deadline::new(15), vec![start])),
+    );
+    let Reply::AsOf(sights) = started else {
+        panic!("where a transaction starts: {started:?}")
+    };
+    assert!(matches!(sights[..], [Sight::Start { .. }]), "{sights:?}");
     assert_eq!(applied(&replica), before, "nothing written for it");
     let closed = Deadline::new(10).before();
     assert_eq!(
