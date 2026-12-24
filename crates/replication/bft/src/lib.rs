@@ -55,8 +55,8 @@ pub use dag::Attesting;
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
-    Admit, Annals, Certified, Claim, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline, Proof,
-    Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
+    Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,
+    Proof, Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
 pub use replica::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Peers, Setting, Terms,
@@ -65,7 +65,7 @@ pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
-pub use replica::{Disallowed, Handler, Letter, Posted, Rules, Turn};
+pub use replica::{Disallowed, Due, Handler, Letter, Posted, Rules, Turn};
 pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};
 

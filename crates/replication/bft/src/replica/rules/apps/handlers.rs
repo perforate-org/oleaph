@@ -1,56 +1,98 @@
-//! Handlers of what a shard's apps asked for whose keys lie on several
-//! shards.
+//! Handlers of a shard's apps whose keys lie on several shards: of what
+//! they asked for, and of the messages other apps send them.
 //!
-//! The members hand an app the answer to an outcall, and fire its timers,
-//! as they apply a height ([`errands`](super::errands)). A handler that
-//! reaches keys or vertices of other shards none of them can run so: it
-//! commits in two phases, as any call across shards, and someone has to
-//! coordinate those.
+//! The members hand an app the answer to an outcall, fire its timers and
+//! bring it its messages, as they apply a height
+//! ([`errands`](super::errands)). A handler that reaches keys or vertices of
+//! other shards none of them can run so: it commits in two phases, as any
+//! call across shards, and someone has to coordinate those.
 //!
-//! So the shard keeps such a handler with the answer it is owed, which its
-//! members agreed on, and one member after another takes its turn to run it
-//! across the shards. No shard takes the member's word for the answer:
+//! So the shard that holds the handler's first key keeps what the handler is
+//! owed: an answer its members agreed on, or a message its app sent itself or
+//! another shard proved to it. One member after another takes its turn to run
+//! the handler across the shards. No shard takes the member's word for what
+//! the handler takes:
 //!
-//! 1. This shard, which holds the handler's first key, prepares its part
-//!    only for the very call it keeps ([`Handlers::owes`]).
+//! 1. This shard prepares its part only for the very call it keeps
+//!    ([`Handlers::owes`]).
 //! 2. Every other shard prepares its own only on a proof that this one did,
 //!    with the same outline, and so for the same call
 //!    ([`grounds::heard`](super::super::grounds::heard)). A made-up answer
-//!    never holds a key of theirs.
+//!    or message never holds a key of theirs.
 //!
-//! As the call commits, the shard's outbox awaits the answer no more, and
-//! the handler goes with it. One that did not run for [`TRIES`] is dropped:
-//! its app was removed, say, or may not touch those keys.
+//! As the call commits, the shard's outbox awaits the answer no more, or its
+//! record says that it took the message, and what the handler was owed goes
+//! with it. An answer whose handler did not run for [`TRIES`] is dropped: its
+//! app was removed, say, or may not touch those keys. A message is given up
+//! once its own moment passes, as one that comes too late anywhere
+//! ([`FieldedState::became`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_storage::{Call, Cause, Deadline, FieldedState, OutcallId, Outcalled};
+use oleaph_shard::Shard;
+use oleaph_storage::{
+    Call, Cause, Deadline, FieldedState, MessageId, OutcallId, Outcalled, Outcome, Version,
+};
 
 use super::answers::{self, Turn, whole};
+use super::letters::Incoming;
 use crate::committee::Committee;
+use crate::replica::certified::{call_content, read_sent};
 use crate::replica::pieces::{Handed, Piece};
 use crate::wire::{put_count, read_count};
 
-/// How long members try to run a handler across shards, in milliseconds:
-/// an hour, as long as another shard may be away.
+/// How long members try to run a handler of an answer across shards, in
+/// milliseconds: an hour, as long as another shard may be away.
 const TRIES: u64 = 3_600_000;
+
+/// What a handler takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Due {
+    /// The answer to this outcall of the shard's.
+    Answer(OutcallId),
+    /// This message.
+    Message(MessageId),
+}
+
+impl Due {
+    /// What `call` takes, if a shard makes it.
+    fn of(call: &Call) -> Option<Self> {
+        Some(match call.cause()? {
+            Cause::Answer(id) => Self::Answer(id),
+            Cause::Message(delivery) => Self::Message(delivery.id()),
+            _ => return None,
+        })
+    }
+
+    /// How many of `committee` go before `member` with it.
+    fn place(self, member: NodeId, committee: &Committee) -> Option<usize> {
+        match self {
+            Self::Answer(id) => answers::place(id, member, committee),
+            Self::Message(id) => {
+                let first = id.bytes().first_chunk().copied().unwrap_or_default();
+                answers::place_from(u64::from_le_bytes(first), member, committee)
+            }
+        }
+    }
+}
 
 /// A handler that runs across shards, for a member to run there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handler {
-    id: OutcallId,
+    due: Due,
     call: Call,
     turn: Turn,
 }
 
 impl Handler {
-    /// The outcall whose answer it takes.
+    /// What it takes.
     #[must_use]
-    pub const fn id(&self) -> OutcallId {
-        self.id
+    pub const fn due(&self) -> Due {
+        self.due
     }
 
     /// When the member is to run it.
@@ -59,19 +101,92 @@ impl Handler {
         self.turn
     }
 
-    /// The call that hands it the answer.
+    /// The call that hands it what it takes.
     #[must_use]
     pub fn into_call(self) -> Call {
         self.call
     }
 }
 
-/// An answer a handler is owed.
+/// What a handler is owed, as its shard knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Word {
+    /// An answer, which an app of the shard awaits.
+    Answer(Outcalled),
+    /// A message sent as this outcall, which makes this call.
+    Message(OutcallId, Box<Call>),
+}
+
+/// The tag of [`Word::Answer`].
+const ANSWER: u8 = 0;
+/// The tag of [`Word::Message`].
+const MESSAGE: u8 = 1;
+
+impl Word {
+    /// What it is for.
+    fn due(&self) -> Option<Due> {
+        match self {
+            Self::Answer(outcalled) => Some(Due::Answer(outcalled.id())),
+            Self::Message(_, call) => Due::of(call),
+        }
+    }
+
+    /// The call that hands it to its handler, if one of `kv` takes it.
+    fn call(&self, kv: &FieldedState) -> Option<Call> {
+        match self {
+            Self::Answer(outcalled) => handing(kv, outcalled),
+            Self::Message(_, call) => Some(Call::clone(call)),
+        }
+    }
+
+    /// The message it is, if it is one.
+    fn incoming(&self) -> Option<Incoming> {
+        match self {
+            Self::Answer(_) => None,
+            Self::Message(sent, call) => Incoming::of(*sent, call),
+        }
+    }
+
+    /// Its bytes: `0` and the answer, or `1 | at u64 | index u32` and the
+    /// call.
+    fn content(&self) -> Vec<u8> {
+        match self {
+            Self::Answer(outcalled) => [&[ANSWER][..], &whole(outcalled)].concat(),
+            Self::Message(sent, call) => {
+                let (at, index) = sent.parts();
+                let mut bytes = vec![MESSAGE];
+                bytes.extend_from_slice(&at.get().to_le_bytes());
+                bytes.extend_from_slice(&index.to_le_bytes());
+                bytes.extend_from_slice(&call_content(Call::clone(call)));
+                bytes
+            }
+        }
+    }
+
+    /// Reads what [`Word::content`] wrote, all of `content`.
+    fn read(content: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(content);
+        match reader.read::<u8>()? {
+            ANSWER => {
+                let outcalled = Outcalled::decode(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::Answer(outcalled))
+            }
+            MESSAGE => {
+                let sent = OutcallId::new(Version::new(reader.read()?), reader.read()?);
+                Ok(Self::Message(sent, Box::new(read_sent(reader.rest())?)))
+            }
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// What a handler is owed, and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Owed {
-    /// Until when members try to run it.
+    /// Until when it is.
     until: Deadline,
-    outcalled: Outcalled,
+    word: Word,
     handed: Handed,
 }
 
@@ -82,9 +197,9 @@ pub(super) fn handing(kv: &FieldedState, outcalled: &Outcalled) -> Option<Call> 
     Some(Call::answering(outcalled, sent.clone()))
 }
 
-/// The answers a shard owes handlers that run across shards.
+/// What a shard owes handlers that run across shards.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Handlers(BTreeMap<OutcallId, Owed>);
+pub(super) struct Handlers(BTreeMap<Due, Owed>);
 
 impl Handlers {
     /// None.
@@ -94,63 +209,114 @@ impl Handlers {
 
     /// Keeps `outcalled`, at `now`, for its handler to be run across shards.
     pub(super) fn owe(&mut self, outcalled: Outcalled, now: Deadline) {
-        let owed = Owed {
-            until: Deadline::new(now.millis().saturating_add(TRIES)),
-            outcalled,
-            handed: Handed::default(),
-        };
-        let _none = self.0.insert(owed.outcalled.id(), owed);
+        let until = Deadline::new(now.millis().saturating_add(TRIES));
+        self.keep(until, Word::Answer(outcalled));
     }
 
-    /// Drops those no app of `kv` awaits any more: they ran.
-    pub(super) fn clear_but(&mut self, kv: &FieldedState) {
+    /// Keeps the message sent as `sent`, which makes `call`, for the app it is
+    /// for to be handed across shards.
+    pub(super) fn owe_message(&mut self, sent: OutcallId, call: Box<Call>) {
+        if let Some(delivery) = call.delivery() {
+            self.keep(delivery.until(), Word::Message(sent, call));
+        }
+    }
+
+    fn keep(&mut self, until: Deadline, word: Word) {
+        let Some(due) = word.due() else {
+            return;
+        };
+        let owed = Owed {
+            until,
+            word,
+            handed: Handed::default(),
+        };
+        let _none = self.0.insert(due, owed);
+    }
+
+    /// Drops the answers no app of `kv` awaits any more: their handlers ran;
+    /// and the messages for keys that `here` holds no longer, which the shard
+    /// that does is brought.
+    pub(super) fn clear_but(&mut self, (here, kv): (&Shard, &FieldedState)) {
         if self.0.is_empty() {
             return;
         }
         let awaited: BTreeSet<OutcallId> = kv.outbox().map(|(id, _)| id).collect();
-        self.0.retain(|id, _| awaited.contains(id));
+        self.0.retain(|_, owed| match &owed.word {
+            Word::Answer(outcalled) => awaited.contains(&outcalled.id()),
+            Word::Message(_, call) => here.keys().contains(&call.home()),
+        });
     }
 
-    /// Until when members try to run the handler of `id`, if it is one of
-    /// these.
-    pub(super) fn until(&self, id: OutcallId) -> Option<Deadline> {
-        self.0.get(&id).map(|owed| owed.until)
+    /// Takes out the messages that `kv` tells at `now` what they came to,
+    /// each with that.
+    pub(super) fn settle(&mut self, kv: &FieldedState, now: Deadline) -> Vec<(Incoming, Outcome)> {
+        let mut settled = Vec::new();
+        self.0.retain(|_, owed| {
+            let came = owed.word.incoming().and_then(|incoming| {
+                let outcome = kv.became(incoming.delivery(), now)?;
+                Some((incoming, outcome))
+            });
+            let stays = came.is_none();
+            settled.extend(came);
+            stays
+        });
+        settled
     }
 
-    /// The answer the handler of `id` is owed.
+    /// The first moment a message of these comes too late, unless a part
+    /// prepared in `kv` takes it.
+    pub(super) fn lapse(&self, kv: &FieldedState) -> Option<Deadline> {
+        let messages = self.0.values().filter_map(|owed| owed.word.incoming());
+        messages
+            .filter_map(|incoming| {
+                let until = incoming.delivery().until();
+                let late = until.next();
+                kv.became(incoming.delivery(), late).map(|_| late)
+            })
+            .min()
+    }
+
+    /// Until when the handler of `due` is owed it, if it is one of these.
+    pub(super) fn until(&self, due: Due) -> Option<Deadline> {
+        self.0.get(&due).map(|owed| owed.until)
+    }
+
+    /// The answer to `id` that a handler is owed.
     pub(super) fn answer(&self, id: OutcallId) -> Option<&Outcalled> {
-        self.0.get(&id).map(|owed| &owed.outcalled)
+        match &self.0.get(&Due::Answer(id))?.word {
+            Word::Answer(outcalled) => Some(outcalled),
+            Word::Message(..) => None,
+        }
     }
 
-    /// Whether `call` is what hands one of them, which an app of `kv`
-    /// awaits, its answer.
+    /// Whether `call` is what hands one of them, of an app of `kv`, what it is
+    /// owed.
     pub(super) fn owes(&self, kv: &FieldedState, call: &Call) -> bool {
-        let Some(Cause::Answer(id)) = call.cause() else {
-            return false;
-        };
-        let owed = self.answer(id).and_then(|answer| handing(kv, answer));
-        owed.as_ref() == Some(call)
+        let owed = Due::of(call).and_then(|due| self.0.get(&due));
+        owed.and_then(|owed| owed.word.call(kv)).as_ref() == Some(call)
     }
 
-    /// The handlers that apps of `kv` await, for `member` of `committee` to
-    /// run at `now`.
+    /// The handlers of apps of `kv` for `member` of `committee` to run at
+    /// `now`.
     pub(super) fn turns(
         &self,
         (kv, now): (&FieldedState, Deadline),
         (member, committee): (NodeId, &Committee),
     ) -> Vec<Handler> {
-        let trying = self
-            .0
-            .iter()
-            .filter(|(_, owed)| !owed.until.has_passed(now));
-        let turns = trying.filter_map(|(id, owed)| {
-            let turn = match answers::place(*id, member, committee)? {
+        // Whoever runs one that a part prepared too long ago is in the way of
+        // resolves that part: so a message is never past trying.
+        let trying = self.0.iter().filter(|(_, owed)| match owed.word {
+            Word::Answer(_) => !owed.until.has_passed(now),
+            Word::Message(..) => true,
+        });
+        let turns = trying.filter_map(|(due, owed)| {
+            let turn = match due.place(member, committee)? {
                 0 => Turn::Now,
                 _ => Turn::Later,
             };
-            let call = handing(kv, &owed.outcalled)?;
+            let call = owed.word.call(kv)?;
             Some(Handler {
-                id: *id,
+                due: *due,
                 call,
                 turn,
             })
@@ -158,8 +324,8 @@ impl Handlers {
         turns.collect()
     }
 
-    /// Writes `count u32 | until u64*`. The answers come back to go apart,
-    /// a chunk each.
+    /// Writes `count u32 | until u64*`. What they are owed goes apart, a chunk
+    /// each.
     ///
     /// # Errors
     ///
@@ -171,12 +337,12 @@ impl Handlers {
         }
         let owed = self.0.values_mut();
         Ok(owed
-            .map(|owed| owed.handed.cut(|| whole(&owed.outcalled)))
+            .map(|owed| owed.handed.cut(|| owed.word.content()))
             .collect())
     }
 
-    /// Reads what [`Handlers::cut`] wrote off `reader`, taking each answer
-    /// from `chunks` in turn.
+    /// Reads what [`Handlers::cut`] wrote off `reader`, taking what each is
+    /// owed from `chunks` in turn.
     ///
     /// # Errors
     ///
@@ -189,20 +355,13 @@ impl Handlers {
         let mut handlers = Self::new();
         for _ in 0..read_count(reader)? {
             let until = Deadline::from_micros(reader.read()?);
-            let mut chunk = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
-            let outcalled = Outcalled::decode(&mut chunk)?;
-            chunk.finish()?;
+            let word = Word::read(chunks.next().ok_or(DecodeError::Truncated)?)?;
+            let due = word.due().ok_or(DecodeError::Invalid)?;
             let last = handlers.0.last_key_value();
-            if last.is_some_and(|(last, _)| *last >= outcalled.id()) {
+            if last.is_some_and(|(last, _)| *last >= due) {
                 return Err(DecodeError::Invalid);
             }
-            let handed = Handed::default();
-            let owed = Owed {
-                until,
-                outcalled,
-                handed,
-            };
-            let _none = handlers.0.insert(owed.outcalled.id(), owed);
+            handlers.keep(until, word);
         }
         Ok(handlers)
     }

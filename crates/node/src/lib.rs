@@ -17,7 +17,6 @@ pub mod client;
 pub mod console;
 pub mod metrics;
 pub mod namespace;
-pub mod registration;
 pub mod restore;
 
 use std::collections::{BTreeMap, VecDeque};

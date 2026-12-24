@@ -10,7 +10,7 @@ use oleaph_graph::Touched;
 
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted, View};
-use crate::across::Stamp;
+use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
@@ -21,6 +21,7 @@ use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
+use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::txn::WriteBatch;
@@ -238,15 +239,37 @@ impl<M> KvStateOn<M> {
     /// As [`Received::admit`](crate::command::kept::received::Received::admit)
     /// says of a message, and
     /// [`Procedures::awaiting`](crate::command::kept::Procedures::awaiting)
-    /// of an answer; and [`Abort::Held`] while a part prepared here is of a
-    /// call the same brought.
-    pub(super) fn unmet(&mut self, cause: Cause) -> Result<Option<(Version, Interpreted)>, Abort> {
+    /// of an answer; and before either [`Abort::Held`] while a part prepared
+    /// here is of a call the same brought: a message whose moment passed since
+    /// may yet turn out to have been taken in time.
+    pub(super) fn unmet(&self, cause: Cause) -> Result<Option<(Version, Interpreted)>, Abort> {
+        if let Some(held) = self.locks.meets(cause) {
+            return Err(held);
+        }
         let now = self.clock.now();
-        let taken = match cause {
-            Cause::Message(delivery) => self.procedures.admit(delivery, now)?,
-            Cause::Answer(id) => self.procedures.awaiting(id, now).map(|_sent| None)?,
-        };
-        self.locks.meets(cause).map_or(Ok(taken), Err)
+        match cause {
+            Cause::Message(delivery) => self.procedures.admit(delivery, now),
+            Cause::Answer(id) => self.procedures.awaiting(id, now).map(|_sent| None),
+        }
+    }
+
+    /// What the message of `delivery`, which the shard holds the first key of,
+    /// came to at `now`: the reply of the call that took it, or that it came
+    /// too late, as [`KvState::apply`](super::KvState::apply) of a call that
+    /// delivers it says. `None` while that is open: it may still run, or a
+    /// part prepared here is of a call that takes it.
+    #[must_use]
+    pub fn became(&self, delivery: Delivery, now: Deadline) -> Option<Outcome> {
+        if self.locks.meets(Cause::Message(delivery)).is_some() {
+            return None;
+        }
+        match self.procedures.admit(delivery, now) {
+            Ok(taken) => taken.map(|(at, reply)| {
+                let at = Stamp::new(at, now);
+                Outcome::Called { at, reply }
+            }),
+            Err(abort) => Some(Outcome::Aborted(abort)),
+        }
     }
 
     /// What a call that delivers the message `command` does came to, if the
