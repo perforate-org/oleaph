@@ -38,7 +38,7 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Ahead, Cause, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Stage, Standing, TxnId,
+    Ahead, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Stage, Standing, TxnId,
 };
 
 use crate::order::{Order, SignedIngress};
@@ -164,8 +164,8 @@ pub enum Ungrounded {
     Untimely(PartDigest),
     /// No proof shows the primary decided so, with the same outline.
     Undecided,
-    /// No proof shows that the shard which awaits the answer a handler takes
-    /// prepared its part of the handler's call.
+    /// No proof shows that the shard which knows the answer or the message a
+    /// handler takes prepared its part of the handler's call.
     Unheard,
     /// The decision names another primary than the part was prepared
     /// with: it is not of this transaction.
@@ -174,11 +174,12 @@ pub enum Ungrounded {
 
 /// `ahead`, if a shard that is `here`, on its `terms`, may prepare its part.
 ///
-/// When it is of a handler that takes an answer another shard awaits, that
-/// one, which holds the handler's first key, alone knows the answer: `here`
+/// When it is of a handler that takes an answer another shard awaits, or a
+/// message another was brought, that one, which holds the handler's first
+/// key, alone knows what the handler takes: `here`
 /// prepares a part only once `grounds` show that one's prepared, and only
 /// with the same outline. A shard whose terms take a coordinator's word
-/// prepares none: that word is not enough for an app's answers.
+/// prepares none: that word is not enough for what an app is told.
 ///
 /// # Errors
 ///
@@ -188,7 +189,7 @@ pub(crate) fn heard(
     ahead: Ahead,
     grounds: &Grounds,
 ) -> Result<Ahead, Ungrounded> {
-    if !matches!(ahead.call().cause(), Some(Cause::Answer(_))) {
+    if !ahead.call().is_by_shard() {
         return Ok(ahead);
     }
     let first = Primary::new(here.namespace(), ahead.call().home());
