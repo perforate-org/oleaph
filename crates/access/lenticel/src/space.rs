@@ -262,7 +262,7 @@ impl<S: Shards + Send + 'static> Space<S> {
     ) -> Result<T, Error> {
         sound(state).map_err(|error| Error::Failed(error.to_string()))?;
         let now = state.moment(self.shared.reached.now());
-        let mut view = self.view(state);
+        let mut view = self.view(state, now);
         view.fetch(ahead)?;
         let ran = run(&mut view, now);
         let read = view.into_read()?;
@@ -272,9 +272,11 @@ impl<S: Shards + Send + 'static> Space<S> {
         Ok(answer)
     }
 
-    fn view<'a>(&'a self, state: &'a State) -> View<'a, S> {
+    fn view<'a>(&'a self, state: &'a State, now: Deadline) -> View<'a, S> {
         let over = [&state.seen, &state.draft];
-        View::new(&self.shared.reached, &self.placed, over)
+        let is_open = state.phase == Phase::Turn;
+        let soon = is_open.then(|| Deadline::new(now.millis().saturating_add(SOON)));
+        View::new(&self.shared.reached, &self.placed, over, soon)
     }
 
     /// Runs `run` on the keys as a script's commands run on them.
@@ -371,7 +373,7 @@ impl<S: Shards + Send + 'static> Keyspace for Space<S> {
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {
         let state = self.shared.state.lock();
         let now = state.moment(self.shared.reached.now());
-        let page = self.view(&state).page(start, now);
+        let page = self.view(&state, now).page(start, now);
         drop(state);
         page
     }
@@ -381,11 +383,13 @@ impl<S: Shards + Send + 'static> Keyspace for Space<S> {
     }
 
     async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
-        self.local(&[], |local| at_once(local.rank(ranking)))
+        let named = ranking.named();
+        self.local(&ahead(&named), |local| at_once(local.rank(ranking)))
     }
 
     async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
-        self.local(&[], |local| at_once(local.index(indexing)))
+        let named = indexing.named();
+        self.local(&ahead(&named), |local| at_once(local.index(indexing)))
     }
 
     async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 
-use oleaph_client::{Direct, Error, Page, Shards};
+use oleaph_client::{Direct, Error, Page, Shards, Slice, Slicing};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Answer, Deadline, KeyValue, Script, Span};
 use tokio::runtime::Handle;
@@ -44,6 +44,15 @@ impl<S: Shards + Send + 'static> Reached<S> {
     pub(crate) fn range(&self, span: Span) -> Result<Vec<KeyValue>, Error> {
         let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
         self.wait(async move { Direct::new(&*shards).range(namespace, &span).await })
+    }
+
+    pub(crate) fn slice(&self, span: Span, slicing: Slicing) -> Result<Slice, Error> {
+        let (shards, namespace) = (Arc::clone(&self.shards), self.namespace);
+        self.wait(async move {
+            Direct::new(&*shards)
+                .slice(namespace, &span, &slicing)
+                .await
+        })
     }
 
     pub(crate) fn get(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {

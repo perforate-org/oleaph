@@ -122,7 +122,7 @@ pub(crate) fn entries(
     if !call.declares_between(start, end) {
         return Ok(Err(Refusal::Undeclared));
     }
-    let keys = session.keys(start, end, u64::from(within.limit))?;
+    let keys = session.keys(start, end, 0, u64::from(within.limit))?;
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
         if let Some(value) = session.value(&key)? {
