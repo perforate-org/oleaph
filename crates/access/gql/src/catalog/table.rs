@@ -310,17 +310,6 @@ impl Table {
         self.stage == Stage::Declared || self.stage == Stage::Widened(property)
     }
 
-    /// Whether it says the same as `other`, however far each has come.
-    fn is_like(&self, other: &Self) -> bool {
-        let (stage, since) = (self.stage, self.since);
-        *self
-            == Self {
-                stage,
-                since,
-                ..other.clone()
-            }
-    }
-
     /// Whether an edge may go between vertices of these labels.
     fn joins(&self, from: &[NodeLabel], to: &[NodeLabel]) -> bool {
         let is_between = |(source, target): &(NodeLabel, NodeLabel)| {
@@ -537,14 +526,15 @@ impl Tables {
         table: &Table,
         (name, since): (&Name, Mark),
     ) -> Result<Self, Undeclared> {
+        let begun = |by| Table {
+            since: by,
+            ..table.clone()
+        };
         match self.held.get(&rows) {
-            Some(held) if held.stage == Stage::Declared && held.is_like(table) => Ok(self.clone()),
+            Some(held) if *held == begun(held.since) => Ok(self.clone()),
             Some(held) if held.stage == Stage::Declared => Err(Undeclared::Busy(name.clone())),
             Some(_) => Err(Undeclared::Exists(name.clone())),
-            None => {
-                let table = table.clone();
-                Ok(self.having(rows, Table { since, ..table }))
-            }
+            None => Ok(self.having(rows, begun(since))),
         }
     }
 
@@ -804,7 +794,9 @@ mod tests {
         );
         let wider = wider.unwrap();
         let (leaving, _) = begun(&both, "DROP TABLE knows");
-        for catalog in [&person, &both, &wider, &leaving.unwrap()] {
+        let (declared, _) = begun(&person, KNOWS);
+        let [declared, leaving] = [declared, leaving].map(Result::unwrap);
+        for catalog in [&declared, &person, &both, &wider, &leaving] {
             let bytes = catalog.encode().unwrap();
             assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(catalog));
         }
@@ -838,6 +830,8 @@ mod tests {
             Ok(settled.clone())
         );
         assert!(settled.mark() > begun_once.mark(), "writers hear of it");
+        assert!(settled.version() > begun_once.version(), "and everyone");
+        assert!(!settled.table(rows).unwrap().is_begun());
         assert_eq!(begun(&settled, PERSON).0, Err(Undeclared::Exists(person())));
         let edges = "CREATE EDGE TABLE person (FROM person TO person)";
         assert_eq!(begun(&settled, edges).0, Err(Undeclared::Exists(person())));
@@ -932,6 +926,13 @@ mod tests {
         assert_eq!(called("name"), name("person_name_key"));
         let (one, key) = indexed(&settled, "person_pkey", rows, "id");
         let (two, mine) = indexed(&one, "ages", rows, "age");
+        let by = |column| (rows.carriers(), property(column));
+        assert!(two.is_unique(by("id")));
+        assert!(!two.is_unique(by("name")), "nothing sees to it yet");
+        let (building, _) = settled.index(&name("i"), by("id"), Sharing::One).unwrap();
+        assert!(!building.is_unique(by("id")));
+        let (some, id) = settled.index(&name("i"), by("id"), Sharing::Many).unwrap();
+        assert!(!some.advance(id, Phase::Ready).unwrap().is_unique(by("id")));
         assert_eq!(two.is_free(key), Err(Undeclared::Kept(name("person"))));
         assert_eq!(two.is_free(mine), Ok(()));
         let narrow = two.narrow(rows, property("id")).unwrap();

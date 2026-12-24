@@ -28,6 +28,7 @@ oleaph-storage.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]
+oleaph-data.workspace = true
 proptest.workspace = true
 
 [lints]

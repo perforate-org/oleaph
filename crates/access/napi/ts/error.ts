@@ -22,6 +22,7 @@ export type ErrorCode =
   | "cross-shard"
   | "node-not-found"
   | "type-mismatch"
+  | "constraint-violation"
   | "limit-exceeded"
   | "snapshot-expired"
   | "query-failed"

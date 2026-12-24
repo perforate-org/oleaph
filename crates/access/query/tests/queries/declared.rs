@@ -400,7 +400,7 @@ async fn busy(cluster: &Cluster, who: i64) -> usize {
         let query = format!("INSERT (:person {{no: {id}{named}}})");
         match queries.gql(HERE, &query, &BTreeMap::new()).await {
             Ok(_) => {}
-            Err(Unanswered::Breach(_)) => refused += 1,
+            Err(Unanswered::Breach { .. }) => refused += 1,
             Err(error) => panic!("{query}: {error}"),
         }
     }
@@ -437,7 +437,7 @@ fn a_table_that_cannot_be_leaves_nothing_behind_while_others_write() {
             let declared = async {
                 match asked.ask(Text::sql(PERSON)).await {
                     Ok(_) => true,
-                    Err(Unanswered::Breach(_)) => false,
+                    Err(Unanswered::Breach { .. }) => false,
                     Err(error) => panic!("{error}"),
                 }
             };

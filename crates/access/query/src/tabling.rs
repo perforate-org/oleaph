@@ -116,7 +116,7 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         rows: Rows,
         back: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
     ) -> Result<(), Unanswered> {
-        if let Err(Unanswered::Broken(Broken::Fault(_)) | Unanswered::Breach(_)) = &done {
+        if let Err(Unanswered::Broken(Broken::Fault(_)) | Unanswered::Breach { .. }) = &done {
             match self.without(rows, back).await {
                 // Someone else took it back, and maybe began another.
                 Ok(()) | Err(Unanswered::Catalog(Error::Undeclared(_))) => {}

@@ -10,7 +10,7 @@ use oleaph_codec::DecodeError;
 use oleaph_graph::{Failure as Unapplied, Refusal, TooMany};
 use oleaph_join::Error as JoinError;
 use oleaph_query::{
-    BadName, Broken, Error as CatalogError, Fault, Unanswered, Undeclared, Unindexed, Unnamed,
+    BadName, Broken, Error as CatalogError, Fault, Unanswered, Undeclared, Unindexed, Unnamed, Why,
 };
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Failure as Held};
@@ -71,6 +71,10 @@ codes! {
     NodeNotFound = "node-not-found",
     /// A property, or the edges of a label, hold values of another type.
     TypeMismatch = "type-mismatch",
+    /// It would leave a row or an edge that is not as its table declares:
+    /// without a value that it needs, with a column that there is not, or
+    /// between nodes that it may not go between.
+    ConstraintViolation = "constraint-violation",
     /// The part of the graph a node lies in, or the node, holds no more.
     LimitExceeded = "limit-exceeded",
     /// A shard no longer knows what it held at a snapshot's moment: a new
@@ -184,9 +188,13 @@ impl From<Unanswered> for Failure {
             Unanswered::Broken(Broken::Unread(error)) => return error.into(),
             Unanswered::Broken(Broken::Graph(refusal)) => return refusal.into(),
             Unanswered::Broken(Broken::Fault(Fault::Taken)) => Code::AlreadyExists,
-            Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) | Unanswered::Breach(_) => {
-                Code::QueryFailed
-            }
+            Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::QueryFailed,
+            Unanswered::Breach { why, .. } => match why {
+                Why::Value(..) => Code::TypeMismatch,
+                Why::Null(_) | Why::Undeclared(_) | Why::Ends | Why::Leaving | _ => {
+                    Code::ConstraintViolation
+                }
+            },
             Unanswered::Unfit(_) => Code::InvalidArgument,
             Unanswered::Unheard => Code::ResultLost,
             Unanswered::Broken(_) | _ => Code::Internal,
@@ -209,7 +217,9 @@ impl From<CatalogError> for Failure {
             }
             CatalogError::Unindexed(Unindexed::Untimely(_))
             | CatalogError::Undeclared(Undeclared::Busy(_)) => Code::Conflict,
-            CatalogError::Undeclared(Undeclared::Occupied(_)) => Code::QueryFailed,
+            CatalogError::Undeclared(Undeclared::Occupied(_) | Undeclared::Needed(_)) => {
+                Code::ConstraintViolation
+            }
             CatalogError::Unnamed(Unnamed::Reserved(_))
             | CatalogError::Unindexed(_)
             | CatalogError::Undeclared(_) => Code::InvalidArgument,
@@ -281,11 +291,12 @@ impl From<io::Error> for Failure {
 mod tests {
     use oleaph_client::Error as ClientError;
     use oleaph_codec::DecodeError;
+    use oleaph_data::PropertyId;
     use oleaph_graph::{Failure as Unapplied, GlobalVertexId, Refusal, Vgp};
     use oleaph_join::Error as JoinError;
     use oleaph_query::{
-        Broken, Error as CatalogError, Fault, Name, Refused, Unanswered, Undeclared, Unfit,
-        Unindexed, Unnamed,
+        Broken, Error as CatalogError, Fault, Name, NotStored, Refused, Unanswered, Undeclared,
+        Unfit, Unindexed, Unnamed, Why,
     };
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Failure as Held, Unsettled};
@@ -338,16 +349,32 @@ mod tests {
             name: "a".parse().unwrap(),
         };
         let refusal = Refusal::Unheld(Vgp::new(1));
+        let property = PropertyId::new(1);
+        let breach = |why| Unanswered::Breach {
+            why,
+            told: "why".to_owned(),
+        };
         for (unanswered, code) in [
             (Broken::Unread(client()).into(), Code::Unavailable),
             (Broken::Graph(refusal).into(), Code::NodeNotFound),
             (Broken::Fault(Fault::NotAList).into(), Code::QueryFailed),
             (Broken::Fault(Fault::Taken).into(), Code::AlreadyExists),
             (Broken::TooMany.into(), Code::QueryFailed),
-            (Unanswered::Breach("why".to_owned()), Code::QueryFailed),
+            (breach(Why::Null(property)), Code::ConstraintViolation),
+            (breach(Why::Undeclared(property)), Code::ConstraintViolation),
+            (breach(Why::Ends), Code::ConstraintViolation),
+            (breach(Why::Leaving), Code::ConstraintViolation),
+            (
+                breach(Why::Value(property, NotStored::Mistyped)),
+                Code::TypeMismatch,
+            ),
             (Undeclared::Exists(ages()).into(), Code::AlreadyExists),
             (Undeclared::Busy(ages()).into(), Code::Conflict),
-            (Undeclared::Occupied(ages()).into(), Code::QueryFailed),
+            (
+                Undeclared::Occupied(ages()).into(),
+                Code::ConstraintViolation,
+            ),
+            (Undeclared::Needed(ages()).into(), Code::ConstraintViolation),
             (Undeclared::Missing(ages()).into(), Code::InvalidArgument),
             (Unindexed::Alike(ages()).into(), Code::AlreadyExists),
             (Unindexed::Full.into(), Code::LimitExceeded),

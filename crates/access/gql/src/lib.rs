@@ -35,6 +35,7 @@ pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::{Column, Need, Openness, Orphan, Rows, Table, Tables, Undeclared};
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
+pub use leaph_gql_eval::store::NotStored;
 pub use parsed::defining::{Defining, Definition, TableChange};
 pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
 pub use parsed::text::{Text, numbered};

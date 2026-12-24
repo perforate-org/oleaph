@@ -430,11 +430,10 @@ impl Catalog {
             let is_for_it = || {
                 let name = self.constraint(rows, by);
                 let since = table.map(Table::since);
-                name.is_ok_and(|name| name == *index.name()) && Some(index.since()) > since
+                name.is_ok_and(|name| name == *index.name()) && Some(index.since()) >= since
             };
             let is_new = table.is_some_and(|table| table.is_new(by));
             index.carriers() == rows.carriers()
-                && index.phase() < Phase::Leaving
                 && property.is_none_or(|property| property == by)
                 && (!is_new || is_for_it())
         };
