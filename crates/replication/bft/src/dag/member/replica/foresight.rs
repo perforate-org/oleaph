@@ -86,7 +86,7 @@ impl Foresight {
                 .map(|block| self.block(block))
                 .sum()
         } else if let Message::Parcel(parcel) = message {
-            self.order(parcel.as_bytes(), now)
+            self.order(&parcel.bytes(), now)
         } else {
             0
         }
