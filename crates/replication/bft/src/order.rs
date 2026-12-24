@@ -578,7 +578,7 @@ pub struct SignedBatch {
 
 impl SignedBatch {
     /// The most ingresses a batch holds.
-    pub const MAX: usize = 64;
+    pub const MAX: usize = 256;
 
     /// The most bytes of commands that go together in a batch: 128 KiB,
     /// for a block to have room for it with others. A longer command goes
@@ -1073,8 +1073,10 @@ mod batches {
         )
     }
 
-    fn ingresses(count: u8) -> Vec<Ingress> {
-        (0..count)
+    fn ingresses(count: usize) -> Vec<Ingress> {
+        (0..=u8::MAX)
+            .cycle()
+            .take(count)
             .map(|nonce| fixture::ingress(5, nonce, vec![nonce]))
             .collect()
     }
@@ -1131,7 +1133,7 @@ mod batches {
     fn a_batch_holds_one_to_its_most() {
         let shard = fixture::shard();
         assert_eq!(batch(&shard, Vec::new()), None, "none");
-        let most = u8::try_from(SignedBatch::MAX).unwrap();
+        let most = SignedBatch::MAX;
         assert!(batch(&shard, ingresses(most)).is_some(), "the most");
         assert_eq!(
             batch(&shard, ingresses(most + 1)),
@@ -1145,8 +1147,8 @@ mod batches {
         const ROOM: usize = SignedBatch::ROOM;
         let share = |lengths: &[usize]| SignedBatch::share(lengths.iter().copied());
         assert_eq!(share(&[]), 0, "none");
-        assert_eq!(share(&[1; 100]), SignedBatch::MAX, "the most");
-        assert_eq!(share(&[1024; 100]), SignedBatch::MAX, "of 1 KiB each");
+        assert_eq!(share(&[1; 300]), SignedBatch::MAX, "the most");
+        assert_eq!(share(&[512; 300]), SignedBatch::MAX, "of 512 B each");
         assert_eq!(share(&[ROOM - 1, 1, 1]), 2, "the room, full");
         assert_eq!(share(&[ROOM, 1]), 1, "no room for the next");
         assert_eq!(share(&[ROOM + 1, 0]), 1, "the first, however long");
@@ -1155,7 +1157,7 @@ mod batches {
     #[test]
     fn a_batch_round_trips_as_an_order() {
         let shard = fixture::shard();
-        let most = u8::try_from(SignedBatch::MAX).unwrap();
+        let most = SignedBatch::MAX;
         for count in [1, 2, most] {
             let order = Order::Batch(batch(&shard, ingresses(count)).unwrap());
             assert_eq!(Order::decode(&order.encode()), Ok(order.clone()), "{count}");
@@ -1177,7 +1179,7 @@ mod batches {
         let mut head = vec![one[0]];
         signed.chain.encode(&mut head).unwrap();
         crate::wire::put_signature(&mut head, &signed.signature).unwrap();
-        for count in [0_u32, 65] {
+        for count in [0, u32::try_from(SignedBatch::MAX).unwrap() + 1] {
             let mut bytes = head.clone();
             bytes.extend_from_slice(&count.to_le_bytes());
             assert_eq!(Order::decode(&bytes), Err(DecodeError::Invalid), "{count}");

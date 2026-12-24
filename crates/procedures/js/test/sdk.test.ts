@@ -1,73 +1,26 @@
-// The parts of the SDK that need no host: maps' ranges, calls, the
-// arguments replies carry, procedures and cards.
+// The parts of the SDK that need no host: calls, the arguments
+// replies carry, procedures and cards.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Call, Failed } from "../src/call.ts";
 import { Card } from "../src/cards.ts";
-import { Map, keys, values, type Range } from "@oleaph/data";
+import { defineMap, t } from "@oleaph/data";
 import { procedures } from "../src/procedures.ts";
 import { answer, fired, reply } from "../src/replies.ts";
 
 const utf8 = new TextEncoder();
-const users = () => Map.named("users", keys.u32, values.text);
+const users = () => defineMap("users", t.u32, t.text);
 const bytes = (...said: number[]) => Uint8Array.from(said);
-
-function contains(range: Range | undefined, key: Uint8Array): boolean {
-  if (range === undefined) return false;
-  const before = (left: Uint8Array, right: Uint8Array) =>
-    Buffer.compare(Buffer.from(left), Buffer.from(right)) < 0;
-  return !before(key, range.start) && (range.end === undefined || before(key, range.end));
-}
-
-test("a range holds the keys in it and no other", () => {
-  const map = users();
-  for (const [low, high] of [[0, 0], [3, 7], [7, 3], [0, 4294967295]] as const) {
-    for (const key of [0, 2, 3, 5, 7, 8, 4294967295]) {
-      const at = map.key(key);
-      const from = { key: low, inclusive: true };
-      assert.equal(contains(map.range({ from, to: { key: high, inclusive: false } }), at), low <= key && key < high);
-      assert.equal(contains(map.range({ from, to: { key: high, inclusive: true } }), at), low <= key && key <= high);
-      assert.equal(contains(map.range({ from: { key: low, inclusive: false } }), at), low < key);
-      assert.equal(contains(map.range(), at), true);
-    }
-  }
-  const other = Map.named("posts", keys.u32, values.text);
-  assert.equal(contains(map.range(), other.key(1)), false, "another map's key");
-  assert.equal(map.range({ from: { key: 5, inclusive: true }, to: { key: 5, inclusive: false } }), undefined);
-});
-
-test("a map in a plot lies after the plot key, and a whole map sees every key", () => {
-  const cart = Map.named("cart", keys.u32, values.text).inPlot(keys.u32, 7);
-  assert.deepEqual(
-    cart.key(1),
-    bytes(0xff, 0, 0xff, 0, 0xff, 0, 0xff, 7, 0, 1, ...utf8.encode("cart"), 0, 1, 0, 0, 0, 1),
-  );
-  const whole = Map.whole(keys.raw, values.bytes);
-  assert.deepEqual(whole.key(utf8.encode("counter/1")), utf8.encode("counter/1"));
-  assert.deepEqual(whole.range(), { start: new Uint8Array(), end: undefined });
-  assert.throws(() => users().readKey(Map.named("posts", keys.u32, values.text).key(1)), /outside/);
-  assert.deepEqual(users().prefix, bytes(...utf8.encode("users"), 0, 1));
-});
-
-test("integers out of their width do not encode", () => {
-  assert.throws(() => keys.u8.encode(256, []), RangeError);
-  assert.throws(() => keys.i8.encode(-129, []), RangeError);
-  assert.throws(() => keys.u32.encode(1.5, []), RangeError);
-  assert.throws(() => values.i64.toBytes(1n << 63n), RangeError);
-  assert.throws(() => values.i64.fromBytes(utf8.encode("007")), /integer/);
-  assert.throws(() => values.i64.fromBytes(utf8.encode("9223372036854775808")), /integer/);
-  assert.throws(() => values.bool.fromBytes(utf8.encode("2")), /truth/);
-});
 
 test("a call gives its name, prefixes and arguments", () => {
   const call = new Call("spend", [utf8.encode("p")], [utf8.encode("alice"), utf8.encode("10"), bytes(0xff)]);
   assert.equal(call.text(0), "alice");
-  assert.equal(call.value(1, values.i64), 10n);
+  assert.equal(call.value(1, t.i64), 10n);
   assert.throws(() => call.arg(3), new Failed("no argument 3"));
   assert.throws(() => call.text(2), new Failed("argument 2 is not text"));
-  assert.throws(() => call.value(0, values.i64), /integer/);
+  assert.throws(() => call.value(0, t.i64), /integer/);
 });
 
 test("replies read as their handler is called", () => {
