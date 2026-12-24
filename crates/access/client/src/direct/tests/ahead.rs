@@ -111,6 +111,14 @@ impl Pair {
         values.into_iter().flatten().flatten().collect()
     }
 
+    /// How many outcalls each shard awaits an answer to.
+    fn awaiting(&self) -> [usize; 2] {
+        self.shards.each_ref().map(|replica| {
+            let count = replica.read(|state| state.kv().outbox().count());
+            count.now_or_never().unwrap().unwrap()
+        })
+    }
+
     fn count_rehearsal(&self) {
         let mut rehearsals = self.rehearsals.lock();
         *rehearsals = rehearsals.checked_add(1).unwrap();
@@ -220,6 +228,21 @@ fn a_call_known_to_reach_past_one_shard_runs_across_them_at_once() {
         let sent = pair.sent.lock().clone();
         let alone = |(_, command): &(ShardId, Command)| matches!(command, Command::Call(_));
         assert!(!sent.iter().any(alone), "{assurance:?}: {sent:?}");
+    }
+}
+
+/// Each is kept by the shard of its handler, which the call touches no key
+/// of besides.
+#[test]
+fn a_call_across_shards_leaves_each_timer_with_its_handler() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        assert_eq!(pair.run("later", &["y", "z"]), Ok(replied("ok")));
+        assert_eq!(pair.awaiting(), [0, 2], "{assurance:?}");
+        assert_eq!(pair.run("later", &["b", "z"]), Ok(replied("ok")));
+        assert_eq!(pair.awaiting(), [1, 3], "{assurance:?}");
+        assert_eq!(pair.run("say", &[]), Ok(replied("ok")), "{assurance:?}");
+        assert_eq!(pair.awaiting(), [1, 3], "a message is not kept");
     }
 }
 

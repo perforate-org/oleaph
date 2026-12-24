@@ -29,6 +29,8 @@ if runs mutants; then
     "a home that forgets what it took|s/    not\(taken.keys\(\).contains\(Asks.get\(c\)\)\),\n//"
     "a request two calls take at a time|s/    not\(Calls.exists\(o => Asks.get\(o\) == Asks.get\(c\)[^\n]*\n//"
     "a primary that commits without the home|s/Shards.exclude\(Set\(Primary\)\).forall/Counted.exclude(Set(Primary)).forall/"
+    "a home that asks for what an aborted call would|s/asked' = if \(commits and s == Home\)/asked' = if (s == Home)/"
+    "a home that asks for nothing|s/asked.setBy\(c, n => n \+ 1\)/asked/"
     "a home that notes no request it took|s/taken.put\(Asks.get\(c\), held.claim.a\)/taken/"
   )
   check_mutants "$spec" c2 r2
@@ -38,7 +40,7 @@ if runs simulate; then
   simulate "$spec" c2 r2
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in "c2 noneCommitted" "c2 noneSplit" "r2 noneTaken"; do
+  for witness in "c2 noneCommitted" "c2 noneSplit" "r2 noneTaken" "c2 noneAsked"; do
     read -r main witness <<< "$witness"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \

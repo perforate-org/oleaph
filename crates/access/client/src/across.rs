@@ -39,8 +39,8 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue, KvOp,
-    Lifetime, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary, Scout, Span,
-    Took, TxnId, Version, WriteBatch, run_apart,
+    Leaving, Lifetime, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary,
+    Scout, Span, TxnId, Version, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -295,18 +295,16 @@ pub struct Across<'shards, S> {
 struct Author {
     app: AppName,
     digest: Digest,
-    /// The message the call took, for the shard of its first key to note.
-    took: Option<Took>,
+    /// What the call leaves on its shards besides its writes.
+    left: Leaving,
 }
 
 impl Author {
     /// `piece`, which the call wrote on `shard`.
     fn sign(&self, piece: Piece, shard: &Shard) -> Piece {
-        let piece = piece.by(self.app.clone(), self.digest);
-        match &self.took {
-            Some(took) if shard.keys().contains(took.home()) => piece.taking(took.clone()),
-            _ => piece,
-        }
+        piece
+            .by(self.app.clone(), self.digest)
+            .leaving(self.left.within(shard.keys()))
     }
 }
 
@@ -526,8 +524,8 @@ impl<S: Shards> Across<'_, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Failed`] when the call asks for outcalls, which a call
-    /// across shards does not make, or makes more reads than it may, 4096; and as [`Across::get_in`].
+    /// [`Error::Failed`] when the call makes more reads than it may, 4096;
+    /// and as [`Across::get_in`].
     pub async fn run_in(
         &mut self,
         namespace: NamespaceId,
@@ -559,19 +557,14 @@ impl<S: Shards> Across<'_, S> {
             if let Some(abort) = stopped {
                 return Ok(Err(abort));
             }
-            if !asked.is_empty() {
-                return Err(Error::Failed(
-                    "a call across shards makes no outcalls and publishes nothing".to_owned(),
-                ));
-            }
             self.write_in(namespace, &writes).await?;
             self.draw_in(namespace, &drawn).await?;
-            let took = call.taking(&reply);
-            if let Some(took) = &took {
-                let _part = self.part(namespace, took.home()).await?;
+            let left = Leaving::of(call, &reply, asked);
+            for home in left.homes() {
+                let _part = self.part(namespace, &home).await?;
             }
             if let (Some(app), Some(digest)) = (call.app_name().cloned(), kept.digest()) {
-                self.by = Some(Box::new(Author { app, digest, took }));
+                self.by = Some(Box::new(Author { app, digest, left }));
             }
             return Ok(Ok(reply));
         }

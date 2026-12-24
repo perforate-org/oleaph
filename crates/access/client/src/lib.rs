@@ -69,8 +69,8 @@ mod fixture {
         Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
     };
     use oleaph_storage::{
-        AppName, Body, Call, Calling, Digest, End, Face, Interpret, Interpreted, Language, Library,
-        Published, Readiness, Said, WriteBatch,
+        AppName, Body, Call, Calling, Deadline, Digest, End, Face, Interpret, Interpreted,
+        Language, Library, Outcall, Published, Readiness, Recipient, Said, WriteBatch,
     };
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
@@ -83,8 +83,9 @@ mod fixture {
     /// the vertex its first argument names to the one the second does, and
     /// replies what the first leads to; `join` adds a vertex that those its
     /// arguments name lead to, and replies it; `reach` replies what those lead to
-    /// that the vertex its argument names leads to; `say` publishes, and replies
-    /// `ok`.
+    /// that the vertex its argument names leads to; `later` sets a timer for each
+    /// of its arguments, whose handler declares the prefix it is, and replies
+    /// `ok`; and `say` publishes, and replies `ok`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -121,6 +122,14 @@ mod fixture {
                     let put = |batch: WriteBatch, key| batch.put(key, value.clone());
                     session.write(keys.fold(WriteBatch::new(), put));
                     return Interpreted::Replied(value);
+                }
+                Some(b"later") => {
+                    let timer = Outcall::to(Recipient::Later(Deadline::new(0)), b"rang");
+                    let on = |prefix: &Vec<u8>| timer.clone().with_prefixes(vec![prefix.clone()]);
+                    call.args()
+                        .iter()
+                        .map(on)
+                        .for_each(|at| session.call_out(at));
                 }
                 Some(b"node") => return node(call, session),
                 Some(b"there") => return there(call, session),

@@ -464,9 +464,9 @@ async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answ
     }
 }
 
-/// Sends messages from one shard's app to another's while replicas
-/// crash, restart and get cut off, deliveries come twice and answers are
-/// lost: the names the sender was told it sent.
+/// Sends messages from one shard's app, or one on both, to another's while
+/// replicas crash, restart and get cut off, deliveries come twice and
+/// answers are lost: the names the sender was told it sent.
 fn send_messages(seed: u64) -> u64 {
     SimRuntime::with_seed(seed).block_on(async {
         let _given = interpret_with(Language::Wasm, Arc::new(Messaging));
@@ -486,10 +486,17 @@ fn send_messages(seed: u64) -> u64 {
                 "installed {name}: {installed:?}"
             );
         }
-        let at = format!("app/{TAKER}/").into_bytes();
+        // Every other run, the sender's keys lie on both: it sends as a
+        // transaction across them.
+        let theirs = format!("app/{TAKER}/").into_bytes();
+        let at = if seed.is_multiple_of(2) {
+            theirs.clone()
+        } else {
+            in_space(SENDER, b"later", b"")
+        };
         assert_eq!(cluster.split(&at).await, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
-        let second = cluster.locate(NamespaceId::DEFAULT, &at).unwrap();
+        let second = cluster.locate(NamespaceId::DEFAULT, &theirs).unwrap();
         assert_ne!(second, ShardId::FIRST, "the taker has a shard of its own");
         let mut sent = 0;
         let mut told = 0;

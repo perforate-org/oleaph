@@ -12,7 +12,9 @@ use crate::Access;
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::install::Sizes;
+use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, Recipient};
+use crate::command::script::asked::{Published, Said};
 use crate::command::script::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
 use crate::group::{self, Slot};
@@ -35,7 +37,10 @@ fn prepared(digest: Digest) -> bool {
 /// A script language of lines: `set NAME VALUE`, `get NAME`, `fail` and
 /// `stray`, each on a name's key `group::key(NAME, b"")`. `later` ends a
 /// call with one argument at most, which sets a timer for the first
-/// moment: the same lines run on as its handler, given more.
+/// moment: the same lines run on as its handler, given more. `after PREFIX`
+/// sets one too, whose handler declares the prefix, and `tell PREFIX` sends
+/// the app a message, whose reply goes to such a handler; `say TEXT`
+/// publishes on `room`.
 struct Lines;
 
 /// The values of every key of the space of the app `call` asks, one after
@@ -46,6 +51,27 @@ fn everything(call: &Call, session: &mut Calling<'_, '_>) -> Vec<u8> {
     let entries = session.entries(Included(&space), past.bound());
     let entries = entries.unwrap_or_default().into_iter();
     entries.flat_map(|(_, value)| value).collect()
+}
+
+/// Whether `words` are of a line that asks for something, which `session`
+/// then does.
+fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
+    let (to, prefix) = match words {
+        [b"say", text] => {
+            let text = String::from_utf8_lossy(text).into_owned();
+            session.publish(Published::new("room", Said::Text(text.into())));
+            return true;
+        }
+        [b"after", prefix] => (Recipient::Later(Deadline::new(0)), prefix),
+        [b"tell", prefix] => {
+            let app = call.app_name().unwrap().clone();
+            let message = Message::new(app, b"told", Vec::new(), Vec::new());
+            (Recipient::App(message), prefix)
+        }
+        _ => return false,
+    };
+    session.call_out(Outcall::to(to, b"rang").with_prefixes(vec![prefix.to_vec()]));
+    true
 }
 
 impl Interpret for Lines {
@@ -78,6 +104,9 @@ impl Interpret for Lines {
                 continue;
             }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
+            if asked(call, session, &words) {
+                continue;
+            }
             // A call of an app names its keys from the app's space.
             let named =
                 |name: &[u8]| [call.space().unwrap_or_default(), group::key(name, b"")].concat();

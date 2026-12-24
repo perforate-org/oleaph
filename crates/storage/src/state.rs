@@ -455,11 +455,15 @@ impl<M: Keys> KvStateOn<M> {
                         note,
                     );
                 }
-                if let Some(took) = prepared.part().took() {
-                    self.procedures.take(took.clone(), version);
-                }
+                let author = prepared.part().writer();
+                let left = author.map(|by| (by.app().clone(), by.leaves().clone()));
                 let writes = prepared.into_transaction().into_writes();
                 let _written: Outcome = self.write(version, writes, noted)?;
+                if let Some((app, left)) = left {
+                    let published = self.procedures.leave(left, (version, self.clock.now()));
+                    let mut told = |message| noted(Noted::Published(&app, message));
+                    published.iter().for_each(&mut told);
+                }
                 return Ok(Outcome::Decided(Stamp::new(version, at)));
             }
             Command::Ahead(ahead) => {
@@ -505,8 +509,8 @@ impl<M: Keys> KvStateOn<M> {
         let Some(part) = prepare.listed() else {
             return Ok(Outcome::Aborted(Abort::Unlisted(id)));
         };
-        if let Some(took) = prepare.part().took() {
-            match self.untaken(took.delivery()) {
+        if let Some(delivery) = prepare.part().delivers() {
+            match self.untaken(delivery) {
                 Ok(None) => {}
                 Ok(Some(_)) => return Ok(Outcome::Aborted(Abort::Delivered)),
                 Err(abort) => return Ok(Outcome::Aborted(abort)),

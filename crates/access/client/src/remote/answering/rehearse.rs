@@ -27,7 +27,8 @@ use oleaph_shard::Look;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Graphing as _, Holding, Interpreted, KvOp, KvStateOn,
-    Lifetime, Medium, Missing, Outcome, Scout, Scouting, Span, Spans, Version, View, run_apart,
+    Leaving, Lifetime, Medium, Missing, Outcome, Scout, Scouting, Span, Spans, Version, View,
+    run_apart,
 };
 
 use super::held;
@@ -174,9 +175,9 @@ impl Rehearse {
         // The partitions it changed, by the keys they go with.
         let drawn: BTreeSet<Vgp> = drawn.vgps().collect();
         let drawn = drawn.into_iter().filter_map(|vgp| Slot::new(vgp.get()));
+        let left = Leaving::of(&self.call, &reply, asked);
         Ok(match stopped {
             Some(abort) => aborted(abort),
-            None if !asked.is_empty() => aborted(Abort::Unanswerable),
             None => Reply::Rehearsed(Box::new(Rehearsed::Ran(Rehearsal {
                 digest,
                 reply,
@@ -187,6 +188,7 @@ impl Rehearse {
                     .map(KvOp::key)
                     .map(<[u8]>::to_vec)
                     .chain(drawn.map(|slot| slot.start().to_vec()))
+                    .chain(left.homes())
                     .collect(),
             }))),
         })
@@ -219,7 +221,9 @@ pub struct Rehearsal {
 impl Rehearsal {
     /// A call of the version of `digest` of its app, that replied `reply`,
     /// read `read` and wrote the keys `written`: for a partition of the
-    /// graph it changed, the first of the slot it goes with.
+    /// graph it changed, the first of the slot it goes with, and for what
+    /// else it leaves on a shard, the key that goes with
+    /// ([`Leaving::homes`]).
     #[must_use]
     pub const fn new(
         digest: Digest,
@@ -236,7 +240,7 @@ impl Rehearsal {
     }
 
     /// The keys it wrote, in the order it wrote them, and then those of the
-    /// partitions it changed.
+    /// partitions it changed and of what else it leaves.
     #[must_use]
     pub fn written(&self) -> &[Vec<u8>] {
         &self.written
@@ -598,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_run_ahead_asks_for_nothing_and_strays_nowhere() {
+    fn a_call_run_ahead_strays_nowhere_and_tells_where_it_leaves_what_it_asks_for() {
         let replica = home();
         let aborted = |abort| Reply::Applied(Outcome::Aborted(abort));
         let stray = ("put", ["elsewhere"].as_slice());
@@ -606,11 +610,20 @@ mod tests {
             rehearsed(&replica, stray, Scout::default()),
             aborted(Abort::Undeclared(b"elsewhere".to_vec()))
         );
-        assert_eq!(
-            rehearsed(&replica, ("say", &[]), Scout::default()),
-            aborted(Abort::Unanswerable),
-            "it published"
-        );
+        for (procedure, args, leaves) in [
+            ("say", &[][..], &["app/shop/"][..]),
+            ("later", &["z", "b"], &["app/shop/z", "app/shop/b"]),
+        ] {
+            let ran = rehearsed(&replica, (procedure, args), Scout::default());
+            let Reply::Rehearsed(ran) = ran else {
+                panic!("{ran:?}");
+            };
+            let Rehearsed::Ran(ran) = *ran else {
+                panic!("{ran:?}");
+            };
+            let leaves: Vec<_> = leaves.iter().map(|key| key.as_bytes().to_vec()).collect();
+            assert_eq!(ran.written(), leaves, "{procedure}");
+        }
         let bare = Fake::of(replica_shard(), Route::Here);
         assert_eq!(
             rehearsed(&bare, stray, Scout::default()),
