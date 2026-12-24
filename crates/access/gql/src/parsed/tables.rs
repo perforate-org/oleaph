@@ -105,3 +105,39 @@ impl PropertySchema for Named<'_> {
         self.0.property_name(key).map(ToString::to_string)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::ast::ValueType;
+
+    use super::{Named, PropertySchema};
+    use crate::catalog::Catalog;
+    use crate::catalog::table::tests::done;
+
+    #[test]
+    fn sql_is_told_what_is_declared() {
+        let declare = |catalog: &Catalog, sql: &str| done(catalog, sql).0;
+        let person = declare(
+            &Catalog::default(),
+            "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT)",
+        );
+        let knows = "CREATE EDGE TABLE knows (FROM person TO person, since DATE)";
+        let both = declare(&person, knows);
+        let named = Named::new(&both);
+        let person = || "person".to_owned();
+        assert_eq!(PropertySchema::node_labels(&named), [person()]);
+        assert_eq!(PropertySchema::edge_labels(&named), ["knows"]);
+        let columns = named.node_property_types(&[person()]);
+        let columns: Vec<_> = columns.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(columns, ["id", "name"]);
+        let since = ("since".to_owned(), ValueType::Date, false);
+        assert_eq!(named.edge_property_types("knows"), [since]);
+        assert_eq!(named.edge_property_types("person"), []);
+        assert_eq!(named.edge_is_undirected("knows"), Some(false));
+        assert_eq!(named.edge_is_undirected("likes"), None);
+        let ends = (vec![person()], vec![person()]);
+        assert_eq!(named.edge_endpoint_types("knows"), [ends]);
+        assert_eq!(named.node_key("person").as_deref(), Some("id"));
+        assert_eq!(named.node_key("knows"), None);
+    }
+}

@@ -450,11 +450,6 @@ pub struct Tables {
 }
 
 impl Tables {
-    /// Whether nothing is declared.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.held.is_empty()
-    }
-
     /// The table of `rows`.
     #[must_use]
     pub fn get(&self, rows: Rows) -> Option<&Table> {
@@ -466,13 +461,11 @@ impl Tables {
         self.held.iter().map(|(rows, table)| (*rows, table))
     }
 
-    /// Whether whoever changes a vertex is to know all of it.
+    /// Whether whoever changes a vertex is to know all of it. Edges with ends
+    /// that a table names go between vertices of tables too.
     pub(crate) fn are_of_nodes(&self) -> bool {
-        let is_told = |(rows, table): (Rows, &Table)| match rows {
-            Rows::Nodes(_) => true,
-            Rows::Edges(_) => !table.ends.is_empty(),
-        };
-        self.iter().any(is_told)
+        let mut rows = self.held.keys();
+        rows.any(|rows| matches!(rows, Rows::Nodes(_)))
     }
 
     /// Whether whoever changes an edge of `label` is to know all of it.
@@ -709,7 +702,7 @@ fn put_len(out: &mut Vec<u8>, len: usize) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use lara_graph::EdgeLabel;
     use oleaph_codec::Reader;
 
@@ -759,7 +752,7 @@ mod tests {
     }
 
     /// `catalog` once `sql` is carried out.
-    fn done(catalog: &Catalog, sql: &str) -> (Catalog, Rows) {
+    pub(crate) fn done(catalog: &Catalog, sql: &str) -> (Catalog, Rows) {
         let (begun, rows) = begun(catalog, sql);
         let begun = begun.unwrap();
         (begun.settle(rows, since(&begun, rows)).unwrap(), rows)

@@ -199,7 +199,7 @@ impl Facts {
     }
 
     fn touch(&mut self, owner: Owner) {
-        if !self.tables.is_empty() {
+        if self.is_indexed(owner) {
             let _new = self.touched.owners.insert(owner);
         }
     }
