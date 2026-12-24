@@ -27,6 +27,7 @@ use crate::replica::{Claim, KeysIn, Ledger, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 
+mod presence;
 mod record;
 
 /// How many bytes of heights each member's trail holds: a few.
@@ -1243,6 +1244,7 @@ fn a_member_the_next_committee_leaves_out_retires() {
     let next = Some(Epoch::new(1));
     assert_eq!(table.succeeded, [next; 4]);
     assert_eq!(table.members[3].retired(), next);
+    assert_eq!(table.members[3].presence(Time::ZERO), None, "left out");
     assert_eq!(table.members[0].retired(), None);
     // The three go on without it, and it does nothing more.
     table.submit(1, put(1, "a", b"1"));
@@ -1390,6 +1392,7 @@ fn a_member_trusts_no_change_its_committee_did_not_make() {
     assert!(table.members[0].ahead.is_none());
     let made = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3])));
     table.tell(0, Told::Heard(from, made));
+    assert_eq!(table.members[0].presence(Time::ZERO), None, "it ended");
     let ahead = table.members[0].ahead.as_ref();
     assert_eq!(
         ahead.map(|(shown, _)| shown),

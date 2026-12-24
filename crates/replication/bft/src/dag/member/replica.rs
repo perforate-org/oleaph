@@ -34,7 +34,7 @@ use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
-use crate::dag::{Certificate, Given, Message, Picture, Round, Standing, Trailed, Wait};
+use crate::dag::{Certificate, Given, Message, Picture, Presence, Round, Standing, Trailed, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
@@ -388,6 +388,14 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
         self.inner.lock().member.successions(epoch)
+    }
+
+    /// The replica's word, by its node's clock, that it sits in the epoch
+    /// it follows, as [`Member::presence`] gives it.
+    #[must_use]
+    pub fn presence(&self) -> Option<Presence> {
+        let now = self.host.now();
+        self.inner.lock().member.presence(now)
     }
 
     /// Waits until its ledger moves from where it stands as this is

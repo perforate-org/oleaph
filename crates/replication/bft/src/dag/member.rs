@@ -50,7 +50,8 @@ use super::picture::Picture;
 use super::sync::{Asked, Namer, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Certificate, Closing, Config, Core, Event, Given,
-    Handover, Journal, Message, Reach, Reply, Round, Standing, Step, Subdag, Wait, Waits, asks,
+    Handover, Journal, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait, Waits,
+    asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Vouchers};
@@ -90,6 +91,11 @@ const ERAS: &str = "eras";
 /// How many times as long as a beat the time since the last one is at
 /// most, for a member whose node ran all that time.
 const STILL: u32 = 2;
+
+/// How long a member gives the same word that it sits in its epoch before
+/// it signs another: whoever asks costs it no more than a signature in as
+/// long.
+const SAID_FOR: Duration = Duration::from_secs(1);
 
 /// What a member is told of.
 #[derive(Debug)]
@@ -311,6 +317,9 @@ pub struct Member {
     /// How the epoch it sits in ended, once it applied its last height:
     /// it waits for a quorum to say so, and makes no block meanwhile.
     closing: Option<Closing>,
+    /// What it said last of the epoch it sits in, to whoever asked
+    /// whether it does.
+    said: Option<(Epoch, Presence)>,
     /// How the epochs it sat in began.
     eras: Eras,
     /// How each member keeps up in the sub-DAGs of its epoch.
@@ -409,6 +418,7 @@ impl Member {
             handover,
             ahead: None,
             closing,
+            said: None,
             eras,
             tracks: Tracks::default(),
             trail: None,
@@ -525,6 +535,24 @@ impl Member {
     #[must_use]
     pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
         self.eras.since(epoch)
+    }
+
+    /// Its word that it sits in the epoch it follows, said at most a
+    /// second before `now`; or `None` when its committee leaves it out, or
+    /// it knows that the epoch ended.
+    pub fn presence(&mut self, now: Time) -> Option<Presence> {
+        if self.closing.is_some() || self.ahead.is_some() {
+            return None;
+        }
+        let epoch = self.config.epoch();
+        let lately =
+            |(of, word): &&(Epoch, Presence)| *of == epoch && word.is_within(SAID_FOR, now);
+        if let Some((_, word)) = self.said.as_ref().filter(lately) {
+            return Some(word.clone());
+        }
+        let word = self.config.present(now)?;
+        self.said = Some((epoch, word.clone()));
+        Some(word)
     }
 
     /// The members of the committee of its epoch.
