@@ -1,13 +1,12 @@
 //! The shard state the decided blocks make.
 
 use oleaph_storage::Sure as _;
-use std::collections::BTreeSet;
 use std::io;
 use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, Trust};
 
@@ -33,8 +32,9 @@ use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
 use super::rules::grounds::{self, Grounds, Ungrounded};
+use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Rules, Unread};
-use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading};
+use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Endorsement, Passing, Vouchers};
@@ -71,6 +71,8 @@ pub enum Settled {
     /// A proof from another shard that brought a message to an app or the
     /// reply to one.
     Carried,
+    /// Nothing but the time passed: it takes no version.
+    Ticked,
     /// A committee change or an amendment the committee did not make, for
     /// the reason given: it changes nothing.
     Refused(Rejection),
@@ -133,39 +135,6 @@ impl Settled {
             &[]
         }
     }
-}
-
-/// Who may write to a shard: the principals whose signed ingress apply.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Writers {
-    /// Whoever signs.
-    #[default]
-    Anyone,
-    /// These principals alone.
-    Only(BTreeSet<Principal>),
-}
-
-impl Writers {
-    /// Whether `sender` may write.
-    #[must_use]
-    pub fn admit(&self, sender: Principal) -> Admit {
-        match self {
-            Self::Anyone => Admit::Writer,
-            Self::Only(writers) if writers.contains(&sender) => Admit::Writer,
-            Self::Only(_) => Admit::Forbidden,
-        }
-    }
-}
-
-/// Whether [`Writers`] let a sender write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Admit {
-    /// It may.
-    Writer,
-    /// It may not.
-    Forbidden,
 }
 
 /// A shard's state as of the last decided block: each block's commands
@@ -768,6 +737,38 @@ impl Ledger {
         Twig::root(&twigs.collect::<Option<Vec<_>>>()?)
     }
 
+    /// The state it kept at its height, if a checkpoint fell there.
+    pub(crate) const fn keeping(&self) -> Option<Milestone> {
+        self.keeping
+    }
+
+    /// The state the shard kept last before the ledger's height.
+    pub(crate) const fn kept(&self) -> Milestone {
+        self.kept
+    }
+
+    /// Applies the next height as [`Ledger::pass`] does, when the shard
+    /// applied it before: `kept` is the state the shard kept there, if a
+    /// checkpoint fell there. The ledger cuts none itself, as it does not
+    /// know where the committee's consensus starts again, which the state
+    /// says. What the shard's apps publish there was published before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    pub(crate) fn repass<'a>(
+        &mut self,
+        time: Time,
+        commands: impl IntoIterator<Item = &'a [u8]>,
+        kept: Option<Milestone>,
+        vouchers: &Vouchers,
+    ) -> Result<(), Fault> {
+        let _settled = self.pass(time, commands, vouchers)?;
+        let _posted = self.take_posted();
+        self.keeping = kept;
+        Ok(())
+    }
+
     /// The attested root of the state it holds: what its committee's
     /// members sign after each block.
     #[must_use]
@@ -781,6 +782,16 @@ impl Ledger {
     #[must_use]
     pub fn outline(&self) -> Outline {
         self.tree.outline(self.summary())
+    }
+
+    /// What another shard starts from when it goes on from here, on terms of
+    /// its own. `None` when it holds only some keys of its namespace.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read or kept.
+    pub fn again(&self) -> Result<Option<Parted>, Fault> {
+        Parted::again(&self.state, &self.apps)
     }
 
     /// What it keeps for its apps.
@@ -1061,6 +1072,7 @@ impl Ledger {
             Ok(Order::Endorse(..) | Order::Reshape(..)) => return Ok(Settled::Endorsed),
             Ok(Order::Answer(answer, by)) => return Ok(self.answered(&answer, &by, vouchers)),
             Ok(Order::Carry(carried)) => return self.carry(&carried),
+            Ok(Order::Tick) => return Ok(Settled::Ticked),
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)
@@ -1438,10 +1450,6 @@ fn part(
         Err(Unsplit::Locked) => Err(Unlisted::Locked.into()),
         Err(Unsplit::Misfit(_) | _) => Ok(None),
     }
-}
-
-fn undecodable(error: DecodeError) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
 #[cfg(test)]

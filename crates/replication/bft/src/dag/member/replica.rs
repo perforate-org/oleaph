@@ -26,12 +26,12 @@ use self::desk::Desk;
 use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Waiter};
 use super::Track;
-use super::{Done, Member, Told};
+use super::{Done, Member, Settling, Told};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
-use crate::dag::{Certificate, Given, Message, Round, Standing, Wait};
+use crate::dag::{Certificate, Given, Message, Picture, Round, Standing, Trailed, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
@@ -173,8 +173,7 @@ impl Inner {
     /// and nobody of the ones that will not run. A waiter that gave up
     /// no longer listens.
     fn tell(&mut self, done: &Done) {
-        let heights = done.settled().iter();
-        for ran in heights.flat_map(|(_, ran)| ran) {
+        for ran in done.settled().iter().flat_map(Settling::ran) {
             for waiter in self.waiting.remove(ran.command()).unwrap_or_default() {
                 waiter.tell(ran.settled());
             }
@@ -663,6 +662,39 @@ impl<H: Host> Replica<H> {
         ))
     }
 
+    /// The heights the replica applied after `after`, up to about `bytes`
+    /// of them and one at least, with the certificates of heights after
+    /// `shown` they reach, for its node to keep a record of: none when the
+    /// member holds no trail ([`Member::trailing`]). It lets go of those up
+    /// to `after` and `shown`, which the record has.
+    #[must_use]
+    pub fn trailed(&self, after: Height, shown: Height, bytes: u64) -> Option<Trailed> {
+        self.inner.lock().member.trailed(after, shown, bytes)
+    }
+
+    /// The domain of the shard's first epoch, which no other shard has: what
+    /// a record of the shard goes by.
+    #[must_use]
+    pub fn founded(&self) -> Domain {
+        self.inner.lock().member.founded()
+    }
+
+    /// The state the replica kept last, if its trail goes on from there.
+    #[must_use]
+    pub fn picture(&self) -> Option<Picture> {
+        self.inner.lock().member.picture()
+    }
+
+    /// Has the committee make a height, whatever else there is to decide,
+    /// so that it signs the time ([`Order::Tick`]).
+    ///
+    /// # Errors
+    ///
+    /// When the replica takes no command.
+    pub async fn tick(&self) -> Result<()> {
+        self.submit(&Order::Tick).await.map(drop)
+    }
+
     /// The highest ledger the replica knows more than `f` members of
     /// a committee say they applied, with their word: of the committee
     /// of its epoch, or of the one before until that one certifies.
@@ -1072,8 +1104,7 @@ impl<H: Host> Replica<H> {
             inner.timed = done.timer();
             self.meet(inner);
         }
-        let heights = done.settled().iter();
-        let ran = heights.flat_map(|(_, ran)| ran);
+        let ran = done.settled().iter().flat_map(Settling::ran);
         for parted in ran.flat_map(|each| each.settled().parted()) {
             self.host.part(parted);
         }
@@ -1087,9 +1118,9 @@ impl<H: Host> Replica<H> {
     /// `done` tells of: but for those long past, as a member that catches
     /// up applies them, which are news to no one.
     fn post(&self, namespace: NamespaceId, done: &Done) {
-        for (time, posted) in done.posted() {
-            let is_news = is_news(*time, self.host.now());
-            for each in posted.iter().filter(|_| is_news) {
+        for settling in done.settled() {
+            let is_news = is_news(settling.time(), self.host.now());
+            for each in settling.posted().iter().filter(|_| is_news) {
                 self.host.post(namespace, each);
             }
         }

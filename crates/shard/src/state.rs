@@ -328,6 +328,13 @@ impl<M: Keys> ShardStateOn<M> {
         }
     }
 
+    /// The same state, as that of `shard`, which holds the same keys: of
+    /// another namespace, say, that starts from this one's.
+    #[must_use]
+    pub fn renamed(self, shard: Shard) -> Option<Self> {
+        (self.shard.keys() == shard.keys()).then_some(Self { shard, ..self })
+    }
+
     /// A copy in memory, wherever this one keeps its keys, that shares the
     /// pages of its graph.
     ///

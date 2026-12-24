@@ -4,6 +4,7 @@
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>]
+//! oleaph rewind <archive> --charter <charter> --at <moment> --to <dir> [--archive-keys <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
@@ -137,6 +138,13 @@
 //! as `2026-12-23T15:00:00+09:00`; it archives, if at all, to another one.
 //! `oleaph archive` shows which moments an archive gives back: at least
 //! those of the last seven days, or as many as `--archive-days` says.
+//!
+//! A member of a BFT shard's committee archives what the committee decided
+//! too, for itself: no other member need archive, or be believed.
+//! `oleaph rewind` checks such an archive against the shard's `--charter`,
+//! writes the shard's state at the moment into the directory `--to` names,
+//! and prints the `restored` line that has a new charter start from it
+//! ([`charter`](crate::charter)).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -157,11 +165,12 @@ use oleaph_storage::{End, Keeping, Medium, Span};
 
 use crate::args::archival::{Archival, Place, Told};
 use crate::args::installation::Installation;
-use crate::restore::Moment;
+use crate::args::moment::Moment;
 
 pub mod archival;
 mod http;
 pub mod installation;
+pub mod moment;
 
 pub use http::Http;
 
@@ -183,6 +192,9 @@ pub enum Invocation {
     OperatorSign(PathBuf, Vec<u8>),
     /// Show the moments the archive at a place gives back.
     Archive(Place),
+    /// Write a BFT shard's state at a moment, from what a member archived,
+    /// for a new charter to start from.
+    Rewind(Rewinding),
     /// Run a replica.
     Run(Box<Settings>),
     /// Run operations on a cluster as a client.
@@ -196,6 +208,41 @@ pub enum Invocation {
     Mcp(Joining),
     /// Run a resident program whose state a namespace of a cluster keeps.
     Worker(Working),
+}
+
+/// How a BFT shard is taken back to a moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rewinding {
+    from: Place,
+    charter: PathBuf,
+    at: Moment,
+    to: PathBuf,
+}
+
+impl Rewinding {
+    /// The archive.
+    #[must_use]
+    pub const fn from(&self) -> &Place {
+        &self.from
+    }
+
+    /// The charter of the shard.
+    #[must_use]
+    pub fn charter(&self) -> &Path {
+        &self.charter
+    }
+
+    /// The moment.
+    #[must_use]
+    pub const fn at(&self) -> Moment {
+        self.at
+    }
+
+    /// The directory the state goes to.
+    #[must_use]
+    pub fn to(&self) -> &Path {
+        &self.to
+    }
 }
 
 /// How a client joins a cluster: who it is, where it first asks, and the
@@ -742,6 +789,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
                 Err(UsageError::Option(extra))
             })
         }
+        Some("rewind") => rewind(args).map(Invocation::Rewind),
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
@@ -856,6 +904,28 @@ fn databases(redis: Option<Redis>, numbered: Numbered) -> Result<Option<Redis>, 
         other if numbered == Numbered::default() => Ok(other),
         Some(Redis::Cluster(_)) | None => Err(UsageError::Without("--redis-db", "--redis")),
     }
+}
+
+/// What `oleaph rewind` is to do.
+fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageError> {
+    let from = args.next().ok_or(UsageError::Missing("archive"))?;
+    let (mut keys, mut charter, mut at, mut to) = (None, None, None, None);
+    while let Some(option) = args.next() {
+        let mut value = |of| args.next().ok_or(UsageError::Missing(of));
+        match option.as_str() {
+            "--archive-keys" => keys = Some(value("--archive-keys")?),
+            "--charter" => charter = Some(value("--charter")?.into()),
+            "--at" => at = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
+            "--to" => to = Some(value("--to")?.into()),
+            _ => return Err(UsageError::Option(option)),
+        }
+    }
+    Ok(Rewinding {
+        from: Place::of("archive", from, keys.as_deref().map(Path::new))?,
+        charter: charter.ok_or(UsageError::Missing("--charter"))?,
+        at: at.ok_or(UsageError::Missing("--at"))?,
+        to: to.ok_or(UsageError::Missing("--to"))?,
+    })
 }
 
 /// The archive a node starts from as `start` says, if any.

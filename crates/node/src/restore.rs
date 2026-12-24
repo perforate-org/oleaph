@@ -10,11 +10,9 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::io;
 use std::ops::Bound;
 use std::path::Path;
-use std::str::FromStr;
 use std::time::UNIX_EPOCH;
 
 use oleaph_client::{Chunk, ChunkName};
@@ -23,6 +21,9 @@ use oleaph_objects::{Catalog, Depot, Failed, Found, Marking, Put, Refused, Store
 use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, Held, NodeId, Peer, Verdict};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{KvState, Sure as _};
+
+use crate::args::moment::Moment;
+use crate::charter::chronicle::Chronicle;
 
 /// Why no cluster was founded from a backup or an archive.
 #[derive(Debug, thiserror::Error)]
@@ -90,7 +91,7 @@ pub async fn rewound(
     if Backup::is_planted(dir)? {
         return Ok(0);
     }
-    let backup = reconciled(from.rewind(at.0)?, node)?;
+    let backup = reconciled(from.rewind(at.deadline())?, node)?;
     // Before the shards that name them: a restore cut short begins again.
     let lost = bodies(&backup, &Held::of(from.clone()), dir).await?;
     backup.plant(dir, node, peer)?;
@@ -169,15 +170,23 @@ impl Store for Still<'_> {
 ///
 /// When it cannot be read.
 pub fn covered(archive: Archive) -> Result<String, Unrestored> {
+    let mut chronicled = Vec::new();
+    for chronicle in Chronicle::all(&archive)? {
+        chronicled.extend(told(&chronicle)?);
+    }
     let founding = [ShardId::META, ShardId::FIRST].map(|shard| archive.since(shard));
     let [Some(meta), Some(first)] = founding.map(Result::ok).map(Option::flatten) else {
-        return Ok("nothing yet".to_owned());
+        let nothing = || "nothing yet".to_owned();
+        return Ok(Some(chronicled.join("\n"))
+            .filter(|told| !told.is_empty())
+            .unwrap_or_else(nothing));
     };
     let covered = between(meta.max(first), archive.until()?);
     let checks = Audit::of(archive).unsound()?;
     let unsound = checks.iter().filter_map(unsound);
     Ok(std::iter::once(covered)
         .chain(unsound)
+        .chain(chronicled)
         .collect::<Vec<_>>()
         .join("\n"))
 }
@@ -185,9 +194,22 @@ pub fn covered(archive: Archive) -> Result<String, Unrestored> {
 /// The moments from `since` to `until`, in words.
 fn between(since: Deadline, until: Option<Deadline>) -> String {
     match until {
-        Some(until) if until >= since => format!("{} to {}", Moment(since), Moment(until)),
+        Some(until) if until >= since => format!("{} to {}", Moment::at(since), Moment::at(until)),
         Some(_) | None => "nothing yet".to_owned(),
     }
+}
+
+/// The moments `chronicle` gives a BFT shard back at, in words, if any.
+fn told(chronicle: &Chronicle) -> Result<Option<String>, Broken> {
+    let covered = chronicle.covered()?;
+    Ok(covered.map(|covered| {
+        let since = covered.since().map_or_else(
+            || "its beginning".to_owned(),
+            |since| Moment::of(since).to_string(),
+        );
+        let until = Moment::of(covered.until());
+        format!("{} (bft): {since} to {until}", chronicle.shard())
+    }))
 }
 
 /// What to say of `check`, when it found that the archive does not restore.
@@ -196,7 +218,7 @@ pub fn unsound(check: &Check) -> Option<String> {
     let Verdict::Unsound(reason) = &check.verdict else {
         return None;
     };
-    let (from, to) = (Moment(check.from), Moment(check.to));
+    let (from, to) = (Moment::at(check.from), Moment::at(check.to));
     Some(format!(
         "{} does not restore between {from} and {to}: {reason}",
         check.shard
@@ -246,156 +268,6 @@ fn registry(backup: &Backup) -> Result<Registry, Unrestored> {
     Registry::read(meta.kv()).map_err(|error: Unread<_>| Unrestored::Registry(error.to_string()))
 }
 
-/// A moment, as RFC 3339 writes it: `2026-12-23T15:00:00+09:00`, whose
-/// seconds may be left out, and may have up to three decimals. The offset
-/// must be there: a node does not know the zone of whoever asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Moment(Deadline);
-
-/// A text that is no [`Moment`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a moment reads like 2026-12-23T15:00:00+09:00")]
-#[non_exhaustive]
-pub struct BadMoment;
-
-const MINUTE: i64 = 60_000;
-const DAY: i64 = 24 * 60 * MINUTE;
-
-impl FromStr for Moment {
-    type Err = BadMoment;
-
-    fn from_str(text: &str) -> Result<Self, BadMoment> {
-        moment(text).ok_or(BadMoment)
-    }
-}
-
-/// The moment `text` writes.
-fn moment(text: &str) -> Option<Moment> {
-    let (date, time) = text.split_once('T')?;
-    let mut date = date.split('-');
-    let (year, month, day) = (
-        number(date.next()?, 4)?,
-        number(date.next()?, 2)?,
-        number(date.next()?, 2)?,
-    );
-    if date.next().is_some() {
-        return None;
-    }
-    let (time, ahead) = time
-        .strip_suffix('Z')
-        .map_or_else(|| offset(time), |time| Some((time, 0)))?;
-    let mut time = time.splitn(3, ':');
-    let minutes = clock(time.next()?, time.next()?)?;
-    let millis = time.next().map_or(Some(0), seconds)?;
-    let since = days(year, month, day)?
-        .checked_mul(DAY)?
-        .checked_add(minutes.checked_sub(ahead)?.checked_mul(MINUTE)?)?
-        .checked_add(millis)?;
-    Some(Moment(Deadline::new(u64::try_from(since).ok()?)))
-}
-
-/// The time `text` writes before its offset, and how many minutes ahead of
-/// UTC that is.
-fn offset(text: &str) -> Option<(&str, i64)> {
-    let (time, offset) = text.split_at_checked(text.rfind(['+', '-'])?)?;
-    let (hours, minutes) = offset.get(1..)?.split_once(':')?;
-    let minutes = clock(hours, minutes)?;
-    let ahead = if offset.starts_with('-') {
-        minutes.checked_neg()?
-    } else {
-        minutes
-    };
-    Some((time, ahead))
-}
-
-/// The number `text` writes in `width` digits.
-fn number(text: &str, width: usize) -> Option<i64> {
-    let digits = text.len() == width && text.bytes().all(|byte| byte.is_ascii_digit());
-    digits.then(|| text.parse().ok()).flatten()
-}
-
-/// How many minutes into the day `hours` and `minutes` are.
-fn clock(hours: &str, minutes: &str) -> Option<i64> {
-    let hours = number(hours, 2).filter(|hours| *hours < 24)?;
-    let minutes = number(minutes, 2).filter(|minutes| *minutes < 60)?;
-    hours.checked_mul(60)?.checked_add(minutes)
-}
-
-/// How many milliseconds `text`, seconds and perhaps decimals of them, is.
-fn seconds(text: &str) -> Option<i64> {
-    let (whole, decimals) = text.split_once('.').unwrap_or((text, "0"));
-    let whole = number(whole, 2).filter(|seconds| *seconds < 60)?;
-    let decimals = (1..=3)
-        .contains(&decimals.len())
-        .then(|| number(&format!("{decimals:0<3}"), 3))??;
-    whole.checked_mul(1000)?.checked_add(decimals)
-}
-
-/// How many days the day `day` of `month` in `year` is after the Unix
-/// epoch's, when there is such a day.
-fn days(year: i64, month: i64, day: i64) -> Option<i64> {
-    // A guess, then the date it is, counted back.
-    let guess = year
-        .checked_sub(1970)?
-        .checked_mul(365)?
-        .checked_add(month.checked_sub(1)?.checked_mul(28)?)?;
-    (guess.max(0)..)
-        .take(1000)
-        .find(|at| date(*at) == Some((year, month, day)))
-}
-
-/// The date `days` after the Unix epoch's, by the civil calendar: years are
-/// counted from March, so that a leap day ends one, in eras of 400.
-fn date(days: i64) -> Option<(i64, i64, i64)> {
-    let days = days.checked_add(719_468)?;
-    let era = days.checked_div_euclid(146_097)?;
-    let day_of_era = days.checked_rem_euclid(146_097)?;
-    let leaps = day_of_era
-        .checked_div(1_460)?
-        .checked_sub(day_of_era.checked_div(36_524)?)?
-        .checked_add(day_of_era.checked_div(146_096)?)?;
-    let year_of_era = day_of_era.checked_sub(leaps)?.checked_div(365)?;
-    let before = year_of_era
-        .checked_mul(365)?
-        .checked_add(year_of_era.checked_div(4)?)?
-        .checked_sub(year_of_era.checked_div(100)?)?;
-    let day_of_year = day_of_era.checked_sub(before)?;
-    let from_march = day_of_year
-        .checked_mul(5)?
-        .checked_add(2)?
-        .checked_div(153)?;
-    let months = from_march
-        .checked_mul(153)?
-        .checked_add(2)?
-        .checked_div(5)?;
-    let day = day_of_year.checked_sub(months)?.checked_add(1)?;
-    let (month, later) = if from_march < 10 {
-        (from_march.checked_add(3)?, 0)
-    } else {
-        (from_march.checked_sub(9)?, 1)
-    };
-    let year = era
-        .checked_mul(400)?
-        .checked_add(year_of_era)?
-        .checked_add(later)?;
-    Some((year, month, day))
-}
-
-impl fmt::Display for Moment {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let at = i64::try_from(self.0.millis()).unwrap_or(i64::MAX);
-        let (days, within) = (at.div_euclid(DAY), at.rem_euclid(DAY));
-        let (year, month, day) = date(days).unwrap_or_default();
-        let (minute, within) = (within.div_euclid(MINUTE), within.rem_euclid(MINUTE));
-        let (hours, minutes) = (minute.div_euclid(60), minute.rem_euclid(60));
-        let (seconds, millis) = (within.div_euclid(1000), within.rem_euclid(1000));
-        write!(
-            f,
-            "{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{millis:03}Z"
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -407,55 +279,7 @@ mod tests {
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{Command, KvState, Memory, Sure as _, Version, WriteBatch};
 
-    use super::{Moment, Still, Unrestored, reconciled, registry};
-
-    fn read(text: &str) -> Option<u64> {
-        text.parse().ok().map(|Moment(at)| at.millis())
-    }
-
-    #[test]
-    fn a_moment_reads_as_rfc_3339_writes_it() {
-        assert_eq!(read("1970-01-01T00:00Z"), Some(0));
-        assert_eq!(read("2026-12-23T15:00:00+09:00"), Some(1_798_005_600_000));
-        assert_eq!(read("2026-12-23T06:00:00Z"), Some(1_798_005_600_000));
-        assert_eq!(read("2026-12-22T23:30-06:30"), Some(1_798_005_600_000));
-        assert_eq!(read("2026-12-23T06:00:59.25Z"), Some(1_798_005_659_250));
-        assert_eq!(read("2024-02-29T00:00Z"), Some(1_709_164_800_000));
-        for bad in [
-            "",
-            "yesterday",
-            "2026-12-23",
-            "2026-12-23T15:00:00",
-            "2026-02-29T00:00Z",
-            "2026-13-01T00:00Z",
-            "2026-12-00T00:00Z",
-            "2026-12-23T24:00Z",
-            "2026-12-23T00:60Z",
-            "2026-12-23T00:00:60Z",
-            "2026-12-23T00:00:00.Z",
-            "2026-12-23T00:00:00.1234Z",
-            "2026-12-23-01T00:00Z",
-            "2026-1-23T00:00Z",
-            "2026-+1-23T00:00Z",
-            "26-12-23T00:00Z",
-            "2026-12-23T00:00+0900",
-            "1969-12-31T23:59Z",
-            "1970-01-01T00:00+01:00",
-        ] {
-            assert_eq!(read(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn a_moment_shows_as_it_reads() {
-        // A prime number of milliseconds apart, over 400 years.
-        for at in (0..12_622_780_800_000).step_by(9_999_999_967) {
-            let moment = Moment(Deadline::new(at));
-            assert_eq!(read(&moment.to_string()), Some(at), "{moment}");
-        }
-        let shown = Moment(Deadline::new(1_798_005_659_250)).to_string();
-        assert_eq!(shown, "2026-12-23T06:00:59.250Z");
-    }
+    use super::{Still, Unrestored, reconciled, registry};
 
     #[test]
     fn an_archive_covers_nothing_before_it_reaches_its_first_base() {

@@ -9,9 +9,12 @@
 //! leads the meta shard removes what the archive need not keep any more.
 //! The bodies of large objects, which lie beside the shards, go before what
 //! the shards applied: a node sends those it keeps ([`Bodies`]). One that
-//! only other nodes keep yet follows with their next rounds.
+//! only other nodes keep yet follows with their next rounds. What this
+//! node's replicas of BFT shards decided goes last, each member's for
+//! itself ([`lines`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,10 +25,13 @@ use oleaph_shard::ShardId;
 use oleaph_storage::Command;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 
+use crate::charter::Committees;
 use crate::chores::archive::bodies::{Bodies, Reach, blocking, is_recent};
+use crate::chores::archive::lines::Lines;
 use crate::restore::unsound;
 
 pub mod bodies;
+pub mod lines;
 
 /// How often a node sends.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -39,7 +45,9 @@ pub struct Archiving {
     archive: Archive,
     /// How far each shard was after the last round.
     seen: BTreeMap<ShardId, Option<u64>>,
-    round: Option<JoinHandle<Result<Sent, Broken>>>,
+    round: Option<JoinHandle<(Lines, Result<Sent, Broken>)>>,
+    /// The records of BFT shards, unless a round has them.
+    lines: Lines,
     checks: Checks,
     trims: Trims,
     bodies: Option<Bodies>,
@@ -93,8 +101,9 @@ impl Archiving {
     /// Rounds that send to `archive`, which keeps the moments of the last
     /// `kept`.
     #[must_use]
-    pub const fn new(archive: Archive, kept: Duration) -> Self {
+    pub fn new(archive: Archive, kept: Duration) -> Self {
         Self {
+            lines: Lines::new(archive.clone(), kept),
             archive,
             seen: BTreeMap::new(),
             round: None,
@@ -113,11 +122,16 @@ impl Archiving {
         self
     }
 
-    /// Begins a round of what `store` holds, unless one is going on.
-    pub async fn next(&mut self, store: &Store) -> Looked {
+    /// Begins a round of what `store` and `committees`, this node's replicas
+    /// of BFT shards, hold, unless one is going on.
+    pub async fn next(&mut self, store: &Store, committees: &Committees) -> Looked {
         let mut said = Vec::new();
         if let Some(round) = self.round.take_if(|round| round.is_finished()) {
-            said.extend(self.heard(round.await));
+            let ended = round.await.map(|(lines, ended)| {
+                self.lines = lines;
+                ended
+            });
+            said.extend(self.heard(ended));
         } else if self.round.is_some() {
             return Looked::Busy;
         }
@@ -131,11 +145,17 @@ impl Archiving {
         }
         let idle = self.idle(&replicas);
         let (archive, node) = (self.archive.clone(), store.id());
-        let reach = self.reach(SystemTime::now());
+        let now = SystemTime::now();
+        let reach = self.reach(now);
         let bodies = self.bodies.clone();
+        // Those of a round that ended badly are read from the archive again.
+        let resting = self.lines.resting(committees);
+        let fresh = self.lines.afresh();
+        let lines = std::mem::replace(&mut self.lines, fresh);
+        let committees = committees.clone();
         self.round = Some(tokio::spawn(async move {
-            ticked(idle).await;
-            blocking(move || {
+            let _ticked = tokio::join!(ticked(idle), lines::ticked(resting));
+            let sent = blocking(move || {
                 sent(
                     &archive,
                     node,
@@ -143,7 +163,9 @@ impl Archiving {
                     bodies.as_ref().map(|all| (all, reach)),
                 )
             })
-            .await
+            .await;
+            let (lines, recorded) = recorded(lines, committees, now).await;
+            (lines, sent.and_then(|sent| recorded.map(|()| sent)))
         }));
         Looked::Began(said)
     }
@@ -316,6 +338,22 @@ fn sent(
     // What the shards applied goes whether the bodies did or not.
     let sent = archive.round(node, replicas, Deadline::of(SystemTime::now()))?;
     bodies.map(|()| sent)
+}
+
+/// Adds to `lines` what `committees` decided, at `now`: the records, and
+/// whether all went.
+async fn recorded(
+    mut lines: Lines,
+    committees: Committees,
+    now: SystemTime,
+) -> (Lines, Result<(), Broken>) {
+    let fresh = lines.afresh();
+    let recording = tokio::task::spawn_blocking(move || {
+        let recorded = lines.record(&committees, now);
+        (lines, recorded)
+    });
+    let ended = recording.await;
+    ended.unwrap_or_else(|error| (fresh, Err(io::Error::other(error).into())))
 }
 
 /// Removes at `now` what of `archive`, `bodies` of it too, no moment from

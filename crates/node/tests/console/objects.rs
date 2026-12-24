@@ -8,7 +8,7 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
 
 use super::archive::{archived, archived_until};
-use super::{ANSWER_TIMEOUT, Console, ask_for};
+use super::{ANSWER_TIMEOUT, Console, SLOW_ROUNDS, ask_for};
 
 /// The access key the node takes, and its secret.
 const KEY: &str = "NODETESTKEY";
@@ -214,7 +214,7 @@ fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
     }
     let mut shown = String::new();
     assert!(
-        first.rounds_until("archive", |_| {
+        first.rounds_within("archive", SLOW_ROUNDS, |_| {
             shown = archived(&[&[archive.as_str()], &opened_by[..]].concat());
             shown.contains(" to ")
         }),

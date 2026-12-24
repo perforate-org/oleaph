@@ -118,7 +118,8 @@ impl Foresight {
                 | Order::Endorse(..)
                 | Order::Reshape(..)
                 | Order::Answer(..)
-                | Order::Carry(_),
+                | Order::Carry(_)
+                | Order::Tick,
             )
             | Err(_) => false,
         };
