@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Config, Host, Member, Message, Round};
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, LIFETIME, Ledger,
-    Nonce, Pace, Parted, Setting, Settled, SignedIngress, Time, Vouchers,
+    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
+    Ledger, Nonce, Pace, Parted, Setting, Settled, SignedIngress, Slack, Time, Vouchers,
 };
 use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
@@ -535,9 +535,16 @@ fn start(
     wire: Wire,
 ) -> Result<Arc<SimReplica>, SimError> {
     let state = ShardState::new(shard.clone(), KvState::default());
+    // Where a member keeps its keys is its own choice, so they differ.
+    let keeping_in = if config.node().get().is_multiple_of(2) {
+        KeysIn::Files(Slack::at_least(0))
+    } else {
+        KeysIn::Memory
+    };
+    let ledger = Ledger::new(state).keeping_in(keeping_in);
     let options = oleaph_wal::Options::default();
-    let member = Member::open(home.join("bft"), options, config, Ledger::new(state), BEAT)
-        .map_err(io::Error::other)?;
+    let member =
+        Member::open(home.join("bft"), options, config, ledger, BEAT).map_err(io::Error::other)?;
     let replica = Arc::new_cyclic(|replica| {
         let wire = Wire {
             replica: Weak::clone(replica),

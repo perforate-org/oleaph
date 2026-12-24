@@ -1,12 +1,13 @@
 //! The directory of fields, and numbers for new ones.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use oleaph_crypto::merkle::Plot;
+use oleaph_wal::{disk, sync_dir};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
@@ -64,7 +65,7 @@ impl Nursery {
     /// Links the file of field `id` of `from` here, under its number.
     pub(crate) fn adopt(&self, from: &Self, id: FieldId) -> Result<Field, FieldError> {
         let path = self.path(id);
-        fs::hard_link(from.path(id), &path)?;
+        disk::link(&from.path(id), &path)?;
         let next = id.get().saturating_add(1);
         let _before = self.next.fetch_max(next, Ordering::Relaxed);
         Ok(Field::open(&path, id)?.0)
@@ -72,7 +73,7 @@ impl Nursery {
 
     /// Has the names of the files on the disk.
     pub(crate) fn sync(&self) -> io::Result<()> {
-        File::open(&self.dir)?.sync_all()
+        sync_dir(&self.dir)
     }
 
     /// Takes the files out of the directory of every field but `kept`.
@@ -85,6 +86,6 @@ impl Nursery {
     /// Takes the files of the fields `gone` out of the directory.
     pub(crate) fn remove(&self, gone: &[FieldId]) -> io::Result<()> {
         gone.iter()
-            .try_for_each(|&id| fs::remove_file(self.path(id)))
+            .try_for_each(|&id| disk::remove_file(&self.path(id)))
     }
 }

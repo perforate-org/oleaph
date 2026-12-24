@@ -13,11 +13,11 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Hand, Handing, Housing,
-    Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
-    PagedError, PagesError, Passage, Piece, Restrata, Shelf, Shelved, Shelving, Span, Spans,
-    Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Unsettled, Version, Way, WriteBatch,
-    Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered, Gathering,
+    Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted,
+    Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata, Shelf, Shelved,
+    Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Unsettled,
+    Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -350,6 +350,20 @@ impl<M: Housing> Housing for ShardStateOn<M> {
 
     fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
         self.kv.tidy(last)
+    }
+}
+
+impl<M: Gathers> Gathers for ShardStateOn<M> {
+    fn changed(&self) -> Footprint {
+        self.kv.changed()
+    }
+
+    fn gathering(&self) -> Option<Gathering> {
+        self.kv.gathering()
+    }
+
+    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
+        self.kv.install(gathered)
     }
 }
 

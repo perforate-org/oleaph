@@ -307,7 +307,7 @@ mod tests {
     /// The proof of where the transaction stands on `ledger`, of shard
     /// `id`, which nodes 1 and 2 say they applied.
     fn certified(ledger: &Ledger, id: u64) -> Certified {
-        vouched(ledger, id, ledger.prove_txn(ID))
+        vouched(ledger, id, ledger.prove_txn(ID).unwrap())
     }
 
     fn grounds(proofs: Vec<Certified>) -> Grounds {
