@@ -101,6 +101,23 @@ impl Layers {
         }
     }
 
+    /// What notes the keys that change in a lane, to [join](Self::join).
+    pub(super) fn aside(&self) -> Self {
+        let held = match self.held {
+            Held::None => Held::None,
+            Held::Writing(_) | Held::Layers(_) => Held::Writing(self.turn),
+        };
+        Self {
+            held,
+            ..Self::default()
+        }
+    }
+
+    /// Takes in the keys that changed in a lane, as `lane` noted.
+    pub(super) fn join(&mut self, lane: Self) {
+        self.fresh.extend(lane.fresh);
+    }
+
     /// Notes that of the fields `before` only those of `fields` are left.
     pub(super) fn left(&mut self, before: Vec<FieldId>, fields: &Fields) {
         let now: BTreeSet<_> = fields.ids().collect();

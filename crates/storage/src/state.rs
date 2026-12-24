@@ -28,29 +28,31 @@ use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::{Span, Spans};
 use crate::version::{Retention, Unreadable, Unsettled, Version};
 
-pub use self::any::{AnyMedium, AnyRange};
 use self::chunks::cut_after;
 pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Seen, Stamped};
+pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
     Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, Gathers, History, Housing,
-    Keeping, Keys, Medium, Memory, MemoryRange, Mend, Merged, Merging, Paged, PagedCheckpoint,
-    PagedError, PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock, Sure, Swept,
-    Written,
+    Keeping, Keys, Lanes, Medium, Memory, MemoryRange, Mend, Merged, Merging, Paged,
+    PagedCheckpoint, PagedError, PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock,
+    Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
 pub use self::standing::{Stage, Standing};
-pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
+pub use self::strata::{
+    AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
+};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::versions::{Footprint, Versions};
 
-mod any;
 mod chunks;
 mod clock;
 mod holding;
+mod lanes;
 mod locks;
 mod medium;
 mod parcel;
@@ -410,17 +412,18 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        let forgetting = Forgetting::new(self.forgetting(), self.retention.get());
+        let forgetting = self.forgetting();
         let keys = (&mut self.keys, self.version);
         self.due.forget(keys, forgetting, &mut noted)
     }
 
-    /// The horizon writes forget behind: the retention's, or the held
+    /// Where writes forget: behind the retention's horizon, or the held
     /// version's when that is older.
-    fn forgetting(&self) -> Version {
+    fn forgetting(&self) -> Forgetting {
         let horizon = self.horizon();
-        self.held
-            .map_or(horizon, |held| horizon.min(self.retention.horizon(held)))
+        let held = self.held.map(|held| self.retention.horizon(held));
+        let horizon = held.map_or(horizon, |held| horizon.min(held));
+        Forgetting::new(horizon, self.retention.get())
     }
 
     /// Applies `command` at the version and moment of `stamp` as
@@ -726,7 +729,7 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         self.version = version;
-        let forgetting = Forgetting::new(self.forgetting(), self.retention.get());
+        let forgetting = self.forgetting();
         let _marked = self.clock.mark(version, forgetting.horizon(), |marked| {
             noted(Noted::Moment(marked));
         });

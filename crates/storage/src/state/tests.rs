@@ -1617,6 +1617,7 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
 
 mod expiry;
 mod fielded;
+mod lanes;
 mod usage;
 
 #[test]

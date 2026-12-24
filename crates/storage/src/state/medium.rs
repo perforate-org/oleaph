@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::convert::Infallible;
+use std::mem;
 use std::ops::Bound;
 
 use oleaph_graph::Partitions;
@@ -374,6 +375,24 @@ pub trait Medium: Keys {
     }
 }
 
+/// A [`Medium`] that parts its keys into lanes, spans side by side, to be
+/// changed each in a thread of its own and made one again.
+pub trait Lanes: Medium + Send {
+    /// Moves its keys into lanes, parted before each of `cuts`, in order:
+    /// one more than there are cuts. Until they [unite](Self::unite) again
+    /// it is of no use, and each is to be read and changed only at the keys
+    /// of its own.
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self>
+    where
+        Self: Sized;
+
+    /// Takes the keys of `lanes` back, all it was last
+    /// [parted](Self::part) into.
+    fn unite(&mut self, lanes: Vec<Self>)
+    where
+        Self: Sized;
+}
+
 /// What sweeping did to a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -514,6 +533,22 @@ impl Medium for Memory {
     fn refill(&mut self, keys: Self, _: Version) -> Result<(), Infallible> {
         *self = keys;
         Ok(())
+    }
+}
+
+impl Lanes for Memory {
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        let after = cuts.iter().rev().map(|at| self.0.split_off(at));
+        let mut lanes: Vec<_> = after.map(Self).collect();
+        lanes.push(mem::take(self));
+        lanes.reverse();
+        lanes
+    }
+
+    fn unite(&mut self, lanes: Vec<Self>) {
+        for lane in lanes {
+            self.0.join(lane.0);
+        }
     }
 }
 

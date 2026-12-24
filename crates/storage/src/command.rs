@@ -135,6 +135,25 @@ const KIND_HAND: u8 = 12;
 const KIND_AHEAD: u8 = 13;
 
 impl Command {
+    /// Whether it reads and changes keys alone, and what it does shows in
+    /// itself: neither the graph, nor what is installed, prepared or awaited.
+    #[must_use]
+    pub const fn is_of_keys(&self) -> bool {
+        match self {
+            Self::Kv(_) | Self::Txn(_) | Self::Script(_) => true,
+            Self::Prepare(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => false,
+        }
+    }
+
     /// Whether proposing the command again, when it is not known whether
     /// it applied, changes nothing more: a step of a protocol that names
     /// the transaction or the passage it is of finds itself taken. Any

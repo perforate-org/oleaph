@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Change, EdgeIntents, Touched};
@@ -32,7 +33,7 @@ use crate::version::Version;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Locks {
     fence: Deadline,
-    prepared: BTreeMap<TxnId, Held>,
+    prepared: BTreeMap<TxnId, Arc<Held>>,
     /// Those made here, forgotten up to the fence at most.
     decisions: Decisions,
     /// The span held still for a handover not prepared yet, if one is.
@@ -90,6 +91,16 @@ impl Locks {
         decisions: Decisions::NONE,
         still: None,
     };
+
+    /// What a lane of the state goes by of them: the parts prepared, and the
+    /// span held still, which commands on keys run into.
+    pub(super) fn aside(&self) -> Self {
+        Self {
+            prepared: self.prepared.clone(),
+            still: self.still.clone(),
+            ..Self::EMPTY
+        }
+    }
 
     /// The first lock that reading `reads` and writing `writes` runs into.
     pub(super) fn conflict(&self, reads: &ReadSet, writes: &WriteBatch) -> Option<Abort> {
@@ -149,7 +160,7 @@ impl Locks {
 
     /// The part prepared that gives away the span of `key`, if one does.
     pub(super) fn gives(&self, key: &[u8]) -> Option<Abort> {
-        let mut given = self.prepared.values();
+        let mut given = self.prepared.values().map(Arc::as_ref);
         given
             .find(|held| {
                 let span = held.prepare.part().gives();
@@ -259,15 +270,15 @@ impl Locks {
     /// The first part prepared that is in the way of changing `edges`,
     /// or that they are in the way of.
     pub(super) fn holds_edges(&self, edges: &EdgeIntents) -> Option<Abort> {
-        self.prepared
-            .values()
+        let mut prepared = self.prepared.values().map(Arc::as_ref);
+        prepared
             .find(|held| held.prepare.part().edges().contends(edges))
             .map(Held::in_the_way)
     }
 
     /// The first part prepared that read a list that `addition` may add to.
     pub(super) fn holds_lists(&self, addition: &Change) -> Option<Abort> {
-        let mut prepared = self.prepared.values();
+        let mut prepared = self.prepared.values().map(Arc::as_ref);
         prepared
             .find(|held| held.prepare.part().edges().listed_before(addition))
             .map(Held::in_the_way)
@@ -276,7 +287,7 @@ impl Locks {
     /// The first part prepared that is in the way of what a call `touched`
     /// in the graph, or what holds a partition of it still for a handover.
     pub(super) fn holds_touched(&self, touched: &Touched) -> Option<Abort> {
-        let mut prepared = self.prepared.values();
+        let mut prepared = self.prepared.values().map(Arc::as_ref);
         let contends = |held: &&Held| touched.contends(held.prepare.part().edges());
         prepared.find(contends).map(Held::in_the_way).or_else(|| {
             let mut slots = touched.vgps().filter_map(|vgp| Slot::new(vgp.get()));
@@ -287,7 +298,7 @@ impl Locks {
     /// The part prepared of a call that `cause` brought, if there is one:
     /// whether it ran is known once it is decided.
     pub(super) fn meets(&self, cause: Cause) -> Option<Abort> {
-        let mut prepared = self.prepared.values();
+        let mut prepared = self.prepared.values().map(Arc::as_ref);
         let meets = |held: &&Held| {
             let another = held.prepare.part().cause();
             another.is_some_and(|another| another.is_of(cause))
@@ -415,7 +426,7 @@ impl Locks {
         self.lapse(prepare.id());
         drop(
             self.prepared
-                .insert(prepare.id(), Held { prepare, part, at }),
+                .insert(prepare.id(), Arc::new(Held { prepare, part, at })),
         );
     }
 
@@ -436,7 +447,8 @@ impl Locks {
         decided: Decided,
     ) -> Option<Prepare> {
         self.lapse(id);
-        let prepared = self.prepared.remove(&id).map(|held| held.prepare);
+        let prepared = self.prepared.remove(&id);
+        let prepared = prepared.map(|held| Arc::unwrap_or_clone(held).prepare);
         let record = Record::new(
             primary.clone(),
             prepared.as_ref().map_or(deadline, Prepare::deadline),

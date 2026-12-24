@@ -141,6 +141,38 @@ impl Due {
         Reached::Keys(keys)
     }
 
+    /// Takes the keys that `forgetting` reaches, for lanes to visit, if there
+    /// are at least `few`, which may repeat.
+    pub(in crate::state) fn take(&mut self, forgetting: Forgetting, few: usize) -> Vec<Vec<u8>> {
+        let Self::Known(due) = self else {
+            return Vec::new();
+        };
+        let reached = due.range(..=forgetting.lax()).map(|(_, keys)| keys.len());
+        if reached.sum::<usize>() < few {
+            return Vec::new();
+        }
+        match self.reached(forgetting.lax()) {
+            Reached::Keys(keys) => keys,
+            Reached::Unknown => Vec::new(),
+        }
+    }
+
+    /// Lists `key`, which [was taken](Self::take), to be visited behind the
+    /// same horizon.
+    pub(in crate::state) fn put(&mut self, key: Vec<u8>, forgetting: Forgetting) {
+        self.add(key, Some(forgetting.lax()));
+    }
+
+    /// Lists the keys of `other` too.
+    pub(in crate::state) fn join(&mut self, other: Self) {
+        let (Self::Known(due), Self::Known(other)) = (self, other) else {
+            return;
+        };
+        for (at, mut keys) in other {
+            due.entry(at).or_default().append(&mut keys);
+        }
+    }
+
     /// Moves the keys at or after `at` into a list of their own, which it
     /// hands back.
     pub(in crate::state) fn split_off(&mut self, at: &[u8]) -> Self {

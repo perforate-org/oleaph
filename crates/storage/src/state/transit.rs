@@ -72,6 +72,14 @@ impl Transit {
         self.floor
     }
 
+    /// What a lane of the state goes by of it: how far back it reads.
+    pub(super) fn aside(&self) -> Self {
+        Self {
+            floor: self.floor,
+            ..Self::EMPTY
+        }
+    }
+
     /// The span on its way in with the handover `id`.
     fn expects(&self, id: TxnId) -> Option<&Arrival> {
         self.arrival
