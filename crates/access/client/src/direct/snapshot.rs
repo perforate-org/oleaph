@@ -18,10 +18,9 @@ use oleaph_gql::{Carried, Fragment};
 use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
-use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Command, Deadline, Unsettled, Version};
+use oleaph_storage::{Deadline, Unsettled, Version};
 
 use super::{Direct, Pauses, answer_to, misrouted, pauses};
 use crate::across::partition_start;
@@ -512,25 +511,8 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             return self.direct.refused(shard, abort).await;
         }
         if matches!(error, Error::Unsettled(Unsettled::Open { .. })) {
-            self.move_on(shard).await?;
             return Ok(error);
         }
         misrouted(error)
-    }
-
-    /// Moves the clock of `shard` on with a [`Command::Tick`], if no
-    /// leader does as it reads: a Byzantine fault tolerant shard has none.
-    async fn move_on(&self, shard: ShardId) -> Result<(), Error> {
-        match self.direct.shards.assurance(self.namespace) {
-            Some(Assurance::Cft) => Ok(()),
-            Some(Assurance::Bft | _) => {
-                let _moved = self
-                    .direct
-                    .call(shard, Call::Propose(Command::Tick))
-                    .await?;
-                Ok(())
-            }
-            None => Err(Error::Unmapped(self.namespace)),
-        }
     }
 }
