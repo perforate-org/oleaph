@@ -1,8 +1,10 @@
 //! The text of a query, and its plan before its names mean anything.
 
 pub(crate) mod indexing;
+mod kept;
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use leaph_gql::ast::{
     ResultStatement, Statement, StatementBlock, TransactionAccessMode, TransactionActivity,
@@ -12,6 +14,7 @@ use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 
 use self::indexing::IndexChange;
+use self::kept::Kept;
 use crate::catalog::Catalog;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
@@ -34,21 +37,78 @@ pub enum Unfit {
     Indexing(Vec<IndexChange>),
 }
 
+/// The queries that were asked last. A panic leaves it whole.
+static KEPT: RwLock<Kept<Parsed>> = RwLock::new(Kept::new());
+
 /// A query that has a plan, whose names may mean anything yet.
+#[derive(Debug, Clone)]
+pub struct Parsed(Arc<Planned>);
+
+/// A text and what it comes to.
 #[derive(Debug)]
-pub struct Parsed {
+struct Planned {
     text: String,
     plan: PhysicalPlan,
     ending: Ending,
 }
 
 impl Parsed {
-    /// The query that `text` is.
+    /// The query that `text` is. One asked before is likely at hand.
     ///
     /// # Errors
     ///
     /// [`Unfit`].
     pub fn of(text: &str) -> Result<Self, Unfit> {
+        let old = {
+            let kept = KEPT.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(young) = kept.young(text) {
+                return Ok(young);
+            }
+            kept.old(text)
+        };
+        let parsed = old.map_or_else(
+            || Planned::of(text).map(|planned| Self(Arc::new(planned))),
+            Ok,
+        )?;
+        KEPT.write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keep(text, parsed.clone());
+        Ok(parsed)
+    }
+
+    /// The text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.0.text
+    }
+
+    /// Whether it changes the graph, so that it is an [`Edit`](crate::Edit)
+    /// and no [`Query`](crate::Query).
+    #[must_use]
+    pub fn is_edit(&self) -> bool {
+        self.0.plan.has_dml()
+    }
+
+    /// How it ends.
+    pub(crate) fn ending(&self) -> Ending {
+        self.0.ending
+    }
+
+    /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
+    /// of `parameters`.
+    pub(crate) fn lowered(
+        &self,
+        purpose: Purpose,
+        catalog: &Catalog,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Lowered, Refused> {
+        lower::lower(&self.0.plan, purpose, catalog, parameters)
+    }
+}
+
+impl Planned {
+    /// What `text` comes to.
+    fn of(text: &str) -> Result<Self, Unfit> {
         let program = parser::parse(text).map_err(|error| match indexing::changes(text) {
             Some(Ok(changes)) => Unfit::Indexing(changes),
             Some(Err(unfit)) => unfit,
@@ -91,35 +151,6 @@ impl Parsed {
             plan,
             ending: ending(&block),
         })
-    }
-
-    /// The text.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// Whether it changes the graph, so that it is an [`Edit`](crate::Edit)
-    /// and no [`Query`](crate::Query).
-    #[must_use]
-    pub fn is_edit(&self) -> bool {
-        self.plan.has_dml()
-    }
-
-    /// How it ends.
-    pub(crate) const fn ending(&self) -> Ending {
-        self.ending
-    }
-
-    /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
-    /// of `parameters`.
-    pub(crate) fn lowered(
-        &self,
-        purpose: Purpose,
-        catalog: &Catalog,
-        parameters: &BTreeMap<String, Value>,
-    ) -> Result<Lowered, Refused> {
-        lower::lower(&self.plan, purpose, catalog, parameters)
     }
 }
 

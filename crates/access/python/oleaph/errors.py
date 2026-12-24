@@ -63,7 +63,11 @@ class MissingCharterError(OleaphError):
 
 
 class AlreadyExistsError(OleaphError):
-    """An insert found its key taken, or a label its name or its number."""
+    """An insert found its key taken, or what only one may have is another's.
+
+    That is a value under a constraint that it is unique, or the name of an
+    index.
+    """
 
     code = "already-exists"
 
