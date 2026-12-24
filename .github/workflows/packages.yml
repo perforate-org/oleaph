@@ -100,15 +100,15 @@ jobs:
         working-directory: crates/access/napi
         run: |
           npm ci --no-audit --no-fund
-          read -ra cross <<< "$CROSS"
-          npm run build -- --strip "${cross[@]}" -- --locked
+          read -ra more <<< "$CROSS"
+          npm run build -- --strip "${more[@]}" -- --locked
         env:
           CROSS: ${{ matrix.musl && format('--target {0} --cross-compile', matrix.musl) }}
       - name: Build the wheel
         working-directory: crates/access/python
         run: |
-          read -ra cross <<< "$CROSS"
-          pipx run --spec maturin==1.17.0 maturin build --release --locked --strip --compatibility pypi --out wheels "${cross[@]}"
+          read -ra more <<< "$CROSS"
+          pipx run --spec maturin==1.17.0 maturin build --release --locked --strip --compatibility pypi --out wheels "${more[@]}"
         env:
           CROSS: ${{ matrix.musl && format('--target {0} --zig', matrix.musl) }}
       # What the packages are tried against.
