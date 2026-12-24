@@ -263,6 +263,8 @@ fn a_page_is_read_from_a_shard_once_it_is_told_of_what_changed_in_it() {
     };
     let first = page("a", End::Before("b".into())).now_or_never();
     assert_eq!(first, Some(1), "the first shard is told");
+    let before = page("y", End::Before("z".into())).now_or_never();
+    assert_eq!(before, Some(0), "nothing changed there");
     let mut second = page("z", End::Unbounded);
     assert_eq!(second.as_mut().now_or_never(), None, "it waits");
     assert_eq!(run(), 1);

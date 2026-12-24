@@ -124,7 +124,7 @@ impl Changed {
 
     /// Whether any lies from the first key of `span` to before the second.
     fn within(&self, (start, end): &(Vec<u8>, Vec<u8>)) -> bool {
-        start < end && self.0.range(start.clone()..end.clone()).next().is_some()
+        start <= end && self.0.range(start.clone()..end.clone()).next().is_some()
     }
 
     /// Whether `command` runs into any where a shard is to run it as it
