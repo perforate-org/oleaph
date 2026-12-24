@@ -170,12 +170,14 @@ fn handled_at(sent: &Sent) -> Vec<u8> {
     Call::handling(sent).home()
 }
 
-/// Whether a call of `app` that asked for `asked` leaves each outcall on a
-/// shard that `holds` its handler's first key: one that does not runs again
+/// Whether a call of `app` that asked for `asked` leaves each outcall on the
+/// shard that holds `keys`, its handler's first among them, if it runs on
+/// one: a call that does not runs again
 /// across shards, to leave it on the one that does.
-pub(crate) fn stays(app: &AppName, asked: &Asked, holds: impl Fn(&[u8]) -> bool) -> bool {
+pub(crate) fn stays(app: &AppName, asked: &Asked, keys: Option<&Spans>) -> bool {
+    let holds = |key: Vec<u8>| keys.is_none_or(|keys| keys.contains(&key));
     let mut sent = asked.outcalls().iter();
-    sent.all(|outcall| holds(&handled_at(&Sent::new(app.clone(), outcall.clone()))))
+    sent.all(|outcall| holds(handled_at(&Sent::new(app.clone(), outcall.clone()))))
 }
 
 /// Appends `count u32`.

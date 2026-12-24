@@ -11,7 +11,7 @@ use oleaph_storage::group::{Slot, holds_partition};
 use oleaph_storage::{
     Abort, Access, Ahead, AppName, Call, Calling, Claim, Command, Deadline, Decide, Decision,
     Delivery, Digest, Graphing as _, Interpreted, Kept, Memory, MessageId, Missing, Outcall,
-    Outcome, Primary, Recipient, Scout, Sure as _, TxnId, Unread, Version, run_apart,
+    Outcalled, Outcome, Primary, Recipient, Scout, Sure as _, TxnId, Unread, Version, run_apart,
 };
 
 use super::{FOLLOWS, SPACE, Side, done, found, install, leaving, procedure};
@@ -597,4 +597,25 @@ fn a_call_asks_only_for_what_its_shard_is_to_handle() {
     assert_eq!(right.state.kv().outbox().count(), 0, "nothing of it stays");
     assert_eq!(right.call(asking(b"y")), right.replied());
     assert_eq!(right.state.kv().outbox().count(), 1);
+}
+
+/// A handler that may touch what lies elsewhere runs across shards, or is
+/// dropped: never on the keys of one.
+#[test]
+fn an_answer_never_runs_a_handler_that_reaches_other_shards_on_one() {
+    let space = b"app/notes/".to_vec();
+    let mut two = Two::split_at([space.as_slice(), b"m"].concat(), "write-graph");
+    let handler = procedure(|_| panic!("on one shard"));
+    let asks = procedure(move |session| {
+        let timer = Outcall::to(Recipient::Later(Deadline::new(0)), &handler);
+        session.call_out(timer.with_prefixes(vec![b"a".to_vec(), b"z".to_vec()]));
+        Ok(done())
+    });
+    let left = &mut two.sides[0];
+    let asked = left.call(Call::app(app(), asks, vec![b"a".to_vec()], Vec::new()));
+    assert_eq!(asked, left.replied());
+    let (id, _) = left.state.kv().outbox().next().unwrap();
+    let dropped = left.apply(Command::Outcalled(Outcalled::fired(id)));
+    assert_eq!(dropped, Outcome::Aborted(Abort::Ungraphed));
+    assert_eq!(left.state.kv().outbox().count(), 0, "awaited no more");
 }
