@@ -3,7 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
-use super::{Console, OLEAPH, SLOW_ROUNDS, ask_for, client, consensus_key_of, key_of};
+use super::apps::{on_ledger, registered_committee_with};
+use super::{
+    Console, OLEAPH, SLOW_ROUNDS, ask_for, client, consensus_key_of, key_of, split_ledger,
+};
 
 /// What `oleaph archive` shows with `args`.
 pub(super) fn archived(args: &[&str]) -> String {
@@ -119,11 +122,17 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
 /// Runs archive rounds until `archive` gives s40 back past `moment`, and
 /// says until when.
 pub(super) fn past(console: &mut Console, archive: &str, moment: &str) -> String {
+    shard_past(console, archive, ("s40", moment))
+}
+
+/// As [`past`] does, of the BFT shard `shard`.
+fn shard_past(console: &mut Console, archive: &str, (shard, moment): (&str, &str)) -> String {
+    let named = format!("{shard} (bft)");
     for _ in 0..20 {
         let ran = console.ask("after archive", 1);
         assert_eq!(ran, "ok: archive ran", "a round");
         let shown = archived(&[archive]);
-        let line = shown.lines().find(|line| line.starts_with("s40 (bft)"));
+        let line = shown.lines().find(|line| line.starts_with(&named));
         let until = line.map_or("", archived_until).to_owned();
         if until.as_str() > moment {
             return until;
@@ -237,4 +246,82 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     let third = start(&again, new.path(), &[]);
     assert_eq!(anew(&["get", "apple"]), "apple = yellow", "kept");
     assert!(third.quit().is_empty(), "nothing more");
+}
+
+/// Each of the shards that splits made is recorded too, and believed on what
+/// the one it split from says of its committee.
+#[test]
+fn a_bft_namespace_whose_keys_lie_in_two_shards_starts_again_as_one() {
+    let (dir, new, states) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let keeps = (dir.path(), states.path());
+    let more = ["--archive", archive];
+    let (mut console, _, [registry, file]) = registered_committee_with(keeps, &more);
+    let charter = dir.path().join("ledger");
+    let charter = charter.to_str().unwrap();
+    let ours = |args: &[&str]| on_ledger(("client", states.path(), registry.as_str()), args);
+    for (key, value) in [("apple", "red"), ("melon", "green")] {
+        let put = ours(&["put", key, value]);
+        assert!(put.1.starts_with("committed at"), "{put:?}");
+    }
+    let whole = past(&mut console, archive, "");
+    let whole = past(&mut console, archive, &whole);
+    split_ledger(&mut console, dir.path(), (&file, "melon"));
+    let put = ours(&["put", "melon", "ripe"]);
+    assert!(put.1.starts_with("committed at"), "{put:?}");
+    let first = shard_past(&mut console, archive, ("s91", ""));
+    let then = shard_past(&mut console, archive, ("s91", &first));
+    drop(past(&mut console, archive, &then));
+    for args in [&["put", "apple", "brown"][..], &["del", "melon"]] {
+        let changed = ours(args);
+        assert!(changed.1.starts_with("committed at"), "{changed:?}");
+    }
+    let _until = shard_past(&mut console, archive, ("s91", &then));
+    assert!(console.quit().is_empty(), "nothing more");
+
+    let client_key = key_of(states.path());
+    for (shard, at, melon) in [(41, &whole, "green"), (42, &then, "ripe")] {
+        let restored = rewound(archive, charter, at, states.path());
+        let lines = format!("shard {shard}\nnamespace 8 again\n{restored}");
+        let path = states.path().join(format!("again-{shard}"));
+        let home = new.path().join(shard.to_string());
+        let (listen, again) = chartered(&home, &path, &lines);
+        let run = ["--id", "1", "--listen", &listen, "--client", &client_key];
+        let run = [&run[..], &["--bft", &again, "--found"]].concat();
+        let mut second = Console::start(&run, &home);
+        second.after("record");
+        let peer = format!("1={listen},{}", key_of(&home));
+        let held = |key: &str| {
+            let known = ["--dir", states.path().to_str().unwrap()];
+            let joins = ["--peer", &peer, "--charter", &again, "--namespace", "again"];
+            let (done, shown) = client(&[&known[..], &joins, &["get", key]].concat());
+            assert!(done, "{shown}");
+            shown.lines().next().unwrap_or_default().to_owned()
+        };
+        assert_eq!(held("apple"), "apple = red", "s{shard}");
+        assert_eq!(held("melon"), format!("melon = {melon}"), "s{shard}");
+        assert!(second.quit().is_empty(), "nothing more");
+    }
+
+    // Without the record of the other shard some keys are nowhere.
+    let lines = std::fs::read_dir(Path::new(archive).join("bft")).unwrap();
+    let lines = lines.map(|line| line.unwrap().path());
+    let named = format!("{:016x}-", 91);
+    let of_other = |line: &std::path::PathBuf| {
+        let name = line.file_name().unwrap().to_str().unwrap();
+        name.starts_with(&named)
+    };
+    std::fs::remove_dir_all(lines.into_iter().find(of_other).unwrap()).unwrap();
+    let lacking = Command::new(OLEAPH)
+        .args(["rewind", archive, "--charter", charter, "--at", &then])
+        .args(["--to", states.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    let lacking = String::from_utf8(lacking.stderr).unwrap();
+    assert!(lacking.contains("no shard holds the keys"), "{lacking}");
 }

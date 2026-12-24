@@ -238,6 +238,15 @@ impl Lineage {
         Ok(())
     }
 
+    /// Whether `vouchers` decided one of its epochs. The domain of an epoch
+    /// tells every epoch before it, so then the first is what `vouchers` go
+    /// back to, if it is of the domain of its committee
+    /// ([`Vouchers::first`]).
+    #[must_use]
+    pub fn has(&self, vouchers: &Vouchers) -> bool {
+        self.each.values().any(|decided| decided == vouchers)
+    }
+
     /// Who decided `epoch`.
     fn of(&self, epoch: Epoch) -> Result<&Vouchers, Unfounded> {
         self.each.get(&epoch).ok_or(Unfounded::Unknown(epoch))

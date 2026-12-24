@@ -71,6 +71,13 @@ impl Apps {
         }
     }
 
+    /// Takes over what `other`, of a shard whose keys came here, keeps for the
+    /// same apps.
+    pub(crate) fn join(&mut self, other: &Self) {
+        self.bodies.join(other.bodies.split_off());
+        self.letters.join(&other.letters);
+    }
+
     /// Starts a height at `now`, on `kv`: drops what nothing awaits any
     /// more, and gives the calls the height's fuel. Tells which messages
     /// it forgot what they came to.

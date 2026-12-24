@@ -7,19 +7,23 @@ use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_shard::ShardState;
-use oleaph_storage::{KvState, Retention, Version};
+use oleaph_storage::{
+    Command, Deadline, Decide, Decision, Draft, KvState, NamespaceId, Prepare, Primary, Retention,
+    TxnId, Version,
+};
 
 use super::{Table, keeping, put, unwritten};
 use crate::checkpoint::{ChunkHash, Height};
+use crate::committee::{Domain, Vouchers};
 use crate::dag::past::trail::Trail;
 use crate::dag::{
     Certificate, Inventory, Lineage, Passed, Picture, Replay, Rewind, Settling, Stretch, Trailed,
     Unfounded,
 };
-use crate::fixture::{change_to, vouchers};
+use crate::fixture::{change_to, ingress, order, vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Ledger, Settled};
+use crate::replica::{Ledger, Settled, moment};
 use crate::view::{Epoch, Time};
 
 /// What the member at `seat` told of its heights, as a record keeps it.
@@ -229,10 +233,14 @@ fn a_record_goes_on_through_the_committees_the_shard_had() {
     assert_eq!(last.epoch(), Epoch::new(1), "the next committee decided it");
 
     let mut lineage = Lineage::new(vouchers());
+    assert!(lineage.has(&vouchers()), "the first epoch's");
     for succession in table.members[0].successions(Epoch::FIRST) {
         lineage.learn(&succession).unwrap();
         lineage.learn(&succession).unwrap();
     }
+    let elsewhere = Domain::new([9; 32]);
+    let others = Vouchers::new(vouchers().committee().clone(), elsewhere);
+    assert!(!lineage.has(&others), "of another domain");
     let mut replay = Replay::new(unwritten(), lineage);
     for passed in &record {
         replay.pass(passed).unwrap();
@@ -440,4 +448,55 @@ fn a_record_gives_the_ledger_as_it_was_at_a_moment() {
     idle.play(&ticked).unwrap();
     assert_eq!(idle.finish().unwrap().height(), Height::new(5));
     assert_eq!(table.ran(0).last(), Some(&Settled::Ticked));
+}
+
+/// The orders of a transaction that writes `c`, and commits at `at`.
+fn ahead(at: Deadline) -> Vec<Vec<u8>> {
+    let primary = || Primary::new(NamespaceId::DEFAULT, "c");
+    let mut draft = Draft::new(Version::ZERO);
+    draft.put("c", "1");
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let (id, until) = (TxnId::new(1), Deadline::new(60_000));
+    let prepare = Prepare::alone(id, primary(), until, part).unwrap();
+    let decide = Decide::new(id, primary(), until, Decision::Commit(at));
+    let commands = [Command::Prepare(prepare), Command::Decide(decide)];
+    let orders = (7..).zip(commands).map(|(nonce, command)| {
+        let bytes = command.encode().unwrap().payload().to_vec();
+        order(&ingress(1_000_000_000, nonce, bytes))
+    });
+    orders.collect()
+}
+
+#[test]
+fn a_moment_may_end_within_a_height() {
+    let mut table = Table::of(unwritten);
+    for ordered in ahead(Deadline::new(5)) {
+        table.submit(0, ordered);
+    }
+    table.submit(0, put(1, "d", b"1"));
+    table.carry();
+    let to = table.members[0].ledger().now();
+    write(&mut table, 2);
+    let stretch = past(&mut table, 0, 0, u64::MAX);
+    let at_five = Time::new(5_000_000);
+    assert!(moment(to) < moment(at_five), "it commits ahead");
+    let now = table.members[0].ledger().kv().now();
+    assert_eq!(now, moment(at_five), "and moved the clock");
+
+    let mut rewind = Rewind::new(replay(unwritten()), to);
+    rewind.play(&stretch).unwrap();
+    let then = rewind.finish().unwrap();
+    let held = |key: &str| then.kv().get(key.as_bytes()).unwrap().is_some();
+    assert_eq!(
+        ["c", "d", "1"].map(held),
+        [false; 3],
+        "nothing it was before"
+    );
+    assert_eq!(then.kv().pending().count(), 1, "but for what is prepared");
+
+    let late = |ledger: Ledger, moment| Rewind::new(replay(ledger), moment).is_late();
+    let after = table.members[0].ledger().clone();
+    assert!(late(after.clone(), to));
+    assert!(!late(after, at_five));
+    assert!(!late(then, to));
 }

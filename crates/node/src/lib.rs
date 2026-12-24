@@ -54,6 +54,9 @@ use oleaph_charter::Charter;
 use oleaph_join::Anchors;
 use oleaph_join::secret;
 
+/// The folder of a node's own where its BFT replicas keep theirs.
+const REPLICAS: &str = "bft";
+
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -388,9 +391,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .archive()
         .map(|kept| {
             let archive = kept.place().open()?;
+            let births = settings.dir().join(REPLICAS);
             let client = Arc::new(anchors.give(client(&store, &quic)));
             let bodies = archive::bodies::Bodies::new(chunks.depot(), client);
-            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept()).with(bodies))
+            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
         })
         .transpose()?;
     let mut reaping = reap::Reaping::default();
@@ -926,7 +930,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         said.extend(started.said);
     }
     let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
-    let mut lineage = Lineage::new(settings.dir().join("bft"), kin);
+    let mut lineage = Lineage::new(settings.dir().join(REPLICAS), kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
@@ -1024,7 +1028,7 @@ async fn bft(
     };
     let parsed = Charter::read(path)?;
     let shard = parsed.shard();
-    let dir = settings.dir().join("bft").join(shard.get().to_string());
+    let dir = settings.dir().join(REPLICAS).join(shard.get().to_string());
     let chartered = parsed.chartered();
     let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
     let founding = founding::state_of(&parsed, path, settings.id())?;

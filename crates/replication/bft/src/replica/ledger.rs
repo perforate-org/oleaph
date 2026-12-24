@@ -22,6 +22,7 @@ use oleaph_storage::{
     End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Span,
 };
 
+pub use self::reunion::{Unwhole, reunite};
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
@@ -44,6 +45,7 @@ use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod reunion;
 mod slack;
 
 /// What became of one command of a decided block.
@@ -184,6 +186,22 @@ pub struct Ledger {
     /// from the next height on: the state holds what the root says, so
     /// the root cannot say the state.
     keeping: Option<Milestone>,
+    brink: Brink,
+}
+
+/// The ledger as it was before the first change that is of after a moment.
+///
+/// The shard's clock moves within a height too: a transaction across shards
+/// may commit there at a moment past the height's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Brink {
+    /// Nobody asked for it.
+    #[default]
+    Unasked,
+    /// No change was of after this moment yet.
+    Ahead(Deadline),
+    /// One was: this is the ledger before it.
+    Passed(Box<Ledger>),
 }
 
 /// Where a ledger's state comes from, which says where its checkpoints
@@ -243,6 +261,7 @@ impl Ledger {
             touched: Touched::default(),
             kept: Milestone::NONE,
             keeping: None,
+            brink: Brink::Unasked,
         }
     }
 
@@ -769,6 +788,24 @@ impl Ledger {
         Ok(())
     }
 
+    /// The same ledger, which remembers how it was at the moment `to`
+    /// ([`Ledger::until`]).
+    pub(crate) fn watching(self, to: Time) -> Self {
+        Self {
+            brink: Brink::Ahead(moment(to)),
+            ..self
+        }
+    }
+
+    /// The ledger as it was before the first change of after the moment it
+    /// watches, unless it made none since.
+    pub(crate) fn until(&self) -> Option<&Self> {
+        match &self.brink {
+            Brink::Passed(before) => Some(before),
+            Brink::Unasked | Brink::Ahead(_) => None,
+        }
+    }
+
     /// The attested root of the state it holds: what its committee's
     /// members sign after each block.
     #[must_use]
@@ -784,14 +821,9 @@ impl Ledger {
         self.tree.outline(self.summary())
     }
 
-    /// What another shard starts from when it goes on from here, on terms of
-    /// its own. `None` when it holds only some keys of its namespace.
-    ///
-    /// # Errors
-    ///
-    /// When a key cannot be read or kept.
-    pub fn again(&self) -> Result<Option<Parted>, Fault> {
-        Parted::again(&self.state, &self.apps)
+    /// The height it reached, and what it holds for its shard and its apps.
+    pub(super) fn into_part(self) -> (Height, FieldedShard, Apps) {
+        (self.height, self.state, self.apps)
     }
 
     /// What it keeps for its apps.
@@ -1364,6 +1396,13 @@ impl Ledger {
         let Some(next) = self.state.kv().version().get().checked_add(1) else {
             return Ok(None);
         };
+        let now = moment(self.receipts.now());
+        if let Brink::Ahead(to) = self.brink
+            && self.state.now_after(now, &command) > to
+        {
+            self.brink = Brink::Unasked;
+            self.brink = Brink::Passed(Box::new(self.clone()));
+        }
         let Self {
             touched,
             apps,
@@ -1371,7 +1410,6 @@ impl Ledger {
             ..
         } = self;
         let mut burned = 0_u64;
-        let now = moment(self.receipts.now());
         let applied = self
             .state
             .apply_noting(Version::new(next), now, command, |change| match change {

@@ -14,6 +14,12 @@
 //!                                                   then its keys, a
 //!                                                   subtree at a time
 //! <archive>/bft/<line>/epoch/<epoch>                how an epoch began
+//! <archive>/bft/<line>/first/vouchers               of a shard a split made:
+//!                                                   its namespace, and who
+//!                                                   decided its first epoch
+//! <archive>/bft/<line>/first/state                  what the split handed it,
+//!                                                   while its first heights
+//!                                                   are there
 //! ```
 //!
 //! A line is `<shard>-<domain>`, the domain of the shard's first epoch: a
@@ -25,7 +31,9 @@
 //! Each member of a committee may keep its own, and a few may share one:
 //! they apply the same heights, and a [`Rewind`] passes over those it
 //! played. Whoever reads it believes only the shard's charter: the
-//! committee's certificates show the rest ([`oleaph_bft::dag::Replay`]).
+//! committee's certificates show the rest ([`oleaph_bft::dag::Replay`]). A
+//! shard a split made has no charter: another shard of the namespace, once
+//! shown, tells who decides it ([`Told::is_of`]).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -33,14 +41,20 @@ use std::io;
 use std::time::{Duration, SystemTime};
 
 use oleaph_bft::dag::{Inventory, Lineage, Picture, Replay, Rewind, Stretch, Unfounded};
-use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Succession, Time, Vouchers};
+use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Parted, Succession, Time, Vouchers};
 use oleaph_codec::{DecodeError, Format, Reader};
 use oleaph_raft::{Archive, Broken, Trimmed};
-use oleaph_shard::ShardId;
+use oleaph_shard::{NamespaceId, ShardId};
 
 const PAGE: Format = Format::new(*b"OLHP", 1);
 const STATE: Format = Format::new(*b"OLHS", 1);
 const EPOCH: Format = Format::new(*b"OLHE", 1);
+const FIRST: Format = Format::new(*b"OLHF", 1);
+const BIRTH: Format = Format::new(*b"OLHB", 1);
+
+/// The files of how a shard a split made began.
+const VOUCHERS: (&str, &str) = ("first", "vouchers");
+const HANDED: (&str, &str) = ("first", "state");
 
 /// The folder of the lines.
 const LINES: &str = "bft";
@@ -65,6 +79,45 @@ pub enum Untold {
     Late(ShardId),
 }
 
+/// What a record says of a shard that a split made: anyone may have written
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    namespace: NamespaceId,
+    vouchers: Vouchers,
+}
+
+impl Told {
+    /// That a shard of `namespace` started with `vouchers`.
+    #[must_use]
+    pub const fn new(namespace: NamespaceId, vouchers: Vouchers) -> Self {
+        Self {
+            namespace,
+            vouchers,
+        }
+    }
+
+    /// The namespace.
+    #[must_use]
+    pub const fn namespace(&self) -> NamespaceId {
+        self.namespace
+    }
+
+    /// Who decided its first epoch.
+    #[must_use]
+    pub const fn vouchers(&self) -> &Vouchers {
+        &self.vouchers
+    }
+
+    /// Whether the shard `shard`, which `lineage` decided from these vouchers
+    /// on, is the one another shard believes `believed` to decide.
+    #[must_use]
+    pub fn is_of(&self, shard: ShardId, lineage: &Lineage, believed: &Vouchers) -> bool {
+        self.vouchers.domain() == Domain::of(shard, self.vouchers.committee())
+            && lineage.has(believed)
+    }
+}
+
 /// The record of one BFT shard.
 #[derive(Debug, Clone)]
 pub struct Chronicle {
@@ -85,6 +138,11 @@ impl Span {
     /// The last height.
     pub(crate) const fn last(self) -> Height {
         self.last
+    }
+
+    /// Whether it begins with the shard's first height.
+    fn is_first(self) -> bool {
+        self.after == Height::ZERO
     }
 
     /// That of the file `name`.
@@ -208,26 +266,41 @@ impl Chronicle {
         Ok(names.iter().filter_map(|name| read(name)).collect())
     }
 
-    /// The file `name` of `kind`, which is of `format`, as `body` reads it.
+    /// The file `name` of `kind`, which is of `format`, as `body` reads it, if
+    /// it is there.
+    fn maybe<T>(
+        &self,
+        (kind, name): (&str, &str),
+        format: Format,
+        body: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+    ) -> Result<Option<T>, Broken> {
+        let (vault, folder) = (self.archive.vault(), self.folder(kind));
+        let place = || vault.place(&folder, name);
+        let framed = vault.get(&folder, name)?;
+        let Some(framed) = framed else {
+            return Ok(None);
+        };
+        let read = format.read(&framed).and_then(|mut reader| {
+            let read = body(&mut reader)?;
+            reader.finish()?;
+            Ok(read)
+        });
+        read.map(Some).map_err(|error| Broken::Damaged {
+            path: place(),
+            error,
+        })
+    }
+
+    /// The file `name` of `kind`, which is there.
     fn file<T>(
         &self,
         (kind, name): (&str, &str),
         format: Format,
         body: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
     ) -> Result<T, Broken> {
-        let (vault, folder) = (self.archive.vault(), self.folder(kind));
-        let place = || vault.place(&folder, name);
-        let framed = vault.get(&folder, name)?;
-        let framed = framed.ok_or_else(|| Broken::Missing(place()))?;
-        let read = format.read(&framed).and_then(|mut reader| {
-            let read = body(&mut reader)?;
-            reader.finish()?;
-            Ok(read)
-        });
-        read.map_err(|error| Broken::Damaged {
-            path: place(),
-            error,
-        })
+        let read = self.maybe((kind, name), format, body)?;
+        let missing = || Broken::Missing(self.archive.vault().place(&self.folder(kind), name));
+        read.ok_or_else(missing)
     }
 
     /// The pages, in the order of their first heights.
@@ -307,6 +380,52 @@ impl Chronicle {
         Ok(vault.put(&self.folder("epoch"), &name, &framed)?)
     }
 
+    /// Adds how the shard, which a split made, began, as `told`, and `born`,
+    /// what the split handed it: unless it holds that, or the shard's first
+    /// heights are gone.
+    pub(crate) fn begin(&self, told: &Told, born: Option<&Parted>) -> Result<(), Broken> {
+        let vault = self.archive.vault();
+        let lacks = |(kind, name)| Ok::<_, Broken>(!vault.holds(&self.folder(kind), name)?);
+        let put =
+            |(kind, name): (&str, &str), framed: &[u8]| vault.put(&self.folder(kind), name, framed);
+        if let Some(born) = born
+            && lacks(HANDED)?
+            && self.pages()?.first().is_none_or(|page| page.is_first())
+        {
+            put(HANDED, &BIRTH.write(Vec::new(), |out| born.encode(out))?)?;
+        }
+        if lacks(VOUCHERS)? {
+            let framed = FIRST.write(Vec::new(), |out| {
+                out.write_all(&told.namespace.get().to_le_bytes())?;
+                told.vouchers.encode(out)
+            })?;
+            put(VOUCHERS, &framed)?;
+        }
+        Ok(())
+    }
+
+    /// What it says of the shard, when a split made that.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read.
+    pub fn told(&self) -> Result<Option<Told>, Broken> {
+        self.maybe(VOUCHERS, FIRST, |reader| {
+            let namespace = NamespaceId::new(reader.read()?);
+            Ok(Told::new(namespace, Vouchers::decode(reader)?))
+        })
+    }
+
+    /// What the split that made the shard handed it, if the record has it
+    /// still.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read.
+    pub fn born(&self) -> Result<Option<Parted>, Broken> {
+        self.maybe(HANDED, BIRTH, |reader| Parted::decode(reader.rest()))
+    }
+
     /// What the state `kept` is made of.
     pub(crate) fn state(&self, kept: Kept) -> Result<Inventory, Broken> {
         self.file(("state", &kept.to_string()), STATE, Inventory::decode)
@@ -318,7 +437,7 @@ impl Chronicle {
         let Some(until) = pages.iter().map(|page| page.shown).max() else {
             return Ok(None);
         };
-        let whole = pages.first().is_some_and(|page| page.after == Height::ZERO);
+        let whole = pages.first().is_some_and(|page| page.is_first());
         let first = states.first().map(|kept| kept.time);
         Ok(match (whole, first) {
             (true, _) => Some(Covered { since: None, until }),
@@ -330,25 +449,29 @@ impl Chronicle {
         })
     }
 
-    /// The shard's ledger as it was at `to`: `founding`, which its charter
-    /// makes, with the heights up to then. `vouchers` decided its first
-    /// epoch.
+    /// Who decided each epoch of the shard, whose first `vouchers` decided.
     ///
     /// # Errors
     ///
-    /// When the record does not show it.
-    pub fn rewind(
-        &self,
-        founding: &Ledger,
-        vouchers: Vouchers,
-        to: Time,
-    ) -> Result<Ledger, Untold> {
+    /// When the record cannot be read, or an epoch does not follow the one
+    /// before.
+    pub fn lineage(&self, vouchers: Vouchers) -> Result<Lineage, Untold> {
         let mut lineage = Lineage::new(vouchers);
         for epoch in self.epochs()? {
             let name = format!("{:016x}", epoch.get());
             let succession = self.file(("epoch", &name), EPOCH, Succession::decode)?;
             lineage.learn(&succession).map_err(Unfounded::Forged)?;
         }
+        Ok(lineage)
+    }
+
+    /// The shard's ledger as it was at `to`: `founding`, which it started
+    /// from, with the heights up to then, which `lineage` decided.
+    ///
+    /// # Errors
+    ///
+    /// When the record does not show it.
+    pub fn rewind(&self, founding: &Ledger, lineage: &Lineage, to: Time) -> Result<Ledger, Untold> {
         let pages = self.pages()?;
         let mut unfounded = None;
         // The last state may not be shown yet: one before gives the same.
@@ -365,19 +488,28 @@ impl Chronicle {
                 Err(Untold::Unfounded(error)) if !matches!(error, Unfounded::Short(_)) => {
                     let _first = unfounded.get_or_insert(error);
                 }
-                played => return played,
+                Err(error) => return Err(error),
+                Ok(Some(there)) => return Ok(there),
+                Ok(None) => {}
             }
         }
-        if pages.first().is_some_and(|page| page.after == Height::ZERO) {
-            return self.play(Replay::new(founding.clone(), lineage), &pages, to);
+        if pages.first().is_some_and(|page| page.is_first())
+            && let Some(there) =
+                self.play(Replay::new(founding.clone(), lineage.clone()), &pages, to)?
+        {
+            return Ok(there);
         }
         Err(unfounded.map_or(Untold::Late(self.shard), Untold::Unfounded))
     }
 
-    /// Plays `replay` on with `pages`, up to `to`.
-    fn play(&self, replay: Replay, pages: &[Span], to: Time) -> Result<Ledger, Untold> {
+    /// Plays `replay` on with `pages`, up to `to`, unless it is past that
+    /// already.
+    fn play(&self, replay: Replay, pages: &[Span], to: Time) -> Result<Option<Ledger>, Untold> {
         let from = replay.height();
         let mut rewind = Rewind::new(replay, to);
+        if rewind.is_late() {
+            return Ok(None);
+        }
         for page in pages.iter().filter(|page| page.last > from) {
             if rewind.is_there() {
                 break;
@@ -385,7 +517,7 @@ impl Chronicle {
             let stretch = self.file(("page", &page.to_string()), PAGE, Stretch::decode)?;
             rewind.play(&stretch)?;
         }
-        Ok(rewind.finish()?)
+        Ok(Some(rewind.finish()?))
     }
 
     /// The part `part` of a state. Whether it is the one named, the state
@@ -402,8 +534,8 @@ impl Chronicle {
 
     /// Removes what no moment from `before` on needs, at `now`: the states
     /// before the last one that is not after `before`, the heights up to
-    /// that one, then the parts no state left names. In that order, what
-    /// is left gives back what it says when this stops midway.
+    /// that one, then what the shard started from and the parts no state left
+    /// names. In that order, what is left gives back what it says when this stops midway.
     ///
     /// # Errors
     ///
@@ -423,6 +555,10 @@ impl Chronicle {
         for page in self.pages()?.iter().filter(|page| page.last <= first) {
             vault.remove(&self.folder("page"), &page.to_string())?;
             trimmed.pages = trimmed.pages.saturating_add(1);
+        }
+        if !self.pages()?.first().is_some_and(|page| page.is_first()) {
+            let (kind, name) = HANDED;
+            vault.remove(&self.folder(kind), name)?;
         }
         let mut named = BTreeSet::new();
         for kept in left {
@@ -447,16 +583,20 @@ fn number(name: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::io;
     use std::time::{Duration, SystemTime};
 
     use oleaph_bft::dag::{Passed, Stretch};
-    use oleaph_bft::{ChunkHash, Domain, Height, Time};
+    use oleaph_bft::{ChunkHash, Committee, Domain, Height, Parted, Terms, Time, Vouchers};
     use oleaph_codec::Reader;
+    use oleaph_consensus::NodeId;
+    use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_raft::Archive;
-    use oleaph_shard::ShardId;
+    use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+    use oleaph_storage::KvState;
 
-    use super::{Chronicle, Covered, Kept, STATE, Span};
+    use super::{Chronicle, Covered, Kept, STATE, Span, Told};
 
     /// The heights from `first` to `last`, each of its own number as time.
     fn heights(first: u64, last: u64) -> Stretch {
@@ -593,5 +733,57 @@ mod tests {
             assert_eq!(parts.len(), 1);
             let _whole = chronicle.part(parts[0]).unwrap();
         }
+    }
+
+    #[test]
+    fn a_record_says_how_a_shard_a_split_made_began() {
+        let root = tempfile::tempdir().unwrap();
+        let chronicle = chronicle(&Archive::new(root.path().to_owned()));
+        assert_eq!(chronicle.told().unwrap(), None, "of a charter");
+        assert_eq!(chronicle.born().unwrap(), None);
+        let key = |seed| NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Consensus);
+        let of_one = |seed| Committee::new(BTreeMap::from([(NodeId::new(1), key(seed))])).unwrap();
+        let (one, other) = (of_one(1), of_one(2));
+        let of = |committee: &Committee| {
+            Vouchers::new(committee.clone(), Domain::of(chronicle.shard(), committee))
+        };
+        let namespace = NamespaceId::new(7);
+        let told = Told::new(namespace, of(&one));
+        assert_eq!((told.namespace(), told.vouchers()), (namespace, &of(&one)));
+        chronicle.begin(&told, None).unwrap();
+        assert_eq!(chronicle.told().unwrap().as_ref(), Some(&told));
+        assert_eq!(chronicle.born().unwrap(), None, "one that was adopted");
+
+        let whole = |id| Shard::whole(namespace, ShardId::new(id));
+        let born = |id| {
+            let state = ShardState::new(whole(id), KvState::default());
+            Parted::new(state.into_medium(), Terms::first())
+        };
+        let _page = chronicle.write(Height::ZERO, &heights(1, 4)).unwrap();
+        chronicle.begin(&told, Some(&born(40))).unwrap();
+        chronicle.begin(&told, Some(&born(41))).unwrap();
+        assert_eq!(chronicle.born().unwrap(), Some(born(40)), "once");
+
+        // It goes with the first heights, and never comes back.
+        let _kept = keep(&chronicle, 4, b"a").unwrap();
+        let now = SystemTime::UNIX_EPOCH;
+        let _early = chronicle.trim(Time::new(3), now).unwrap();
+        assert!(chronicle.born().unwrap().is_some());
+        let _next = chronicle.write(Height::new(4), &heights(5, 6)).unwrap();
+        let _trimmed = chronicle.trim(Time::new(5), now).unwrap();
+        chronicle.begin(&told, Some(&born(40))).unwrap();
+        assert_eq!(chronicle.born().unwrap(), None);
+        assert_eq!(chronicle.told().unwrap().as_ref(), Some(&told), "for good");
+
+        // Whoever wrote it, only what another shard believes counts.
+        let shard = chronicle.shard();
+        let is_of = |claimed: &Told, believed: &Vouchers| {
+            let lineage = chronicle.lineage(claimed.vouchers().clone()).unwrap();
+            claimed.is_of(shard, &lineage, believed)
+        };
+        assert!(is_of(&told, &of(&one)));
+        assert!(!is_of(&told, &of(&other)), "another committee");
+        let posing = Vouchers::new(other, of(&one).domain());
+        assert!(!is_of(&Told::new(namespace, posing.clone()), &posing));
     }
 }

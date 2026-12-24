@@ -204,10 +204,7 @@ pub fn ledger(charter: &Charter, founding: Option<Parted>) -> io::Result<Ledger>
             Ledger::new(state).on(charter.terms())
         }
     };
-    let ledger = ledger
-        .writers(charter.writers().clone())
-        .trust(charter.trust().clone());
-    let ledger = named(ledger, charter.namespace().map(|(_, name)| name));
+    let ledger = governed(ledger, charter);
     Ok(match charter.keeps() {
         Keeps::Registry => {
             let registry = Registry::new(charter.shard(), charter.first());
@@ -215,6 +212,30 @@ pub fn ledger(charter: &Charter, founding: Option<Parted>) -> io::Result<Ledger>
         }
         Keeps::Data | _ => ledger.listed(Arc::new(Listings::new())),
     })
+}
+
+/// The ledger of the shard `shard`, which splits of the shard of `charter`
+/// made, before its first height, from `born`, what the split handed it; or
+/// one that takes a state its shard kept.
+///
+/// # Errors
+///
+/// As [`ledger`].
+pub fn descendant(charter: &Charter, shard: ShardId, born: Option<Parted>) -> io::Result<Ledger> {
+    let ledger = match born {
+        Some(born) => Ledger::born(born)?,
+        None => Ledger::awaiting(shard),
+    };
+    Ok(governed(ledger, charter).listed(Arc::new(Listings::new())))
+}
+
+/// `ledger`, which those write whom `charter` lets, and so on, as it does for
+/// every shard of its namespace.
+fn governed(ledger: Ledger, charter: &Charter) -> Ledger {
+    let ledger = ledger
+        .writers(charter.writers().clone())
+        .trust(charter.trust().clone());
+    named(ledger, charter.namespace().map(|(_, name)| name))
 }
 
 /// `ledger`, of the namespace called `name` if the charter names one, which
@@ -264,7 +285,7 @@ mod tests {
         };
         let old = Charter::parse(&format!("shard 40\n{}", member(1, "alice"))).unwrap();
         assert_eq!(state(&old, &path).unwrap(), None, "from nothing");
-        let parted = ledger(&old, None).unwrap().again().unwrap().unwrap();
+        let parted = oleaph_bft::reunite([ledger(&old, None).unwrap()]).unwrap();
         let (hash, kept) = keep(&parted, dir.path()).unwrap();
 
         let new = on(41, hash);

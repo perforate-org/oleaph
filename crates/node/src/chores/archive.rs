@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -106,11 +107,11 @@ pub enum Looked {
 
 impl Archiving {
     /// Rounds that send to `archive`, which keeps the moments of the last
-    /// `kept`.
+    /// `kept`, of a node that keeps its BFT replicas in `births`.
     #[must_use]
-    pub fn new(archive: Archive, kept: Duration) -> Self {
+    pub fn new(archive: Archive, kept: Duration, births: PathBuf) -> Self {
         Self {
-            lines: Lines::new(archive.clone(), kept),
+            lines: Lines::new(archive.clone(), kept, births),
             archive,
             seen: BTreeMap::new(),
             round: None,
@@ -448,7 +449,8 @@ mod tests {
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {
-        let mut archiving = Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO);
+        let mut archiving =
+            Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO, PathBuf::new());
         let failed = || Ok(Err(Broken::Io(io::Error::other("full"))));
         assert_eq!(
             archiving.heard(Ok(Ok(Sent::default()))),
@@ -535,7 +537,8 @@ mod tests {
 
     #[test]
     fn a_round_sends_every_body_once_a_day() {
-        let mut archiving = Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO);
+        let mut archiving =
+            Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO, PathBuf::new());
         let now = SystemTime::UNIX_EPOCH;
         assert_eq!(archiving.reach(now), Reach::Whole, "the first");
         assert_eq!(archiving.reach(now), Reach::Fresh);
