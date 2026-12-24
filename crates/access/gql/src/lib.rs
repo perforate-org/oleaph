@@ -20,7 +20,6 @@
 //! writes nothing itself: it says which [`Changes`] it comes to.
 
 mod catalog;
-pub mod frame;
 mod parsed;
 mod plan;
 mod query;
@@ -41,6 +40,7 @@ pub use parsed::{Parsed, Unfit};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::edit::{Draft, Edit, Edited};
+pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::{Found, Query};

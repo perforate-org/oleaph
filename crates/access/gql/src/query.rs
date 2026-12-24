@@ -2,6 +2,7 @@
 
 pub(crate) mod answer;
 pub(crate) mod edit;
+pub mod frame;
 #[cfg(feature = "json")]
 pub mod json;
 
