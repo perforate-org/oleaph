@@ -1189,7 +1189,9 @@ impl Ledger {
             }
             Ok(Order::Batch(batch)) => return self.settle_batch(batch, time),
             Ok(Order::Change(change)) => return Ok(Settled::Change(change.epoch())),
-            Ok(Order::Endorse(..) | Order::Reshape(..)) => return Ok(Settled::Endorsed),
+            Ok(Order::Endorse(..) | Order::Reshape(..) | Order::Next(_)) => {
+                return Ok(Settled::Endorsed);
+            }
             Ok(Order::Answer(answer, by)) => return Ok(self.answered(&answer, &by, vouchers)),
             Ok(Order::Carry(carried)) => return self.carry(&carried),
             Ok(Order::Tick) => return Ok(Settled::Ticked),

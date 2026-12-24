@@ -557,9 +557,10 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
         Some(super::Unfit::OtherEpoch(Epoch::new(1))),
         "another epoch"
     );
-    let stolen = Config::new(NodeId::new(1), key(3), vouchers(), Epoch::FIRST);
-    let mut forger = Core::new(stolen.restless());
-    let unsigned = forger.handle(Event::Start).made()[0].clone();
+    let mut first = Core::new(config(1));
+    let made = first.handle(Event::Start).made()[0].clone();
+    let domain = vouchers().domain();
+    let unsigned = Block::sign(&key(3), domain, made.header().clone(), made.cited().clone());
     let refused = member.handle(Event::Received(Box::new(unsigned)));
     assert!(
         matches!(refused.unfit(), Some(super::Unfit::Unsound(_))),
@@ -567,6 +568,24 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
         refused.unfit()
     );
     assert_eq!(member.round(), Round::new(1), "it made its own block");
+}
+
+#[test]
+fn a_member_without_the_key_its_committee_knows_it_by_makes_no_block() {
+    let other = Config::new(NodeId::new(1), key(3), vouchers(), Epoch::FIRST);
+    let none = Config::follower(NodeId::new(1), vouchers(), Epoch::FIRST);
+    for config in [other, none] {
+        assert_eq!(config.key(), None);
+        assert_eq!(config.present(Time::ZERO), None, "nor says it sits there");
+        assert_eq!(config.sign(|_| Vec::new()), None, "nor signs anything");
+        let mut mute = Core::new(config.restless());
+        assert!(mute.handle(Event::Start).made().is_empty());
+        let mut second = Core::new(self::config(2));
+        let made = second.handle(Event::Start).made()[0].clone();
+        let step = mute.handle(Event::Received(Box::new(made.clone())));
+        assert_eq!(step.unfit(), None, "it follows the others");
+        assert!(mute.block(made.header().id()).is_some());
+    }
 }
 
 #[test]

@@ -11,6 +11,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::{SigningKey, VerifyingKey};
 
 use super::Config;
 use crate::checkpoint::Succession;
@@ -72,17 +73,23 @@ impl Handover {
     /// Whether `node` sits in the epoch's committee.
     #[must_use]
     pub fn seats(&self, node: NodeId) -> bool {
-        self.vouchers.committee().key(node).is_some()
+        self.key(node).is_some()
     }
 
-    /// `member` in the epoch: in its committee, led as the votes of
-    /// the epoch before have it.
+    /// The key the epoch's committee knows `node` by, if it holds it.
     #[must_use]
-    pub fn seat(&self, member: Config) -> Config {
+    pub fn key(&self, node: NodeId) -> Option<&VerifyingKey> {
+        self.vouchers.committee().key(node)
+    }
+
+    /// `member` in the epoch: in its committee, where it votes with `key`,
+    /// led as the votes of the epoch before have it.
+    #[must_use]
+    pub fn seat(&self, member: Config, key: Option<SigningKey>) -> Config {
         let mut next = member;
         next.vouchers = self.vouchers.clone();
         next.epoch = self.epoch();
-        next.led_after(&self.scores)
+        next.voting(key).led_after(&self.scores)
     }
 
     /// Writes the succession, who vouches for the shard in its epoch, and
@@ -121,7 +128,7 @@ mod tests {
 
     use super::Handover;
     use crate::dag::{Config, Round, Scores};
-    use crate::fixture::{closed_in, closed_to, key, vouchers};
+    use crate::fixture::{closed_in, closed_to, key, key_in, vouchers};
     use crate::rejection::Rejection;
     use crate::view::Epoch;
 
@@ -138,7 +145,7 @@ mod tests {
         assert!(!handover.seats(NodeId::new(4)));
         // The next committee signs in a domain of its own, and its
         // members sit in the epoch.
-        let seated = handover.seat(member(2));
+        let seated = handover.seat(member(2), Some(key_in(1, 2)));
         assert_eq!(seated.epoch(), Epoch::new(1));
         assert_eq!(seated.node(), NodeId::new(2));
         assert_eq!(
@@ -170,7 +177,7 @@ mod tests {
             let scores = Scores::decode(&mut Reader::new(&votes)).unwrap();
             let change = closed_to(1, &[1, 2, 3, 4]);
             let rota = Handover::after(&member(1), &change, scores).unwrap();
-            let rota = rota.seat(member(1)).rota;
+            let rota = rota.seat(member(1), None).rota;
             let leads =
                 |node| (1..=8).any(|round| rota.leads(NodeId::new(node), Round::new(round)));
             (1..=4).filter(|node| leads(*node)).collect::<Vec<u64>>()

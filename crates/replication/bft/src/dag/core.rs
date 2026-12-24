@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Tolerance};
-use oleaph_crypto::{Signature, SigningKey};
+use oleaph_crypto::SigningKey;
 
 use self::blocks::Blocks;
 use self::firsts::Firsts;
@@ -40,7 +40,7 @@ use super::{
     Round, Scores, Slot, Subdag, Turns,
 };
 use crate::checkpoint::Height;
-use crate::committee::{Change, Domain, Endorsement, Reshaping, Vouchers};
+use crate::committee::{Domain, Endorsement, Vouchers};
 use crate::dag::Certificate;
 use crate::dag::{
     Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload,
@@ -71,7 +71,9 @@ pub use self::propose::Proposer;
 #[derive(Debug, Clone)]
 pub struct Config {
     node: NodeId,
-    key: SigningKey,
+    /// The key it votes with: none unless it is the one the committee
+    /// knows the member by.
+    key: Option<SigningKey>,
     vouchers: Vouchers,
     epoch: Epoch,
     rota: Rota,
@@ -192,13 +194,31 @@ enum Rest {
 impl Config {
     /// Member `node`, which signs with `key`, of the committee of
     /// `vouchers` in `epoch`, whose members lead in turn, one a round.
-    /// It paces itself [`Cadence::STRICT`].
+    /// It paces itself [`Cadence::STRICT`]. If that is not the key the
+    /// committee knows it by, it is a [`Config::follower`].
     #[must_use]
     pub fn new(node: NodeId, key: SigningKey, vouchers: Vouchers, epoch: Epoch) -> Self {
+        Self::follower(node, vouchers, epoch).voting(Some(key))
+    }
+
+    /// The same member, which votes with `key`, if that is the key its
+    /// committee knows it by, and otherwise makes no block and signs
+    /// nothing.
+    #[must_use]
+    pub(crate) fn voting(mut self, key: Option<SigningKey>) -> Self {
+        let known = self.vouchers.committee().key(self.node);
+        self.key = key.filter(|key| known.is_some_and(|known| key.verifying_key() == *known));
+        self
+    }
+
+    /// Node `node`, which follows what the committee of `vouchers` decides
+    /// in `epoch` and has no key to vote with.
+    #[must_use]
+    pub fn follower(node: NodeId, vouchers: Vouchers, epoch: Epoch) -> Self {
         let rota = Rota::new(vouchers.committee().members(), Rank::TOP);
         Self {
             node,
-            key,
+            key: None,
             vouchers,
             epoch,
             rota,
@@ -211,12 +231,17 @@ impl Config {
         }
     }
 
-    /// Its word, at `now`, that it sits in its epoch, if the committee
-    /// holds it.
+    /// Its word, at `now`, that it sits in its epoch, if it votes there.
     #[must_use]
     pub fn present(&self, now: Time) -> Option<Presence> {
-        let _own = self.vouchers.committee().key(self.node)?;
-        Some(Presence::sign(&self.key, self.vouchers.domain(), now))
+        let key = self.key.as_ref()?;
+        Some(Presence::sign(key, self.vouchers.domain(), now))
+    }
+
+    /// The key it votes with, if it is the one the committee knows it by.
+    #[must_use]
+    pub const fn key(&self) -> Option<&SigningKey> {
+        self.key.as_ref()
     }
 
     /// The same member, which keeps every block it took in.
@@ -288,25 +313,12 @@ impl Config {
         &self.vouchers
     }
 
-    /// The consent of `signer`, the member, to `change`, signed in its
-    /// committee's domain.
+    /// The member's signature on what `statement` makes of its committee's
+    /// domain, if it votes there: its consent to a change, among others.
     #[must_use]
-    pub fn endorse(&self, signer: NodeId, change: &Change) -> Endorsement {
-        Endorsement::sign(&self.key, self.vouchers.domain(), signer, change)
-    }
-
-    /// The consent of `signer`, the member, to `reshaping`, signed in
-    /// its committee's domain.
-    #[must_use]
-    pub fn reshape(&self, signer: NodeId, reshaping: &Reshaping) -> Endorsement {
-        Endorsement::new(signer, self.sign(|domain| reshaping.statement(domain)))
-    }
-
-    /// The member's signature on what `statement` makes of its
-    /// committee's domain.
-    #[must_use]
-    pub fn sign(&self, statement: impl FnOnce(Domain) -> Vec<u8>) -> Signature {
-        self.key.sign(&statement(self.vouchers.domain()))
+    pub fn sign(&self, statement: impl FnOnce(Domain) -> Vec<u8>) -> Option<Endorsement> {
+        let signature = self.key()?.sign(&statement(self.vouchers.domain()));
+        Some(Endorsement::new(self.node, signature))
     }
 
     /// The same member, which makes every block it may, with commands to
@@ -1383,7 +1395,9 @@ impl Core {
                 return;
             }
             self.brief = self.brief.split_off(&rules.round());
-            let block = self.sign(&rules);
+            let Some(block) = self.sign(&rules) else {
+                return;
+            };
             let read = block.rules();
             let id = block.header().id();
             if self
@@ -1424,7 +1438,8 @@ impl Core {
     /// It carries none while too many of its member's wait for a leader
     /// block that commits to reach them: the others would not take it
     /// in.
-    fn sign(&mut self, rules: &Header) -> Block {
+    fn sign(&mut self, rules: &Header) -> Option<Block> {
+        let _votes = self.config.key()?;
         // No earlier than its last: a member's blocks are dated in order.
         let last = self
             .blocks
@@ -1451,13 +1466,8 @@ impl Core {
             payload,
             self.attested,
         );
-        Block::sign(
-            &self.config.key,
-            self.config.vouchers.domain(),
-            header,
-            refs,
-        )
-        .carrying(batch)
+        let (key, domain) = (self.config.key()?, self.config.vouchers.domain());
+        Some(Block::sign(key, domain, header, refs).carrying(batch))
     }
 
     /// The commands that go with a block with room for `room` bytes, and

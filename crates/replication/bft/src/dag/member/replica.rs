@@ -486,6 +486,35 @@ impl<H: Host> Replica<H> {
         self.endorsed(&Order::Endorse(change, endorsement)).await
     }
 
+    /// Posts the key this replica votes with in the epoch after through
+    /// the shard's blocks, unless a height holds it, and waits until one
+    /// does. Every other member that sees it posts its own: the change
+    /// that ends the epoch is to name them ([`Replica::renewed`]).
+    ///
+    /// # Errors
+    ///
+    /// When the key cannot be drawn or kept, the committee does not hold
+    /// this replica, or as [`Replica::offer`].
+    pub async fn renew(&self) -> Result<()> {
+        let renewal = {
+            let mut inner = self.inner.lock();
+            if inner.member.consent().posted() {
+                return Ok(());
+            }
+            inner.member.renewal()
+        };
+        let order = renewal.map_err(|error| Error::Failed(error.into()))?;
+        self.endorsed(&order.map_err(refused)?).await
+    }
+
+    /// `change` with the members of the committee of now under the keys
+    /// they posted: what a replica is to endorse
+    /// ([`Consent::renewed`](crate::dag::Consent::renewed)).
+    #[must_use]
+    pub fn renewed(&self, change: &Change) -> Option<Change> {
+        self.inner.lock().member.consent().renewed(change)
+    }
+
     /// Whether the heights this replica applied in its epoch hold its
     /// own endorsement of `reshaping`, through [`Replica::reshape`], as
     /// its latest of a split, or of a handover, whichever it is.

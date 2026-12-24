@@ -276,7 +276,7 @@ mod tests {
         let began = (1..=count).map(|epoch| {
             let change = closed_in(member.vouchers().domain(), epoch, &[1, 2, 3, 4], &[1, 2, 3]);
             let handover = Handover::after(&member, &change, Scores::default()).unwrap();
-            member = handover.seat(member.clone());
+            member = handover.seat(member.clone(), None);
             handover
         });
         began.collect()

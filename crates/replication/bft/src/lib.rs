@@ -49,7 +49,7 @@ mod wire;
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
     Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
-    InvalidDomain, Reshaping, Signatures, Unfit, Vouchers,
+    InvalidDomain, NextKey, Reshaping, Signatures, Unfit, Vouchers,
 };
 pub use dag::{Attesting, Presence};
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
@@ -75,6 +75,7 @@ pub use view::{Epoch, Pace, Rank, Time};
 mod fixture {
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
+    use std::path::Path;
 
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
@@ -84,6 +85,7 @@ mod fixture {
 
     use crate::checkpoint::Succession;
     use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
+    use crate::dag::Keyring;
     use crate::view::{Epoch, Time};
 
     /// The commands of one height, and the ledger's time there, as a test
@@ -119,9 +121,47 @@ mod fixture {
     /// The domain every test signs in.
     pub(crate) const DOMAIN: Domain = Domain::new([1; 32]);
 
-    /// The key of `node`, seeded by its id.
+    /// The key `node` votes with in the first epoch, seeded by its id.
     pub(crate) fn key(node: u64) -> SigningKey {
-        SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
+        key_in(0, node)
+    }
+
+    /// The key `node` votes with in `epoch`. Nodes 1 to 4 sit in the first
+    /// already, any other from the second on: with the first it drew.
+    pub(crate) fn key_in(epoch: u64, node: u64) -> SigningKey {
+        let drawn = epoch - u64::from(node > 4 && epoch > 0);
+        SigningKey::from_seed(Algorithm::MlDsa65Ed25519, secret(node, drawn))
+    }
+
+    /// The `drawn`th secret `node` draws, from 0.
+    fn secret(node: u64, drawn: u64) -> [u8; 32] {
+        let mut secret = [u8::try_from(node).unwrap(); 32];
+        let (_, last) = secret.split_at_mut(24);
+        last.iter_mut()
+            .zip(drawn.to_le_bytes())
+            .for_each(|(byte, drawn)| *byte ^= drawn);
+        secret
+    }
+
+    /// The keys of `node`, kept in `dir`, which draws them as [`key_in`]
+    /// has it: with the one for the epoch after there from the start.
+    pub(crate) fn keyring(dir: &Path, node: u64) -> Keyring {
+        let count = dir.join("drawn");
+        let first = !count.exists();
+        let source = move |bytes: &mut [u8; 32]| {
+            let drawn = std::fs::read(&count).map_or(0, |count| count.len());
+            *bytes = secret(node, u64::try_from(drawn).unwrap());
+            std::fs::write(&count, vec![0; drawn + 1])
+        };
+        let mut keyring = Keyring::open(&dir.join("votes"), source).unwrap();
+        if first {
+            let first = keyring.next().unwrap().verifying_key();
+            if node <= 4 {
+                let _seated = keyring.enter(Epoch::FIRST, Some(&first)).unwrap();
+                let _next = keyring.next().unwrap();
+            }
+        }
+        keyring
     }
 
     /// The word of each of `members` that it applied `ledger` by `time`:
@@ -229,7 +269,7 @@ mod fixture {
     pub(crate) fn change_in(domain: Domain, epoch: u64, members: &[u64]) -> ChangeCertificate {
         let keys = members
             .iter()
-            .map(|node| (NodeId::new(*node), key(*node).verifying_key()))
+            .map(|node| (NodeId::new(*node), key_in(epoch, *node).verifying_key()))
             .collect();
         let change = Change::new(
             Epoch::new(epoch),
@@ -238,7 +278,10 @@ mod fixture {
         )
         .unwrap();
         let endorsements: Vec<_> = (1..=3)
-            .map(|node| Endorsement::sign(&key(node), domain, NodeId::new(node), &change))
+            .map(|node| {
+                let now = key_in(epoch - 1, node);
+                Endorsement::sign(&now, domain, NodeId::new(node), &change)
+            })
             .collect();
         ChangeCertificate::new(change, endorsements)
     }
@@ -252,7 +295,8 @@ mod fixture {
         signers: &[u64],
     ) -> Succession {
         let change = change_in(domain, epoch, members).change().clone();
-        let keys: Vec<_> = signers.iter().map(|node| key(*node)).collect();
+        let now = |node: &u64| key_in(epoch - 1, *node);
+        let keys: Vec<_> = signers.iter().map(now).collect();
         let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
         Succession::sign(change, domain, signers)
     }

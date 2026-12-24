@@ -272,6 +272,14 @@ impl Committee {
         self.members.get(&node).map(ResistantKey::key)
     }
 
+    /// How many of its keys `next` votes with too: seats whose key
+    /// outlives the committee's epoch.
+    #[must_use]
+    pub fn carried(&self, next: &Self) -> usize {
+        let held = |key: &&ResistantKey| self.members.values().any(|own| own == *key);
+        next.members.values().filter(held).count()
+    }
+
     /// Every member, in id order.
     pub fn members(&self) -> impl Iterator<Item = NodeId> + Clone + '_ {
         self.members.keys().copied()
@@ -386,6 +394,26 @@ impl Change {
         &self.peers
     }
 
+    /// Checks that `committee`, which decides `epoch`, can hand the shard
+    /// on so: that it starts the epoch after, with fresh keys for all seats
+    /// but as many as may be faulty (`carried` in `specs/tenure`). Whoever
+    /// gathered the keys of the committee before then still lacks a member
+    /// for any certificate of the next.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::OtherEpoch`] and [`Rejection::Carried`].
+    pub fn renews(&self, committee: &Committee, epoch: Epoch) -> Result<(), Rejection> {
+        if epoch.next() != Some(self.epoch) {
+            return Err(Rejection::OtherEpoch(self.epoch, epoch));
+        }
+        let (have, most) = (committee.carried(&self.committee), committee.faults());
+        if have > most {
+            return Err(Rejection::Carried { have, most });
+        }
+        Ok(())
+    }
+
     /// The bytes that name it, after the domain and [`CHANGE`].
     fn statement(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -397,7 +425,7 @@ impl Change {
 
     /// What a member of the committee before signs, in `domain`, to
     /// consent to it.
-    fn signed(&self, domain: Domain) -> Vec<u8> {
+    pub(crate) fn signed(&self, domain: Domain) -> Vec<u8> {
         [domain.as_bytes().as_slice(), CHANGE, &self.statement()].concat()
     }
 
@@ -514,6 +542,105 @@ impl Endorsement {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let signer = read_node(reader)?;
         Ok(Self::new(signer, read_signature(reader)?))
+    }
+}
+
+/// What a signature on a member's next key is over, after the domain.
+const NEXT: &[u8] = b"oleaph-bft next key";
+
+/// The key a member votes with in the epoch after the one it posts it in,
+/// signed with the key it votes with now, and with itself, so that no
+/// member passes another's key off as its own.
+///
+/// It posts it in the shard's blocks, with an
+/// [`Order::Next`](crate::Order::Next), before the committee consents to
+/// the change that names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextKey {
+    key: VerifyingKey,
+    posted: Endorsement,
+    held: Signature,
+}
+
+impl NextKey {
+    /// `signer`, which votes with `now` in `domain`, votes with `next`
+    /// in the epoch after.
+    #[must_use]
+    pub fn sign(now: &SigningKey, domain: Domain, signer: NodeId, next: &SigningKey) -> Self {
+        let key = next.verifying_key();
+        let statement = Self::statement(domain, signer, &key);
+        Self {
+            key,
+            posted: Endorsement::new(signer, now.sign(&statement)),
+            held: next.sign(&statement),
+        }
+    }
+
+    /// Whose key it is.
+    #[must_use]
+    pub const fn member(&self) -> NodeId {
+        self.posted.signer()
+    }
+
+    /// The key.
+    #[must_use]
+    pub const fn key(&self) -> &VerifyingKey {
+        &self.key
+    }
+
+    /// Checks that a member of `committee` posted it, in `domain`, holds
+    /// it, and that no member votes with it now.
+    ///
+    /// # Errors
+    ///
+    /// When the signer is not a member, a signature is not its, or a
+    /// member votes with the key already.
+    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
+        let member = self.member();
+        let used = |other| committee.key(other) == Some(&self.key);
+        if committee.members().any(used) {
+            return Err(Rejection::Unposted(member));
+        }
+        let statement = Self::statement(domain, member, &self.key);
+        committee.check(member, &statement, self.posted.signature())?;
+        if self.key.verify(&statement, &self.held) {
+            Ok(())
+        } else {
+            Err(Rejection::Forged(member))
+        }
+    }
+
+    /// What `member` signs, in `domain`, to post `key`.
+    fn statement(domain: Domain, member: NodeId, key: &VerifyingKey) -> Vec<u8> {
+        let mut bytes = [domain.as_bytes().as_slice(), NEXT].concat();
+        // Writing to a vector does not fail.
+        let _member = put_node(&mut bytes, member);
+        let _key = put_key(&mut bytes, key);
+        bytes
+    }
+
+    /// Writes the key, whose it is, and the signatures of the member's key
+    /// of now and of the key itself.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_key(out, &self.key)?;
+        self.posted.encode(out)?;
+        put_signature(out, &self.held)
+    }
+
+    /// Reads what [`NextKey::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or a part does not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let key = read_key(reader)?;
+        let posted = Endorsement::decode(reader)?;
+        let held = read_signature(reader)?;
+        Ok(Self { key, posted, held })
     }
 }
 
@@ -1147,12 +1274,12 @@ impl ChangeCertificate {
     }
 
     /// Checks that a quorum of `committee`, which decides `epoch` in
-    /// `domain`, consents to the change, and that it starts the epoch
-    /// after.
+    /// `domain`, consents to the change, and that it is one the committee
+    /// can make.
     ///
     /// # Errors
     ///
-    /// When it starts another epoch, a signer is not a member, a
+    /// As [`Change::renews`], or when a signer is not a member, a
     /// signature is not its signer's, or the signers are fewer than a
     /// quorum.
     pub fn verify(
@@ -1161,9 +1288,7 @@ impl ChangeCertificate {
         domain: Domain,
         epoch: Epoch,
     ) -> Result<(), Rejection> {
-        if epoch.next() != Some(self.change.epoch) {
-            return Err(Rejection::OtherEpoch(self.change.epoch, epoch));
-        }
+        self.change.renews(committee, epoch)?;
         self.signatures
             .verify(committee, &self.change.signed(domain))
     }

@@ -112,13 +112,10 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// The member of `config`, started again with what it kept.
+    /// The member of `config`, which is of the epoch it sits in
+    /// ([`Kept::handover`]), started again with what it kept.
     #[must_use]
     pub fn recover(self, config: Config) -> Core {
-        let config = match &self.handover {
-            Some(handover) => handover.seat(config),
-            None => config,
-        };
         match self.base {
             Some(base) => Core::resume(config, base, self.blocks.held, self.parcels.held),
             None => Core::recover(config, self.blocks.held, self.parcels.held),

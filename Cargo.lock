@@ -2604,6 +2604,7 @@ dependencies = [
  "proptest",
  "tempfile",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

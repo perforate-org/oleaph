@@ -18,7 +18,9 @@ use crate::dag::Scores;
 use crate::dag::Stated;
 use crate::dag::sync::{Namer, Transfer};
 use crate::dag::{Applied, Base, Block, Closing, Command, Config, Message, Parcel, Round, Wait};
-use crate::fixture::{change_in, change_to, closed_in, closed_to, ingress, key, order, vouchers};
+use crate::fixture::{
+    change_in, change_to, closed_in, closed_to, ingress, key, keyring, order, vouchers,
+};
 use crate::order::Order;
 use crate::rejection::Rejection;
 use crate::replica::{Claim, KeysIn, Ledger, Settled, Slack};
@@ -70,7 +72,8 @@ struct Table {
 fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -> Member {
     let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
     let config = shape(config);
-    let member = Member::open(dir.path(), Options::default(), config, ledger, BEAT);
+    let keys = keyring(dir.path(), node);
+    let member = Member::open(dir.path(), Options::default(), config, keys, ledger, BEAT);
     member.unwrap().trailing(TRAIL)
 }
 

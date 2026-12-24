@@ -66,11 +66,13 @@ pub use self::consents::Consent;
 use self::consents::Consents;
 use self::eras::{Eras, Tracks};
 pub use self::eras::{OWN_TURNS, Track};
+pub use self::keyring::Keyring;
 pub use self::replica::{Host, Replica, Txn};
 
 mod attesting;
 mod consents;
 mod eras;
+mod keyring;
 mod replica;
 
 /// Where a member keeps the blocks it writes down, in its directory.
@@ -298,6 +300,8 @@ pub struct Member {
     /// What the heights of its epoch hold of the members' consent to a
     /// change of the committee, and to a split of the shard.
     consents: Consents,
+    /// The keys it votes with, now and next.
+    keyring: Keyring,
     /// How the epochs it sat in began.
     eras: Eras,
     /// How each member keeps up in the sub-DAGs of its epoch.
@@ -311,16 +315,19 @@ impl Member {
     /// which it creates when there is none, with `ledger`, the state
     /// before the first height or one the member's node kept: it starts
     /// again with the blocks it wrote down, and with the state it kept
-    /// at its last checkpoint. It asks again for what does not come
-    /// within `beat`.
+    /// at its last checkpoint. It votes with the key of `keyring` that the
+    /// committee of its epoch knows it by, whatever that of `config` is.
+    /// It asks again for what does not come within `beat`.
     ///
     /// # Errors
     ///
-    /// As [`Journal::open`], or when the state it kept cannot be read.
+    /// As [`Journal::open`], or when the state it kept cannot be read, or
+    /// the keys cannot be written.
     pub fn open(
         dir: impl Into<PathBuf>,
         options: Options,
         config: Config,
+        mut keyring: Keyring,
         ledger: Ledger,
         beat: Duration,
     ) -> oleaph_wal::Result<Self> {
@@ -343,8 +350,15 @@ impl Member {
             .then(|| Event::Applied(Attested::new(said, Applied::NONE)));
         // The epoch it sat in when it stopped is the one it sits in.
         let config = match kept.handover() {
-            Some(handover) => handover.seat(config),
-            None => config,
+            Some(handover) => {
+                let key = keyring.enter(handover.epoch(), handover.key(config.node()))?;
+                handover.seat(config, key)
+            }
+            None => {
+                let known = config.vouchers().committee().key(config.node());
+                let key = keyring.enter(config.epoch(), known)?;
+                config.voting(key)
+            }
         };
         let vouchers = config.vouchers().clone();
         let left = |handover: &Handover| !handover.seats(config.node());
@@ -388,6 +402,7 @@ impl Member {
             closing,
             said: None,
             consents,
+            keyring,
             eras,
             tracks: Tracks::default(),
             trail: None,
@@ -643,13 +658,28 @@ impl Member {
         self.config.epoch()
     }
 
-    /// Whether the committee of the epoch it follows holds it: one it
-    /// does not hold follows what the committee commits, and makes no
+    /// The order that posts the key it votes with in the epoch after, the
+    /// same until then: once a height holds one member's, each of the
+    /// others posts its own.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot draw or keep the key. [`Rejection::Stranger`] when
+    /// it does not vote in its epoch.
+    pub fn renewal(&mut self) -> io::Result<Result<Order, Rejection>> {
+        let next = consents::renewal(&self.config, &mut self.keyring)?;
+        Ok(next
+            .map(Order::Next)
+            .ok_or_else(|| Rejection::Stranger(self.config.node())))
+    }
+
+    /// Whether the committee of the epoch it follows holds it, by a key it
+    /// has: one it does not hold follows what the committee commits, and makes no
     /// block, so no command given to it runs. No committee holds a
     /// member that retired.
     #[must_use]
     pub fn seated(&self) -> bool {
-        self.vouchers.committee().key(self.core.node()).is_some()
+        self.config.key().is_some()
     }
 
     /// Whether a command it was given waits for its next block
@@ -1321,7 +1351,9 @@ impl Member {
     /// Starts in the committee of the epoch of `handover`, where `base`
     /// has that committee's ledger, which is the member's own, with
     /// none of that committee's blocks; or retires, if the committee
-    /// leaves it out.
+    /// leaves it out. The key it voted with in the epoch before is gone
+    /// by then: were it to stop here, it would find that epoch ended
+    /// again, and sign nothing of it.
     fn enter(
         &mut self,
         handover: Handover,
@@ -1329,7 +1361,9 @@ impl Member {
         done: &mut Done,
     ) -> oleaph_wal::Result<()> {
         self.eras.entered(handover.succession())?;
-        self.config = handover.seat(self.config.clone());
+        let known = handover.key(self.config.node());
+        let key = self.keyring.enter(handover.epoch(), known)?;
+        self.config = handover.seat(self.config.clone(), key);
         self.vouchers = self.config.vouchers().clone();
         self.core = Core::resume(self.config.clone(), base.clone(), [], []);
         self.core.tick(self.now);
@@ -1404,6 +1438,8 @@ impl Member {
         if ended.is_none() {
             let urged = self.consents.urge(&self.config);
             self.due.extend(urged);
+            let renewed = self.consents.renew(&self.config, &mut self.keyring)?;
+            self.due.extend(renewed);
         }
         let ran = commands.iter().zip(settled);
         let ran = ran.map(|(command, became)| Ran {

@@ -149,6 +149,7 @@ impl Foresight {
             | Order::Reshape(..)
             | Order::Answer(..)
             | Order::Carry(_)
+            | Order::Next(_)
             | Order::Tick => false,
         }
     }

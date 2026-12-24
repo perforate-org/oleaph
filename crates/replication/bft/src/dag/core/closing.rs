@@ -45,8 +45,7 @@ impl Closing {
     #[must_use]
     pub fn new(config: &Config, change: Change, ended: &Base) -> Self {
         let vouchers = config.vouchers();
-        let own = vouchers.committee().key(config.node);
-        let own = own.map(|_| (config.node, &config.key));
+        let own = config.key().map(|key| (config.node, key));
         let opening = ended.opening(change.epoch());
         Self {
             succession: Succession::sign(change, vouchers.domain(), own),

@@ -7,8 +7,14 @@
 //! with BLAKE3's key derivation, so an operator keeps one file. Each
 //! [`KeyPurpose`] has its own derivation context for each algorithm, and
 //! contexts never change: changing one changes the key.
+//!
+//! A key that is to be gone one day cannot be derived so, for the secret it
+//! derives from stays: a committee's vote keys are each a [`VoteSecret`] of
+//! their own.
 
 use std::fmt;
+
+use zeroize::Zeroizing;
 
 use crate::{Algorithm, SigningKey, VerifyingKey};
 
@@ -125,6 +131,49 @@ impl NodeSecret {
 impl fmt::Debug for NodeSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("NodeSecret(..)")
+    }
+}
+
+/// The secret of a key a node votes with in one epoch of a shard, drawn at
+/// random and derived from nothing, so that the key is gone once its bytes
+/// are.
+///
+/// They are held in one place and zeroed when it is dropped. `Debug` shows
+/// nothing of them.
+pub struct VoteSecret(Box<Zeroizing<[u8; Self::LEN]>>);
+
+impl VoteSecret {
+    /// How many bytes it is.
+    pub const LEN: usize = 32;
+
+    /// A secret `fill` fills, which must do so from a cryptographically
+    /// secure source.
+    ///
+    /// # Errors
+    ///
+    /// As `fill`.
+    pub fn draw<E>(fill: impl FnOnce(&mut [u8; Self::LEN]) -> Result<(), E>) -> Result<Self, E> {
+        let mut bytes = Box::new(Zeroizing::new([0; Self::LEN]));
+        fill(&mut bytes)?;
+        Ok(Self(bytes))
+    }
+
+    /// The secret bytes, to store them.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; Self::LEN] {
+        &self.0
+    }
+
+    /// The key.
+    #[must_use]
+    pub fn signing_key(&self) -> SigningKey {
+        SigningKey::from_seed(KeyPurpose::Consensus.algorithm(), **self.0)
+    }
+}
+
+impl fmt::Debug for VoteSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VoteSecret(..)")
     }
 }
 

@@ -21,10 +21,11 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::VerifyingKey;
 
 use crate::committee::{
     Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
-    Reshaping, Signatures,
+    NextKey, Reshaping, Signatures,
 };
 use crate::order::Order;
 use crate::view::Epoch;
@@ -41,6 +42,8 @@ pub struct Annals {
     divided: Latest<Division>,
     /// Each member's latest endorsement, of the handover it endorses.
     conveyed: Latest<Conveyance>,
+    /// Each member's first key for the epoch after.
+    next: BTreeMap<NodeId, NextKey>,
 }
 
 /// Each member's latest endorsement, of what it endorses.
@@ -80,8 +83,25 @@ impl Annals {
                     }
                 }
             }
+            Ok(Order::Next(next)) if next.verify(committee, domain).is_ok() => {
+                // The first counts: whoever steals the key a member votes
+                // with now cannot put another in its next one's place.
+                let _first = self.next.entry(next.member()).or_insert(next);
+            }
             Ok(_) | Err(_) => {}
         }
+    }
+
+    /// The key `member` posted for the epoch after, if it did.
+    #[must_use]
+    pub fn next(&self, member: NodeId) -> Option<&VerifyingKey> {
+        self.next.get(&member).map(NextKey::key)
+    }
+
+    /// Whether any member posted its key for the epoch after.
+    #[must_use]
+    pub fn renewing(&self) -> bool {
+        !self.next.is_empty()
     }
 
     /// The change a quorum of `committee` endorses, with their
@@ -146,7 +166,8 @@ impl Annals {
 
     /// Writes the count of endorsements of a change, `u32`, and each
     /// change and its endorsement, in signer order; then the splits' and
-    /// the handovers' likewise.
+    /// the handovers' likewise; then the count of keys for the epoch after,
+    /// `u32`, and each, in their members' order.
     ///
     /// # Errors
     ///
@@ -154,7 +175,9 @@ impl Annals {
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_latest(out, &self.endorsed, Change::encode)?;
         put_latest(out, &self.divided, Division::encode)?;
-        put_latest(out, &self.conveyed, Conveyance::encode)
+        put_latest(out, &self.conveyed, Conveyance::encode)?;
+        put_count(out, self.next.len())?;
+        self.next.values().try_for_each(|next| next.encode(out))
     }
 
     /// Reads what [`Annals::encode`] wrote.
@@ -168,6 +191,7 @@ impl Annals {
             endorsed: read_latest(reader, Change::decode)?,
             divided: read_latest(reader, Division::decode)?,
             conveyed: read_latest(reader, Conveyance::decode)?,
+            next: read_next(reader)?,
         })
     }
 }
@@ -258,6 +282,28 @@ fn read_latest<T>(
         let _first = latest.insert(signer, (endorsed, endorsement));
     }
     Ok(latest)
+}
+
+/// Reads the keys for the epoch after that [`Annals::encode`] wrote.
+///
+/// # Errors
+///
+/// When the bytes end early, a part does not parse, or the members are
+/// out of order or repeat.
+fn read_next(reader: &mut Reader<'_>) -> Result<BTreeMap<NodeId, NextKey>, DecodeError> {
+    let mut next = BTreeMap::new();
+    for _ in 0..read_count(reader)? {
+        let one = NextKey::decode(reader)?;
+        let member = one.member();
+        if next
+            .last_key_value()
+            .is_some_and(|(last, _): (&NodeId, _)| *last >= member)
+        {
+            return Err(DecodeError::Invalid);
+        }
+        let _first = next.insert(member, one);
+    }
+    Ok(next)
 }
 
 #[cfg(test)]

@@ -28,7 +28,9 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
 use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round};
-use crate::fixture::{caller, change_in, change_to, ingress, key, peers, shard, vouchers};
+use crate::fixture::{
+    caller, change_in, change_to, ingress, key, key_in, keyring, peers, shard, vouchers,
+};
 use crate::order::callers::Callers;
 use crate::order::{Forgery, Order, SignedBatch, SignedIngress};
 use crate::rejection::Rejection;
@@ -137,7 +139,9 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
     let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
     let config = shape(config);
     let ledger = kept(Ledger::new(ShardState::default()));
-    let member = Member::open(dir.path(), Options::default(), config, ledger, BEAT).unwrap();
+    let keys = keyring(dir.path(), node);
+    let member = Member::open(dir.path(), Options::default(), config, keys, ledger, BEAT);
+    let member = member.unwrap();
     let bus = Bus {
         node: NodeId::new(node),
         key: caller(),
@@ -214,6 +218,22 @@ impl Cluster {
 
     fn cut(&self, nodes: &[u64]) {
         *self.net.cut.lock() = nodes.to_vec();
+    }
+
+    /// The change to a committee of `members` from the next epoch on, the
+    /// first of the replicas having posted the key it votes with then: each
+    /// of the others that sees so posts its own.
+    fn renewed(&self, members: &[u64]) -> Change {
+        let mut posted: Waited<'_> = Box::pin(async {
+            let posted = self.replica(1).renew().await;
+            posted.map(|()| Settled::Endorsed)
+        });
+        assert_eq!(self.settle(&mut posted, &[1, 2, 3]), Settled::Endorsed);
+        for _ in 0..8 {
+            self.carry();
+            self.expire(&[1, 2, 3]);
+        }
+        self.replica(1).renewed(&change(members)).unwrap()
     }
 
     /// Carries the messages until none is on its way.
@@ -910,6 +930,9 @@ fn change(members: &[u64]) -> Change {
 fn the_members_go_on_to_the_change_a_quorum_of_them_seconded() {
     let cluster = Cluster::new();
     let next = change(&[1, 2, 3, 4]);
+    let early = Rejection::Unposted(NodeId::new(1));
+    assert_eq!(cluster.replica(1).endorse(&next), Err(early));
+    assert_eq!(cluster.renewed(&[1, 2, 3, 4]), next, "each its new key");
     // A member consents to the change to the next epoch alone.
     let later = change_to(2, &[1, 2, 3, 4]).change().clone();
     let other = Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST);
@@ -1038,7 +1061,7 @@ fn a_replica_shows_how_the_epoch_it_follows_began() {
     let cluster = Cluster::new();
     assert_eq!(cluster.replica(1).vouchers(), vouchers());
     assert!(cluster.replica(1).successions(Epoch::FIRST).is_empty());
-    let next = change(&[1, 2, 3, 4]);
+    let next = cluster.renewed(&[1, 2, 3, 4]);
     for node in [1, 2, 3] {
         cluster
             .finish(cluster.replica(node).second(next.clone()))
@@ -1091,7 +1114,7 @@ fn a_replica_tells_which_member_makes_no_blocks() {
     for _ in 0..4 {
         cluster.beat();
     }
-    let next = change(&[1, 2, 3, 4]);
+    let next = cluster.renewed(&[1, 2, 3, 4]);
     for node in [1, 2, 3] {
         cluster
             .finish(cluster.replica(node).second(next.clone()))
@@ -1112,7 +1135,7 @@ fn the_committee_that_goes_on_itself_is_led_without_the_member_that_made_no_bloc
     assert_eq!(leading, led(&[1, 2, 3, 4]), "all lead the first epoch");
     cluster.cut(&[4]);
     without_the_fourth(&cluster, 1, 4);
-    let next = change(&[1, 2, 3, 4]);
+    let next = cluster.renewed(&[1, 2, 3, 4]);
     for node in [1, 2, 3] {
         let mut seconded: Waited<'_> = Box::pin(async {
             let seconded = cluster.replica(node).second(next.clone()).await;
@@ -1784,7 +1807,8 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     let alone = Vouchers::new(Committee::new(members).unwrap(), Domain::new([1; 32]));
     let config = Config::new(one, key(1), alone, Epoch::FIRST);
     let ledger = Ledger::new(ShardState::default());
-    let member = Member::open(dir.path(), Options::default(), config, ledger, BEAT).unwrap();
+    let keys = keyring(dir.path(), 1);
+    let member = Member::open(dir.path(), Options::default(), config, keys, ledger, BEAT).unwrap();
     let bus = Bus {
         node: one,
         key: caller(),
@@ -1811,7 +1835,7 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     assert_eq!(read.unwrap().as_deref(), Some(b"1".as_slice()));
     // It ends its epoch by its own word, and makes the first height of
     // the next with no command.
-    let same = Committee::new([(one, key(1).verifying_key())].into()).unwrap();
+    let same = Committee::new([(one, key_in(1, 1).verifying_key())].into()).unwrap();
     let made = Change::new(Epoch::new(1), same, peers(&[1])).unwrap();
     let consent = Endorsement::sign(&key(1), Domain::new([1; 32]), one, &made);
     let change = ChangeCertificate::new(made, vec![consent]);

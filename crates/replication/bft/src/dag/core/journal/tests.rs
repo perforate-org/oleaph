@@ -12,7 +12,7 @@ use crate::dag::{
     Batch, Block, BlockId, Closing, Command, Config, Core, Depth, Event, Handover, Parcel, Round,
     Step, Subdag,
 };
-use crate::fixture::{change_to, closed_to, key, vouchers};
+use crate::fixture::{change_to, closed_to, key, key_in, vouchers};
 use crate::view::Epoch;
 
 fn config(node: u64) -> Config {
@@ -289,7 +289,7 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     let handover = Handover::after(&shedding(1), &change, ended.scores().clone()).unwrap();
     assert_eq!(handover.epoch(), Epoch::new(1));
     let opening = ended.opening(handover.epoch());
-    let next = |node| handover.seat(shedding(node));
+    let next = |node| handover.seat(shedding(node), Some(key_in(1, node)));
     let seated = (1..=4).map(|node| Core::resume(next(node), opening.clone(), [], []));
     let mut seated: Vec<Core> = seated.collect();
     // It closed the epoch first, and starts again there until it goes on.
@@ -321,7 +321,7 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     let (_journal, again) = open(&dir);
     assert_eq!(again.handover(), Some(&handover));
     assert_eq!(again.base().map(Base::height), Some(top));
-    let back = again.recover(shedding(1));
+    let back = again.recover(next(1));
     assert_eq!(back.round(), seated[0].round());
     let own = back
         .held()
