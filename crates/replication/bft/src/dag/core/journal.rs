@@ -142,6 +142,18 @@ impl Kept {
         self.base.as_ref()
     }
 
+    /// The same, of a member that starts again at `base`, where it has the
+    /// state its shard kept, if that is after where it would: it stopped
+    /// before it wrote that down.
+    #[must_use]
+    pub fn reaching(mut self, base: Base) -> Self {
+        let own = self.base.as_ref().map(Base::height);
+        if own < Some(base.height()) {
+            self.base = Some(base);
+        }
+        self
+    }
+
     /// The blocks, in the order the member took them in.
     #[must_use]
     pub fn blocks(&self) -> &[Block] {

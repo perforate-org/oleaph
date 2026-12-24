@@ -35,6 +35,7 @@ use self::rest::Drain;
 use self::spread::Spread;
 use self::waiting::Waiting;
 use self::witnesses::Witnesses;
+pub use self::witnesses::Words;
 use super::{
     Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Quota, Refusal, Rota,
     Round, Scores, Slot, Subdag, Turns,
@@ -45,7 +46,7 @@ use crate::dag::{
     Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload,
     Unsound, Vertex,
 };
-use crate::dag::{Certificate, Weight, Words};
+use crate::dag::{Certificate, Weight};
 use crate::vertex::Given;
 use crate::view::{Epoch, Rank, Time};
 

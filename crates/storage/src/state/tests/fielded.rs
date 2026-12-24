@@ -111,7 +111,7 @@ impl Pair {
     fn shelve(&mut self, shelving: Shelving) -> Shelf {
         let shelved = shelving.write().unwrap();
         self.fielded.shelved(&shelved);
-        self.fielded.tidy(shelved.shelf()).unwrap();
+        self.fielded.tidy(&[shelved.shelf()]).unwrap();
         shelved.shelf().clone()
     }
 
@@ -194,7 +194,7 @@ fn assert_kept(dir: &Path, shelf: &Shelf, memory: &KvState) {
     let decoded = Shelf::decode(&mut reader).unwrap();
     reader.finish().unwrap();
     assert_eq!(&decoded, shelf, "as it was written");
-    let keys = Fielded::open(apart.path(), &decoded, memory.version()).unwrap();
+    let keys = Fielded::open(apart.path(), &decoded, &[], memory.version()).unwrap();
     let mut tree = Tree::new();
     let changed = keys.written(&Bounds::ALL);
     if let Some(fields) = keys.fields() {
@@ -546,7 +546,7 @@ fn an_opened_state_goes_on_from_its_layers() {
     pair.apply(1, put(0..100, 1));
     let shelving = pair.fielded.shelving().unwrap();
     let shelf = pair.shelve(shelving);
-    let opened = Fielded::open(dir.path(), &shelf, Version::new(1));
+    let opened = Fielded::open(dir.path(), &shelf, &[], Version::new(1));
     pair.fielded.keys = opened.unwrap();
     pair.apply(2, put(0..3, 2));
     let shelving = pair.fielded.shelving().unwrap();

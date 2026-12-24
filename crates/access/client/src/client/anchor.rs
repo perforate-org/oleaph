@@ -249,8 +249,8 @@ mod tests {
     use futures_util::FutureExt as _;
 
     use oleaph_bft::{
-        Change, Committee, Consented, Division, Domain, Epoch, Presence, Reshaping, Signatures,
-        Succession, Vouchers,
+        Change, Committee, Consented, Division, Domain, Epoch, Milestone, Presence, Reshaping,
+        Signatures, Succession, Vouchers,
     };
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
@@ -301,7 +301,7 @@ mod tests {
     fn succession(domain: Domain, to: Change, signers: &[u64]) -> Succession {
         let keys: Vec<_> = signers.iter().map(|node| key(*node)).collect();
         let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
-        Succession::sign(to, domain, signers)
+        Succession::sign(to, Milestone::NONE, domain, signers)
     }
 
     /// The members of the global meta shard: each answers from one

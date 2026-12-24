@@ -99,6 +99,29 @@ impl fmt::Display for Domain {
 #[non_exhaustive]
 pub struct InvalidDomain;
 
+/// How many of a committee's members a
+/// [`Certificate`](crate::dag::Certificate) is to be the word of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Weight {
+    /// More than may be faulty, so that one of them is honest: enough for
+    /// whoever knows that the committee sits.
+    OneHonest,
+    /// A quorum: enough for anyone, and for good.
+    Quorum,
+}
+
+impl Weight {
+    /// How many members that is of a committee of `tolerance`.
+    #[must_use]
+    pub const fn of(self, tolerance: Tolerance) -> usize {
+        match self {
+            Self::OneHonest => tolerance.one_honest(),
+            Self::Quorum => tolerance.quorum(),
+        }
+    }
+}
+
 /// Who vouches for a shard's state: the committee of an epoch and the
 /// domain its members sign in.
 ///
@@ -354,10 +377,6 @@ impl Committee {
 /// What a signature on a change is over, after the domain.
 const CHANGE: &[u8] = b"oleaph-bft change";
 
-/// What a signature that a change ended an epoch is over, after the
-/// domain.
-const CLOSING: &[u8] = b"oleaph-bft closing";
-
 /// The committee that decides a shard from `epoch` on, and where its
 /// members are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,12 +450,6 @@ impl Change {
     /// consent to it.
     pub(crate) fn signed(&self, domain: Domain) -> Vec<u8> {
         [domain.as_bytes().as_slice(), CHANGE, &self.statement()].concat()
-    }
-
-    /// What a member of the committee before signs, in `domain`, once it
-    /// ended that committee's epoch.
-    pub(crate) fn closed(&self, domain: Domain) -> Vec<u8> {
-        [domain.as_bytes().as_slice(), CLOSING, &self.statement()].concat()
     }
 
     /// Writes the epoch, `u64`, the committee, then each member's peer,
@@ -1284,6 +1297,11 @@ impl Signatures {
                 drop(self.0.insert(*signer, signature.clone()));
             }
         }
+    }
+
+    /// The members the signatures are of.
+    pub(crate) fn signers(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.0.keys().copied()
     }
 
     /// Whether it has fewer signatures than `others`.

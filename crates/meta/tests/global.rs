@@ -13,7 +13,7 @@ use std::sync::Arc;
 use oleaph_bft::dag::{Applied as Said, Track};
 use oleaph_bft::{
     Change, Committee, Disallowed, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Listed,
-    Rejection, Setting, Settled, Signatures, Succession, Terms, Time, Vouchers,
+    Milestone, Rejection, Setting, Settled, Signatures, Succession, Terms, Time, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
@@ -71,7 +71,7 @@ fn charter(shard: u64, members: &[u64], by_meta: &[u64], by_members: &[u64]) -> 
 fn closed(next: Change, domain: Domain, signers: &[u64]) -> Succession {
     let signers = voting(&committee(signers), signers);
     let signers = signers.iter().map(|(member, key)| (*member, key));
-    Succession::sign(next, domain, signers)
+    Succession::sign(next, Milestone::NONE, domain, signers)
 }
 
 /// The change of `shard` to `members` in `epoch`, with which `signers`

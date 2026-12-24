@@ -80,14 +80,13 @@ fn a_record_gives_each_state_the_committee_signed() {
     assert_eq!(replay.ledger().attested(), ledger.attested());
 }
 
-/// The state the member at seat 0 kept last, and the heights after it.
-fn halfway(table: &mut Table) -> (Picture, Vec<Passed>) {
-    let _stored = table.members[0].depot.newest().unwrap().unwrap();
+/// The state the member at seat 0 settled on, and the heights after it.
+fn halfway(table: &Table) -> (Picture, Vec<Passed>) {
     let picture = table.members[0].picture().unwrap();
     let mut record = record(table, 0);
     let state = picture.state();
     let mut kept = record.iter().filter_map(Passed::kept);
-    assert_eq!(kept.next_back(), Some(state), "the one the shard kept");
+    assert!(kept.any(|kept| kept == state), "one the shard kept");
     record.retain(|passed| passed.height() > state.height());
     (picture, record)
 }
@@ -114,17 +113,17 @@ fn copy(picture: &Picture) -> (Inventory, BTreeMap<ChunkHash, Vec<u8>>) {
 #[test]
 fn a_record_plays_on_from_a_state_the_shard_kept() {
     let mut table = Table::of(keeping);
-    write(&mut table, 7);
-    let (picture, later) = halfway(&mut table);
+    write(&mut table, 9);
+    let (picture, later) = halfway(&table);
     let mut replay = replay(keeping());
     leap(&mut replay, &picture).unwrap();
     assert_eq!(picture.state().height(), Height::new(6));
     let loose = Err(Unfounded::Loose(6));
     let early = word(&table, Height::new(6));
     assert_eq!(replay.show(early), loose, "it names the one kept before");
-    for passed in &later {
-        replay.pass(passed).unwrap();
-    }
+    // The ledger after it names it, and shows it so.
+    let (first, _) = later.split_first().unwrap();
+    replay.pass(first).unwrap();
     replay.show(word(&table, Height::new(7))).unwrap();
 
     // A state that is not the one named is none to start from.

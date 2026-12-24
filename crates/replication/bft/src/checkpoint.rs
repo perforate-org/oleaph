@@ -155,39 +155,51 @@ impl Milestone {
 /// Those of a quorum therefore show that the epoch ended with this change,
 /// and that its committee decides nothing more
 /// (`specs/tenure/tenure.qnt`).
+///
+/// They name the state the epoch ended with too: members of the next
+/// committee may hold none, and could speak for it no sooner than they took
+/// it (`specs/settle/settle.qnt`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Succession {
     change: Change,
+    state: Milestone,
     closings: Signatures,
 }
 
 impl Succession {
-    /// `change`, which ended the epoch before on the word of `closings`:
-    /// [`Succession::verify`] checks that they are enough.
+    /// `change`, which ended the epoch before with the shard at `state`, on
+    /// the word of `closings`: [`Succession::verify`] checks that they are
+    /// enough.
     #[must_use]
-    pub const fn new(change: Change, closings: Signatures) -> Self {
-        Self { change, closings }
+    pub const fn new(change: Change, state: Milestone, closings: Signatures) -> Self {
+        Self {
+            change,
+            state,
+            closings,
+        }
     }
 
-    /// `change` with the closing of each of `signers`, members of the
-    /// committee of the epoch it ended, which decided in `domain`.
+    /// `change`, which ended an epoch with the shard at `state`, with the
+    /// closing of each of `signers`, members of the committee of that
+    /// epoch, which decided in `domain`.
     #[must_use]
     pub fn sign<'a>(
         change: Change,
+        state: Milestone,
         domain: Domain,
         signers: impl IntoIterator<Item = (NodeId, &'a SigningKey)>,
     ) -> Self {
-        let statement = change.closed(domain);
+        let statement = closed(&change, state, domain);
         let signed = |(signer, key): (NodeId, &SigningKey)| (signer, key.sign(&statement));
         let closings = Signatures::new(signers.into_iter().map(signed));
-        Self { change, closings }
+        Self::new(change, state, closings)
     }
 
     /// Takes in the closings that `other` has of members of the committee
-    /// of `before` and this lacks, if both are of one change.
+    /// of `before` and this lacks, if both are of one change and state.
     pub(crate) fn gather(&mut self, other: &Self, before: &Vouchers) {
-        if self.change == other.change {
-            let statement = self.change.closed(before.domain());
+        if (&self.change, self.state) == (&other.change, other.state) {
+            let statement = closed(&self.change, self.state, before.domain());
             self.closings
                 .gather(&other.closings, before.committee(), &statement);
         }
@@ -196,6 +208,12 @@ impl Succession {
     /// Whether it has the closing of every member `other` has one of.
     pub(crate) fn covers(&self, other: &Self) -> bool {
         self.closings.covers(&other.closings)
+    }
+
+    /// The members it has the closings of: each held the state the epoch
+    /// ended with whole when it made that.
+    pub(crate) fn closers(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.closings.signers()
     }
 
     /// Whether it has fewer closings than `other`.
@@ -207,6 +225,12 @@ impl Succession {
     #[must_use]
     pub const fn epoch(&self) -> Epoch {
         self.change.epoch()
+    }
+
+    /// The state the epoch before ended with: where this one starts.
+    #[must_use]
+    pub const fn state(&self) -> Milestone {
+        self.state
     }
 
     /// Where the members of the committee it starts listen.
@@ -232,7 +256,8 @@ impl Succession {
         if epoch.next() != Some(self.epoch()) {
             return Err(Rejection::OtherEpoch(self.epoch(), epoch));
         }
-        self.closings.verify(committee, &self.change.closed(domain))
+        self.closings
+            .verify(committee, &closed(&self.change, self.state, domain))
     }
 
     /// Who decides the epoch it starts, on the word of `before`, who
@@ -270,13 +295,14 @@ impl Succession {
         Ok((at, deciding))
     }
 
-    /// Writes the change, then the closings.
+    /// Writes the change, then the state, then the closings.
     ///
     /// # Errors
     ///
     /// When a part is too long for its prefix, or `out` fails.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.change.encode(out)?;
+        self.state.encode(out)?;
         self.closings.encode(out)
     }
 
@@ -286,9 +312,27 @@ impl Succession {
     ///
     /// When the bytes end early or do not parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let change = Change::decode(reader)?;
-        Ok(Self::new(change, Signatures::decode(reader)?))
+        Ok(Self {
+            change: Change::decode(reader)?,
+            state: Milestone::decode(reader)?,
+            closings: Signatures::decode(reader)?,
+        })
     }
+}
+
+/// What a signature that a change ended an epoch is over, after the
+/// domain.
+const CLOSING: &[u8] = b"oleaph-bft closing";
+
+/// What a member of the committee that decided in `domain` signs once it
+/// made `change`, which ended its epoch with the shard at `state`.
+fn closed(change: &Change, state: Milestone, domain: Domain) -> Vec<u8> {
+    let mut bytes = [domain.as_bytes().as_slice(), CLOSING].concat();
+    // Writing to a vector does not fail, and a committee holds fewer
+    // members than a `u32` counts.
+    let _state = state.encode(&mut bytes);
+    let _change = change.encode(&mut bytes);
+    bytes
 }
 
 /// The key derivation context of chunk hashes. Fixed forever.
@@ -534,7 +578,7 @@ mod tests {
     use oleaph_shard::FieldedShard;
     use oleaph_storage::{Version, WriteBatch};
 
-    use super::{Framed, Height, Interval, Manifest, Succession, cut};
+    use super::{Framed, Height, Interval, Manifest, Milestone, Succession, cut};
     use crate::committee::{Domain, Endorsement, Signatures, Vouchers};
     use crate::fixture::{DOMAIN, change_to, closed_in, closed_to, committee, key, vouchers};
     use crate::rejection::Rejection;
@@ -593,7 +637,7 @@ mod tests {
             (by.signer(), by.signature().clone())
         });
         let consents = Signatures::new(consents);
-        let consented = Succession::new(change, consents);
+        let consented = Succession::new(change, Milestone::NONE, consents);
         assert_eq!(
             consented.verify(&committee(), DOMAIN, Epoch::FIRST),
             Err(Rejection::Forged(NodeId::new(1))),

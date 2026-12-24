@@ -24,7 +24,7 @@ use oleaph_bft::dag::{
     Base, Block, BlockId, Cadence, Command, Config, Decision, Depth, Event, Message, Parcel, Quota,
     Round, Scores, Slot, Subdag,
 };
-use oleaph_bft::{Change, Committee, Domain, Epoch, Height, Succession, Vouchers};
+use oleaph_bft::{Change, Committee, Domain, Epoch, Height, Milestone, Succession, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{KeyPurpose, SigningKey, VoteSecret};
 use oleaph_shard::ShardId;
@@ -375,7 +375,7 @@ impl Assembly {
         };
         let keys: Vec<SigningKey> = members.iter().map(|id| vote(*id, now)).collect();
         let signers = members.iter().copied().zip(&keys);
-        let succession = Succession::sign(change, self.vouchers.domain(), signers);
+        let succession = Succession::sign(change, Milestone::NONE, self.vouchers.domain(), signers);
         if let Ok(vouchers) = succession.follow(&self.vouchers, now) {
             self.vouchers = vouchers;
         }

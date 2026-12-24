@@ -53,8 +53,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Change, Committee, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Setting, Settled,
-    Succession, Terms, Time, Vouchers,
+    Change, Committee, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Milestone, Setting,
+    Settled, Succession, Terms, Time, Vouchers,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
@@ -833,7 +833,7 @@ impl Replay {
         let signers = signers.iter().map(|(member, key)| (*member, key));
         Mutation::Change {
             shard: ShardId::new(shard),
-            succession: Succession::sign(next, vouchers.domain(), signers),
+            succession: Succession::sign(next, Milestone::NONE, vouchers.domain(), signers),
         }
     }
 

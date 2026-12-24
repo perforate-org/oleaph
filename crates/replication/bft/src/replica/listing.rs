@@ -28,10 +28,9 @@ use super::rules::Disallowed;
 use super::rules::apps::Apps;
 use super::terms::{Granted, Peers, Terms};
 use crate::checkpoint::Framed;
-use crate::committee::Vouchers;
+use crate::committee::{Vouchers, Weight};
 use crate::order::Order;
 use crate::rejection::{Rejection, Undone};
-use crate::vertex::attest::Weight;
 use crate::wire::{put_count, read_count};
 
 /// Keys of a shard and their values, in key order.

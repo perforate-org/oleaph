@@ -64,11 +64,11 @@ pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
 use crate::checkpoint::Milestone;
-use crate::committee::{Conveyance, Vouchers};
+use crate::committee::{Conveyance, Vouchers, Weight};
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Page, Receipt};
-use crate::vertex::attest::{Certificate, Weight};
+use crate::vertex::attest::Certificate;
 use crate::view::Time;
 
 mod tree;

@@ -518,7 +518,8 @@ impl Seat {
             return None;
         }
         let base = self.core.base(height)?;
-        let handover = Handover::after(&self.config, succession, base.scores().clone()).ok()?;
+        let handover =
+            Handover::after(&self.config, &[], succession, base.scores().clone()).ok()?;
         let opening = base.opening(handover.epoch());
         Some((handover, opening))
     }
@@ -539,7 +540,8 @@ impl Seat {
         if !honest || base.epoch() != succession.epoch() {
             return false;
         }
-        let Ok(handover) = Handover::after(&self.config, succession, base.led_by().clone()) else {
+        let Ok(handover) = Handover::after(&self.config, &[], succession, base.led_by().clone())
+        else {
             return false;
         };
         self.config = self.seated(&handover);

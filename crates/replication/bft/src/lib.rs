@@ -83,7 +83,7 @@ mod fixture {
 
     use crate::order::{Ingress, Nonce, Order, SignedIngress};
 
-    use crate::checkpoint::Succession;
+    use crate::checkpoint::{Milestone, Succession};
     use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
     use crate::dag::Keyring;
     use crate::view::{Epoch, Time};
@@ -306,11 +306,21 @@ mod fixture {
         members: &[u64],
         signers: &[u64],
     ) -> Succession {
+        closed_at(Milestone::NONE, domain, epoch, (members, signers))
+    }
+
+    /// The same, with the shard at `state` at its end.
+    pub(crate) fn closed_at(
+        state: Milestone,
+        domain: Domain,
+        epoch: u64,
+        (members, signers): (&[u64], &[u64]),
+    ) -> Succession {
         let change = change_in(domain, epoch, members).change().clone();
         let now = |node: &u64| key_in(epoch.saturating_sub(1), *node);
         let keys: Vec<_> = signers.iter().map(now).collect();
         let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
-        Succession::sign(change, domain, signers)
+        Succession::sign(change, state, domain, signers)
     }
 
     /// The end of the epoch that decided in [`DOMAIN`], on the word of

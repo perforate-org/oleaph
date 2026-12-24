@@ -10,8 +10,7 @@ use oleaph_wal::Options;
 use tempfile::TempDir;
 
 use super::{Attesting, BLOCKS, Done, Handover, Member, Settling, Told, Voter};
-use crate::checkpoint::Part;
-use crate::checkpoint::{Height, Interval};
+use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::Domain;
 use crate::dag::Certificate;
 use crate::dag::Scores;
@@ -19,7 +18,7 @@ use crate::dag::sync::{Namer, Transfer};
 use crate::dag::{Applied, Base, Block, Closing, Command, Config, Message, Parcel, Round, Wait};
 use crate::dag::{Stated, Weight};
 use crate::fixture::{
-    change_in, change_to, closed_in, closed_to, ingress, key, keyring, order, vouchers,
+    change_in, change_to, closed_at, closed_in, closed_to, ingress, key, keyring, order, vouchers,
 };
 use crate::order::Order;
 use crate::rejection::Rejection;
@@ -29,6 +28,7 @@ use oleaph_codec::Reader;
 
 mod presence;
 mod record;
+mod settle;
 
 /// How many bytes of heights each member's trail holds: a few.
 const TRAIL: u64 = 60_000;
@@ -474,7 +474,7 @@ fn kept(table: &mut Table, seat: usize) -> Vec<u64> {
     let files = std::fs::read_dir(states).unwrap();
     let named = files.map(|file| file.unwrap().file_name().into_string().unwrap());
     let mut heights: Vec<u64> = named
-        .filter_map(|name| name.split_once('.')?.0.parse().ok())
+        .filter_map(|name| name.strip_suffix(".state")?.parse().ok())
         .collect();
     heights.sort_unstable();
     heights
@@ -542,29 +542,36 @@ fn a_member_starts_again_from_the_state_it_kept_last() {
     table.settled[2].clear();
     table.restart(2, |_| keeping());
     table.carry();
-    // The state at four it kept, and that at two no longer.
+    // It starts at the state at four, and keeps that at two, which it can
+    // show to others.
     let ran: Vec<u64> = table.settled[2]
         .iter()
         .map(|settling| settling.height().get())
         .collect();
     assert_eq!(ran, [5], "what its state lacks");
     assert_eq!(table.ledger(2), table.ledger(0));
-    assert_eq!(kept(&mut table, 2), [4], "it found that at four whole");
+    assert_eq!(kept(&mut table, 2), [2, 4], "both");
     // Its ledgers say the same of the states kept as the others'.
-    for nonce in 6..=7 {
+    for nonce in 6..=9 {
         table.submit(2, put(nonce, &nonce.to_string(), b"1"));
         table.carry();
+        if nonce == 7 {
+            // It heard no quorum's word for the ledger at five again: it
+            // lets that at two go no sooner than it can show a later one.
+            assert_eq!(kept(&mut table, 2), [2, 4, 6]);
+            assert_eq!(kept(&mut table, 0), [4, 6]);
+        }
     }
-    assert_eq!(table.ledger(0).0, Height::new(7));
+    assert_eq!(table.ledger(0).0, Height::new(9));
     for seat in 0..4 {
         assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
-        assert_eq!(kept(&mut table, seat), [4, 6], "seat {seat}");
+        assert_eq!(kept(&mut table, seat), [6, 8], "seat {seat}");
     }
     // The state holds where the consensus starts again at its
     // height, the same for each.
     let starts: Vec<Vec<u8>> = (0..4).map(|seat| start(&mut table, seat)).collect();
     let base = Base::decode(&mut Reader::new(&starts[0])).unwrap();
-    assert_eq!(base.height(), Height::new(6));
+    assert_eq!(base.height(), Height::new(8));
     assert!(base.slot().round() > Round::FIRST);
     assert_eq!(starts, vec![starts[0].clone(); 4]);
 }
@@ -615,7 +622,7 @@ fn a_member_that_lets_old_blocks_go_starts_again_where_it_kept_the_state() {
         table.carry();
     }
     assert_eq!(table.ledger(0).0, Height::new(9));
-    // That at six is written: they start again there, and keep no
+    // That at six is written, and shown by a quorum: they start again there, and keep no
     // block two floors under the leader block that committed it.
     assert_eq!(kept(&mut table, 2), [6, 8]);
     assert!((0..4).all(|seat| early(&table, seat) == 0));
@@ -694,7 +701,7 @@ fn a_member_that_lacks_blocks_the_others_let_go_takes_the_state_they_kept() {
     // shows it: the committee names the state to take as before.
     let unmade = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3])));
     table.tell(3, Told::Heard(NodeId::new(1), unmade));
-    assert!(table.members[3].ahead.is_some());
+    assert!(!table.members[3].ahead.is_empty());
     // What it holds, they let go: they show it the last state they
     // hold whole, which it takes, and then the blocks since.
     table.cut.clear();
@@ -748,9 +755,9 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
         table.carry();
     }
     let member = &mut table.members[0];
-    let written = member.depot.written().unwrap();
+    let written = member.depot.settled().unwrap();
     assert_eq!(written, Height::new(6));
-    let Some(Message::State(shown)) = member.transfer.shows(written) else {
+    let Some(Message::State(shown)) = member.shown.clone() else {
         panic!("it shows the state it holds whole");
     };
     let top = Applied::new(member.ledger.height(), member.ledger.attested());
@@ -771,11 +778,14 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
         shown_to(Message::Holds(std::collections::BTreeMap::new())),
         1
     );
-    let namers = [Namer::new(None, vouchers(), vec![NodeId::new(2)])];
+    let namers = [Namer::new(Epoch::FIRST, vouchers(), NodeId::new(1))];
     let mut transfer = Transfer::default();
+    let asked = |asks: Vec<(NodeId, Message)>| -> Vec<Message> {
+        asks.into_iter().map(|(_, ask)| ask).collect()
+    };
     let hear = |taking: &mut Transfer, stated: Stated, own: Height| {
         let heard = Message::State(Box::new(stated));
-        taking.hear(heard, (own, &namers), (|_: &_| None, |_: &_| false))
+        asked(taking.hear(heard, (own, &namers), (|_: &_| None, |_: &_| false)))
     };
     let none = Height::ZERO;
     let refused = hear(&mut transfer, (*shown).clone(), written);
@@ -790,13 +800,13 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     assert!(transfer.beat(none).is_empty(), "it takes none");
     // The state at six it takes, and asks for the manifest: again
     // when no answer comes.
-    let ask = vec![(NodeId::new(2), Message::Part(written, Part::Manifest))];
+    let ask = vec![Message::Part(written, Part::Manifest)];
     let before = Height::new(5);
     assert_eq!(hear(&mut transfer, (*shown).clone(), before), ask);
     let again = hear(&mut transfer, (*shown).clone(), none);
     assert!(again.is_empty(), "it takes it already");
-    assert_eq!(transfer.taken(|_| false), None, "no part yet");
-    assert_eq!(transfer.beat(before), ask, "it goes on");
+    assert!(transfer.taken(|_| false).is_none(), "no part yet");
+    assert_eq!(asked(transfer.beat(before)), ask, "it goes on");
     // Its own blocks bring it as far: it takes the state no more.
     assert!(transfer.beat(written).is_empty());
     assert!(transfer.beat(before).is_empty());
@@ -954,6 +964,17 @@ fn a_change_the_committee_made_ends_its_epoch_and_the_next_goes_on() {
     }
 }
 
+/// How the first epoch ended, as `signers` say, for the members of
+/// `table`, each of which closed it or went on from it: with the change to
+/// `members`.
+fn end(table: &Table, members: &[u64], signers: &[u64]) -> Succession {
+    let member = &table.members[0];
+    let closed = member.closing.iter().map(|own| own.succession().clone());
+    let mut ends = closed.chain(member.eras.since(Epoch::FIRST));
+    let state = ends.next().unwrap().state();
+    closed_at(state, vouchers().domain(), 1, (members, signers))
+}
+
 /// Whether `message` says how an epoch ended.
 const fn closes(message: &Message) -> bool {
     matches!(message, Message::Succeeded(_))
@@ -1013,13 +1034,13 @@ fn a_member_that_closed_its_epoch_makes_no_block_until_a_quorum_did() {
     assert_eq!(table.members[0].epoch(), Epoch::FIRST);
     let shown = table.flights.pop_front().unwrap();
     assert_eq!((shown.0, shown.1), (NodeId::new(1), NodeId::new(2)));
-    let both = closed_in(vouchers().domain(), 1, &[1, 2, 3, 4], &[1, 2]);
+    let both = end(&table, &[1, 2, 3, 4], &[1, 2]);
     assert_eq!(shown.2, Message::Succeeded(Box::new(both)), "what it lacks");
     assert!(table.flights.is_empty());
     // Of a third it is, and all are shown who decides now.
     table.tell(0, Told::Heard(NodeId::new(3), told(&third)));
     assert_eq!(table.members[0].epoch(), Epoch::new(1));
-    let whole = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3, 4])));
+    let whole = Message::Succeeded(Box::new(end(&table, &[1, 2, 3, 4], &[1, 2, 3])));
     let all = table.flights.iter().filter(|(_, _, sent)| *sent == whole);
     let whom: BTreeSet<u64> = all.map(|(_, to, _)| to.get()).collect();
     assert_eq!(whom, BTreeSet::from([2, 3, 4]));
@@ -1030,6 +1051,9 @@ fn a_member_that_closed_its_epoch_makes_no_block_until_a_quorum_did() {
 fn a_closing_no_member_made_counts_for_nothing() {
     let mut table = closed();
     let from = NodeId::new(2);
+    let domain = vouchers().domain();
+    let two = end(&table, &[1, 2, 3, 4], &[1, 2]);
+    let state = two.state();
     let mut hear = |succession| {
         table.tell(
             0,
@@ -1037,12 +1061,14 @@ fn a_closing_no_member_made_counts_for_nothing() {
         );
     };
     let elsewhere = Domain::new([3; 32]);
-    hear(closed_in(elsewhere, 1, &[1, 2, 3, 4], &[2, 3, 4]));
-    hear(closed_in(vouchers().domain(), 1, &[1, 2, 3], &[2, 3, 4]));
-    hear(closed_in(vouchers().domain(), 1, &[1, 2, 3, 4], &[2, 7, 9]));
+    let others: &[u64] = &[2, 3, 4];
+    hear(closed_at(state, elsewhere, 1, (&[1, 2, 3, 4], others)));
+    // With another change, or the shard at another state.
+    hear(closed_at(state, domain, 1, (&[1, 2, 3], others)));
+    hear(closed_in(domain, 1, &[1, 2, 3, 4], others));
+    hear(closed_at(state, domain, 1, (&[1, 2, 3, 4], &[2, 7, 9])));
     assert_eq!(table.members[0].epoch(), Epoch::FIRST);
     let known = table.members[0].closing.as_ref().map(Closing::succession);
-    let two = closed_in(vouchers().domain(), 1, &[1, 2, 3, 4], &[1, 2]);
     assert_eq!(known, Some(&two), "but the one that is");
 }
 
@@ -1103,6 +1129,7 @@ fn a_member_that_went_on_shows_one_that_knows_less_how() {
     let mut table = Table::new();
     table.submit(0, change(1, &[1, 2, 3]));
     table.carry();
+    let few = end(&table, &[1, 2, 3], &[2]);
     let from = NodeId::new(2);
     let mut shown = |seat: usize, message: Message| {
         let now = table.now();
@@ -1114,7 +1141,6 @@ fn a_member_that_went_on_shows_one_that_knows_less_how() {
         });
         whole.collect::<Vec<_>>()
     };
-    let few = closed_in(vouchers().domain(), 1, &[1, 2, 3], &[2]);
     let few = || Message::Succeeded(Box::new(few.clone()));
     // Also one the next committee left out, which does nothing else.
     for seat in [0, 3] {
@@ -1207,8 +1233,8 @@ fn crossed(ledger: fn() -> Ledger, after: u8) -> (Table, Height) {
     assert_eq!(table.succeeded[..3], [Some(Epoch::new(1)); 3]);
     // The members voted in the epoch that ended.
     let first = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
-    let closed = closed_to(1, &[1, 2, 3, 4]);
-    let unled = Handover::after(&first, &closed, Scores::default()).ok();
+    let closed = end(&table, &[1, 2, 3, 4], &[1, 2, 3]);
+    let unled = Handover::after(&first, &[], &closed, Scores::default()).ok();
     assert_ne!(table.members[0].handover, unled);
     for nonce in 5..after.saturating_add(5) {
         table.submit(0, put(nonce, &nonce.to_string(), b"1"));
@@ -1235,7 +1261,7 @@ fn goes_on(table: &mut Table, kept: fn(Ledger) -> Ledger) {
     // By the same change, whoever each saw close the epoch.
     assert!(table.members[3].handover.is_some());
     assert_eq!(table.members[3].vouchers, table.members[0].vouchers);
-    assert!(table.members[3].ahead.is_none(), "it is there");
+    assert!(table.members[3].ahead.is_empty(), "it is there");
     let sits = Message::Sits(Epoch::new(1));
     let said = table.members[3].says();
     assert!(said.contains(&(NodeId::new(1), sits)));
@@ -1267,9 +1293,9 @@ fn a_member_an_epoch_behind_takes_the_state_its_epoch_ended_with() {
     // One that starts again still shows the change to a member an
     // epoch behind, and to no other.
     table.restart(0, |_| unwritten());
+    let change = Message::Succeeded(Box::new(end(&table, &[1, 2, 3, 4], &[1, 2, 3])));
     let member = &mut table.members[0];
     let shown = member.ended(Epoch::FIRST);
-    let change = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3, 4])));
     assert_eq!(shown.first(), Some(&change));
     assert!(member.ended(Epoch::new(1)).is_empty(), "abreast");
     assert!(member.ended(Epoch::new(2)).is_empty(), "ahead");
@@ -1290,15 +1316,12 @@ fn a_member_trusts_no_change_its_committee_did_not_make() {
     // A change to an epoch that is not the next is none it made.
     let other = Message::Succeeded(Box::new(closed_to(2, &[1, 2, 3])));
     table.tell(0, Told::Heard(from, other));
-    assert!(table.members[0].ahead.is_none());
+    assert!(table.members[0].ahead.is_empty());
     let made = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3])));
     table.tell(0, Told::Heard(from, made));
     assert_eq!(table.members[0].presence(Time::ZERO), None, "it ended");
-    let ahead = table.members[0].ahead.as_ref();
-    assert_eq!(
-        ahead.map(|(shown, _)| shown),
-        Some(&closed_to(1, &[1, 2, 3]))
-    );
+    let ahead = table.members[0].ahead.until(Epoch::new(1));
+    assert_eq!(ahead, [closed_to(1, &[1, 2, 3])]);
     let now = table.now();
     // A member in its own epoch, or one that never ended an epoch,
     // is shown nothing.

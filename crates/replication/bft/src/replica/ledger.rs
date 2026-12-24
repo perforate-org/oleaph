@@ -773,14 +773,14 @@ impl Ledger {
         }
     }
 
-    /// Lets the files of keys go that neither it nor `last`, the last state
-    /// kept, needs.
+    /// Lets the files of keys go that neither it nor any of `kept`, the
+    /// states kept, needs.
     ///
     /// # Errors
     ///
     /// When a file cannot be taken out.
-    pub(crate) fn clear(&mut self, last: &Shelf) -> io::Result<()> {
-        let cleared = self.state.tidy(last);
+    pub(crate) fn clear(&mut self, kept: &[&Shelf]) -> io::Result<()> {
+        let cleared = self.state.tidy(kept);
         Ok(cleared.map_err(Fault::from)?)
     }
 

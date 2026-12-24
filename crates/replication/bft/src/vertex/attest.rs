@@ -24,37 +24,15 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::{NodeId, Tolerance};
+use oleaph_consensus::NodeId;
 use oleaph_crypto::Signature;
 use oleaph_crypto::merkle::Digest;
 
-use crate::committee::Vouchers;
+use crate::committee::{Vouchers, Weight};
 use crate::rejection::Rejection;
 use crate::vertex::{Applied, Block, BlockHeader};
 use crate::view::{Height, Time};
 use crate::wire::{put_count, put_signature, read_count, read_signature};
-
-/// How many members a [`Certificate`] is to be the word of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Weight {
-    /// More than may be faulty, so that one of them is honest: enough for
-    /// whoever knows that the committee sits.
-    OneHonest,
-    /// A quorum: enough for anyone, and for good.
-    Quorum,
-}
-
-impl Weight {
-    /// How many members that is of a committee of `tolerance`.
-    #[must_use]
-    pub const fn of(self, tolerance: Tolerance) -> usize {
-        match self {
-            Self::OneHonest => tolerance.one_honest(),
-            Self::Quorum => tolerance.quorum(),
-        }
-    }
-}
 
 /// The headers of blocks, one of each author, that say their authors
 /// have applied one ledger.
@@ -162,48 +140,6 @@ impl Certificate {
     }
 }
 
-/// The committee's word for the ledgers its members applied last: of the
-/// highest that more than `f` of them say, and of the highest that a quorum
-/// does.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Words {
-    vouched: Option<Certificate>,
-    settled: Option<Certificate>,
-}
-
-impl Words {
-    /// Those of `vouched`, more than `f` members, and of `settled`, a
-    /// quorum, where there are such.
-    #[must_use]
-    pub const fn new(vouched: Option<Certificate>, settled: Option<Certificate>) -> Self {
-        Self { vouched, settled }
-    }
-
-    /// The one of as many members as `weight` asks for.
-    #[must_use]
-    pub const fn of(&self, weight: Weight) -> Option<&Certificate> {
-        match weight {
-            Weight::OneHonest => self.vouched.as_ref(),
-            Weight::Quorum => self.settled.as_ref(),
-        }
-    }
-
-    /// Goes by those of `later`, where it has any.
-    pub(crate) fn learn(&mut self, later: &Self) {
-        if let Some(vouched) = &later.vouched {
-            self.vouched = Some(vouched.clone());
-        }
-        if let Some(settled) = &later.settled {
-            self.settled = Some(settled.clone());
-        }
-    }
-
-    /// The ledgers they are of.
-    pub(crate) fn applied(&self) -> [Option<Applied>; 2] {
-        [&self.vouched, &self.settled].map(|word| word.as_ref().map(Certificate::applied))
-    }
-}
-
 /// Whether the author of `header` says it has applied the ledger
 /// `applied`, as its latest or as the one all members say: no header says
 /// its author applied none.
@@ -220,8 +156,8 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::Digest;
 
-    use super::{Certificate, Weight};
-    use crate::committee::{Domain, Vouchers};
+    use super::Certificate;
+    use crate::committee::{Domain, Vouchers, Weight};
     use crate::fixture::{DOMAIN, key, vouchers};
     use crate::header::Round;
     use crate::rejection::Rejection;

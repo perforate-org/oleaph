@@ -41,10 +41,10 @@ use oleaph_storage::{
     Ahead, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Stage, Standing, TxnId,
 };
 
+use crate::committee::Weight;
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Vouched};
 use crate::replica::terms::{Peers, Taking, Terms};
-use crate::vertex::attest::Weight;
 
 /// Whether `here`, a shard that holds `prepared` prepared, if anything,
 /// may take `decide` on `grounds`, on its `terms`.

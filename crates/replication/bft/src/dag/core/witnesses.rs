@@ -8,7 +8,7 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::merkle::Digest;
 
 use crate::checkpoint::Height;
-use crate::dag::{Applied, BlockHeader, BlockId, Weight};
+use crate::dag::{Applied, BlockHeader, BlockId, Certificate, Weight};
 
 /// Who said it has applied which ledger, among the blocks a member
 /// holds: what it needs to make the certificates of the highest ledger
@@ -90,6 +90,48 @@ impl Witnesses {
             }
         }
         Some((Applied::new(height, Digest::new(root)), blocks))
+    }
+}
+
+/// The committee's word for the ledgers its members applied last: of the
+/// highest that more than `f` of them say, and of the highest that a quorum
+/// does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Words {
+    vouched: Option<Certificate>,
+    settled: Option<Certificate>,
+}
+
+impl Words {
+    /// Those of `vouched`, more than `f` members, and of `settled`, a
+    /// quorum, where there are such.
+    #[must_use]
+    pub const fn new(vouched: Option<Certificate>, settled: Option<Certificate>) -> Self {
+        Self { vouched, settled }
+    }
+
+    /// The one of as many members as `weight` asks for.
+    #[must_use]
+    pub const fn of(&self, weight: Weight) -> Option<&Certificate> {
+        match weight {
+            Weight::OneHonest => self.vouched.as_ref(),
+            Weight::Quorum => self.settled.as_ref(),
+        }
+    }
+
+    /// Goes by those of `later`, where it has any.
+    pub(crate) fn learn(&mut self, later: &Self) {
+        if let Some(vouched) = &later.vouched {
+            self.vouched = Some(vouched.clone());
+        }
+        if let Some(settled) = &later.settled {
+            self.settled = Some(settled.clone());
+        }
+    }
+
+    /// The ledgers they are of.
+    pub(crate) fn applied(&self) -> [Option<Applied>; 2] {
+        [&self.vouched, &self.settled].map(|word| word.as_ref().map(Certificate::applied))
     }
 }
 

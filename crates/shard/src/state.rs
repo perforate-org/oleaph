@@ -236,8 +236,8 @@ impl<M: Housing> Housing for ShardStateOn<M> {
         self.kv.shelved(shelved);
     }
 
-    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
-        self.kv.tidy(last)
+    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
+        self.kv.tidy(kept)
     }
 }
 

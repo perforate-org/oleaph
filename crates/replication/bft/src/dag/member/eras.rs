@@ -275,7 +275,7 @@ mod tests {
         let mut member = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
         let began = (1..=count).map(|epoch| {
             let change = closed_in(member.vouchers().domain(), epoch, &[1, 2, 3, 4], &[1, 2, 3]);
-            let handover = Handover::after(&member, &change, Scores::default()).unwrap();
+            let handover = Handover::after(&member, &[], &change, Scores::default()).unwrap();
             member = handover.seat(member.clone(), None);
             handover
         });

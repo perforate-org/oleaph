@@ -32,19 +32,22 @@ pub struct Handover {
 
 impl Handover {
     /// The epoch `succession` starts after the one `from`'s member sits
-    /// in, whose sub-DAGs up to the one that committed the change gave
-    /// `scores`.
+    /// in, or after those `between` starts from there on, in order. The
+    /// sub-DAGs of the epoch before, up to the one that committed the
+    /// change, gave `scores`.
     ///
     /// # Errors
     ///
-    /// As [`Succession::verify`]: no quorum of that committee closed its
+    /// As [`Succession::verify`]: no quorum of a committee closed its
     /// epoch so.
     pub fn after(
         from: &Config,
+        between: &[Succession],
         succession: &Succession,
         scores: Scores,
     ) -> Result<Self, Rejection> {
-        let vouchers = succession.follow(&from.vouchers, from.epoch)?;
+        let (epoch, vouchers) = Succession::chain(&from.vouchers, from.epoch, between)?;
+        let vouchers = succession.follow(&vouchers, epoch)?;
         Ok(Self {
             succession: succession.clone(),
             vouchers,
@@ -127,6 +130,7 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::Handover;
+    use crate::checkpoint::Succession;
     use crate::dag::{Config, Round, Scores};
     use crate::fixture::{closed_in, closed_to, key, key_in, vouchers};
     use crate::rejection::Rejection;
@@ -139,7 +143,7 @@ mod tests {
     #[test]
     fn a_handover_is_to_the_committee_the_one_before_closed_with() {
         let change = closed_to(1, &[1, 2, 3]);
-        let handover = Handover::after(&member(1), &change, Scores::default()).unwrap();
+        let handover = Handover::after(&member(1), &[], &change, Scores::default()).unwrap();
         assert_eq!(handover.epoch(), Epoch::new(1));
         assert!(handover.seats(NodeId::new(3)));
         assert!(!handover.seats(NodeId::new(4)));
@@ -155,14 +159,26 @@ mod tests {
         assert_ne!(seated.vouchers().domain(), vouchers().domain());
         // Not to the epoch after the next, nor on the word of another
         // domain's signers.
-        let far = Handover::after(&member(1), &closed_to(2, &[1, 2, 3]), Scores::default());
+        let far = Handover::after(
+            &member(1),
+            &[],
+            &closed_to(2, &[1, 2, 3]),
+            Scores::default(),
+        );
         assert_eq!(far, Err(Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST)));
         let other = closed_in(seated.vouchers().domain(), 1, &[1, 2, 3], &[1, 2, 3]);
-        assert!(Handover::after(&member(1), &other, Scores::default()).is_err());
+        assert!(Handover::after(&member(1), &[], &other, Scores::default()).is_err());
         // The one after that follows it in turn.
         let second = closed_in(seated.vouchers().domain(), 2, &[1, 2, 3], &[1, 2, 3]);
-        let after = Handover::after(&seated, &second, Scores::default()).unwrap();
+        let after = Handover::after(&seated, &[], &second, Scores::default()).unwrap();
         assert_eq!(after.epoch(), Epoch::new(2));
+        // One that is behind goes there at once, by the chain of both, and
+        // by no part of that.
+        let led = |between: &[Succession]| {
+            Handover::after(&member(1), between, &second, Scores::default())
+        };
+        assert_eq!(led(std::slice::from_ref(&change)), Ok(after));
+        assert!(led(&[]).is_err());
     }
 
     #[test]
@@ -176,7 +192,7 @@ mod tests {
             }
             let scores = Scores::decode(&mut Reader::new(&votes)).unwrap();
             let change = closed_to(1, &[1, 2, 3, 4]);
-            let rota = Handover::after(&member(1), &change, scores).unwrap();
+            let rota = Handover::after(&member(1), &[], &change, scores).unwrap();
             let rota = rota.seat(member(1), None).rota;
             let leads =
                 |node| (1..=8).any(|round| rota.leads(NodeId::new(node), Round::new(round)));
@@ -189,7 +205,7 @@ mod tests {
     #[test]
     fn a_handover_reads_back_as_it_was_written() {
         let change = closed_to(1, &[1, 2, 3, 4]);
-        let handover = Handover::after(&member(1), &change, Scores::default()).unwrap();
+        let handover = Handover::after(&member(1), &[], &change, Scores::default()).unwrap();
         let mut bytes = Vec::new();
         handover.encode(&mut bytes).unwrap();
         let mut reader = Reader::new(&bytes);
