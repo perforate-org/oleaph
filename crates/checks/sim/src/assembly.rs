@@ -350,8 +350,8 @@ impl Assembly {
             (*id, Peer::new(addr, key(id).verifying_key()))
         };
         let peers = members.iter().map(listens).collect();
-        let next = Epoch::new(u64::try_from(self.record.newest()).unwrap_or(u64::MAX));
-        let next = next.next().unwrap_or(next);
+        let now = Epoch::new(u64::try_from(self.record.newest()).unwrap_or(u64::MAX));
+        let next = now.next().unwrap_or(now);
         let committee = self.vouchers.committee().clone();
         let Some(change) = Change::new(next, committee, peers) else {
             return Ok(());
@@ -359,7 +359,9 @@ impl Assembly {
         let keys: Vec<SigningKey> = members.iter().map(key).collect();
         let signers = members.iter().copied().zip(&keys);
         let succession = Succession::sign(change, self.vouchers.domain(), signers);
-        self.vouchers = self.vouchers.after(succession.change());
+        if let Ok(vouchers) = succession.follow(&self.vouchers, now) {
+            self.vouchers = vouchers;
+        }
         self.record.ends(command.clone(), succession);
         self.submit(member, command)
     }

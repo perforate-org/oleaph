@@ -209,12 +209,6 @@ impl Succession {
         self.change.epoch()
     }
 
-    /// The change.
-    #[must_use]
-    pub const fn change(&self) -> &Change {
-        &self.change
-    }
-
     /// Where the members of the committee it starts listen.
     pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
         let peers = self.change.peers().iter();
@@ -241,6 +235,17 @@ impl Succession {
         self.closings.verify(committee, &self.change.closed(domain))
     }
 
+    /// Who decides the epoch it starts, on the word of `before`, who
+    /// decided `epoch`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Succession::verify`].
+    pub fn follow(&self, before: &Vouchers, epoch: Epoch) -> Result<Vouchers, Rejection> {
+        self.verify(before.committee(), before.domain(), epoch)?;
+        Ok(before.after(&self.change))
+    }
+
     /// Who decides after `successions`, and the epoch they decide, from
     /// `vouchers`, who decide `epoch`: each succession past `epoch`
     /// checked, in order, against the committee before it. Those not past
@@ -259,8 +264,8 @@ impl Succession {
             if succession.epoch() <= at {
                 continue;
             }
-            succession.verify(deciding.committee(), deciding.domain(), at)?;
-            (at, deciding) = (succession.epoch(), deciding.after(&succession.change));
+            deciding = succession.follow(&deciding, at)?;
+            at = succession.epoch();
         }
         Ok((at, deciding))
     }
@@ -558,7 +563,7 @@ mod tests {
         );
         assert_eq!(
             Succession::chain(&vouchers(), Epoch::FIRST, [&succession]),
-            Ok((Epoch::new(1), vouchers().after(succession.change()))),
+            Ok((Epoch::new(1), vouchers().after(&succession.change))),
             "it leads on"
         );
         let verified = |signers: &[u64]| {
@@ -615,9 +620,9 @@ mod tests {
     #[test]
     fn a_chain_of_successions_leads_from_a_committee_to_who_decides_now() {
         let first = succession_in(DOMAIN, 1, &[1, 2, 3]);
-        let one = vouchers().after(first.change());
+        let one = vouchers().after(&first.change);
         let second = succession_in(one.domain(), 2, &[1, 2, 3, 4]);
-        let now = (Epoch::new(2), one.after(second.change()));
+        let now = (Epoch::new(2), one.after(&second.change));
         assert_eq!(
             Succession::chain(&vouchers(), Epoch::FIRST, [&first, &second]),
             Ok(now.clone()),

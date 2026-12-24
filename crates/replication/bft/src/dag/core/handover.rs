@@ -43,11 +43,10 @@ impl Handover {
         succession: &Succession,
         scores: Scores,
     ) -> Result<Self, Rejection> {
-        let vouchers = &from.vouchers;
-        succession.verify(vouchers.committee(), vouchers.domain(), from.epoch)?;
+        let vouchers = succession.follow(&from.vouchers, from.epoch)?;
         Ok(Self {
             succession: succession.clone(),
-            vouchers: vouchers.after(succession.change()),
+            vouchers,
             scores,
         })
     }
@@ -66,8 +65,8 @@ impl Handover {
     /// How the epoch began: what shows whoever believes the committee
     /// before who decides next.
     #[must_use]
-    pub const fn succession(&self) -> &Succession {
-        &self.succession
+    pub fn succession(&self) -> Succession {
+        self.succession.clone()
     }
 
     /// Whether `node` sits in the epoch's committee.
@@ -142,7 +141,10 @@ mod tests {
         let seated = handover.seat(member(2));
         assert_eq!(seated.epoch(), Epoch::new(1));
         assert_eq!(seated.node(), NodeId::new(2));
-        assert_eq!(seated.vouchers(), &vouchers().after(change.change()));
+        assert_eq!(
+            seated.vouchers(),
+            &change.follow(&vouchers(), Epoch::FIRST).unwrap()
+        );
         assert_ne!(seated.vouchers().domain(), vouchers().domain());
         // Not to the epoch after the next, nor on the word of another
         // domain's signers.

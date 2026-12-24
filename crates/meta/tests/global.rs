@@ -545,12 +545,9 @@ fn a_committee_changes_with_a_quorum_of_today_s() {
     let domain = domain_of(7, &first);
     let next = handover(7, domain, 1, &[21, 22, 23, 24], &[11, 12, 13]);
     assert_eq!(meta.make(&next), meta.applied(2));
-    let Mutation::Change { succession, .. } = &next else {
-        panic!("a change")
-    };
     let today = Vouchers::new(
         committee(&[21, 22, 23, 24]),
-        domain.next(succession.change()),
+        domain.next(&change(1, &[21, 22, 23, 24])),
     );
     assert_eq!(
         meta.standing(7),

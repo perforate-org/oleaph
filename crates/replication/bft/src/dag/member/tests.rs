@@ -9,13 +9,14 @@ use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
 use tempfile::TempDir;
 
-use super::{Attesting, BLOCKS, Done, Handover, Member, Scores, Settling, Told};
+use super::{Attesting, BLOCKS, Done, Handover, Member, Settling, Told};
 use crate::checkpoint::Part;
 use crate::checkpoint::{Height, Interval};
+use crate::committee::Domain;
 use crate::dag::Certificate;
+use crate::dag::Scores;
 use crate::dag::Stated;
 use crate::dag::sync::{Namer, Transfer};
-use crate::committee::Domain;
 use crate::dag::{Applied, Base, Block, Closing, Command, Config, Message, Parcel, Round, Wait};
 use crate::fixture::{change_in, change_to, closed_in, closed_to, ingress, key, order, vouchers};
 use crate::order::Order;
@@ -1013,8 +1014,8 @@ fn a_member_that_closed_its_epoch_makes_no_block_until_a_quorum_did() {
     table.tell(0, Told::Heard(NodeId::new(3), told(&third)));
     assert_eq!(table.members[0].epoch(), Epoch::new(1));
     let whole = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3, 4])));
-    let shown = table.flights.iter().filter(|(_, _, sent)| *sent == whole);
-    let whom: BTreeSet<u64> = shown.map(|(_, to, _)| to.get()).collect();
+    let all = table.flights.iter().filter(|(_, _, sent)| *sent == whole);
+    let whom: BTreeSet<u64> = all.map(|(_, to, _)| to.get()).collect();
     assert_eq!(whom, BTreeSet::from([2, 3, 4]));
     reopens(table);
 }
@@ -1023,13 +1024,16 @@ fn a_member_that_closed_its_epoch_makes_no_block_until_a_quorum_did() {
 fn a_closing_no_member_made_counts_for_nothing() {
     let mut table = closed();
     let from = NodeId::new(2);
-    let hear = |table: &mut Table, succession| {
-        table.tell(0, Told::Heard(from, Message::Succeeded(Box::new(succession))));
+    let mut hear = |succession| {
+        table.tell(
+            0,
+            Told::Heard(from, Message::Succeeded(Box::new(succession))),
+        );
     };
     let elsewhere = Domain::new([3; 32]);
-    hear(&mut table, closed_in(elsewhere, 1, &[1, 2, 3, 4], &[2, 3, 4]));
-    hear(&mut table, closed_in(vouchers().domain(), 1, &[1, 2, 3], &[2, 3, 4]));
-    hear(&mut table, closed_in(vouchers().domain(), 1, &[1, 2, 3, 4], &[2, 7, 9]));
+    hear(closed_in(elsewhere, 1, &[1, 2, 3, 4], &[2, 3, 4]));
+    hear(closed_in(vouchers().domain(), 1, &[1, 2, 3], &[2, 3, 4]));
+    hear(closed_in(vouchers().domain(), 1, &[1, 2, 3, 4], &[2, 7, 9]));
     assert_eq!(table.members[0].epoch(), Epoch::FIRST);
     let known = table.members[0].closing.as_ref().map(Closing::succession);
     let two = closed_in(vouchers().domain(), 1, &[1, 2, 3, 4], &[1, 2]);
@@ -1067,7 +1071,6 @@ fn a_member_that_stopped_before_it_wrote_its_closing_down_closes_again() {
     drop(read.unwrap());
     let _closing = records.pop().unwrap();
     std::fs::remove_dir_all(&blocks).unwrap();
-    let start = oleaph_wal::Start::Oldest;
     let written = oleaph_wal::Wal::open(blocks, Options::default(), start, |_, _| {
         Ok::<(), oleaph_codec::DecodeError>(())
     });
@@ -1094,9 +1097,9 @@ fn a_member_that_went_on_shows_one_that_knows_less_how() {
         let now = table.now();
         let done = table.members[seat].handle(now, Told::Heard(from, message));
         let sends = done.unwrap().sends().to_vec();
-        let whole = sends.into_iter().filter_map(|(to, message)| match message {
+        let whole = sends.into_iter().filter_map(|(to, sent)| match sent {
             Message::Succeeded(told) => Some((to, told)),
-            _ => None,
+            Message::State(_) | _ => None,
         });
         whole.collect::<Vec<_>>()
     };
@@ -1111,7 +1114,11 @@ fn a_member_that_went_on_shows_one_that_knows_less_how() {
         let first = vouchers();
         let quorum = whole.verify(first.committee(), first.domain(), Epoch::FIRST);
         assert_eq!(quorum, Ok(()));
-        assert_eq!(shown(seat, Message::Sits(Epoch::FIRST)), told, "seat {seat}");
+        assert_eq!(
+            shown(seat, Message::Sits(Epoch::FIRST)),
+            told,
+            "seat {seat}"
+        );
         // One that knows as much is told nothing: they would never rest.
         let known = Message::Succeeded(told[0].1.clone());
         assert_eq!(shown(seat, known), [], "seat {seat}");
@@ -1179,7 +1186,7 @@ fn crossed(ledger: fn() -> Ledger, after: u8) -> (Table, Height) {
         table.expire(&[0, 1, 2]);
     }
     let made = change_to(1, &[1, 2, 3, 4]);
-    table.submit(0, Order::Change(made.clone()).encode());
+    table.submit(0, Order::Change(made).encode());
     table.carry();
     table.expire(&[0, 1, 2]);
     // The next committee made a height of its own already, with no
@@ -1274,7 +1281,11 @@ fn a_member_trusts_no_change_its_committee_did_not_make() {
     assert!(table.members[0].ahead.is_none());
     let made = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3])));
     table.tell(0, Told::Heard(from, made));
-    assert_eq!(table.members[0].ahead, Some(closed_to(1, &[1, 2, 3])));
+    let ahead = table.members[0].ahead.as_ref();
+    assert_eq!(
+        ahead.map(|(shown, _)| shown),
+        Some(&closed_to(1, &[1, 2, 3]))
+    );
     let now = table.now();
     // A member in its own epoch, or one that never ended an epoch,
     // is shown nothing.

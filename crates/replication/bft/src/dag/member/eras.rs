@@ -56,12 +56,12 @@ impl Eras {
     /// # Errors
     ///
     /// When the file cannot be written.
-    pub(super) fn entered(&mut self, succession: &Succession) -> io::Result<()> {
+    pub(super) fn entered(&mut self, succession: Succession) -> io::Result<()> {
         let last = self.known.last().map(Succession::epoch);
         if last.is_some_and(|last| last >= succession.epoch()) {
             return Ok(());
         }
-        self.known.push(succession.clone());
+        self.known.push(succession);
         let surplus = self.known.len().saturating_sub(KEPT);
         drop(self.known.drain(..surplus));
         self.write()
@@ -305,7 +305,7 @@ mod tests {
         assert!(eras.since(Epoch::new(2)).is_empty());
         assert_eq!(
             eras.since(Epoch::FIRST)[0],
-            *began[0].succession(),
+            began[0].succession(),
             "the change, and what shows it"
         );
 

@@ -403,7 +403,7 @@ mod tests {
         let global = client.anchor(GLOBAL).unwrap();
         assert_eq!(
             (global.standing().epoch(), global.vouchers().clone()),
-            (Epoch::new(1), first.after(next.change())),
+            (Epoch::new(1), next.follow(&first, Epoch::FIRST).unwrap()),
             "the committee a forger, one down and an honest member led to"
         );
         assert!(
@@ -563,7 +563,7 @@ mod tests {
         assert_eq!(standing.epoch(), Epoch::new(1), "followed on");
         assert_eq!(
             standing.vouchers(),
-            &charter().vouchers().after(next.change()),
+            &next.follow(charter().vouchers(), Epoch::FIRST).unwrap(),
             "to the new committee"
         );
 
@@ -813,11 +813,11 @@ mod tests {
 
     #[test]
     fn a_member_that_knows_more_than_one_reply_holds_is_asked_again() {
-        let mut domain = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4])).domain();
+        let mut deciding = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4]));
         let mut chain = Vec::new();
         for epoch in 1..=65 {
-            let next = succession(domain, change(epoch, &[1, 2, 3, 4]), &[1, 2, 3]);
-            domain = domain.next(next.change());
+            let next = succession(deciding.domain(), change(epoch, &[1, 2, 3, 4]), &[1, 2, 3]);
+            deciding = next.follow(&deciding, Epoch::new(epoch - 1)).unwrap();
             chain.push(next);
         }
         let members = Members {

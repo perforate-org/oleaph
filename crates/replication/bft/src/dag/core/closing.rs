@@ -134,7 +134,7 @@ mod tests {
         own.hear(&member(1), &told(&members, &[4]));
         let handover = own.handover(&member(1)).unwrap();
         assert_eq!(handover.epoch(), Epoch::new(1));
-        assert_eq!(handover.succession(), &told(&members, &[1, 2, 4]));
+        assert_eq!(handover.succession(), told(&members, &[1, 2, 4]));
         assert_eq!(own.opening().epoch(), Epoch::new(1));
     }
 

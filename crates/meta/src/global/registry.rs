@@ -226,11 +226,9 @@ impl Standing {
     /// The standing after `succession`, if a quorum of this one's
     /// committee closed its epoch so.
     fn after(&self, succession: &Succession) -> Result<Self, Rejection> {
-        let vouchers = &self.vouchers;
-        succession.verify(vouchers.committee(), vouchers.domain(), self.epoch)?;
         Ok(Self::new(
             succession.epoch(),
-            vouchers.after(succession.change()),
+            succession.follow(&self.vouchers, self.epoch)?,
             succession.peers().collect(),
         ))
     }
@@ -649,7 +647,7 @@ impl Registry {
                             side: Side::Committee,
                             rejection,
                         })?;
-                fit(kv, succession.change().committee())?;
+                fit(kv, standing.vouchers().committee())?;
                 Ok(WriteBatch::new().put(shard_key(*shard), standing.to_bytes()))
             }
             Mutation::Operator(certificate) => self.admit(kv, certificate),

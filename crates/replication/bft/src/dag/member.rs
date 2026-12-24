@@ -47,8 +47,7 @@ use super::picture::Picture;
 use super::sync::{Asked, Namer, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Certificate, Closing, Config, Core, Event, Given,
-    Handover, Journal, Message, Reach, Reply, Round, Scores, Standing, Step, Subdag, Wait, Waits,
-    asks,
+    Handover, Journal, Message, Reach, Reply, Round, Standing, Step, Subdag, Wait, Waits, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, ChangeCertificate, Domain, Vouchers};
@@ -282,8 +281,8 @@ pub struct Member {
     /// of: what shows a member still in the one before who decides now.
     handover: Option<Handover>,
     /// How the epoch it sits in ended, as a member of the next showed
-    /// it: it takes the state that committee names.
-    ahead: Option<Succession>,
+    /// it, and who decides that: it takes the state that committee names.
+    ahead: Option<(Succession, Vouchers)>,
     /// How the epoch it sits in ended, once it applied its last height:
     /// it waits for a quorum to say so, and makes no block meanwhile.
     closing: Option<Closing>,
@@ -680,7 +679,9 @@ impl Member {
             let shown = match told {
                 Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)),
                 Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)),
-                _ => return Ok(done),
+                Told::Start | Told::Expired(_) | Told::Given(_) | Told::Heard(..) => {
+                    return Ok(done);
+                }
             };
             done.shows(shown);
             return Ok(done);
@@ -812,11 +813,10 @@ impl Member {
     /// only the committee the epoch did go on to names a state.
     fn naming(&self) -> Vec<Namer> {
         let node = self.core.node();
-        let next = self.ahead.iter().map(|change| {
-            let vouchers = self.vouchers.after(change.change());
+        let next = self.ahead.iter().map(|(succession, vouchers)| {
             let others = vouchers.committee().members();
             let others = others.filter(|other| other.ne(&node)).collect();
-            Namer::new(Some(change.clone()), vouchers, others)
+            Namer::new(Some(succession.clone()), vouchers.clone(), others)
         });
         let own = Namer::new(None, self.vouchers.clone(), self.others.clone());
         iter::once(own).chain(next).collect()
@@ -837,8 +837,8 @@ impl Member {
             return Ok(());
         }
         let Some(closing) = &mut self.closing else {
-            if Handover::after(&self.config, &succession, Scores::default()).is_ok() {
-                self.ahead = Some(succession);
+            if let Ok(next) = succession.follow(&self.vouchers, self.config.epoch()) {
+                self.ahead = Some((succession, next));
             }
             return Ok(());
         };
@@ -871,7 +871,7 @@ impl Member {
             ended.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
         let mut closing = Closing::new(&self.config, change, &ended);
         self.journal.close(&closing)?;
-        if let Some(ahead) = &self.ahead {
+        if let Some((ahead, _)) = &self.ahead {
             closing.hear(&self.config, ahead);
         }
         self.closing = Some(closing);
@@ -1225,16 +1225,13 @@ impl Member {
             let Some((height, time)) = subdag.height().zip(subdag.time()) else {
                 continue;
             };
+            if let Some(change) = self.ends(subdag, height) {
+                self.close(change, done)?;
+                return Ok(Vec::new());
+            }
             // What it kept it commits again when it starts: the ledger
-            // may hold those heights. It may have stopped before it wrote
-            // down that the last of them ended the epoch.
+            // may hold those heights.
             if height <= self.ledger.height() {
-                if height == self.ledger.height()
-                    && let Some(change) = self.ends(subdag)
-                {
-                    self.close(change, done)?;
-                    return Ok(Vec::new());
-                }
                 continue;
             }
             let (ran, ended) = self.run(subdag, time, &named)?;
@@ -1424,16 +1421,19 @@ impl Member {
         Ok((ran, ended))
     }
 
-    /// The change that ended the epoch at the height of `subdag`, which
-    /// the ledger holds already, if one did.
-    fn ends(&self, subdag: &Subdag) -> Option<Change> {
-        let orders = self.core.commands(subdag);
-        orders
-            .filter_map(|command| match Order::decode(&command) {
+    /// The change that ended the epoch at `height`, that of `subdag`, if
+    /// one did and that is the last the ledger holds: the member applied
+    /// it, and stopped before it wrote down that it closed the epoch.
+    fn ends(&self, subdag: &Subdag, height: Height) -> Option<Change> {
+        if height != self.ledger.height() {
+            return None;
+        }
+        self.core
+            .commands(subdag)
+            .find_map(|command| match Order::decode(&command) {
                 Ok(Order::Change(change)) => self.made(&change, None).ok(),
                 _ => None,
             })
-            .next()
     }
 
     /// The change that `change` certifies, if the committee can make it
@@ -1492,7 +1492,7 @@ impl Member {
 /// What shows whoever sits in the epoch before that of `handover` who
 /// decides now.
 fn succeeded(handover: &Handover) -> Message {
-    Message::Succeeded(Box::new(handover.succession().clone()))
+    Message::Succeeded(Box::new(handover.succession()))
 }
 
 /// Where the consensus starts again at `encoded`, the state kept at
