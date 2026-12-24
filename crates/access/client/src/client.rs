@@ -1676,15 +1676,6 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         Some(known.maps.get(&namespace)?.locate(key).clone())
     }
 
-    fn parts(&self, namespace: NamespaceId, span: &Span) -> Vec<(Span, ShardId)> {
-        let Some(map) = self.known.lock().maps.get(&namespace).cloned() else {
-            return Vec::new();
-        };
-        map.parts(span)
-            .map(|(part, shard)| (part, shard.id()))
-            .collect()
-    }
-
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
         let known = self.known.lock();
         known

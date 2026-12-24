@@ -85,18 +85,8 @@ impl Shards for Scripted {
         }
     }
 
-    fn parts(
-        &self,
-        namespace: NamespaceId,
-        span: &oleaph_storage::Span,
-    ) -> Vec<(oleaph_storage::Span, ShardId)> {
-        let Some(map) = &self.map else {
-            let shard = self.locate(namespace, span.start());
-            return shard.map(|id| (span.clone(), id)).into_iter().collect();
-        };
-        map.parts(span)
-            .map(|(part, held)| (part, held.id()))
-            .collect()
+    fn located(&self, _namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        self.map.as_ref().map(|map| map.locate(key).clone())
     }
 
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
