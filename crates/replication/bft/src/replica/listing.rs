@@ -27,7 +27,7 @@ use super::pieces::Piece;
 use super::rules::Disallowed;
 use super::rules::apps::Apps;
 use super::terms::{Granted, Peers, Terms};
-use crate::checkpoint::{Framed, cut};
+use crate::checkpoint::Framed;
 use crate::committee::Vouchers;
 use crate::order::Order;
 use crate::rejection::{Rejection, Undone};
@@ -430,8 +430,8 @@ impl Parted {
         let apps = self.apps.split_off().cut(&mut own)?;
         let mut chunks = vec![own];
         chunks.extend(apps.into_iter().filter_map(Piece::into_fresh));
-        for chunk in cut(&self.state) {
-            chunks.push(chunk?);
+        for chunk in self.state.chunks_after(None) {
+            chunks.push(chunk?.0);
         }
         out.write_all(&Framed::frame(&chunks)?)
     }

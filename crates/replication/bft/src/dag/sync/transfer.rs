@@ -10,20 +10,22 @@
 //!
 //! The one behind checks them, then takes the state in its parts
 //! ([`Catchup`]), each checked against the one before: the manifest
-//! against the root the outline names, the chunks against the manifest.
+//! against the root the outline names, the chunks against the manifest,
+//! and the keys against the root of the tree over them, which it names.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::merkle::Twig;
 
 use self::catchup::Catchup;
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone};
 use crate::committee::{ChangeCertificate, Vouchers};
 use crate::dag::Certificate;
-use crate::replica::{Outline, Summary};
+use crate::replica::{Haul, Outline, Summary};
 
 mod catchup;
 
@@ -123,10 +125,10 @@ impl Namer {
     }
 }
 
-/// A state a member took: where it was kept, the state framed, and
+/// A state a member took: where it was kept, the state, and
 /// the change that seats the committee that named it, if that is not
 /// the member's own.
-pub(in crate::dag) type Taken = (Milestone, Vec<u8>, Option<ChangeCertificate>);
+pub(in crate::dag) type Taken = (Milestone, Haul, Option<ChangeCertificate>);
 
 /// What a member shows one that is behind, and what it takes of a state
 /// when it is behind itself.
@@ -192,7 +194,8 @@ impl Transfer {
         let Some((by, state)) = kept.next() else {
             return false;
         };
-        self.taking = Some(Catchup::new(by.clone(), state));
+        let spare = self.taking.take().map(Catchup::into_spare);
+        self.taking = Some(Catchup::new(by.clone(), state, spare.unwrap_or_default()));
         true
     }
 
@@ -242,10 +245,10 @@ impl Transfer {
         if !taking.manifest(height, manifest) {
             return;
         }
-        for (index, hash) in taking.lacking() {
-            if let Some(bytes) = held(&hash) {
-                let _named = taking.chunk(height, index, bytes);
-            }
+        let found = taking.lacking();
+        let found = found.filter_map(|(index, hash)| Some((index, held(&hash)?)));
+        for (index, bytes) in found.collect::<Vec<_>>() {
+            let _named = taking.chunk(height, index, bytes);
         }
     }
 
@@ -260,13 +263,17 @@ impl Transfer {
     /// Takes in what `heard` brings of a state to take, a member whose
     /// ledger is at `own` and that takes the word of `namers`, the
     /// first of them first, and returns what to ask for next: a state
-    /// to take, further than its own, its manifest, or a chunk. The
-    /// chunks its own states hold, `held` has.
+    /// to take, further than its own, its manifest, a chunk, or some of its
+    /// keys. The chunks its own states hold, `held` has; the keys its
+    /// ledger does, `own_keys` says.
     pub(in crate::dag) fn hear(
         &mut self,
         heard: Message,
         (own, namers): (Height, &[Namer]),
-        held: impl Fn(&ChunkHash) -> Option<Vec<u8>>,
+        (held, own_keys): (
+            impl Fn(&ChunkHash) -> Option<Vec<u8>>,
+            impl Fn(&Twig) -> bool,
+        ),
     ) -> Vec<(NodeId, Message)> {
         match heard {
             Message::State(stated) => {
@@ -276,6 +283,16 @@ impl Transfer {
             }
             Message::Manifest(height, manifest) => self.manifest(height, manifest, held),
             Message::Chunk(height, index, bytes) => self.chunk(height, index, bytes),
+            Message::Twigs(height, way, twigs) => {
+                if let Some(taking) = self.taking.as_mut() {
+                    let _named = taking.twigs((height, way), twigs, own_keys);
+                }
+            }
+            Message::Leaves(height, way, leaves) => {
+                if let Some(taking) = self.taking.as_mut() {
+                    let _named = taking.leaves((height, way), leaves);
+                }
+            }
             Message::Blocks(_)
             | Message::Want(_)
             | Message::Round(..)
@@ -302,14 +319,16 @@ impl Transfer {
         self.asks()
     }
 
-    /// The state it took, once it has every chunk: where it was kept,
-    /// the state framed, and the change that seats the committee that
-    /// named it, if that is not the member's own.
-    pub(in crate::dag) fn taken(&mut self) -> Option<Taken> {
+    /// The state it took, once it has every part: where it was kept,
+    /// the state, and the change that seats the committee that
+    /// named it, if that is not the member's own. The keys it was to take
+    /// from its own ledger that ledger still holds, as `own_keys` says, or
+    /// it lacks them.
+    pub(in crate::dag) fn taken(&mut self, own_keys: impl Fn(&Twig) -> bool) -> Option<Taken> {
         let taking = self.taking.take()?;
         let state = taking.state();
-        match taking.finish() {
-            Ok((namer, encoded)) => Some((state, encoded, namer.change)),
+        match taking.finish(own_keys) {
+            Ok((namer, haul)) => Some((state, haul, namer.change)),
             Err(taking) => {
                 self.taking = Some(*taking);
                 None
@@ -322,11 +341,12 @@ impl Transfer {
 mod tests {
     use std::num::NonZeroU64;
 
-    use oleaph_crypto::merkle::Digest;
+    use oleaph_crypto::merkle::{Digest, Twig};
     use oleaph_shard::ShardState;
 
     use oleaph_consensus::NodeId;
 
+    use super::catchup::Spare;
     use super::{Catchup, Namer, SAID, Transfer};
     use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
     use crate::dag::{Applied, Certificate, Message, Stated};
@@ -408,26 +428,29 @@ mod tests {
         transfer.certified(&word(third));
         assert_eq!(transfer.shows(Height::new(2)), None, "the oldest went");
     }
+
     #[test]
     fn it_asks_for_no_chunk_its_own_states_hold() {
         let chunks: Vec<Vec<u8>> = (0_u8..5).map(|chunk| vec![chunk; 100]).collect();
-        let manifest = Manifest::over(chunks.iter().map(Vec::as_slice));
+        let keys = Twig::root(&[]).unwrap();
+        let manifest = Manifest::over(chunks.iter().map(Vec::as_slice), keys);
         let height = Height::new(9);
         let state = Milestone::new(height, manifest.root());
         let others = [NodeId::new(2)];
         let take = |held: &[Vec<u8>]| {
             let namer = Namer::new(None, vouchers(), others.to_vec());
-            let taking = Some(Catchup::new(namer, state));
+            let taking = Some(Catchup::new(namer, state, Spare::new()));
             let mut transfer = Transfer {
                 taking,
                 ..Transfer::default()
             };
             let heard = Message::Manifest(height, manifest.clone());
-            let asks = transfer.hear(heard, (Height::ZERO, &[]), |hash| {
+            let chunk = |hash: &ChunkHash| {
                 let held = held.iter().find(|bytes| ChunkHash::of(bytes) == *hash);
                 held.cloned()
-            });
-            (asks.len(), transfer.taken().is_some())
+            };
+            let asks = transfer.hear(heard, (Height::ZERO, &[]), (chunk, |_: &Twig| false));
+            (asks.len(), transfer.taken(|_| false).is_some())
         };
         assert_eq!(take(&[]), (5, false), "it asks for each");
         assert_eq!(take(&chunks[1..]), (1, false), "for the one it lacks");

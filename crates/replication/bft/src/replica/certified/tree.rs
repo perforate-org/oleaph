@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::ops::Bound;
 
-use oleaph_crypto::merkle::{Batch, Digest, Sealed, Tree};
+use oleaph_crypto::merkle::{Batch, Digest, Sealed, Tree, Twig};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
@@ -100,6 +100,28 @@ impl Touched {
     /// now on, or is gone.
     pub(crate) fn taken(&mut self, id: MessageId, content: Option<Vec<u8>>) {
         let _before = self.taken.insert(id, content);
+    }
+
+    /// `key`'s leaf, which holds `versions` now, however many.
+    pub(crate) fn whole(&mut self, key: Vec<u8>, versions: Option<&History<'_>>) {
+        let digest = versions.map(History::digest);
+        let _before = self
+            .keys
+            .insert(key, digest.map_or(Known::Gone, Known::Digest));
+    }
+
+    /// Every leaf there is over `kv`, `receipts` and `imports`, but those
+    /// of the keys and of what messages came to.
+    pub(crate) fn all_but_keys(
+        &mut self,
+        kv: &FieldedState,
+        (receipts, imports): (&Receipts, &Imports),
+    ) {
+        self.pages.extend(receipts.pages());
+        self.txns.extend(kv.standings().map(|(id, _)| id));
+        self.moments
+            .extend(kv.moments().map(|(version, _)| version));
+        self.imports.extend(imports.ids());
     }
 
     /// The leaves of partition `vgp` of the graph.
@@ -197,6 +219,42 @@ impl StateTree {
             sent,
             recent: VecDeque::new(),
         })
+    }
+
+    /// The subtrees of the tree over the keys alone, side by side, all of
+    /// it together, each cut as long as `cut` says so of its smallest and
+    /// its largest label.
+    pub(crate) fn keys(&self, cut: impl FnMut(&[u8], &[u8]) -> bool) -> Vec<Twig> {
+        let ends = self.tree.ends(&key_label(&[]));
+        ends.and_then(|ends| self.tree.twigs(ends, cut))
+            .unwrap_or_default()
+    }
+
+    /// The subtree of all its labels from `first` to `last`, if they make
+    /// one.
+    pub(crate) fn twig(&self, first: &[u8], last: &[u8]) -> Option<Twig> {
+        self.tree.twigs((first, last), |_, _| false)?.pop()
+    }
+
+    /// Makes it the tree of `state`, `receipts` and `imports`, which another
+    /// replica reached: `touched` names every leaf that may differ. It
+    /// proves nothing of the heights before.
+    ///
+    /// # Errors
+    ///
+    /// When a key of those not told what they hold cannot be read.
+    pub(crate) fn leap(
+        &mut self,
+        touched: Touched,
+        state: &FieldedShard,
+        held: (&Receipts, &Imports),
+    ) -> Result<(), PagedError> {
+        self.update(touched, state, held)?;
+        self.graph = GraphRoots::of(state.graph());
+        self.recent.clear();
+        let now = self.tree.seal();
+        self.tree.release(&now);
+        Ok(())
     }
 
     /// Keeps the tree as it is now, the tree of `height`, whose attested

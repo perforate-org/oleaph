@@ -27,6 +27,7 @@ use oleaph_storage::{
     Span, Sure, TxnId, Unhanded, Unreadable, Version, Way, WriteBatch,
 };
 use proptest::prelude::*;
+use tempfile as _;
 use thiserror as _;
 
 const SPACE: NamespaceId = NamespaceId::DEFAULT;
