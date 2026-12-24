@@ -20,7 +20,7 @@ use crate::state::medium::{
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
-use crate::window::Window;
+use crate::window::{Limit, Window};
 
 const HANDS: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -181,7 +181,7 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
         assert_eq!(read, expected, "the view at {at}");
         for (first, last) in [(0, 255), (40, 200), (3, 4)] {
             let span = Span::new([first], End::Before(vec![last])).unwrap();
-            let window = Window::new(span.clone(), Order::Descending, 5);
+            let window = Window::new(span.clone(), Order::Descending, Limit::entries(5));
             let inside = expected.iter().rev().filter(|(key, _)| span.contains(key));
             let read = view.window(&window).map(Result::unwrap);
             assert!(read.eq(inside.take(5).cloned()), "{window:?} at {at}");

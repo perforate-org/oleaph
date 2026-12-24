@@ -126,10 +126,10 @@ impl Shards for OneShard {
                 let values = held.map(|value| value.map(std::borrow::Cow::into_owned));
                 Some(Reply::Values(state.version(), values.collect()))
             }
-            Call::LatestRange(span) => {
+            Call::LatestRange(window) => {
                 let state = &self.state.lock().0;
                 let latest = state.latest_by(now);
-                let held = latest.range(Bound::Included(span.start()), span.end().bound());
+                let held = latest.window(&window);
                 let entries = held.map(|entry| {
                     let (key, value) = entry.unwrap();
                     (key.into_owned(), value.into_owned())

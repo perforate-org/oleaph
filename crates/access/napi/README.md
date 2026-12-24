@@ -24,6 +24,7 @@ await db.delete(users, "bob");
 // Entries in key order.
 await db.range(scores, { prefix: ["alice"] });
 await db.range(scores, { gte: ["alice", 1], lt: ["alice", 10] });
+await db.range(scores, { prefix: ["alice"], reverse: true, limit: 10 }); // the last ten
 
 // The shard adds, and only if what is left is enough.
 await db.add(scores, ["alice", 1], 120n); // 120n

@@ -14,7 +14,7 @@ use crate::state::{
     Restrata, Spans, Stratified as _, Sure as _, Versions,
 };
 use crate::version::{Retention, Version};
-use crate::window::Window;
+use crate::window::{Limit, Window};
 
 /// Pages in a new store in `dir`.
 fn pages(dir: &Path) -> Paged {
@@ -217,13 +217,13 @@ proptest! {
                 let Some(span) = Span::between(start, end) else {
                     continue;
                 };
-                for (order, most) in [(Order::Ascending, 3), (Order::Descending, 3), (Order::Descending, u64::MAX)] {
+                for (order, most) in [(Order::Ascending, 3), (Order::Descending, 3), (Order::Descending, usize::MAX)] {
                     let mut all = expected.clone();
                     if order == Order::Descending {
                         all.reverse();
                     }
-                    all.truncate(usize::try_from(most).unwrap());
-                    let window = Window::new(span.clone(), order, most);
+                    all.truncate(most);
+                    let window = Window::new(span.clone(), order, Limit::entries(u64::try_from(most).unwrap()));
                     let few: Vec<Entry<'_>> = moving.state.latest().window(&window).map(Result::unwrap).collect();
                     prop_assert_eq!(&few, &all, "{:?}", window);
                     let held: Vec<Entry<'_>> = memory.latest().window(&window).map(crate::state::Sure::sure).collect();

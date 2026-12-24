@@ -1148,8 +1148,19 @@ impl<M: Keys> KvStateOn<M> {
     /// When `at` is behind [`KvState::horizon`] or ahead of
     /// [`KvState::version`].
     pub fn view(&self, at: Version) -> Result<View<'_, M>, Unreadable> {
+        self.view_by(at, Deadline::new(0))
+    }
+
+    /// As [`KvState::view`], at `moment` if that is later: for a reader that
+    /// saw version `at` while it was the newest, and judges deadlines by the
+    /// clock it saw it at.
+    ///
+    /// # Errors
+    ///
+    /// As [`KvState::view`].
+    pub fn view_by(&self, at: Version, moment: Deadline) -> Result<View<'_, M>, Unreadable> {
         self.readable(at)?;
-        Ok(View::new(self, self.clock.at_version(at)))
+        Ok(View::new(self, self.clock.at_version_by(at, moment)))
     }
 
     /// The last moment nothing can still commit at here, on the clock the
@@ -1919,8 +1930,18 @@ impl<'a, M: Keys> View<'a, M> {
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a + use<'a, M> {
         let span = window.span();
         let start = Bound::Included(span.start());
-        self.walk(window.order(), start, span.end().bound())
-            .take(usize::try_from(window.most()).unwrap_or(usize::MAX))
+        let mut entries = self.walk(window.order(), start, span.end().bound());
+        let mut left = window.limit();
+        std::iter::from_fn(move || {
+            if left.is_reached() {
+                return None;
+            }
+            let entry = entries.next()?;
+            if let Ok((key, value)) = &entry {
+                left = left.after(key, value);
+            }
+            Some(entry)
+        })
     }
 
     /// The entries as [`View::range`] reads them, in `order`.

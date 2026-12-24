@@ -119,11 +119,12 @@ impl Clock {
         }
     }
 
-    /// What a read at `version` sees.
-    pub(super) fn at_version(&self, version: Version) -> Seen<'_> {
+    /// What a read at `version` sees, at `moment` or at the version's own if
+    /// that is later.
+    pub(super) fn at_version_by(&self, version: Version, moment: Deadline) -> Seen<'_> {
         Seen {
             at: version,
-            moment: self.at(version),
+            moment: moment.max(self.at(version)),
             late: &[],
         }
     }

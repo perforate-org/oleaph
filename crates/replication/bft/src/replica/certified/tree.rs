@@ -13,13 +13,13 @@ use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
     FieldedState, Gathered, History, KvStateOn, Medium, Message, MessageId, OutcallId, PagedError,
-    Span, TxnId, Version, Versions,
+    TxnId, Version, Versions, Window,
 };
 
 use super::{
-    Outline, Proof, Roots, Shown, Shows, Summary, clock_span, import_label, key_label, marked,
-    message_content, moment_content, moment_label, page_label, sent_label, span_labels,
-    standing_content, taken_label, txn_label, versions_content,
+    Outline, Proof, Reading, Roots, Shown, Shows, Summary, clock_span, cut, import_label,
+    key_label, marked, message_content, moment_content, moment_label, page_label, sent_label,
+    standing_content, taken_label, txn_label, versions_content, window_labels,
 };
 use crate::order::IngressId;
 use crate::replica::imports::{ImportId, Imports};
@@ -380,7 +380,7 @@ impl StateTree {
     /// [`StateTree::prove_keys`] against the tree of `height`, one of
     /// the last it kept, with what `kv`, now, says it held then: unless
     /// it no longer keeps that tree, or `kv` forgot what it held there.
-    /// It proves `span` at version `at`, or at the version of that height
+    /// It proves `window` at version `at`, or at the version of that height
     /// without one.
     ///
     /// # Errors
@@ -390,7 +390,7 @@ impl StateTree {
         &self,
         height: Height,
         kv: &FieldedState,
-        span: &Span,
+        window: &Window,
         at: Option<Version>,
     ) -> Result<Option<Proof>, PagedError> {
         let Some(kept) = self.kept(height) else {
@@ -401,7 +401,8 @@ impl StateTree {
         if at > then {
             return Ok(None);
         }
-        let (start, end) = span_labels(span);
+        let cut = cut(kv, &kept.summary, window, at)?;
+        let (start, end) = window_labels(window, cut.as_deref());
         let range = (
             start.as_ref().map(Vec::as_slice),
             end.as_ref().map(Vec::as_slice),
@@ -425,7 +426,10 @@ impl StateTree {
             roots: kept.roots(),
             shows: Shows::Leaves {
                 shown,
-                clock: Some((from, clock)),
+                reading: Some(Reading {
+                    clock: (from, clock),
+                    cut,
+                }),
             },
         }))
     }
@@ -504,7 +508,10 @@ impl StateTree {
         Ok(shown.map(|shown| Proof {
             summary: kept.summary.clone(),
             roots: kept.roots(),
-            shows: Shows::Leaves { shown, clock: None },
+            shows: Shows::Leaves {
+                shown,
+                reading: None,
+            },
         }))
     }
 
@@ -691,8 +698,9 @@ impl StateTree {
         }
     }
 
-    /// A proof of what `kv` holds in `span`, or of `key` alone, at
-    /// version `at`: with the moment `at` was made at.
+    /// A proof of what `kv` holds at version `at` of what `window` asks
+    /// for: with the moment `at` was made at, and no key past the one the
+    /// window is full with.
     ///
     /// # Errors
     ///
@@ -701,10 +709,11 @@ impl StateTree {
         &self,
         summary: Summary,
         kv: &FieldedState,
-        span: &Span,
+        window: &Window,
         at: Version,
     ) -> Result<Proof, PagedError> {
-        let (start, end) = span_labels(span);
+        let cut = cut(kv, &summary, window, at)?;
+        let (start, end) = window_labels(window, cut.as_deref());
         let content = |label: &[u8]| {
             let versions = versions_of(kv, label)?;
             Ok(versions.map(|versions| versions_content(&versions)))
@@ -724,7 +733,10 @@ impl StateTree {
             roots: self.roots(),
             shows: Shows::Leaves {
                 shown: self.show(kv, range, content)?,
-                clock: Some((from, moments)),
+                reading: Some(Reading {
+                    clock: (from, moments),
+                    cut,
+                }),
             },
         })
     }
@@ -779,7 +791,10 @@ impl StateTree {
         Ok(Proof {
             summary,
             roots: self.roots(),
-            shows: Shows::Leaves { shown, clock: None },
+            shows: Shows::Leaves {
+                shown,
+                reading: None,
+            },
         })
     }
 

@@ -38,6 +38,8 @@ interface keys {
   /// with their values, in order. The range lies within one declared
   /// prefix's keys.
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// The last `limit` keys of those `entries` lists, the last one first.
+  entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
 /// The keys outside an app's space a call of it declares, named as they
@@ -67,6 +69,8 @@ interface shared {
   /// with their values, in order. The range lies within one declared
   /// prefix's keys.
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// The last `limit` keys of those `entries` lists, the last one first.
+  entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
 }
 
 /// The namespace's graph: nodes, and labeled edges between them, under the

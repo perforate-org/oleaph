@@ -130,6 +130,21 @@ fn entries_list_a_prefixs_keys_in_order() {
 }
 
 #[test]
+fn entries_back_list_the_last_of_a_prefixs_keys_first() {
+    let mut state = KvState::default();
+    let _written = apply(&mut state, 1, call("entries", &["k"], &[]));
+    let _beside = apply(&mut state, 2, call("entries", &["l"], &[]));
+    let mut listed =
+        |at, wrote: &[&str]| apply(&mut state, at, call("entries-back", &["k"], wrote));
+    assert_eq!(listed(3, &[]), called(3, b"kcckbb"));
+    assert_eq!(
+        listed(4, &["d"]),
+        called(4, b"kddkcc"),
+        "its own writes too"
+    );
+}
+
+#[test]
 fn a_call_that_declares_the_empty_prefix_reaches_every_key() {
     assert_eq!(run("entries", &[""], &[]), called(1, b"aabb"));
     assert_eq!(run("stray", &[""], &[]), called(1, b""), "nothing stray");

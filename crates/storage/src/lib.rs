@@ -115,4 +115,4 @@ pub use state::{
     Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};
-pub use window::Window;
+pub use window::{Limit, Window};

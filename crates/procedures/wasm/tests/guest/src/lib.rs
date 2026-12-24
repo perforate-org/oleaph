@@ -178,6 +178,23 @@ impl Procedures for Guest {
                         .collect())
                 })())
             }
+            // Lists the last two keys under the prefix, once it wrote each of its
+            // arguments there.
+            "entries-back" => {
+                let wrote = call.args().to_vec();
+                let mut update = call.update();
+                replied((|| {
+                    for rest in &wrote {
+                        update.put(&raw(), &at(rest), rest)?;
+                    }
+                    let listed = update.range_back(&raw(), &(Bound::Included(at(b"")), past(&prefix)), 2)?;
+                    Ok(listed
+                        .into_iter()
+                        .flat_map(|(key, value)| [key.into_bytes(), value])
+                        .flatten()
+                        .collect())
+                })())
+            }
             // Writes, then fails: none of its writes apply.
             "write-then-fail" => {
                 call.update().put(&raw(), &at(b""), &b"lost".to_vec())?;

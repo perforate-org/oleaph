@@ -1,6 +1,6 @@
 /** A cluster joined, and typed reads and writes of its namespaces. */
 
-import type { Bounds, IntegerLayout, TypedMap } from "@oleaph/data";
+import type { IntegerLayout, RangeOptions, TypedMap } from "@oleaph/data";
 import { setTimeout as pause } from "node:timers/promises";
 
 import * as native from "../native/binding.cjs";
@@ -11,6 +11,7 @@ import { type Reader, Writer } from "./frame.ts";
 import { Graph } from "./graph.ts";
 import { putQuery, type QueryResult, readResult } from "./query.ts";
 import type { QueryParameter } from "./query/value.ts";
+import { encodeWindow } from "./window.ts";
 
 /** How to join a cluster. */
 export type ConnectOptions = {
@@ -148,24 +149,24 @@ export class Namespace {
   }
 
   /**
-   * The entries of `map` within `bounds`, in key order:
+   * The entries of `map` that `options` ask for, in key order:
    *
    * ```ts
    * await db.range(scores, { prefix: ["alice"] });
    * await db.range(scores, { gte: ["alice", 1], lt: ["alice", 10] });
+   * await db.range(scores, { prefix: ["alice"], reverse: true, limit: 10 }); // the last ten
    * ```
    *
    * They are read at one version of the shard that holds them: one round
    * trip, and one more to each further shard they lie on. For more entries
    * than fit in memory, see {@link Namespace.scan}.
    */
-  async range<K, V>(map: TypedMap<K, V>, bounds: Bounds<K> = {}): Promise<Array<[K, V]>> {
-    const span = map.span(bounds);
-    if (span === undefined) {
+  async range<K, V>(map: TypedMap<K, V>, options: RangeOptions<K> = {}): Promise<Array<[K, V]>> {
+    const asked = encodeWindow(map, options);
+    if (asked === undefined) {
       return [];
     }
-    const { start, end } = span;
-    return [...typed(map, await this.#read((id) => this.#native.range(id, start, end)))];
+    return [...typed(map, await this.#read((id) => this.#native.range(id, asked)))];
   }
 
   /**
@@ -174,12 +175,14 @@ export class Namespace {
    * Each page is read at a version of its own, so a write meanwhile may show
    * in a later page.
    */
-  async *scan<K, V>(map: TypedMap<K, V>, bounds: Bounds<K> = {}): AsyncGenerator<[K, V], void> {
-    const span = map.span(bounds);
-    let next = span?.start;
+  async *scan<K, V>(
+    map: TypedMap<K, V>,
+    options: RangeOptions<K> = {},
+  ): AsyncGenerator<[K, V], void> {
+    let next = encodeWindow(map, options);
     while (next !== undefined) {
-      const start = next;
-      const page = await this.#read((id) => this.#native.page(id, start, span?.end));
+      const asked = next;
+      const page = await this.#read((id) => this.#native.page(id, asked));
       next = page.held();
       yield* typed(map, page);
     }

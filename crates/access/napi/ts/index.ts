@@ -11,7 +11,7 @@
  */
 
 export { DecodeError, defineMap, fixed, NodeId, TypedMap, wholeMap } from "@oleaph/data";
-export type { Bounds, DataType, Fixed, KeyPartType, KeyType, ValueType } from "@oleaph/data";
+export type { Bounds, DataType, Fixed, KeyPartType, KeyType, RangeOptions, ValueType } from "@oleaph/data";
 export { Batch, type SumLimits } from "./batch.ts";
 export { clientKey, Cluster, connect, Namespace, type ConnectOptions } from "./client.ts";
 export { OleaphError, type ErrorCode } from "./error.ts";

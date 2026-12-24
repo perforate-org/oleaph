@@ -350,7 +350,10 @@ fn a_map_shows_as_its_entries() {
     let model = BTreeMap::from([(b"a".to_vec(), 1_u32)]);
     assert_eq!(format!("{map:?}"), format!("{model:?}"));
     let range = map.range(Unbounded, Excluded(&b"b"[..]));
-    assert_eq!(format!("{range:?}"), "Range { order: Ascending, last: Excluded([98]), .. }");
+    assert_eq!(
+        format!("{range:?}"),
+        "Range { order: Ascending, last: Excluded([98]), .. }"
+    );
 }
 
 /// Checks the shape of `map`: its root is a leaf or has two children or

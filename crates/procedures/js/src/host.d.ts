@@ -12,6 +12,11 @@ declare module "oleaph:db/keys@0.1.0" {
     end: Uint8Array | undefined,
     limit: number,
   ): Array<[Uint8Array, Uint8Array]>;
+  export function entriesBack(
+    start: Uint8Array,
+    end: Uint8Array | undefined,
+    limit: number,
+  ): Array<[Uint8Array, Uint8Array]>;
 }
 
 declare module "oleaph:db/shared@0.1.0" {
@@ -20,6 +25,11 @@ declare module "oleaph:db/shared@0.1.0" {
   export function take(key: Uint8Array): Uint8Array | undefined;
   export function add(key: Uint8Array, by: bigint): bigint;
   export function entries(
+    start: Uint8Array,
+    end: Uint8Array | undefined,
+    limit: number,
+  ): Array<[Uint8Array, Uint8Array]>;
+  export function entriesBack(
     start: Uint8Array,
     end: Uint8Array | undefined,
     limit: number,

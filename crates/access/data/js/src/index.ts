@@ -8,7 +8,7 @@ export * as fixed from "./fixed.ts";
 export * as t from "./type.ts";
 export type { Fixed, Kind } from "./fixed.ts";
 export type { DataType, KeyPartType, KeyType, ValueType } from "./type.ts";
-export { defineMap, TypedMap, wholeMap, type Bounds, type Span } from "./map.ts";
+export { defineMap, TypedMap, readLimit, wholeMap, type Bounds, type RangeOptions, type Span } from "./map.ts";
 export { DecodeError } from "./decode-error.ts";
 export { whole } from "./integer.ts";
 export { NodeId } from "./node.ts";
