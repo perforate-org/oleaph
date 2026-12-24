@@ -1,7 +1,7 @@
 /** A cluster joined, and typed reads and writes of its namespaces. */
 
 import type { IntegerLayout, QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
-import { putQuery, type Reader, readResult, Writer } from "@oleaph/data/wire";
+import { asks, type Reader, Writer } from "@oleaph/data/wire";
 import { setTimeout as pause } from "node:timers/promises";
 
 import * as native from "../native/binding.cjs";
@@ -124,8 +124,8 @@ export class Namespace {
    * values it finds as `"query-failed"`.
    */
   async gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): Promise<QueryResult> {
-    const { frame } = putQuery(query, parameters);
-    return readResult(await this.#read((id) => this.#native.gql(id, frame)));
+    const { frame, read } = asks.gql(query, parameters);
+    return read(await this.#read((id) => this.#native.query(id, frame)));
   }
 
   /** The value `key` of `map` holds, or `undefined` if it holds none. */

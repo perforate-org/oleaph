@@ -1,7 +1,6 @@
 """The layout of keys and values, against the bytes Rust and TypeScript lay.
 
-`crates/access/data/tests/layout.json` and `crates/disk/graph/tests/layout.json`
-give them.
+`crates/access/data/tests/layout.json` gives them.
 """
 
 import json
@@ -10,11 +9,10 @@ from typing import Any
 
 import pytest
 
-from oleaph import DecodeError, Map, fixed, t
+from oleaph import DecodeError, Map, t
 
 CRATES = Path(__file__).parents[3]
 LAYOUT = json.loads((CRATES / "access/data/tests/layout.json").read_text("utf-8"))
-FIXED = json.loads((CRATES / "disk/graph/tests/layout.json").read_text("utf-8"))
 
 
 def named(kind: str) -> t.DataType[Any]:
@@ -77,34 +75,12 @@ def test_what_is_no_key_is_malformed(entry: dict[str, Any]) -> None:
         part.decode(bytes.fromhex(entry["hex"]))
 
 
-@pytest.mark.parametrize("entry", FIXED["values"])
-def test_fixed_values_lie_as_a_graph_keeps_them(entry: dict[str, Any]) -> None:
-    name, value = entry["type"], entry["value"]
-    kind: fixed.Fixed[Any]
-    held: Any
-    if name.startswith("raw"):
-        kind, held = fixed.bytes(int(name[3:])), bytes.fromhex(value)
-    elif name == "bool":
-        kind, held = fixed.bool, value == "true"
-    else:
-        kind = getattr(fixed, name)
-        held = float(value) if name.startswith("f") else int(value)
-    assert kind.encode(held).hex() == entry["edge"]
-    assert kind.encode_sorted(held).hex() == entry["node"]
-    assert kind.decode(bytes.fromhex(entry["edge"])) == held
-    assert kind.decode_sorted(bytes.fromhex(entry["node"])) == held
-
-
 def test_what_a_type_cannot_hold_is_refused() -> None:
     for wide in (-1, 256):
         with pytest.raises(OverflowError):
             t.u8.key.encode(wide)
         with pytest.raises(OverflowError, match="is not from 0 to 255"):
             t.u8.value.encode(wide)
-        with pytest.raises(OverflowError):
-            fixed.u8.encode(wide)
-    with pytest.raises(ValueError, match="2 bytes are not 3"):
-        fixed.bytes(3).encode(b"ab")
     with pytest.raises(ValueError, match="shorter"):
         t.tuple(t.u8, t.u8).key.encode((1,))  # pyright: ignore[reportArgumentType]
     with pytest.raises(ValueError, match="JSON"):
@@ -115,7 +91,7 @@ def test_what_is_no_value_does_not_read() -> None:
     for spelled in (b" 1", b"+1", b"01", b"1_0", b"", b"-0", b"%d" % (1 << 63)):
         with pytest.raises(DecodeError):
             t.i64.value.decode(spelled)
-    for kind in (t.text.value, t.bool.value, fixed.bool, t.json.value):
+    for kind in (t.text.value, t.bool.value, t.json.value):
         with pytest.raises(DecodeError):
             kind.decode(b"\xff")
     for said in (b"{", b"NaN"):

@@ -12,9 +12,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 BYTE = Struct("<B")
-SHORT = Struct("<H")
 UNSIGNED = Struct("<I")
 LONG = Struct("<q")
+NODE = Struct("<Q")
 
 _NONE = 0
 """What says that no value follows."""
@@ -62,10 +62,6 @@ class Reader:
     def text(self) -> str:
         """Text after its length."""
         return self.bytes().decode()
-
-    def yes(self) -> bool:
-        """Whether what was asked for was done."""
-        return self.one(BYTE) == 1
 
     def held(self) -> "bytes | None":
         """Bytes, or nothing."""

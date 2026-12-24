@@ -32,8 +32,13 @@ export type Node = {
   readonly properties: { readonly [name: string]: QueryValue };
 };
 
-/** An edge: the name of its label, and the nodes it leads from and to. */
-export type Edge = { readonly label: string; readonly from: NodeId; readonly to: NodeId };
+/** An edge: the name of its label, the nodes it leads from and to, and its properties. */
+export type Edge = {
+  readonly label: string;
+  readonly from: NodeId;
+  readonly to: NodeId;
+  readonly properties: { readonly [name: string]: QueryValue };
+};
 
 /** A path: its nodes in order, and the edges between them. */
 export type Path = { readonly nodes: readonly Node[]; readonly edges: readonly Edge[] };
@@ -141,15 +146,19 @@ export const nodeId: data.KeyPartType<NodeId> & ColumnType<NodeId> = {
   read: (value) => number.read(value) as NodeId,
 };
 
+/** Properties, by their names. */
+const properties = type("a record", (value) => (isRecord(value) ? value : undefined));
+
 /** A node. */
-export const node: ColumnType<Node> = record({
-  id: nodeId,
-  labels: list(text),
-  properties: type("a record", (value) => (isRecord(value) ? value : undefined)),
-});
+export const node: ColumnType<Node> = record({ id: nodeId, labels: list(text), properties });
 
 /** An edge. */
-export const edge: ColumnType<Edge> = record({ label: text, from: nodeId, to: nodeId });
+export const edge: ColumnType<Edge> = record({
+  label: text,
+  from: nodeId,
+  to: nodeId,
+  properties,
+});
 
 /** A path. */
 export const path: ColumnType<Path> = record({ nodes: list(node), edges: list(edge) });

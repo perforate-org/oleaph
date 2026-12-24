@@ -4,17 +4,15 @@ use std::future::Future;
 use std::sync::Arc;
 
 use oleaph_client::Direct;
-use oleaph_graph::{Answer as GraphAnswer, Applied, Found};
-use oleaph_query::{Catalogs, Queries};
+use oleaph_query::{Queries, Statement};
 use oleaph_sdk::{Raw, Watched};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Deadline, KeyValue, Window};
 
 use crate::failure::Failure;
 use crate::frame::{self, Answer, Writes};
-use crate::graph;
 use crate::link::{Joined, Link};
-use crate::query::{self, Query};
+use crate::query;
 
 /// About how many bytes of keys and values a page holds.
 const PAGE: u64 = 1 << 20;
@@ -103,58 +101,16 @@ impl Namespace {
         })
     }
 
-    /// What the graph read of the frame `read` finds, as a frame.
-    pub fn read_graph(&self, read: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let read = graph::read(read);
-        self.answer(move |here, joined| async move {
-            let direct = Direct::new(joined.client());
-            let found = direct.read_graph(here, read?).await??;
-            Ok(Some(graph::findings([found])?))
-        })
-    }
-
-    /// What the graph change of the frame `change` did, as a frame.
-    pub fn change_graph(&self, change: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let change = graph::change(change);
-        self.answer(move |here, joined| async move {
-            let direct = Direct::new(joined.client());
-            let answer = direct.change_graph(here, change?).await?;
-            Ok(Some(graph::applied(answer)?))
-        })
-    }
-
-    /// Adds the node the frame `node` asks for: its number, as a change
-    /// answers it.
-    pub fn add_node(&self, node: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let node = graph::newcomer(node);
-        self.answer(move |here, joined| async move {
-            let (labels, near) = node?;
-            let direct = Direct::new(joined.client());
-            let added = direct.add_vertex(here, &labels, &near).await??;
-            let answer = GraphAnswer::Applied(Applied::Added(added));
-            Ok(Some(graph::applied(answer)?))
-        })
-    }
-
-    /// What the query of the frame `asked` answers, as a frame.
-    pub fn gql(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let asked = Query::read(asked);
+    /// What the statement of the frame `asked` comes to, as a frame.
+    pub fn query(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+        let asked = Statement::decode(asked);
         self.answer(move |here, joined| async move {
             let asked = asked?;
             let queries = Queries::knowing(joined.client(), joined.known());
-            let answer = queries.gql(here, asked.text(), asked.parameters()).await?;
-            Ok(Some(query::answer(&answer)?))
-        })
-    }
-
-    /// Calls the label of the frame `named` what it says.
-    pub fn name_label(&self, named: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let named = query::naming(named);
-        self.answer(move |here, joined| async move {
-            let (number, named) = named?;
-            let catalogs = Catalogs::new(joined.client());
-            let _names = catalogs.call(here, number, &named).await?;
-            Ok(None)
+            let answer = asked.answered(async |text, parameters| {
+                Ok::<_, Failure>(queries.gql(here, text, parameters).await?)
+            });
+            Ok(Some(query::answer(&answer.await?)?))
         })
     }
 
@@ -216,27 +172,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// What each graph read of the frame `reads` finds, in their order, as
-    /// a frame.
-    pub fn read(&self, reads: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let (moment, reads) = (self.moment, graph::reads(reads));
+    /// What the statement of the frame `asked` finds, as a frame. One that
+    /// changes the graph fails.
+    pub fn query(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+        let (moment, asked) = (self.moment, Statement::decode(asked));
         self.namespace.answer(move |here, joined| async move {
-            let snapshot = oleaph_client::Snapshot::at(joined.client(), here, moment);
-            let found = snapshot.read(&reads?).await?;
-            let found: Vec<_> = found.into_iter().collect::<Result<_, _>>()?;
-            Ok(Some(graph::findings(found)?))
-        })
-    }
-
-    /// The nodes the walk of the frame `walk` comes to, as a frame.
-    pub fn follow(&self, walk: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let (moment, walk) = (self.moment, graph::walk(walk));
-        self.namespace.answer(move |here, joined| async move {
-            let (steps, starts) = walk?;
-            let snapshot = oleaph_client::Snapshot::at(joined.client(), here, moment);
-            let reached = snapshot.follow(starts, &steps).await??;
-            let found = Found::Neighbors(reached.into_iter().collect());
-            Ok(Some(graph::findings([found])?))
+            let asked = asked?;
+            let queries = Queries::knowing(joined.client(), joined.known());
+            let answer = asked.answered(async |text, parameters| {
+                Ok::<_, Failure>(queries.read_at((here, moment), text, parameters).await?)
+            });
+            Ok(Some(query::answer(&answer.await?)?))
         })
     }
 }
