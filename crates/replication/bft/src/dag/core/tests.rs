@@ -560,7 +560,7 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
     let mut first = Core::new(config(1));
     let made = first.handle(Event::Start).made()[0].clone();
     let domain = vouchers().domain();
-    let unsigned = Block::sign(&key(3), domain, made.header().clone(), made.cited().clone());
+    let unsigned = Block::sign(&key(3), domain, *made.header(), made.cited().clone());
     let refused = member.handle(Event::Received(Box::new(unsigned)));
     assert!(
         matches!(refused.unfit(), Some(super::Unfit::Unsound(_))),

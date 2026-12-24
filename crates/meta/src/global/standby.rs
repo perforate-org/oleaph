@@ -20,9 +20,11 @@ use oleaph_storage::{Command, FieldedState, KvState, Span, Sure as _, Version, W
 use super::enrolment::Pledge;
 use super::registry::{Refusal, Registry, pledging_spans, shard_key, standby_spans};
 
-/// The registry's keys that say whom to seat in a member's place: every
-/// shard's standing, every node, where each listens and the key it votes
-/// with next, and the requirements, which also say when a shard splits.
+/// The registry's keys that say whom to seat in a member's place.
+///
+/// They are every shard's standing, every node, where each listens and the
+/// key it votes with next, and the requirements, which also say when a shard
+/// splits.
 #[derive(Debug, Clone)]
 pub struct Standby {
     kv: FieldedState,

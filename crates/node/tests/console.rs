@@ -1031,6 +1031,20 @@ fn principal_of(dir: &Path) -> String {
     printed_key(dir, &["--caller"])
 }
 
+/// What a node that keeps its files in `dir` says as it will not start by
+/// `charter`.
+fn refused(charter: &Path, dir: &Path) -> String {
+    let output = Command::new(OLEAPH)
+        .args(["run", "--id", "1", "--listen", "127.0.0.1:0", "--bft"])
+        .arg(charter)
+        .arg("--dir")
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "fails");
+    String::from_utf8(output.stderr).unwrap()
+}
+
 #[test]
 fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1044,15 +1058,7 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     // A charter that seats the node under keys not its own.
     let swapped = format!("member 1 127.0.0.1:1 {vote} {transport} alice\n");
     std::fs::write(&charter, format!("shard 40\n{swapped}")).unwrap();
-    let output = Command::new(OLEAPH)
-        .args(["run", "--id", "1", "--listen", "127.0.0.1:0", "--bft"])
-        .arg(&charter)
-        .arg("--dir")
-        .arg(other.path())
-        .output()
-        .unwrap();
-    assert!(!output.status.success(), "fails");
-    let stderr = String::from_utf8(output.stderr).unwrap();
+    let stderr = refused(&charter, other.path());
     assert!(
         stderr.contains("another transport key"),
         "explains: {stderr}"
@@ -1062,16 +1068,8 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     let enrolment = enrolment_key_of(dir.path());
     let another = format!("member 1 127.0.0.1:1 {transport} {enrolment} alice\n");
     std::fs::write(&charter, format!("shard 40\n{another}")).unwrap();
-    let output = Command::new(OLEAPH)
-        .args(["run", "--id", "1", "--listen", "127.0.0.1:0", "--bft"])
-        .arg(&charter)
-        .arg("--dir")
-        .arg(dir.path())
-        .output()
-        .unwrap();
-    assert!(!output.status.success(), "fails");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("--vote"), "explains: {stderr}");
+    let mute = refused(&charter, dir.path());
+    assert!(mute.contains("--vote"), "explains: {mute}");
 
     // A committee of one runs, and runs again from its journal.
     let seat = alone(dir.path(), 40, "127.0.0.1:1");
@@ -1407,6 +1405,20 @@ fn follow(console: &mut Console, dir: &Path) {
     );
 }
 
+/// Checks that the node `console` runs, a member of the ledger, does not
+/// endorse `charter`, which seats it there under another key, as the
+/// registration `file`.
+fn vouches_for_no_other(console: &mut Console, file: &str, charter: &str) {
+    std::fs::write(file, charter).unwrap();
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: the first committee of s40 is another, or its members vote with other keys",
+        "not the charter it runs by"
+    );
+    // As a member of the registry, it still vouches.
+    let _vouch = console.read(1);
+}
+
 #[test]
 fn the_registry_records_the_shards_its_committee_vouches_for() {
     let dir = tempfile::tempdir().unwrap();
@@ -1450,13 +1462,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
         "unsigned"
     );
     let other = charter.replace(&vote, &enrolment_key_of(dir.path()));
-    std::fs::write(file, other).unwrap();
-    assert_eq!(
-        console.ask(&format!("vouch {file}"), 1),
-        "error: the first committee of s40 is another, or its members vote with other keys",
-        "not the charter it runs by"
-    );
-    let _vouch = console.read(1);
+    vouches_for_no_other(&mut console, file, &other);
     std::fs::write(file, &charter).unwrap();
     let vouched = console.ask(&format!("vouch {file}"), 2);
     let lines: Vec<&str> = vouched.lines().collect();

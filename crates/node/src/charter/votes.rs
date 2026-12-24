@@ -15,8 +15,8 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
+use crate::args::seating::Seating;
 use oleaph_bft::Domain;
 use oleaph_bft::dag::Keyring;
 use oleaph_crypto::{KeyPurpose, NodeSecret, Signature, SigningKey, VerifyingKey};
@@ -26,39 +26,6 @@ use oleaph_shard::ShardId;
 
 /// Where a node keeps the keys it votes with, in its directory.
 const VOTES: &str = "votes";
-
-/// The file of the key it votes with where it is seated next.
-const STANDBY: &str = "standby";
-
-/// A seat a node is to vote in with a key it drew already.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Seating {
-    /// In the first committee of a shard a charter is to name.
-    Charter(ShardId),
-    /// In whichever committee seats it in a member's place next.
-    Standby,
-}
-
-/// A word that names no seat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("expected a shard's id, or `standby`")]
-#[non_exhaustive]
-pub struct NoSeating;
-
-impl FromStr for Seating {
-    type Err = NoSeating;
-
-    fn from_str(word: &str) -> Result<Self, NoSeating> {
-        match word {
-            STANDBY => Ok(Self::Standby),
-            id => id
-                .parse()
-                .map(|id| Self::Charter(ShardId::new(id)))
-                .map_err(|_| NoSeating),
-        }
-    }
-}
 
 /// The keys a node votes with, on its disk.
 #[derive(Debug, Clone)]
@@ -98,9 +65,9 @@ impl Votes {
     pub fn next(&self, seating: Seating) -> io::Result<VerifyingKey> {
         let mut ring = match seating {
             Seating::Charter(shard) => self.of(shard)?,
-            Seating::Standby => self.ring(STANDBY)?,
+            Seating::Standby => self.ring(Seating::STANDBY)?,
         };
-        ring.next().map(|key| key.verifying_key())
+        ring.upcoming().map(|key| key.verifying_key())
     }
 
     /// The keys in the file `name`.
@@ -113,7 +80,7 @@ impl Votes {
     /// The files that may hold a key drawn for a shard before it had an
     /// id: the standby key's, and those beside each shard's.
     fn spares(&self) -> io::Result<Vec<PathBuf>> {
-        let mut spares = vec![self.dir.join(STANDBY)];
+        let mut spares = vec![self.dir.join(Seating::STANDBY)];
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(spares),
@@ -203,15 +170,7 @@ mod tests {
     use oleaph_bft::Epoch;
     use oleaph_shard::{Epoch as SpanEpoch, ShardId};
 
-    use super::{NoSeating, Seating, Votes};
-
-    #[test]
-    fn a_seating_is_a_shard_s_or_standby() {
-        let shard = Seating::Charter(ShardId::new(40));
-        assert_eq!("40".parse(), Ok(shard), "a shard's");
-        assert_eq!("standby".parse(), Ok(Seating::Standby), "standby");
-        assert_eq!("other".parse::<Seating>(), Err(NoSeating), "neither");
-    }
+    use super::{Seating, Votes};
 
     #[test]
     fn a_key_is_the_same_until_the_node_is_seated() {
@@ -224,7 +183,7 @@ mod tests {
             let mut ring = votes.of(shard).unwrap();
             assert!(ring.fits(Epoch::FIRST, &key).unwrap(), "{seating:?}");
             let seated = ring.enter(Epoch::FIRST, Some(&key)).unwrap();
-            assert_eq!(seated.map(|key| key.verifying_key()), Some(key.clone()));
+            assert_eq!(seated.map(|seat| seat.verifying_key()), Some(key.clone()));
             drop(ring);
             assert_ne!(votes.next(seating).unwrap(), key, "another: {seating:?}");
         }

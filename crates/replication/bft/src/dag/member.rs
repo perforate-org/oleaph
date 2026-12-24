@@ -66,7 +66,7 @@ pub use self::consents::Consent;
 use self::consents::Consents;
 use self::eras::{Eras, Tracks};
 pub use self::eras::{OWN_TURNS, Track};
-pub use self::keyring::Keyring;
+pub use self::keyring::{Keyring, Voter};
 pub use self::replica::{Host, Replica, Txn};
 
 mod attesting;
@@ -311,13 +311,11 @@ pub struct Member {
 }
 
 impl Member {
-    /// The member of `config` that keeps what it writes down in `dir`,
+    /// The member `voter`, which keeps what it writes down in `dir`,
     /// which it creates when there is none, with `ledger`, the state
     /// before the first height or one the member's node kept: it starts
     /// again with the blocks it wrote down, and with the state it kept
-    /// at its last checkpoint. It votes with the key of `keyring` that the
-    /// committee of its epoch knows it by, whatever that of `config` is.
-    /// It asks again for what does not come within `beat`.
+    /// at its last checkpoint. It asks again for what does not come within `beat`.
     ///
     /// # Errors
     ///
@@ -326,13 +324,12 @@ impl Member {
     pub fn open(
         dir: impl Into<PathBuf>,
         options: Options,
-        config: Config,
-        mut keyring: Keyring,
+        voter: Voter,
         ledger: Ledger,
         beat: Duration,
     ) -> oleaph_wal::Result<Self> {
         let dir = dir.into();
-        let founded = config.vouchers().domain();
+        let founded = voter.domain();
         let mut depot = Depot::open(dir.join(STATES))?;
         let (ledger, consents) = match depot.newest()? {
             Some(stored) => {
@@ -349,17 +346,7 @@ impl Member {
         let due = (ledger.height() > Height::ZERO)
             .then(|| Event::Applied(Attested::new(said, Applied::NONE)));
         // The epoch it sat in when it stopped is the one it sits in.
-        let config = match kept.handover() {
-            Some(handover) => {
-                let key = keyring.enter(handover.epoch(), handover.key(config.node()))?;
-                handover.seat(config, key)
-            }
-            None => {
-                let known = config.vouchers().committee().key(config.node());
-                let key = keyring.enter(config.epoch(), known)?;
-                config.voting(key)
-            }
-        };
+        let (config, keyring) = voter.enter(kept.handover())?;
         let vouchers = config.vouchers().clone();
         let left = |handover: &Handover| !handover.seats(config.node());
         let retired = kept.handover().filter(|handover| left(handover));
@@ -457,6 +444,12 @@ impl Member {
     #[must_use]
     pub const fn height(&self) -> Height {
         self.ledger.height()
+    }
+
+    /// The last moment that nothing its ledger is yet to run is of: every
+    /// height is later than the one before, if by less than a moment.
+    pub(super) const fn closed(&self) -> Deadline {
+        moment(self.ledger.now()).before()
     }
 
     /// The ledger it is at, as its blocks say it: the height, and the
@@ -678,7 +671,7 @@ impl Member {
     /// block, so no command given to it runs. No committee holds a
     /// member that retired.
     #[must_use]
-    pub fn seated(&self) -> bool {
+    pub const fn seated(&self) -> bool {
         self.config.key().is_some()
     }
 

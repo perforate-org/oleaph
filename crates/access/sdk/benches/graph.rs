@@ -4,8 +4,12 @@
 //!
 //! ```sh
 //! cargo bench -p oleaph-sdk --bench graph -- <client dir> <id>=<addr>,<key> \
-//!     [nodes=20000] [degree=10] [seconds=5] [clients=1,16,64] [only=AddLink,TwoHops]
+//!     [nodes=20000] [degree=10] [seconds=5] [clients=1,16,64] [only=AddLink,TwoHops] \
+//!     [charter=<file> namespace=<name>]
 //! ```
+//!
+//! `charter` and `namespace` measure a graph in a Byzantine fault tolerant
+//! namespace, which goes by its charter, and not in the default one.
 //!
 //! `only` leaves the mix out. A cluster splits a shard that is busy or large
 //! on its own, which changes what is measured part way: have its nodes run
@@ -36,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use oleaph_client::Client;
-use oleaph_join::{Entry, peer};
+use oleaph_join::{Entry, peer, resolve};
 use oleaph_net::{Quic, Wall};
 use oleaph_sdk::{Direction, EdgeLabel, Error, Graph, NodeId, NodeLabel, Property, Step};
 use oleaph_shard::NamespaceId;
@@ -138,6 +142,7 @@ impl Dice {
 /// The graph under load.
 struct Loaded {
     shards: Cluster,
+    namespace: NamespaceId,
     nodes: Vec<NodeId>,
     /// What tells one edge from the others between its ends.
     fresh: AtomicU64,
@@ -145,7 +150,7 @@ struct Loaded {
 
 impl Loaded {
     const fn graph(&self) -> Graph<'_, Cluster> {
-        Graph::new(&self.shards, NamespaceId::DEFAULT)
+        Graph::new(&self.shards, self.namespace)
     }
 
     /// A node, some asked for more than others: which, has nothing to do
@@ -294,9 +299,10 @@ impl Tally {
 }
 
 /// Adds `nodes` nodes, and `degree` edges to each on average.
-async fn load(shards: Cluster, nodes: u64, degree: u64) -> Arc<Loaded> {
+async fn load((shards, namespace): (Cluster, NamespaceId), nodes: u64, degree: u64) -> Arc<Loaded> {
     let mut loaded = Loaded {
         shards,
+        namespace,
         nodes: Vec::new(),
         fresh: AtomicU64::new(0),
     };
@@ -335,11 +341,14 @@ async fn load(shards: Cluster, nodes: u64, degree: u64) -> Arc<Loaded> {
     loaded
 }
 
-/// What the command line sets as `name=<number>`, or else `otherwise`.
+/// What the command line sets as `name=<what>`.
+fn set(name: &str) -> Option<String> {
+    std::env::args().find_map(|arg| Some(arg.strip_prefix(name)?.strip_prefix('=')?.to_owned()))
+}
+
+/// The numbers the command line sets as `name=<number>`, or else `otherwise`.
 fn setting(name: &str, otherwise: &str) -> Vec<u64> {
-    let set = std::env::args()
-        .find_map(|arg| Some(arg.strip_prefix(name)?.strip_prefix('=')?.to_owned()));
-    let set = set.unwrap_or_else(|| otherwise.to_owned());
+    let set = set(name).unwrap_or_else(|| otherwise.to_owned());
     set.split(',')
         .map(|number| number.parse().expect("a number"))
         .collect()
@@ -351,13 +360,19 @@ async fn main() {
     let (Some(dir), Some(at)) = (words.next(), words.next()) else {
         return println!("skipped: it needs a cluster, <client dir> <id>=<addr>,<key>");
     };
-    let entry = Entry::new(dir, vec![peer(&at).expect("a node")], Vec::new());
+    let charters = set("charter").into_iter().map(Into::into).collect();
+    let entry = Entry::new(dir, vec![peer(&at).expect("a node")], charters);
     let (_endpoint, client) = entry.join().await.expect("a cluster");
+    let namespace = match set("namespace") {
+        Some(name) => resolve(&client, &name.parse().expect("a name")).await,
+        None => Ok(NamespaceId::DEFAULT),
+    };
+    let namespace = namespace.expect("a namespace");
 
     let lasting = Duration::from_secs(setting("seconds", "5")[0]);
     let crowds = setting("clients", "1,16,64");
     let loaded = load(
-        client,
+        (client, namespace),
         setting("nodes", "20000")[0],
         setting("degree", "10")[0],
     )
@@ -367,7 +382,7 @@ async fn main() {
         "{:<16}{:>5}{:>12}{:>9}{:>9}{:>9}",
         "", "at once", "", "p50", "p99", "p99.9"
     );
-    let only = std::env::args().find_map(|arg| Some(arg.strip_prefix("only=")?.to_owned()));
+    let only = set("only");
     let measured = |op: Op| {
         let mut names = only.iter().flat_map(|names| names.split(','));
         only.is_none() || names.any(|name| name == format!("{op:?}"))

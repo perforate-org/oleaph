@@ -1144,15 +1144,7 @@ impl Replay {
                 machine.name
             );
         }
-        for (name, key) in model.pledge.iter().flatten() {
-            let id = machine(name).id;
-            let pledge = Registry::pledged(kv, NodeId::new(id)).unwrap();
-            assert_eq!(
-                pledge.map(|pledge| pledge.key().clone()),
-                (*key > 0).then(|| pledged(id, *key).verifying_key()),
-                "{context}: the key {name} votes with next"
-            );
-        }
+        self.compare_pledges(model);
         let requirements = Registry::requirements(kv).unwrap();
         assert_eq!(
             (
@@ -1182,6 +1174,21 @@ impl Replay {
                 Registry::span(kv, ShardId::new(s)).unwrap(),
                 model.spans.get(&s).map(|held| held.shard(s)),
                 "{context}: s{s}'s span"
+            );
+        }
+    }
+
+    /// Checks that s0's registry holds the keys nodes vote with next as
+    /// `model` does.
+    fn compare_pledges(&self, model: &Model) {
+        let (context, kv) = (self.context(), self.meta.kv());
+        for (name, key) in model.pledge.iter().flatten() {
+            let id = machine(name).id;
+            let pledge = Registry::pledged(kv, NodeId::new(id)).unwrap();
+            assert_eq!(
+                pledge.map(|pledge| pledge.key().clone()),
+                (*key > 0).then(|| pledged(id, *key).verifying_key()),
+                "{context}: the key {name} votes with next"
             );
         }
     }

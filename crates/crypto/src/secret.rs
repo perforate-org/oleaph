@@ -223,7 +223,13 @@ mod tests {
 
     #[test]
     fn a_vote_secret_is_what_was_drawn_and_stays_hidden() {
-        let drawn = |byte| VoteSecret::draw(|bytes| Ok::<_, ()>(*bytes = [byte; 32])).unwrap();
+        let drawn = |byte| {
+            VoteSecret::draw(|bytes| {
+                *bytes = [byte; 32];
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+        };
         let secret = drawn(7);
         assert_eq!(secret.as_bytes(), &[7; 32]);
         assert_eq!(secret.signing_key(), drawn(7).signing_key());

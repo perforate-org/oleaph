@@ -49,7 +49,7 @@ pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{
     Attesting, Consent, Done, Host, Keyring, Member, OWN_TURNS, Ran, Replica, Settling, Told,
-    Track, Txn,
+    Track, Txn, Voter,
 };
 pub use self::past::{Lineage, Passed, Replay, Rewind, Stretch, Trailed, Unfounded};
 pub use self::picture::{Inventory, Picture};

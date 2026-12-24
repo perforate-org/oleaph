@@ -172,12 +172,13 @@ use oleaph_storage::{End, Keeping, Medium, Span};
 use crate::args::archival::{Archival, Place, Told};
 use crate::args::installation::Installation;
 use crate::args::moment::Moment;
-use crate::charter::votes::Seating;
+use crate::args::seating::Seating;
 
 pub mod archival;
 mod http;
 pub mod installation;
 pub mod moment;
+pub mod seating;
 
 pub use http::Http;
 

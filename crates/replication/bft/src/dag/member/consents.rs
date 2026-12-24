@@ -133,7 +133,7 @@ pub(super) fn renewal(
     };
     let domain = config.vouchers().domain();
     let next = match tenure {
-        Tenure::Next => keyring.next()?,
+        Tenure::Next => keyring.upcoming()?,
         Tenure::Heir(span) => keyring.heir(span)?,
     };
     let next = NextKey::sign(now, domain, config.node(), (tenure, &next));
@@ -201,10 +201,8 @@ impl Consent<'_> {
             let now = committee.key(*member);
             now.is_some() && named != now && named != self.annals.next(*member, tenure)
         };
-        match next.members().find(unposted) {
-            Some(member) => Err(Rejection::Unposted(member)),
-            None => Ok(()),
-        }
+        let unposted = next.members().find(unposted);
+        unposted.map_or(Ok(()), |member| Err(Rejection::Unposted(member)))
     }
 
     /// Whether the heights hold the member's own key for `tenure`.

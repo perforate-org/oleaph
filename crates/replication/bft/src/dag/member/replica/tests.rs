@@ -16,7 +16,9 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::SigningKey;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command as Write, End, KvState, NamespaceId, Span, Version, WriteBatch};
+use oleaph_storage::{
+    Command as Write, Deadline, End, KvState, NamespaceId, Span, Version, WriteBatch,
+};
 use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -28,7 +30,7 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Tenure,
     Vouchers,
 };
-use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round};
+use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round, Voter};
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, key, key_in, keyring, peers, shard, vouchers,
 };
@@ -140,8 +142,8 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
     let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
     let config = shape(config);
     let ledger = kept(Ledger::new(ShardState::default()));
-    let keys = keyring(dir.path(), node);
-    let member = Member::open(dir.path(), Options::default(), config, keys, ledger, BEAT);
+    let voter = Voter::new(config, keyring(dir.path(), node));
+    let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
     let member = member.unwrap();
     let bus = Bus {
         node: NodeId::new(node),
@@ -397,6 +399,91 @@ fn watched(watch: &mut Pin<Box<dyn Future<Output = Lookup> + '_>>) -> Option<Loo
         Poll::Ready(lookup) => Some(lookup),
         Poll::Pending => None,
     }
+}
+
+/// How far `pledging` came, polled once.
+fn pledged(
+    pledging: &mut Pin<Box<dyn Future<Output = Result<Deadline>> + '_>>,
+) -> Option<Deadline> {
+    let mut context = Context::from_waker(noop_waker_ref());
+    match pledging.as_mut().poll(&mut context) {
+        Poll::Ready(closed) => Some(closed.unwrap()),
+        Poll::Pending => None,
+    }
+}
+
+#[test]
+fn a_replica_pledges_once_its_ledger_is_past_the_moment() {
+    let cluster = Cluster::new();
+    let to = |millis: u64| {
+        cluster
+            .net
+            .clock
+            .store(millis.saturating_mul(1_000_000), Ordering::Relaxed);
+    };
+    let (replica, moment) = (cluster.replica(1), Deadline::new(5));
+    to(5);
+    let mut pledging: Pin<Box<dyn Future<Output = _>>> = Box::pin(replica.pledge(moment));
+    assert_eq!(pledged(&mut pledging), None, "no height is past it");
+    to(6);
+    let closed = cluster.finish(pledging).unwrap();
+    assert!(closed >= moment, "{closed:?}");
+    let height = replica.height();
+    assert!(height.get() > 0, "the committee made heights for it alone");
+    let mut again: Pin<Box<dyn Future<Output = _>>> = Box::pin(replica.pledge(moment));
+    assert_eq!(pledged(&mut again), Some(closed), "at once");
+    drop(again);
+    cluster.carry();
+    let rested = replica.height();
+    to(60);
+    cluster.carry();
+    assert_eq!(replica.height(), rested, "no more once nobody waits");
+    // What commits from now on commits past it.
+    cluster.run(2, put(1, "a", b"1"));
+    let state = replica.inner.lock();
+    let committed = state.member.read(|state| state.kv().now());
+    drop(state);
+    assert!(committed > closed, "{committed:?} is past {closed:?}");
+}
+
+#[test]
+fn a_replica_waits_for_no_moment_further_ahead_than_clocks_differ() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    let clock = &cluster.net.clock;
+    clock.store(5_000_000, Ordering::Relaxed);
+    let first = |millis: u64| {
+        let mut pledging: Pin<Box<dyn Future<Output = _>>> =
+            Box::pin(replica.pledge(Deadline::new(millis)));
+        pledged(&mut pledging)
+    };
+    let start = Deadline::new(0);
+    assert_eq!(first(2_006), Some(start), "too far to wait for");
+    assert_eq!(cluster.net.flights.lock().len(), 0, "it does nothing");
+    assert_eq!(first(2_005), None, "as far as clocks differ");
+}
+
+#[test]
+fn a_replica_moves_the_clock_on_only_up_to_the_moment_awaited() {
+    let cluster = Cluster::new();
+    let mut inner = cluster.replica(1).inner.lock();
+    let closed = inner.member.closed();
+    inner.awaited = Some(closed.next());
+    assert!(inner.lags(), "a moment past where it is");
+    inner.awaited = Some(closed);
+    assert!(!inner.lags(), "it came as far as asked");
+    assert_eq!(inner.awaited, None, "nobody waits any more");
+    drop(inner);
+}
+
+#[test]
+fn a_replica_that_makes_no_blocks_pledges_no_further_than_it_is() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    replica.inner.lock().halt();
+    let mut pledging: Pin<Box<dyn Future<Output = _>>> =
+        Box::pin(replica.pledge(Deadline::new(0).next()));
+    assert_eq!(pledged(&mut pledging), Some(Deadline::new(0)));
 }
 
 #[test]
@@ -1827,8 +1914,8 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     let alone = Vouchers::new(Committee::new(members).unwrap(), Domain::new([1; 32]));
     let config = Config::new(one, key(1), alone, Epoch::FIRST);
     let ledger = Ledger::new(ShardState::default());
-    let keys = keyring(dir.path(), 1);
-    let member = Member::open(dir.path(), Options::default(), config, keys, ledger, BEAT).unwrap();
+    let voter = Voter::new(config, keyring(dir.path(), 1));
+    let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT).unwrap();
     let bus = Bus {
         node: one,
         key: caller(),

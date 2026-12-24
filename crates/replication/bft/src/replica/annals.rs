@@ -668,10 +668,10 @@ mod tests {
         keys.encode(&mut twice).unwrap();
         let count = twice.len() - keys.next.values().map(length).sum::<usize>() - 4;
         let (head, one) = (&twice[..count], keys.next.values().next().unwrap());
-        let mut twice = [head, 2_u32.to_le_bytes().as_slice()].concat();
-        one.encode(&mut twice).unwrap();
-        one.encode(&mut twice).unwrap();
-        let read = Annals::decode(&mut Reader::new(&twice));
+        let mut doubled = [head, 2_u32.to_le_bytes().as_slice()].concat();
+        one.encode(&mut doubled).unwrap();
+        one.encode(&mut doubled).unwrap();
+        let read = Annals::decode(&mut Reader::new(&doubled));
         assert_eq!(read, Err(DecodeError::Invalid), "out of order");
 
         // Node 2's endorsement written before node 1's.

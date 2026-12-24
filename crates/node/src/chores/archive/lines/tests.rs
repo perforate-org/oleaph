@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_bft::dag::{Cadence, Config, Member, Unfounded};
+use oleaph_bft::dag::{Cadence, Config, Member, Unfounded, Voter};
 use oleaph_bft::{Change, ChangeCertificate, Epoch, Height, Interval, Ledger, Tenure, Time};
 use oleaph_charter::Charter;
 use oleaph_consensus::{NodeId, Replicated as _};
@@ -24,11 +24,12 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use super::{Lines, lasting, ticked};
+use crate::args::seating::Seating;
 use crate::charter::Committees;
 use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
 use crate::charter::lineage::Adoption;
-use crate::charter::votes::{Seating, Votes};
+use crate::charter::votes::Votes;
 
 const SHARD: ShardId = ShardId::new(40);
 const KEPT: Duration = Duration::from_secs(7 * 86_400);
@@ -72,8 +73,7 @@ impl Alone {
         let member = Member::open(
             home,
             options,
-            config,
-            keyring,
+            Voter::new(config, keyring),
             founded(&charter),
             pace.rank(),
         )

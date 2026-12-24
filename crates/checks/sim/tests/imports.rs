@@ -367,13 +367,14 @@ async fn split_ahead(
 /// shard at `at`, for 30 seconds at most.
 async fn endorsed(committee: &Committee, at: &[u8]) {
     let asked = async || {
-        let divisions = committee.divisions().await.unwrap();
-        divisions.len() == committee.members().len()
-            && divisions.iter().all(|division| {
-                division
-                    .as_ref()
-                    .is_some_and(|division| division.at() == at)
-            })
+        committee.divisions().await.is_ok_and(|divisions| {
+            divisions.len() == committee.members().len()
+                && divisions.iter().all(|division| {
+                    division
+                        .as_ref()
+                        .is_some_and(|division| division.at() == at)
+                })
+        })
     };
     for _ in 0..30 {
         if asked().await {

@@ -202,7 +202,7 @@ impl Node {
         let members = committee
             .members()
             .filter(|member| *member != leaving)
-            .filter_map(|member| committee.key(member).map(|key| (member, key.clone())))
+            .filter_map(|member| Some((member, committee.key(member)?.clone())))
             .chain(std::iter::once((self.id, key)))
             .collect();
         Committee::new(members).ok()
@@ -361,15 +361,17 @@ impl PledgeCertificate {
         Self { pledge, by_node }
     }
 
-    /// The pledge.
-    #[must_use]
-    pub const fn pledge(&self) -> &Pledge {
-        &self.pledge
+    /// The node that made it.
+    pub(super) const fn node(&self) -> NodeId {
+        self.pledge.node()
     }
 
-    /// Whether `node`, as the registry records it, signed it in `domain`.
-    pub(super) fn consented(&self, node: &Node, domain: Domain) -> bool {
-        node.signed(&self.pledge.statement(domain), &self.by_node)
+    /// The pledge, if `node`, as the registry records it, signed it in
+    /// `domain`.
+    pub(super) fn verified(&self, node: &Node, domain: Domain) -> Option<&Pledge> {
+        let statement = self.pledge.statement(domain);
+        node.signed(&statement, &self.by_node)
+            .then_some(&self.pledge)
     }
 
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {

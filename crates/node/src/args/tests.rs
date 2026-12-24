@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::Installation;
-use crate::charter::votes::Seating;
+use crate::args::seating::Seating;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Waiting};
@@ -773,6 +773,10 @@ fn bad_lines_say_what_is_wrong() {
     ] {
         assert_eq!(parse(args(line)), Err(error), "{line:?}");
     }
+}
+
+#[test]
+fn a_line_names_the_key_to_show() {
     assert_eq!(
         parse(args("key n1")),
         Ok(Invocation::Key("n1".into(), KeyPurpose::Transport)),

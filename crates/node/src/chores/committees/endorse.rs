@@ -14,7 +14,7 @@
 //! it.
 //!
 //! The members go on under other keys in the epoch after, which each posts
-//! through the blocks first ([`renewed`]).
+//! through the blocks first.
 //!
 //! Every member that decided alike and read the same version of the
 //! registry endorses the same change. One that read another version may
@@ -148,21 +148,22 @@ pub async fn replace(
 }
 
 /// `change` with the members that stay under the keys they posted for the
-/// epoch after, once enough did for a member to endorse it: a member that
-/// sees another post its key posts its own, and those that stopped post
-/// none.
+/// epoch after, once enough did for a member to endorse it.
+///
+/// A member that sees another post its key posts its own, and those that
+/// stopped post none.
 ///
 /// # Errors
 ///
 /// When this node's replica cannot post its key.
-pub async fn renewed(
+async fn renewed(
     replica: &BftReplica,
     change: &Change,
 ) -> Result<Option<Change>, oleaph_consensus::Error> {
     replica.renew(Tenure::Next).await?;
     let committee = replica.vouchers().committee().clone();
     let renewed = replica.renewed(change);
-    Ok(renewed.filter(|change| change.renews(&committee, replica.epoch()).is_ok()))
+    Ok(renewed.filter(|next| next.renews(&committee, replica.epoch()).is_ok()))
 }
 
 /// Has this node's replica of `shard` endorse a split of the shard, and

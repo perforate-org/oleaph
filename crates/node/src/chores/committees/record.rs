@@ -36,7 +36,7 @@ use crate::client;
 /// changes.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum Unrecorded {
+pub(super) enum Unrecorded {
     /// The node keeps no replica of the registry.
     #[error("no replica of {0} here")]
     NoReplica(ShardId),
@@ -71,7 +71,7 @@ pub enum Unrecorded {
 /// # Errors
 ///
 /// [`Unrecorded`]; what it recorded before stays recorded.
-pub async fn record(
+pub(super) async fn record(
     store: &Store,
     committees: &Committees,
     quic: &Quic,
@@ -126,7 +126,7 @@ pub async fn record(
 /// # Errors
 ///
 /// [`Unrecorded`]; what it recorded before stays recorded.
-pub async fn reshape(
+pub(super) async fn reshape(
     store: &Store,
     committees: &Committees,
     quic: &Quic,

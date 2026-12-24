@@ -472,21 +472,9 @@ pub async fn execute(
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => add(store, id, &peer).await,
-        Command::Promote(id) => {
-            let mut outcomes = Vec::new();
-            for replica in held(store) {
-                outcomes.push((replica.shard_id(), replica.promote(id).await));
-            }
-            everywhere(outcomes)
-        }
+        Command::Promote(id) => promote(store, id).await,
         Command::Lead(shard, to) => lead(store, shard, to).await,
-        Command::Remove(id) => {
-            let mut outcomes = Vec::new();
-            for replica in held(store) {
-                outcomes.push((replica.shard_id(), replica.remove(id).await));
-            }
-            everywhere(outcomes)
-        }
+        Command::Remove(id) => remove(store, id).await,
         Command::Committees => each_committee(committees, |shard, replica| {
             format!("{shard} {}{}", replica.epoch(), members(&replica.members()))
         }),
@@ -527,6 +515,24 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Makes `id` a voter of every shard this node holds.
+async fn promote(store: &Store, id: NodeId) -> String {
+    let mut outcomes = Vec::new();
+    for replica in held(store) {
+        outcomes.push((replica.shard_id(), replica.promote(id).await));
+    }
+    everywhere(outcomes)
+}
+
+/// Removes `id` from every shard this node holds.
+async fn remove(store: &Store, id: NodeId) -> String {
+    let mut outcomes = Vec::new();
+    for replica in held(store) {
+        outcomes.push((replica.shard_id(), replica.remove(id).await));
+    }
+    everywhere(outcomes)
 }
 
 /// Adds `id`, reached as `peer`, as a learner of every shard this node
@@ -1794,6 +1800,24 @@ mod tests {
             ),
             ("promote 4", Some(Command::Promote(NodeId::new(4)))),
             ("remove 2", Some(Command::Remove(NodeId::new(2)))),
+            ("moves", Some(Command::Region(Region::Moves))),
+            ("flush 3", Some(Command::Region(Region::Flush(3)))),
+            ("stop 3", Some(Command::Region(Region::Stop(3)))),
+            ("quit", Some(Command::Quit)),
+            ("backup b", Some(Command::Backup("b".into()))),
+            ("backup", None),
+            ("put k", None),
+            ("promote four", None),
+            ("add 4 nowhere key", None),
+            ("", None),
+        ] {
+            assert_eq!(Command::parse(line), command, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn lines_on_committees_parse_into_commands() {
+        for (line, command) in [
             ("committees", Some(Command::Committees)),
             (
                 "renew 40",
@@ -1814,16 +1838,6 @@ mod tests {
                 Some(Command::List(oleaph_shard::ShardId::new(40))),
             ),
             ("list x", None),
-            ("moves", Some(Command::Region(Region::Moves))),
-            ("flush 3", Some(Command::Region(Region::Flush(3)))),
-            ("stop 3", Some(Command::Region(Region::Stop(3)))),
-            ("quit", Some(Command::Quit)),
-            ("backup b", Some(Command::Backup("b".into()))),
-            ("backup", None),
-            ("put k", None),
-            ("promote four", None),
-            ("add 4 nowhere key", None),
-            ("", None),
         ] {
             assert_eq!(Command::parse(line), command, "{line:?}");
         }

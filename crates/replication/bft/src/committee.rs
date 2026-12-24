@@ -765,10 +765,10 @@ impl Division {
             one.members().find(|member| other.key(*member).is_none())
         };
         let stranger = lacks(committee, &self.heirs).or_else(|| lacks(&self.heirs, committee));
-        match stranger {
-            Some(stranger) => Err(Rejection::Stranger(stranger)),
-            None => committee.renewed(&self.heirs),
-        }
+        stranger.map_or_else(
+            || committee.renewed(&self.heirs),
+            |stranger| Err(Rejection::Stranger(stranger)),
+        )
     }
 
     /// The shard it splits.

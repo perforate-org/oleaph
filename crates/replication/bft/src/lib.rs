@@ -55,8 +55,8 @@ pub use dag::{Attesting, Presence};
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
-    Admit, Annals, Certified, Claim, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline, Proof,
-    Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
+    Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,
+    Proof, Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
 pub use replica::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Peers, Setting, Terms,
@@ -129,7 +129,7 @@ mod fixture {
     /// The key `node` votes with in `epoch`. Nodes 1 to 4 sit in the first
     /// already, any other from the second on: with the first it drew.
     pub(crate) fn key_in(epoch: u64, node: u64) -> SigningKey {
-        let drawn = epoch - u64::from(node > 4 && epoch > 0);
+        let drawn = epoch.saturating_sub(u64::from(node > 4));
         SigningKey::from_seed(Algorithm::MlDsa65Ed25519, secret(node, drawn))
     }
 
@@ -147,18 +147,18 @@ mod fixture {
     /// has it: with the one for the epoch after there from the start.
     pub(crate) fn keyring(dir: &Path, node: u64) -> Keyring {
         let count = dir.join("drawn");
-        let first = !count.exists();
+        let new = !count.exists();
         let source = move |bytes: &mut [u8; 32]| {
             let drawn = std::fs::read(&count).map_or(0, |count| count.len());
             *bytes = secret(node, u64::try_from(drawn).unwrap());
-            std::fs::write(&count, vec![0; drawn + 1])
+            std::fs::write(&count, vec![0; drawn.saturating_add(1)])
         };
         let mut keyring = Keyring::open(&dir.join("votes"), source).unwrap();
-        if first {
-            let first = keyring.next().unwrap().verifying_key();
+        if new {
+            let first = keyring.upcoming().unwrap().verifying_key();
             if node <= 4 {
                 let _seated = keyring.enter(Epoch::FIRST, Some(&first)).unwrap();
-                let _next = keyring.next().unwrap();
+                let _next = keyring.upcoming().unwrap();
             }
         }
         keyring
@@ -288,7 +288,7 @@ mod fixture {
         .unwrap();
         let endorsements: Vec<_> = (1..=3)
             .map(|node| {
-                let now = key_in(epoch - 1, node);
+                let now = key_in(epoch.saturating_sub(1), node);
                 Endorsement::sign(&now, domain, NodeId::new(node), &change)
             })
             .collect();
@@ -304,7 +304,7 @@ mod fixture {
         signers: &[u64],
     ) -> Succession {
         let change = change_in(domain, epoch, members).change().clone();
-        let now = |node: &u64| key_in(epoch - 1, *node);
+        let now = |node: &u64| key_in(epoch.saturating_sub(1), *node);
         let keys: Vec<_> = signers.iter().map(now).collect();
         let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
         Succession::sign(change, domain, signers)

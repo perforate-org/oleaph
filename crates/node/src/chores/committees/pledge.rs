@@ -17,14 +17,15 @@ use oleaph_shard::ShardId;
 
 use super::endorse::read;
 use super::record;
+use crate::args::seating::Seating;
 use crate::charter::Committees;
-use crate::charter::votes::{Credentials, Seating};
+use crate::charter::votes::Credentials;
 use crate::client;
 
 /// Why a registry does not hold the key a node votes with next.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum Unpledged {
+pub(super) enum Unpledged {
     /// The key could not be drawn or kept.
     #[error(transparent)]
     Unkept(#[from] std::io::Error),
@@ -43,27 +44,30 @@ pub enum Unpledged {
 }
 
 /// Has each registry that a shard of `committees` follows, or keeps, hold
-/// the key the node of `credentials` votes with where it is seated next,
-/// if the registry records the node: what came of each it asked.
+/// the key the node of `credentials` votes with where it is seated next.
 ///
-/// It asks the members of a registry that it is not a member of through
+/// A registry that does not record the node is left alone. Returns what
+/// came of each. It asks the members of a registry that it is not a member of through
 /// `quic`, as `store` knows them.
-pub async fn pledge(
+pub(super) async fn pledge(
     store: &Store,
     committees: &Committees,
     quic: &Quic,
     credentials: &Credentials,
 ) -> BTreeMap<ShardId, Result<(), Unpledged>> {
+    // Any shard that follows a registry knows its members.
+    let registries: BTreeMap<_, _> = committees
+        .iter()
+        .map(|(shard, replica)| {
+            let terms = replica.terms();
+            let following = terms.following();
+            (following.map_or(*shard, |(registry, _)| registry), replica)
+        })
+        .collect();
     let mut asked = BTreeMap::new();
-    for (shard, replica) in committees {
-        let registry = replica
-            .terms()
-            .following()
-            .map_or(*shard, |(registry, _version)| registry);
-        if !asked.contains_key(&registry) {
-            let pledged = to(store, committees, quic, credentials, (replica, registry));
-            let _first = asked.insert(registry, pledged.await);
-        }
+    for (registry, replica) in registries {
+        let pledged = to(store, committees, quic, credentials, (replica, registry));
+        drop(asked.insert(registry, pledged.await));
     }
     asked
 }

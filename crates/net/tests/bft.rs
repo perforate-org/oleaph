@@ -11,7 +11,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::dag::{Config, Keyring, Member};
+use oleaph_bft::dag::{Config, Keyring, Member, Voter};
 use oleaph_bft::{
     Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Epoch, Granted,
     Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Setting, SignedIngress, Tenure,
@@ -157,11 +157,11 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
     let mut next = 0;
     let mut keyring = Keyring::open(&home.join("votes"), move |bytes| {
         *bytes = drawn(id, next);
-        next += 1;
+        next = next.wrapping_add(1);
         Ok(())
     })
     .unwrap();
-    assert_eq!(keyring.next().unwrap(), vote(id), "the first it draws");
+    assert_eq!(keyring.upcoming().unwrap(), vote(id), "the first it draws");
     let vouchers = Vouchers::new(committee, domain);
     let config = Config::follower(node, vouchers.clone(), Epoch::FIRST);
     // The shard follows itself as its registry, so that it splits as
@@ -175,7 +175,14 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         .listed(Arc::new(Itself));
     let options = oleaph_wal::Options::default();
     let bft = home.join("bft");
-    let member = Member::open(bft, options, config, keyring, ledger, PACE.rank()).unwrap();
+    let member = Member::open(
+        bft,
+        options,
+        Voter::new(config, keyring),
+        ledger,
+        PACE.rank(),
+    )
+    .unwrap();
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
     let replica = Wiring::new(endpoint.transport(), SHARD, caller, Tidings::new(births))

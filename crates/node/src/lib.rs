@@ -41,12 +41,13 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use crate::args::seating::Seating;
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Lineage};
-use crate::charter::votes::{Credentials, Seating, Votes};
+use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
-use crate::chores::committees::{convey, endorse, follow, pledge, record};
+use crate::chores::committees::{self, follow};
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
@@ -401,7 +402,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut records = tokio::time::interval(report::EVERY);
     let mut follows = tokio::time::interval(follow::EVERY);
     let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
-    let mut replaces = tokio::time::interval(endorse::EVERY);
+    let mut replaces = tokio::time::interval(committees::endorse::EVERY);
     let mut reaps = tokio::time::interval(reap::EVERY);
     let mut sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
@@ -516,7 +517,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = replaces.tick() => {
-                endorse_all(&store, &replicas, &quic, &credentials).await;
+                committees::attend(&store, &replicas.all(), &quic, &credentials).await;
                 awaited.ran(Chore::Endorse, &mut out).await?;
                 continue;
             }
@@ -843,27 +844,6 @@ async fn follow_all(
         missed.extend(lineage::missed(store, &committees, quic, *shard, me).await);
     }
     missed
-}
-
-/// Has each BFT shard's committee endorse what it should: members to
-/// replace, splits, and the changes, splits and handovers its registry
-/// records; and has each registry hold the key the node, which is
-/// `credentials`', votes with where it is seated next.
-async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic, credentials: &Credentials) {
-    let committees = replicas.all();
-    for shard in committees.keys() {
-        // A member left unreplaced is looked at on the next round.
-        drop(endorse::replace(store, &committees, quic, *shard).await);
-        // A shard left too large is looked at on the next round.
-        drop(endorse::divide(store, &committees, quic, *shard).await);
-        // A registry records the changes it misses on the next round.
-        drop(record::record(store, &committees, quic, *shard).await);
-        // And the splits and handovers its shards' committees endorsed.
-        drop(record::reshape(store, &committees, quic, *shard).await);
-        convey::keep_up(&committees, *shard).await;
-    }
-    // A pledge a registry did not take is made again on the next round.
-    drop(pledge::pledge(store, &committees, quic, credentials).await);
 }
 
 /// Tells on stderr why a replica of a shard a split made did not start,

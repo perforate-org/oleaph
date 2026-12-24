@@ -11,7 +11,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_bft::dag::{Cadence, Config, Keyring, Member};
+use oleaph_bft::dag::{Cadence, Config, Member, Voter};
 use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
 use oleaph_charter::{Charter, CharterError, Problem};
 use oleaph_crypto::{Signature, Trust};
@@ -125,7 +125,10 @@ impl Seat {
             .led_by_all()
             .paced(Cadence::default());
         let ledger = founding::ledger(&charter, self.founding)?.keeping_in(keys_in);
-        let member = trailing(open_member(dir, config, keyring, ledger, pace)?, self.trail);
+        let member = trailing(
+            open_member(dir, Voter::new(config, keyring), ledger, pace)?,
+            self.trail,
+        );
         let wiring = Wiring::new(quic, shard, kin.credentials.caller().clone(), tidings)?;
         Ok((wiring.start(member, peers, pace), kin))
     }
@@ -244,7 +247,7 @@ impl Kin {
             .keeping_in(self.keys_in)
             .listed(Arc::new(Listings::new()));
         let ledger = founding::named(ledger, self.name.as_ref());
-        let member = open_member(dir, config, keyring, ledger, self.pace)?;
+        let member = open_member(dir, Voter::new(config, keyring), ledger, self.pace)?;
         let member = trailing(member, self.trail);
         let (quic, tidings) = (self.quic.clone(), self.tidings.clone());
         let wiring = Wiring::new(quic, shard, self.credentials.caller().clone(), tidings)?;
@@ -252,25 +255,17 @@ impl Kin {
     }
 }
 
-/// Opens the member of `config` that votes with the keys of `keyring`,
-/// keeps its blocks and the states of `ledger` in `dir`, and asks again for what does not come within
-/// `pace`. A member writes the states of checkpoints behind what it
+/// Opens the member `voter`, which keeps its blocks and the states of
+/// `ledger` in `dir`, and asks again for what does not come within `pace`. A member writes the states of checkpoints behind what it
 /// applies, so that it never stops to; one that ran before goes on from
 /// what it kept, and tells its node again of the shards the heights it
 /// applies anew split off.
-fn open_member(
-    dir: &Path,
-    config: Config,
-    keyring: Keyring,
-    ledger: Ledger,
-    pace: Pace,
-) -> oleaph_wal::Result<Member> {
+fn open_member(dir: &Path, voter: Voter, ledger: Ledger, pace: Pace) -> oleaph_wal::Result<Member> {
     // @ael-label bft-journal-checksummed
     Member::open(
         dir,
         oleaph_wal::Options::default(),
-        config,
-        keyring,
+        voter,
         ledger,
         pace.rank(),
     )

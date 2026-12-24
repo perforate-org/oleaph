@@ -9,7 +9,7 @@ use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
 use tempfile::TempDir;
 
-use super::{Attesting, BLOCKS, Done, Handover, Member, Settling, Told};
+use super::{Attesting, BLOCKS, Done, Handover, Member, Settling, Told, Voter};
 use crate::checkpoint::Part;
 use crate::checkpoint::{Height, Interval};
 use crate::committee::Domain;
@@ -72,8 +72,8 @@ struct Table {
 fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -> Member {
     let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
     let config = shape(config);
-    let keys = keyring(dir.path(), node);
-    let member = Member::open(dir.path(), Options::default(), config, keys, ledger, BEAT);
+    let voter = Voter::new(config, keyring(dir.path(), node));
+    let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
     member.unwrap().trailing(TRAIL)
 }
 

@@ -16,12 +16,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Config, Host, Keyring, Member, Message, Round};
+use oleaph_bft::dag::{Config, Host, Keyring, Member, Message, Round, Voter};
 use oleaph_bft::{
     Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
     Ledger, Nonce, Pace, Parted, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
 };
-use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
+use oleaph_client::{
+    Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft, patience,
+};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::global::Standing;
@@ -141,7 +143,7 @@ impl Committee {
         let mut keys = BTreeMap::new();
         for id in &ids {
             let mut keyring = keyring(&home(*id), *id)?;
-            drop(keys.insert(*id, keyring.next()?.verifying_key()));
+            drop(keys.insert(*id, keyring.upcoming()?.verifying_key()));
             drop(keyrings.insert(*id, keyring));
         }
         let committee = oleaph_bft::Committee::new(keys).map_err(|_unfit| SimError::Uncharted)?;
@@ -158,7 +160,7 @@ impl Committee {
             };
             let replica = start(
                 &home(id),
-                (config, keyring),
+                (id, Voter::new(config, keyring)),
                 &shard,
                 &peers,
                 Wire {
@@ -364,7 +366,7 @@ impl Committee {
         self.network.echo(CLIENT, id, move || async move {
             let _lost: Reply = answer_bft(&echoed, again).await;
         });
-        let reply = answer_bft(replica, call).await;
+        let reply = in_time(replica, call).await;
         Ok(match lie {
             Some(Lie::Values) => self.misread(reply),
             Some(Lie::Results) => self.misreport(reply),
@@ -409,6 +411,7 @@ impl Committee {
                     .map(|(key, value)| (key, forge(value)))
                     .collect(),
             ),
+            Reply::AsOf(seen) => Reply::AsOf(seen.into_iter().map(misseen).collect()),
             Reply::Begun { shard, at } => {
                 let at = if self.rng.lock().chance(500) {
                     Version::new(at.get().saturating_add(1_000))
@@ -468,6 +471,17 @@ impl Committee {
     }
 }
 
+/// What `replica` answers `call`, in the time a node gives it: a member that
+/// waits for what is asked of says so before its client gives up on it.
+async fn in_time(replica: &SimReplica, call: Call) -> Reply {
+    let Some((within, late)) = patience(&call) else {
+        return answer_bft(replica, call).await;
+    };
+    SimRuntime::timeout(within, answer_bft(replica, call))
+        .await
+        .unwrap_or(late)
+}
+
 /// `bytes` with one bit of one byte, which `rng` picks, flipped: a proof
 /// or a committee that no member signed.
 fn tamper(rng: &mut Rng, mut bytes: Vec<u8>) -> Vec<u8> {
@@ -484,6 +498,15 @@ fn tamper(rng: &mut Rng, mut bytes: Vec<u8>) -> Vec<u8> {
 fn forge(mut value: Vec<u8>) -> Vec<u8> {
     value.extend_from_slice(&[u8::MAX; 8]);
     value
+}
+
+/// `sight`, with the value it shows, if it shows one, turned into another.
+fn misseen(sight: Sight) -> Sight {
+    if let Sight::Value(value) = sight {
+        Sight::Value(Some(forge(value.unwrap_or_default())))
+    } else {
+        sight
+    }
 }
 
 /// The client reaches each member across the network: a request or its
@@ -544,26 +567,27 @@ fn keyring(home: &Path, id: NodeId) -> io::Result<Keyring> {
     })
 }
 
-/// Starts the replica `config` names, which votes with the keys of
-/// `keyring`, journaling in `home`, on `wire`, and a task that has it ask again, beat by beat, while it lives.
+/// Starts the replica of `voter`, the member `node`, journaling in `home`,
+/// on `wire`, and a task that has it ask again, beat by beat, while it
+/// lives.
 fn start(
     home: &Path,
-    (config, keyring): (Config, Keyring),
+    (node, voter): (NodeId, Voter),
     shard: &Shard,
     peers: &BTreeMap<NodeId, Peer>,
     wire: Wire,
 ) -> Result<Arc<SimReplica>, SimError> {
     let state = ShardState::new(shard.clone(), KvState::default());
     // Where a member keeps its keys is its own choice, so they differ.
-    let keeping_in = if config.node().get().is_multiple_of(2) {
+    let keeping_in = if node.get().is_multiple_of(2) {
         KeysIn::Files(Slack::at_least(0))
     } else {
         KeysIn::Memory
     };
     let ledger = Ledger::new(state).keeping_in(keeping_in);
     let options = oleaph_wal::Options::default();
-    let member = Member::open(home.join("bft"), options, config, keyring, ledger, BEAT)
-        .map_err(io::Error::other)?;
+    let member =
+        Member::open(home.join("bft"), options, voter, ledger, BEAT).map_err(io::Error::other)?;
     let replica = Arc::new_cyclic(|replica| {
         let wire = Wire {
             replica: Weak::clone(replica),

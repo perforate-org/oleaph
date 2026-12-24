@@ -42,7 +42,7 @@
 //!   but signs which keys the node votes with. A committee seats only
 //!   recorded nodes, one of each operator, and one that takes a member's
 //!   place under a key it pledged to the registry, which it does by
-//!   itself ([`pledge`](crate::chores::committees::pledge)).
+//!   itself ([`attend`](crate::chores::committees::attend)).
 //! - **A shard**, `shard <id>` with the `member` lines of its committee,
 //!   as its [charter](oleaph_charter) or a [proposal](crate::charter::proposal)
 //!   names them, in its first epoch, which an `epoch 0` line may say. It
@@ -54,7 +54,7 @@
 //!   that Byzantine fault tolerant namespace, so that clients find it by
 //!   its name. The members of the registry record the committees after the
 //!   first by themselves, on the word of the shard's members that an epoch
-//!   ended ([`record`](crate::chores::committees::record)).
+//!   ended ([`attend`](crate::chores::committees::attend)).
 //! - **A namespace**, `namespace <id> <name> <operator>`: the operator
 //!   claims the crash fault tolerant namespace as its own with a
 //!   `signature`. The registry hands out each id and name once, to a

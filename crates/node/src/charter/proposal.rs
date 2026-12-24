@@ -169,9 +169,10 @@ impl Proposal {
     }
 }
 
-/// The proposal that hands the shard of `replica` on to the same members,
-/// under the keys they posted for the epoch after so far, and the others
-/// under those they vote with. Its `member` lines lack the operators, whom
+/// The proposal that hands the shard of `replica` on to the same members.
+///
+/// They go on under the keys they posted for the epoch after so far, and
+/// the others under those they vote with. Its `member` lines lack the operators, whom
 /// the shard does not know. `None` if two members would share a key.
 #[must_use]
 pub fn renewing(replica: &BftReplica) -> Option<String> {

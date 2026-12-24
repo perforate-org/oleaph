@@ -714,7 +714,7 @@ impl Registry {
             .map(|pledge| {
                 kv.get(&pledged_key(pledge.node(), pledge.key()))?
                     .map(|_ever| pledge.clone())
-                    .ok_or(Refusal::Unseated(pledge.node()))
+                    .ok_or_else(|| Refusal::Unseated(pledge.node()))
             })
             .collect()
     }
@@ -771,15 +771,14 @@ impl Registry {
         kv: &FieldedState,
         certificate: &PledgeCertificate,
     ) -> Result<WriteBatch, Refusal> {
-        let pledge = certificate.pledge();
-        let id = pledge.node();
+        let id = certificate.node();
         let node = Self::node(kv, id)?.ok_or(Refusal::Unrecorded(id))?;
+        let pledge = certificate
+            .verified(&node, self.meta(kv)?.domain())
+            .ok_or(Refusal::Unsigned(id))?;
         let ever = pledged_key(id, pledge.key());
         if kv.get(&ever)?.is_some() {
             return Err(Refusal::Pledged(id));
-        }
-        if !certificate.consented(&node, self.meta(kv)?.domain()) {
-            return Err(Refusal::Unsigned(id));
         }
         Ok(WriteBatch::new()
             .put(pledge_key(id), encoded(|out| pledge.encode(out)))
@@ -1367,10 +1366,10 @@ impl Registry {
             })?;
         let first = charter.first();
         let vouchers = Vouchers::first(shard, first);
-        let statement = charter.statement(vouchers.domain());
+        let declared = charter.statement(vouchers.domain());
         for node in fit(kv, vouchers.committee())? {
             let signature = certificate.by_members().of(node.id());
-            if !signature.is_some_and(|signature| node.signed(&statement, signature)) {
+            if !signature.is_some_and(|signature| node.signed(&declared, signature)) {
                 return Err(Refusal::Unseated(node.id()));
             }
         }
