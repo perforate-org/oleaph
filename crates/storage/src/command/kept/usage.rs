@@ -106,6 +106,14 @@ impl Usage {
         moved
     }
 
+    /// Counts the fuel that `other`, of another shard, counts here too. The
+    /// bytes count where their keys are.
+    pub(crate) fn join(&mut self, other: &Self) {
+        for (app, spent) in &other.0 {
+            self.burned(app, spent.fuel);
+        }
+    }
+
     /// What each app spent, in name order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&AppName, Spent)> {
         self.0.iter().map(|(app, spent)| (app, *spent))
@@ -200,6 +208,11 @@ mod tests {
             ],
             "the key's 10 bytes and the value's 1; nothing burned, nothing kept"
         );
+        let mut joined = usage.clone();
+        joined.join(&usage);
+        let both: Vec<Spent> = joined.iter().map(|(_, each)| each).collect();
+        let twice = [Spent::new(14, 0), Spent::new(0, 11)];
+        assert_eq!(both, twice, "bytes come with keys");
         let entry = |name: &str, fuel: u64, stored: u64| {
             let mut entry = Vec::new();
             name.parse::<crate::command::install::AppName>()

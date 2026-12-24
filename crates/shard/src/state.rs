@@ -738,6 +738,14 @@ impl<M: Keys> ShardStateOn<M> {
         }
     }
 
+    /// As [`KvStateOn::inherit`].
+    pub(crate) fn inherit(&mut self, giver: &Self)
+    where
+        M: Medium,
+    {
+        self.kv.inherit(&giver.kv);
+    }
+
     /// Splits the shard as `split` asks: this state keeps the left half
     /// and the right half comes back, at the same version, on `into`, which
     /// keeps no keys.

@@ -246,7 +246,7 @@ fn described(upload: Upload, now: SystemTime) -> Result<Entry, Refused> {
 }
 
 /// The key and description a begun upload's record holds.
-fn begun(record: &[u8]) -> Result<(ObjectKey, Entry), DecodeError> {
+pub(crate) fn begun(record: &[u8]) -> Result<(ObjectKey, Entry), DecodeError> {
     let mut reader = Reader::new(record);
     let key = std::str::from_utf8(reader.bytes()?)
         .map_err(|_| DecodeError::Invalid)?

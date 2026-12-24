@@ -9,7 +9,7 @@ use crate::checkpoint::{ChunkHash, Height, Milestone};
 use crate::dag::Certificate;
 use crate::dag::Inventory;
 use crate::rejection::{Fault, Rejection};
-use crate::replica::Ledger;
+use crate::replica::{Ledger, moment};
 use crate::view::{Epoch, Time};
 
 /// Why a record does not give the state it should.
@@ -81,6 +81,25 @@ impl Replay {
             ledger,
             lineage,
         }
+    }
+
+    /// The same, whose ledger remembers how it was at the moment `to`.
+    pub(super) fn watching(self, to: Time) -> Self {
+        Self {
+            ledger: self.ledger.watching(to),
+            ..self
+        }
+    }
+
+    /// Whether a change it holds is of after the moment `to`.
+    pub(super) fn is_past(&self, to: Time) -> bool {
+        self.ledger.kv().now() > moment(to)
+    }
+
+    /// The ledger before the first change it played that is of after the
+    /// moment it watches, if it played one.
+    pub(super) fn until(&self) -> Option<&Ledger> {
+        self.ledger.until()
     }
 
     /// Moves on to the state the shard kept at `height`, made of what

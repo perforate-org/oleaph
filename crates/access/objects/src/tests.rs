@@ -993,6 +993,14 @@ async fn marking_names_the_chunks_objects_and_going_uploads_lie_in() {
     );
     assert_eq!(parts(), 2, "the parts nothing reads are deleted");
     assert_eq!(marks.len(), 3, "{marks:?}");
+    let at = |bytes: &[u8]| {
+        let name = ChunkName::of(bytes.chunks(MOST_CHUNK).next().unwrap());
+        let found = marks.iter().find(|(marked, _)| *marked == name);
+        found.map(|(_, at)| String::from_utf8(at.to_vec()).unwrap())
+    };
+    for (bytes, key) in [(long, "long"), (body(1), "made"), (body(2), "going")] {
+        assert_eq!(at(&bytes), Some(format!("objects/notes/k/{key}")));
+    }
     assert!(!marks.is_empty());
     assert!(Marks::default().is_empty(), "no chunk named");
 }

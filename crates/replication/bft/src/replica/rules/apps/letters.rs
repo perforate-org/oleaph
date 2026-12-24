@@ -237,6 +237,12 @@ impl Letters {
         Self(BTreeMap::new())
     }
 
+    /// Keeps what the messages of `other` came to too.
+    pub(super) fn join(&mut self, other: &Self) {
+        let theirs = other.0.iter();
+        self.0.extend(theirs.map(|(id, came)| (*id, came.clone())));
+    }
+
     /// Forgets what the messages came to that is kept no longer at `now`,
     /// and tells which.
     pub(super) fn advance(&mut self, now: Deadline) -> Vec<MessageId> {

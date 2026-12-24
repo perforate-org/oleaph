@@ -10,6 +10,7 @@
 //! ```
 
 pub mod args;
+pub mod bodies;
 pub mod charter;
 pub mod chores;
 pub mod client;
@@ -34,6 +35,7 @@ use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
+use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -51,6 +53,9 @@ use crate::namespace::Uncreated;
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
 use oleaph_join::secret;
+
+/// The folder of a node's own where its BFT replicas keep theirs.
+const REPLICAS: &str = "bft";
 
 /// Why a node stopped.
 #[derive(Debug, thiserror::Error)]
@@ -386,9 +391,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .archive()
         .map(|kept| {
             let archive = kept.place().open()?;
+            let births = settings.dir().join(REPLICAS);
             let client = Arc::new(anchors.give(client(&store, &quic)));
             let bodies = archive::bodies::Bodies::new(chunks.depot(), client);
-            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept()).with(bodies))
+            Ok::<_, io::Error>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
         })
         .transpose()?;
     let mut reaping = reap::Reaping::default();
@@ -914,20 +920,21 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let mut kin = BTreeMap::new();
     let mut chartered = Vec::new();
     let mut kept = Vec::new();
+    let mut said = Vec::new();
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
-        let started = bft(path, settings, member.secret(), quic.clone(), &tidings)?;
-        let (shard, replica, family, namespace) = started;
-        let _taken = replicas.insert(shard, replica)?;
-        drop(kin.insert(shard, family));
-        chartered.extend(namespace);
+        let started = bft(path, settings, member.secret(), quic.clone(), &tidings).await?;
+        let _taken = replicas.insert(started.shard, started.replica)?;
+        drop(kin.insert(started.shard, started.kin));
+        chartered.extend(started.chartered);
+        said.extend(started.said);
     }
     let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
-    let mut lineage = Lineage::new(settings.dir().join("bft"), kin);
+    let mut lineage = Lineage::new(settings.dir().join(REPLICAS), kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
-    let said = restored(settings, &me).await?;
+    said.extend(restored(settings, &me).await?);
     let timing = oleaph_raft::Settings::default().awaiting(settings.waiting());
     let store = Store::open(
         member.at(me.addr()),
@@ -947,7 +954,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
-    let chunks = Arc::new(client::Chunks::open(&settings.dir().join("chunks"))?);
+    let chunks = Arc::new(client::Chunks::open(&settings.dir().join(bodies::CHUNKS))?);
     server.hold_with(Arc::<client::Chunks>::clone(&chunks));
     let tidying = Arc::clone(&chunks).tidy(inside(settings, me.clone(), &server, &anchors)?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
@@ -993,32 +1000,57 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     })
 }
 
+/// A BFT shard that a charter names, whose replica started.
+struct Started {
+    shard: ShardId,
+    replica: Arc<oleaph_net::BftReplica>,
+    /// What the replicas of the shards its splits make start like.
+    kin: Kin,
+    /// The namespace the charter makes, if it makes one.
+    chartered: Option<Chartered>,
+    /// What to say of what it started from.
+    said: Option<String>,
+}
+
 /// Starts this node's replica of the BFT shard the charter at `path`
 /// names, reaching the committee through `quic`, and telling
-/// `tidings` what its heights did. Returns the shard, the replica,
-/// what the replicas of the shards its splits make start like, and the
-/// namespace the charter makes, if it makes one.
-fn bft(
+/// `tidings` what its heights did.
+async fn bft(
     path: &Path,
     settings: &Settings,
     secret: &NodeSecret,
     quic: Quic,
     tidings: &Tidings,
-) -> Result<(ShardId, Arc<oleaph_net::BftReplica>, Kin, Option<Chartered>), NodeError> {
+) -> Result<Started, NodeError> {
     let charter = |error| oleaph_charter::Error::Charter {
         path: path.to_owned(),
         error,
     };
     let parsed = Charter::read(path)?;
     let shard = parsed.shard();
-    let dir = settings.dir().join("bft").join(shard.get().to_string());
+    let dir = settings.dir().join(REPLICAS).join(shard.get().to_string());
     let chartered = parsed.chartered();
     let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
     let founding = founding::state_of(&parsed, path, settings.id())?;
+    let said = match &founding {
+        // One that ran before holds what it started from, or let it go.
+        Some(founding) if !dir.exists() => {
+            let depot = Depot::open(settings.dir().join(bodies::CHUNKS))?;
+            let missing = founding::unstash(founding, &parsed, path, &depot).await;
+            founding::without(shard, missing.map_err(Unfounded::from)?)
+        }
+        Some(_) | None => None,
+    };
     let seat = Seat::new(parsed, settings.id(), secret).map_err(charter)?;
     let seat = seat.from(founding).trailing(trail);
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
-    Ok((shard, replica, kin, chartered))
+    Ok(Started {
+        shard,
+        replica,
+        kin,
+        chartered,
+        said,
+    })
 }
 
 /// Plants what `settings` have the node, reached as `me`, found a new
@@ -1033,19 +1065,18 @@ async fn restored(settings: &Settings, me: &Peer) -> Result<Vec<String>, NodeErr
     {
         return Err(NodeError::Archived);
     }
-    match settings.start() {
-        Start::Restore(from) => restore::backup(from, dir, node, me)?,
+    let (lost, from) = match settings.start() {
+        Start::Restore(from) => (restore::backup(from, dir, node, me).await?, "backup"),
         Start::Rewind(from, at) => {
             let lost = restore::rewound(&from.open()?, *at, dir, node, me).await?;
-            if let Some(lost) = NonZeroUsize::new(lost) {
-                return Ok(vec![format!(
-                    "restored but for {lost} chunks of large objects, which the archive lacks"
-                )]);
-            }
+            (lost, "archive")
         }
-        Start::Wait | Start::Found => {}
-    }
-    Ok(Vec::new())
+        Start::Wait | Start::Found => return Ok(Vec::new()),
+    };
+    let lost = NonZeroUsize::new(lost).map(|lost| {
+        format!("restored but for {lost} chunks of large objects, which the {from} lacks")
+    });
+    Ok(lost.into_iter().collect())
 }
 
 /// Proofs of what the registry `shard` follows lists for it that

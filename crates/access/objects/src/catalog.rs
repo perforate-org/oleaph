@@ -520,7 +520,8 @@ impl<S: Store> Catalog<S> {
     }
 
     /// The store the catalog lies in.
-    pub(crate) const fn store(&self) -> &S {
+    #[must_use]
+    pub const fn store(&self) -> &S {
         &self.store
     }
 

@@ -227,6 +227,12 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         "below the split, or the space of an app below it"
     );
     assert_eq!(awaited(&high), [second]);
+    let mut joined = low;
+    joined.join(high, Version::new(9));
+    let came = OutcallId::new(Version::new(9), 0);
+    assert_eq!(awaited(&joined), [first, third, came], "as of when it came");
+    let moved = joined.answered(came, Deadline::new(0)).unwrap();
+    assert_eq!(moved, Sent::new("shop".parse().unwrap(), asked(b"m")));
     let taken = procedures.answered(second, Deadline::new(0)).unwrap();
     assert_eq!(taken, Sent::new("shop".parse().unwrap(), asked(b"m")));
     assert_eq!(
