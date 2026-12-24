@@ -120,8 +120,8 @@ impl Unplaced {
 /// Puts the ids of new vertices, as they are `placed`, into `value`: they are
 /// all that it has left of the graph.
 fn place(value: &mut Value, placed: &BTreeMap<GlobalVertexId, GlobalVertexId>) {
-    if let Some(vertex) = Element::node(value) {
-        let id = placed.get(&vertex).map(|vertex| vertex.to_bits());
+    if let Some(Element::Id(vertex)) = Element::of(value) {
+        let id = placed.get(vertex).map(|vertex| vertex.to_bits());
         *value = id.map_or(Value::Null, Value::Uint64);
     } else if let Value::List(entries) = value {
         for entry in entries {
@@ -195,11 +195,11 @@ impl Shown<'_> {
         Ok(Value::Record(properties.collect::<Result<_, Fault>>()?))
     }
 
-    /// What `vertex` goes by in the graph; itself, if it has no place there
-    /// yet.
+    /// What `vertex` goes by in the graph, which stands for itself where it has
+    /// no place there yet.
     fn id(vertex: GlobalVertexId) -> Value {
         if is_new(vertex) {
-            Element::Node(vertex).into_value()
+            Element::Id(vertex).into_value()
         } else {
             Value::Uint64(vertex.to_bits())
         }

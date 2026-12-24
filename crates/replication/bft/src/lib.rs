@@ -51,7 +51,7 @@ pub use committee::{
     Change, ChangeCertificate, Committee, Consented, Conveyance, Division, Domain, Endorsement,
     InvalidDomain, Reshaping, Signatures, Unfit, Vouchers,
 };
-pub use dag::{Attesting, Presence};
+pub use dag::{Attesting, Onward, Presence};
 pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
@@ -66,7 +66,7 @@ pub use replica::{
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{Disallowed, Due, Handler, Letter, Posted, Proofs, Rules, Turn};
-pub use replica::{Errand, Shared, Tenancy, Tenant};
+pub use replica::{Errand, Meter, Quota, Shared, Tenancy, Tenant, Usage};
 pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};
 

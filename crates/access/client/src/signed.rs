@@ -12,14 +12,13 @@ use std::time::Duration;
 use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{
     Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
-    Order, Settled, SignedBatch, SignedIngress, Time,
+    Onward, Order, Settled, SignedBatch, SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline, Span, Unsettled};
 
 use crate::proved;
-use crate::remote::onward::Onward;
 use crate::remote::{Call, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 

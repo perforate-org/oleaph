@@ -4,18 +4,13 @@ use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
 use oleaph_data::{Record, Value as _};
-use oleaph_gql::{Changes, RecordOf, Rewritten, Shift};
+use oleaph_gql::{Changes, Numbered, Place, RecordOf, Rewritten, Shift};
 use oleaph_graph::{
     Change, EdgeIntent, EdgeIntents, EdgeValue, Ends, GlobalVertexId, Removal, Vgp,
 };
 use oleaph_storage::TxnId;
 
-use super::places::Numbers;
-
-/// The number of `vertex` in the graph, which is in `numbers` if it is new.
-fn numbered(vertex: GlobalVertexId, numbers: &Numbers) -> GlobalVertexId {
-    numbers.get(&vertex).copied().unwrap_or(vertex)
-}
+use super::places::{Numbers, numbered};
 
 /// An edge that a query adds, as the graph is to have it.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,6 +18,17 @@ pub(super) struct Link<'c> {
     ends: Ends,
     /// The number it is to carry and its properties, if it has any.
     kept: Option<(u64, &'c Record)>,
+    /// Where indexes are to have an entry of it.
+    gained: &'c [Place],
+}
+
+impl Link<'_> {
+    /// It and where its entries go, if it has properties.
+    pub(super) fn gains(&self) -> Option<(Numbered, &[Place])> {
+        let (number, _) = self.kept?;
+        let ends = self.ends;
+        Some((Numbered { ends, number }, self.gained))
+    }
 }
 
 /// The edges that `changes` adds between vertices numbered as in `numbers`.
@@ -37,6 +43,7 @@ pub(super) fn links<'c>(changes: &'c Changes, numbers: &Numbers, id: TxnId) -> V
         Link {
             ends: Ends::new(from, ends.label(), to),
             kept: record.and_then(|record| Some((drawn.next()?, record))),
+            gained: &linked.gained,
         }
     });
     links.collect()
@@ -160,7 +167,7 @@ pub(super) fn records(
         Some((RecordOf::edge(link.ends.from(), number), kept(record)))
     });
     let revised = changes.revised.iter();
-    let revised = revised.map(|revised| (revised.place, kept(&revised.record.to)));
+    let revised = revised.map(|revised| (revised.place(), kept(&revised.record.to)));
     let unlinked = changes
         .unlinked
         .iter()

@@ -103,7 +103,7 @@ pub(crate) fn lower(
         purpose,
     };
     let mut scope = Scope::default();
-    let mut steps = seek(lower.steps(plan.ops(), &mut scope)?);
+    let mut steps = seek(lower.steps(plan.ops(), &mut scope)?, catalog);
     lower.terms.learned()?;
     if steps.iter_mut().any(changes_within) {
         return Err(Refused::unsupported("a change within a query"));

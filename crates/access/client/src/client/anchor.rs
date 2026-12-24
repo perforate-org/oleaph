@@ -22,14 +22,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::lock::Mutex as Turns;
-use oleaph_bft::{Presence, Succession, Time, Vouchers};
+use oleaph_bft::{Onward, Presence, Succession, Time, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::global::Standing;
 use oleaph_shard::ShardId;
 use parking_lot::Mutex;
 
 use crate::proved::FRESHNESS;
-use crate::remote::onward::Onward;
 use crate::remote::{Call, Reply, Request};
 
 /// How long a client takes the word of `f + 1` members of a committee for
@@ -249,8 +248,8 @@ mod tests {
     use futures_util::FutureExt as _;
 
     use oleaph_bft::{
-        Change, Committee, Consented, Division, Domain, Epoch, Presence, Reshaping, Signatures,
-        Succession, Vouchers,
+        Change, Committee, Consented, Division, Domain, Epoch, Onward, Presence, Reshaping,
+        Signatures, Succession, Vouchers,
     };
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
@@ -265,7 +264,6 @@ mod tests {
     use super::{Anchor, CHECKED_FOR, Checks, Following, Led};
     use crate::client::tests::placed;
     use crate::proved::FRESHNESS;
-    use crate::remote::onward::Onward;
     use crate::remote::{Call, Reach, Reply, Request};
     use crate::{Client, Shards as _, Time};
 

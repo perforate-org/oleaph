@@ -62,8 +62,6 @@ mod chunk;
 pub mod json;
 mod locked;
 mod moving;
-#[cfg(feature = "bft")]
-pub(crate) mod onward;
 mod places;
 mod procedure;
 mod search;
@@ -74,7 +72,7 @@ pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub(crate) use self::as_of::Reached;
-pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
+pub use self::as_of::{AsOf, Common, Look, Sight, Sweep, Swept, Walk, Walked};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
@@ -1226,13 +1224,7 @@ impl Reply {
                 }
                 Self::Values(at, values)
             }
-            ENTRIES => {
-                let mut entries = Vec::new();
-                for _ in 0..reader.read::<u32>()? {
-                    entries.push((reader.bytes()?.to_vec(), reader.bytes()?.to_vec()));
-                }
-                Self::Entries(entries)
-            }
+            ENTRIES => Self::Entries(read_pairs(&mut reader)?),
             APPLIED => Self::Applied(Outcome::decode(&mut reader)?),
             RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
             SLICE => Self::Slice(Slice::decode(&mut reader)?),
@@ -1733,11 +1725,25 @@ fn put_span(out: &mut Vec<u8>, tag: u8, span: &Span) -> io::Result<()> {
 /// Appends `entries`, tagged.
 fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
     out.push(ENTRIES);
+    put_pairs(out, entries)
+}
+
+/// Appends `entries` as [`read_pairs`] reads them.
+fn put_pairs(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
     put_count(out, entries.len())?;
     entries.iter().try_for_each(|(key, value)| {
         put_bytes(out, key)?;
         put_bytes(out, value)
     })
+}
+
+/// Reads entries: `count u32 (bytes(key) bytes(value))*`.
+fn read_pairs(reader: &mut Reader<'_>) -> Result<Vec<KeyValue>, DecodeError> {
+    let mut entries = Vec::new();
+    for _ in 0..reader.read::<u32>()? {
+        entries.push((reader.bytes()?.to_vec(), reader.bytes()?.to_vec()));
+    }
+    Ok(entries)
 }
 
 /// The keys at the ends of `span`.

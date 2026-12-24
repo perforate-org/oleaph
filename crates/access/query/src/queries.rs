@@ -9,14 +9,18 @@ use futures_util::future::{Either, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Parsed, Query, Refused, Unfit, Unplaced, Value,
+    Answer, Answered, Catalog, Changes, Draft, Edit, IndexChange, Mark, Parsed, Query, Refused,
+    Unfit, Unplaced, Value,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
+use oleaph_storage::Deadline;
 
 use crate::catalogs::{self, Catalogs};
+use crate::indexing::Indexing;
 use crate::sent::{self, Asked, Report};
+use crate::unanswered::{Broken, Unanswered};
 
 /// How often a query is begun again, at a new moment, when a shard no
 /// longer knows the one it was asked for.
@@ -57,28 +61,6 @@ pub struct Queries<'shards, S> {
     known: Arc<Known>,
 }
 
-/// Why a query could not be carried out, the client's errors among it.
-pub type Broken = oleaph_gql::Broken<Error>;
-
-/// Why a query has no answer.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unanswered {
-    /// It cannot be asked.
-    #[error(transparent)]
-    Unfit(#[from] Unfit),
-    /// The names of the namespace could not be read.
-    #[error(transparent)]
-    Catalog(#[from] catalogs::Error),
-    /// It came to nothing as it ran.
-    #[error(transparent)]
-    Broken(#[from] Broken),
-    /// All that it changes is changed, once, and what it returned was lost
-    /// on the way here.
-    #[error("the changes are made, and the answer was lost")]
-    Unheard,
-}
-
 impl<'shards, S: Shards> Queries<'shards, S> {
     /// Those of the namespaces on `shards`.
     #[must_use]
@@ -102,6 +84,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// it ran then, or none. Names that it writes and the namespace does not
     /// have yet are given numbers first, for good.
     ///
+    /// One that makes or drops indexes answers nothing, once they are whole
+    /// or gone. Everyone reads and writes meanwhile, and whoever asks again
+    /// goes on with what was left half done.
+    ///
     /// # Errors
     ///
     /// [`Unanswered`]. Nothing is read of a query that is invalid or
@@ -114,7 +100,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = Parsed::of(text)?;
+        let parsed = match Parsed::of(text) {
+            Err(Unfit::Indexing(changes)) => return self.index(namespace, changes).await,
+            parsed => parsed?,
+        };
         if parsed.is_edit() {
             let mut answers = self.edit(namespace, &[(parsed, parameters)]).await?;
             Ok(answers.pop().unwrap_or_default())
@@ -158,6 +147,40 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         self.look(namespace, &Parsed::of(text)?, parameters).await
     }
 
+    /// As [`Self::read`], of `namespace` as it was at `moment`: each query of
+    /// one moment sees the same, whatever changes meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`], and with
+    /// [`Error::Unsettled`](oleaph_client::Error::Unsettled) when a shard
+    /// no longer knows the moment.
+    pub async fn read_at(
+        &self,
+        (namespace, moment): (NamespaceId, Deadline),
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let parsed = Parsed::of(text)?;
+        let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
+        let graph = Moment::at(self.shards, namespace, moment);
+        self.run((namespace, graph), &query, &catalog).await
+    }
+
+    /// Makes `changes` to the indexes of `namespace`, one after another.
+    async fn index(
+        &self,
+        namespace: NamespaceId,
+        changes: Vec<IndexChange>,
+    ) -> Result<Answer, Unanswered> {
+        let indexing = Indexing::new(self.shards, namespace);
+        for change in &changes {
+            indexing.change(change).await?;
+        }
+        let _newer = self.catalog(namespace).await?;
+        Ok(Answer::default())
+    }
+
     /// The answer of `namespace` to `parsed`, which changes nothing.
     async fn look(
         &self,
@@ -165,31 +188,43 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parsed: &Parsed,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
+        let (query, catalog) = self.query(namespace, parsed, parameters).await?;
+        let now = || (namespace, Moment::now(self.shards, namespace));
+        for _ in 1..TRIES {
+            match self.run(now(), &query, &catalog).await {
+                Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))) => {}
+                answered => return answered,
+            }
+        }
+        self.run(now(), &query, &catalog).await
+    }
+
+    /// `parsed` by the names of `namespace`, and the names.
+    async fn query(
+        &self,
+        namespace: NamespaceId,
+        parsed: &Parsed,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<(Query, Arc<Catalog>), Unanswered> {
         let mut catalog = self.known.get(namespace);
         let mut query = Query::new(parsed, &catalog, parameters)?;
         if !query.unknown().is_empty() {
             catalog = self.catalog(namespace).await?;
             query = Query::new(parsed, &catalog, parameters)?;
         }
-        for _ in 1..TRIES {
-            match self.run(namespace, &query, &catalog).await {
-                Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))) => {}
-                answered => return answered,
-            }
-        }
-        self.run(namespace, &query, &catalog).await
+        Ok((query, catalog))
     }
 
-    /// The answer of `namespace` to `query` as it is now, by the names in
+    /// The answer of `graph`, that of `namespace`, to `query`, by the names in
     /// `catalog` or a newer one.
     async fn run(
         &self,
-        namespace: NamespaceId,
+        (namespace, graph): (NamespaceId, Moment<'_, S>),
         query: &Query,
         catalog: &Catalog,
     ) -> Result<Answer, Unanswered> {
-        let graph = Moment::now(self.shards, namespace);
         let mut found = query.spread(&graph).await?;
+        self.heed(namespace, found.mark(), catalog).await;
         match found.answer(catalog).await? {
             Answered::Named(answer) => Ok(answer),
             Answered::Numbered(_) => {
@@ -208,7 +243,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         namespace: NamespaceId,
         asked: &[Asked<'_>],
     ) -> Result<Vec<Answer>, Unanswered> {
-        let (edits, catalog) = self.edits(namespace, asked).await?;
+        let (mut edits, mut catalog) = self.edits(namespace, asked).await?;
         // A committee's members take no node's word for what a query read.
         let mut is_sent = self.shards.assurance(namespace) == Some(Assurance::Cft);
         let mut tries = Tries::default();
@@ -229,8 +264,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 Ok(answers) => return Ok(answers),
                 Err(unmade) => unmade,
             };
-            let again = tries.again(self.shards, unmade).await;
-            again.map_err(Broken::Unread)?;
+            if unmade == Unmade::Outdated {
+                let newer = self.catalog(namespace).await?;
+                (edits, catalog) = (self::edits(asked, &newer)?, newer);
+            }
+            tries.again(self.shards, unmade).await?;
         }
     }
 
@@ -339,8 +377,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 }
                 Some(Report::Outrun)
             }
+            Unmade::Outdated => {
+                let _newer = self.catalog(namespace).await.ok()?;
+                Some(Report::Outrun)
+            }
             Unmade::Failed(Uncertain) => Some(Report::Unknown),
-            Unmade::Failed(_) => None,
+            // It is to come to the same where it was asked.
+            Unmade::Taken | Unmade::Failed(_) => None,
         }
     }
 
@@ -371,7 +414,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         (edits, catalog): (&[Edit], &Arc<Catalog>),
     ) -> Result<Result<(Vec<Unplaced>, Changes), Unmade>, Unanswered> {
         let mut catalog = Arc::clone(catalog);
-        let mut draft = Draft::of(basis);
+        let mut draft = Draft::of(basis, &catalog);
         let mut changes = Changes::default();
         let mut answers = Vec::new();
         for edit in edits {
@@ -382,6 +425,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             };
             // It is answered before anything changes, so that nothing can go
             // wrong with that any more once it has.
+            self.heed(basis.namespace(), edited.mark(), &catalog).await;
             let mut answered = edited.answer(&catalog).await?;
             if matches!(answered, Answered::Numbered(_)) {
                 catalog = self.catalog(basis.namespace()).await?;
@@ -389,10 +433,19 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             }
             let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
             answers.push(answer);
-            changes = edited.changes();
+            changes = edited.changes().map_err(Broken::from)?;
             draft = edited.into_draft();
         }
         Ok(Ok((answers, changes)))
+    }
+
+    /// Has the next queries of `namespace` go by its newest indexes, when one
+    /// by `catalog` met the `mark` of a newer one.
+    async fn heed(&self, namespace: NamespaceId, mark: Option<Mark>, catalog: &Catalog) {
+        if mark > Some(catalog.mark()) {
+            // This one is as right without them.
+            let _newer = self.catalog(namespace).await;
+        }
     }
 
     /// The catalog of `namespace` as it is now.

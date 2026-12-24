@@ -1,0 +1,229 @@
+//! Ways to find the vertices of a place in a row, by what is true of them.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use lara_graph::NodeLabel;
+use leaph_gql::ast::CmpOp;
+use oleaph_data::PropertyId;
+
+use super::early::reads;
+use super::expr::{Expr, Function, Labels};
+use super::{Listed, Lookup, Slot, Step};
+use crate::catalog::Catalog;
+use crate::catalog::index::{Carriers, Sharing};
+
+/// A way to find vertices.
+#[derive(Debug, Clone)]
+pub(super) enum Access {
+    /// The one of an id.
+    Id(Expr),
+    /// Those that an index tells of.
+    Lookup(NodeLabel, Lookup),
+    /// All of a list.
+    Listed(Listed),
+}
+
+/// How many vertices or edges a way may find, the fewest first. No number is known of
+/// any, so it goes by what is asked of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Extent {
+    /// None.
+    Nothing,
+    /// The one that has an id, or none.
+    Id,
+    /// The one that has a value which only one may.
+    One,
+    /// Those that have a value.
+    Alike,
+    /// Those between two values.
+    Between,
+    /// Those on one side of a value.
+    Beyond,
+    /// Those of a label.
+    Labeled,
+    /// All there are.
+    Every,
+}
+
+impl Access {
+    /// How many it may find.
+    pub(super) fn extent(&self) -> Extent {
+        match self {
+            Self::Id(_) => Extent::Id,
+            Self::Lookup(_, lookup) => extent(lookup),
+            Self::Listed(Listed::Every) => Extent::Every,
+            Self::Listed(Listed::With(_)) => Extent::Labeled,
+            Self::Listed(Listed::None) => Extent::Nothing,
+        }
+    }
+}
+
+/// How many `lookup` may find.
+pub(super) fn extent(lookup: &Lookup) -> Extent {
+    let is = |wanted: &[CmpOp]| lookup.by.iter().any(|(op, _)| wanted.contains(op));
+    if is(&[CmpOp::Eq]) {
+        match lookup.index.sharing() {
+            Sharing::One => Extent::One,
+            Sharing::Many => Extent::Alike,
+        }
+    } else if is(&[CmpOp::Lt, CmpOp::Le]) && is(&[CmpOp::Gt, CmpOp::Ge]) {
+        Extent::Between
+    } else {
+        Extent::Beyond
+    }
+}
+
+/// What there is to find a vertex by.
+pub(super) struct Clues<'c> {
+    /// What there is an index of.
+    pub catalog: &'c Catalog,
+    /// The places that a row has something in by then.
+    pub held: &'c BTreeSet<Slot>,
+    /// What is true of each row that is kept in the end.
+    pub met: &'c [&'c Expr],
+}
+
+impl Clues<'_> {
+    /// The best way to the vertices in `slot`, which are among `listed`.
+    pub(super) fn access(&self, slot: Slot, listed: Listed) -> Access {
+        if listed == Listed::None {
+            return Access::Listed(listed);
+        }
+        if let Some(id) = self.id(slot) {
+            return Access::Id(id);
+        }
+        let labels = self.labels(slot);
+        let own = match listed {
+            Listed::With(label) => Some(label),
+            Listed::Every | Listed::None => None,
+        };
+        let all = own.into_iter().chain(labels.iter().copied());
+        let lookups = all.filter_map(|label| Some((label, self.lookup(slot, label.into())?)));
+        if let Some((label, lookup)) = lookups.min_by_key(|(_, lookup)| extent(lookup)) {
+            return Access::Lookup(label, lookup);
+        }
+        let label = own.or_else(|| labels.first().copied());
+        Access::Listed(label.map_or(Listed::Every, Listed::With))
+    }
+
+    /// The id that the vertex in `slot` has, if that is known by then.
+    pub(super) fn id(&self, slot: Slot) -> Option<Expr> {
+        let is_id = |expr: &Expr| is_id_of(expr, slot).then_some(());
+        let mut ids = self.compared(is_id).into_iter();
+        ids.find_map(|((), op, id)| (op == CmpOp::Eq).then_some(id))
+    }
+
+    /// The labels that the vertex in `slot` has.
+    fn labels(&self, slot: Slot) -> Vec<NodeLabel> {
+        let mut labels = Vec::new();
+        for fact in self.facts() {
+            if let Expr::Labeled(of, wanted) = fact
+                && **of == Expr::Bound(slot)
+            {
+                carried(wanted, &mut labels);
+            }
+        }
+        labels
+    }
+
+    /// The best look into an index of `carriers` for what is in `slot`.
+    pub(super) fn lookup(&self, slot: Slot, carriers: Carriers) -> Option<Lookup> {
+        let mut by: BTreeMap<PropertyId, Vec<_>> = BTreeMap::new();
+        for (property, op, value) in self.compared(|expr| property_of(expr, slot)) {
+            if op != CmpOp::Ne {
+                by.entry(property).or_default().push((op, value));
+            }
+        }
+        let lookups = by.into_iter().filter_map(|(property, by)| {
+            let index = self.catalog.readable(carriers, property)?;
+            Some(Lookup { index, by })
+        });
+        lookups.min_by_key(extent)
+    }
+
+    /// Each of the facts that says how something of `wanted` compares with
+    /// what is known by then.
+    fn compared<T>(&self, wanted: impl Fn(&Expr) -> Option<T>) -> Vec<(T, CmpOp, Expr)> {
+        let facts = self.facts().into_iter();
+        let compared = facts.flat_map(sides).filter_map(|(of, op, with)| {
+            let of = wanted(of).filter(|_| self.is_held(with))?;
+            Some((of, op, with.clone()))
+        });
+        compared.collect()
+    }
+
+    /// Whether `expr` is made of what a row has by then.
+    fn is_held(&self, expr: &Expr) -> bool {
+        let mut read = BTreeSet::new();
+        reads(&mut expr.clone(), &mut read);
+        read.is_subset(self.held)
+    }
+
+    /// All that is true, each by itself.
+    fn facts(&self) -> Vec<&Expr> {
+        let mut facts = Vec::new();
+        let mut ahead: Vec<_> = self.met.iter().rev().copied().collect();
+        while let Some(fact) = ahead.pop() {
+            if let Expr::And(both) = fact {
+                ahead.extend(both.iter().rev());
+            } else {
+                facts.push(fact);
+            }
+        }
+        facts
+    }
+}
+
+/// Keeps the rows whose vertex in `slot` has `label`.
+pub(super) fn labeled(slot: Slot, label: NodeLabel) -> Step {
+    let labels = Labels::Is(Some(label), None);
+    Step::Filter(vec![Expr::Labeled(Box::new(Expr::Bound(slot)), labels)])
+}
+
+/// Adds the labels that a vertex has which `wanted` fits to `labels`.
+fn carried(wanted: &Labels, labels: &mut Vec<NodeLabel>) {
+    match wanted {
+        Labels::Is(label, _) => labels.extend(label),
+        Labels::Both(both) => both.iter().for_each(|one| carried(one, labels)),
+        Labels::Any | Labels::One(_) | Labels::Not(_) => {}
+    }
+}
+
+/// The two sides of `fact`, if it compares something, either first.
+fn sides(fact: &Expr) -> Vec<(&Expr, CmpOp, &Expr)> {
+    if let Expr::Apply(Function::Compare(op), sides) = fact
+        && let [one, other] = sides.as_slice()
+    {
+        vec![(one, *op, other), (other, flipped(*op), one)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// `op` with its sides the other way round.
+const fn flipped(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Eq => CmpOp::Eq,
+        CmpOp::Ne => CmpOp::Ne,
+        CmpOp::Lt => CmpOp::Gt,
+        CmpOp::Gt => CmpOp::Lt,
+        CmpOp::Le => CmpOp::Ge,
+        CmpOp::Ge => CmpOp::Le,
+    }
+}
+
+/// Whether `expr` is the id of the vertex in `slot`.
+fn is_id_of(expr: &Expr, slot: Slot) -> bool {
+    matches!(expr, Expr::Apply(Function::ElementId, of) if *of == [Expr::Bound(slot)])
+}
+
+/// The property of the vertex in `slot` that `expr` is.
+fn property_of(expr: &Expr, slot: Slot) -> Option<PropertyId> {
+    if let Expr::Property(of, property) = expr
+        && **of == Expr::Bound(slot)
+    {
+        property.number
+    } else {
+        None
+    }
+}

@@ -2,9 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Broken, Catalog, Edit, Fault, Named, Parsed, Refused, Unfit, Value};
+use oleaph_gql::{
+    Answer, Broken, Catalog, Edit, Fault, Named, Parsed, Refused, Sharing, Unfit, Value,
+};
+use oleaph_graph::Refusal;
 
 use crate::graph::{Failed, Held};
+use crate::sought;
 use crate::written::{people, shown};
 
 /// Edits with what they answer, and a query of the graph after each with
@@ -291,6 +295,13 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "MATCH (n:Admin) RETURN n.age",
         "1",
     ),
+    (
+        "INSERT (n:Robot {model: 1}) LET id = ELEMENT_ID(n) \
+         RETURN id IS NULL AS no, CARDINALITY(COLLECT_LIST(id)) AS ids",
+        "false, 1",
+        "MATCH (n:Robot) RETURN n.model",
+        "1",
+    ),
     // One statement after another.
     (
         "INSERT (n:Robot {model: 1}) RETURN n NEXT SET n.model = n.model + 1 RETURN n.model AS m",
@@ -362,7 +373,19 @@ const FAILING: &[(&str, &str)] = &[
         "an edge wants a node at each end",
     ),
     (
-        "INSERT (n:Robot) RETURN ELEMENT_ID(n) AS id",
+        "INSERT (n:Robot) RETURN ELEMENT_ID(n) + 1 AS id",
+        "a new node has no id before its query is over",
+    ),
+    (
+        "INSERT (n:Robot) RETURN ELEMENT_ID(n) = 1 AS is",
+        "a new node has no id before its query is over",
+    ),
+    (
+        "INSERT (n:Robot) RETURN n.model ORDER BY ELEMENT_ID(n)",
+        "a new node has no id before its query is over",
+    ),
+    (
+        "INSERT (n:Robot) RETURN MIN(ELEMENT_ID(n)) AS id",
         "a new node has no id before its query is over",
     ),
     (
@@ -588,6 +611,70 @@ fn an_edit_reads_the_labels_of_a_node_only_to_write_them() {
     }
 }
 
+/// People, whose ages an index keeps and whose names another, each for one.
+fn indexed() -> Held {
+    let (held, _known) = people();
+    let held = held.indexed(["Person", "age"], Sharing::Many);
+    held.indexed(["Person", "name"], Sharing::One).ready()
+}
+
+#[test]
+fn an_edit_keeps_the_entries_of_the_nodes_it_changes() {
+    let changes: [(&[&str], isize); 11] = [
+        (&["INSERT (:Person {name: 'Eve', age: 1})"], 2),
+        (&["INSERT (:Admin {name: 'Eve', age: 1})"], 0),
+        (&["INSERT (n:Person {name: 'Eve'}) DELETE n"], 0),
+        // One of them had none.
+        (&["MATCH (n:Person) SET n.age = 1"], 1),
+        (&["MATCH (n:Admin) SET n.name = 'Eve'"], 0),
+        (&["MATCH (n:Admin) REMOVE n.age"], -1),
+        (&["MATCH (n:Admin) REMOVE n:Person"], -2),
+        (&["MATCH (n:Admin) REMOVE n:Person SET n:Person"], 0),
+        (&["MATCH (n:Admin) DETACH DELETE n"], -2),
+        (
+            &[
+                "MATCH (n:Admin) SET n.age = 1",
+                "MATCH (n:Admin) DETACH DELETE n",
+            ],
+            -2,
+        ),
+        // Two that give each other their names.
+        (
+            &["MATCH (a:Person {name: 'Ada'}), (b:Person {name: 'Bob'}) \
+               SET a.name = b.name, b.name = a.name"],
+            0,
+        ),
+    ];
+    for (texts, gained) in changes {
+        let mut held = indexed();
+        let before = held.entries();
+        let _edited = held.edits(texts).unwrap();
+        assert!(held.is_indexed_right(), "{texts:?}");
+        let wanted = before.checked_add_signed(gained);
+        assert_eq!(Some(held.entries()), wanted, "{texts:?}");
+    }
+}
+
+#[test]
+fn a_value_that_has_no_place_in_an_index_is_not_kept() {
+    let endless = Value::Float64(f64::INFINITY);
+    let endless = BTreeMap::from([("endless".to_owned(), endless)]);
+    for (text, wanted) in [
+        (
+            "INSERT (:Person {name: 'x'}), (:Person {name: 'x'})",
+            Fault::Taken,
+        ),
+        ("INSERT (:Person {age: $endless})", Fault::Unordered),
+    ] {
+        let mut held = indexed();
+        let failed = held.edit(text, &endless).unwrap_err();
+        assert!(
+            matches!(failed, Failed::Fault(fault) if fault == wanted),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn an_edit_tells_the_names_that_nothing_goes_by() {
     let parsed = Parsed::of("MATCH (n:Ghost) SET n.x = 1").unwrap();
@@ -689,4 +776,104 @@ fn an_edge_that_should_have_a_number_and_does_not_is_not_read() {
         let failed = held.gql(text, &BTreeMap::new());
         assert!(matches!(failed, Err(Failed::Broken(Broken::Unnumbered))));
     }
+    let between =
+        "MATCH (a:Admin) MATCH (b:Person {name: 'Bob'}) MATCH (a)-[e:KNOWS]->(b) RETURN e";
+    let failed = held.gql(between, &BTreeMap::new());
+    assert!(matches!(failed, Err(Failed::Broken(Broken::Unnumbered))));
+}
+
+#[test]
+fn a_graph_that_refuses_to_tell_of_edges_is_not_one_without_any() {
+    let (held, _known) = people();
+    let between =
+        "MATCH (a:Admin) MATCH (b:Person {name: 'Bob'}) MATCH (a)-[e:KNOWS]->(b) RETURN e";
+    let refusal = Refusal::Absent;
+    let failed = held.refusing(refusal).gql(between, &BTreeMap::new());
+    assert!(matches!(failed, Err(Failed::Broken(Broken::Graph(why))) if why == refusal));
+}
+
+#[test]
+fn an_edge_that_a_query_added_is_between_its_two_ends_by_its_label_alone() {
+    let (mut held, _known) = people();
+    let among = "MATCH (a:Person {name: 'Bob'}) MATCH (b:Person {name: 'Ada'}) \
+                INSERT (a)-[:SENT]->(b), (a)-[:SENT]->(a), (:Person {name: 'Eve'})<-[:SENT]-(b) \
+                NEXT MATCH (c:Person) MATCH (d:Person) MATCH (c)-[e:SENT]->(d) \
+                RETURN c.name, d.name";
+    let other = "MATCH (a:Person {name: 'Bob'}) MATCH (b:Person {name: 'Ada'}) \
+                 INSERT (a)-[:SENT]->(b) \
+                 NEXT MATCH (a:Person {name: 'Bob'}) MATCH (b:Person {name: 'Ada'}) \
+                 MATCH (a)-[e:LIVES]->(b) RETURN a.name";
+    for (text, wanted) in [(among, "Ada, Eve; Bob, Ada; Bob, Bob"), (other, "")] {
+        let (answer, _changes) = held.edit(text, &BTreeMap::new()).unwrap();
+        assert_eq!(sought::rows(&answer), wanted);
+    }
+}
+
+/// People who know each other since some year, which an index keeps, and by a
+/// number of which another keeps one each.
+fn since() -> Held {
+    let (mut held, _known) = people();
+    for text in [
+        "MATCH (a:Person)-[e:KNOWS]->(b:Person {name: 'Cyd'}) SET e.age = a.age",
+        "MATCH (:Person {name: 'Bob'})-[e:KNOWS]->(b) SET e.name = 'b'",
+        "MATCH (:Person)-[e:LIVES]->() SET e.age = 1",
+    ] {
+        let _edited = held.edit(text, &BTreeMap::new()).unwrap();
+    }
+    let held = held.indexed(["KNOWS", "age"], Sharing::Many);
+    held.indexed(["KNOWS", "name"], Sharing::One).ready()
+}
+
+#[test]
+fn an_edit_keeps_the_entries_of_the_edges_it_changes() {
+    let changes: [(&[&str], isize); 12] = [
+        (
+            &["MATCH (a:Admin) INSERT (a)-[:KNOWS {age: 1, name: 'n'}]->(a)"],
+            2,
+        ),
+        (&["MATCH (a:Admin) INSERT (a)-[:LIVES {age: 1}]->(a)"], 0),
+        (&["MATCH (a:Admin) INSERT (a)-[:KNOWS]->(a)"], 0),
+        // Two of the five had one.
+        (&["MATCH ()-[e:KNOWS]->() SET e.age = 1"], 3),
+        (&["MATCH ()-[e:KNOWS]->() REMOVE e.age"], -2),
+        // Some have nothing left, and are other edges to the graph.
+        (&["MATCH ()-[e:KNOWS]->() REMOVE e.age, e.name"], -3),
+        (&["MATCH ()-[e:LIVES]->() SET e.age = 2"], 0),
+        (&["MATCH ()-[e:KNOWS]->() DELETE e"], -3),
+        (&["MATCH (n:Person {name: 'Bob'}) DETACH DELETE n"], -2),
+        (
+            &[
+                "MATCH ()-[e:KNOWS {name: 'b'}]->() SET e.age = 1",
+                "MATCH ()-[e:KNOWS {name: 'b'}]->() DELETE e",
+            ],
+            -2,
+        ),
+        // One gives its number to another.
+        (
+            &[
+                "MATCH ()-[e:KNOWS {name: 'b'}]->(), (:Admin)-[f:KNOWS]->({name: 'Bob'}) \
+               SET f.name = e.name, e.name = 'f'",
+            ],
+            1,
+        ),
+        (
+            &[
+                "MATCH ()-[e:KNOWS {name: 'b'}]->(), (:Admin)-[f:KNOWS]->({name: 'Bob'}) \
+               SET f.name = e.name DELETE e",
+            ],
+            -1,
+        ),
+    ];
+    for (texts, gained) in changes {
+        let mut held = since();
+        let before = held.entries();
+        assert_eq!(before, 3);
+        let _edited = held.edits(texts).unwrap();
+        assert!(held.is_indexed_right(), "{texts:?}");
+        let wanted = before.checked_add_signed(gained);
+        assert_eq!(Some(held.entries()), wanted, "{texts:?}");
+    }
+    let twice = "MATCH ()-[e:KNOWS]->() SET e.name = 'x'";
+    let failed = since().edit(twice, &BTreeMap::new()).unwrap_err();
+    assert!(matches!(failed, Failed::Fault(Fault::Taken)), "{failed}");
 }

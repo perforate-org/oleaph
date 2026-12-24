@@ -8,6 +8,8 @@ use oleaph_shard::{Reading, Shard};
 use oleaph_storage::group::{holds_partition, holds_partitions};
 use oleaph_storage::{Deadline, Keys, Unsettled, Version};
 
+use crate::remote::{Sweep, Swept};
+
 /// Why a shard cannot tell what it held.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Unread<E> {
@@ -87,5 +89,12 @@ impl<'s, M: Keys> Part<'s, M> {
         let view = self.state.as_of(self.moment)?;
         let value = view.get(key).map_err(Unread::Medium)?;
         Ok(value.map(Cow::into_owned))
+    }
+
+    /// What `sweep` comes to; `None` when the shard does not hold its start.
+    pub(super) fn sweep(&self, sweep: &Sweep) -> Result<Option<Swept>, Unread<M::Error>> {
+        let view = self.state.as_of(self.moment)?;
+        let swept = sweep.among(self.state.shard().keys(), &view);
+        swept.map_err(Unread::Medium)
     }
 }

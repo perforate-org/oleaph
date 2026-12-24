@@ -435,10 +435,7 @@ fn a_replica_that_holds_nothing_opens_as_its_whole_shard_empty() {
     assert_eq!(machine.applied(), Index::ZERO);
     assert_eq!(
         keys(&machine),
-        ShardState::new(
-            Shard::whole(NamespaceId::DEFAULT, SHARD),
-            oleaph_storage::KvState::default()
-        )
+        crate::keys::founded(Shard::whole(NamespaceId::DEFAULT, SHARD))
     );
 }
 

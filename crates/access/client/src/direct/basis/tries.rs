@@ -11,6 +11,13 @@ pub enum Unmade {
     /// Other work came first. The query may run again, at a new moment.
     #[error(transparent)]
     Outrun(Error),
+    /// There are other indexes than the changes keep. The query may run
+    /// again by the catalog as it is now.
+    #[error("the indexes changed")]
+    Outdated,
+    /// Another vertex has a value that only one may.
+    #[error("another has this value, and only one may")]
+    Taken,
     /// Running it again would not help, or may make the changes twice.
     #[error(transparent)]
     Failed(Error),
@@ -54,16 +61,17 @@ impl Tries {
     /// # Errors
     ///
     /// Why it was, when it is not to run again.
-    pub async fn again(&mut self, shards: &impl Shards, unmade: Unmade) -> Result<(), Error> {
+    pub async fn again(&mut self, shards: &impl Shards, unmade: Unmade) -> Result<(), Unmade> {
         let error = match unmade {
             Unmade::Outrun(error) => error,
-            Unmade::Failed(error) => return Err(error),
+            Unmade::Outdated => Error::Contended,
+            Unmade::Taken | Unmade::Failed(_) => return Err(unmade),
         };
         if matches!(error, Error::Misrouted(_)) {
             // The query may be the first to hear that its keys moved.
             let _shards = shards.refresh().await;
         }
-        let pause = self.pauses.next().ok_or(error)?;
+        let pause = self.pauses.next().ok_or(Unmade::Outrun(error))?;
         // Others may add to the same partitions all the time.
         self.settling = Settling::Around;
         shards.pause(pause).await;

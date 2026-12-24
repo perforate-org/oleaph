@@ -16,14 +16,21 @@
 //! public key = ML-DSA key [1952] | Ed25519 key [32]
 //! ```
 //!
-//! ML-DSA signs through its `ML-DSA.Sign_internal`, given the message as
+//! Two crates implement ML-DSA here. `libcrux_ml_dsa` signs and checks;
+//! `ml_dsa` makes the keys, and signs where a signature of the first did
+//! not check. Every signature is checked by the one, whatever the key or
+//! the processor: members that judged a signature differently would fork.
+//! `tests/lattices` holds it against others.
+//!
+//! `ml_dsa` signs through its `ML-DSA.Sign_internal`, given the message as
 //! FIPS 204's `ML-DSA.Sign` frames it, so that a context string costs no
-//! fallible call; checking goes through the crate's own `ML-DSA.Verify`,
+//! fallible call; checking goes through the other crate's `ML-DSA.Verify`,
 //! so a mistake in that frame would fail every check.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use libcrux_ml_dsa::{MLDSASignature, MLDSAVerificationKey};
 use ml_dsa::{MlDsa65, MlDsaParams};
 use sha2::Digest as _;
 #[cfg(not(feature = "verify"))]
@@ -77,11 +84,15 @@ impl Context {
     }
 }
 
-/// A parameter set the faster signer signs with too. Its signatures are
-/// those of `ml_dsa`, byte for byte, given the same randomness.
+/// A parameter set of `libcrux_ml_dsa`, which signs faster and checks every
+/// signature. Its signatures are those of `ml_dsa`, byte for byte, given the
+/// same randomness.
 pub(crate) trait Swift: MlDsaParams + 'static {
     /// The signing key as FIPS 204 encodes it, which that signer reads.
     type Key: Clone + Zeroize;
+
+    /// A public key with all that a check derives from it alone.
+    type Expanded: Send + Sync;
 
     /// The key whose seed is `seed`.
     fn key(seed: [u8; 32]) -> Self::Key;
@@ -89,6 +100,14 @@ pub(crate) trait Swift: MlDsaParams + 'static {
     /// The signature of `key` over `message` under `context`, with
     /// `noise` as FIPS 204's `rnd`, unless the signer gave up.
     fn sign(key: &Self::Key, context: &[u8], message: &[u8], noise: [u8; 32]) -> Option<Box<[u8]>>;
+
+    /// The public key `encoded`, expanded, if it has the set's length.
+    fn expand(encoded: &[u8]) -> Option<Self::Expanded>;
+
+    /// `ML-DSA.Verify` of `signature` over `message` under `context`.
+    /// `sigDecode` refuses a hint not in its one encoding, so a signature
+    /// cannot be altered and still check.
+    fn check(key: &Self::Expanded, context: &[u8], message: &[u8], signature: &[u8]) -> bool;
 
     /// The expanded public keys of the set lately used.
     fn recent() -> &'static Mutex<Recent<Self>>;
@@ -117,6 +136,7 @@ macro_rules! swift {
 
         impl Swift for $params {
             type Key = $key;
+            type Expanded = libcrux_ml_dsa::$module::ExpandedVerificationKey;
 
             fn key(seed: [u8; 32]) -> $key {
                 $key(libcrux_ml_dsa::$module::generate_key_pair(seed).signing_key)
@@ -131,6 +151,23 @@ macro_rules! swift {
                 libcrux_ml_dsa::$module::sign(&key.0, message, context, noise)
                     .ok()
                     .map(|signature| Box::from(signature.as_slice()))
+            }
+
+            fn expand(encoded: &[u8]) -> Option<Self::Expanded> {
+                let key = MLDSAVerificationKey::new(encoded.try_into().ok()?);
+                Some(Self::Expanded::new(&key))
+            }
+
+            fn check(
+                key: &Self::Expanded,
+                context: &[u8],
+                message: &[u8],
+                signature: &[u8],
+            ) -> bool {
+                signature.try_into().is_ok_and(|bytes| {
+                    key.verify(message, context, &MLDSASignature::new(bytes))
+                        .is_ok()
+                })
             }
 
             fn recent() -> &'static Mutex<Recent<Self>> {
@@ -149,9 +186,9 @@ swift!(ml_dsa::MlDsa87, Key87, ml_dsa_87, MLDSA87SigningKey);
 /// whoever holds the secret keeps that, so that a composite does not hold
 /// the 30 KiB expanded key twice.
 ///
-/// It signs with either of two implementations, the faster or the one that
-/// checks signatures ([`LatticePublic`]), each with its own copy of the
-/// key.
+/// It signs with either of two implementations, the one that checks
+/// signatures ([`LatticePublic`]), which is faster, or the other, each with
+/// its own copy of the key.
 #[derive(Clone)]
 pub(crate) struct LatticeSecret<P: Swift = MlDsa65> {
     seed: Zeroizing<[u8; 32]>,
@@ -242,7 +279,7 @@ impl<P: Swift> LatticePublic<P> {
     }
 
     /// The key with its matrix, as [`Recent`] keeps it.
-    fn expanded(&self) -> Arc<ml_dsa::VerifyingKey<P>> {
+    fn expanded(&self) -> Option<Arc<P::Expanded>> {
         let recent = P::recent();
         let name = *blake3::hash(&self.encoded).as_bytes();
         // A thread that panicked holding the keys left them usable: at
@@ -251,13 +288,13 @@ impl<P: Swift> LatticePublic<P> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name);
-        known.unwrap_or_else(|| {
-            let key = Arc::new(ml_dsa::VerifyingKey::decode(&self.encoded));
+        known.or_else(|| {
+            let key = Arc::new(P::expand(&self.encoded)?);
             recent
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .keep(name, Arc::clone(&key));
-            key
+            Some(key)
         })
     }
 
@@ -270,14 +307,10 @@ impl<P: Swift> LatticePublic<P> {
         self.verify_in(Context::Bare, message, signature)
     }
 
-    /// `ML-DSA.Verify` of `signature` over `message` under `context`.
-    /// `sigDecode` refuses a hint not in its one encoding, so a signature
-    /// cannot be altered and still check.
+    /// [`Swift::check`] of `signature` over `message` under `context`.
     fn verify_in(&self, context: Context, message: &[u8], signature: &[u8]) -> bool {
-        ml_dsa::Signature::<P>::try_from(signature).is_ok_and(|decoded| {
-            self.expanded()
-                .verify_with_context(message, context.bytes(), &decoded)
-        })
+        self.expanded()
+            .is_some_and(|key| P::check(&key, context.bytes(), message, signature))
     }
 }
 
@@ -289,19 +322,19 @@ const RECENT: usize = 128;
 /// encodings: the last [`RECENT`], and some used before. A client signs
 /// every request with one key, and a committee's members every block with
 /// theirs.
-pub(crate) struct Recent<P: MlDsaParams> {
-    young: BTreeMap<[u8; 32], Arc<ml_dsa::VerifyingKey<P>>>,
+pub(crate) struct Recent<P: Swift> {
+    young: BTreeMap<[u8; 32], Arc<P::Expanded>>,
     /// What `young` was when it last filled up.
-    old: BTreeMap<[u8; 32], Arc<ml_dsa::VerifyingKey<P>>>,
+    old: BTreeMap<[u8; 32], Arc<P::Expanded>>,
 }
 
-impl<P: MlDsaParams> Recent<P> {
+impl<P: Swift> Recent<P> {
     const NONE: Self = Self {
         young: BTreeMap::new(),
         old: BTreeMap::new(),
     };
 
-    fn get(&mut self, name: [u8; 32]) -> Option<Arc<ml_dsa::VerifyingKey<P>>> {
+    fn get(&mut self, name: [u8; 32]) -> Option<Arc<P::Expanded>> {
         if let Some(key) = self.young.get(&name) {
             return Some(Arc::clone(key));
         }
@@ -310,7 +343,7 @@ impl<P: MlDsaParams> Recent<P> {
         Some(key)
     }
 
-    fn keep(&mut self, name: [u8; 32], key: Arc<ml_dsa::VerifyingKey<P>>) {
+    fn keep(&mut self, name: [u8; 32], key: Arc<P::Expanded>) {
         if self.young.len() == RECENT {
             self.old = std::mem::take(&mut self.young);
         }
@@ -640,9 +673,8 @@ mod tests {
             LatticePublic::<MlDsa65>::from_bytes(&bytes).unwrap()
         };
         let mut recent = Recent::<MlDsa65>::NONE;
-        let one = key(0).expanded();
-        assert!(Arc::ptr_eq(&one, &key(0).expanded()), "shared");
-        assert!(one.encode() == key(0).encoded, "the key");
+        let one = key(0).expanded().unwrap();
+        assert!(Arc::ptr_eq(&one, &key(0).expanded().unwrap()), "shared");
         let name = |seed: usize| *blake3::hash(&seed.to_le_bytes()).as_bytes();
         assert!(recent.get(name(0)).is_none(), "none yet");
         for seed in 0..RECENT {

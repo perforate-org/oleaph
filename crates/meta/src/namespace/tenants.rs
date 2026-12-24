@@ -16,19 +16,20 @@
 //! tenants/name/<name>              the number of the one that goes by it
 //! tenants/shared/<shard>           a shard that takes some: how many
 //!                                  errands it was asked, and how many
-//!                                  namespaces it was given
+//!                                  namespaces it has
+//! tenants/erasing/<number>         empty: this one is being erased
 //! tenants/errand/<shard><place>    an errand of a shard, in its order
 //! ```
 //!
 //! Numbers, shards and places in keys are big-endian, so that they sort in
-//! order. `specs/tenants` models it: moves, and freeing the name of a
-//! namespace once it is gone, are not here yet.
+//! order. A namespace erased leaves nothing here once its shard is proved to
+//! have erased it. `specs/tenants` models it: moves are not here yet.
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::ops::Bound;
 
-use oleaph_bft::{Disallowed, Errand, Fault, Rules, Tenancy, Tenant, Undone};
+use oleaph_bft::{Disallowed, Errand, Fault, Proofs, Rules, Tenancy, Tenant, Undone};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
@@ -41,10 +42,12 @@ const OPENED: &[u8] = b"tenants/opened";
 const ENTRIES: &[u8] = b"tenants/entry/";
 const NAMES: &[u8] = b"tenants/name/";
 const SHARED: &[u8] = b"tenants/shared/";
+const ERASING: &[u8] = b"tenants/erasing/";
 
 const SHARE: u8 = 1;
 const OPEN: u8 = 2;
 const ERASE: u8 = 3;
+const BURY: u8 = 4;
 
 /// The key of `number` under `prefix`.
 fn numbered(prefix: &[u8], number: u64) -> Vec<u8> {
@@ -61,12 +64,15 @@ pub enum Ask {
     Open(NamespaceName),
     /// To erase this namespace, for good: its owner's to ask.
     Erase(Tenant),
+    /// To forget this namespace, and free its name, on a proof that its
+    /// shard erased it: anyone's to ask.
+    Bury(Tenant),
 }
 
 impl Ask {
-    /// The command that asks it: a tag, 1 share, 2 open or 3 erase, then
-    /// the shard's id, `u64`, the name with its length, or the number,
-    /// `u64`.
+    /// The command that asks it: a tag, 1 share, 2 open, 3 erase or
+    /// 4 bury, then the shard's id, `u64`, the name with its length, or the
+    /// number, `u64`.
     ///
     /// # Errors
     ///
@@ -86,6 +92,10 @@ impl Ask {
                 out.push(ERASE);
                 out.extend_from_slice(&tenant.get().to_le_bytes());
             }
+            Self::Bury(tenant) => {
+                out.push(BURY);
+                out.extend_from_slice(&tenant.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -95,7 +105,8 @@ impl Ask {
         match reader.read::<u8>()? {
             SHARE => Ok(Self::Share(ShardId::new(reader.read()?))),
             OPEN => NamespaceName::from_bytes(reader.bytes()?).map(Self::Open),
-            ERASE => Ok(Self::Erase(Tenant::new(reader.read()?))),
+            ERASE => tenant(reader).map(Self::Erase),
+            BURY => tenant(reader).map(Self::Bury),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -107,8 +118,8 @@ impl Ask {
 pub enum Phase {
     /// Its shard holds it, or is to open it.
     Open,
-    /// Its shard is to erase it.
-    Erasing,
+    /// Its shard is to erase it, by its errand at this place.
+    Erasing(u64),
 }
 
 /// A namespace that shares a shard, as the directory records it.
@@ -117,6 +128,8 @@ pub struct Listed {
     name: NamespaceName,
     owner: Principal,
     shard: ShardId,
+    /// The place of the errand that opened it.
+    opened: u64,
     phase: Phase,
 }
 
@@ -145,16 +158,21 @@ impl Listed {
         self.phase
     }
 
-    /// The name and the owner with their lengths, the shard, `u64`, and the
-    /// phase: 0 open, 1 erasing.
+    /// The name and the owner with their lengths, the shard and the place of
+    /// the errand that opened it, `u64` each, and the phase: 0 open, or 1
+    /// erasing and the place of that errand, `u64`.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_bytes(out, self.name.as_str().as_bytes())?;
         put_bytes(out, self.owner.as_bytes())?;
         out.write_all(&self.shard.get().to_le_bytes())?;
-        out.write_all(&[match self.phase {
-            Phase::Open => 0,
-            Phase::Erasing => 1,
-        }])
+        out.write_all(&self.opened.to_le_bytes())?;
+        match self.phase {
+            Phase::Open => out.write_all(&[0]),
+            Phase::Erasing(place) => {
+                out.write_all(&[1])?;
+                out.write_all(&place.to_le_bytes())
+            }
+        }
     }
 
     /// Reads what [`Listed::encode`] wrote.
@@ -163,9 +181,10 @@ impl Listed {
             name: NamespaceName::from_bytes(reader.bytes()?)?,
             owner: Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?,
             shard: ShardId::new(reader.read()?),
+            opened: reader.read()?,
             phase: match reader.read::<u8>()? {
                 0 => Phase::Open,
-                1 => Phase::Erasing,
+                1 => Phase::Erasing(reader.read()?),
                 tag => return Err(DecodeError::Tag(tag)),
             },
         })
@@ -173,35 +192,35 @@ impl Listed {
 }
 
 /// A shard that takes namespaces: how many errands it was asked, and how
-/// many namespaces it was given.
+/// many namespaces it has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Load {
     asked: u64,
-    given: u64,
+    held: u64,
 }
 
 impl Load {
     fn to_bytes(self) -> Vec<u8> {
-        [self.asked.to_le_bytes(), self.given.to_le_bytes()].concat()
+        [self.asked.to_le_bytes(), self.held.to_le_bytes()].concat()
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             asked: reader.read()?,
-            given: reader.read()?,
+            held: reader.read()?,
         })
     }
 
     /// What asks the errand after those `shard` was asked.
     fn ask(self, shard: ShardId, errand: &Errand) -> Result<WriteBatch, Unlistable> {
-        let given = if matches!(errand, Errand::Open(..)) {
-            next(self.given)?
+        let held = if matches!(errand, Errand::Open(..)) {
+            next(self.held)?
         } else {
-            self.given
+            self.held
         };
         let after = Self {
             asked: next(self.asked)?,
-            given,
+            held,
         };
         let mut bytes = Vec::new();
         errand
@@ -246,6 +265,12 @@ pub enum Unlistable {
     /// A namespace the directory does not list.
     #[error("{0} is not listed")]
     Unlisted(Tenant),
+    /// An ask that needs no proof, which came with some.
+    #[error("only a burial takes proofs")]
+    Needless,
+    /// A namespace whose shard is not proved to have erased it.
+    #[error("no proof shows {0} erased")]
+    Unproved(Tenant),
     /// A namespace that is another's.
     #[error("{0} is not the owner")]
     Foreign(Principal),
@@ -288,6 +313,43 @@ impl Tenants {
         held(kv, &numbered(ENTRIES, tenant.get()), Listed::decode)
     }
 
+    /// The first `most` namespaces `kv` lists, by their numbers.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of them does not read.
+    pub fn first(kv: &FieldedState, most: usize) -> Result<Vec<(Tenant, Listed)>, Unlistable> {
+        Self::under(kv, ENTRIES, most)
+    }
+
+    /// The first `most` of those being erased, by their numbers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tenants::first`].
+    pub fn erasing(kv: &FieldedState, most: usize) -> Result<Vec<(Tenant, Listed)>, Unlistable> {
+        Self::under(kv, ERASING, most)
+    }
+
+    /// The namespaces of the first `most` numbers under `prefix`.
+    fn under(
+        kv: &FieldedState,
+        prefix: &[u8],
+        most: usize,
+    ) -> Result<Vec<(Tenant, Listed)>, Unlistable> {
+        let (first, last) = (numbered(prefix, 0), numbered(prefix, u64::MAX));
+        let held = kv.range(Bound::Included(&first), Bound::Included(&last));
+        let named = held.take(most).map(|entry| {
+            let (key, _value) = entry?;
+            let number = key.strip_prefix(prefix).and_then(|id| id.try_into().ok());
+            let number = number.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
+            let tenant = Tenant::new(u64::from_be_bytes(number));
+            let listed = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+            Ok((tenant, listed))
+        });
+        named.collect()
+    }
+
     /// The namespace that goes by `name`, if `kv` lists one.
     ///
     /// # Errors
@@ -319,7 +381,7 @@ impl Tenants {
         held(kv, &numbered(SHARED, shard.get()), Load::decode)
     }
 
-    /// The shard that was given the fewest namespaces, the first of them.
+    /// The shard that has the fewest namespaces, the first of them.
     fn emptiest(kv: &FieldedState) -> Result<(ShardId, Load), Unlistable> {
         let past = numbered(SHARED, u64::MAX);
         let mut least: Option<(ShardId, Load)> = None;
@@ -331,7 +393,7 @@ impl Tenants {
                 .map(|id| ShardId::new(u64::from_be_bytes(id)))
                 .ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
             let load = whole(&bytes, Load::decode).map_err(Unlistable::Unreadable)?;
-            if least.is_none_or(|(_, held)| load.given < held.given) {
+            if least.is_none_or(|(_, fewest)| load.held < fewest.held) {
                 least = Some((shard, load));
             }
         }
@@ -349,6 +411,7 @@ impl Tenants {
             Ask::Share(shard) => self.share(kv, sender, shard),
             Ask::Open(name) => Self::open(kv, sender, name),
             Ask::Erase(tenant) => Self::erase(kv, sender, tenant),
+            Ask::Bury(tenant) => Err(Unlistable::Unproved(tenant)),
         }
     }
 
@@ -390,6 +453,7 @@ impl Tenants {
             name,
             owner,
             shard,
+            opened: load.asked,
             phase,
         };
         listing(batch, tenant, &entry)
@@ -404,14 +468,45 @@ impl Tenants {
         if entry.owner != sender {
             return Err(Unlistable::Foreign(sender));
         }
-        if entry.phase == Phase::Erasing {
+        if let Phase::Erasing(_) = entry.phase {
             return Err(Unlistable::Erasing(tenant));
         }
         let load =
             Self::load(kv, entry.shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
         let batch = load.ask(entry.shard, &Errand::Erase(tenant))?;
-        let phase = Phase::Erasing;
+        let phase = Phase::Erasing(load.asked);
+        let batch = batch.put(numbered(ERASING, tenant.get()), Vec::new());
         listing(batch, tenant, &Listed { phase, ..entry })
+    }
+
+    /// Forgets `tenant`, with the errands about it, if `proofs` show that
+    /// its shard erased it. A shard never runs fewer errands than it did, so
+    /// an old proof is as good as a new one.
+    fn bury(
+        kv: &FieldedState,
+        proofs: &Proofs<'_>,
+        tenant: Tenant,
+    ) -> Result<WriteBatch, Unlistable> {
+        let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+        let Phase::Erasing(place) = entry.phase else {
+            return Err(Unlistable::Unproved(tenant));
+        };
+        let shard = entry.shard;
+        if Errand::shown_run(proofs, shard).is_none_or(|ran| ran <= place) {
+            return Err(Unlistable::Unproved(tenant));
+        }
+        let load = Self::load(kv, shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
+        let held = load.held.saturating_sub(1);
+        Ok(WriteBatch::new()
+            .put(
+                numbered(SHARED, shard.get()),
+                Load { held, ..load }.to_bytes(),
+            )
+            .delete(numbered(ENTRIES, tenant.get()))
+            .delete(numbered(ERASING, tenant.get()))
+            .delete(Self::name_key(&entry.name))
+            .delete(Errand::key(shard, entry.opened))
+            .delete(Errand::key(shard, place)))
     }
 }
 
@@ -441,6 +536,22 @@ fn held<T>(
         .map_err(Unlistable::Unreadable)
 }
 
+/// The ask `command` encodes.
+fn asked(command: &[u8]) -> Result<Ask, Unlistable> {
+    whole(command, Ask::decode).map_err(Unlistable::Garbled)
+}
+
+/// `changes`, as a shard's rules tell them.
+fn told(changes: Result<WriteBatch, Unlistable>) -> Result<Command, Undone<Disallowed>> {
+    changes.map(Command::Kv).map_err(|refusal| {
+        if let Unlistable::Fault(fault) = refusal {
+            Undone::Fault(fault)
+        } else {
+            Disallowed::new(refusal).into()
+        }
+    })
+}
+
 impl Rules for Tenants {
     /// What `command`, an [`Ask`] as it encodes, changes.
     fn read(
@@ -449,17 +560,21 @@ impl Rules for Tenants {
         sender: Principal,
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
-        whole(command, Ask::decode)
-            .map_err(Unlistable::Garbled)
-            .and_then(|ask| self.answer(kv, sender, ask))
-            .map(Command::Kv)
-            .map_err(|refusal| {
-                if let Unlistable::Fault(fault) = refusal {
-                    Undone::Fault(fault)
-                } else {
-                    Disallowed::new(refusal).into()
-                }
-            })
+        told(asked(command).and_then(|ask| self.answer(kv, sender, ask)))
+    }
+
+    /// What `command`, an [`Ask`] to bury a namespace, changes on `proofs`
+    /// of its shard. Nothing else is asked on proofs.
+    fn shown(
+        &self,
+        kv: &FieldedState,
+        proofs: &Proofs<'_>,
+        command: &[u8],
+    ) -> Result<Command, Undone<Disallowed>> {
+        told(asked(command).and_then(|ask| match ask {
+            Ask::Bury(tenant) => Self::bury(kv, proofs, tenant),
+            Ask::Share(_) | Ask::Open(_) | Ask::Erase(_) => Err(Unlistable::Needless),
+        }))
     }
 }
 
@@ -552,10 +667,16 @@ mod tests {
         let errand = Tenants::errand(&kv, EAST, 1).unwrap();
         assert_eq!(errand, Some(Errand::Erase(FIRST)), "asked");
         let listed = Tenants::listed(&kv, FIRST).unwrap().unwrap();
-        assert_eq!(listed.phase(), Phase::Erasing);
+        assert_eq!(listed.phase(), Phase::Erasing(1));
         refused(&mut kv, "ann", &erase, "being erased already");
         refused(&mut kv, "ann", &Ask::Erase(SECOND), "t2 is not listed");
         // Nothing says yet that it is gone.
+        refused(
+            &mut kv,
+            "bob",
+            &Ask::Bury(FIRST),
+            "no proof shows t1 erased",
+        );
         refused(&mut kv, "bob", &open("shop"), "is taken");
     }
 
@@ -565,6 +686,23 @@ mod tests {
         assert_eq!(ask(&mut kv, "ann", &open("shop")), "");
         refused(&mut kv, "bob", &open("shop"), "the name shop is taken");
         assert_eq!(Tenants::listed(&kv, SECOND).unwrap(), None, "none opened");
+    }
+
+    #[test]
+    fn the_directory_lists_its_namespaces_and_those_being_erased() {
+        let mut kv = directory();
+        for name in ["shop", "game", "blog"] {
+            assert_eq!(ask(&mut kv, "ann", &open(name)), "", "{name}");
+        }
+        assert_eq!(ask(&mut kv, "ann", &Ask::Erase(SECOND)), "");
+        let numbers = |listed: Vec<(Tenant, super::Listed)>| -> Vec<u64> {
+            listed.iter().map(|(tenant, _)| tenant.get()).collect()
+        };
+        assert_eq!(numbers(Tenants::first(&kv, 9).unwrap()), [1, 2, 3]);
+        assert_eq!(numbers(Tenants::first(&kv, 2).unwrap()), [1, 2]);
+        let erasing = Tenants::erasing(&kv, 9).unwrap();
+        assert_eq!(erasing.first().unwrap().1.shard(), WEST);
+        assert_eq!(numbers(erasing), [2]);
     }
 
     #[test]
