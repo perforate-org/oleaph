@@ -13,7 +13,7 @@ use std::mem;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use oleaph_codec::Way;
+use oleaph_codec::{Cursor, Order};
 
 use self::packed::Packed;
 use self::values::Values;
@@ -332,19 +332,24 @@ impl<V: Pack> CowMap<V> {
     /// Its keys from `start` to `end`, in key order. An empty or reversed
     /// range yields nothing.
     pub(super) fn range(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Range<'_, V> {
-        self.walk(Way::Up, start, end)
+        self.walk(Order::Ascending, start, end)
     }
 
-    /// Its keys from `start` to `end`, `way` round.
-    pub(super) fn walk(&self, way: Way, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Range<'_, V> {
-        let (start, end) = way.ends(start, end);
+    /// Its entries from `start` to `end`, in `order`.
+    pub(super) fn walk(
+        &self,
+        order: Order,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Range<'_, V> {
+        let (first, last) = order.ends(start, end);
         let mut range = Range {
-            way,
+            order,
             stack: Vec::new(),
             leaf: None,
-            end: end.map(<[u8]>::to_vec),
+            last: last.map(<[u8]>::to_vec),
         };
-        range.seek(&self.root, start);
+        range.seek(&self.root, first);
         range
     }
 
@@ -998,50 +1003,51 @@ fn pick<T>(
 
 /// Whether `key` comes before `start`.
 fn before(key: &[u8], start: Bound<&[u8]>) -> bool {
-    Way::Down.is_past(key, start)
+    Order::Ascending.is_ahead(key, start)
 }
 
-/// The keys of a [`CowMap`] between two bounds.
+/// The keys of a [`CowMap`] between two bounds, in an order.
 pub(super) struct Range<'a, V> {
-    way: Way,
-    /// The branches above the leaf it reads, each with the next child to
-    /// read after it.
-    stack: Vec<(&'a Branch<V>, Option<usize>)>,
-    /// The leaf it reads, and where in it it is.
-    leaf: Option<(&'a Leaf<V>, usize)>,
-    end: Bound<Vec<u8>>,
+    order: Order,
+    /// The branches above the leaf it reads, each with the walk's place
+    /// among its children.
+    stack: Vec<(&'a Branch<V>, Cursor)>,
+    /// The leaf it reads, and the walk's place in it.
+    leaf: Option<(&'a Leaf<V>, Cursor)>,
+    /// Where it stops.
+    last: Bound<Vec<u8>>,
 }
 
 impl<'a, V: Pack> Range<'a, V> {
-    /// Goes down from `node` to the first key from `start` on.
-    fn seek(&mut self, from: &'a Node<V>, start: Bound<&[u8]>) {
+    /// Goes down from `node` to the first key within `first`.
+    fn seek(&mut self, from: &'a Node<V>, first: Bound<&[u8]>) {
         let mut next = Some(from);
         while let Some(node) = next {
-            next = self.down(node, start);
+            next = self.down(node, first);
         }
     }
 
-    /// Takes a step down from `node` towards the first key from `start`
-    /// on: the child to go on to, or `None` at the leaf.
-    fn down(&mut self, node: &'a Node<V>, start: Bound<&[u8]>) -> Option<&'a Node<V>> {
+    /// Takes a step down from `node` towards the first key within
+    /// `first`: the child to go on to, or `None` at the leaf.
+    fn down(&mut self, node: &'a Node<V>, first: Bound<&[u8]>) -> Option<&'a Node<V>> {
         match node {
             Node::Leaf(leaf) => {
-                let at = match self.way {
-                    Way::Up => Some(leaf.keys.count_while(|key| before(key, start))),
-                    Way::Down => {
-                        let kept = |key: &[u8]| !Way::Up.is_past(key, start);
-                        leaf.keys.count_while(kept).checked_sub(1)
-                    }
+                let at = match self.order {
+                    Order::Ascending => leaf.keys.count_while(|key| before(key, first)),
+                    Order::Descending => leaf
+                        .keys
+                        .count_while(|key| !Order::Ascending.is_past(key, first)),
                 };
-                self.leaf = at.map(|at| (leaf, at));
+                self.leaf = Some((leaf, Cursor::at(self.order, at)));
                 None
             }
             Node::Branch(branch) => {
-                let at = match start {
-                    Bound::Included(start) | Bound::Excluded(start) => branch.child_for(start),
-                    Bound::Unbounded => self.way.first(branch.children.len())?,
+                let len = branch.children.len();
+                let at = match first {
+                    Bound::Included(first) | Bound::Excluded(first) => branch.child_for(first),
+                    Bound::Unbounded => Cursor::start(self.order, len).next(len)?,
                 };
-                self.stack.push((branch, self.way.after(at)));
+                self.stack.push((branch, Cursor::past(self.order, at)));
                 branch.children.get(at).map(|child| &**child)
             }
         }
@@ -1050,12 +1056,10 @@ impl<'a, V: Pack> Range<'a, V> {
     /// The next child to read, from the lowest branch that has one left.
     fn next_child(&mut self) -> Option<&'a Node<V>> {
         loop {
-            let (branch, next) = self.stack.last_mut()?;
+            let (branch, cursor) = self.stack.last_mut()?;
             let branch: &'a Branch<V> = branch;
-            if let Some(at) = *next
-                && let Some(child) = branch.children.get(at)
-            {
-                *next = self.way.after(at);
+            let next = cursor.next(branch.children.len());
+            if let Some(child) = next.and_then(|at| branch.children.get(at)) {
                 return Some(child);
             }
             let _done = self.stack.pop();
@@ -1065,16 +1069,10 @@ impl<'a, V: Pack> Range<'a, V> {
     /// The next entry of the leaf it reads, if it has one left, and a
     /// step past it.
     fn step(&mut self) -> Option<(&'a [u8], Lent<'a, V>)> {
-        let (leaf, at) = self.leaf?;
-        let key = leaf.keys.get(at)?;
-        let value = leaf.values.get(at)?;
-        self.leaf = self.way.after(at).map(|next| (leaf, next));
-        Some((key, value))
-    }
-
-    /// Whether `key` is past its end.
-    fn past(&self, key: &[u8]) -> bool {
-        self.way.is_past(key, self.end.as_ref().map(Vec::as_slice))
+        let (leaf, cursor) = self.leaf.as_mut()?;
+        let leaf: &'a Leaf<V> = leaf;
+        let at = cursor.next(leaf.len())?;
+        Some((leaf.keys.get(at)?, leaf.values.get(at)?))
     }
 }
 
@@ -1089,7 +1087,10 @@ impl<'a, V: Pack> Iterator for Range<'a, V> {
             let child = self.next_child()?;
             self.seek(child, Bound::Unbounded);
         };
-        if self.past(key) {
+        if self
+            .order
+            .is_past(key, self.last.as_ref().map(Vec::as_slice))
+        {
             self.leaf = None;
             self.stack.clear();
             return None;
@@ -1101,7 +1102,8 @@ impl<'a, V: Pack> Iterator for Range<'a, V> {
 impl<V> fmt::Debug for Range<'_, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Range")
-            .field("end", &self.end)
+            .field("order", &self.order)
+            .field("last", &self.last)
             .finish_non_exhaustive()
     }
 }

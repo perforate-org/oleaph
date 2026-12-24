@@ -13,7 +13,7 @@ use oleaph_graph::Vgp;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled};
+use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, Span, TxnId, Unsettled};
 
 use crate::remote::{Call, Judging, Placed, Reply};
 
@@ -46,6 +46,24 @@ pub trait Shards: Sync {
     /// as this client knows: `None` when it does not know them.
     fn located(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
         None
+    }
+
+    /// The parts of `span` that shards of `namespace` hold, ascending, each
+    /// with its shard, as [`Shards::located`] finds them: what comes after a
+    /// shard whose keys this client does not know counts as that shard's.
+    fn parts(&self, namespace: NamespaceId, span: &Span) -> Vec<(Span, ShardId)> {
+        let mut parts = Vec::new();
+        let mut rest = Some(span.clone());
+        while let Some(left) = rest.take()
+            && let Some(shard) = self.locate(namespace, left.start())
+        {
+            let held = self.located(namespace, left.start());
+            let head = held.and_then(|held| held.keys().head(&left));
+            let (part, after) = head.unwrap_or((left, None));
+            parts.push((part, shard));
+            rest = after;
+        }
+        parts
     }
 
     /// How `namespace` is kept, as far as this client knows, or `None`

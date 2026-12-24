@@ -4,16 +4,15 @@
 use std::borrow::Cow;
 use std::ops::Bound;
 
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
-use super::medium::Checkpoints;
-
-use super::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::strata::{Layering, Restrata, Strata, StrataRange, Stratified};
-use super::{Footprint, History, Version, Versions};
-use super::{Paged, PagedError};
+use super::{
+    Checkpoints, Footprint, History, Keeping, Keys, Medium, Memory, MemoryRange, Paged, PagedError,
+    Record, Sure as _, Swept, Version, Versions,
+};
 
 /// Keys in [`Memory`], or in pages with some spans in memory too, in
 /// [`Strata`]: whichever a shard was given, or was moved to.
@@ -96,14 +95,13 @@ impl Keys for AnyMedium {
 
     fn walk<'a>(
         &'a self,
-        way: Way,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> AnyRange<'a> {
         match self {
-            Self::Memory(memory) => AnyRange::Memory(memory.walk(way, start, end, newest)),
-            Self::Strata(paged) => AnyRange::Strata(paged.walk(way, start, end, newest)),
+            Self::Memory(memory) => AnyRange::Memory(memory.walk(order, bounds, newest)),
+            Self::Strata(paged) => AnyRange::Strata(paged.walk(order, bounds, newest)),
         }
     }
 

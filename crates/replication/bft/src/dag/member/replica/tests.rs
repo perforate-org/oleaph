@@ -1825,14 +1825,14 @@ fn a_member_proves_what_the_committee_says_it_applied() {
     let earlier = then.open(&vouchers()).unwrap();
     let at = earlier.state().unwrap().version();
     assert_eq!(
-        earlier.keys(at, &Span::FULL),
+        earlier.keys(at, &Span::FULL.into()),
         Ok(Keys::Read(vec![(b"a".to_vec(), b"1".to_vec())])),
         "as it was then: without `b`"
     );
     for (key, value) in [(b"a", Some(b"1".to_vec())), (b"b", None), (b"c", None)] {
         let one = Span::new(key.as_slice(), End::Before([key.as_slice(), &[0]].concat())).unwrap();
         let proof = replica.certify(&Claim::Keys(one.clone())).unwrap();
-        let shown = proof.open(&vouchers()).unwrap().keys(at, &one);
+        let shown = proof.open(&vouchers()).unwrap().keys(at, &one.into());
         let expected: Vec<(Vec<u8>, Vec<u8>)> = value
             .into_iter()
             .map(|value| (key.to_vec(), value))

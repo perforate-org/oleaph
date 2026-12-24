@@ -27,8 +27,8 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Draft, End, Face, Finished, Interpreted,
-    KeyValue, KvOp, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp, Version,
-    WriteBatch,
+    KeyValue, KvOp, Order, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp, Version,
+    Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -45,6 +45,15 @@ use crate::remote::{
     Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses, pauses};
+
+/// What of `span` lies beyond `piece`, its first part in `order`.
+fn beyond(span: &Span, piece: &Span, order: Order) -> Option<Span> {
+    match (order, piece.end()) {
+        (Order::Ascending, End::Before(end)) => span.split_at(end).map(|(_, after)| after),
+        (Order::Ascending, _) => None,
+        (Order::Descending, _) => span.split_at(piece.start()).map(|(before, _)| before),
+    }
+}
 
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,12 +90,6 @@ impl Page {
         // The smallest key after the parcel's last.
         let next = [parcel.last(), &[0]].concat();
         Self::new(entries, Some(next))
-    }
-
-    /// The page, after which the next starts in `span` or not at all.
-    fn within(self, span: &Span) -> Self {
-        let next = self.next.filter(|next| span.contains(next));
-        Self { next, ..self }
     }
 
     /// A page of `entries`, in key order, after which the next starts at
@@ -299,10 +302,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// As [`Direct::get`].
     pub async fn page(self, namespace: NamespaceId, start: &[u8]) -> Result<Page, Error> {
         let rest = Span::new(start, End::Unbounded).unwrap_or(Span::FULL);
-        self.page_of(namespace, &rest).await
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, start)?;
+            let error = match self.page_on(shard, &rest).await {
+                Ok(page) => return Ok(page),
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
     }
 
-    /// [`Direct::page_of`] on `shard`.
+    /// [`Direct::page`] of the entries of `span` on `shard`.
     async fn page_on(self, shard: ShardId, span: &Span) -> Result<Page, Error> {
         let (held, at) = self.begin_on(shard, [span.start()]).await?;
         let Some((front, tail)) = held.keys().head(span) else {
@@ -314,29 +328,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let Reply::Parcel(parcel) = reply else {
             return Err(Error::of(reply));
         };
-        Ok(Page::of(tail.as_ref(), parcel).within(span))
-    }
-
-    /// [`Direct::page`] of the entries of `span` alone: the first, about a
-    /// megabyte of them. The next page, if there is one, starts within the
-    /// span.
-    ///
-    /// # Errors
-    ///
-    /// As [`Direct::get`].
-    pub async fn page_of(self, namespace: NamespaceId, span: &Span) -> Result<Page, Error> {
-        let mut pauses = pauses();
-        loop {
-            let shard = self.locate(namespace, span.start())?;
-            let error = match self.page_on(shard, span).await {
-                Ok(page) => return Ok(page),
-                Err(error) => misrouted(error)?,
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
-        }
+        Ok(Page::of(tail.as_ref(), parcel))
     }
 
     /// The passages of `namespace` that best match `search`, best first,
@@ -545,22 +537,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, span.start())?;
-            let reply = match self.shards.assurance(namespace) {
-                Some(Assurance::Cft) => self.call(shard, Call::LatestRange(span.clone())).await?,
-                Some(Assurance::Bft | _) => {
-                    let (held, at) = self.begin(shard).await?;
-                    let at_version = Call::Scan {
-                        at,
-                        span: span.clone(),
-                    };
-                    self.call(held.id(), at_version).await?
-                }
-                None => return Err(Error::Unmapped(namespace)),
+            let error = match self.window_on(namespace, shard, span.clone().into()).await {
+                Ok(entries) => return Ok(entries),
+                Err(error) => misrouted(error)?,
             };
-            if let Reply::Entries(entries) = reply {
-                return Ok(entries);
-            }
-            let error = misrouted(Error::of(reply))?;
             if let Error::Misrouted(held) = &error
                 && matches!(held.keys().head(span), Some((_, Some(_))))
             {
@@ -572,6 +552,85 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Err(error);
             };
             self.shards.pause(pause).await;
+        }
+    }
+
+    /// The entries `window` of `namespace` asks for, in its order: from one
+    /// shard after another in that order, as [`Direct::range`] reads each,
+    /// until it is full. Each shard's are at a version of its own.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn window(
+        self,
+        namespace: NamespaceId,
+        window: &Window,
+    ) -> Result<Vec<KeyValue>, Error> {
+        let (order, mut limit) = (window.order(), window.limit());
+        let mut entries = Vec::new();
+        let mut rest = Some(window.span().clone());
+        let mut pauses = pauses();
+        while let Some(left) = rest.take().filter(|_| !limit.is_reached()) {
+            let (piece, shard) = self.first_part(namespace, &left, order)?;
+            let asked = Window::new(piece.clone(), order, limit);
+            let error = match self.window_on(namespace, shard, asked).await {
+                Ok(found) => {
+                    limit = found
+                        .iter()
+                        .fold(limit, |room, (key, value)| room.after(key, value));
+                    entries.extend(found);
+                    rest = beyond(&left, &piece, order);
+                    continue;
+                }
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+            rest = Some(left);
+        }
+        Ok(entries)
+    }
+
+    /// The part of `span` of `namespace` that comes first in `order` of
+    /// those one shard holds, with that shard.
+    fn first_part(
+        self,
+        namespace: NamespaceId,
+        span: &Span,
+        order: Order,
+    ) -> Result<(Span, ShardId), Error> {
+        let mut parts = self.shards.parts(namespace, span).into_iter();
+        let first = match order {
+            Order::Ascending => parts.next(),
+            Order::Descending => parts.next_back(),
+        };
+        first.ok_or(Error::Unmapped(namespace))
+    }
+
+    /// The entries `window` of `namespace` asks for, all on `shard`: at the
+    /// newest version its leader applied, in one round on a crash fault
+    /// tolerant shard, and otherwise at one its members agree on first.
+    async fn window_on(
+        self,
+        namespace: NamespaceId,
+        shard: ShardId,
+        window: Window,
+    ) -> Result<Vec<KeyValue>, Error> {
+        let reply = match self.shards.assurance(namespace) {
+            Some(Assurance::Cft) => self.call(shard, Call::LatestRange(window)).await?,
+            Some(Assurance::Bft | _) => {
+                let (held, at) = self.begin(shard).await?;
+                self.call(held.id(), Call::Scan { at, window }).await?
+            }
+            None => return Err(Error::Unmapped(namespace)),
+        };
+        if let Reply::Entries(entries) = reply {
+            Ok(entries)
+        } else {
+            Err(Error::of(reply))
         }
     }
 
@@ -666,7 +725,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<Result<BTreeMap<Vec<u8>, Vec<u8>>, Reply>, Error> {
         let span = Span::new(start, End::Before(end)).ok_or(Error::Scattered)?;
         let (held, at) = self.begin(shard).await?;
-        let reply = self.call(held.id(), Call::Scan { at, span }).await?;
+        let window = span.into();
+        let reply = self.call(held.id(), Call::Scan { at, window }).await?;
         let Reply::Entries(entries) = reply else {
             return Ok(Err(reply));
         };

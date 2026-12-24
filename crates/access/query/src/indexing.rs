@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use futures_util::future::try_join_all;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_gql::{
     Carriers, Catalog, Changes, Graph as _, IndexChange, IndexId, Labeled, Name, Named, Numbered,
     Otherwise, Page, Paged, Phase, Sharing, Stretch, Unindexed, fill, fill_edges, numbered_edges,
@@ -222,7 +222,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         let pages = stretches.iter().map(|(partition, stretch)| Page {
             partition: *partition,
             stretch: stretch.clone(),
-            way: Way::Up,
+            order: Order::Ascending,
             most: AT_A_TIME,
         });
         let pages: Vec<_> = pages.collect();

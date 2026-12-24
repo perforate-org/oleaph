@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::sync::Arc;
 
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_crypto::merkle::{Plot, between};
 
 use crate::FieldError;
@@ -74,7 +74,7 @@ impl Merging {
             plots: Vec::new(),
         };
         let mut changes = changes.into_iter().peekable();
-        for leaf in Leaves::new(Arc::clone(&self.old), Way::Up, Bound::Unbounded) {
+        for leaf in Leaves::new(Arc::clone(&self.old), Order::Ascending, Bound::Unbounded) {
             let (key, content) = leaf?;
             while let Some((new, held)) = changes.next_if(|(changed, _)| *changed < key) {
                 writing.put(new, held)?;

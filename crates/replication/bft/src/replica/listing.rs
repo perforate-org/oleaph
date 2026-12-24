@@ -288,7 +288,10 @@ impl Listed {
             if *at.get_or_insert(version) != version {
                 return Err(Unlisted::Partial);
             }
-            match vouched.keys(version, span).map_err(Unlisted::Unproved)? {
+            match vouched
+                .keys(version, &span.clone().into())
+                .map_err(Unlisted::Unproved)?
+            {
                 Keys::Read(read) => entries.extend(read),
                 Keys::Unreadable(_) | Keys::Misrouted(_) => return Err(Unlisted::Partial),
             }

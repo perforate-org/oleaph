@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_graph::GlobalVertexId;
 
 use super::{Entries, Entry, Where, compared};
@@ -54,7 +54,7 @@ pub(in crate::run) async fn near<G: Graph>(
         if let Where::There(stretch) = &place
             && !is_new(vertex)
         {
-            pages.push(page(vertex, stretch.clone(), Way::Up, u32::MAX));
+            pages.push(page(vertex, stretch.clone(), Order::Ascending, u32::MAX));
         }
         looks.push((row, vertex, place));
     }
@@ -86,11 +86,16 @@ pub(in crate::run) async fn near<G: Graph>(
 
 /// The page of `most` entries in `stretch`, which are of the edges of
 /// `vertex`.
-pub(super) const fn page(vertex: GlobalVertexId, stretch: Stretch, way: Way, most: u32) -> Page {
+pub(super) const fn page(
+    vertex: GlobalVertexId,
+    stretch: Stretch,
+    order: Order,
+    most: u32,
+) -> Page {
     Page {
         partition: vertex.vgp(),
         stretch,
-        way,
+        order,
         most,
     }
 }

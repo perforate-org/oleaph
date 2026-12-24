@@ -58,6 +58,17 @@ for (const kind of ["plain", "ledger"] as const) {
     const between = await db().range(scores, { gt: ["alice", 0], lte: ["alice", 2] });
     assert.deepEqual(between, expected);
     assert.deepEqual(await Array.fromAsync(db().scan(scores, { prefix: ["alice"] })), expected);
+    assert.deepEqual(await db().range(scores, { reverse: true, limit: 2 }), [
+      [["bob", 1], 7n],
+      [["alice", 2], -5n],
+    ]);
+    const first = [[["alice", 1], 120n]];
+    assert.deepEqual(await db().range(scores, { prefix: ["alice"], limit: 1 }), first);
+    assert.deepEqual(await Array.fromAsync(db().scan(scores, { limit: 1 })), first);
+    assert.deepEqual(await db().range(scores, { limit: 0 }), []);
+    for (const limit of [-1, 1.5, Number.NaN]) {
+      await assert.rejects(db().range(scores, { limit }), RangeError);
+    }
     await db().write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2], 1n));
     assert.deepEqual(await db().getMany(scores, [["alice", 1], ["alice", 2]]), [undefined, 1n]);
   });
@@ -135,6 +146,8 @@ test("a batch and a range span the shards, one with a condition does not", async
   assert.deepEqual(read.at(0), [low, utf8.encode("1")]);
   assert.deepEqual(read.at(-1), [high, utf8.encode("2")]);
   assert.deepEqual(await Array.fromAsync(plain.scan(everything, between)), read);
+  const back = await plain.range(everything, { ...between, reverse: true });
+  assert.deepEqual(back, read.toReversed());
   const apart = new Batch().delete(everything, low).insert(everything, high, low);
   await assert.rejects(plain.write(apart), failing("cross-shard"));
 });
@@ -147,12 +160,18 @@ test("a scan comes a page at a time, however many there are", async () => {
     for (let at = first; at < first + 10; at += 1) batch.put(pages, at, body);
     await plain.write(batch);
   }
-  const seen: number[] = [];
-  for await (const [at, held] of plain.scan(pages)) {
-    assert.equal(held.length, body.length);
-    seen.push(at);
-  }
-  assert.deepEqual(seen, Array.from({ length: 30 }, (_, at) => at));
+  const scanned = async (options: { reverse?: boolean; limit?: number }) => {
+    const seen: number[] = [];
+    for await (const [at, held] of plain.scan(pages, options)) {
+      assert.equal(held.length, body.length);
+      seen.push(at);
+    }
+    return seen;
+  };
+  const all = Array.from({ length: 30 }, (_, at) => at);
+  assert.deepEqual(await scanned({}), all);
+  assert.deepEqual(await scanned({ reverse: true }), all.toReversed());
+  assert.deepEqual(await scanned({ reverse: true, limit: 25 }), all.toReversed().slice(0, 25));
 });
 
 test("a namespace made after the client joined is found", async () => {

@@ -226,10 +226,11 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ) -> Result<Result<Vec<GlobalVertexId>, Refusal>, Error> {
         let mut pauses = pauses();
         loop {
-            let [shard, beside] = common.of().map(|vertex| self.partition(vertex.vgp()));
+            let reads = common.reads();
+            let [shard, beside] = reads.map(|read| self.partition(read.read().vgp()));
             let shard = shard?;
             if shard != beside? {
-                let found = self.read(&common.reads()).await?;
+                let found = self.read(&reads).await?;
                 let found: Result<Vec<_>, _> = found.into_iter().collect();
                 return match found.map(<[_; 2]>::try_from) {
                     Ok(Ok([one, other])) => Ok(Ok(Common::among(one, other))),
@@ -558,7 +559,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             Look::Vertex(read) => self.partition(read.vgp()),
             Look::Vertices(roster) => self.partition(*roster.partitions().start()),
             Look::Value(key) | Look::Start(key) => self.direct.locate(self.namespace, key),
-            Look::Sweep(sweep) => self.direct.locate(self.namespace, sweep.start()),
+            Look::Sweep(window) => self.direct.locate(self.namespace, window.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) => Err(unfit()),
         }
     }

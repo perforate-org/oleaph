@@ -4,20 +4,19 @@ use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 
-use oleaph_codec::Way;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::Registry;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, End, KvState, Outcome, ParcelDigest, Scout, Span, Stamp, Unsettled,
-    Version, WriteBatch,
+    Abort, Command, Deadline, End, KvState, Limit, Order, Outcome, ParcelDigest, Scout, Span,
+    Stamp, Unsettled, Version, Window, WriteBatch,
 };
 use proptest::prelude::*;
 
 #[cfg(feature = "bft")]
 use super::super::STATUSED;
-use super::super::{AsOf, Look, Sight, Sweep, Swept};
+use super::super::{AsOf, Look, Sight, Swept};
 use super::super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
     Rehearsed, Reply, Request, Status,
@@ -60,11 +59,16 @@ fn look() -> impl Strategy<Value = Look> {
             [vertex(vgp, node), vertex(vgp, 0)],
             step
         ))),
-        (bytes(), 0..9_usize, any::<bool>(), any::<u32>()).prop_map(
-            |(start, beside, is_back, count)| {
+        (bytes(), any::<u64>(), any::<bool>(), any::<u32>()).prop_map(
+            |(start, most, is_back, count)| {
                 let span = Span::new(start, End::Unbounded).unwrap();
-                let way = if is_back { Way::Down } else { Way::Up };
-                Look::Sweep(Sweep::new(span, (way, count), beside))
+                let order = if is_back {
+                    Order::Descending
+                } else {
+                    Order::Ascending
+                };
+                let limit = Limit::entries(count.into()).within(most);
+                Look::Sweep(Window::new(span, order, limit))
             }
         ),
     ]
@@ -211,6 +215,14 @@ fn slices() -> impl Strategy<Value = Call> {
 }
 
 /// Waits for what became of ingresses.
+fn window() -> impl Strategy<Value = Window> {
+    let order = prop_oneof![Just(Order::Ascending), Just(Order::Descending)];
+    (order, any::<u64>(), any::<u64>()).prop_map(|(order, most, bytes)| {
+        let span = left().keys().iter().next().unwrap();
+        Window::new(span, order, Limit::entries(most).within(bytes))
+    })
+}
+
 fn watching() -> impl Strategy<Value = Call> {
     (
         proptest::collection::vec(
@@ -256,7 +268,7 @@ fn call() -> impl Strategy<Value = Call> {
                 within: std::time::Duration::from_millis(u64::from(millis)),
             }
         }),
-        Just(Call::LatestRange(left().keys().iter().next().unwrap())),
+        window().prop_map(Call::LatestRange),
         (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
             oleaph_storage::Scores::new(head),
             Ask::Rank(name)
@@ -276,9 +288,9 @@ fn call() -> impl Strategy<Value = Call> {
         }),
         looking().prop_map(Call::AsOf),
         (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
-        any::<u64>().prop_map(|at| Call::Scan {
+        (any::<u64>(), window()).prop_map(|(at, window)| Call::Scan {
             at: Version::new(at),
-            span: left().keys().iter().next().unwrap()
+            window,
         }),
         (bytes(), bytes()).prop_map(|(key, value)| {
             Call::Propose(Command::Kv(WriteBatch::new().put(key, value)))

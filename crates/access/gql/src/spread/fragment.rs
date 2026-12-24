@@ -23,7 +23,7 @@ use std::io;
 use std::iter::repeat_n;
 use std::num::NonZeroUsize;
 
-use oleaph_codec::{DecodeError, Reader, Way as Sense};
+use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_graph::Vgp;
 
 use crate::catalog::index::entry::Stretch;
@@ -512,7 +512,7 @@ where
     let nothing = Page {
         partition,
         stretch: Stretch::default(),
-        way: Sense::Up,
+        order: Order::Ascending,
         most: 0,
     };
     match graph.paged(&[nothing]).await {

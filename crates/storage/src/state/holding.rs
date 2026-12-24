@@ -6,7 +6,6 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use oleaph_codec::Way;
 use oleaph_graph::Touched;
 
 use super::medium::is_ordered;
@@ -143,7 +142,7 @@ impl<M: Keys> Holding for View<'_, M> {
         let Some(from) = after(self, start, end, skip)? else {
             return Ok(Vec::new());
         };
-        self.stored_walk(Way::Up, from.as_ref().map(Vec::as_slice), end)
+        self.stored_range(from.as_ref().map(Vec::as_slice), end)
             .take(usize::try_from(take).unwrap_or(usize::MAX))
             .map(|record| record.map(|(key, _)| key.into_owned()))
             .collect()

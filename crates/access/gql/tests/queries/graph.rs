@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, End, Fault, Fragment,
@@ -530,9 +530,9 @@ impl Graph for Held {
             let held = self.entries.range(start..end);
             let held = held.map(|(key, value)| (key.clone(), value.clone()));
             let most = usize::try_from(page.most).unwrap();
-            let entries = match page.way {
-                Way::Up => held.take(most).collect(),
-                Way::Down => held.rev().take(most).collect(),
+            let entries = match page.order {
+                Order::Ascending => held.take(most).collect(),
+                Order::Descending => held.rev().take(most).collect(),
             };
             Paged {
                 mark: self.mark,

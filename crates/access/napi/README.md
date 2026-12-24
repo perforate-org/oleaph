@@ -24,6 +24,7 @@ await db.delete(users, "bob");
 // Entries in key order.
 await db.range(scores, { prefix: ["alice"] });
 await db.range(scores, { gte: ["alice", 1], lt: ["alice", 10] });
+await db.range(scores, { prefix: ["alice"], reverse: true, limit: 10 }); // the last ten
 
 // The shard adds, and only if what is left is enough.
 await db.add(scores, ["alice", 1], 120n); // 120n
@@ -107,10 +108,10 @@ TypeScript programs read each other's.
 ## Working on it
 
 Keys and values become bytes in TypeScript, and a call hands the native half
-one buffer and takes one back. `ts/frame.ts` and `driver/src/frame.rs` are the two
+one buffer and takes one back. `../data/js/src/frame.ts` and `driver/src/frame.rs` are the two
 sides of those bytes. The graph's reads and changes cross as they travel
 between nodes, which `ts/graph/wire.ts` and `crates/disk/graph` lay out, and
-the values of queries as `leaph-gql` lays them out (`ts/query/value.ts`).
+the values of queries as `leaph-gql` lays them out (`../data/js/src/query/value.ts`).
 
 ```sh
 npm ci --prefix ../data/js && npm ci

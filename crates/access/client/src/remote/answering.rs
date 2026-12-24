@@ -10,7 +10,7 @@ use oleaph_shard::{Reading, Sketch};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Keys, KvStateOn, Lock,
-    Medium, Outcome, ParcelDigest, Script, Sought, Span, Spans, Stamp, Unreadable, Version,
+    Medium, Outcome, ParcelDigest, Script, Sought, Span, Spans, Stamp, Unreadable, Version, Window,
 };
 
 use self::writers::Writers;
@@ -43,7 +43,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         // Here the leader looks once; a node that serves clients keeps
         // the caller waiting, and looks again as the shard is written.
         Call::Latest(keys) | Call::Await { keys, .. } => latest(replica, &keys).await,
-        Call::LatestRange(span) => latest_range(replica, &span).await,
+        Call::LatestRange(window) => latest_range(replica, &window).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestSlice(span, slicing) => latest_slice(replica, &span, &slicing).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
@@ -68,7 +68,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         // Nor runs queries: the node beside it does, as a client.
         Call::Run(_) => Reply::Failed("no queries run here".to_owned()),
         Call::Readiness(digest) => Reply::Readiness(oleaph_storage::readiness(digest)),
-        Call::Scan { at, span } => scan(replica, at, &span).await,
+        Call::Scan { at, window } => scan(replica, at, &window).await,
         Call::Parcel { at, span } => parcel(replica, at, &span).await,
         Call::Digests(span) => digested(replica, &span).await,
         // Boxed: its read and its proposal would make every call's
@@ -133,9 +133,9 @@ async fn get(replica: &impl Replicated, at: Version, key: &[u8]) -> Reply {
     .await
 }
 
-/// The answer to [`Call::Scan`]: the entries in `span` at `at`.
-async fn scan(replica: &impl Replicated, at: Version, span: &Span) -> Reply {
-    let (start, end) = bounds(span);
+/// The answer to [`Call::Scan`]: the entries `window` asks for at `at`.
+async fn scan(replica: &impl Replicated, at: Version, window: &Window) -> Reply {
+    let (start, end) = bounds(window.span());
     held(
         replica,
         |held| held.holds(start, end),
@@ -143,7 +143,7 @@ async fn scan(replica: &impl Replicated, at: Version, span: &Span) -> Reply {
         |state| {
             Ok(match state.kv().view(at) {
                 Ok(view) => Ok(view
-                    .range(start, end)
+                    .window(window)
                     .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
                     .collect::<Result<_, _>>()?),
                 Err(unreadable) => Err(unreadable),
@@ -347,10 +347,10 @@ async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
     .await
 }
 
-/// The answer to [`Call::LatestRange`] of `span`: the entries in it as
-/// of the newest version the replica applied.
-async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
-    let (start, end) = bounds(span);
+/// The answer to [`Call::LatestRange`] of `window`: the entries it asks
+/// for as of the newest version the replica applied.
+async fn latest_range(replica: &impl Replicated, window: &Window) -> Reply {
+    let (start, end) = bounds(window.span());
     glanced(
         replica,
         (
@@ -363,7 +363,7 @@ async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
             // The leader's clock, as for `Call::Latest`.
             let latest = kv.latest_by(Deadline::of(SystemTime::now()));
             let entries = latest
-                .range(start, end)
+                .window(window)
                 .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
                 .collect::<Result<_, _>>()?;
             Ok(Ok::<_, Unreadable>(entries))
