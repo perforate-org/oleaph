@@ -65,13 +65,18 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools
       - name: The data layout's types and tests
         working-directory: crates/access/data/js
         run: |

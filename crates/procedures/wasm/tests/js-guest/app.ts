@@ -107,6 +107,11 @@ export const { call, catalog } = procedures(
     fail() {
       throw new Failed("no");
     },
+    /** The rows of the query of the first argument, whose `$name` is the second. */
+    ask(call) {
+      const { columns, rows } = db.gql(call.text(0), { name: call.text(1), at: 7n });
+      return JSON.stringify({ columns, rows }, (_, value) => (typeof value === "bigint" ? `${value}n` : value));
+    },
   },
   [Card.update("rang", "Takes a timer's firing: adds ten to the count.").reads(counts)],
 );

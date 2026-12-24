@@ -15,9 +15,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Header, Incoming, Install,
-    Interpreted, KvState, Language, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said,
-    Version,
+    Access, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Header, Incoming,
+    Install, Interpreted, KvState, Language, Method, Noted, OutcallId, Outcalled, Outcome,
+    Response, Said, Version,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -471,7 +471,11 @@ fn js_apps_share_their_engines_code() {
         .filter(|name| name.starts_with("oleaph-code-h"))
         .count();
     assert_eq!(codes, 1, "one engine's code for both: {kept:?}");
-    assert_eq!(kept.len(), 3, "and each app's own part: {kept:?}");
+    assert_eq!(
+        kept.len(),
+        4,
+        "each app's own part, and the engine for GQL both carry: {kept:?}"
+    );
 }
 
 #[test]
@@ -606,4 +610,42 @@ fn express_and_hono_apps_share_their_engines_code() {
         .filter(|name| name.starts_with("oleaph-code-h"))
         .count();
     assert_eq!(codes, 1, "one engine's code for both: {kept:?}");
+}
+
+/// What the JS app's procedure `ask` says of the query `text`.
+fn asked(state: &mut KvState, version: u64, text: &str) -> Interpreted {
+    let args = vec![text.as_bytes().to_vec(), b"ann".to_vec()];
+    let call = Call::app(js(), "ask".into(), Vec::new(), args).with_access(Access::Read);
+    called(state, (version, 1_000), call)
+}
+
+#[test]
+fn a_js_app_asks_gql_of_the_engine_it_carries() {
+    let mut state = installed();
+    let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";
+    let grants = Command::Install(Install::Grants {
+        app: js(),
+        grants: "read-graph".parse().unwrap(),
+    });
+    let granted = state
+        .apply(Version::new(2), grants)
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(granted, Outcome::Committed(Version::new(2)));
+    let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    assert_eq!(
+        asked(&mut state, 3, text),
+        told(
+            r#"{"columns":["name","next","some"],"rows":[{"name":"ann","next":"8n","some":["1n",null]}]}"#
+        )
+    );
+    assert_eq!(
+        asked(&mut state, 4, "MATCH (p:Person) RETURN p.name AS name"),
+        told(r#"{"columns":["name"],"rows":[]}"#),
+        "an empty graph"
+    );
+    let Interpreted::Failed(why) = asked(&mut state, 5, "INSERT (:Person)") else {
+        panic!("a change")
+    };
+    let why = String::from_utf8(why).unwrap();
+    assert!(why.contains("a change is not supported"), "{why}");
 }
