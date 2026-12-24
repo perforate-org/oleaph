@@ -1196,6 +1196,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 "scripts of another language run on crash fault tolerant namespaces".to_owned(),
             ));
         }
+        let key = call.home();
+        // No shard runs it alone, and asking one first would cost a write
+        // that comes to nothing.
+        let held = self.shards.located(namespace, &key);
+        if call.app_name().is_some() && held.is_some_and(|held| overlaps(call, &key, &held)) {
+            return self.run_across(namespace, call).await;
+        }
         // One that only reads takes no place in the shard's blocks.
         if self.shards.assurance(namespace) != Some(Assurance::Cft)
             && call.access() == Access::Read
@@ -1203,7 +1210,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         {
             return self.query(namespace, call).await;
         }
-        let key = call.home();
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, &key)?;
@@ -1329,7 +1335,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     let before = self.recall(namespace, call).await?;
                     return before.ok_or(Error::Refused(abort));
                 }
-                Err(error) => misrouted(error)?,
+                Err(error) => {
+                    let error = misrouted(error)?;
+                    // The call may be the first to hear that its keys moved.
+                    let _shards = self.shards.refresh().await;
+                    error
+                }
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1737,8 +1748,12 @@ impl Slot {
 /// more than one shard: the shard it names holds `home`, but not every
 /// key the call may touch.
 fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
-    matches!(error, Error::Misrouted(held)
-        if held.keys().contains(home) && !call.fits(held.keys()))
+    matches!(error, Error::Misrouted(held) if overlaps(call, home, held))
+}
+
+/// Whether `held` holds `home`, but not every key `call` may touch.
+fn overlaps(call: &oleaph_storage::Call, home: &[u8], held: &Shard) -> bool {
+    held.keys().contains(home) && !call.fits(held.keys())
 }
 
 /// Whether `abort` says that `call` reached for a part of the graph on
