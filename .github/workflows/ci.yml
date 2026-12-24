@@ -116,7 +116,8 @@ jobs:
       - name: Build the app and the engine it carries
         run: crates/procedures/wasm/tests/gql-guest/build.sh
       - run: cargo clippy -p oleaph-query --all-targets --features gql-guest --locked
-      - run: cargo nextest run -p oleaph-query --features gql-guest --test queries --locked app::
+      - name: Ask it what a client asks
+        run: cargo nextest run -p oleaph-query --features gql-guest --test queries --locked 'app::'
 
   driver:
     name: JS and Python clients, and the signer, against a node
@@ -485,6 +486,7 @@ jobs:
     needs:
       - check
       - js
+      - gql-app
       - driver
       - deslop
       - qlty
