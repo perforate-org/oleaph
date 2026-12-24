@@ -12,30 +12,33 @@
 //!
 //! ```text
 //! fragment = asked place count u32 (u16(vgp) step row)*
-//! carried  = mark? count u32 (1 u32(times) | 2 u16(vgp) | 3 | 4) step row
+//! carried  = mark? count u32 ((1 u32(times) | 2 u16(vgp) | 3 | 4) step row)* details
 //! step     = u32
 //! mark?    = 0 | 1 u64
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::io;
 use std::iter::repeat_n;
 use std::num::NonZeroUsize;
 
+use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_graph::Vgp;
 
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark;
 use crate::parsed::Unfit;
-use crate::plan::Step;
+use crate::plan::returned::before;
+use crate::plan::{Slot, Step};
 use crate::row::{Row, put_count};
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
 use crate::run::wanted::Wanted;
 use crate::run::{Broken, Run, is_within_bounds};
 use crate::spread::asked::Asked;
+use crate::spread::details::Details;
 use crate::spread::list::Place;
 
 const DONE: u8 = 1;
@@ -182,6 +185,11 @@ pub enum Stage {
     Paused,
 }
 
+/// How many rows take a step together at most.
+const MOST_TOGETHER: usize = 1 << 8;
+/// How many rows of one step are as many as few that go on should make.
+const MANY: usize = 1 << 10;
+
 /// Rows on their way through the steps of a plan, one after another.
 #[derive(Debug)]
 struct Way {
@@ -197,6 +205,17 @@ struct Way {
     ahead: Vec<Placed>,
     /// How many of those ahead, from the first, took no step yet.
     unseen: usize,
+    /// How many may take the next step together: more while they get
+    /// through it and make few rows, fewer when they do not.
+    together: usize,
+}
+
+/// Rows that take a step together.
+struct Batch {
+    step: u32,
+    rows: Vec<Row>,
+    /// What to make of them, if they took none before.
+    unmoved: Option<Unmoved>,
 }
 
 impl Way {
@@ -219,6 +238,7 @@ impl Way {
             came: Vec::new(),
             unseen: rows.len(),
             ahead: rows,
+            together: 1,
         }
     }
 
@@ -238,39 +258,89 @@ impl Way {
             let Some(placed) = self.next() else {
                 return Ok(Stage::Over);
             };
-            let is_new = self.ahead.len() < self.unseen;
-            self.unseen = self.unseen.min(self.ahead.len());
             let Some(step) = placed.next(steps) else {
+                self.unseen = self.unseen.min(self.ahead.len());
                 self.done(placed, steps);
                 continue;
             };
-            most = rest;
+            let batch = self.batch(placed, rest);
+            most = most.saturating_sub(batch.rows.len());
             if let Step::Alike { of, times } = step {
-                let alike = self.alike.entry(placed.step);
-                alike
-                    .or_insert_with(|| Alike::new(of, *times))
-                    .add(&placed.row);
+                let alike = self.alike.entry(batch.step);
+                let alike = alike.or_insert_with(|| Alike::new(of, *times));
+                batch.rows.iter().for_each(|row| alike.add(row));
                 continue;
             }
-            let is_torn = is_new && self.unmoved == Unmoved::Torn;
-            let torn = is_torn.then_some(Standing::Whole);
-            match run
-                .steps(std::slice::from_ref(step), vec![placed.row.clone()])
-                .await
-            {
+            let found = run.steps(std::slice::from_ref(step), batch.rows.clone());
+            match found.await {
                 Ok(found) => {
                     most = most.saturating_sub(found.len());
-                    let next = placed.step.saturating_add(1);
-                    let found = found.into_iter().rev();
-                    self.ahead.extend(found.map(|row| Placed::new(next, row)));
+                    self.went(&batch, found);
                 }
-                Err(broken) => {
-                    let waits = standing(broken)?;
-                    self.came.push((torn.unwrap_or(waits), placed));
-                }
+                Err(broken) => self.stopped(batch, standing(broken)?),
             }
         }
         Ok(Stage::Over)
+    }
+
+    /// `placed` and those after it that are at its step, `most` others at
+    /// most, now none of those ahead.
+    fn batch(&mut self, placed: Placed, most: usize) -> Batch {
+        let is_new = self.ahead.len() < self.unseen;
+        let step = placed.step;
+        let mut rows = vec![placed.row];
+        let others = self.together.saturating_sub(1).min(most);
+        while rows.len() <= others
+            && (self.ahead.len() <= self.unseen) == is_new
+            && let Some(next) = self.ahead.pop_if(|next| next.step == step)
+        {
+            rows.push(next.row);
+        }
+        self.unseen = self.unseen.min(self.ahead.len());
+        Batch {
+            step,
+            rows,
+            unmoved: is_new.then_some(self.unmoved),
+        }
+    }
+
+    /// Has `found`, which the rows of `batch` came to, go on next.
+    fn went(&mut self, batch: &Batch, found: Vec<Row>) {
+        let rows = batch.rows.len();
+        self.together = if found.len() > MANY {
+            rows.div_ceil(2)
+        } else {
+            rows.saturating_mul(2).min(MOST_TOGETHER)
+        };
+        let next = batch.step.saturating_add(1);
+        let found = found.into_iter().rev();
+        self.ahead.extend(found.map(|row| Placed::new(next, row)));
+    }
+
+    /// Has the rows of `batch` wait as `standing` says, if they are one: of
+    /// several, it is not said which was stopped, so fewer go together.
+    fn stopped(&mut self, batch: Batch, standing: Standing) {
+        let Batch {
+            step,
+            rows,
+            unmoved,
+        } = batch;
+        self.together = rows.len().div_ceil(2);
+        let is_one = rows.len() == 1;
+        let rows = rows.into_iter().map(|row| Placed::new(step, row));
+        if is_one {
+            let standing = if unmoved == Some(Unmoved::Torn) {
+                Standing::Whole
+            } else {
+                standing
+            };
+            self.came.extend(rows.map(|placed| (standing, placed)));
+        } else {
+            self.ahead.extend(rows.rev());
+            if unmoved.is_some() {
+                self.unseen = self.ahead.len();
+            }
+        }
     }
 
     /// The row to go on with. Those that wait for others alike go on once
@@ -297,6 +367,37 @@ impl Way {
         }
     }
 
+    /// Leaves out those of the rows that wait for the others that `steps` have
+    /// no use for.
+    fn choose(&mut self, steps: &[Step]) {
+        if let Some(first) = self.done.first() {
+            let (step, wanted) = (first.step, first.wanted(steps));
+            let done = std::mem::take(&mut self.done).into_iter();
+            let kept = wanted.of(done.map(|placed| placed.row).collect());
+            let kept = kept.into_iter().map(|row| Placed::new(step, row));
+            self.done.extend(kept);
+        }
+    }
+
+    /// What the rows hold that may be in the places `after` all of `steps`:
+    /// first those that wait for the others, then a few of those that go on
+    /// elsewhere and may never come there.
+    fn returned(&self, steps: &[Step], after: &BTreeSet<Slot>) -> Vec<&Value> {
+        let mut places: BTreeMap<u32, BTreeSet<Slot>> = BTreeMap::new();
+        let mut of = |placed: &'_ Placed| {
+            let at = usize::try_from(placed.step).unwrap_or(usize::MAX);
+            let steps = steps.get(at..).unwrap_or_default();
+            let slots = places.entry(placed.step);
+            slots
+                .or_insert_with(|| before(steps, after.clone()))
+                .clone()
+        };
+        let going = self.came.iter().map(|(_, placed)| placed);
+        let rows = self.done.iter().chain(going.take(MOST_TOGETHER));
+        rows.flat_map(|placed| of(placed).into_iter().map(|slot| placed.row.get(slot)))
+            .collect()
+    }
+
     /// Where the rows came to that `steps` have a use for.
     fn finish(self, steps: &[Step]) -> Carried {
         let first = self.done.first();
@@ -314,8 +415,8 @@ impl Way {
         let left = self.ahead.into_iter().rev().chain(alike);
         came.extend(left.map(|placed| (Standing::Left, placed)));
         Carried {
-            indexes: None,
             rows: came,
+            ..Carried::default()
         }
     }
 }
@@ -411,11 +512,16 @@ impl Fragment {
     /// [`Unfit`] when its query cannot be asked.
     pub fn begin(self) -> Result<Going, Unfit> {
         let first = self.partitions().next();
+        let mut plan = self.asked.lowered()?.plan;
+        let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
+        let returned = self.list.returned(&mut plan.steps, columns);
         let rows = self.rows.into_iter().map(|(_, placed)| placed).collect();
         Ok(Going {
             unmarked: first,
             indexes: None,
-            steps: self.list.of(self.asked.lowered()?.plan.steps),
+            steps: self.list.of(plan.steps),
+            returned,
+            details: None,
             way: Way::new(rows, Unmoved::Torn),
         })
     }
@@ -463,6 +569,10 @@ pub struct Going {
     /// What it says of the indexes.
     indexes: Option<mark::Mark>,
     steps: Vec<Step>,
+    /// The places after them whose elements may be in the answer.
+    returned: BTreeSet<Slot>,
+    /// What it shows of the graph, once they all came as far as they can.
+    details: Option<Details>,
     way: Way,
 }
 
@@ -488,7 +598,13 @@ impl Going {
         if let Some(partition) = self.unmarked.take() {
             self.indexes = marked(graph, partition).await?;
         }
-        self.way.go(graph, &self.steps, most).await
+        let stage = self.way.go(graph, &self.steps, most).await?;
+        if stage == Stage::Over && self.details.is_none() {
+            self.way.choose(&self.steps);
+            let returned = self.way.returned(&self.steps, &self.returned);
+            self.details = Some(Details::of(graph, returned.into_iter()).await?);
+        }
+        Ok(stage)
     }
 
     /// Where the rows came to, those that may go on among them.
@@ -496,6 +612,7 @@ impl Going {
     pub fn finish(self) -> Carried {
         Carried {
             indexes: self.indexes,
+            details: self.details.unwrap_or_default(),
             ..self.way.finish(&self.steps)
         }
     }
@@ -529,6 +646,7 @@ impl FromIterator<Self> for Carried {
         for part in iter {
             all.indexes = all.indexes.max(part.indexes);
             all.rows.extend(part.rows);
+            all.details.extend(part.details);
         }
         all
     }
@@ -540,6 +658,8 @@ pub struct Carried {
     /// The newest mark that a part of the graph said it has.
     indexes: Option<mark::Mark>,
     rows: Vec<(Standing, Placed)>,
+    /// What the answer may show of the graph.
+    details: Details,
 }
 
 impl Carried {
@@ -556,6 +676,11 @@ impl Carried {
     /// The newest mark of the graph that they met.
     pub(crate) const fn indexes(&self) -> Option<mark::Mark> {
         self.indexes
+    }
+
+    /// What was told of the graph beside the rows.
+    pub(crate) fn take_details(&mut self) -> Details {
+        std::mem::take(&mut self.details)
     }
 
     /// The rows, and what each waits for.
@@ -598,6 +723,7 @@ impl Carried {
             }
             out.extend_from_slice(&placed);
         }
+        self.details.encode(&mut out)?;
         Ok(out)
     }
 
@@ -628,8 +754,13 @@ impl Carried {
             let placed = Placed::decode(&mut reader)?;
             rows.extend(repeat_n((standing, placed), times));
         }
+        let details = Details::decode(&mut reader)?;
         reader.finish()?;
-        Ok(Self { indexes, rows })
+        Ok(Self {
+            indexes,
+            rows,
+            details,
+        })
     }
 }
 
@@ -655,8 +786,8 @@ mod tests {
 
     fn carried(rows: Vec<(Standing, Placed)>) -> Carried {
         Carried {
-            indexes: None,
             rows,
+            ..Carried::default()
         }
     }
 

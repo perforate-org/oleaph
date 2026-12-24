@@ -1,7 +1,7 @@
 //! What a query answers, once the graph is out of it.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use leaph_gql::Value;
@@ -16,9 +16,10 @@ use crate::row::{Row, put_count, put_value, read_value};
 use crate::run::Broken;
 use crate::run::changed::is_new;
 use crate::run::eval::Sight;
+use crate::run::facts::Want;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
+use crate::run::known::{Known, looks};
 
 /// The rows that a query comes to.
 ///
@@ -224,6 +225,19 @@ impl Shown<'_> {
             ("edges", Value::List(edges.collect::<Result<_, _>>()?)),
         ]))
     }
+}
+
+/// What is to be known of the graph to show `value` of it.
+pub(crate) fn shows(value: &Value) -> BTreeSet<Want> {
+    let catalog = Catalog::default();
+    looks(|sight| {
+        let shown = Shown {
+            sight,
+            catalog: &catalog,
+            is_strange: Cell::new(false),
+        };
+        shown.value(value)
+    })
 }
 
 /// The record of `fields`.

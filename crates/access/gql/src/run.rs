@@ -9,7 +9,7 @@ mod branch;
 mod change;
 pub(crate) mod changed;
 pub(crate) mod eval;
-mod facts;
+pub(crate) mod facts;
 pub(crate) mod fault;
 pub(crate) mod fill;
 mod function;

@@ -1,10 +1,12 @@
 //! Which of the lists of steps in a plan one is.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::plan::Step;
+use crate::plan::returned::before;
+use crate::plan::{Slot, Step};
 use crate::row::put_count;
 
 /// The way to a list of steps from the outermost: which step of each list
@@ -35,6 +37,12 @@ impl Place {
         steps
     }
 
+    /// The places of the rows after the list whose elements may be in the
+    /// places `after` the `outermost` steps, as they are.
+    pub(crate) fn returned(&self, outermost: &mut [Step], after: BTreeSet<Slot>) -> BTreeSet<Slot> {
+        returned(&self.0, outermost, after)
+    }
+
     /// Appends it: `count u32 (u32(at) u32(nth))*`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.0.len())?;
@@ -51,4 +59,33 @@ impl Place {
             .collect::<Result<_, DecodeError>>()?;
         Ok(Self(way))
     }
+}
+
+/// The places of the rows after the list that `way` leads to from `steps`,
+/// whose elements may be in the places `after` these.
+fn returned(way: &[(u32, u32)], steps: &mut [Step], after: BTreeSet<Slot>) -> BTreeSet<Slot> {
+    let Some(((outer, nth), way)) = way.split_first() else {
+        return after;
+    };
+    let outer = usize::try_from(*outer).unwrap_or(usize::MAX);
+    let rest = steps.get(outer.saturating_add(1)..).unwrap_or_default();
+    let after = before(rest, after);
+    let Some(step) = steps.get_mut(outer) else {
+        return BTreeSet::new();
+    };
+    let after = if let Step::Combine { columns, .. } = step {
+        let theirs = columns.iter().filter(|(here, _)| after.contains(here));
+        theirs.map(|(_, there)| *there).collect()
+    } else if let Step::Leading(leading) = step
+        && *nth == 0
+    {
+        // What takes the next rows of an index is followed by what becomes
+        // of them.
+        before(&leading.steps, after)
+    } else {
+        after
+    };
+    let mut lists = step.within().into_iter().zip(0..);
+    let list = lists.find(|(_, number)| number == nth);
+    list.map_or_else(BTreeSet::new, |(list, _)| returned(way, list, after))
 }
