@@ -384,8 +384,10 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
         let shows = |shown: &Certified| shown.claims_taken(*id);
         match replica.certify(&claim, weight).filter(shows) {
             Some(taken) => Some(taken),
-            None if replica.carry(proof.clone()).await.is_err() => None,
-            None => once(replica, (&claim, weight), shows).await,
+            None => match replica.carry(proof.clone()).await {
+                Ok(_) => once(replica, (&claim, weight), shows).await,
+                Err(_) => None,
+            },
         }
     } else {
         replica.certify(&claim, weight)
