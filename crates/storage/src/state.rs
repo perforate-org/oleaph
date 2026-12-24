@@ -573,7 +573,7 @@ impl<M: Keys> KvStateOn<M> {
     /// Looks whether all is at `version` as the part of `prepare`, which is
     /// new here, needs it to commit. The inner error is what is not.
     fn admit(
-        &mut self,
+        &self,
         version: Version,
         prepare: &Prepare,
         graph: &mut (dyn Graphing + Send),
