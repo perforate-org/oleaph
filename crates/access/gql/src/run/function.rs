@@ -253,3 +253,22 @@ fn trim(spec: TrimSpec, arguments: &[Value]) -> Result<Value, Fault> {
     };
     Ok(Value::Text(trimmed.to_owned()))
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeId;
+    use leaph_gql::Value;
+    use oleaph_graph::{GlobalVertexId, Vgp};
+
+    use super::vertex;
+
+    #[test]
+    fn an_id_names_a_vertex_only_where_a_partition_may_be() {
+        let last = Vgp::COUNT - 1;
+        for (partition, is_one) in [(0, true), (last, true), (Vgp::COUNT, false)] {
+            let of = GlobalVertexId::new(Vgp::new(partition), NodeId::new(7));
+            let named = vertex(&Value::Uint64(of.to_bits())).unwrap();
+            assert_eq!(named, is_one.then_some(of), "in {partition}");
+        }
+    }
+}
