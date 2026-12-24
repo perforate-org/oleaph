@@ -1,7 +1,7 @@
 //! Resident programs that `oleaph worker` runs.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -17,12 +17,15 @@ const SHOWS: &str =
 pub(crate) fn a_program_lives_as_long_as_its_runner(dir: &str, peer: &str) {
     let token = Path::new(dir).join("token");
     std::fs::write(&token, "a-bots-token\n").unwrap();
+    // A runner starts its program once its machine reaches Discord. This one
+    // takes connections and says nothing: the program starts all the same.
+    let discord = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = discord.local_addr().unwrap();
     let mut runner = Command::new(OLEAPH)
         .args(["worker", "bot", "--dir", dir, "--peer", peer])
         .arg("--discord-token")
         .arg(&token)
-        // Nobody listens there: the program starts all the same.
-        .args(["--discord", "ws://127.0.0.1:9,http://127.0.0.1:9"])
+        .args(["--discord", &format!("ws://{at},http://{at}")])
         .args(["--redis", "127.0.0.1:0", "--", "sh", "-c", SHOWS])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
