@@ -290,6 +290,12 @@ impl Handed {
             Self::Refused
         }
     }
+
+    /// `outcalled`, if its handler never runs, so that the shard is to
+    /// await it no more.
+    fn dropped(self, outcalled: Outcalled) -> Option<Outcalled> {
+        (self == Self::Refused).then_some(outcalled)
+    }
 }
 
 /// Hands `outcalled` to the handler `sent`, asked for by an app of
@@ -302,9 +308,10 @@ async fn hand(
     at: Option<Deadline>,
 ) {
     let handler = Call::answering(&outcalled, sent);
-    if handle(client, of, &handler, at).await == Handed::Refused {
+    let handed = handle(client, of, &handler, at).await;
+    if let Some(dropped) = handed.dropped(outcalled) {
         let (replica, _) = of;
-        let dropped = Command::Outcalled(outcalled);
+        let dropped = Command::Outcalled(dropped);
         drop(replica.propose_after(dropped, at).await);
     }
 }
@@ -399,7 +406,9 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted, Unanswered};
 
-    use super::{Deadline, Flying, Handed, Turn, begins, ran_across, replied, sends, shared};
+    use super::{
+        Deadline, Flying, Handed, Outcalled, Turn, begins, ran_across, replied, sends, shared,
+    };
 
     #[test]
     fn a_member_sends_a_request_on_its_turn_once_at_a_time() {
@@ -431,6 +440,9 @@ mod tests {
         ] {
             assert_eq!(ran_across(&Err(error)), came);
         }
+        let fired = || Outcalled::fired(OutcallId::new(Version::new(2), 0));
+        assert_eq!(Handed::Refused.dropped(fired()), Some(fired()));
+        assert_eq!(Handed::Over.dropped(fired()), None);
     }
 
     #[test]

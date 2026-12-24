@@ -5,7 +5,7 @@ use oleaph_storage::{
     Outcalled, Outcome, Primary, Scout, Stamp, TxnId, Version,
 };
 
-use super::{Handler, TRIES};
+use super::{Handler, Handlers, TRIES};
 use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Order;
 use crate::replica::certified::Certified;
@@ -276,4 +276,16 @@ fn a_shard_that_proves_nothing_drops_a_handler_it_cannot_run() {
     sets(&mut here, 2);
     assert_eq!(handlers(&here), []);
     assert_eq!(here.kv().outbox().count(), 0);
+}
+
+#[test]
+fn a_handler_whose_answer_no_app_awaits_is_owed_nothing() {
+    let [here, there] = due();
+    let mut owed = Handlers::new();
+    owed.owe(Outcalled::fired(handler(&here).id()), Deadline::new(0));
+    let kept = owed.clone();
+    owed.clear_but(here.kv());
+    assert_eq!(owed, kept);
+    owed.clear_but(there.kv());
+    assert_eq!(owed, Handlers::new());
 }
