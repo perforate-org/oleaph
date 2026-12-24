@@ -11,15 +11,15 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{
-    Certified, Claim, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order,
-    Settled, SignedBatch, SignedIngress, Time,
+    Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
+    Order, Settled, SignedBatch, SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, Deadline, Span};
+use oleaph_storage::{Command, Deadline, Span, Unsettled};
 
 use crate::proved;
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, answer_as_of, put_count};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -28,10 +28,6 @@ pub(crate) const STATUS_PAUSE: Duration = Duration::from_millis(250);
 /// How long a member keeps a client that watches for what became of a
 /// write waiting, at most: shorter than the client waits for an answer.
 pub(crate) const WATCH: Duration = Duration::from_millis(750);
-
-/// How far the clocks of honest members differ, at most: the time of a
-/// height lies between two of theirs.
-const DRIFT: Duration = Duration::from_secs(2);
 
 /// How many times a client asks what became of a write before it gives
 /// up: until the write's ingress expired on every member's clock, when an
@@ -279,9 +275,8 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Ok(()) => answer(replica, Call::Query(query)).await,
             Err(why) => Reply::Failed(why.to_string()),
         },
-        // A client moves the shard's clock on itself, with a write it signs.
-        Call::AsOf(asked) => answer_as_of(replica, &asked).await,
         other @ (Call::Begin
+        | Call::AsOf(_)
         | Call::Get { .. }
         | Call::Latest(_)
         | Call::LatestRange(_)
@@ -434,6 +429,11 @@ pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
         let pending = vec![Status::Pending; ingresses.len()];
         return Some((*within, Reply::Statuses(pending)));
     }
+    if matches!(call, Call::AsOf(_)) {
+        // Alike of every member, wherever its own clock is.
+        let closed = Deadline::new(0);
+        return Some((WATCH, Reply::Unsettled(Unsettled::Open { closed })));
+    }
     let asked = if let Call::Certified(asked) = call {
         asked
     } else {
@@ -467,10 +467,12 @@ mod tests {
     use oleaph_bft::{Grounds, Order, Time};
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Command, Deadline, Outcome, Version, WriteBatch};
+    use oleaph_storage::{Command, Deadline, Outcome, Unsettled, Version, WriteBatch};
 
-    use super::{Signer, settled};
-    use crate::remote::{Call, Reply, Status};
+    use std::time::Duration;
+
+    use super::{Signer, patience, settled};
+    use crate::remote::{AsOf, Call, Reply, Status};
 
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32])
@@ -560,6 +562,15 @@ mod tests {
         assert_eq!(once, calls(&Signer::key(key(1)).counting(7)), "alike");
         assert_ne!(once[0], once[1], "numbered");
         assert_ne!(once, calls(&Signer::key(key(1)).counting(8)), "by origin");
+    }
+
+    #[test]
+    fn a_member_that_cannot_read_a_moment_in_time_says_so_as_any_other_would() {
+        let asked = Call::AsOf(AsOf::new(Deadline::new(9), Vec::new()));
+        let closed = Deadline::new(0);
+        let open = Reply::Unsettled(Unsettled::Open { closed });
+        assert_eq!(patience(&asked), Some((Duration::from_millis(750), open)));
+        assert_eq!(patience(&Call::Begin), None, "answered as things stand");
     }
 
     #[test]
