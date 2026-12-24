@@ -757,16 +757,16 @@ async fn http(
     server: &Server,
     broadcasting: Arc<client::Broadcasting>,
 ) -> Result<Option<client::Web>, NodeError> {
-    let Some(addr) = settings.http() else {
+    let Some(http) = settings.http() else {
         return Ok(None);
     };
-    let listener = TcpListener::bind(addr).await?;
+    let listener = TcpListener::bind(http.addr()).await?;
     let client = inside(settings, me, server, anchors)?;
-    let trust = oleaph_crypto::Trust::keys_only().with(settings.http_callers());
+    let trust = oleaph_crypto::Trust::keys_only().with(http.callers());
     Ok(Some(client::Web::start(
         listener,
         client,
-        (trust, settings.http_apps().cloned()),
+        client::Serving::new(trust, http.apps().cloned(), http.gql().clone()),
         broadcasting,
     )?))
 }

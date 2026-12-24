@@ -415,6 +415,7 @@ fn a_client_routes_each_namespace_by_its_own_shards() {
         "no leave yet"
     );
     assert_eq!(client.locate(id, b"a"), None, "no shards known");
+    assert_eq!(client.partitions(id), [], "nor partitions");
     assert!(client.gateways().is_empty(), "no gateways yet");
     assert!(client.learn().now_or_never().unwrap(), "learned");
     assert_eq!(
@@ -430,11 +431,17 @@ fn a_client_routes_each_namespace_by_its_own_shards() {
         "default"
     );
     assert_eq!(client.locate(id, b"a"), Some(own.id()), "its own shard");
-    assert_eq!(client.located(id, b"a"), Some(own), "whole");
+    assert_eq!(client.located(id, b"a"), Some(own.clone()), "whole");
     assert_eq!(
         client.locate(NamespaceId::DEFAULT, b"a"),
         Some(ShardId::FIRST),
         "the same key elsewhere"
+    );
+    let every = [0, 16_383].map(oleaph_graph::Vgp::new);
+    assert_eq!(
+        client.partitions(id),
+        [(every[0]..=every[1], own.id())],
+        "every partition of its own shard"
     );
     assert_eq!(client.shards(), shards, "every shard, by namespace");
     assert_eq!(client.assurance(id), Some(Assurance::Cft), "cft");

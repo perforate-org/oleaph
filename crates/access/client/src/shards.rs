@@ -3,12 +3,15 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_consensus::{FastId, GivenUp, NodeId};
+use oleaph_graph::Vgp;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::group::Slot;
 use oleaph_storage::{Abort, AppName, Deadline, Digest, Fuel, Searchable, TxnId, Unsettled};
 
 use crate::remote::{Call, Judging, Placed, Reply};
@@ -20,6 +23,23 @@ pub trait Shards: Sync {
     /// The shard that holds `key` of `namespace`, as far as this client
     /// knows, or `None` when it knows no shards of the namespace.
     fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId>;
+
+    /// The graph partitions of `namespace`, each run of them with the
+    /// shard that holds it, ascending, as [`Shards::locate`] finds them:
+    /// empty when this client knows no shards of the namespace.
+    fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+        let slots = (0..Slot::COUNT).filter_map(Slot::new);
+        let held = slots.filter_map(|slot| Some((slot, self.locate(namespace, &slot.start())?)));
+        let mut runs: Vec<(RangeInclusive<Vgp>, ShardId)> = Vec::new();
+        for (slot, shard) in held {
+            let vgp = Vgp::new(slot.get());
+            match runs.last_mut() {
+                Some((run, holder)) if *holder == shard => *run = *run.start()..=vgp,
+                Some(_) | None => runs.push((vgp..=vgp, shard)),
+            }
+        }
+        runs
+    }
 
     /// The shard [`Shards::locate`] names, with the keys it holds, as far
     /// as this client knows: `None` when it does not know them.
@@ -115,6 +135,10 @@ pub trait Shards: Sync {
 impl<S: Shards + Send> Shards for Arc<S> {
     fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
         S::locate(self, namespace, key)
+    }
+
+    fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+        S::partitions(self, namespace)
     }
 
     fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
@@ -320,7 +344,7 @@ impl Error {
             | Reply::Ranked(_)
             | Reply::Indexed(_)
             | Reply::Graph(_)
-            | Reply::GraphAsOf(_)
+            | Reply::AsOf(_)
             | Reply::Moved(_)
             | Reply::Found(..)
             | Reply::Judged(_)
@@ -353,11 +377,13 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::ops::RangeInclusive;
     use std::sync::Arc;
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
     use oleaph_consensus::{FastId, NodeId};
+    use oleaph_graph::Vgp;
     use oleaph_meta::Assurance;
     use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
@@ -400,6 +426,11 @@ mod tests {
         fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
             self.note("locate");
             Some(ShardId::new(3))
+        }
+
+        fn partitions(&self, _namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+            self.note("partitions");
+            vec![(Vgp::new(1)..=Vgp::new(2), ShardId::new(3))]
         }
 
         fn located(&self, namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
@@ -462,6 +493,7 @@ mod tests {
         let (namespace, shard) = (NamespaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(namespace, b"k"), Some(ShardId::new(3)));
+        assert_eq!(noted.partitions(namespace).len(), 1);
         let located = noted.located(namespace, b"k").map(|held| held.id());
         assert_eq!(located, Some(ShardId::new(3)));
         assert_eq!(noted.assurance(namespace), Some(Assurance::Cft));
@@ -485,6 +517,7 @@ mod tests {
             *noted.0.lock(),
             [
                 "locate",
+                "partitions",
                 "located",
                 "assurance",
                 "refresh",

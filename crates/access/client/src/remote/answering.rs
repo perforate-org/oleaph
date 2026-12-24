@@ -46,7 +46,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
         Call::LatestGraph(read) => latest_graph(replica, &read).await,
         // Boxed as a proposal is: it may move the shard's clock on.
-        Call::GraphAsOf(asked) => Box::pin(asked.lead(replica)).await,
+        Call::AsOf(asked) => Box::pin(asked.lead(replica)).await,
         Call::Moving(asked) => Box::pin(asked.answer(replica)).await,
         // A replica keeps no index of its own, nor chunks: the node
         // beside it does.

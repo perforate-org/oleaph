@@ -1,14 +1,17 @@
 //! A read of a vertex, from its partition's graph alone: what a replica
 //! runs on its own pages, and a client on those it is shown.
 
-use lara_graph::low_level::LowLevel;
+use std::ops::ControlFlow;
+
+use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, Graph, NodeId};
 
 use super::edges::Joined;
 use super::removal::Side;
-use super::{Error, contents, edges, is_vertex, neighbors_in, resolve};
-use crate::id::{Ends, GlobalVertexId};
+use super::{Error, GHOST, contents, edges, is_vertex, neighbors_in, resolve};
+use crate::id::{Ends, GlobalVertexId, Vgp, number};
+use crate::partitions::roster::Roster;
 use crate::read::found::Found;
 use crate::read::{GraphRead, Neighbors};
 use crate::value::EdgeValue;
@@ -69,6 +72,44 @@ pub(crate) fn read_in<M: Memory>(
             bytes: grown(graph),
         },
     })
+}
+
+/// Adds to `listed` the vertices of `graph`, partition `vgp`'s, that `roster`
+/// asks for and `keeps` holds of, ascending, until it holds the most.
+pub(super) fn list_in<M: Memory>(
+    graph: &Graph<M>,
+    vgp: Vgp,
+    roster: &Roster,
+    keeps: impl Fn(GlobalVertexId) -> bool,
+    listed: &mut Vec<GlobalVertexId>,
+) {
+    let from = number((*roster.vertices().start()).max(vgp.first()).node());
+    let mut list = |node| {
+        let vertex = GlobalVertexId::new(vgp, node);
+        listed.extend(keeps(vertex).then_some(vertex));
+        if listed.len() >= roster.most() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let graph_in = LowLevel::new(graph);
+    let _full = match roster.label() {
+        // Those that carry it are no vertices.
+        Some(GHOST) => None,
+        Some(label) => {
+            let after = from.checked_sub(1).map(NodeId::new);
+            graph_in.visit_nodes_with_label(label, after, list)
+        }
+        None => {
+            let is_live = |node: &NodeId| {
+                graph_in.node_state(*node) == Ok(NodeState::Live)
+                    && graph.has_node_label(*node, GHOST) == Ok(false)
+            };
+            let live = (from..numbered(graph)).map(NodeId::new).filter(is_live);
+            { live }.try_for_each(&mut list).break_value()
+        }
+    };
 }
 
 /// How many nodes `graph` numbered: what it numbers the next with.

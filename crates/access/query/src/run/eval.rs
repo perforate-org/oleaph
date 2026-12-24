@@ -1,0 +1,170 @@
+//! What an expression is for a row, by what is known of the graph.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+use lara_graph::NodeLabel;
+use leaph_gql::Value;
+use leaph_gql_eval::scalar::{self, ExprEvaluationError};
+use oleaph_data::{PropertyId, Record};
+use oleaph_graph::GlobalVertexId;
+
+use super::facts::{Facts, Want};
+use super::fault::Fault;
+use super::{Row, function};
+use crate::element::Element;
+use crate::plan::expr::{Expr, Labels, Property};
+
+/// `AND` or `OR`, of three truth values.
+type Join = fn(Value, Value) -> Result<Value, ExprEvaluationError>;
+
+/// What is known, and a note of what was looked for in vain.
+pub(crate) struct Sight<'f> {
+    facts: &'f Facts,
+    missing: RefCell<BTreeSet<Want>>,
+}
+
+impl<'f> Sight<'f> {
+    /// The sight of `facts`.
+    pub(super) const fn new(facts: &'f Facts) -> Self {
+        Self {
+            facts,
+            missing: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    /// What was looked for and is not known. Unless it is nothing, what
+    /// was made with this sight is to be thrown away.
+    pub(super) fn into_missing(self) -> BTreeSet<Want> {
+        self.missing.into_inner()
+    }
+
+    /// `known`, and a note of `want`, when it is not.
+    fn or_miss<T>(&self, known: Option<T>, want: Want) -> Option<T> {
+        if known.is_none() {
+            let _new = self.missing.borrow_mut().insert(want);
+        }
+        known
+    }
+
+    /// The labels of `vertex`, none while they are not known.
+    pub(crate) fn labels(&self, vertex: GlobalVertexId) -> &'f [NodeLabel] {
+        self.or_miss(self.facts.labels(vertex), Want::Labels(vertex))
+            .unwrap_or_default()
+    }
+
+    /// What `vertex` keeps beside it, nothing while it is not known.
+    pub(crate) fn properties(
+        &self,
+        vertex: GlobalVertexId,
+    ) -> impl Iterator<Item = (PropertyId, &'f [u8])> + use<'f> {
+        self.or_miss(self.facts.record(vertex), Want::Record(vertex))
+            .into_iter()
+            .flat_map(Record::iter)
+    }
+
+    /// Whether each of `conditions` is true for `row`.
+    pub(super) fn all(&self, conditions: &[Expr], row: &Row) -> Result<bool, Fault> {
+        let mut each = conditions
+            .iter()
+            .map(|condition| self.holds(condition, row));
+        let first = each.find(|holds| !matches!(holds, Ok(Some(true))));
+        first.transpose().map(|not| not.is_none())
+    }
+
+    /// Whether `condition` is true for `row`, if that is known.
+    fn holds(&self, condition: &Expr, row: &Row) -> Result<Option<bool>, Fault> {
+        Ok(scalar::truthy(self.eval(condition, row)?)?)
+    }
+
+    /// What `expr` is for `row`.
+    pub(super) fn eval(&self, expr: &Expr, row: &Row) -> Result<Value, Fault> {
+        match expr {
+            Expr::Constant(value) => Ok(value.clone()),
+            Expr::Bound(slot) => Ok(row.get(*slot).clone()),
+            Expr::Property(of, property) => self.property(&self.eval(of, row)?, property),
+            Expr::Labeled(of, labels) => self.labeled(&self.eval(of, row)?, labels),
+            Expr::And(both) => self.either(both, scalar::eval_and_expr, row),
+            Expr::Or(either) => self.either(either, scalar::eval_or_expr, row),
+            Expr::Apply(function, arguments) => {
+                let arguments = arguments.iter().map(|argument| self.eval(argument, row));
+                function::apply(*function, arguments.collect::<Result<_, _>>()?)
+            }
+            Expr::Cast(of, target) => function::cast(self.eval(of, row)?, target),
+            Expr::Case(cases, otherwise) => {
+                let chosen =
+                    cases
+                        .iter()
+                        .find_map(|(condition, result)| match self.holds(condition, row) {
+                            Ok(Some(true)) => Some(Ok(result)),
+                            Ok(Some(false) | None) => None,
+                            Err(fault) => Some(Err(fault)),
+                        });
+                self.eval(chosen.unwrap_or(Ok(otherwise))?, row)
+            }
+            Expr::Coalesce(of) => {
+                let mut values = of.iter().map(|part| self.eval(part, row));
+                let first = values.find(|value| !matches!(value, Ok(Value::Null)));
+                first.unwrap_or(Ok(Value::Null))
+            }
+            Expr::Record(fields) => {
+                let fields = fields
+                    .iter()
+                    .map(|(name, value)| Ok((name.clone(), self.eval(value, row)?)));
+                Ok(Value::Record(fields.collect::<Result<_, Fault>>()?))
+            }
+            Expr::Let(slot, parts) => {
+                let [value, body] = &**parts;
+                self.eval(body, &row.with(*slot, self.eval(value, row)?))
+            }
+        }
+    }
+
+    /// What `join`, an `AND` or an `OR`, makes of `parts`. The second is
+    /// not looked at when the first settles it: when it comes to the same
+    /// with a NULL.
+    fn either(&self, parts: &[Expr; 2], join: Join, row: &Row) -> Result<Value, Fault> {
+        let [left, right] = parts;
+        let first = self.eval(left, row)?;
+        if first != Value::Null && join(first.clone(), Value::Null)? == first {
+            return Ok(first);
+        }
+        Ok(join(first, self.eval(right, row)?)?)
+    }
+
+    /// The `property` of `of`.
+    fn property(&self, of: &Value, property: &Property) -> Result<Value, Fault> {
+        match (of, Element::of(of)) {
+            (Value::Null, _) => Ok(Value::Null),
+            (Value::Record(fields), _) => {
+                let named = fields.iter().find(|(name, _)| **name == *property.name);
+                Ok(named.map_or(Value::Null, |(_, value)| value.clone()))
+            }
+            (_, Some(Element::Node(vertex))) => self.kept(*vertex, property),
+            (_, Some(Element::Edge(_))) => Err(Fault::EdgeProperties),
+            _ => Err(Fault::NoProperties),
+        }
+    }
+
+    /// What `vertex` keeps under `property`.
+    fn kept(&self, vertex: GlobalVertexId, property: &Property) -> Result<Value, Fault> {
+        let Some(number) = property.number else {
+            return Ok(Value::Null);
+        };
+        let record = self.or_miss(self.facts.record(vertex), Want::Record(vertex));
+        let kept = record.and_then(|record| record.get(number));
+        Ok(kept.map_or(Ok(Value::Null), Value::from_binary_bytes)?)
+    }
+
+    /// Whether `of` has `labels`.
+    fn labeled(&self, of: &Value, labels: &Labels) -> Result<Value, Fault> {
+        match (of, Element::of(of)) {
+            (Value::Null, _) => Ok(Value::Null),
+            (_, Some(Element::Node(vertex))) => {
+                Ok(Value::Bool(labels.fit_node(self.labels(*vertex))))
+            }
+            (_, Some(Element::Edge(edge))) => Ok(Value::Bool(labels.fit_edge(edge.label()))),
+            _ => Err(Fault::NoLabels),
+        }
+    }
+}

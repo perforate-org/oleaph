@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -18,11 +19,13 @@ use futures_util::StreamExt as _;
 #[cfg(feature = "bft")]
 use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer};
+use oleaph_graph::Vgp;
 use oleaph_meta::{
     Assurance, Durability, Gateway, JudgeNode, Mix, Namespace, NamespaceName, Registry,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, TxnId};
+use oleaph_storage::group::Slots;
+use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, Span, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -55,7 +58,7 @@ use oleaph_bft::{Certified, Listed, Succession};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
-use oleaph_storage::{MessageId, Span};
+use oleaph_storage::MessageId;
 
 #[cfg(feature = "bft")]
 mod absent;
@@ -1137,7 +1140,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)
             | Call::LatestGraph(_)
-            | Call::GraphAsOf(_)
+            | Call::AsOf(_)
             | Call::Moving(_)
             | Call::Search(_)
             | Call::Route(_)
@@ -1605,6 +1608,18 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
         let known = self.known.lock();
         Some(known.maps.get(&namespace)?.locate(key).id())
+    }
+
+    fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
+        let Some(map) = self.known.lock().maps.get(&namespace).cloned() else {
+            return Vec::new();
+        };
+        let run = |(part, shard): (Span, &Shard)| {
+            let slots = Slots::of(&part)?;
+            let [first, last] = [slots.first(), slots.last()].map(|slot| Vgp::new(slot.get()));
+            Some((first..=last, shard.id()))
+        };
+        map.parts(&Span::FULL).filter_map(run).collect()
     }
 
     fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
