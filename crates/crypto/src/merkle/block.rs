@@ -12,9 +12,6 @@ use std::num::NonZero;
 use blake3::hazmat::{ContextKey, HasherExt as _, hash_derive_key_context};
 use blake3::platform::{Platform, le_bytes_from_words_32, words_from_le_bytes_32};
 
-/// How many bytes of input one BLAKE3 chunk counter step stands for.
-pub(super) const CHUNK: u64 = 1024;
-
 /// How many bytes a block holds.
 const BLOCK: usize = 64;
 
@@ -69,14 +66,14 @@ impl Derived {
         })
     }
 
-    /// The chaining value of the chunk that holds `block` alone, `place`
-    /// bytes into the input.
-    pub(super) fn chunk(&self, place: u64, block: &[u8; BLOCK]) -> [u8; 32] {
+    /// The chaining value of an input's chunk `number`, which holds `block`
+    /// alone.
+    pub(super) fn chunk(&self, number: u64, block: &[u8; BLOCK]) -> [u8; 32] {
         let mut hash = [0; 32];
         self.platform.hash_many(
             &[block],
             &self.key,
-            place.checked_div(CHUNK).unwrap_or_default(),
+            number,
             blake3::IncrementCounter::No,
             DERIVED,
             START,
@@ -128,7 +125,7 @@ mod tests {
     use blake3::hazmat::HasherExt as _;
     use blake3::platform::Platform;
 
-    use super::{CHUNK, Derived};
+    use super::Derived;
 
     const CONTEXT: &str = "oleaph-crypto 2026-12 merkle block tests";
 
@@ -184,11 +181,10 @@ mod tests {
         let block = std::array::from_fn(|at| u8::try_from(at).unwrap());
         for key in keys() {
             for number in [0, 1, 8, 9, 1 << 33, (1 << 36) + 5] {
-                let place = number * CHUNK;
                 let mut hasher = key.hasher();
-                let _hasher = hasher.set_input_offset(place).update(&block);
+                let _hasher = hasher.set_input_offset(number * 1024).update(&block);
                 assert_eq!(
-                    key.chunk(place, &block),
+                    key.chunk(number, &block),
                     hasher.finalize_non_root(),
                     "{number}"
                 );

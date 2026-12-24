@@ -15,7 +15,7 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 use crate::merkle::bits::Position;
-use crate::merkle::block::{CHUNK, Derived};
+use crate::merkle::block::Derived;
 
 verus! {
 
@@ -137,6 +137,9 @@ pub(super) fn fork(at: Position, left: Digest, right: Digest) -> (hash: Digest)
     fork_of(place, left, right)
 }
 
+/// How many bytes of input one BLAKE3 chunk counter step stands for.
+const CHUNK: u64 = 1024;
+
 /// BLAKE3's chaining value of the block `left ‖ right` at `place`.
 /// Trusted, as [`leaf`] is.
 #[verifier::external_body]
@@ -148,7 +151,7 @@ fn fork_of(place: u64, left: Digest, right: Digest) -> (hash: Digest)
     let (low, high) = block.split_at_mut(32);
     low.copy_from_slice(&left.0);
     high.copy_from_slice(&right.0);
-    Digest(FORK_KEY.chunk(place, &block))
+    Digest(FORK_KEY.chunk(place.checked_div(CHUNK).unwrap_or_default(), &block))
 }
 
 /// A digest is 32 bytes.
