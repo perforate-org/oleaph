@@ -186,9 +186,19 @@ ael.Component("join") {
     statement = "A client's secret, the nodes it asks first and the charters it believes, followed to the committees of today: what the node's commands and the drivers of other languages enter a cluster with, free of what a node is built of."
 }
 
+ael.Component("driver") {
+    title = "Clients for other languages"
+    statement = "The Rust client, asked in bytes and answered in bytes: a language lays out keys and values itself, so only bytes cross between the two, one buffer each way a call, and every language tells failures apart by the same codes."
+}
+
 ael.Component("napi") {
     title = "Client for JavaScript"
-    statement = "Reads and writes a namespace from Node, over the Rust client: JavaScript lays out keys and values, so only bytes cross between the two, one buffer each way a call."
+    statement = "Binds what the clients for other languages share to Node, and hands the answers of calls that ended close together to JavaScript at once."
+}
+
+ael.Component("python") {
+    title = "Client for Python"
+    statement = "Binds what the clients for other languages share to asyncio. The threads that end calls never wait for Python's lock: the event loop's own settles the calls that ended, all at once."
 }
 
 ael.Component("gql") {
@@ -323,6 +333,8 @@ impl.Bind(ref.component("query")) { owns = [impl.glob("crates/access/query/**")]
 impl.Bind(ref.component("sdk")) { owns = [impl.glob("crates/access/sdk/**")] }
 impl.Bind(ref.component("charter")) { owns = [impl.glob("crates/access/charter/**")] }
 impl.Bind(ref.component("join")) { owns = [impl.glob("crates/access/join/**")] }
+impl.Bind(ref.component("driver")) { owns = [impl.glob("crates/access/driver/**")] }
+impl.Bind(ref.component("python")) { owns = [impl.glob("crates/access/python/**")] }
 impl.Bind(ref.component("napi")) { owns = [impl.glob("crates/access/napi/**")] }
 impl.Bind(ref.component("lenticel")) { owns = [impl.glob("crates/access/lenticel/**")] }
 impl.Bind(ref.component("objects")) { owns = [impl.glob("crates/access/objects/**")] }

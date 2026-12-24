@@ -1,0 +1,81 @@
+//! A cluster joined.
+
+use std::path::{Path, PathBuf};
+
+use oleaph_crypto::KeyPurpose;
+use oleaph_join::{Entry, peer, resolve, secret};
+use oleaph_meta::NamespaceName;
+
+use crate::failure::{Code, Failure};
+use crate::link::Link;
+use crate::namespace::Namespace;
+
+/// The public key a node lets the client whose secret is in `dir` in by.
+///
+/// # Errors
+///
+/// When the secret can be neither read nor made.
+pub fn client_key(dir: &Path) -> Result<String, Failure> {
+    secret::load_or_create(dir)
+        .map(|(secret, _)| secret.public_key(KeyPurpose::Transport).to_string())
+        .map_err(|error| Failure::new(Code::Io, &error))
+}
+
+/// A cluster joined, until it is left: what is under way finishes first.
+#[derive(Debug, Clone)]
+pub struct Cluster {
+    link: Link,
+}
+
+impl Cluster {
+    /// Joins a cluster as the client whose secret is in `dir`, asking
+    /// `peers`, each `<id>=<addr>,<key>`, first, and believing the charters
+    /// in the files `charters`.
+    ///
+    /// # Errors
+    ///
+    /// When a peer or a charter does not read, or no socket opens.
+    pub async fn join(
+        dir: PathBuf,
+        peers: Vec<String>,
+        charters: Vec<PathBuf>,
+    ) -> Result<Self, Failure> {
+        let peers = peers
+            .iter()
+            .map(|text| {
+                let wrong = || Failure::new(Code::Invalid, &format!("{text}: not a peer"));
+                peer(text).ok_or_else(wrong)
+            })
+            .collect::<Result<_, _>>()?;
+        let (endpoint, client) = Entry::new(dir, peers, charters).join().await?;
+        Ok(Self {
+            link: Link::new(endpoint, client),
+        })
+    }
+
+    /// The namespace named `name`.
+    ///
+    /// # Errors
+    ///
+    /// When the cluster has none, or no charter given leads to it.
+    pub fn namespace(
+        &self,
+        name: String,
+    ) -> impl Future<Output = Result<Namespace, Failure>> + Send + use<> {
+        let (link, joined) = (self.link.clone(), self.link.joined());
+        async move {
+            let name: NamespaceName = name
+                .parse()
+                .map_err(|error| Failure::new(Code::Invalid, &error))?;
+            let id = resolve(joined?.client(), &name).await?;
+            Ok(Namespace::new(link, id))
+        }
+    }
+
+    /// Leaves the cluster once what is under way is done: later calls fail
+    /// as `closed`. Whether it was joined until now.
+    #[expect(clippy::must_use_candidate, reason = "leaving is what it is for")]
+    pub fn leave(&self) -> bool {
+        self.link.cut()
+    }
+}

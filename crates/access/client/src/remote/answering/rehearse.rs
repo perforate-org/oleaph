@@ -27,7 +27,8 @@ use oleaph_shard::Look;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Graphing as _, Holding, Interpreted, KvOp, KvStateOn,
-    Lifetime, Medium, Missing, Outcome, Scout, Scouting, Span, Spans, Version, View, run_apart,
+    Lifetime, Medium, Missing, Outcome, Scout, Scouting, Span, Spans, Stamp, Version, View,
+    run_apart,
 };
 
 use super::held;
@@ -274,7 +275,7 @@ impl Rehearsed {
                 out.push(RAN);
                 rehearsal.digest.encode(out);
                 let called = Outcome::Called {
-                    at: Version::ZERO,
+                    at: Stamp::new(Version::ZERO, Deadline::new(0)),
                     reply: rehearsal.reply.clone(),
                 };
                 called.encode(out)?;

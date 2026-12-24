@@ -21,8 +21,8 @@ use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft,
     Graphing as _, Hand, Install, Interpret, Interpreted, KvState, Language, Library, Memory,
-    Noted, Outcome, Passage, Prepare, Primary, Span, Sure as _, TxnId, Unread, Unreadable, Version,
-    interpret_with,
+    Noted, Outcome, Passage, Prepare, Primary, Span, Stamp, Sure as _, TxnId, Unread, Unreadable,
+    Version, interpret_with,
 };
 use proptest as _;
 use tempfile as _;
@@ -158,7 +158,7 @@ impl Side {
     /// The outcome of a call that just replied nothing.
     const fn replied(&self) -> Outcome {
         Outcome::Called {
-            at: Version::new(self.applied),
+            at: Stamp::new(Version::new(self.applied), Deadline::new(self.clock)),
             reply: done(),
         }
     }

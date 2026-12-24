@@ -162,11 +162,11 @@ pub async fn worker(working: &Working) -> Result<(), NodeError> {
     }
     let (shards, runtime) = (Arc::new(client), Handle::current());
     let name = working.worker();
-    let mut plot = OleaphPlot::new(Arc::clone(&shards), namespace, name, runtime.clone());
+    let lease = OleaphLease::new(Arc::clone(&shards), namespace, name, runtime.clone());
+    let mut plot = OleaphPlot::new(shards, namespace, name, runtime).claimed_with(&lease);
     if let Some(listener) = redis {
         plot = plot.with_redis(listener);
     }
-    let lease = OleaphLease::new(shards, namespace, name, runtime);
     let mut ended = signal(SignalKind::terminate())?;
     let asked = async {
         tokio::select! {
@@ -363,7 +363,7 @@ impl Drop for Buckets {
 
 /// The chunks a node keeps beside its replicas, in its directory.
 #[derive(Debug)]
-pub struct Chunks(oleaph_objects::Depot);
+pub struct Chunks(Arc<oleaph_objects::Depot>);
 
 impl Chunks {
     /// The chunks kept under `dir`.
@@ -372,7 +372,13 @@ impl Chunks {
     ///
     /// When it cannot make `dir`.
     pub fn open(dir: &std::path::Path) -> std::io::Result<Self> {
-        oleaph_objects::Depot::open(dir).map(Self)
+        oleaph_objects::Depot::open(dir).map(|depot| Self(Arc::new(depot)))
+    }
+
+    /// The chunks themselves.
+    #[must_use]
+    pub fn depot(&self) -> Arc<oleaph_objects::Depot> {
+        Arc::clone(&self.0)
     }
 
     /// Starts sweeping, every [`TIDY_EVERY`], the chunks that no catalog

@@ -7,7 +7,7 @@ use oleaph_graph::{
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{Abort, Access, Call, Command, Deadline, Outcome, Sure as _, Version};
 
-use super::{call, called, failed, interpreting};
+use super::{at_moment, call, called, failed, interpreting};
 
 const FRIEND: EdgeLabel = EdgeLabel::new(0);
 
@@ -87,7 +87,7 @@ fn a_procedure_takes_back_what_it_changed() {
     );
     assert_eq!(
         apply(&mut state, 3, call("level", &[], &[&a])),
-        called(3, b"refused: missing"),
+        at_moment(3, called(3, b"refused: missing")),
         "it is gone"
     );
 }
@@ -99,7 +99,7 @@ fn a_procedure_that_failed_leaves_the_graph_as_it_was() {
     let before = state.graph().clone();
     assert_eq!(
         apply(&mut state, 2, call("befriend-then-fail", &["k"], &[])),
-        failed(2, b"failed on purpose")
+        at_moment(2, failed(2, b"failed on purpose"))
     );
     assert_eq!(state.graph(), &before);
 }

@@ -21,7 +21,9 @@
 //!
 //! [`OleaphLease`] tells runners on several nodes which one of them runs the
 //! worker, and when it probably died. It only chooses: a runner that lost the
-//! lease without noticing is stopped by the fence.
+//! lease without noticing is stopped by the fence. With
+//! [`OleaphPlot::claimed_with`] such a runner cannot claim the Plot either: a
+//! claim applies only while the shard says that its runner holds the lease.
 //!
 //! # The keys
 //!

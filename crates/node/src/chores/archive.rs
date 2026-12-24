@@ -5,20 +5,27 @@
 //! that applied nothing since the last round apply a tick, so that the
 //! archive covers the time that passed, then sends what they applied. Beside
 //! that, it checks the bases of those shards, one at a time, since a check
-//! holds a shard's state in memory once more.
+//! holds a shard's state in memory once more. Every hour, the node that
+//! leads the meta shard removes what the archive need not keep any more.
+//! The bodies of large objects, which lie beside the shards, go before what
+//! the shards applied: a node sends those it keeps ([`Bodies`]). One that
+//! only other nodes keep yet follows with their next rounds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_consensus::{Duty, Replicated as _};
+use oleaph_consensus::{Duty, NodeId, Replicated as _};
 use oleaph_net::{Replica, Store};
-use oleaph_raft::{Archive, Audit, Broken, Checkup, Deadline, Sent};
+use oleaph_raft::{Archive, Audit, Broken, Checkup, Deadline, Sent, Trim, Trimmed};
 use oleaph_shard::ShardId;
 use oleaph_storage::Command;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 
+use crate::chores::archive::bodies::{Bodies, Reach, blocking, is_recent};
 use crate::restore::unsound;
+
+pub mod bodies;
 
 /// How often a node sends.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -34,6 +41,10 @@ pub struct Archiving {
     seen: BTreeMap<ShardId, Option<u64>>,
     round: Option<JoinHandle<Result<Sent, Broken>>>,
     checks: Checks,
+    trims: Trims,
+    bodies: Option<Bodies>,
+    /// When every body the archive lacked was sent last.
+    whole: Option<SystemTime>,
     health: Health,
 }
 
@@ -45,6 +56,19 @@ struct Checks {
     due: BTreeSet<ShardId>,
     going: Option<(ShardId, JoinHandle<Result<Checkup, Broken>>)>,
 }
+
+/// The trims of the archive, which the node that leads the meta shard
+/// makes, one at a time.
+#[derive(Debug)]
+struct Trims {
+    kept: Duration,
+    /// When the last began.
+    last: Option<SystemTime>,
+    going: Option<JoinHandle<Result<Trimmed, Broken>>>,
+}
+
+/// How often the archive is trimmed.
+const TRIMMED: Duration = Duration::from_secs(60 * 60);
 
 /// How the last round went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,16 +90,27 @@ pub enum Looked {
 }
 
 impl Archiving {
-    /// Rounds that send to `archive`.
+    /// Rounds that send to `archive`, which keeps the moments of the last
+    /// `kept`.
     #[must_use]
-    pub const fn new(archive: Archive) -> Self {
+    pub const fn new(archive: Archive, kept: Duration) -> Self {
         Self {
             archive,
             seen: BTreeMap::new(),
             round: None,
             checks: Checks::new(),
+            trims: Trims::new(kept),
+            bodies: None,
+            whole: None,
             health: Health::Sending,
         }
+    }
+
+    /// The same, which send `bodies` too.
+    #[must_use]
+    pub fn with(mut self, bodies: Bodies) -> Self {
+        self.bodies = Some(bodies);
+        self
     }
 
     /// Begins a round of what `store` holds, unless one is going on.
@@ -91,19 +126,36 @@ impl Archiving {
         let new = new.filter(|shard| !self.seen.contains_key(shard));
         self.checks.expect(new);
         said.extend(self.checks.next(&self.archive, &replicas).await);
+        if led(&replicas).contains(&ShardId::META) {
+            said.extend(self.trims.next(&self.archive, self.bodies.as_ref()).await);
+        }
         let idle = self.idle(&replicas);
         let (archive, node) = (self.archive.clone(), store.id());
+        let reach = self.reach(SystemTime::now());
+        let bodies = self.bodies.clone();
         self.round = Some(tokio::spawn(async move {
             ticked(idle).await;
-            let round = move || {
-                let now = Deadline::of(SystemTime::now());
-                archive.round(node, &replicas, now)
-            };
-            tokio::task::spawn_blocking(round)
-                .await
-                .map_err(std::io::Error::other)?
+            blocking(move || {
+                sent(
+                    &archive,
+                    node,
+                    &replicas,
+                    bodies.as_ref().map(|all| (all, reach)),
+                )
+            })
+            .await
         }));
         Looked::Began(said)
+    }
+
+    /// Which bodies a round that begins at `now` sends.
+    fn reach(&mut self, now: SystemTime) -> Reach {
+        let reach = Reach::since(self.whole, now);
+        if reach == Reach::Whole {
+            // One that fails keeps those left fresh.
+            self.whole = Some(now);
+        }
+        reach
     }
 
     /// Those of `replicas` that lead and applied nothing since the last
@@ -177,12 +229,9 @@ impl Checks {
             Some((shard, going)) => self.heard(shard, going.await),
             None => None,
         };
-        let led = replicas
-            .iter()
-            .filter(|replica| replica.duty() == Duty::Mine)
-            .map(|replica| replica.shard_id());
-        let led: BTreeSet<ShardId> = led.collect();
-        if let Some(shard) = self.due.pop_first().filter(|shard| led.contains(shard)) {
+        let due = self.due.pop_first();
+        let led = led(replicas);
+        if let Some(shard) = due.filter(|shard| led.contains(shard)) {
             let audit = Audit::of(archive.clone());
             let going = tokio::task::spawn_blocking(move || audit.check(shard));
             self.going = Some((shard, going));
@@ -214,6 +263,92 @@ impl Checks {
     }
 }
 
+impl Trims {
+    const fn new(kept: Duration) -> Self {
+        Self {
+            kept,
+            last: None,
+            going: None,
+        }
+    }
+
+    /// Begins a trim, when the last ended and began long enough ago: what
+    /// to say of that one.
+    async fn next(&mut self, archive: &Archive, bodies: Option<&Bodies>) -> Option<String> {
+        if self
+            .going
+            .as_ref()
+            .is_some_and(|going| !going.is_finished())
+        {
+            return None;
+        }
+        let failed = match self.going.take() {
+            Some(going) => match going.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            },
+            None => None,
+        };
+        let now = SystemTime::now();
+        if !is_recent(self.last, now, TRIMMED) {
+            self.last = Some(now);
+            let kept = now.checked_sub(self.kept).unwrap_or(UNIX_EPOCH);
+            let (archive, bodies) = (archive.clone(), bodies.cloned());
+            self.going = Some(tokio::spawn(trimmed(archive, bodies, (kept, now))));
+        }
+        failed.map(|error| format!("archive: old files stay: {error}"))
+    }
+}
+
+/// Sends to `archive` what the shards of `replicas`, those of `node`, applied
+/// since the last round, once it sent those of `bodies` that are to go.
+fn sent(
+    archive: &Archive,
+    node: NodeId,
+    replicas: &[Arc<Replica>],
+    bodies: Option<(&Bodies, Reach)>,
+) -> Result<Sent, Broken> {
+    let namespaces = replicas.iter().map(|replica| replica.shard().namespace());
+    let bodies = bodies.map_or(Ok(()), |(bodies, reach)| {
+        bodies.send(archive.clone(), &namespaces.collect(), reach)
+    });
+    // What the shards applied goes whether the bodies did or not.
+    let sent = archive.round(node, replicas, Deadline::of(SystemTime::now()))?;
+    bodies.map(|()| sent)
+}
+
+/// Removes at `now` what of `archive`, `bodies` of it too, no moment from
+/// `kept` on needs.
+async fn trimmed(
+    archive: Archive,
+    bodies: Option<Bodies>,
+    (kept, now): (SystemTime, SystemTime),
+) -> Result<Trimmed, Broken> {
+    let trim = Trim::of(archive.clone());
+    let trimmed = blocking(move || trim.before(Deadline::of(kept), now)).await?;
+    if let Some(bodies) = bodies {
+        bodies.trim(archive, kept).await?;
+    }
+    Ok(trimmed)
+}
+
+/// The shards that one of `replicas` leads.
+fn led(replicas: &[Arc<Replica>]) -> BTreeSet<ShardId> {
+    let duties = replicas
+        .iter()
+        .map(|replica| (replica.shard_id(), replica.duty()));
+    led_by(duties)
+}
+
+/// The shards that a node leads, by the `duties` of its replicas.
+fn led_by(duties: impl Iterator<Item = (ShardId, Duty)>) -> BTreeSet<ShardId> {
+    duties
+        .filter(|(_, duty)| *duty == Duty::Mine)
+        .map(|(shard, _)| shard)
+        .collect()
+}
+
 /// Has each of `idle` apply a tick. One that cannot is no leader any more,
 /// or ticks on the next round.
 async fn ticked(idle: Vec<Arc<Replica>>) {
@@ -231,15 +366,16 @@ mod tests {
     use std::collections::BTreeSet;
     use std::io;
     use std::path::PathBuf;
+    use std::time::{Duration, SystemTime};
 
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
     use oleaph_shard::ShardId;
 
-    use super::{Archiving, Checks};
+    use super::{Archiving, Checks, Duty, Reach, TRIMMED, Trims, led_by};
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {
-        let mut archiving = Archiving::new(Archive::new(PathBuf::new()));
+        let mut archiving = Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO);
         let failed = || Ok(Err(Broken::Io(io::Error::other("full"))));
         assert_eq!(
             archiving.heard(Ok(Ok(Sent::default()))),
@@ -291,5 +427,51 @@ mod tests {
             );
             assert_eq!(checks.due.contains(&ShardId::FIRST), again, "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn old_files_are_removed_every_hour() {
+        let root = tempfile::tempdir().unwrap();
+        // Of long ago.
+        let base = root.path().join("base").join(format!("{:016x}", 1));
+        std::fs::create_dir_all(&base).unwrap();
+        for clock in 1..=2 {
+            std::fs::write(base.join(format!("{clock:016x}-{clock:016x}")), "").unwrap();
+        }
+        assert_eq!(TRIMMED, Duration::from_hours(1));
+        let archive = Archive::new(root.path().to_owned());
+        let mut trims = Trims::new(Duration::from_secs(60));
+        assert_eq!(trims.next(&archive, None).await, None);
+        let began = trims.last;
+        while trims
+            .going
+            .as_ref()
+            .is_some_and(|going| !going.is_finished())
+        {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "the last");
+        let told = trims.next(&archive, None).await.unwrap();
+        assert!(told.contains("damaged"), "the last is empty: {told}");
+        assert_eq!((trims.last, trims.going.is_some()), (began, false), "soon");
+        trims.last = began.and_then(|began| began.checked_sub(TRIMMED));
+        assert_eq!(trims.next(&archive, None).await, None);
+        assert!(trims.going.is_some(), "an hour later");
+    }
+
+    #[test]
+    fn a_round_sends_every_body_once_a_day() {
+        let mut archiving = Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO);
+        let now = SystemTime::UNIX_EPOCH;
+        assert_eq!(archiving.reach(now), Reach::Whole, "the first");
+        assert_eq!(archiving.reach(now), Reach::Fresh);
+        let tomorrow = now + Duration::from_hours(24);
+        assert_eq!(archiving.reach(tomorrow), Reach::Whole);
+    }
+
+    #[test]
+    fn a_node_sees_to_the_shards_it_leads() {
+        let duties = [(ShardId::META, Duty::Mine), (ShardId::FIRST, Duty::Others)];
+        assert_eq!(led_by(duties.into_iter()), [ShardId::META].into());
     }
 }

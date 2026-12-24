@@ -1,0 +1,191 @@
+"""Dates, times and durations as queries know them, to the nanosecond.
+
+A query's answer holds these, since Python's own end at the microsecond and
+the year 9999: ``to_python`` gives those, any part of a microsecond dropped.
+A parameter may be one of either.
+"""
+
+import datetime as python
+from dataclasses import dataclass
+from typing import Self
+
+_DAY = 86_400
+_NANOS = 1_000_000_000
+_PER_MICRO = 1000
+_EPOCH = python.datetime(1970, 1, 1)
+
+
+def _shown(seconds: int, nanos: int) -> python.datetime:
+    """What a clock shows ``seconds`` and ``nanos`` after 1970 began on it."""
+    since = python.timedelta(seconds=seconds, microseconds=nanos // _PER_MICRO)
+    return _EPOCH + since
+
+
+def _since(shown: python.datetime) -> tuple[int, int]:
+    """The seconds and nanoseconds :func:`_shown` takes."""
+    since = shown.replace(tzinfo=None) - _EPOCH
+    return since.days * _DAY + since.seconds, since.microseconds * _PER_MICRO
+
+
+def _zone(offset: int) -> python.timezone:
+    return python.timezone(python.timedelta(seconds=offset))
+
+
+def _offset(zoned: python.datetime | python.time) -> int:
+    """How many seconds ahead of UTC the zone of ``zoned`` is."""
+    offset = zoned.utcoffset()
+    if offset is None:
+        raise ValueError(f"{zoned!r} has no offset from UTC")
+    return offset // python.timedelta(seconds=1)
+
+
+def _of_day(shown: python.time) -> int:
+    """How many nanoseconds after midnight ``shown`` is."""
+    seconds = (shown.hour * 60 + shown.minute) * 60 + shown.second
+    return seconds * _NANOS + shown.microsecond * _PER_MICRO
+
+
+@dataclass(frozen=True, slots=True)
+class Date:
+    """A day, counted from the first of 1970."""
+
+    days: int
+
+    @classmethod
+    def of(cls, date: python.date) -> Self:
+        return cls((date - _EPOCH.date()).days)
+
+    def to_python(self) -> python.date:
+        return _EPOCH.date() + python.timedelta(days=self.days)
+
+
+@dataclass(frozen=True, slots=True)
+class Time:
+    """A time of day in UTC, in nanoseconds after midnight."""
+
+    nanos: int
+
+    def to_python(self) -> python.time:
+        return _shown(0, self.nanos).time().replace(tzinfo=python.UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class LocalTime:
+    """What a clock shows, not where, in nanoseconds after midnight."""
+
+    nanos: int
+
+    @classmethod
+    def of(cls, time: python.time) -> Self:
+        return cls(_of_day(time))
+
+    def to_python(self) -> python.time:
+        return _shown(0, self.nanos).time()
+
+
+@dataclass(frozen=True, slots=True)
+class DateTime:
+    """A moment, in seconds after 1970 began in UTC and nanoseconds more."""
+
+    seconds: int
+    nanos: int
+
+    def to_python(self) -> python.datetime:
+        return _shown(self.seconds, self.nanos).replace(tzinfo=python.UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class LocalDateTime:
+    """What a calendar and a clock show, not where, counted as ``DateTime``."""
+
+    seconds: int
+    nanos: int
+
+    @classmethod
+    def of(cls, shown: python.datetime) -> Self:
+        return cls(*_since(shown))
+
+    def to_python(self) -> python.datetime:
+        return _shown(self.seconds, self.nanos)
+
+
+@dataclass(frozen=True, slots=True)
+class ZonedDateTime:
+    """A moment, counted as ``DateTime``, in a zone ``offset`` seconds ahead
+    of UTC.
+    """
+
+    seconds: int
+    nanos: int
+    offset: int
+
+    @classmethod
+    def of(cls, zoned: python.datetime) -> Self:
+        seconds, nanos = _since(zoned)
+        offset = _offset(zoned)
+        return cls(seconds - offset, nanos, offset)
+
+    def to_python(self) -> python.datetime:
+        shown = _shown(self.seconds + self.offset, self.nanos)
+        return shown.replace(tzinfo=_zone(self.offset))
+
+
+@dataclass(frozen=True, slots=True)
+class ZonedTime:
+    """What a clock shows in a zone ``offset`` seconds ahead of UTC."""
+
+    nanos: int
+    offset: int
+
+    @classmethod
+    def of(cls, zoned: python.time) -> Self:
+        return cls(_of_day(zoned), _offset(zoned))
+
+    def to_python(self) -> python.time:
+        return _shown(0, self.nanos).time().replace(tzinfo=_zone(self.offset))
+
+
+@dataclass(frozen=True, slots=True)
+class Duration:
+    """Months, whose days differ, and nanoseconds."""
+
+    months: int
+    nanos: int
+
+    @classmethod
+    def of(cls, delta: python.timedelta) -> Self:
+        return cls(0, delta // python.timedelta(microseconds=1) * _PER_MICRO)
+
+    def to_python(self) -> python.timedelta:
+        """The time it takes; ``ValueError`` when it counts months."""
+        if self.months != 0:
+            raise ValueError("a month is no set time")
+        return python.timedelta(microseconds=self.nanos // _PER_MICRO)
+
+
+type Chrono = (
+    Date
+    | Time
+    | LocalTime
+    | DateTime
+    | LocalDateTime
+    | ZonedDateTime
+    | ZonedTime
+    | Duration
+)
+
+type PythonChrono = python.date | python.time | python.datetime | python.timedelta
+
+
+def of(value: PythonChrono) -> Chrono:
+    """What ``value`` is to a query: one of a zone if it has one."""
+    match value:
+        case python.datetime():
+            kind = LocalDateTime if value.tzinfo is None else ZonedDateTime
+            return kind.of(value)
+        case python.date():
+            return Date.of(value)
+        case python.time():
+            return (LocalTime if value.tzinfo is None else ZonedTime).of(value)
+        case python.timedelta():
+            return Duration.of(value)

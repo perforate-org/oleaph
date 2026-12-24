@@ -36,6 +36,11 @@ impl Marks {
         self.0.contains(&name)
     }
 
+    /// The chunks the catalog names, in order.
+    pub fn iter(&self) -> impl Iterator<Item = ChunkName> {
+        self.0.iter().copied()
+    }
+
     /// How many chunks the catalog names.
     #[must_use]
     pub fn len(&self) -> usize {

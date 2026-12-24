@@ -14,7 +14,7 @@ use oleaph_consensus::Replicated;
 use oleaph_shard::Look;
 use oleaph_storage::{
     Abort, Access, AppName, Body, Caller, Command, Deadline, Digest, Face, KvStateOn, Language,
-    Medium, Outcome, Readiness, Unreadable, Version,
+    Medium, Outcome, Readiness, Stamp, Unreadable, Version,
 };
 
 use super::held;
@@ -136,7 +136,10 @@ impl Query {
         let (reply, _nothing, asked, stopped) = ran.into_parts();
         Ok(Ok(match stopped {
             Some(abort) => Some(Outcome::Aborted(abort)),
-            None if asked.is_empty() => Some(Outcome::Called { at: self.at, reply }),
+            None if asked.is_empty() => Some(Outcome::Called {
+                at: Stamp::new(self.at, now),
+                reply,
+            }),
             None => None,
         }))
     }

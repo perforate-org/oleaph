@@ -563,11 +563,13 @@ impl Dag {
             .map(|(author, ids)| (*author, ids))
     }
 
-    /// The blocks of the rounds before `round`, by their authors, in the
-    /// order of the rounds.
-    fn earlier(&self, round: Round) -> impl Iterator<Item = (NodeId, &BTreeSet<BlockId>)> {
+    /// The blocks of the rounds before `round` that are above the floor of
+    /// a block of it, by their authors, the last round's first.
+    fn under(&self, round: Round) -> impl Iterator<Item = (NodeId, &BTreeSet<BlockId>)> {
         self.rounds
             .range(..round)
+            .rev()
+            .take_while(move |(under, _)| self.depth.reaches(round, **under))
             .flat_map(|(_, of)| of)
             .map(|(author, ids)| (*author, ids))
     }

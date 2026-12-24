@@ -714,6 +714,35 @@ fn a_call_on_unknown_nodes_tries_every_peer() {
 }
 
 #[test]
+fn a_leader_that_stops_answering_is_not_asked_first_again() {
+    for gone in [Node::Down, Node::Loses] {
+        let nodes = Nodes::new(
+            &[
+                (1, Node::Leads),
+                (2, Node::Follows(None)),
+                (3, Node::Follows(None)),
+            ],
+            registry(&[Shard::first()]),
+        );
+        let client = client(nodes, &[1, 2, 3]);
+        let shard = ShardId::FIRST;
+        assert!(begin(&client, shard).is_some(), "the leader");
+        {
+            let mut behaviour = client.reach.behaviour.lock();
+            drop(behaviour.insert(node(1), Node::Follows(None)));
+            drop(behaviour.insert(node(2), Node::Leads));
+        }
+        assert!(begin(&client, shard).is_some(), "the next leader");
+        drop(client.reach.behaviour.lock().insert(node(2), gone));
+        assert_eq!(begin(&client, shard), None, "nobody leads");
+        let before = client.reach.calls().len();
+        assert_eq!(begin(&client, shard), None, "still nobody");
+        let first = client.reach.calls().get(before).copied();
+        assert_eq!(first, Some(1), "not the one that did not answer");
+    }
+}
+
+#[test]
 fn a_call_no_leader_answers_gives_up() {
     let nodes = Nodes::new(&[(1, Node::Follows(None))], registry(&[Shard::first()]));
     let client = client(nodes, &[1]);

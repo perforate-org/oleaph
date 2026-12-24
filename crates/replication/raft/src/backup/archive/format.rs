@@ -1,5 +1,6 @@
 //! What the files of an archive hold. See [`super`].
 
+use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use crate::replica::cft::order::Order;
 
 const PAGE: Format = Format::new(*b"OLAP", 1);
 const BASE: Format = Format::new(*b"OLAB", 1);
-const MARK: Format = Format::new(*b"OLAM", 1);
+const MARKS: Format = Format::new(*b"OLAM", 1);
 const CHECK: Format = Format::new(*b"OLAC", 1);
 
 /// What a chunk of a base is named by: the hash of its bytes.
@@ -307,23 +308,26 @@ impl Mark {
         })
     }
 
-    pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
-        MARK.write(Vec::new(), |out| {
-            out.write_all(&self.last.get().to_le_bytes())?;
-            out.write_all(&self.term.get().to_le_bytes())?;
-            out.write_all(&self.closed.millis().to_le_bytes())?;
-            let Some(base) = self.base else {
-                return out.write_all(&[AFLOAT]);
-            };
-            out.write_all(&[GROUNDED])?;
-            [base.taken.millis(), base.bytes, base.since]
-                .iter()
-                .try_for_each(|value| out.write_all(&value.to_le_bytes()))
-        })
+    /// Which of two marks of a shard says more: the one that holds more
+    /// entries, or then the later base.
+    fn reaches(&self) -> (Index, Option<Deadline>) {
+        (self.last, self.base.map(|base| base.taken))
     }
 
-    pub(super) fn decode(framed: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = MARK.read(framed)?;
+    fn encode(&self, out: &mut dyn io::Write) -> io::Result<()> {
+        out.write_all(&self.last.get().to_le_bytes())?;
+        out.write_all(&self.term.get().to_le_bytes())?;
+        out.write_all(&self.closed.millis().to_le_bytes())?;
+        let Some(base) = self.base else {
+            return out.write_all(&[AFLOAT]);
+        };
+        out.write_all(&[GROUNDED])?;
+        [base.taken.millis(), base.bytes, base.since]
+            .iter()
+            .try_for_each(|value| out.write_all(&value.to_le_bytes()))
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let last = Index::new(reader.read()?);
         let term = Term::new(reader.read()?);
         let closed = Deadline::new(reader.read()?);
@@ -336,7 +340,6 @@ impl Mark {
             }),
             other => return Err(DecodeError::Tag(other)),
         };
-        reader.finish()?;
         Ok(Self {
             last,
             term,
@@ -346,13 +349,64 @@ impl Mark {
     }
 }
 
+/// How far the archive holds each shard, as far as one node knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Marks(BTreeMap<ShardId, Mark>);
+
+impl Marks {
+    /// That of `shard`.
+    pub(super) fn of(&self, shard: ShardId) -> Mark {
+        self.0.get(&shard).copied().unwrap_or(Mark::none())
+    }
+
+    /// The archive holds `shard` as far as `mark` says.
+    pub(super) fn set(&mut self, shard: ShardId, mark: Mark) {
+        let _before = self.0.insert(shard, mark);
+    }
+
+    /// Every mark.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Mark> {
+        self.0.values()
+    }
+
+    /// Learns what `others` say that these do not know yet.
+    pub(super) fn learn(&mut self, others: Self) {
+        for (shard, mark) in others.0 {
+            if mark.reaches() >= self.of(shard).reaches() {
+                self.set(shard, mark);
+            }
+        }
+    }
+
+    pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
+        MARKS.write(Vec::new(), |out| {
+            let count = u32::try_from(self.0.len()).map_err(io::Error::other)?;
+            out.write_all(&count.to_le_bytes())?;
+            for (shard, mark) in &self.0 {
+                out.write_all(&shard.get().to_le_bytes())?;
+                mark.encode(out)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn decode(framed: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = MARKS.read(framed)?;
+        let marks = (0..reader.read::<u32>()?)
+            .map(|_| Ok((ShardId::new(reader.read()?), Mark::decode(&mut reader)?)))
+            .collect::<Result<_, DecodeError>>()?;
+        reader.finish()?;
+        Ok(Self(marks))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_cft::{Entry, Index, Payload, Term};
     use oleaph_shard::ShardId;
     use oleaph_storage::{Command, Deadline};
 
-    use super::{DAY, LEAST, Manifest, Mark, Section, Verdict, page, sections};
+    use super::{DAY, LEAST, Manifest, Mark, Marks, Section, Verdict, page, sections};
     use crate::proposal::Proposal;
     use crate::replica::cft::order::Order;
 
@@ -402,7 +456,13 @@ mod tests {
     #[test]
     fn a_mark_moves_with_what_the_archive_holds() {
         let mut mark = Mark::none();
-        let read = |held: &Mark| Mark::decode(&held.encode().unwrap()).unwrap();
+        let read = |held: &Mark| {
+            let mut marks = Marks::default();
+            marks.set(ShardId::new(5), *held);
+            let read = Marks::decode(&marks.encode().unwrap()).unwrap();
+            assert_eq!(read, marks);
+            read.of(ShardId::new(5))
+        };
         assert_eq!(read(&mark), mark, "without a base");
         assert!(mark.is_afloat(Deadline::new(0)), "nothing to play from");
         mark.reach(&section(7, vec![tick(50)]), 9);
@@ -427,5 +487,38 @@ mod tests {
         mark.skip(Index::new(20));
         assert_eq!((mark.last(), mark.term()), (Index::new(20), Term::ZERO));
         assert!(mark.is_afloat(Deadline::new(60)), "entries are missing");
+    }
+
+    #[test]
+    fn marks_learn_what_reaches_further() {
+        let shard = ShardId::new(5);
+        let marks = |mark: Mark| {
+            let mut marks = Marks::default();
+            marks.set(shard, mark);
+            marks
+        };
+        let mut near = Mark::none();
+        near.reach(&section(7, vec![tick(50)]), 9);
+        near.ground(Deadline::new(60), 1);
+        let mut far = near;
+        far.reach(&section(8, vec![tick(51)]), 9);
+        let mut based = far;
+        based.ground(Deadline::new(70), 1);
+        for (known, heard, left) in [
+            (near, far, far),
+            (far, near, far),
+            (far, based, based),
+            (based, far, based),
+        ] {
+            let mut known = marks(known);
+            known.learn(marks(heard));
+            assert_eq!(known.of(shard), left);
+            known.learn(Marks::default());
+            assert_eq!(known.of(shard), left);
+        }
+        let mut none = Marks::default();
+        none.learn(marks(near));
+        assert_eq!(none.of(shard), near);
+        assert_eq!(none.of(ShardId::META), Mark::none());
     }
 }

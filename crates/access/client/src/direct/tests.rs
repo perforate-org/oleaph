@@ -15,10 +15,9 @@ use oleaph_codec::{Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardMap, Split};
-use oleaph_storage::Stamp;
 use oleaph_storage::{
     Abort, Answer, Command, Deadline, Failure, Interpreted, Lifetime, Outcome, Parcel, Primary,
-    Script, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
+    Script, Stamp, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -290,7 +289,7 @@ fn run_call(shards: &Scripted) -> Result<Interpreted, Error> {
 #[test]
 fn a_call_is_one_command_and_gives_its_reply() {
     let shards = Scripted::new([Reply::Applied(Outcome::Called {
-        at: Version::new(5),
+        at: Stamp::new(Version::new(5), Deadline::new(0)),
         reply: Interpreted::Replied(b":1\r\n".to_vec()),
     })]);
     assert_eq!(
@@ -339,7 +338,7 @@ fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
     let shards = Scripted::new([
         Reply::Misrouted(halves.right().clone()),
         Reply::Applied(Outcome::Called {
-            at: Version::new(5),
+            at: Stamp::new(Version::new(5), Deadline::new(0)),
             reply: Interpreted::Replied(b"ok".to_vec()),
         }),
     ]);
@@ -458,7 +457,7 @@ fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
     };
     let crowded = || Reply::Applied(Outcome::Aborted(Abort::Crowded));
     let done = Reply::Applied(Outcome::Called {
-        at: Version::new(2),
+        at: Stamp::new(Version::new(2), Deadline::new(0)),
         reply: Interpreted::Replied(b"ok".to_vec()),
     });
     assert_eq!(
@@ -493,7 +492,7 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
     };
     let done = || {
         Reply::Applied(Outcome::Called {
-            at: Version::new(7),
+            at: Stamp::new(Version::new(7), Deadline::new(0)),
             reply: Interpreted::Replied(b"ok".to_vec()),
         })
     };
@@ -750,6 +749,51 @@ fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
         (entries, Some(b"b\0".to_vec())),
         "after b"
     );
+}
+
+#[test]
+fn a_page_is_read_where_its_keys_went_after_a_split() {
+    let end = oleaph_storage::End::Before(b"m".to_vec());
+    let left = Reply::Begun {
+        shard: stretch(1, b"", end),
+        at: Version::new(4),
+    };
+    let shards = Scripted {
+        looks: Mutex::new([vec![shard()], vec![shard()]].into()),
+        ..Scripted::new([left, begun(), Reply::Parcel(None)])
+    };
+    let page = Direct::new(&shards)
+        .page(NamespaceId::DEFAULT, b"n")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(
+        page.expect("a page").into_parts(),
+        (Vec::new(), None),
+        "again after the split"
+    );
+    assert_eq!(shards.looks.lock().len(), 1, "it learned the shards once");
+    assert_eq!(shards.pauses.lock().len(), 1, "after one pause");
+}
+
+#[test]
+fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
+    let end = oleaph_storage::End::Before(b"m".to_vec());
+    let left = Reply::Begun {
+        shard: stretch(1, b"", end),
+        at: Version::new(4),
+    };
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        looks: Mutex::new([vec![shard()]].into()),
+        ..Scripted::new([left])
+    };
+    let read = Direct::new(&shards)
+        .versioned(NamespaceId::DEFAULT, &[b"a".to_vec(), b"n".to_vec()])
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(read, Err(Error::Misrouted(_))), "{read:?}");
+    assert!(shards.looks.lock().is_empty(), "learned");
+    assert_eq!(*shards.calls.lock(), [Call::Begin], "before any is read");
 }
 
 #[test]
@@ -1576,7 +1620,7 @@ fn a_question_a_procedure_answers_is_answered_with_its_reply() {
     let shards = Scripted::new([
         Reply::Routed(Routed::Call(about_tea())),
         Reply::Applied(Outcome::Called {
-            at: Version::new(5),
+            at: Stamp::new(Version::new(5), Deadline::new(0)),
             reply: Interpreted::Replied(b"green".to_vec()),
         }),
     ]);
@@ -1847,7 +1891,7 @@ fn a_procedure_is_invoked_with_its_arguments_by_name() {
     let shards = Scripted::new([
         Reply::Procedures(vec![notes_about()]),
         Reply::Applied(Outcome::Called {
-            at: Version::new(5),
+            at: Stamp::new(Version::new(5), Deadline::new(0)),
             reply: Interpreted::Replied(b"green".to_vec()),
         }),
     ]);

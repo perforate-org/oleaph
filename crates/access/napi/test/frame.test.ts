@@ -27,7 +27,7 @@ test("nothing held differs from nothing in what is held", () => {
   assert.deepEqual(read.held(), bytes(8));
 });
 
-test("writes lie as `src/frame.rs` reads them", () => {
+test("writes lie as `driver/src/frame.rs` reads them", () => {
   const batch = new Batch().put(raw, bytes(1), bytes(2)).remove(raw, bytes(3));
   assert.deepEqual(batch.frame, bytes(0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 2, 1, 1, 0, 0, 0, 3));
   assert.equal(batch.size, 2);

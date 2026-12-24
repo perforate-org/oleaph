@@ -1,11 +1,10 @@
-//! What went wrong, by the code JavaScript tells errors apart by.
+//! What went wrong, by the code the languages tell errors apart by.
 
 use std::fmt;
 use std::io;
 use std::str::Utf8Error;
 
 use leaph_gql::value::ValueBinaryError;
-use napi::{Env, JsError};
 use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
 use oleaph_graph::{Failure as Unapplied, Refusal, TooMany};
@@ -17,15 +16,15 @@ use oleaph_storage::{Abort, Failure as Held};
 /// Declares [`Code`] and how each is spelled, once.
 macro_rules! codes {
     ($($(#[$doc:meta])* $name:ident = $text:literal,)*) => {
-        /// The kinds of failure JavaScript tells apart: `Code` in
-        /// `ts/error.ts` lists the same.
+        /// The kinds of failure: `Code` in `napi/ts/error.ts` and the
+        /// classes of `python/oleaph/errors.py` list the same.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub(crate) enum Code {
             $($(#[$doc])* $name,)*
         }
 
         impl Code {
-            /// As JavaScript spells it.
+            /// As the languages spell it.
             const fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$name => $text,)*
@@ -90,7 +89,7 @@ codes! {
 
 /// Why a call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Failure {
+pub struct Failure {
     code: Code,
     message: String,
 }
@@ -104,21 +103,16 @@ impl Failure {
         }
     }
 
-    /// Its kind, as JavaScript spells it.
-    pub(crate) const fn code(&self) -> &'static str {
+    /// Its kind, as every language spells it.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
         self.code.as_str()
     }
 
     /// What explains it to a person.
-    pub(crate) fn message(&self) -> &str {
+    #[must_use]
+    pub fn message(&self) -> &str {
         &self.message
-    }
-
-    /// The error a promise rejects with: an `Error` of `env` whose `code`
-    /// is the kind.
-    pub(crate) fn thrown(self, env: Env) -> napi::Error {
-        let error = napi::Error::new(self.code.as_str(), self.message);
-        JsError::from(error).into_unknown(env).into()
     }
 }
 
@@ -230,21 +224,21 @@ impl From<JoinError> for Failure {
     }
 }
 
-/// A frame JavaScript laid out does not read.
+/// A frame does not read.
 impl From<DecodeError> for Failure {
     fn from(error: DecodeError) -> Self {
         Self::new(Code::Invalid, &error)
     }
 }
 
-/// What JavaScript laid out as text is none.
+/// What was laid out as text is none.
 impl From<Utf8Error> for Failure {
     fn from(error: Utf8Error) -> Self {
         Self::new(Code::Invalid, &error)
     }
 }
 
-/// A value JavaScript laid out does not read.
+/// A value does not read.
 impl From<ValueBinaryError> for Failure {
     fn from(error: ValueBinaryError) -> Self {
         Self::new(Code::Invalid, &error)
@@ -278,14 +272,19 @@ mod tests {
     use super::{Code, Failure};
 
     #[test]
-    fn javascript_lists_the_same_codes() {
-        let listed: Vec<&str> = include_str!("../ts/error.ts")
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("| \""))
-            .filter_map(|rest| rest.split('"').next())
-            .collect();
+    fn every_language_lists_the_same_codes() {
         let named: Vec<&str> = Code::ALL.iter().map(|code| code.as_str()).collect();
-        assert_eq!(listed, named, "in `ts/error.ts`");
+        for (source, before) in [
+            (include_str!("../../napi/ts/error.ts"), "| \""),
+            (include_str!("../../python/oleaph/errors.py"), "code = \""),
+        ] {
+            let listed: Vec<&str> = source
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix(before))
+                .filter_map(|rest| rest.split('"').next())
+                .collect();
+            assert_eq!(listed, named, "each after `{before}`");
+        }
     }
 
     #[test]

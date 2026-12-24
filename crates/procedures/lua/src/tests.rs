@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use oleaph_resp::{Protocol, Refusal, Reply};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, Interpreted, KvState, Language, Outcome, Version,
+    Abort, Call, Command, Deadline, Interpreted, KvState, Language, Outcome, Stamp, Version,
     interpret_with,
 };
 
@@ -33,7 +33,7 @@ fn replied(at: u64, reply: &Reply) -> Outcome {
     let mut out = Vec::new();
     reply.encode(Protocol::Resp3, &mut out);
     Outcome::Called {
-        at: Version::new(at),
+        at: Stamp::new(Version::new(at), Deadline::new(0)),
         reply: Interpreted::Replied(out),
     }
 }
@@ -43,8 +43,19 @@ fn failed(at: u64, reply: &Reply) -> Outcome {
     let mut out = Vec::new();
     reply.encode(Protocol::Resp3, &mut out);
     Outcome::Called {
-        at: Version::new(at),
+        at: Stamp::new(Version::new(at), Deadline::new(0)),
         reply: Interpreted::Failed(out),
+    }
+}
+
+/// `outcome`, of a call the shard answered with its clock at `moment`.
+fn at_moment(moment: u64, outcome: Outcome) -> Outcome {
+    let Outcome::Called { at, reply } = outcome else {
+        panic!("{outcome:?}");
+    };
+    Outcome::Called {
+        at: Stamp::new(at.version(), Deadline::new(moment)),
+        reply,
     }
 }
 
@@ -565,7 +576,10 @@ fn time_in_a_script_is_the_moment_its_shard_applies_it_at() {
         .unwrap_or_else(|never| match never {});
     assert_eq!(
         outcome,
-        replied(1, &Reply::Array(vec![bulk("1700000123"), bulk("456000")])),
+        at_moment(
+            moment.millis(),
+            replied(1, &Reply::Array(vec![bulk("1700000123"), bulk("456000")]))
+        ),
         "seconds and microseconds of the leader's stamp, alike on every replica"
     );
 }

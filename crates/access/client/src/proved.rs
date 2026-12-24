@@ -226,11 +226,10 @@ impl Provers {
             return;
         };
         let at = match outcome {
-            Outcome::Committed(at)
-            | Outcome::Ran { at, .. }
-            | Outcome::Called { at, .. }
-            | Outcome::Graphed { at, .. } => *at,
-            Outcome::Prepared(at) | Outcome::Decided(at) => at.version(),
+            Outcome::Committed(at) | Outcome::Ran { at, .. } | Outcome::Graphed { at, .. } => *at,
+            Outcome::Prepared(at) | Outcome::Decided(at) | Outcome::Called { at, .. } => {
+                at.version()
+            }
             Outcome::Aborted(_) | _ => return,
         };
         let floor = self.floors.entry(shard).or_insert(at);

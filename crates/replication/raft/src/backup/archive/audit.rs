@@ -96,13 +96,17 @@ impl Audit {
         let (Some((from, _)), Some((to, last))) = (parts(before), parts(name)) else {
             return Ok(Checkup::Clear);
         };
-        let held = self.0.mark(shard)?.map_or(Index::ZERO, |mark| mark.last());
+        let held = self.0.marks()?.of(shard).last();
         if held < last {
             return Ok(Checkup::Pending);
         }
         let verdict = match self.gives(shard, (before, from), (name, last)) {
             Ok(verdict) => verdict,
             Err(Broken::Io(error)) => return Err(error.into()),
+            // Trimmed meanwhile, with what it needs.
+            Err(Broken::Missing(_)) if !self.0.vault.holds(&folder, before)? => {
+                return Ok(Checkup::Clear);
+            }
             Err(error) => Verdict::Unsound(error.to_string()),
         };
         self.0.vault.put(&checks, name, &verdict.encode(from)?)?;
@@ -208,7 +212,7 @@ fn gave(replay: &Replay, wanted: &Manifest) -> Result<bool> {
 }
 
 /// The folder of the checks of `shard`.
-fn checks(shard: ShardId) -> String {
+pub(super) fn checks(shard: ShardId) -> String {
     format!("{CHECKS}/{}", named(shard.get()))
 }
 

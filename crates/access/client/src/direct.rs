@@ -27,8 +27,9 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, Answer, AppName, Command, Draft, End, Face, Finished, Interpreted, KeyValue,
-    KvOp, Outcome, Parcel, Script, Searchable, Settling, Span, Version, WriteBatch,
+    Abort, Access, Answer, AppName, Command, Deadline, Draft, End, Face, Finished, Interpreted,
+    KeyValue, KvOp, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp, Version,
+    WriteBatch,
 };
 
 use self::fast::Sent;
@@ -290,7 +291,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let value = if let Some((held, at)) = versions.get(&shard) {
                 self.value(held, *at, key).await?
             } else {
-                let (held, at) = self.begin(shard).await?;
+                let there = keys.iter().zip(&shards).filter(|(_, on)| **on == shard);
+                let there = there.map(|(wanted, _)| wanted.as_slice());
+                let (held, at) = self.begin_on(shard, there).await?;
                 let value = self.value(&held, at, key).await?;
                 let _earlier = versions.insert(held.id(), (held, at));
                 value
@@ -312,6 +315,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.page_of(namespace, &rest).await
     }
 
+    /// [`Direct::page_of`] on `shard`.
+    async fn page_on(self, shard: ShardId, span: &Span) -> Result<Page, Error> {
+        let (held, at) = self.begin_on(shard, [span.start()]).await?;
+        let Some((front, tail)) = held.keys().head(span) else {
+            return Err(Error::Misrouted(Box::new(held)));
+        };
+        let reply = self
+            .call(held.id(), Call::Parcel { at, span: front })
+            .await?;
+        let Reply::Parcel(parcel) = reply else {
+            return Err(Error::of(reply));
+        };
+        Ok(Page::of(tail.as_ref(), parcel).within(span))
+    }
+
     /// [`Direct::page`] of the entries of `span` alone: the first, about a
     /// megabyte of them. The next page, if there is one, starts within the
     /// span.
@@ -323,17 +341,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, span.start())?;
-            let (held, at) = self.begin(shard).await?;
-            let Some((front, tail)) = held.keys().head(span) else {
-                return Err(Error::Misrouted(Box::new(held)));
-            };
-            let reply = self
-                .call(held.id(), Call::Parcel { at, span: front })
-                .await?;
-            let error = if let Reply::Parcel(parcel) = reply {
-                return Ok(Page::of(tail.as_ref(), parcel).within(span));
-            } else {
-                misrouted(Error::of(reply))?
+            let error = match self.page_on(shard, span).await {
+                Ok(page) => return Ok(page),
+                Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -887,11 +897,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             return Ok(Ok(at));
         }
-        let (held, at) = self.begin(shard).await?;
-        if keys.iter().all(|key| held.keys().contains(key)) {
-            return Ok(Ok(at));
+        match self.begin_on(shard, keys.iter().map(Vec::as_slice)).await {
+            Ok((_, at)) => Ok(Ok(at)),
+            Err(error) => misrouted(error).map(Err),
         }
-        Ok(Err(Error::Misrouted(Box::new(held))))
     }
 
     /// Returns once one of `keys` of `namespace` holds a value, or once
@@ -1190,6 +1199,38 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
+        let (reply, _at) = self.run_told(namespace, call).await?;
+        Ok(reply)
+    }
+
+    /// Runs `call`, which delivers a message, as [`Direct::run_call`] does:
+    /// what it replied, and what the clock of the shard of its first key
+    /// showed then or later.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Direct::run_call`], and [`Error::Uncertain`] when that
+    /// shard does not tell: another delivery comes to the same.
+    pub async fn run_seen(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<(Interpreted, Deadline), Error> {
+        let (reply, at) = self.run_told(namespace, call).await?;
+        if let Some(at) = at {
+            return Ok((reply, at));
+        }
+        let told = self.recall(namespace, call).await?;
+        told.ok_or(Error::Uncertain)
+    }
+
+    /// Runs `call` as [`Direct::run_call`] does: what it replied, and what
+    /// the clock of the shard that ran it showed then, when one shard did.
+    async fn run_told(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<(Interpreted, Option<Deadline>), Error> {
         // A Byzantine fault tolerant shard's members hold the bodies of
         // the apps it has installed, and run no other.
         if self.shards.assurance(namespace) != Some(Assurance::Cft) && call.app_name().is_none() {
@@ -1202,14 +1243,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         // that comes to nothing.
         let held = self.shards.located(namespace, &key);
         if call.app_name().is_some() && held.is_some_and(|held| overlaps(call, &key, &held)) {
-            return self.run_across(namespace, call).await;
+            return Ok((self.run_across(namespace, call).await?, None));
         }
         // One that only reads takes no place in the shard's blocks.
         if self.shards.assurance(namespace) != Some(Assurance::Cft)
             && call.access() == Access::Read
             && is_told(call)
         {
-            return self.query(namespace, call).await;
+            return Ok((self.query(namespace, call).await?, None));
         }
         let mut pauses = pauses();
         loop {
@@ -1218,15 +1259,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 .propose(shard, Command::Call(call.clone()), called)
                 .await
             {
-                Ok(Ok(reply)) => return Ok(reply),
+                Ok(Ok((reply, at))) => return Ok((reply, Some(at.moment()))),
                 Ok(Err(abort)) if strays(call, &abort) => {
-                    return self.run_across(namespace, call).await;
+                    return Ok((self.run_across(namespace, call).await?, None));
                 }
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
                 Err(error) => misrouted(error)?,
             };
             if spans(call, &key, &error) {
-                return self.run_across(namespace, call).await;
+                return Ok((self.run_across(namespace, call).await?, None));
             }
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1322,7 +1363,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
                 Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
                     match self.recall(namespace, call).await? {
-                        Some(reply) => return Ok(reply),
+                        Some((reply, _at)) => return Ok(reply),
                         None => Error::Contended,
                     }
                 }
@@ -1334,7 +1375,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 // delivered before.
                 Ok(Err(abort)) => {
                     let before = self.recall(namespace, call).await?;
-                    return before.ok_or(Error::Refused(abort));
+                    let (reply, _at) = before.ok_or(Error::Refused(abort))?;
+                    return Ok(reply);
                 }
                 Err(error) => {
                     let error = misrouted(error)?;
@@ -1352,19 +1394,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
 
     /// What `call`, across shards, replied when it was delivered before, as
     /// the shard of its first key tells: `None` when it delivers no
-    /// message, or that shard tells of no such reply.
+    /// message, or that shard tells of no such reply. And what that shard's
+    /// clock shows as it tells.
     async fn recall(
         self,
         namespace: NamespaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<Option<Interpreted>, Error> {
+    ) -> Result<Option<(Interpreted, Deadline)>, Error> {
         if call.delivery().is_none() {
             return Ok(None);
         }
         let shard = self.locate(namespace, &call.home())?;
         let asked = Command::Call(call.clone());
         let told = self.propose(shard, asked, called).await;
-        Ok(told.ok().and_then(Result::ok))
+        let told = told.ok().and_then(Result::ok);
+        Ok(told.map(|(reply, at)| (reply, at.moment())))
     }
 
     /// Changes `key` of `namespace` as `change` says given its value: the
@@ -1464,7 +1508,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 .map_err(|_| Error::Failed("a value for each key".to_owned()))?;
             return Ok(((shard, at), value));
         }
-        let (held, at) = self.begin(shard).await?;
+        let (held, at) = self.begin_on(shard, [key]).await?;
         let value = self.value(&held, at, key).await?;
         Ok(((held.id(), at), value))
     }
@@ -1497,6 +1541,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             return Err(Error::of(reply));
         };
         Ok((held, at))
+    }
+
+    /// [`Direct::begin`] on `shard`, which should hold `keys`. If it holds
+    /// them no more, as after a split, the shards are learned afresh: its
+    /// leader answers [`Call::Begin`] whatever it holds, so nothing else
+    /// tells that they changed.
+    async fn begin_on<'k>(
+        self,
+        shard: ShardId,
+        keys: impl IntoIterator<Item = &'k [u8]>,
+    ) -> Result<(Shard, Version), Error> {
+        let (held, at) = self.begin(shard).await?;
+        if keys.into_iter().all(|key| held.keys().contains(key)) {
+            return Ok((held, at));
+        }
+        let _shards = self.shards.refresh().await;
+        Err(Error::Misrouted(Box::new(held)))
     }
 
     /// The value of `key` at version `at` of `shard`.
@@ -1650,10 +1711,10 @@ fn committed(outcome: Outcome) -> Result<Version, Outcome> {
     }
 }
 
-/// What the operations of a script answered.
-fn called(outcome: Outcome) -> Result<Interpreted, Outcome> {
+/// What a call replied, and when.
+fn called(outcome: Outcome) -> Result<(Interpreted, Stamp), Outcome> {
     match outcome {
-        Outcome::Called { reply, .. } => Ok(reply),
+        Outcome::Called { reply, at } => Ok((reply, at)),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
     }
 }

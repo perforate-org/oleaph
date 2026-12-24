@@ -90,6 +90,25 @@ impl Deadline {
         Self(self.0.saturating_sub(1))
     }
 
+    /// The furthest a command stamped with this moment moves a shard's
+    /// clock to follow another shard's: further than the clocks of leaders
+    /// kept on time drift apart, and short enough that a wrong moment does
+    /// not spoil the deadlines of the shard's values.
+    #[must_use]
+    pub(crate) const fn furthest(self) -> Self {
+        Self(self.0.saturating_add(MOST_AHEAD))
+    }
+
+    /// What a leader whose clock is at this moment stamps a command with
+    /// that something at `seen`, on another shard, led to: no sooner than
+    /// `seen`, so that a cut of every shard at one moment never holds the
+    /// effect without the cause, but at most ten seconds past this moment,
+    /// lest a wrong clock spoil the shard's deadlines.
+    #[must_use]
+    pub fn following(self, seen: Self) -> Self {
+        self.max(seen.min(self.furthest()))
+    }
+
     /// Whether the deadline has passed at `now`.
     #[must_use]
     pub fn has_passed(self, now: Self) -> bool {
@@ -111,6 +130,9 @@ impl Deadline {
         Ok(Self(reader.read()?))
     }
 }
+
+/// See [`Deadline::furthest`], in milliseconds.
+const MOST_AHEAD: u64 = 10_000;
 
 /// How far, in milliseconds, a client's clock may be from a shard's for the
 /// shard to run a call at the moment the client says: a minute.
@@ -226,7 +248,21 @@ impl Primary {
 
 #[cfg(test)]
 mod tests {
-    use super::{DRIFT, Deadline};
+    use super::{DRIFT, Deadline, MOST_AHEAD};
+
+    #[test]
+    fn a_leader_follows_another_shard_as_far_as_clocks_may_differ() {
+        let clock = Deadline::new(50);
+        for (seen, stamped) in [
+            (0, 50),
+            (50, 50),
+            (51, 51),
+            (50 + MOST_AHEAD, 50 + MOST_AHEAD),
+            (51 + MOST_AHEAD, 50 + MOST_AHEAD),
+        ] {
+            assert_eq!(clock.following(Deadline::new(seen)).millis(), stamped);
+        }
+    }
 
     #[test]
     fn a_shard_believes_a_clock_a_minute_from_its_own() {
