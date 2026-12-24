@@ -15,6 +15,7 @@ on:
       - .github/workflows/packages.yml
       - about.toml
       - about.hbs
+      - crates/access/*.sh
       - crates/access/data/js/package.json
       - crates/access/data/js/tsconfig*.json
       - crates/access/napi/package.json
@@ -46,13 +47,23 @@ jobs:
           - target: linux-arm64
             runner: ubuntu-24.04-arm
             container: quay.io/pypa/manylinux_2_28_aarch64
+          # Zig brings the C library of Alpine, whose own images GitHub's
+          # actions do not run in on arm64.
+          - target: linux-x64-musl
+            runner: ubuntu-24.04
+            musl: x86_64-unknown-linux-musl
+          - target: linux-arm64-musl
+            runner: ubuntu-24.04-arm
+            musl: aarch64-unknown-linux-musl
           - target: darwin-arm64
             runner: macos-15
+          - target: darwin-x64
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     timeout-minutes: 60
     env:
-      # The oldest macOS that Rust's own library runs on for these machines.
+      # The oldest macOS there is for arm64.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
@@ -65,6 +76,13 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      - name: Install what builds for Alpine
+        if: matrix.musl
+        run: |
+          rustup target add ${{ matrix.musl }}
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.1 cargo-zigbuild==0.25.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -82,13 +100,18 @@ jobs:
         working-directory: crates/access/napi
         run: |
           npm ci --no-audit --no-fund
-          npm run build -- --strip -- --locked
+          npm run build -- --strip $CROSS -- --locked
+        env:
+          CROSS: ${{ matrix.musl && format('--target {0} --cross-compile', matrix.musl) }}
       - name: Build the wheel
         working-directory: crates/access/python
         run: |
-          pipx run --spec maturin==1.17.0 maturin build --release --locked --strip --compatibility pypi --out wheels
+          pipx run --spec maturin==1.17.0 maturin build --release --locked --strip --compatibility pypi --out wheels $CROSS
+        env:
+          CROSS: ${{ matrix.musl && format('--target {0} --zig', matrix.musl) }}
       # What the packages are tried against.
       - name: Build the node
+        if: '!matrix.musl'
         run: |
           cargo build --release --locked -p oleaph-node
           tar cf oleaph.tar -C target/release oleaph
@@ -103,6 +126,7 @@ jobs:
           path: crates/access/python/wheels
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        if: '!matrix.musl'
         with:
           name: node-${{ matrix.target }}
           path: oleaph.tar
@@ -154,6 +178,8 @@ jobs:
             runner: ubuntu-24.04-arm
           - target: darwin-arm64
             runner: macos-15
+          - target: darwin-x64
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -179,6 +205,17 @@ jobs:
           name: node-${{ matrix.target }}
       - run: tar xf oleaph.tar
       - run: OLEAPH_BIN="$PWD/oleaph" crates/access/try-packages.sh packages
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: wheel-${{ matrix.target }}-musl
+          path: packages
+      - name: Try them on Alpine
+        if: runner.os == 'Linux'
+        run: |
+          crates/access/foreign-node.sh oleaph foreign
+          docker run --rm -v "$PWD:/oleaph:ro" -w /oleaph -e OLEAPH_BIN=/oleaph/foreign/oleaph node:22-alpine \
+            sh -c 'apk add --no-cache bash python3 && crates/access/try-packages.sh packages'
 
   # Both registries take the workflow's own identity for a password, so there
   # is no token to keep. Each has to be told once to trust this workflow and

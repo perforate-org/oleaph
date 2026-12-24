@@ -6,8 +6,8 @@ a user would. It runs by hand, on pull requests that change how packages are
 made, and on tags `clients-v<version>`. The version is the workspace's, in
 `Cargo.toml`.
 
-They run on Linux with glibc 2.28 or newer (x64, arm64) and on macOS 11 or
-newer (arm64).
+They run on Linux with glibc 2.28 or newer, on Alpine, and on macOS 11 or
+newer, all on x64 and arm64.
 
 Nothing has been published. Both packages are marked private, so the registries
 refuse them even from a tag.

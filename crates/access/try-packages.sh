@@ -24,10 +24,13 @@ cp -R "$access/napi/test" test
 # These look inside the client, at what a package does not show.
 rm test/frame.test.ts test/query.test.ts
 echo '{ "private": true, "type": "module" }' > package.json
+libc=gnu
+if [ -f /etc/alpine-release ]; then libc=musl; fi
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) here=linux-x64-gnu ;;
-  Linux-aarch64) here=linux-arm64-gnu ;;
+  Linux-x86_64) here=linux-x64-$libc ;;
+  Linux-aarch64) here=linux-arm64-$libc ;;
   Darwin-arm64) here=darwin-arm64 ;;
+  Darwin-x86_64) here=darwin-x64 ;;
   *) echo "no package for this machine" >&2; exit 1 ;;
 esac
 # Of the platforms' packages the registry would offer, the one that fits: npm
