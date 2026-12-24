@@ -269,6 +269,8 @@ mod tests {
     use crate::remote::{Call, Reach, Reply, Request};
     use crate::{Client, Shards as _, Time};
 
+    mod stolen;
+
     /// The global meta shard of the tests.
     const GLOBAL: ShardId = ShardId::new(80);
 

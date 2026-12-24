@@ -1799,3 +1799,4 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
 
 mod renew;
 mod split;
+mod stolen;

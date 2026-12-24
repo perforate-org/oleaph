@@ -18,7 +18,7 @@ fn naming(next: &Change, named: &[(u64, SigningKey)]) -> Change {
 }
 
 /// Has the members at `seats` second `next`, and then make it.
-fn made(cluster: &Cluster, seats: &[u64], next: &Change) {
+pub(super) fn made(cluster: &Cluster, seats: &[u64], next: &Change) {
     for node in seats {
         let mut seconded: Waited<'_> = Box::pin(async {
             let seconded = cluster.replica(*node).second(next.clone()).await;
