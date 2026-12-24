@@ -437,6 +437,19 @@ fn a_replica_waits_for_no_moment_further_ahead_than_clocks_differ() {
 }
 
 #[test]
+fn a_replica_moves_the_clock_on_only_up_to_the_moment_awaited() {
+    let cluster = Cluster::new();
+    let mut inner = cluster.replica(1).inner.lock();
+    let closed = inner.member.closed();
+    inner.awaited = Some(closed.next());
+    assert!(inner.lags(), "a moment past where it is");
+    inner.awaited = Some(closed);
+    assert!(!inner.lags(), "it came as far as asked");
+    assert_eq!(inner.awaited, None, "nobody waits any more");
+    drop(inner);
+}
+
+#[test]
 fn a_replica_that_makes_no_blocks_pledges_no_further_than_it_is() {
     let cluster = Cluster::new();
     let replica = cluster.replica(1);
