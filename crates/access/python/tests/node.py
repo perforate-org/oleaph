@@ -30,7 +30,7 @@ def _key(*args: str) -> str:
     """What ``oleaph key`` prints, given ``args``."""
     asked = [OLEAPH, "key", *args]
     return subprocess.run(
-        asked, check=True, capture_output=True, text=True
+        asked, check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout.strip()
 
 
@@ -50,7 +50,7 @@ class Node:
         self.peer = f"1={listen},{transport}"
         consensus = _key(str(home), "--consensus")
         member = f"member 1 {listen} {transport} {consensus} alice"
-        self.charter.write_text(f"shard 40\nnamespace 7 ledger\n{member}\n")
+        self.charter.write_text(f"shard 40\nnamespace 7 ledger\n{member}\n", "utf-8")
         args = ["--id", "1", "--dir", str(home), "--listen", listen]
         args += ["--client", oleaph.client_key(self.client)]
         args += ["--bft", str(self.charter), "--found"]
@@ -59,6 +59,7 @@ class Node:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             bufsize=1,
         )
         self._hear("ready")

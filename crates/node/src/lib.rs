@@ -89,8 +89,13 @@ pub enum NodeError {
     #[error("{0} is a byzantine fault tolerant namespace: a worker needs a CFT one")]
     Untrusting(oleaph_meta::NamespaceName),
     /// The worker cannot go on without its operator.
+    #[cfg(unix)]
     #[error("the worker stopped: {0}")]
     Worker(#[from] lenticel_runner::Stopped),
+    /// This system cannot end a program with all it started.
+    #[cfg(not(unix))]
+    #[error("a worker runs on Linux and macOS only")]
+    Unresident,
     /// The cluster could not be founded from what another left.
     #[error(transparent)]
     Unrestored(#[from] restore::Unrestored),
@@ -463,7 +468,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             connection = scrapes.accept() => {
                 // A scraper that failed asks again on its next scrape.
                 if let Ok(stream) = connection {
-                    drop(metrics::answer(&store, stream).await);
+                    drop(metrics::answer(&store, archiving.as_ref(), stream).await);
                 }
                 continue;
             }

@@ -81,7 +81,7 @@ fn a_member_starts_again_with_the_parcels_its_blocks_name() {
     let (_cores, first) = others();
     let started = core.handle(Event::Start);
     journal.keep(&core, &started).unwrap();
-    let load = Parcel::new(vec![7; Batch::LIMIT + 1]).unwrap();
+    let load = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
     let given = core.handle(Event::given(load.clone()));
     journal.keep(&core, &given).unwrap();
     let _one = receive(&mut journal, &mut core, &first[0]);
@@ -190,7 +190,7 @@ fn run(
             events.push(Event::given(command));
         }
         if turn.is_multiple_of(7) {
-            let load = Parcel::new(vec![turn; Batch::LIMIT + 1]).unwrap();
+            let load = Parcel::new(&vec![turn; Batch::LIMIT + 1]).unwrap();
             // They all name it: each holds it before a block does.
             events.push(Event::Delivered(NodeId::new(2), load.clone()));
             events.push(Event::given(load));
@@ -357,9 +357,9 @@ fn blocks_written_down_twice_are_taken_in_once() {
 #[test]
 fn what_repeats_takes_less_than_it_does_in_a_message() {
     let mut core = Core::new(config(1));
-    let load = Parcel::new(vec![7; Batch::LIMIT + 1]).unwrap();
-    let written = super::record(super::PARCEL, |out| out.write_all(load.as_bytes())).unwrap();
-    assert!(written.len() * 10 < load.as_bytes().len());
+    let load = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
+    let written = super::record(super::PARCEL, |out| out.write_all(load.packed())).unwrap();
+    assert!(written.len() * 10 < load.bytes().len());
     // One whose bytes are all signature and hashes takes hardly more.
     let own = core.handle(Event::Start).made()[0].clone();
     let mut message = Vec::new();

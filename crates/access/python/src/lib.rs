@@ -9,6 +9,7 @@
 //!   together.
 
 mod answers;
+mod bell;
 pub mod bridge;
 
 use pyo3::prelude::*;

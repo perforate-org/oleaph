@@ -24,13 +24,16 @@ cp -R "$access/napi/test" test
 # These look inside the client, at what a package does not show.
 rm test/frame.test.ts test/query.test.ts
 echo '{ "private": true, "type": "module" }' > package.json
+# Where a virtual environment keeps its programs.
+programs=bin
 libc=gnu
 if [ -f /etc/alpine-release ]; then libc=musl; fi
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) here=linux-x64-$libc ;;
-  Linux-aarch64) here=linux-arm64-$libc ;;
-  Darwin-arm64) here=darwin-arm64 ;;
-  Darwin-x86_64) here=darwin-x64 ;;
+# As Node says, since a shell on Windows may itself be emulated.
+here=$(node -p 'process.platform + "-" + process.arch')
+case "$here" in
+  linux-*) here+=-$libc ;;
+  win32-*) here+=-msvc programs=Scripts ;;
+  darwin-*) ;;
   *) echo "no package for this machine" >&2; exit 1 ;;
 esac
 # Of the platforms' packages the registry would offer, the one that fits: npm
@@ -51,7 +54,7 @@ cp -R "$access/python/tests" tests
 # The layouts that every language's tests read.
 cp -R "$access/data/tests" "$room/python/access/data/tests"
 cp -R "$access/../disk/graph/tests" "$room/python/disk/graph/tests"
-python3 -m venv venv
-venv/bin/pip install --quiet --disable-pip-version-check pytest
-venv/bin/pip install --quiet --disable-pip-version-check --no-index --find-links "$packages" oleaph
-venv/bin/pytest -q
+"$(command -v python3 || command -v python)" -m venv venv
+venv/$programs/python -m pip install --quiet --disable-pip-version-check pytest
+venv/$programs/python -m pip install --quiet --disable-pip-version-check --no-index --find-links "$packages" oleaph
+venv/$programs/python -m pytest -q

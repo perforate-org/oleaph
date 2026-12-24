@@ -548,6 +548,72 @@ $K client --dir client --charter registry get a in ledger
 
 開発の決まりと品質ゲートは [CLAUDE.md](CLAUDE.md) を参照。
 
+## 記録して、好きな時点に戻す
+
+`--archive` を付けたノードは、確定した変更を 10 秒ごとに保管場所へ送る。間違った書き込みや
+全台の故障のあとでも、記録のある期間の好きな時点の状態から、新しいクラスタを始められる。
+動いているクラスタは巻き戻さないので、時刻を間違えても元のデータは残る。
+
+```sh
+# 全ノードに同じ保管場所を渡す。
+oleaph run … --archive /backup/oleaph --metrics 127.0.0.1:9100
+# S3 互換のバケットでもよい。鍵のファイルの中身は「<ID> <秘密> [<リージョン>]」。
+oleaph run … --archive https://s3.example.com/backups/oleaph --archive-keys s3.key
+
+# 戻せる期間を見る。
+oleaph archive /backup/oleaph
+# その時点の状態で、新しいクラスタを始める。
+oleaph run --id 1 --dir new1 --listen 127.0.0.1:7001 --restore /backup/oleaph --at 2026-12-23T15:00:00+09:00
+```
+
+- 保管場所は、全ノードから届き、ノードとは別の機械にあるものにする。
+- 戻せるのは 7 日前まで。`--archive-days <日数>` で変えられる。古い記録は 1 時間ごとに消える。
+- 新しいクラスタは 1 台で始まり、全シャードを持つ。他のノードは `add` と `promote` で足す。
+  記録を続けるなら、別の保管場所を渡す。
+- 書き込みは記録を待たない。全台を同時に失うと、最後の約 10 秒の書き込みは戻らない。
+- **記録には、データの中身がそのまま入る。** 読める人を保管場所の側で絞る。
+
+### 記録が続いているかを見張る
+
+記録が失敗しても、データベースは動き続ける。失敗はノードの画面にも出るが、`--metrics` の
+ページで見張っておく。
+
+| 値 | 意味 |
+| --- | --- |
+| `oleaph_archive_sent_timestamp_seconds` | そのノードの分を全部送れた、最後の回が始まった時刻。失敗が続くときも、送信が止まったままのときも進まない |
+| `oleaph_archive_rounds_total{result}` | 送った回数。`ok` か `failed` |
+| `oleaph_archive_checks_total{result}` | 記録から本当に戻せるかを確かめた回数。`sound` は戻せた、`unsound` は戻せない期間があった、`failed` は確かめられなかった |
+| `oleaph_archive_trims_total{result}` | 古い記録を消した回数。`ok` か `failed` |
+
+Prometheus の警告の例:
+
+```yaml
+- alert: OleaphArchiveBehind
+  expr: time() - oleaph_archive_sent_timestamp_seconds > 300
+- alert: OleaphArchiveUnsound
+  expr: increase(oleaph_archive_checks_total{result="unsound"}[1h]) > 0
+```
+
+`unsound` が出た期間は、`oleaph archive` でも分かる。
+
+### BFT の名前空間を戻す
+
+委員会のメンバーは、それぞれ自分の保管場所に記録する。戻すときは、新しい名前空間として始める。
+
+1. 各運営者が、自分の記録から状態を取り出す。記録は元の charter と照合されるので、他の
+   メンバーを信じる必要はない。
+
+   ```sh
+   oleaph rewind /backup/oleaph --charter old.charter --at 2026-12-23T15:00:00+09:00 --to restored/
+   ```
+
+2. 出てきた `restored <ハッシュ>` の行を、運営者どうしで比べる。同じはずである。
+3. 新しい charter を作り、その行を足す。シャード番号は元と違うものにする。
+4. charter を `restored/` に置き、全メンバーが `--bft` に渡して始める。
+
+名前空間が分割されていて 1 人の記録では足りないときは、複数のメンバーの保管場所を並べて渡す。
+全体の登録簿(s0)は戻せないので、空から始める。
+
 ## ライセンス
 
 [MIT](LICENSE-MIT) または [Apache-2.0](LICENSE-APACHE) のどちらかを選んで使える。

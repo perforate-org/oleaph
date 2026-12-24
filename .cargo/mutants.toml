@@ -20,6 +20,10 @@ exclude_re = [
     # crates/access/python, run these against a node.
     "access/(napi|python)/src/",
     "access/driver/src/(cluster|link|namespace).rs",
+    # Built for Windows alone, where packages.yml runs the crate's tests, and
+    # what a worker is refused by there.
+    "disk/wal/src/at/windows.rs",
+    "node/src/client/worker.rs",
     # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/objects.rs.*Bucket::",
     # So too for a job's start, stop and firing, which read and write its

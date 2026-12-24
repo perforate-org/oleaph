@@ -31,10 +31,12 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use crate::charter::Committees;
 use crate::chores::archive::bodies::{Bodies, Reach, Those, blocking, is_recent};
 use crate::chores::archive::lines::Lines;
+use crate::chores::archive::tally::{Ended, Tally};
 use crate::restore::unsound;
 
 pub mod bodies;
 pub mod lines;
+pub mod tally;
 
 /// How often a node sends.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -48,7 +50,7 @@ pub struct Archiving {
     archive: Archive,
     /// How far each shard was after the last round.
     seen: BTreeMap<ShardId, Option<u64>>,
-    round: Option<JoinHandle<(Lines, Result<Sent, Broken>)>>,
+    round: Option<Round>,
     /// The records of BFT shards, unless a round has them.
     lines: Lines,
     checks: Checks,
@@ -57,6 +59,14 @@ pub struct Archiving {
     /// When every body the archive lacked was sent last.
     whole: Option<SystemTime>,
     health: Health,
+    tally: Tally,
+}
+
+/// A round that goes on.
+#[derive(Debug)]
+struct Round {
+    began: SystemTime,
+    going: JoinHandle<(Lines, Result<Sent, Broken>)>,
 }
 
 /// A node's checks, one at a time.
@@ -120,6 +130,7 @@ impl Archiving {
             bodies: None,
             whole: None,
             health: Health::Sending,
+            tally: Tally::default(),
         }
     }
 
@@ -130,16 +141,23 @@ impl Archiving {
         self
     }
 
+    /// How the rounds, checks and trims went, as a page in the Prometheus
+    /// text format.
+    #[must_use]
+    pub fn metrics(&self) -> String {
+        self.tally.page()
+    }
+
     /// Begins a round of what `store` and `committees`, this node's replicas
     /// of BFT shards, hold, unless one is going on.
     pub async fn next(&mut self, store: &Store, committees: &Committees) -> Looked {
         let mut said = Vec::new();
-        if let Some(round) = self.round.take_if(|round| round.is_finished()) {
-            let ended = round.await.map(|(lines, ended)| {
+        if let Some(round) = self.round.take_if(|round| round.going.is_finished()) {
+            let ended = round.going.await.map(|(lines, ended)| {
                 self.lines = lines;
                 ended
             });
-            said.extend(self.heard(ended));
+            said.extend(self.heard(round.began, ended));
         } else if self.round.is_some() {
             return Looked::Busy;
         }
@@ -147,11 +165,13 @@ impl Archiving {
         let new = replicas.iter().map(|replica| replica.shard_id());
         let new = new.filter(|shard| !self.seen.contains_key(shard));
         self.checks.expect(new);
-        said.extend(self.checks.next(&self.archive, &replicas).await);
+        let checked = self.checks.next(&self.archive, &replicas, &mut self.tally);
+        said.extend(checked.await);
         let trimming = Trimming::of(&led(&replicas), &of_all(committees));
         if let Some(trimming) = trimming {
             let bodies = self.bodies.as_ref();
-            said.extend(self.trims.next(&self.archive, trimming, bodies).await);
+            let on = (&self.archive, bodies);
+            said.extend(self.trims.next(on, trimming, &mut self.tally).await);
         }
         let idle = self.idle(&replicas);
         let (archive, node) = (self.archive.clone(), store.id());
@@ -163,7 +183,7 @@ impl Archiving {
         let fresh = self.lines.afresh();
         let lines = std::mem::replace(&mut self.lines, fresh);
         let committees = committees.clone();
-        self.round = Some(tokio::spawn(async move {
+        let going = tokio::spawn(async move {
             let _ticked = tokio::join!(ticked(idle), lines::ticked(resting));
             let namespaces = replicas.iter().map(|replica| replica.shard().namespace());
             let namespaces = namespaces.chain(of_all(&committees)).collect();
@@ -174,7 +194,8 @@ impl Archiving {
             let sent = blocking(sending).await;
             let (lines, recorded) = recorded(lines, committees, now).await;
             (lines, sent.and_then(|sent| recorded.map(|()| sent)))
-        }));
+        });
+        self.round = Some(Round { began: now, going });
         Looked::Began(said)
     }
 
@@ -210,16 +231,24 @@ impl Archiving {
         idle
     }
 
-    /// Notes how a round `ended`: what to say of it.
-    fn heard(&mut self, ended: Result<Result<Sent, Broken>, JoinError>) -> Option<String> {
+    /// Notes how a round that began at `began` `ended`: what to say of it.
+    fn heard(
+        &mut self,
+        began: SystemTime,
+        ended: Result<Result<Sent, Broken>, JoinError>,
+    ) -> Option<String> {
         let failure = match ended {
             Ok(Ok(sent)) => {
                 self.checks.expect(sent.bases);
+                self.tally.sent(began);
                 None
             }
             Ok(Err(error)) => Some(error.to_string()),
             Err(error) => Some(error.to_string()),
         };
+        if failure.is_some() {
+            self.tally.count(Ended::Unsent);
+        }
         let before = std::mem::replace(
             &mut self.health,
             failure
@@ -248,15 +277,21 @@ impl Checks {
     }
 
     /// Begins a check of a shard that is due one and that one of `replicas`
-    /// leads, unless a check is going on: what to say of the last.
-    async fn next(&mut self, archive: &Archive, replicas: &[Arc<Replica>]) -> Option<String> {
+    /// leads, unless a check is going on: what to say of the last, which
+    /// `tally` counts.
+    async fn next(
+        &mut self,
+        archive: &Archive,
+        replicas: &[Arc<Replica>],
+        tally: &mut Tally,
+    ) -> Option<String> {
         if let Some((_, going)) = &self.going
             && !going.is_finished()
         {
             return None;
         }
         let said = match self.going.take() {
-            Some((shard, going)) => self.heard(shard, going.await),
+            Some((shard, going)) => self.heard(shard, going.await, tally),
             None => None,
         };
         let due = self.due.pop_first();
@@ -269,27 +304,33 @@ impl Checks {
         said
     }
 
-    /// Notes how the check of `shard` `ended`: what to say of it. One that
-    /// could not read the archive is made again after the next base.
+    /// Notes how the check of `shard` `ended`, in `tally` too: what to say
+    /// of it. One that could not read the archive is made again after the next base.
     fn heard(
         &mut self,
         shard: ShardId,
         ended: Result<Result<Checkup, Broken>, JoinError>,
+        tally: &mut Tally,
     ) -> Option<String> {
-        match ended {
+        let failure = match ended {
             Ok(Ok(Checkup::Checked(check))) => {
                 // It may have more to check.
                 let _new = self.due.insert(shard);
-                unsound(&check).map(|said| format!("archive: {said}"))
+                let unsound = unsound(&check);
+                let found = unsound.as_ref().map_or(Ended::Sound, |_| Ended::Unsound);
+                tally.count(found);
+                return unsound.map(|said| format!("archive: {said}"));
             }
             Ok(Ok(Checkup::Pending)) => {
                 let _new = self.due.insert(shard);
-                None
+                return None;
             }
-            Ok(Ok(_)) => None,
-            Ok(Err(error)) => Some(format!("archive: {shard} was not checked: {error}")),
-            Err(error) => Some(format!("archive: {shard} was not checked: {error}")),
-        }
+            Ok(Ok(_)) => return None,
+            Ok(Err(error)) => error.to_string(),
+            Err(error) => error.to_string(),
+        };
+        tally.count(Ended::Unchecked);
+        Some(format!("archive: {shard} was not checked: {failure}"))
     }
 }
 
@@ -302,13 +343,13 @@ impl Trims {
         }
     }
 
-    /// Begins a trim, when the last ended and began long enough ago: what
-    /// to say of that one.
+    /// Begins a trim of the archive and `bodies`, when the last ended and
+    /// began long enough ago: what to say of that one, which `tally` counts.
     async fn next(
         &mut self,
-        archive: &Archive,
+        (archive, bodies): (&Archive, Option<&Bodies>),
         trimming: Trimming,
-        bodies: Option<&Bodies>,
+        tally: &mut Tally,
     ) -> Option<String> {
         if self
             .going
@@ -319,7 +360,10 @@ impl Trims {
         }
         let failed = match self.going.take() {
             Some(going) => match going.await {
-                Ok(Ok(())) => None,
+                Ok(Ok(())) => {
+                    tally.count(Ended::Trimmed);
+                    None
+                }
                 Ok(Err(error)) => Some(error.to_string()),
                 Err(error) => Some(error.to_string()),
             },
@@ -332,7 +376,10 @@ impl Trims {
             let (archive, bodies) = (archive.clone(), bodies.cloned());
             self.going = Some(tokio::spawn(trimming.trim(archive, bodies, (kept, now))));
         }
-        failed.map(|error| format!("archive: old files stay: {error}"))
+        failed.map(|error| {
+            tally.count(Ended::Untrimmed);
+            format!("archive: old files stay: {error}")
+        })
     }
 }
 
@@ -445,24 +492,36 @@ mod tests {
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Archiving, Checks, Duty, Reach, TRIMMED, Those, Trimming, Trims, led_by};
+    use super::{Archiving, Checks, Duty, Reach, TRIMMED, Tally, Those, Trimming, Trims, led_by};
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {
         let mut archiving =
             Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO, PathBuf::new());
+        let began = SystemTime::UNIX_EPOCH + Duration::from_secs(5);
         let failed = || Ok(Err(Broken::Io(io::Error::other("full"))));
         assert_eq!(
-            archiving.heard(Ok(Ok(Sent::default()))),
+            archiving.heard(began, Ok(Ok(Sent::default()))),
             None,
             "as it should"
         );
-        let told = archiving.heard(failed()).unwrap();
+        let told = archiving.heard(began, failed()).unwrap();
         assert!(told.contains("full"), "{told}");
-        assert_eq!(archiving.heard(failed()), None, "still");
-        let again = archiving.heard(Ok(Ok(Sent::default())));
+        assert_eq!(archiving.heard(began, failed()), None, "still");
+        let again = archiving.heard(began, Ok(Ok(Sent::default())));
         assert_eq!(again.as_deref(), Some("archive: sending again"));
-        assert_eq!(archiving.heard(Ok(Ok(Sent::default()))), None);
+        let later = began + Duration::from_secs(10);
+        assert_eq!(archiving.heard(later, Ok(Ok(Sent::default()))), None);
+        let latest = later + Duration::from_secs(10);
+        assert!(archiving.heard(latest, failed()).is_some(), "once more");
+        let page = archiving.metrics();
+        for sample in [
+            "oleaph_archive_sent_timestamp_seconds 15\n",
+            "oleaph_archive_rounds_total{result=\"ok\"} 3\n",
+            "oleaph_archive_rounds_total{result=\"failed\"} 3\n",
+        ] {
+            assert!(page.contains(sample), "{sample:?} in {page}");
+        }
     }
 
     #[test]
@@ -478,29 +537,38 @@ mod tests {
         };
         let unread = Err(Broken::Io(io::Error::other("gone")));
         let cases = [
-            (Ok(Checkup::Clear), None, false),
-            (Ok(Checkup::Pending), None, true),
-            (checked(Verdict::Sound), None, true),
+            (Ok(Checkup::Clear), None, false, None),
+            (Ok(Checkup::Pending), None, true, None),
+            (checked(Verdict::Sound), None, true, Some("sound")),
             (
                 checked(Verdict::Unsound("astray".into())),
                 Some("astray"),
                 true,
+                Some("unsound"),
             ),
-            (unread, Some("gone"), false),
+            (unread, Some("gone"), false, Some("failed")),
         ];
-        for (ended, says, again) in cases {
+        for (ended, says, again, counted) in cases {
             let case = format!("{ended:?}");
             let mut checks = Checks {
                 due: BTreeSet::new(),
                 going: None,
             };
-            let told = checks.heard(ShardId::FIRST, Ok(ended));
+            let mut tally = Tally::default();
+            let told = checks.heard(ShardId::FIRST, Ok(ended), &mut tally);
             assert_eq!(told.is_some(), says.is_some(), "{case}: {told:?}");
             assert!(
                 told.unwrap_or_default().contains(says.unwrap_or_default()),
                 "{case}"
             );
             assert_eq!(checks.due.contains(&ShardId::FIRST), again, "{case}");
+            let page = tally.page();
+            for result in ["sound", "unsound", "failed"] {
+                let count = u8::from(counted == Some(result));
+                let sample =
+                    format!("oleaph_archive_checks_total{{result=\"{result}\"}} {count}\n");
+                assert!(page.contains(&sample), "{case}: {sample:?} in {page}");
+            }
         }
     }
 
@@ -516,8 +584,9 @@ mod tests {
         assert_eq!(TRIMMED, Duration::from_hours(1));
         let archive = Archive::new(root.path().to_owned());
         let all = || Trimming(Those::Every(BTreeSet::new()));
+        let mut tally = Tally::default();
         let mut trims = Trims::new(Duration::from_secs(60));
-        assert_eq!(trims.next(&archive, all(), None).await, None);
+        assert_eq!(trims.next((&archive, None), all(), &mut tally).await, None);
         let began = trims.last;
         while trims
             .going
@@ -527,12 +596,20 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "the last");
-        let told = trims.next(&archive, all(), None).await.unwrap();
+        let told = trims
+            .next((&archive, None), all(), &mut tally)
+            .await
+            .unwrap();
         assert!(told.contains("damaged"), "the last is empty: {told}");
         assert_eq!((trims.last, trims.going.is_some()), (began, false), "soon");
         trims.last = began.and_then(|began| began.checked_sub(TRIMMED));
-        assert_eq!(trims.next(&archive, all(), None).await, None);
+        assert_eq!(trims.next((&archive, None), all(), &mut tally).await, None);
         assert!(trims.going.is_some(), "an hour later");
+        let page = tally.page();
+        for sample in ["{result=\"ok\"} 0\n", "{result=\"failed\"} 1\n"] {
+            let sample = format!("oleaph_archive_trims_total{sample}");
+            assert!(page.contains(&sample), "{sample:?} in {page}");
+        }
     }
 
     #[test]

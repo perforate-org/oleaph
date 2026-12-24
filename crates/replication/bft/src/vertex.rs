@@ -32,6 +32,7 @@ use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 pub(crate) mod attest;
 mod batch;
+mod packed;
 mod parcel;
 mod payload;
 
@@ -581,7 +582,7 @@ impl Block {
     /// Writes the header, the signature, the count of the blocks referred
     /// to, `u32`, and each in order, its round and its author, `u64`
     /// each, before its name, then the length of the commands, `u32`,
-    /// and the commands ([`Batch::encode`]).
+    /// and the commands ([`Batch::packed`]).
     ///
     /// # Errors
     ///
@@ -594,7 +595,7 @@ impl Block {
             .refs
             .iter()
             .try_for_each(|cited| out.write_all(&written(*cited)))?;
-        put_bytes(out, &self.batch.encode())
+        put_bytes(out, self.batch.packed())
     }
 
     /// Reads a block written by [`Block::encode`].
@@ -618,7 +619,7 @@ impl Block {
             last = Some(cited);
             let _new = refs.insert(cited);
         }
-        let batch = Batch::decode(reader.bytes()?)?;
+        let batch = Batch::unpack(reader.bytes()?)?;
         Ok(Self {
             vertex: Vertex { header, refs },
             signature,
@@ -935,7 +936,7 @@ mod tests {
                 "commands that travel apart, too few to"
             );
         }
-        let parcel = Parcel::new(vec![3; Batch::LIMIT + 1]).unwrap();
+        let parcel = Parcel::new(&vec![3; Batch::LIMIT + 1]).unwrap();
         apart.payload = parcel.payload();
         let named = Block::sign(&key(2), DOMAIN, apart, refs);
         let (_, rules) = named.verify(&committee(), DOMAIN).unwrap();
@@ -953,7 +954,7 @@ mod tests {
         let block = block(1, &[1, 2]);
         let mut bytes = Vec::new();
         block.encode(&mut bytes).unwrap();
-        let carried = 4 + batch(8).encode().len();
+        let carried = 4 + batch(8).packed().len();
         let names = bytes.len() - carried - 2 * super::CITED_LEN;
         let read = |written: &[u8]| Block::decode(&mut Reader::new(written));
         let mut twice = bytes.clone();
