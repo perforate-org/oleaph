@@ -12,7 +12,7 @@ use crate::dag::{
     Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Parcel,
     Payload, Round, Stated,
 };
-use crate::fixture::{change_to, key, vouchers};
+use crate::fixture::{closed_to, key, vouchers};
 use crate::replica::Ledger;
 use crate::view::{Epoch, Time};
 use oleaph_crypto::merkle::{Digest, Path, Twig};
@@ -427,7 +427,7 @@ fn a_message_reads_as_it_was_written() {
         Message::Chunk(height, 7, vec![3; 1000]),
         Message::Chunk(Height::ZERO, 0, Vec::new()),
         Message::Sits(Epoch::new(u64::MAX)),
-        Message::Succeeded(Box::new(change_to(1, &[1, 2, 3]))),
+        Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3]))),
         Message::Awaits,
         Message::Blocks(blocks),
         Message::Blocks(Vec::new()),

@@ -105,6 +105,16 @@ impl Scout {
         self.settling
     }
 
+    /// Whether what `key` holds, or that it holds nothing, was read.
+    #[must_use]
+    pub fn has_read(&self, key: &[u8]) -> bool {
+        let before = self
+            .spans
+            .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
+            .next_back();
+        self.values.contains_key(key) || before.is_some_and(|(_, (end, _))| end.is_after(key))
+    }
+
     /// Notes that `key` holds `value`, or nothing.
     pub fn read(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) {
         if self.spanning(&key).is_none() {
@@ -483,6 +493,22 @@ mod tests {
         let scout = Scout::decode(&mut reader)?;
         reader.finish()?;
         Ok(scout)
+    }
+
+    #[test]
+    fn it_tells_which_keys_it_read() {
+        let mut scout = Scout::default();
+        scout.read(b"a".to_vec(), None);
+        scout.scanned(&span("c", Some("e")), entries(&["d"]));
+        for (key, was_read) in [
+            ("a", true),
+            ("b", false),
+            ("c", true),
+            ("cc", true),
+            ("e", false),
+        ] {
+            assert_eq!(scout.has_read(key.as_bytes()), was_read, "{key}");
+        }
     }
 
     #[test]
