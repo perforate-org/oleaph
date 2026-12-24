@@ -40,8 +40,6 @@ pub(crate) struct Fake {
     shard: Shard,
     /// The moment its next command applies at.
     clock: Mutex<Deadline>,
-    /// How far it pledges.
-    pledges: Mutex<Deadline>,
 }
 
 /// No transactions: a client builds its own.
@@ -91,13 +89,7 @@ impl Fake {
             route,
             shard,
             clock: Mutex::new(Deadline::new(0)),
-            pledges: Mutex::new(Deadline::new(0)),
         }
-    }
-
-    /// Has it pledge up to `millis` from now on.
-    fn pledge_up_to(&self, millis: u64) {
-        *self.pledges.lock().unwrap() = Deadline::new(millis);
     }
 
     /// Has the commands from now on apply at `millis`.
@@ -176,7 +168,7 @@ impl Replicated for Fake {
 
     async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
         self.leads()?;
-        Ok(moment.min(*self.pledges.lock().unwrap()))
+        Ok(moment.min(self.clock.lock().unwrap().before()))
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
@@ -586,7 +578,7 @@ fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
     let replica = Fake::whole(Route::Here);
     replica.tick(10);
     add_vertex(&replica);
-    replica.pledge_up_to(15);
+    replica.tick(16);
     let before = applied(&replica);
     let found = Reply::AsOf(vec![Sight::Vertex(Ok(oleaph_graph::Found::Neighbors(
         Vec::new(),
@@ -595,7 +587,7 @@ fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
         assert_eq!(ask(&replica, as_of(millis, 7)), found, "as of {millis}");
     }
     assert_eq!(applied(&replica), before, "nothing written for it");
-    let closed = Deadline::new(10).before();
+    let closed = Deadline::new(16).before();
     assert_eq!(
         ask(&replica, as_of(16, 7)),
         Reply::Unsettled(Unsettled::Open { closed }),
