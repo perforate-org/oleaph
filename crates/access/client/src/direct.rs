@@ -32,6 +32,7 @@ use oleaph_storage::{
     WriteBatch,
 };
 
+pub use self::basis::{Basis, Tries, Unmade};
 use self::fast::Sent;
 pub use self::moment::Moment;
 use self::removing::{Heard, Removing};
@@ -1903,6 +1904,7 @@ fn outrun(abort: Abort) -> Result<Error, Error> {
     }
 }
 
+mod basis;
 mod fast;
 mod held;
 pub(crate) mod installs;

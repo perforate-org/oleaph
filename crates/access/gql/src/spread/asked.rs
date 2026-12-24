@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::catalog::Catalog;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::lower::Lowered;
+use crate::plan::lower::{Lowered, Purpose};
 use crate::row::{put_count, put_value, read_value};
 
 /// A query's text, the values of its parameters, and the numbers of the
@@ -38,7 +38,7 @@ impl Asked {
 
     /// Its plan.
     pub(crate) fn lowered(&self) -> Result<Lowered, Unfit> {
-        Ok(Parsed::of(&self.text)?.lowered(&self.names, &self.parameters)?)
+        Ok(Parsed::of(&self.text)?.lowered(Purpose::Read, &self.names, &self.parameters)?)
     }
 
     /// Appends it: `text | count u32 (name value)* | names`.

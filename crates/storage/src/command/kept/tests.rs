@@ -172,7 +172,7 @@ fn messages_taken_split_with_the_keys_of_their_calls() {
     let reply = Interpreted::Replied(b"ok".to_vec());
     for (id, home) in [(1, b"a"), (2, b"z")] {
         let took = Took::new(delivery(id), home.to_vec(), reply.clone());
-        low.received.took(took, Version::new(3));
+        low.received.took(took, (Version::new(3), Deadline::new(0)));
     }
     let high = low.split_off(b"m", Usage::EMPTY);
     let taken = Some((Version::new(3), reply));

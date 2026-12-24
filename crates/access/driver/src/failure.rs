@@ -77,7 +77,8 @@ codes! {
     /// A shard no longer knows what it held at a snapshot's moment: a new
     /// snapshot may do.
     Unsettled = "unsettled",
-    /// A query failed over the values it found, or came to too many rows.
+    /// A query failed over the values it found, or came to too many rows,
+    /// or read too much to change anything.
     Faulted = "faulted",
     /// The write may or may not have applied.
     Uncertain = "uncertain",
@@ -134,6 +135,7 @@ impl From<ClientError> for Failure {
             ClientError::Contended => Code::Contended,
             ClientError::Scattered => Code::Scattered,
             ClientError::Unsettled(_) => Code::Unsettled,
+            ClientError::Overread => Code::Faulted,
             ClientError::Unjudged
             | ClientError::Recorded(_)
             | ClientError::Unmixed(_)
@@ -357,6 +359,7 @@ mod tests {
             (ClientError::Uncertain, Code::Uncertain),
             (ClientError::Contended, Code::Contended),
             (ClientError::Scattered, Code::Scattered),
+            (ClientError::Overread, Code::Faulted),
             (
                 ClientError::Unsettled(Unsettled::Forgotten),
                 Code::Unsettled,

@@ -3,6 +3,7 @@
 //! What it does not carry out is refused here, before anything is read,
 //! never skipped: a query is answered as it is written or not at all.
 
+mod change;
 mod expr;
 mod names;
 
@@ -19,8 +20,8 @@ use leaph_gql_planner::plan::{
 
 use self::expr::Terms;
 use self::names::Scope;
-use crate::catalog::Catalog;
 use crate::catalog::name::Name;
+use crate::catalog::{Catalog, Named};
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::narrow::narrow;
@@ -41,6 +42,10 @@ pub enum Refused {
     /// It names a variable that nothing binds.
     #[error("nothing binds the variable {0}")]
     Unbound(String),
+    /// It writes names that the catalog has no number for yet. It can be
+    /// asked again once they are [learned](Catalog::learn).
+    #[error("{} names are to be learned first", .0.len())]
+    Unlearned(Vec<Named>),
 }
 
 impl Refused {
@@ -62,7 +67,25 @@ pub(crate) struct Lowered {
     pub unknown: Vec<String>,
 }
 
-/// The steps of `plan`, its names read in `catalog` and its parameters in
+/// What a plan is carried out for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// What it finds. A plan that changes anything is refused.
+    Read,
+    /// What it changes, and what it finds after that.
+    Change(Ending),
+}
+
+/// How a query ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// With what it returns.
+    Result,
+    /// With anything else, so it returns nothing.
+    Silent,
+}
+
+/// The steps of `plan`, for `purpose`, its names read in `catalog` and its parameters in
 /// `parameters`.
 ///
 /// # Errors
@@ -70,19 +93,32 @@ pub(crate) struct Lowered {
 /// [`Refused`].
 pub(crate) fn lower(
     plan: &PhysicalPlan,
+    purpose: Purpose,
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Refused> {
     let mut lower = Lower {
         terms: Terms::new(catalog, parameters),
+        purpose,
     };
     let mut scope = Scope::default();
-    let steps = lower.steps(plan.ops(), &mut scope)?;
-    let columns = scope.visible();
+    let mut steps = lower.steps(plan.ops(), &mut scope)?;
+    lower.terms.learned()?;
+    if steps.iter_mut().any(changes_within) {
+        return Err(Refused::unsupported("a change within a query"));
+    }
+    let columns = match purpose {
+        Purpose::Change(Ending::Silent) => Vec::new(),
+        Purpose::Read | Purpose::Change(Ending::Result) => scope.visible(),
+    };
     let (known, unknown) = lower.terms.into_names();
     Ok(Lowered {
         plan: Plan {
-            steps: narrow(early(steps, &columns)),
+            steps: match purpose {
+                Purpose::Read => narrow(early(steps, &columns)),
+                // They would keep for later what a change makes untrue.
+                Purpose::Change(_) => steps,
+            },
             columns,
         },
         known,
@@ -90,8 +126,15 @@ pub(crate) fn lower(
     })
 }
 
+/// Whether a list of steps within `step` changes anything.
+fn changes_within(step: &mut Step) -> bool {
+    let mut within = step.within().into_iter().flatten();
+    within.any(|inner| matches!(inner, Step::Change(_)) || changes_within(inner))
+}
+
 /// The way from operators to steps, of one query.
 struct Lower<'q> {
+    purpose: Purpose,
     terms: Terms<'q>,
 }
 
@@ -215,6 +258,10 @@ impl Lower<'_> {
             }
             PlanOp::Limit { count, offset } => {
                 steps.push(self.slice(offset.as_ref(), count.as_ref(), scope)?);
+            }
+            other if other.is_dml() && self.purpose != Purpose::Read => {
+                scope.close(steps);
+                change::change(&mut self.terms, other, scope, steps)?;
             }
             other => return Err(refused(other)),
         }
@@ -667,7 +714,7 @@ mod tests {
     use leaph_gql::parser;
     use leaph_gql_planner::build_block_plan;
 
-    use super::lower;
+    use super::{Purpose, lower};
     use crate::catalog::{Catalog, Named};
     use crate::plan::Slot;
 
@@ -676,7 +723,7 @@ mod tests {
         let program = parser::parse(query).unwrap();
         let block = program.transaction_activity.unwrap().body.unwrap();
         let plan = build_block_plan(&block, None).unwrap();
-        let lowered = lower(&plan, &Catalog::default(), &BTreeMap::new()).unwrap();
+        let lowered = lower(&plan, Purpose::Read, &Catalog::default(), &BTreeMap::new()).unwrap();
         let columns = lowered.plan.columns.into_iter();
         columns.map(|(_, slot)| slot).collect()
     }
@@ -698,7 +745,7 @@ mod tests {
         let program = parser::parse("MATCH (a:Person)-[:KNOWS]->(b:Ghost) RETURN b").unwrap();
         let block = program.transaction_activity.unwrap().body.unwrap();
         let plan = build_block_plan(&block, None).unwrap();
-        let lowered = lower(&plan, &catalog, &BTreeMap::new()).unwrap();
+        let lowered = lower(&plan, Purpose::Read, &catalog, &BTreeMap::new()).unwrap();
         assert_eq!(lowered.unknown, ["Ghost"]);
     }
 }

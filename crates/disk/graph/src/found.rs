@@ -1,4 +1,4 @@
-//! What a read of a vertex found, as it travels.
+//! What a read of a graph found, as it travels.
 //!
 //! ```text
 //! finding = 1 count u32 | vertex u64 * count
@@ -11,10 +11,13 @@
 //!         | 8 count u32 | (from u64 | label u16 | to u64) * count
 //!         | 9 next u32 | bytes u64
 //! maybe   = 0 | 1 value
+//! page    = count u32 | vertex u64 * count
 //! ```
 //!
 //! `refusal` is as [`Answer`](crate::Answer) writes it, and `value` as a
 //! [`Change`](crate::Change) does.
+
+use std::num::TryFromIntError;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
@@ -43,7 +46,7 @@ const SOMETHING: u8 = 1;
 #[non_exhaustive]
 pub struct TooMany;
 
-/// What a [`GraphRead`](crate::GraphRead) found, each by the read of its
+/// What a [`GraphRead`] found, each by the read of its
 /// name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -167,6 +170,30 @@ pub fn decode(reader: &mut Reader<'_>) -> Result<Finding, DecodeError> {
     }))
 }
 
+/// Appends the vertices a [`Roster`](crate::Roster) found, as the module docs write them.
+///
+/// # Errors
+///
+/// When there are more than a `u32` counts; nothing is appended then.
+pub fn encode_page(page: &[GlobalVertexId], out: &mut Vec<u8>) -> Result<(), TryFromIntError> {
+    out.extend_from_slice(&u32::try_from(page.len())?.to_le_bytes());
+    for vertex in page {
+        out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Takes the vertices a [`Roster`](crate::Roster) found off the front of `reader`.
+///
+/// # Errors
+///
+/// [`DecodeError::Invalid`] for a vertex with a reserved bit set, and
+/// [`DecodeError::Truncated`] when the input ends inside them.
+pub fn decode_page(reader: &mut Reader<'_>) -> Result<Vec<GlobalVertexId>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    (0..count).map(|_| GlobalVertexId::decode(reader)).collect()
+}
+
 /// Appends `tag`, how many `items` there are, and each by `put`.
 fn put_each<T>(
     out: &mut Vec<u8>,
@@ -280,5 +307,23 @@ mod tests {
         assert_eq!(decode(&mut Reader::new(&[0])), Err(DecodeError::Tag(0)));
         let neither = [PROPERTY, 9];
         assert_eq!(decode(&mut Reader::new(&neither)), Err(DecodeError::Tag(9)));
+    }
+
+    proptest! {
+        #[test]
+        fn a_page_comes_back_as_it_went(found in vec(any::<(u16, u32)>(), 0..8)) {
+            let of = |(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node));
+            let page: Vec<_> = found.into_iter().map(of).collect();
+            let mut out = Vec::new();
+            prop_assert!(encode_page(&page, &mut out).is_ok(), "encoded");
+            let mut reader = Reader::new(&out);
+            prop_assert_eq!(decode_page(&mut reader), Ok(page));
+            prop_assert!(reader.finish().is_ok(), "read whole");
+        }
+
+        #[test]
+        fn any_bytes_are_a_page_or_none(bytes in vec(any::<u8>(), 0..64)) {
+            let _page = decode_page(&mut Reader::new(&bytes));
+        }
     }
 }

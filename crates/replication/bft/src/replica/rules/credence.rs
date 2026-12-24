@@ -2,7 +2,7 @@
 
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
-use oleaph_storage::{Body, Call, Cause, Deadline, Face, FieldedState, Language, face};
+use oleaph_storage::{Body, Call, Deadline, Face, FieldedState, Language, face};
 use oleaph_web::vouched;
 
 use super::Disallowed;
@@ -54,8 +54,7 @@ impl<'ledger> Credence<'ledger> {
         let elsewhere = self
             .owing
             .is_some_and(|(here, _)| !here.keys().contains(&call.home()));
-        let answers = matches!(call.cause(), Some(Cause::Answer(_)));
-        if elsewhere && answers && call.proof().is_none() {
+        if elsewhere && call.is_by_shard() {
             return Ok(());
         }
         self.vouches(kv, call, now)
@@ -63,7 +62,8 @@ impl<'ledger> Credence<'ledger> {
 
     /// Checks at `now` that the request `call` carries is its caller's, to
     /// an app installed in `kv`, and asks for this very call; or, when it
-    /// carries none, that it hands a handler of an app the answer it is owed.
+    /// carries none, that it hands a handler of an app the answer or the
+    /// message it is owed.
     pub(crate) fn vouches(
         self,
         kv: &FieldedState,

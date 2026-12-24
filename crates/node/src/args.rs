@@ -69,7 +69,7 @@
 //! the key it signs BFT votes with, or with `--caller` the principal it
 //! signs BFT ingress as, for a charter's `writer` lines, or with
 //! `--caller-key` the key behind that principal, which names the node's
-//! operator in the global registry (see [`crate::registration`]).
+//! operator in the global registry (see [`crate::charter::registration`]).
 //!
 //! `--bft` runs the node's replica of the BFT shard a
 //! [charter](oleaph_charter) names. A node that serves clients from
@@ -99,7 +99,8 @@
 //! `http://localhost:8080` does with no DNS, and sends a browser that asks
 //! for one at `/<namespace>/<app>/` there. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
-//! `/<namespace>/_gql` too, whoever asks: a query can read all of it.
+//! `/<namespace>/_gql` too, whoever asks: a query can read all of it,
+//! and change nothing.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the

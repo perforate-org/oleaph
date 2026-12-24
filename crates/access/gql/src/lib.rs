@@ -6,7 +6,7 @@
 //! A graph knows its labels and properties by numbers; a query knows them
 //! by names. A [`Catalog`] says which number each name goes by.
 //!
-//! It reads so far, and changes nothing. A query goes through four forms,
+//! A query goes through four forms,
 //! each in a module of its own:
 //!
 //! 1. [`Parsed`]: its text, which `leaph-gql` parses and
@@ -15,11 +15,11 @@
 //!    numbers. What is not supported is refused here;
 //! 3. [`Found`]: rows through the steps, reading the graph;
 //! 4. [`Answer`]: the rows as values, the graph shown as records.
+//!
+//! One that changes the graph is an [`Edit`] in place of a [`Query`]. It
+//! writes nothing itself: it says which [`Changes`] it comes to.
 
-mod answer;
 mod catalog;
-#[cfg(feature = "json")]
-pub mod json;
 mod parsed;
 mod plan;
 mod query;
@@ -27,14 +27,18 @@ mod row;
 mod run;
 mod spread;
 
-pub use answer::{Answer, Answered};
 pub use catalog::name::{BadName, Name};
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
 pub use parsed::{Parsed, Unfit};
 pub use plan::lower::Refused;
+pub use query::answer::{Answer, Answered};
+pub use query::edit::{Edit, Edited};
+#[cfg(feature = "json")]
+pub use query::json;
 pub use query::{Found, Query};
 pub use run::Broken;
+pub use run::changed::{Added, Changes, Rewritten, Shift};
 pub use run::fault::Fault;
 pub use run::graph::{Graph, record_key};
 pub use spread::Parted;

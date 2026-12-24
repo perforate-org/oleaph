@@ -6,12 +6,15 @@
 //! held against.
 
 mod branch;
+mod change;
+pub(crate) mod changed;
 pub(crate) mod eval;
 mod facts;
 pub(crate) mod fault;
 mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
+pub(crate) mod known;
 mod walk;
 pub(crate) mod wanted;
 
@@ -21,9 +24,9 @@ use futures_util::future::BoxFuture;
 use leaph_gql::Value;
 
 use self::branch::Marked;
-use self::eval::Sight;
-use self::facts::Facts;
+use self::changed::Changes;
 use self::fault::Fault;
+use self::known::Known;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Listed, Repeats, Slot, Step};
 use crate::row::Row;
@@ -100,21 +103,28 @@ impl<G: Graph> Within<G> for Here {
     }
 }
 
-/// One query as it runs: the graph as of its moment, and what it has read
-/// of it.
+/// One query as it runs.
 #[derive(Debug)]
 pub(crate) struct Run<'run, G> {
-    graph: &'run G,
-    facts: Facts,
+    known: Known<'run, G>,
 }
 
 impl<'run, G: Graph> Run<'run, G> {
     /// A query of `graph` that has read nothing.
     pub(crate) fn new(graph: &'run G) -> Self {
         Self {
-            graph,
-            facts: Facts::default(),
+            known: Known::new(graph),
         }
+    }
+
+    /// The graph as it knows it.
+    pub(crate) const fn known(&mut self) -> &mut Known<'run, G> {
+        &mut self.known
+    }
+
+    /// What it has changed.
+    pub(crate) fn changes(&self) -> Changes {
+        self.known.facts().changes()
     }
 
     /// What `rows` come to after `steps`.
@@ -143,7 +153,7 @@ impl<'run, G: Graph> Run<'run, G> {
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
-            Step::Hop(hop) => walk::hop(self.graph, hop, &rows).await,
+            Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
             Step::Filter(conditions) => self.filter(conditions, rows).await,
             Step::Let(slot, value) => {
                 let mut rows = rows;
@@ -186,12 +196,14 @@ impl<'run, G: Graph> Run<'run, G> {
                 if !is_within_bounds(group::held(folds, *times, &rows)?) {
                     return Err(Broken::TooMany);
                 }
-                self.settle(|sight| group::fold(sight, by, folds, *times, &rows))
+                self.known
+                    .settle(|sight| group::fold(sight, by, folds, *times, &rows))
                     .await
             }
             Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
             Step::Sort(keys) => self.sort(keys, rows).await,
+            Step::Change(change) => change::change(&mut self.known, change, rows).await,
             Step::Slice { skip, most } => {
                 let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
                 let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);
@@ -240,39 +252,14 @@ impl<'run, G: Graph> Run<'run, G> {
         Ok(out)
     }
 
-    /// What `work` makes of what is known, once all it looks at is: it is
-    /// done again after each time that something had to be read for it.
-    pub(crate) async fn settle<T: Send>(
-        &mut self,
-        work: impl Fn(&Sight<'_>) -> Result<T, Fault> + Send + Sync,
-    ) -> Result<T, Broken<G::Error>> {
-        let mut asked = BTreeSet::new();
-        loop {
-            let (done, missing) = {
-                let sight = Sight::new(&self.facts);
-                let done = work(&sight);
-                (done, sight.into_missing())
-            };
-            if missing.is_empty() {
-                return Ok(done?);
-            }
-            // What it made without them is nothing to go by, a fault too.
-            drop(done);
-            if asked.is_superset(&missing) {
-                return Err(Broken::Lost);
-            }
-            asked.extend(missing.iter().copied());
-            self.facts.read(self.graph, missing).await?;
-        }
-    }
-
     /// What `expr` is for each of `rows`.
     async fn each_value(
         &mut self,
         expr: &Expr,
         rows: &[Row],
     ) -> Result<Vec<Value>, Broken<G::Error>> {
-        self.settle(|sight| rows.iter().map(|row| sight.eval(expr, row)).collect())
+        self.known
+            .settle(|sight| rows.iter().map(|row| sight.eval(expr, row)).collect())
             .await
     }
 
@@ -291,7 +278,9 @@ impl<'run, G: Graph> Run<'run, G> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let vertices = self.graph.vertices(label).await.map_err(Broken::Unread)?;
+        let (graph, facts) = self.known.parts();
+        let vertices = graph.vertices(label).await.map_err(Broken::Unread)?;
+        let vertices = facts.vertices(label, vertices);
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
@@ -309,6 +298,7 @@ impl<'run, G: Graph> Run<'run, G> {
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         let kept = self
+            .known
             .settle(|sight| {
                 rows.iter()
                     .map(|row| sight.all(conditions, row))
@@ -329,6 +319,7 @@ impl<'run, G: Graph> Run<'run, G> {
         rows: &[Row],
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         let projected = self
+            .known
             .settle(|sight| {
                 let project = |row: &Row| {
                     let columns = columns.iter();
@@ -354,6 +345,7 @@ impl<'run, G: Graph> Run<'run, G> {
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         let values = self
+            .known
             .settle(|sight| {
                 let of = |row| keys.iter().map(|(key, _)| sight.eval(key, row)).collect();
                 rows.iter().map(of).collect::<Result<Vec<Vec<_>>, _>>()
@@ -376,7 +368,10 @@ impl<'run, G: Graph> Run<'run, G> {
             return Ok(None);
         };
         let nothing = Row::default();
-        let value = self.settle(|sight| sight.eval(expr, &nothing)).await?;
+        let value = self
+            .known
+            .settle(|sight| sight.eval(expr, &nothing))
+            .await?;
         let number = value.as_i128().and_then(|rows| usize::try_from(rows).ok());
         Ok(Some(number.ok_or(Fault::NotACount)?))
     }
