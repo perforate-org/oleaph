@@ -422,6 +422,41 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium,
     {
+        let applied = self.apply_owing((version, moment), command, &mut noted)?;
+        self.forget_owed(noted)?;
+        Ok(applied)
+    }
+
+    /// Forgets the versions of its keys that no read can see any more, as
+    /// [`oleaph_storage::KvState::forget_owed`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn forget_owed(&mut self, noted: impl FnMut(Noted<'_>)) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
+        self.kv.forget_owed(noted)
+    }
+
+    /// Applies `command` as [`ShardState::apply_noting`] does, but owes
+    /// what it is to forget of the keys the command does not write until
+    /// [`ShardState::forget_owed`].
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn apply_owing(
+        &mut self,
+        stamp: (Version, Deadline),
+        command: Command,
+        mut noted: impl FnMut(Noted<'_>),
+    ) -> Result<Applied, M::Error>
+    where
+        M: Medium,
+    {
+        let version = stamp.0;
         if !command.fits(self.shard.namespace(), self.shard.keys()) {
             return Ok(self.misrouted(&command));
         }
@@ -435,9 +470,7 @@ impl<M: Keys> ShardStateOn<M> {
         };
         if let Some(abort) = self.refuses(&command)? {
             // Nothing changes, but the clock moves on to the command's.
-            let _moved: Outcome = self
-                .kv
-                .apply_noting(version, moment, Command::Tick, noted)?;
+            let _moved: Outcome = self.kv.apply_owing(stamp, Command::Tick, noted)?;
             return Ok(Applied::Data(Outcome::Aborted(abort)));
         }
         let expected = self.expected();
@@ -458,7 +491,6 @@ impl<M: Keys> ShardStateOn<M> {
             Work::Nothing
         };
         // The keys move to the version, then the graph changes at it.
-        let stamp = (version, moment);
         let (work, outcome) = if matches!(
             command,
             Command::Call(_) | Command::Outcalled(_) | Command::Prepare(_) | Command::Ahead(_)
@@ -467,10 +499,10 @@ impl<M: Keys> ShardStateOn<M> {
             let mut sketch = Sketch::new((self.shard.keys(), &self.graph), promised, version);
             let ran = self
                 .kv
-                .apply_beside(stamp, command, &mut sketch, &mut noted)?;
+                .apply_owing_beside(stamp, command, &mut sketch, &mut noted)?;
             (Work::Drafted(Box::new(sketch.into_drafted())), ran)
         } else {
-            let outcome = self.kv.apply_noting(version, moment, command, &mut noted)?;
+            let outcome = self.kv.apply_owing(stamp, command, &mut noted)?;
             (work, outcome)
         };
         if let (Work::Hands(handing, _), Outcome::Decided(at)) = (&work, &outcome) {

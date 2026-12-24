@@ -264,4 +264,11 @@ mod tests {
         let time = Namespaced::new(Nowhere, NamespaceId::DEFAULT).time();
         assert!(time > past, "{time:?}");
     }
+
+    #[tokio::test]
+    async fn a_key_no_shard_holds_is_no_missing_one() {
+        let keys = Namespaced::new(Nowhere, NamespaceId::DEFAULT);
+        let found = tokio::time::timeout(Duration::from_secs(60), keys.get(b"k")).await;
+        assert!(!matches!(found, Ok(Ok(_))), "{found:?}");
+    }
 }

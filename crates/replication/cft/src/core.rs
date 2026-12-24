@@ -644,11 +644,12 @@ impl Core {
     }
 
     /// Whether it stepped down, or never led, and is none of the members
-    /// its log names: no leader sends it anything, so it learns of no more
-    /// commits.
+    /// its log names, or none once the change under way is over: a leader
+    /// that is past the change sends it nothing, not even that the change
+    /// committed, so it may learn of no more commits.
     #[must_use]
     pub fn left_out(&self) -> bool {
-        !matches!(self.role, Role::Leader { .. }) && !self.members.includes(self.me())
+        !matches!(self.role, Role::Leader { .. }) && !self.members.left().includes(self.me())
     }
 
     /// The members its log's last change names.

@@ -1044,8 +1044,13 @@ fn a_closing_no_member_made_counts_for_nothing() {
 fn a_member_that_starts_again_after_it_closed_its_epoch_waits_on() {
     let mut table = closed();
     let round = table.members[0].core.round();
+    table.flights.clear();
     table.restart(0, |_| unwritten());
     assert!(table.members[0].closing.is_some());
+    let says =
+        |(_, _, message): &(NodeId, NodeId, Message)| matches!(message, Message::Succeeded(_));
+    assert_eq!(table.flights.len(), 3, "it tells each of the others");
+    assert!(table.flights.iter().all(says), "that it closed the epoch");
     table.submit(0, put(2, "b", b"2"));
     table.carry();
     assert_eq!(table.members[0].core.round(), round, "no block more");

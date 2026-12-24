@@ -402,6 +402,11 @@ impl Member {
         Some(self.trail.as_mut()?.past(after, shown, bytes))
     }
 
+    /// How many bytes its trail holds ([`Replica::unrecorded`]).
+    pub(super) fn unrecorded(&self) -> u64 {
+        self.trail.as_ref().map_or(0, Trail::bytes)
+    }
+
     /// The state the member kept last: when the shard kept it, and what
     /// it is made of, if it holds a trail that goes on from there.
     pub(super) fn picture(&self) -> Option<Picture> {

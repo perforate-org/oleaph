@@ -31,7 +31,7 @@ use oleaph_shard::ShardId;
 use self::record::Record;
 use self::seat::Seat;
 use crate::Rng;
-use crate::cluster::secret;
+use crate::cluster::{secret, signing_key};
 
 mod record;
 mod seat;
@@ -245,7 +245,7 @@ impl Assembly {
         let seats: Vec<Seat> = ids
             .iter()
             .map(|id| {
-                let key = secret(*id).signing_key(KeyPurpose::Consensus);
+                let key = signing_key(*id, KeyPurpose::Consensus);
                 let config = conduct(Config::new(*id, key, vouchers.clone(), Epoch::FIRST));
                 let mut others = ids.clone();
                 let _own = others.remove(id);
@@ -343,7 +343,7 @@ impl Assembly {
     /// When a member that follows the rules breaks one.
     pub fn end_epoch(&mut self, member: NodeId, command: Command) -> Result<(), Discord> {
         let members: Vec<NodeId> = self.vouchers.committee().members().collect();
-        let key = |id: &NodeId| secret(*id).signing_key(KeyPurpose::Consensus);
+        let key = |id: &NodeId| signing_key(*id, KeyPurpose::Consensus);
         let listens = |id: &NodeId| {
             let port = u16::try_from(id.get()).unwrap_or(u16::MAX);
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
