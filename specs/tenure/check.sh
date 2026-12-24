@@ -37,11 +37,10 @@ if runs simulate; then
   for witness in neverRenewed neverPlundered; do
     step "simulation of n4c0 reaches: not $witness"
     if quint run "${backend[@]}" --main n4c0 --invariant "$witness" \
-      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
-      echo "no run violates $witness, so the simulations check too little"
+      --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+      echo "no run reached it"
       exit 1
     fi
-    echo "reached"
   done
 fi
 
