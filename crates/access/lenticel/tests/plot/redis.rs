@@ -279,6 +279,27 @@ fn steps() -> impl Strategy<Value = Step> {
     ]
 }
 
+#[test]
+fn a_set_that_ended_leaves_no_member_to_the_next_one() {
+    // The turn begins before each command: the end of the lifetime passes in
+    // it, however much of the set it wrote.
+    for begin in 0..3 {
+        let cluster = Cluster::new();
+        let mut worker = Worker::new(&cluster);
+        let mut client = worker.client();
+        for (at, command) in ["ZADD a 2 m", "PEXPIRE a 1", "SET b 0"].iter().enumerate() {
+            if at == begin {
+                worker.open();
+            }
+            let _reply = client.ask(command);
+        }
+        let _before = cluster.shard.now.fetch_add(1, Ordering::Relaxed);
+        worker.end().unwrap();
+        assert_eq!(client.ask("ZADD a 3 m"), ":1\r\n", "a new set, {begin}");
+        assert_eq!(client.ask("ZRANGE a 1 2"), "*0\r\n", "one member, {begin}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

@@ -8,7 +8,7 @@ use oleaph_storage::{
 
 use oleaph_storage::Digest;
 
-use super::{Limits, Lua51};
+use super::{Ground, KEPT, Limits, Lua51};
 
 /// Every test of this process runs scripts with the same interpreter, of
 /// a small instruction budget so that a loop that never ends ends soon.
@@ -301,6 +301,15 @@ fn no_script_leaves_anything_for_the_next() {
         apply(&mut state, 2, call(look, &[], &[])),
         replied(2, &types(&["nil", "nil", "nil", "function", "nil", "nil"])),
     );
+}
+
+#[test]
+fn a_thread_keeps_a_state_of_the_limits_it_last_ran_with() {
+    let small = Ground::new(Limits::new(1 << 20)).unwrap();
+    KEPT.with(|kept| *kept.borrow_mut() = Some(small));
+    assert_eq!(run("return 1", &[], &[]), replied(1, &Reply::Integer(1)));
+    let limits = KEPT.with(|kept| kept.borrow().as_ref().map(Ground::limits));
+    assert_eq!(limits, Some(Limits::new(16 << 20)));
 }
 
 #[test]

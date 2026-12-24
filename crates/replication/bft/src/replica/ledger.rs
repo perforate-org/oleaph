@@ -143,7 +143,13 @@ impl Settled {
 }
 
 /// A shard's state as of the last decided block: each block's commands
-/// applied in order, one version each.
+/// applied in order.
+///
+/// A height's commands are numbered from the version its state starts at,
+/// one version each, whether or not the command before came to anything:
+/// one that aborts leaves its version unused. So where a command stands
+/// says its version, and nothing it takes to run the others. The versions
+/// no read sees any more go once a height, after its commands.
 ///
 /// Every honest replica decides the same blocks in the same order, so
 /// every one holds the same state at the same version. A command is an
@@ -184,6 +190,9 @@ pub struct Ledger {
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
     touched: Touched,
+    /// The version the last command of the height it is applying took:
+    /// none before the first, nor between heights.
+    taken: Option<Version>,
     /// The state it kept at its last checkpoint before its height, which
     /// its attested root says.
     kept: Milestone,
@@ -265,6 +274,7 @@ impl Ledger {
             directing: Directing::Unread,
             origin: Origin::Chartered,
             touched: Touched::default(),
+            taken: None,
             kept: Milestone::NONE,
             keeping: None,
             brink: Brink::Unasked,
@@ -510,7 +520,20 @@ impl Ledger {
             .map(|command| self.settle(command, time, vouchers))
             .collect::<Result<_, _>>()?;
         self.run_errands(vouchers.committee())?;
+        self.taken = None;
+        self.forget_owed()?;
         Ok(settled)
+    }
+
+    /// Forgets the versions of its keys that no read sees any more, which
+    /// the height's commands left to its end.
+    fn forget_owed(&mut self) -> Result<(), Fault> {
+        let touched = &mut self.touched;
+        Ok(self.state.forget_owed(|change| {
+            if let Noted::Key(key, versions) = change {
+                touched.key(key, versions);
+            }
+        })?)
     }
 
     /// Names the state at the height it reached: brings the tree up to
@@ -1509,14 +1532,15 @@ impl Ledger {
         Ok(Settled::Applied(applied))
     }
 
-    /// Applies `command` at the next version, with the tree kept to
-    /// match; `None` when the shard used every version there is.
+    /// Applies `command` at the version after the last command's, with the
+    /// tree kept to match, but owes what it is to forget to the height's end; `None` when the shard used every version there is.
     ///
     /// # Errors
     ///
     /// As [`Ledger::advance`].
     fn write(&mut self, command: Command) -> Result<Option<Applied>, Fault> {
-        let Some(next) = self.state.kv().version().get().checked_add(1) else {
+        let last = self.taken.unwrap_or_else(|| self.state.kv().version());
+        let Some(next) = last.get().checked_add(1).map(Version::new) else {
             return Ok(None);
         };
         let now = moment(self.receipts.now());
@@ -1532,10 +1556,11 @@ impl Ledger {
             height,
             ..
         } = self;
+        self.taken = Some(next);
         let mut burned = 0_u64;
         let applied = self
             .state
-            .apply_noting(Version::new(next), now, command, |change| match change {
+            .apply_owing((next, now), command, |change| match change {
                 Noted::Key(key, versions) => {
                     touched.key(key, versions);
                 }

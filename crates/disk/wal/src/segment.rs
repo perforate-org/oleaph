@@ -517,6 +517,19 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_someone_removed_counts_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = Segment::in_dir(dir.path(), Lsn::new(5));
+        gone.remove().unwrap();
+        assert_eq!(gone.purge().unwrap().shrink().unwrap(), Shrunk::Gone);
+        let path = dir.path().join("a file");
+        std::fs::write(&path, b"no directory").unwrap();
+        let unreachable = Segment::in_dir(&path, Lsn::new(5));
+        assert!(unreachable.remove().is_err(), "any other failure is told");
+        assert!(unreachable.purge().is_err(), "of a purge too");
+    }
+
+    #[test]
     fn a_purged_file_someone_removed_counts_as_gone() {
         let (_dir, path, mut purged) = purged(STEP);
         std::fs::remove_file(&path).unwrap();

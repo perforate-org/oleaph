@@ -15,7 +15,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_consensus::{FastId, GivenUp};
-use oleaph_crypto::NodeSecret;
+use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey};
 use oleaph_meta::{
     Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
     Reported, allocate,
@@ -1359,7 +1359,6 @@ impl Cluster {
         let Ok(Some(replica)) = store.replica(shard) else {
             return Err(Retry::To(self.next_up(id)));
         };
-        let splits = matches!(op, Op::Split { .. });
         let result = match op {
             Op::Write(_, batch) => replica.write(batch).await.map(drop),
             Op::Split { at, right } => match store.split(shard, &at, right).await {
@@ -1394,10 +1393,6 @@ impl Cluster {
             Err(Error::NotCaughtUp { .. } | Error::Storage(_) | Error::Locked) => {
                 Ok(Outcome::Rejected)
             }
-            Err(Error::Misrouted { .. }) if splits => {
-                self.learn().await;
-                Ok(Outcome::Rejected)
-            }
             Err(Error::Misrouted { .. }) => Err(Retry::Reroute),
             // A lost write never took effect: it goes to the leader again.
             Err(
@@ -1425,6 +1420,12 @@ impl Cluster {
 /// round to the first past the last.
 fn next(nodes: impl Iterator<Item = NodeId> + Clone, after: NodeId) -> Option<NodeId> {
     nodes.clone().find(|id| *id > after).or_else(|| nodes.min())
+}
+
+/// The key of node `id` for `purpose`. It signs alike in every run, so
+/// that a seed replays its run.
+pub(crate) fn signing_key(id: NodeId, purpose: KeyPurpose) -> SigningKey {
+    secret(id).signing_key(purpose).repeatable()
 }
 
 /// The secret of node `id`, derived from its id.
