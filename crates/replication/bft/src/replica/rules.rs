@@ -190,7 +190,8 @@ fn ordinary(
         | Command::Tick => return Ok(command),
         Command::Hand(_) => UNRECORDED,
         Command::Prepare(prepare) if prepare.part().writer().is_none() => return Ok(command),
-        Command::Prepare(_) => "a writer may not write as an app",
+        Command::Whole(whole) if whole.prepare().part().writer().is_none() => return Ok(command),
+        Command::Prepare(_) | Command::Whole(_) => "a writer may not write as an app",
         Command::Collect(Collect::Fence(horizon) | Collect::Forget(horizon)) => {
             if horizon.millis().saturating_add(DECISIONS_KEPT) <= now.millis() {
                 return Ok(command);
@@ -227,7 +228,7 @@ mod tests {
     use oleaph_storage::{
         Collect, Command, Contents, Deadline, Digest, Draft, End, FieldedState, Hand, Handing,
         Install, NamespaceId, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, Span,
-        TxnId, Version, Way, WriteBatch, Writers,
+        TxnId, Version, Way, Whole, WriteBatch, Writers,
     };
 
     use super::{Asker, Commands, Credence, DECISIONS_KEPT, Unread};
@@ -336,6 +337,20 @@ mod tests {
         }
         assert_eq!(refusal(&prepare(nothing()), 0), "", "it hands nothing");
         assert_eq!(refusal(&Command::Hand(Hand::Sweep), 0), "", "sweeping");
+    }
+
+    #[test]
+    fn no_writer_writes_a_whole_transaction_as_an_app() {
+        let whole = |part: Part| {
+            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let whole = Whole::new(TxnId::new(1), primary, Deadline::new(9), part);
+            Command::Whole(whole.unwrap().unwrap())
+        };
+        let part = || Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT);
+        assert_eq!(refusal(&whole(part()), 0), "");
+        let theirs = part().by("shop".parse().unwrap(), Digest::component(b"shop"));
+        let refused = refusal(&whole(theirs), 0);
+        assert!(refused.contains("as an app"), "{refused}");
     }
 
     #[test]

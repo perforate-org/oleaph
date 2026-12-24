@@ -467,6 +467,77 @@ module txn {
     }
   }
 
+  /// `KvState::settle` of `t`, which lies on the shard `s` whole: what it
+  /// holds after (`Command::Whole`). One decided already, or prepared, stays
+  /// so. Otherwise the shard decides it: it commits unless the shard finds a
+  /// conflict, and is as one prepared with an outline of its own.
+  def settleOn(s: str, t: str): Decided = {
+    val held = shards.get(s)
+    if (held.locks.contains(t)) { shard: held, store: kv, result: Undecided }
+    else if (held.decided.get(t) != Undecided) { shard: held, store: kv, result: held.decided.get(t) }
+    else {
+      val known = { ...held, outline: held.outline.set(t, Set(s)) }
+      if (conflict(s, t)) decideIn(known, kv, s, t, Abort, held.moment)
+      else decideIn({ ...known, locks: held.locks.union(Set(t)) }, kv, s, t, Commit, held.moment)
+    }
+  }
+
+  /// `t`, all of it on its primary, is sent there as one command, which
+  /// changes the shard, and `phase` is how it leaves its client.
+  action whole(t: str, phase: (Decision) => Phase): bool = {
+    val p = Primary.get(t)
+    val decided = settleOn(p, t)
+    val fresh = shards.get(p).decided.get(t) == Undecided
+    val after = shards.set(p, decided.shard)
+    all {
+      Across.contains(t),
+      shardsOf(t) == Set(p),
+      coords.get(t).readAt.get(p) != NotBegun,
+      readAll(t),
+      shards' = after,
+      proved' = proving(after, Set(p), t),
+      sent' = sent,
+      kv' = decided.store,
+      coords' = coords.setBy(t, c => { ...c, phase: phase(decided.result) }),
+      ghost' = if (fresh and decided.result == Commit) commitPoint(t, Set(p)) else ghost,
+    }
+  }
+
+  /// `Command::Whole`, which its client hears of
+  /// (`Coordinator::carry_out_whole`): it sends one, in place of the two
+  /// phases. Of one the shard holds prepared it hears nothing certain.
+  action commitWhole(t: str): bool = all {
+    coords.get(t).phase == Running,
+    whole(t, d => match d {
+      | Commit => Committed
+      | Abort => Aborted
+      | Undecided => Running
+    }),
+  }
+
+  /// The same, whose answer is lost, or a copy of it that comes at any later
+  /// time.
+  action loseWhole(t: str): bool = whole(t, _ => coords.get(t).phase)
+
+  /// The client, not told how `t` came out on its only shard, has it
+  /// aborted there, and learns how it did.
+  action settleLost(t: str): bool = {
+    val p = Primary.get(t)
+    val decided = decideOn(p, t, Abort)
+    val after = shards.set(p, decided.shard)
+    all {
+      Across.contains(t),
+      shardsOf(t) == Set(p),
+      coords.get(t).phase == Running,
+      shards' = after,
+      proved' = proving(after, Set(p), t),
+      sent' = sent,
+      kv' = decided.store,
+      coords' = coords.setBy(t, c => { ...c, phase: if (decided.result == Commit) Committed else Aborted }),
+      ghost' = ghost,
+    }
+  }
+
   /// Someone, the coordinator or a resolver, tells `s` how the primary
   /// decided its part of `t`.
   action tell(t: str, s: str): bool = {
@@ -658,6 +729,9 @@ module txn {
       nondet o = oneOf(shardsOf(t).powerset())
       redeliver(t, s, o),
       decidePrimary(t),
+      commitWhole(t),
+      loseWhole(t),
+      settleLost(t),
       tell(t, s),
       resolve(t, s),
       confirm(t),
@@ -705,7 +779,7 @@ module txn {
 
   /// Once the primary commits, every part of its outline is prepared with
   /// it or committed: none is left out, none aborts.
-  val whole: bool = Across.forall(t => {
+  val wholeOrNone: bool = Across.forall(t => {
     val p = Primary.get(t)
     val o = shards.get(p).outline.get(t)
     shards.get(p).decided.get(t) == Commit implies o.forall(q => and {
@@ -714,7 +788,12 @@ module txn {
     })
   })
 
-  val safety: bool = serializable and atomic and primaryDecides and whole
+  /// A client told that a transaction did not commit is told the truth, for
+  /// good: it may run it again.
+  val final: bool = Across.forall(t =>
+    coords.get(t).phase == Aborted implies shards.get(Primary.get(t)).decided.get(t) == Abort)
+
+  val safety: bool = serializable and atomic and primaryDecides and wholeOrNone and final
 }
 
 /// Two shards: `x` on A, `y` and `z` on B.
@@ -1104,6 +1183,51 @@ module one {
       .then(read("D", "x"))
       .then(commitOne("D"))
       .expect(coords.get("D").phase == Aborted and kv.get("x") == List() and safety)
+
+  /// T2, all on A, commits in one command: a copy of it that comes later
+  /// changes nothing.
+  run aWholeTransactionCommitsOnceTest =
+    init
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(commitWhole("T2"))
+      .expect(coords.get("T2").phase == Committed and kv.get("x") == List({ at: 1, by: "T2", until: Forever }) and safety)
+      .then(loseWhole("T2"))
+      .expect(kv.get("x").length() == 1 and safety)
+
+  /// T2 meets T1's lock and aborts: a copy of it that comes once T1 let go
+  /// must not commit, as its client may run it again.
+  run aWholeTransactionRefusedStaysSoTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(prepare("T1", "A"))
+      .then(commitWhole("T2"))
+      .expect(coords.get("T2").phase == Aborted and safety)
+      .then(resolve("T1", "A"))
+      .then(loseWhole("T2"))
+      .expect(kv.get("x") == List() and safety)
+
+  /// T2's client does not hear how it came out, and settles it: that it
+  /// committed, it did.
+  run aLostAnswerIsSettledTest =
+    init
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(loseWhole("T2"))
+      .then(settleLost("T2"))
+      .expect(coords.get("T2").phase == Committed and safety)
+
+  /// The other way round: settled before the command comes, T2 aborts.
+  run aCommandAfterItsAbortWritesNothingTest =
+    init
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(settleLost("T2"))
+      .then(loseWhole("T2"))
+      .expect(coords.get("T2").phase == Aborted and kv.get("x") == List() and safety)
 
   /// T1 holds `z` locked on B: W's blind write waits for it too, and
   /// once T1 is decided it goes through after T1's write.

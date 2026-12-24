@@ -88,7 +88,7 @@ pub use command::script::{
 };
 pub use command::two_phase::{
     Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
-    OutlineDigest, Part, PartDigest, Prepare, Way,
+    OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
 };
 pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
 pub use command::{Command, Encoded};

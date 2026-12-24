@@ -437,16 +437,21 @@ impl Locks {
     ) -> Option<Prepare> {
         self.lapse(id);
         let prepared = self.prepared.remove(&id).map(|held| held.prepare);
-        let record = Record::new(
-            primary.clone(),
-            prepared.as_ref().map_or(deadline, Prepare::deadline),
-            prepared
-                .as_ref()
-                .map(|prepared| prepared.outline().digest()),
-            decided,
-        );
-        self.decisions.record(id, record);
+        if let Some(prepared) = &prepared {
+            self.settle(prepared, decided);
+        } else {
+            let record = Record::new(primary.clone(), deadline, None, decided);
+            self.decisions.record(id, record);
+        }
         prepared
+    }
+
+    /// Records that the transaction of `prepare`, held no more or never,
+    /// came to `decided`.
+    pub(super) fn settle(&mut self, prepare: &Prepare, decided: Decided) {
+        let (primary, outline) = (prepare.primary().clone(), prepare.outline().digest());
+        let record = Record::new(primary, prepare.deadline(), Some(outline), decided);
+        self.decisions.record(prepare.id(), record);
     }
 
     /// Moves what belongs to the keys at or after `at` into the locks this

@@ -6,9 +6,12 @@
 //! then tells the primary, the shard of the first key written, how the
 //! transaction came out: that decision is final. The other shards are
 //! told after it, all at once: however many shards it touches, a
-//! transaction takes three rounds of calls. A transaction whose coordinator gave up half way leaves
-//! its locks behind; whoever runs into them past their deadline resolves
-//! them ([`Lock::resolve`](crate::Lock::resolve)).
+//! transaction takes three rounds of calls. A transaction whose coordinator
+//! gave up half way leaves its locks behind; whoever runs into them past
+//! their deadline resolves them ([`Lock::resolve`](crate::Lock::resolve)).
+//!
+//! A transaction that touched one shard only commits there in one call, and
+//! locks nothing ([`Whole`]).
 //!
 //! A transaction may span namespaces. Namespaces alike in assurance mix
 //! freely; a crash fault tolerant one and a Byzantine fault tolerant one
@@ -40,7 +43,7 @@ use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue, KvOp,
     Leaving, Lifetime, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare, Primary,
-    Scout, Span, TxnId, Version, WriteBatch, run_apart,
+    Scout, Span, TxnId, Version, Whole, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -212,6 +215,40 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             deadline: self.shards.within(ttl),
             shard,
             primary,
+        }
+    }
+
+    /// Commits `plan`, which is `piece` alone, on the shard `held`, in one
+    /// command.
+    async fn carry_out_whole(self, plan: Plan, (held, piece): (Shard, Piece)) -> Ending {
+        let (id, primary, deadline) = plan.txn();
+        // No client hands keys over in a transaction it drafts.
+        let Ok(Some(whole)) = Whole::new(id, primary.clone(), deadline, piece) else {
+            return Ending::Out(Transacted::Rejected);
+        };
+        let call = Call::Propose(Command::Whole(whole));
+        let refusal = match self.shards.call(held.id(), call).await {
+            Some(Reply::Applied(Outcome::Decided(at))) => {
+                return Ending::Out(Transacted::Committed(at.version()));
+            }
+            Some(Reply::Applied(Outcome::Aborted(abort))) => {
+                let _resolved: bool = resolve_expired(self.shards, &held, &abort).await;
+                if !matches!(abort, Abort::Held { .. }) {
+                    return Ending::Refused(abort);
+                }
+                Some(abort)
+            }
+            _ => None,
+        };
+        // It may have committed, or may yet, here or where the keys were: this
+        // settles whether.
+        let abort = Decide::new(id, primary, deadline, Decision::Abort);
+        match decide(self.shards, held.id(), abort, &[]).await {
+            Some(Decided::Committed(at)) => Ending::Out(Transacted::Committed(at.version())),
+            Some(Decided::Aborted | _) => {
+                refusal.map_or(Ending::Out(Transacted::Aborted), Ending::Refused)
+            }
+            None => Ending::Out(Transacted::Unknown),
         }
     }
 
@@ -799,6 +836,12 @@ impl<S: Shards> Across<'_, S> {
         let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
             return Ending::Out(Transacted::Rejected);
         };
+        let pieces = match <[Placed; 1]>::try_from(pieces) {
+            Ok([(_, held, piece)]) => {
+                return coordinator.carry_out_whole(plan, (held, piece)).await;
+            }
+            Err(several) => several,
+        };
         let prepares = pieces
             .into_iter()
             .map(|(shard, held, piece)| {
@@ -1340,6 +1383,138 @@ mod tests {
         .now_or_never()
         .unwrap();
         assert_eq!(refused, Err(Error::Unmapped(other)), "unmapped");
+    }
+
+    /// One shard, which answers a whole transaction and a decision on it as
+    /// told, and keeps what it was asked to commit.
+    struct Lone {
+        whole: Reply,
+        decided: Option<Reply>,
+        asked: Mutex<Vec<Command>>,
+    }
+
+    impl Shards for Lone {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            Some(ShardId::FIRST)
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            Some(Assurance::Cft)
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+            let Call::Propose(command) = call else {
+                return Some(Reply::Begun {
+                    shard: held(shard),
+                    at: Version::new(1),
+                });
+            };
+            let is_whole = matches!(command, Command::Whole(_));
+            self.asked.lock().push(command);
+            if is_whole {
+                Some(self.whole.clone())
+            } else {
+                self.decided.clone()
+            }
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::new(0)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn a_transaction_on_one_shard_commits_in_one_command() {
+        let done = |outcome| Reply::Applied(outcome);
+        let rolled_back = || done(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
+        let conflict = Abort::Conflict {
+            key: b"a".to_vec(),
+            version: Version::new(2),
+        };
+        let shut = Abort::Held {
+            by: TxnId::new(7),
+            primary: Primary::new(NamespaceId::DEFAULT, "a"),
+            deadline: Deadline::new(5),
+        };
+        let lost = || Reply::Failed("lost".into());
+        let committed = Some(Transacted::Committed(Version::new(3)));
+        // What the shard says, and what it says when asked to abort: how it
+        // came out, why, and whether it had to be asked.
+        for (whole, decided, out, why, asks) in [
+            (
+                done(Outcome::Decided(COMMITTED)),
+                None,
+                committed,
+                None,
+                false,
+            ),
+            (
+                done(Outcome::Aborted(conflict.clone())),
+                None,
+                None,
+                Some(conflict),
+                false,
+            ),
+            (
+                lost(),
+                Some(done(Outcome::Decided(COMMITTED))),
+                committed,
+                None,
+                true,
+            ),
+            (
+                lost(),
+                Some(rolled_back()),
+                Some(Transacted::Aborted),
+                None,
+                true,
+            ),
+            (lost(), None, Some(Transacted::Unknown), None, true),
+            (
+                done(Outcome::Aborted(shut.clone())),
+                Some(rolled_back()),
+                None,
+                Some(shut.clone()),
+                true,
+            ),
+            (
+                done(Outcome::Aborted(shut)),
+                None,
+                Some(Transacted::Unknown),
+                None,
+                true,
+            ),
+        ] {
+            let shards = Lone {
+                whole,
+                decided,
+                asked: Mutex::new(Vec::new()),
+            };
+            let ending = async {
+                let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+                txn.put(b"a", "1").await.unwrap();
+                txn.settle().await
+            };
+            let (came_out, refusal) = match ending.now_or_never().unwrap() {
+                super::Ending::Out(transacted) => (Some(transacted), None),
+                super::Ending::Refused(abort) => (None, Some(abort)),
+            };
+            let asked = shards.asked.into_inner();
+            assert_eq!((came_out, refusal), (out, why), "{asked:?}");
+            // A lock in the way past its deadline is resolved as well.
+            let aborts = asked.iter().filter(|command| {
+                matches!(command, Command::Decide(decide) if decide.id() == TxnId::new(1))
+            });
+            assert_eq!(aborts.count(), usize::from(asks), "{asked:?}");
+        }
     }
 
     #[test]
