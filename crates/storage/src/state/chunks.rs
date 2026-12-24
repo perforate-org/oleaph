@@ -23,7 +23,9 @@ use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Bound;
 
-use super::{Footprint, History, Keys, Record, Version, put_record};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+use super::{Footprint, History, Keys, Record, Version, Versions};
 
 /// Why a held version was not cut into chunks.
 #[derive(Debug, thiserror::Error)]
@@ -326,6 +328,63 @@ impl<'a, M: Keys> Iterator for Chunks<'a, M> {
     }
 }
 
+/// A version of a state held to be cut a chunk at a time, and how far it is
+/// cut: see [`KvState::hold`](crate::KvState::hold).
+#[derive(Debug)]
+pub struct Held {
+    at: Version,
+    /// The keys the next chunk starts after; `None` once every chunk is
+    /// cut.
+    after: Option<Bound<Vec<u8>>>,
+}
+
+impl Held {
+    /// The version `at`, none of its chunks cut yet.
+    pub(super) const fn at(at: Version) -> Self {
+        Self {
+            at,
+            after: Some(Bound::Unbounded),
+        }
+    }
+
+    /// The version held.
+    pub(super) const fn version(&self) -> Version {
+        self.at
+    }
+
+    /// The keys the next chunk starts after, if one is left to cut.
+    pub(super) fn after(&self) -> Option<Bound<&[u8]>> {
+        let after = self.after.as_ref()?;
+        Some(after.as_ref().map(Vec::as_slice))
+    }
+
+    /// Goes past a chunk whose last key is `last`, or past them all.
+    pub(super) fn pass(&mut self, last: Option<Vec<u8>>) {
+        self.after = last.map(Bound::Excluded);
+    }
+}
+
+/// Writes one key's record as [`KvState::encode`](crate::KvState::encode) writes it: the length
+/// prefixed key, then its versions.
+pub(super) fn put_record(
+    out: &mut (impl Write + ?Sized),
+    key: &[u8],
+    history: &History<'_>,
+) -> io::Result<()> {
+    put_bytes(out, key)?;
+    history.encode(out)
+}
+
+/// Reads one record [`put_record`] wrote, none of its versions newer than
+/// `newest`.
+pub(super) fn read_record(
+    reader: &mut Reader<'_>,
+    newest: Version,
+) -> Result<(Vec<u8>, Versions), DecodeError> {
+    let key = reader.bytes()?.to_vec();
+    Ok((key, Versions::decode(reader, newest)?))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Sure;
@@ -617,13 +676,13 @@ mod tests {
         let mut held = state.hold();
         // One more than a chunk a key, so a cutter that never ends stops.
         let chunks: Vec<_> =
-            std::iter::from_fn(|| held.next_chunk(&mut state, cut(1, u64::MAX)).unwrap())
+            std::iter::from_fn(|| state.next_chunk(&mut held, cut(1, u64::MAX)).unwrap())
                 .take(5)
                 .collect();
         assert_eq!(chunks.len(), 4, "a chunk a key");
         assert_eq!(state.held, None, "let go once cut");
         assert!(
-            held.next_chunk(&mut state, Cut::DEFAULT).unwrap().is_none(),
+            state.next_chunk(&mut held, Cut::DEFAULT).unwrap().is_none(),
             "done"
         );
         let mut split = state.hold();
@@ -636,7 +695,7 @@ mod tests {
             .sure();
         assert!(
             matches!(
-                split.next_chunk(&mut state, Cut::DEFAULT),
+                state.next_chunk(&mut split, Cut::DEFAULT),
                 Err(Uncut::Moved)
             ),
             "let go once split"
@@ -731,7 +790,7 @@ mod tests {
             let mut head = Vec::new();
             then.encode_head(&mut head).unwrap();
             // At most a chunk a key, so a cutter that never ends stops.
-            let cut_held: Vec<_> = std::iter::from_fn(|| held.next_chunk(&mut state, by).unwrap())
+            let cut_held: Vec<_> = std::iter::from_fn(|| state.next_chunk(&mut held, by).unwrap())
                 .take(then.keys().count().saturating_add(1))
                 .collect();
             let back = assembled(&head, &cut_held).unwrap();

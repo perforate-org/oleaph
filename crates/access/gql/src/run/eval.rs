@@ -14,7 +14,7 @@ use super::fault::Fault;
 use super::function;
 use crate::plan::expr::{Expr, Labels, Property};
 use crate::row::Row;
-use crate::row::element::{Edge, Element};
+use crate::row::element::{Edge, Element, Owner};
 
 /// `AND` or `OR`, of three truth values.
 type Join = fn(Value, Value) -> Result<Value, ExprEvaluationError>;
@@ -48,6 +48,16 @@ impl<'f> Sight<'f> {
         known
     }
 
+    /// The vertex whose id is `id`, if there is one; none while that is not
+    /// known.
+    pub(super) fn vertex(&self, id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
+        let vertex = function::vertex(id)?;
+        Ok(vertex.filter(|vertex| {
+            let has = self.or_miss(self.facts.has(*vertex), Want::Vertex(*vertex));
+            has.unwrap_or_default()
+        }))
+    }
+
     /// The labels of `vertex`, none while they are not known.
     pub(crate) fn labels(&self, vertex: GlobalVertexId) -> Result<&'f [NodeLabel], Fault> {
         self.facts.is_there(vertex)?;
@@ -60,18 +70,21 @@ impl<'f> Sight<'f> {
         self.facts.is_linked(edge).map(|()| edge.label())
     }
 
-    /// The record beside `vertex`, if it is known.
-    fn record(&self, vertex: GlobalVertexId) -> Result<Option<&'f Record>, Fault> {
-        self.facts.is_there(vertex)?;
-        Ok(self.or_miss(self.facts.record(vertex), Want::Record(vertex)))
+    /// The record of `owner`, if it is known.
+    fn record(&self, owner: Owner) -> Result<Option<&'f Record>, Fault> {
+        match owner {
+            Owner::Node(vertex) => self.facts.is_there(vertex),
+            Owner::Edge(edge) => self.facts.is_linked(edge),
+        }?;
+        Ok(self.or_miss(self.facts.record(owner), Want::Record(owner)))
     }
 
-    /// What `vertex` keeps beside it, nothing while it is not known.
+    /// The properties of `owner`, none while they are not known.
     pub(crate) fn properties(
         &self,
-        vertex: GlobalVertexId,
+        owner: Owner,
     ) -> Result<impl Iterator<Item = (PropertyId, &'f [u8])> + use<'f>, Fault> {
-        Ok(self.record(vertex)?.into_iter().flat_map(Record::iter))
+        Ok(self.record(owner)?.into_iter().flat_map(Record::iter))
     }
 
     /// Whether each of `conditions` is true for `row`.
@@ -145,24 +158,23 @@ impl<'f> Sight<'f> {
 
     /// The `property` of `of`.
     fn property(&self, of: &Value, property: &Property) -> Result<Value, Fault> {
-        match (of, Element::of(of)) {
+        match (of, Element::owner(of)) {
             (Value::Null, _) => Ok(Value::Null),
             (Value::Record(fields), _) => {
                 let named = fields.iter().find(|(name, _)| **name == *property.name);
                 Ok(named.map_or(Value::Null, |(_, value)| value.clone()))
             }
-            (_, Some(Element::Node(vertex))) => self.kept(*vertex, property),
-            (_, Some(Element::Edge(_))) => Err(Fault::EdgeProperties),
+            (_, Some(owner)) => self.kept(owner, property),
             _ => Err(Fault::NoProperties),
         }
     }
 
-    /// What `vertex` keeps under `property`.
-    fn kept(&self, vertex: GlobalVertexId, property: &Property) -> Result<Value, Fault> {
+    /// What `owner` keeps under `property`.
+    fn kept(&self, owner: Owner, property: &Property) -> Result<Value, Fault> {
         let Some(number) = property.number else {
             return Ok(Value::Null);
         };
-        let kept = self.record(vertex)?.and_then(|record| record.get(number));
+        let kept = self.record(owner)?.and_then(|record| record.get(number));
         Ok(kept.map_or(Ok(Value::Null), Value::from_binary_bytes)?)
     }
 

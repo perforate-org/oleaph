@@ -12,7 +12,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Answer, Answered, Apart, Broken, Carried, Catalog, Changes, Fragment, Graph, Name, Named,
-    Parsed, Parted, Query, Unfit, Value,
+    Parsed, Parted, Query, RecordOf, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, Ends, GlobalVertexId, Partitions, Refusal, SharedMemory, Vgp,
@@ -31,6 +31,9 @@ const MOST_STEPS: usize = 5;
 const TURNS: usize = 2;
 /// How many rows go to a shard together: fewer than there are.
 const MOST_TOGETHER: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+/// How many fragments are as small as that. Those after them are larger and
+/// larger, so that a query of very many rows comes to its end.
+const PATIENCE: usize = 256;
 
 /// A node: its labels, and its properties by name.
 #[derive(Debug, Clone, Default)]
@@ -62,7 +65,9 @@ pub(crate) enum Failed {
 #[derive(Debug)]
 pub(crate) struct Held {
     partitions: Partitions<SharedMemory>,
-    records: BTreeMap<GlobalVertexId, Vec<u8>>,
+    records: BTreeMap<RecordOf, Vec<u8>>,
+    /// The number the last edge with properties was given.
+    last: u64,
     nodes: Vec<GlobalVertexId>,
     catalog: Catalog,
     /// How many fragments were sent to a shard.
@@ -71,6 +76,8 @@ pub(crate) struct Held {
     turns: usize,
     /// How many vertices and records were read from outside of their shard.
     fetched: AtomicUsize,
+    /// How often all vertices were looked at.
+    scans: AtomicUsize,
 }
 
 pub(crate) fn name(text: &str) -> Name {
@@ -84,11 +91,13 @@ impl Held {
         let mut held = Self {
             partitions: Partitions::default(),
             records: BTreeMap::new(),
+            last: 0,
             nodes: Vec::new(),
             catalog: Catalog::default().learn(names).unwrap(),
             trips: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
+            scans: AtomicUsize::new(0),
         };
         for vgp in PARTITIONS {
             held.partitions.hold_new(Vgp::new(vgp)).unwrap();
@@ -118,7 +127,24 @@ impl Held {
             (property, value.to_binary_bytes().unwrap())
         });
         let record = Record::of(fields).unwrap();
-        let _none = self.records.insert(vertex, record.to_bytes());
+        let _none = self
+            .records
+            .insert(RecordOf::vertex(vertex), record.to_bytes());
+    }
+
+    /// Calls the `number` that a program gave a label or a property what
+    /// `named` says.
+    pub(crate) fn call(&mut self, number: u16, named: &Named) {
+        self.catalog = self.catalog.call(number, named).unwrap();
+    }
+
+    /// Adds an edge that goes by the number of those of `label` that have
+    /// properties, and carries nothing.
+    pub(crate) fn link_unnumbered(&mut self, label: &str) {
+        let label: EdgeLabel = self.catalog.edge_label(&name(label)).unwrap();
+        let with = EdgeLabel::new(label.id() + 1);
+        let ends = Ends::new(self.nodes[0], with, self.nodes[1]);
+        let _applied = self.partitions.apply(&Change::AddEdge(ends)).unwrap();
     }
 
     /// The graph on shards that take no row on.
@@ -136,6 +162,11 @@ impl Held {
         self.fetched.load(Ordering::Relaxed)
     }
 
+    /// How often all vertices were looked at.
+    pub(crate) fn scans(&self) -> usize {
+        self.scans.load(Ordering::Relaxed)
+    }
+
     /// What there is of each of `asks`.
     fn found<A: Ask>(&self, asks: &[A]) -> Vec<Result<A::Found, Refusal>> {
         let found = asks.iter().map(|ask| {
@@ -145,10 +176,22 @@ impl Held {
         found.collect()
     }
 
-    /// What each of `vertices` keeps beside it.
-    fn kept(&self, vertices: &[GlobalVertexId]) -> Vec<Option<Vec<u8>>> {
-        let held = |vertex: &GlobalVertexId| self.records.get(vertex).cloned();
-        vertices.iter().map(held).collect()
+    /// What each of `records` holds.
+    fn kept(&self, records: &[RecordOf]) -> Vec<Option<Vec<u8>>> {
+        let held = |record: &RecordOf| self.records.get(record).cloned();
+        records.iter().map(held).collect()
+    }
+
+    /// How many records there are of edges.
+    pub(crate) fn revisions(&self) -> usize {
+        let nodes: BTreeSet<_> = self.nodes.iter().copied().map(RecordOf::vertex).collect();
+        let records = self.records.keys();
+        records.filter(|record| !nodes.contains(record)).count()
+    }
+
+    /// The names that the graph goes by.
+    pub(crate) const fn catalog(&self) -> &Catalog {
+        &self.catalog
     }
 
     /// The nodes, in the order they were given.
@@ -184,7 +227,14 @@ impl Held {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Answer, Changes), Failed> {
-        edited::edit(self, text, parameters)
+        let (mut answers, changes) = edited::edit(self, &[text], parameters)?;
+        Ok((answers.remove(0), changes))
+    }
+
+    /// Carries out the edits `texts` at once: what each answers. When one
+    /// fails, the graph is as it was.
+    pub(crate) fn edits(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
+        Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
     }
 
     /// The answer to `text`, made by two shards.
@@ -241,10 +291,10 @@ impl Graph for Half<'_> {
 
     async fn records(
         &self,
-        vertices: &[GlobalVertexId],
+        records: &[RecordOf],
     ) -> Result<Vec<Option<Vec<u8>>>, Apart<Infallible>> {
-        self.holds(vertices.iter().map(|vertex| vertex.vgp()))?;
-        Ok(self.held.kept(vertices))
+        self.holds(records.iter().map(RecordOf::vgp))?;
+        Ok(self.held.kept(records))
     }
 
     async fn vertices(
@@ -259,7 +309,9 @@ impl Parted for Held {
     /// Has each half take its rows, a few steps at a time, all of it over
     /// the wire.
     async fn carry(&self, fragment: Fragment) -> Result<Carried, Infallible> {
-        let Ok(parts) = fragment.divided(MOST_TOGETHER, |vgp| Ok::<_, Infallible>(shard(vgp)));
+        let sooner = self.trips().div_ceil(PATIENCE).pow(2).max(1);
+        let together = MOST_TOGETHER.saturating_mul(NonZeroUsize::new(sooner).unwrap());
+        let Ok(parts) = fragment.divided(together, |vgp| Ok::<_, Infallible>(shard(vgp)));
         let mut carried = Vec::new();
         for (shard, part) in parts {
             let wanted: BTreeSet<_> = part.partitions().map(self::shard).collect();
@@ -270,7 +322,7 @@ impl Parted for Held {
             let half = Half { held: self, shard };
             let mut going = Fragment::decode(&sent).unwrap().begin().unwrap();
             for _ in 0..self.turns {
-                let Ok(_stage) = going.go(&half, MOST_STEPS).await;
+                let Ok(_stage) = going.go(&half, MOST_STEPS * sooner).await;
             }
             let came = going.finish();
             carried.push(Carried::decode(&came.encode().unwrap()).unwrap());
@@ -290,15 +342,13 @@ impl Graph for Held {
         Ok(self.found(asks))
     }
 
-    async fn records(
-        &self,
-        vertices: &[GlobalVertexId],
-    ) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
-        let _before = self.fetched.fetch_add(vertices.len(), Ordering::Relaxed);
-        Ok(self.kept(vertices))
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
+        let _before = self.fetched.fetch_add(records.len(), Ordering::Relaxed);
+        Ok(self.kept(records))
     }
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
+        let _before = self.scans.fetch_add(1, Ordering::Relaxed);
         let carries = |vertex: &GlobalVertexId| {
             label.is_none_or(|label| {
                 let labels = self.partitions.node_labels(*vertex).unwrap();

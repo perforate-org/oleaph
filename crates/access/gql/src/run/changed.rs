@@ -6,7 +6,9 @@ use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Record;
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-use crate::row::element::Edge;
+use super::graph::RecordOf;
+use crate::catalog::numbers::with_properties;
+use crate::row::element::{Edge, Owner};
 
 /// The partition of the vertices a query adds, until they are given a place
 /// in the graph: none has this number.
@@ -37,9 +39,11 @@ pub struct Changes {
     /// The vertices that go.
     pub removed: Vec<GlobalVertexId>,
     /// The edges it adds, those alike as often as they come.
-    pub linked: Vec<Ends>,
+    pub linked: Vec<Linked>,
     /// The edges that go, likewise, those of vertices that go among them.
-    pub unlinked: Vec<Ends>,
+    pub unlinked: Vec<Unlinked>,
+    /// The edges that had properties and keep others now.
+    pub revised: Vec<Revised>,
 }
 
 impl Changes {
@@ -51,6 +55,7 @@ impl Changes {
             && self.removed.is_empty()
             && self.linked.is_empty()
             && self.unlinked.is_empty()
+            && self.revised.is_empty()
     }
 }
 
@@ -78,6 +83,39 @@ pub struct Rewritten {
     pub record: Option<Shift<Record>>,
 }
 
+/// An edge that a query adds: also one that was there without properties and
+/// is to have some, which goes and comes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Linked {
+    /// Its ends, and the label for the edges with properties if it has any.
+    pub ends: Ends,
+    /// Its properties. If it has any, it is to carry a number below 2^63
+    /// that no other edge from the same vertex does, and they are to lie at
+    /// its [`RecordOf::edge`](crate::RecordOf::edge).
+    pub record: Record,
+}
+
+/// An edge that a query takes away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Unlinked {
+    /// Its ends and its label.
+    pub ends: Ends,
+    /// The number it carries, if it has properties: they go too.
+    pub number: Option<u64>,
+}
+
+/// An edge with properties that a query writes others for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Revised {
+    /// Where they are.
+    pub place: RecordOf,
+    /// The properties.
+    pub record: Shift<Record>,
+}
+
 /// What something was and what it is to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "there is no third")]
@@ -102,8 +140,9 @@ pub(super) struct Changed {
     added: usize,
     /// What the labels of a vertex were, if they were written.
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
-    /// What a vertex kept beside it, if that was written.
-    records: BTreeMap<GlobalVertexId, Record>,
+    /// What the properties of a vertex or an edge were, if they were
+    /// written.
+    records: BTreeMap<Owner, Record>,
     /// The vertices that are gone.
     gone: BTreeSet<GlobalVertexId>,
     /// The new edges that are there, under both of their ends.
@@ -115,7 +154,7 @@ pub(super) struct Changed {
 }
 
 /// Numbers for new edges, from the last down: those that the graph has are
-/// told apart from zero up.
+/// told apart from zero up, or carry a number of the lower half.
 #[derive(Debug)]
 struct Unlike(u64);
 
@@ -165,11 +204,20 @@ impl Changed {
         }
     }
 
-    /// Notes that `vertex` kept `before` beside it.
-    pub(super) fn rewritten(&mut self, vertex: GlobalVertexId, before: Record) {
-        if !is_new(vertex) {
-            let _first = self.records.entry(vertex).or_insert(before);
+    /// Notes that the properties of `owner` were `before`.
+    pub(super) fn rewritten(&mut self, owner: Owner, before: Record) {
+        let is_old = match owner {
+            Owner::Node(vertex) => !is_new(vertex),
+            Owner::Edge(edge) => self.is_old(edge),
+        };
+        if is_old {
+            let _first = self.records.entry(owner).or_insert(before);
         }
+    }
+
+    /// Whether the graph has `edge`.
+    const fn is_old(&self, edge: Edge) -> bool {
+        edge.nth() <= self.next.0
     }
 
     /// Whether `vertex` is gone.
@@ -205,21 +253,26 @@ impl Changed {
         self.is_gone(vertex) || self.labels.contains_key(&vertex)
     }
 
-    /// All of it, where a vertex carries `labels` and keeps `record` now.
+    /// All of it, where a vertex carries `labels` and a vertex or an edge
+    /// keeps `record` now.
     pub(super) fn all<'f>(
         &self,
         labels: impl Fn(GlobalVertexId) -> Option<&'f [NodeLabel]>,
-        record: impl Fn(GlobalVertexId) -> Option<&'f Record>,
+        record: impl Fn(Owner) -> Option<&'f Record>,
     ) -> Changes {
         let added = self.new_vertices().filter_map(|vertex| {
             Some(Added {
                 vertex,
                 labels: labels(vertex)?.to_vec(),
-                record: record(vertex)?.clone(),
+                record: record(Owner::Node(vertex))?.clone(),
             })
         });
-        let written: BTreeSet<_> = self.labels.keys().chain(self.records.keys()).collect();
-        let written = written.into_iter().copied();
+        let vertices = self.records.keys().filter_map(|owner| match owner {
+            Owner::Node(vertex) => Some(*vertex),
+            Owner::Edge(_) => None,
+        });
+        let written: BTreeSet<_> = self.labels.keys().copied().chain(vertices).collect();
+        let written = written.into_iter();
         let rewritten = written.filter(|vertex| !self.is_gone(*vertex));
         let rewritten = rewritten.map(|vertex| Rewritten {
             vertex,
@@ -227,32 +280,73 @@ impl Changed {
                 .labels
                 .get(&vertex)
                 .and_then(|from| Shift::between(ascending(from), labels(vertex)?.to_vec())),
-            record: self
-                .records
-                .get(&vertex)
-                .and_then(|from| Shift::between(from.clone(), record(vertex)?.clone())),
+            record: self.records.get(&Owner::Node(vertex)).and_then(|from| {
+                Shift::between(from.clone(), record(Owner::Node(vertex))?.clone())
+            }),
         });
         let removed = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));
+        let mut linking = self.edges(&record);
         // Each is under both of its ends, and counts at the one it leaves.
-        let linked = self.linked.iter().flat_map(|(vertex, edges)| {
+        let new = self.linked.iter().flat_map(|(vertex, edges)| {
             let edges = edges.iter().filter(|edge| edge.from() == *vertex);
-            edges.map(|edge| edge.ends())
+            edges.filter_map(|edge| linked(*edge, record(Owner::Edge(*edge))?.clone()))
         });
-        let is_old = |edge: &&Edge| edge.nth() <= self.next.0;
+        linking.linked.extend(new);
+        let gone = self.unlinked.iter().filter(|edge| self.is_old(**edge));
+        linking.unlinked.extend(gone.copied().map(unlinked));
         Changes {
             added: added.collect(),
             rewritten: rewritten
                 .filter(|vertex| vertex.labels.is_some() || vertex.record.is_some())
                 .collect(),
             removed: removed.collect(),
-            linked: linked.collect(),
-            unlinked: self
-                .unlinked
-                .iter()
-                .filter(is_old)
-                .map(|edge| edge.ends())
-                .collect(),
+            ..linking
         }
+    }
+
+    /// What was written of the properties of edges that the graph has, which
+    /// keep `record` now.
+    fn edges<'f>(&self, record: impl Fn(Owner) -> Option<&'f Record>) -> Changes {
+        let mut changes = Changes::default();
+        for (owner, before) in &self.records {
+            let Owner::Edge(edge) = *owner else { continue };
+            let now = record(*owner).filter(|_| !self.is_unlinked(edge));
+            let shift = now.and_then(|now| Shift::between(before.clone(), now.clone()));
+            let Some(shift) = shift else { continue };
+            if let Some(number) = edge.number() {
+                changes.revised.push(Revised {
+                    place: RecordOf::edge(edge.from(), number),
+                    record: shift,
+                });
+            } else {
+                changes.unlinked.push(unlinked(edge));
+                changes.linked.extend(linked(edge, shift.to));
+            }
+        }
+        changes
+    }
+}
+
+/// `edge`, without properties so far, added with those of `record`; `None`
+/// where edges of its label cannot have them.
+fn linked(edge: Edge, record: Record) -> Option<Linked> {
+    let ends = edge.ends();
+    let label = if record.is_empty() {
+        ends.label()
+    } else {
+        with_properties(ends.label())?
+    };
+    Some(Linked {
+        ends: Ends::new(ends.from(), label, ends.to()),
+        record,
+    })
+}
+
+/// `edge`, taken away.
+fn unlinked(edge: Edge) -> Unlinked {
+    Unlinked {
+        ends: edge.ends(),
+        number: edge.number(),
     }
 }
 
@@ -269,7 +363,8 @@ mod tests {
     use oleaph_data::Record;
     use oleaph_graph::Ends;
 
-    use super::{Added, Changes, Rewritten, new_vertex};
+    use super::{Added, Changes, Linked, Revised, Rewritten, Shift, Unlinked, new_vertex};
+    use crate::run::graph::RecordOf;
 
     #[test]
     fn there_are_changes_as_soon_as_there_is_one_of_any_kind() {
@@ -287,6 +382,17 @@ mod tests {
             labels: None,
             record: None,
         };
+        let linked = Linked {
+            ends,
+            record: Record::default(),
+        };
+        let revised = Revised {
+            place: RecordOf::vertex(vertex),
+            record: Shift {
+                from: Record::default(),
+                to: Record::default(),
+            },
+        };
         let some = [
             Changes {
                 added: vec![added],
@@ -301,11 +407,15 @@ mod tests {
                 ..none()
             },
             Changes {
-                linked: vec![ends],
+                linked: vec![linked],
                 ..none()
             },
             Changes {
-                unlinked: vec![ends],
+                unlinked: vec![Unlinked { ends, number: None }],
+                ..none()
+            },
+            Changes {
+                revised: vec![revised],
                 ..none()
             },
         ];

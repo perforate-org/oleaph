@@ -7,6 +7,7 @@
 //! read, and one more: it comes to an end within as many runs as it makes
 //! reads.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
@@ -428,6 +429,23 @@ impl Holding for Scout {
         let count = self.entries(start, end)?.len();
         Ok(u64::try_from(count).unwrap_or(u64::MAX))
     }
+}
+
+/// Whether `held`, the entries of a span in order, are those `said` holds:
+/// looks no further than the first that is not.
+pub(crate) fn holds_just<'state, E>(
+    held: impl Iterator<Item = Result<(Cow<'state, [u8]>, Cow<'state, [u8]>), E>>,
+    said: &[(Vec<u8>, Vec<u8>)],
+) -> Result<bool, E> {
+    let mut said = said.iter();
+    for entry in held {
+        let (key, value) = entry?;
+        let alike = said.next().is_some_and(|(k, v)| *k == *key && *v == *value);
+        if !alike {
+            return Ok(false);
+        }
+    }
+    Ok(said.next().is_none())
 }
 
 #[cfg(test)]
