@@ -25,6 +25,7 @@ use oleaph_storage::{
 };
 
 use super::super::Disallowed;
+use super::Sitting;
 use crate::committee::{Committee, Domain};
 use crate::replica::pieces::{Handed, Piece};
 use crate::wire::{put_count, put_node, read_count, read_node};
@@ -99,26 +100,6 @@ impl Turn {
             None => Self::Now,
         }
     }
-}
-
-/// How many of `committee` go before `member` with the outcall `id`: each
-/// has others go first, so that none does more than its share.
-pub(super) fn place(id: OutcallId, member: NodeId, committee: &Committee) -> Option<usize> {
-    let (at, _) = id.parts();
-    place_from(at.get(), member, committee)
-}
-
-/// How many of `committee` go before `member`, when the one that `first`
-/// falls on goes first.
-pub(super) fn place_from(first: u64, member: NodeId, committee: &Committee) -> Option<usize> {
-    let size = committee.members().count();
-    let first = usize::try_from(first).unwrap_or_default();
-    let first = first.checked_rem(size)?;
-    committee
-        .members()
-        .skip(first)
-        .chain(committee.members().take(first))
-        .position(|sitting| sitting == member)
 }
 
 /// One of the answers to a request.
@@ -295,21 +276,17 @@ impl Answers {
         Some(if already { start } else { tally.until })
     }
 
-    /// When `member` of `committee` is to send the request `id`; `None`
+    /// When the member `sitting` is to send the request `id`; `None`
     /// when it need not, having answered, or as the answer stands.
-    pub(super) fn turn(
-        &self,
-        id: OutcallId,
-        member: NodeId,
-        committee: &Committee,
-    ) -> Option<Turn> {
-        let _sits = committee.key(member)?;
+    pub(super) fn turn(&self, id: OutcallId, sitting: Sitting<'_>) -> Option<Turn> {
+        let (member, committee) = (sitting.member(), sitting.committee());
         let tally = self.0.get(&id);
         let answered = tally.is_some_and(|tally| tally.given.contains_key(&member));
         if answered || self.decided(id, committee) == Some(Deadline::new(0)) {
             return None;
         }
-        let place = place(id, member, committee)?;
+        let (at, _) = id.parts();
+        let place = sitting.place(at.get())?;
         let came = tally.map_or(0, |tally| tally.given.len());
         let faults = committee.faults();
         Some(if place <= faults || came > faults {

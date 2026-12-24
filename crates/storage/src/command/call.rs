@@ -25,7 +25,7 @@ use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
-use super::outcall::message::{Delivery, Message, Took};
+use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
@@ -322,12 +322,12 @@ impl Call {
         self
     }
 
-    /// The call that delivers `message`, once a shard stamped it for its
-    /// delivery: of the procedure it names, on the prefixes it declares,
-    /// with its arguments.
+    /// The call that delivers `sent`, if it is a message, once a shard
+    /// stamped it for its delivery: of the procedure it names, on the
+    /// prefixes it declares, with its arguments.
     #[must_use]
-    pub fn delivered(message: &Message) -> Option<Self> {
-        let (delivery, (app, procedure, prefixes, args)) = message.delivering()?;
+    pub fn delivered(sent: &Sent) -> Option<Self> {
+        let (delivery, (app, procedure, prefixes, args)) = sent.delivering()?;
         Some(
             Self::app(app, procedure, prefixes, args)
                 .delivering(delivery)

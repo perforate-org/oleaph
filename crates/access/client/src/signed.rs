@@ -5,6 +5,7 @@
 //! It knows the ingress's id, so it asks the committee what became of that
 //! ingress and believes what enough members say alike, as it does a read.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -14,10 +15,12 @@ use oleaph_bft::{
     Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
     Onward, Order, Settled, SignedBatch, SignedIngress, Time,
 };
-use oleaph_consensus::Replicated as _;
+use oleaph_consensus::{Error, Replicated as _};
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
-use oleaph_storage::{Abort, Command, Deadline, KvStateOn, Span, Unreadable, Unsettled, Version};
+use oleaph_storage::{
+    Abort, Command, Deadline, KvStateOn, MessageId, Span, Unreadable, Unsettled, Version,
+};
 
 use crate::proved;
 use crate::remote::{Call, Reply, Status, answer, put_count};
@@ -373,8 +376,7 @@ fn listed<H: Host>(replica: &Replica<H>, spans: &[Span]) -> Reply {
 /// It proves a [`Call::Txn`] once its committee vouches for a state that
 /// shows the transaction as far as the call asks: until then it waits, as
 /// long as the caller lets it ([`patience`]). So it does with what the
-/// message of a [`Call::Deliver`] came to, which it has the shard take
-/// first, unless it did before.
+/// messages of a [`Call::Deliver`] came to ([`brought`]).
 async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
     let Some(claim) = claim(call) else {
         return Reply::Uncertified;
@@ -385,12 +387,10 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             progress.is_reached_at(standing.map(|standing| standing.stage()))
         };
         once(replica, &claim, shows).await
-    } else if let Call::Deliver(id, proof) = call {
-        let shows = |shown: &Certified| shown.claims_taken(*id);
-        match replica.certify(&claim).filter(shows) {
-            Some(taken) => Some(taken),
-            None if replica.carry(proof.clone()).await.is_err() => None,
-            None => once(replica, &claim, shows).await,
+    } else if let Call::Deliver(ids, proof) = call {
+        match brought(replica, &claim, (ids, proof)).await {
+            Ok(brought) => brought,
+            Err(Astray(held)) => return Reply::Misrouted(held),
         }
     } else {
         replica.certify(&claim)
@@ -402,6 +402,91 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             Some(Reply::Certified(bytes))
         })
         .unwrap_or(Reply::Uncertified)
+}
+
+/// The proof of `claim`, of what the messages `ids` came to, which
+/// `replica`'s shard takes on `proof` first, unless it took them all before.
+///
+/// It waits for those that came to something as the shard took them, and
+/// for no other: one whose handler runs across shards, or that the shard
+/// would not take yet, is not to hold up the rest. When none did, it waits for
+/// the first that does.
+///
+/// # Errors
+///
+/// When the shard holds the keys of none of them, so that whoever brings them
+/// looks for the one that does.
+async fn brought<H: Host>(
+    replica: &Replica<H>,
+    claim: &Claim,
+    (ids, proof): (&BTreeSet<MessageId>, &[u8]),
+) -> Result<Option<Certified>, Astray> {
+    let every = Awaited::Each(ids.clone());
+    let known = replica.certify(claim);
+    if let Some(known) = known.filter(|shown| every.is_among(|id| shown.claims_taken(id))) {
+        return Ok(Some(known));
+    }
+    let carried = replica.carry(proof.to_vec()).await;
+    let Some(awaited) = Awaited::of(ids, carried, replica.took(ids))? else {
+        return Ok(None);
+    };
+    let shows = |shown: &Certified| awaited.is_among(|id| shown.claims_taken(id));
+    Ok(once(replica, claim, shows).await)
+}
+
+/// The messages that a proof is to show what they came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Awaited {
+    /// Every one of these.
+    Each(BTreeSet<MessageId>),
+    /// One of these at least.
+    Any(BTreeSet<MessageId>),
+}
+
+impl Awaited {
+    /// Which of the messages `ids` to wait for, once bringing them
+    /// `carried` so and the shard `took` some of them: `None` when nothing is
+    /// to come of any.
+    ///
+    /// # Errors
+    ///
+    /// As [`brought`].
+    fn of(
+        ids: &BTreeSet<MessageId>,
+        carried: Result<(), Error>,
+        took: BTreeSet<MessageId>,
+    ) -> Result<Option<Self>, Astray> {
+        if took.is_empty() {
+            return match carried {
+                Ok(()) => Ok(Some(Self::Any(ids.clone()))),
+                Err(why) => Astray::of(why).map_or(Ok(None), Err),
+            };
+        }
+        Ok(Some(Self::Each(took)))
+    }
+
+    /// Whether they are among those that `came` to something.
+    fn is_among(&self, came: impl Fn(MessageId) -> bool) -> bool {
+        match self {
+            Self::Each(ids) => ids.iter().all(|id| came(*id)),
+            Self::Any(ids) => ids.iter().any(|id| came(*id)),
+        }
+    }
+}
+
+/// Messages were brought to this shard, which does not hold their keys.
+#[derive(Debug, PartialEq, Eq)]
+struct Astray(Shard);
+
+impl Astray {
+    /// What a shard that took nothing for `why` tells, if that is why.
+    fn of(why: Error) -> Option<Self> {
+        if let Error::Misrouted { shard } = why {
+            Some(Self(*shard))
+        } else {
+            None
+        }
+    }
 }
 
 /// The proof of `claim` once `replica`'s committee vouches for a state it
@@ -495,15 +580,68 @@ mod tests {
     use oleaph_bft::{Grounds, Order, Time};
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Command, Deadline, Outcome, Unsettled, Version, WriteBatch};
+    use oleaph_storage::{Command, Deadline, MessageId, Outcome, Unsettled, Version, WriteBatch};
 
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
-    use super::{Signer, patience, settled};
+    use super::{Astray, Awaited, Error, Signer, patience, settled};
     use crate::remote::{AsOf, Call, Reply, Status};
 
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32])
+    }
+
+    #[test]
+    fn a_message_is_astray_only_where_its_keys_are_not() {
+        let held = Shard::first();
+        let misrouted = Error::Misrouted {
+            shard: Box::new(held.clone()),
+        };
+        assert_eq!(Astray::of(misrouted), Some(Astray(held)));
+        assert_eq!(Astray::of(Error::Failed("no proof".into())), None);
+    }
+
+    fn messages(ids: &[u8]) -> BTreeSet<MessageId> {
+        ids.iter().map(|id| MessageId::new([*id; 20])).collect()
+    }
+
+    #[test]
+    fn a_member_waits_for_the_messages_its_shard_took_and_no_others() {
+        let ids = messages(&[1, 2, 3]);
+        let failed = || Err(Error::Failed("another brought them".into()));
+        let held = Shard::first();
+        let astray = || {
+            Err(Error::Misrouted {
+                shard: Box::new(held.clone()),
+            })
+        };
+        for carried in [Ok(()), failed(), astray()] {
+            let awaited = Awaited::of(&ids, carried, messages(&[1, 3]));
+            assert_eq!(awaited, Ok(Some(Awaited::Each(messages(&[1, 3])))));
+        }
+        let none = BTreeSet::new;
+        assert_eq!(
+            Awaited::of(&ids, Ok(()), none()),
+            Ok(Some(Awaited::Any(ids.clone()))),
+            "for the first that comes to something"
+        );
+        assert_eq!(Awaited::of(&ids, failed(), none()), Ok(None));
+        assert_eq!(Awaited::of(&ids, astray(), none()), Err(Astray(held)));
+    }
+
+    #[test]
+    fn a_proof_shows_each_message_awaited_or_any() {
+        let came = |ids: &[u8]| {
+            let came = messages(ids);
+            move |id| came.contains(&id)
+        };
+        let each = Awaited::Each(messages(&[1, 2]));
+        assert!(each.is_among(came(&[1, 2, 3])));
+        assert!(!each.is_among(came(&[1, 3])));
+        let any = Awaited::Any(messages(&[1, 2]));
+        assert!(any.is_among(came(&[2])));
+        assert!(!any.is_among(came(&[3])));
     }
 
     #[test]

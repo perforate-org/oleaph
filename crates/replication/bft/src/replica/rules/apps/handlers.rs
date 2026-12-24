@@ -31,15 +31,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::NodeId;
 use oleaph_shard::Shard;
 use oleaph_storage::{
     Call, Cause, Deadline, FieldedState, MessageId, OutcallId, Outcalled, Outcome, Version,
 };
 
-use super::answers::{self, Turn, whole};
+use super::Sitting;
+use super::answers::{Turn, whole};
 use super::letters::Incoming;
-use crate::committee::Committee;
 use crate::replica::certified::{call_content, read_sent};
 use crate::replica::pieces::{Handed, Piece};
 use crate::wire::{put_count, read_count};
@@ -68,15 +67,15 @@ impl Due {
         })
     }
 
-    /// How many of `committee` go before `member` with it.
-    fn place(self, member: NodeId, committee: &Committee) -> Option<usize> {
-        match self {
-            Self::Answer(id) => answers::place(id, member, committee),
+    /// How many go before the member `sitting` with it.
+    fn place(self, sitting: Sitting<'_>) -> Option<usize> {
+        sitting.place(match self {
+            Self::Answer(id) => id.parts().0.get(),
             Self::Message(id) => {
                 let first = id.bytes().first_chunk().copied().unwrap_or_default();
-                answers::place_from(u64::from_le_bytes(first), member, committee)
+                u64::from_le_bytes(first)
             }
-        }
+        })
     }
 }
 
@@ -193,7 +192,7 @@ struct Owed {
 /// The call that hands `outcalled` to the handler that awaits it in the
 /// outbox of `kv`, if one does.
 pub(super) fn handing(kv: &FieldedState, outcalled: &Outcalled) -> Option<Call> {
-    let (_, sent) = kv.outbox().find(|(id, _)| *id == outcalled.id())?;
+    let sent = kv.awaited(outcalled.id())?;
     Some(Call::answering(outcalled, sent.clone()))
 }
 
@@ -296,12 +295,12 @@ impl Handlers {
         owed.and_then(|owed| owed.word.call(kv)).as_ref() == Some(call)
     }
 
-    /// The handlers of apps of `kv` for `member` of `committee` to run at
+    /// The handlers of apps of `kv` for the member `sitting` to run at
     /// `now`.
     pub(super) fn turns(
         &self,
         (kv, now): (&FieldedState, Deadline),
-        (member, committee): (NodeId, &Committee),
+        sitting: Sitting<'_>,
     ) -> Vec<Handler> {
         // Whoever runs one that a part prepared too long ago is in the way of
         // resolves that part: so a message is never past trying.
@@ -310,7 +309,7 @@ impl Handlers {
             Word::Message(..) => true,
         });
         let turns = trying.filter_map(|(due, owed)| {
-            let turn = Turn::alone(due.place(member, committee)?);
+            let turn = Turn::alone(due.place(sitting)?);
             let call = owed.word.call(kv)?;
             Some(Handler {
                 due: *due,

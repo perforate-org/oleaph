@@ -655,8 +655,7 @@ fn told(state: &mut KvState, version: u64, decision: Decision) -> Vec<Published>
 /// place among them and the message it sends, if it does.
 fn awaited(state: &KvState) -> Vec<(OutcallId, Vec<u8>, Option<Delivery>)> {
     let sent = state.outbox().map(|(id, sent)| {
-        let message = sent.outcall().message();
-        let delivery = message.and_then(|message| Call::delivered(message)?.delivery());
+        let delivery = Call::delivered(sent).and_then(|call| call.delivery());
         (id, Call::handling(sent).home(), delivery)
     });
     sent.collect()
