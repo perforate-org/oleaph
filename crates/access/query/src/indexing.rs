@@ -30,9 +30,9 @@ const AT_A_TIME: u32 = 1024;
 /// How many transactions are under way at once.
 const AT_ONCE: usize = 8;
 
-/// How many vertices' entries are read and added in a go: as many as keep
-/// that many transactions under way.
-const IN_A_GO: usize = EACH * AT_ONCE;
+/// How many vertices' entries are read and added in a go: enough to keep
+/// [`AT_ONCE`] transactions of [`EACH`] under way.
+const IN_A_GO: usize = 4096;
 
 /// The indexes of a namespace, as they are made and dropped.
 #[derive(Debug)]

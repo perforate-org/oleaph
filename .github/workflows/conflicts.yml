@@ -1,0 +1,41 @@
+name: merge conflicts
+
+# Tells a pull request that it no longer merges. The organization's other
+# repositories call this workflow too.
+on:
+  # What merges into main is what makes the others conflict.
+  push:
+    branches: [main]
+  # A `pull_request` run does not start on a conflict, and this one does. It
+  # runs main's copy of the script and never checks out the pull request, so
+  # its token is out of the reach of what a fork proposes.
+  pull_request_target:
+    types: [opened, reopened, synchronize, enqueued]
+  workflow_call:
+  workflow_dispatch:
+
+# One at a time, so that no conflict is told twice. A run looks at every open
+# pull request, so those that waited behind it are one.
+concurrency:
+  group: merge-conflicts
+
+permissions: {}
+
+jobs:
+  tell:
+    name: tell pull requests of their conflicts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: perforate-org/oleaph
+          ref: main
+          sparse-checkout: .github
+          persist-credentials: false
+      - run: .github/conflicts.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

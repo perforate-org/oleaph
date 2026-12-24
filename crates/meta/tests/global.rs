@@ -38,6 +38,8 @@ mod conveying;
 mod fixture;
 #[path = "global/namespaces.rs"]
 mod namespaces;
+#[path = "global/tenants.rs"]
+mod tenants;
 
 /// The meta shard, which holds every key.
 fn meta_shard() -> Shard {
