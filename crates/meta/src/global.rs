@@ -58,6 +58,7 @@ mod region;
 mod registry;
 mod requirement;
 mod standby;
+mod tenants;
 
 pub use self::anchor::{Anchor, AnchorCertificate};
 pub use self::conveying::ConveyanceCertificate;
@@ -74,6 +75,7 @@ pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};
 pub use self::registry::{Listings, Refusal, Registry, Side, Standing};
 pub use self::requirement::{BadShare, Requirements, RequirementsCertificate, Share, Shortfall};
 pub use self::standby::Standby;
+pub use self::tenants::{Ask, Listed, Phase, Tenants, Unlistable};
 
 use oleaph_codec::{DecodeError, Reader};
 
