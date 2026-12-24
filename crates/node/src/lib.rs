@@ -1014,13 +1014,7 @@ fn bft(
     let dir = settings.dir().join("bft").join(shard.get().to_string());
     let chartered = parsed.chartered();
     let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
-    let first = parsed.first().committee().key(settings.id());
-    let founding = match founding::state(&parsed, path) {
-        // The members of the first committee hand the state to those of a
-        // later one.
-        Err(Unfounded::Missing(_)) if first.is_none() => None,
-        founding => founding?,
-    };
+    let founding = founding::state_of(&parsed, path, settings.id())?;
     let seat = Seat::new(parsed, settings.id(), secret).map_err(charter)?;
     let seat = seat.from(founding).trailing(trail);
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;

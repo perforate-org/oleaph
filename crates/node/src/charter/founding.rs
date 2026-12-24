@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use oleaph_bft::{ChunkHash, Ledger, Parted, Vouchers};
 use oleaph_charter::{Charter, Keeps};
+use oleaph_consensus::NodeId;
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::{Listings, Registry};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
@@ -62,6 +63,20 @@ pub fn state(charter: &Charter, path: &Path) -> Result<Option<Parted>, Unfounded
     }
     let renamed = parted.renamed(whole(charter), charter.terms());
     renamed.ok_or(Unfounded::Other(file)).map(Some)
+}
+
+/// The state `node` starts the shard of `charter` from, as [`state`] says.
+/// One of a later committee may be without the file: the members of the
+/// first hand it the state.
+///
+/// # Errors
+///
+/// As [`state`].
+pub fn state_of(charter: &Charter, path: &Path, node: NodeId) -> Result<Option<Parted>, Unfounded> {
+    match state(charter, path) {
+        Err(Unfounded::Missing(_)) if charter.first().committee().key(node).is_none() => Ok(None),
+        founding => founding,
+    }
 }
 
 /// Puts `parted` in the folder `to`, for a charter there to name: its hash,
@@ -140,10 +155,11 @@ pub(crate) fn named(ledger: Ledger, name: Option<&NamespaceName>) -> Ledger {
 mod tests {
     use oleaph_bft::ChunkHash;
     use oleaph_charter::Charter;
+    use oleaph_consensus::NodeId;
     use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
-    use super::{Unfounded, keep, ledger, state};
+    use super::{Unfounded, keep, ledger, state, state_of};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -185,6 +201,11 @@ mod tests {
         assert!(same.contains("an id of its own"), "{same}");
         let missing = why(&on(41, ChunkHash::of(b"other")));
         assert!(missing.contains("`oleaph rewind` writes it"), "{missing}");
+        let elsewhere = on(41, ChunkHash::of(b"other"));
+        let member = state_of(&elsewhere, &path, NodeId::new(1));
+        assert!(matches!(member, Err(Unfounded::Missing(_))), "{member:?}");
+        let later = state_of(&elsewhere, &path, NodeId::new(2)).unwrap();
+        assert_eq!(later, None, "the others hand it over");
         let folder = ChunkHash::of(b"folder");
         std::fs::create_dir_all(kept.with_file_name(format!("{folder}.restored"))).unwrap();
         let folder = state(&on(41, folder), &path);
