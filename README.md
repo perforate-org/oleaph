@@ -500,6 +500,7 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
   失敗してやり直すことがない。
 - 一意の重なり(`23505`)は、取引の中では `COMMIT` のときに分かる。
 - `CREATE TABLE` などの宣言は、取引の中ではできない。
+- `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
 - 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、日付と時刻、
   `interval` と、それらの配列。
 - まだ支えていないもの: 認証と TLS、`pg_catalog` と `information_schema`(`psql` の `\d` や ORM の
