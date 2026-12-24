@@ -1116,7 +1116,7 @@ fn an_app_on_a_bft_namespace_runs_across_the_shards_a_split_made() {
 /// The keys of the two apps lie on two shards, so the message goes from one
 /// to the other, and its reply back, each on the proof its shard gives.
 #[test]
-fn an_app_on_a_bft_namespace_sends_a_message_to_the_shard_a_split_made() {
+fn an_app_on_a_bft_namespace_hands_messages_and_answers_on_after_a_split() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let keeps = (dir.path(), client_dir.path());
     let (mut console, addr, [registry, file]) = registered_committee(keeps);
@@ -1143,6 +1143,19 @@ fn an_app_on_a_bft_namespace_sends_a_message_to_the_shard_a_split_made() {
     };
     told("shop", "cart");
     told("cart", "shop");
+    // A timer's handler that writes on both shards of an app runs across
+    // them, though only one knows that it fired.
+    let both = http(&addr, "POST", "/ledger/shop/ring?key=a&key=z&arg=1", "");
+    assert!(both.ends_with("\r\n\r\nset"), "{both}");
+    for key in ["a", "z"] {
+        let take = format!("/ledger/shop/take?key={key}");
+        let mut taken = String::new();
+        let took = console.rounds_within("send", 100, |_| {
+            taken = http(&addr, "POST", &take, "");
+            taken.ends_with("\r\n\r\nctx rang")
+        });
+        assert!(took, "{key}: {taken}");
+    }
     assert!(console.quit().is_empty(), "nothing more");
 }
 

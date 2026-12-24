@@ -67,8 +67,8 @@ impl Apps {
 
     /// What a shard split off this one's keeps for the same apps: their
     /// bodies, what messages came to, as it holds the keys of some, and what
-    /// the handlers that went with it are owed. The
-    /// members send the requests that went with it again.
+    /// the handlers that went with it are owed. The members send the
+    /// requests that went with it again.
     pub(crate) fn split_off(&self) -> Self {
         Self {
             bodies: self.bodies.split_off(),

@@ -98,6 +98,11 @@ fn handler(ledger: &Ledger) -> Handler {
 
 /// The first phase of `call`, which ran at `moment`, on each of the shards.
 fn parts(call: &Call, moment: u64) -> [Command; 2] {
+    parts_at(&primary(), call, moment)
+}
+
+/// The same, of a transaction decided at `primary`.
+fn parts_at(primary: &Primary, call: &Call, moment: u64) -> [Command; 2] {
     let made = (NamespaceId::DEFAULT, call.clone());
     let ran = (Digest::component(b"asks"), Deadline::new(moment));
     let mut read = Scout::default();
@@ -105,7 +110,7 @@ fn parts(call: &Call, moment: u64) -> [Command; 2] {
     let shards = [1, 2].map(|id| (side(HALF, id).keys().clone(), Version::new(1)));
     let claim = Claim::new(made, ran, read, shards.to_vec()).unwrap();
     [0, 1].map(|place| {
-        let ahead = Ahead::new((txn(), primary(), UNTIL), claim.clone(), place).unwrap();
+        let ahead = Ahead::new((txn(), primary.clone(), UNTIL), claim.clone(), place).unwrap();
         Command::Ahead(Box::new(ahead))
     })
 }
@@ -206,6 +211,11 @@ fn a_proof_of_another_shard_s_part_shows_nothing_of_the_first() {
     // No committee it believes certified it.
     let forged = vouched(&here, 2, here.prove_txn(txn()).unwrap());
     assert_eq!(tells(&mut there, 2, &second, &[forged], 2), unheard);
+    // Its part is decided elsewhere.
+    let aside = Primary::new(NamespaceId::DEFAULT, "app/shop/other");
+    let [_, stray] = parts_at(&aside, &call, 0);
+    let proof = standing(&here, 1);
+    assert_eq!(tells(&mut there, 2, &stray, &[proof], 3), unheard);
     // One that takes a coordinator's word knows of no answer.
     let mut trusting = sided(HALF, 2, Terms::first());
     let shown = standing(&here, 1);

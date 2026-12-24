@@ -107,8 +107,8 @@ impl Sending {
 
     /// Starts sending each request the apps of the BFT shards of
     /// `committees` await an answer to, carrying each message they sent to
-    /// another shard, and running each handler that lies on several, if it is this node's turn to and it is not
-    /// at it yet.
+    /// another shard, and running each handler that lies on several, if it
+    /// is this node's turn to and it is not at it yet.
     pub fn share(&mut self, committees: &Committees) {
         let now = Deadline::of(SystemTime::now());
         let work = committees.iter().flat_map(|(shard, replica)| {

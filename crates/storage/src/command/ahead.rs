@@ -411,20 +411,15 @@ impl Ahead {
     }
 
     /// The same, for a shard that was shown another part of the transaction
-    /// prepared with `outline`: it prepares its own with that outline, or
-    /// not at all.
+    /// prepared with `outline`, to be decided at `primary`: it prepares its
+    /// own with that outline, or not at all. `None` when this one is to be
+    /// decided elsewhere.
     #[must_use]
-    pub fn outlined(self, outline: OutlineDigest) -> Self {
-        Self {
+    pub fn beside(self, primary: &Primary, outline: OutlineDigest) -> Option<Self> {
+        (self.primary == *primary).then_some(Self {
             shown: Some(outline),
             ..self
-        }
-    }
-
-    /// Where it is decided.
-    #[must_use]
-    pub const fn primary(&self) -> &Primary {
-        &self.primary
+        })
     }
 
     /// The transaction.

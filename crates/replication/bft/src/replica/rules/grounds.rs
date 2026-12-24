@@ -177,8 +177,8 @@ pub enum Ungrounded {
 /// When it is of a handler that takes an answer another shard awaits, that
 /// one, which holds the handler's first key, alone knows the answer: `here`
 /// prepares a part only once `grounds` show that one's prepared, and only
-/// with the same outline. It asks so of any shard, also on terms that take
-/// a coordinator's word: its word is not enough for an app's answers.
+/// with the same outline. A shard whose terms take a coordinator's word
+/// prepares none: that word is not enough for an app's answers.
 ///
 /// # Errors
 ///
@@ -199,15 +199,15 @@ pub(crate) fn heard(
         return Err(Ungrounded::Unheard);
     };
     let shown = grounds.shown(ahead.id(), peers);
-    let outline = shown.iter().find_map(|(shard, standing)| {
-        let prepared = holds(shard, &first) && standing.primary() == ahead.primary();
-        match standing.stage() {
-            Stage::Prepared { outline, .. } if prepared => Some(outline),
-            Stage::Prepared { .. } | Stage::Decided { .. } | _ => None,
-        }
+    let prepared = shown.iter().find_map(|(shard, standing)| {
+        let outline = match standing.stage() {
+            Stage::Prepared { outline, .. } => outline,
+            Stage::Decided { .. } | _ => return None,
+        };
+        holds(shard, &first).then_some((standing.primary(), outline))
     });
-    let outline = outline.ok_or(Ungrounded::Unheard)?;
-    Ok(ahead.outlined(outline))
+    let beside = prepared.and_then(|(primary, outline)| ahead.beside(primary, outline));
+    beside.ok_or(Ungrounded::Unheard)
 }
 
 /// Whether `here`, a shard that holds `prepared` prepared, may take
