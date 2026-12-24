@@ -1,12 +1,11 @@
 /**
- * Queries and their results: a query goes as its text and a record of its
- * parameters, a result comes as its columns and its rows.
+ * The results of queries, which come as their columns and their rows.
  * `crates/access/driver/src/query.rs` is the other side.
  */
 
-import { type Reader, Writer } from "../frame.ts";
+import type { Reader } from "../frame.ts";
 import { row, type Row, type Shape } from "./column.ts";
-import { type QueryParameter, putRecord, type QueryValue, readValue } from "./value.ts";
+import { type QueryValue, readValue } from "./value.ts";
 
 /** What a query answers: rows, each an object of its columns by their names. */
 export class QueryResult {
@@ -29,11 +28,6 @@ export class QueryResult {
   as<const S extends Shape>(shape: S): Array<Row<S>> {
     return this.rows.map((values) => row(shape, values));
   }
-}
-
-/** Lays out the query `text` with `parameters`. */
-export function putQuery(text: string, parameters: { readonly [name: string]: QueryParameter }): Writer {
-  return putRecord(new Writer().text(text), parameters);
 }
 
 /** The result that `read` holds. */

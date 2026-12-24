@@ -4,5 +4,7 @@
  */
 
 export { Reader, Writer } from "./frame.ts";
-export { putQuery, readResult } from "./query/result.ts";
+export * as asks from "./query/ask.ts";
+export type { Ask } from "./query/ask.ts";
+export { readResult } from "./query/result.ts";
 export { putRecord, readValue } from "./query/value.ts";

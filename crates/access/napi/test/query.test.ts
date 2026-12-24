@@ -6,20 +6,15 @@ import {
   connect,
   Decimal,
   DecodeError,
-  EdgeLabel,
   type Graph,
   type Namespace,
   type NodeId,
-  NodeLabel,
   OleaphError,
   type QueryParameter,
   t,
   TemporalValue,
 } from "../ts/index.ts";
 import { Node } from "./node.ts";
-
-const PERSON = new NodeLabel(0);
-const FOLLOWS = new EdgeLabel(0);
 
 let node: Node;
 let cluster: Cluster;
@@ -41,9 +36,9 @@ const failing = (code: string) => (error: unknown) =>
 
 /** Two people, the first of whom follows the second. */
 async function two(graph: Graph): Promise<[NodeId, NodeId]> {
-  const alice = await graph.addNode({ labels: [PERSON] });
-  const bob = await graph.addNode({ labels: [PERSON], near: [alice] });
-  await graph.addEdge(alice, bob, FOLLOWS);
+  const alice = await graph.addNode({ labels: ["Person"] });
+  const bob = await graph.addNode({ labels: ["Person"], near: [alice] });
+  await graph.addEdge(alice, bob, "FOLLOWS", { since: 2020 });
   return [alice, bob];
 }
 
@@ -98,9 +93,6 @@ for (const kind of ["default", "ledger"]) {
     const here = await cluster.namespace(kind);
     const graph = here.graph;
     const [alice, bob] = await two(graph);
-    await graph.nameLabel(PERSON, "Person");
-    await graph.nameLabel(PERSON, "Person");
-    await graph.nameLabel(FOLLOWS, "FOLLOWS");
     const result = await here.gql(
       "MATCH (a:Person)-[e:FOLLOWS]->(b) WHERE element_id(a) = $id RETURN a, e, element_id(b) AS id",
       { id: alice },
@@ -108,7 +100,7 @@ for (const kind of ["default", "ledger"]) {
     const shape = { a: t.node, e: t.edge, id: t.nodeId };
     const person = (id: NodeId) => ({ id, labels: ["Person"], properties: {} });
     const [a, b] = [person(alice), person(bob)];
-    const e = { label: "FOLLOWS", from: alice, to: bob };
+    const e = { label: "FOLLOWS", from: alice, to: bob, properties: { since: 2020n } };
     assert.deepEqual(result.as(shape), [{ a, e, id: bob }]);
     const walks = await here.gql("MATCH q = (:Person)-[:FOLLOWS]->{1,3}(b) RETURN q");
     assert.deepEqual(walks.as({ q: t.path }), [{ q: { nodes: [a, b], edges: [e] } }]);
@@ -138,16 +130,6 @@ for (const kind of ["default", "ledger"]) {
     assert.deepEqual(await names(), []);
   });
 }
-
-test("a label has one name, and a name one label", async () => {
-  const graph = db.graph;
-  await graph.nameLabel(new NodeLabel(7), "City");
-  await assert.rejects(graph.nameLabel(new NodeLabel(7), "Town"), failing("already-exists"));
-  await assert.rejects(graph.nameLabel(new NodeLabel(8), "City"), failing("already-exists"));
-  await graph.nameLabel(new EdgeLabel(8), "City");
-  await assert.rejects(graph.nameLabel(new NodeLabel(9), ""), failing("invalid-argument"));
-  await assert.rejects(graph.nameLabel(new NodeLabel(40_000), "Far"), failing("invalid-argument"));
-});
 
 test("a query that cannot be answered says why", async () => {
   await assert.rejects(db.gql("MATCH"), failing("invalid-argument"));

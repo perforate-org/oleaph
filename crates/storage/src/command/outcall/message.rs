@@ -64,7 +64,7 @@ impl Message {
     /// How it is delivered, once a shard keeps it in its outbox, and its
     /// call's parts: the app, the procedure, the prefixes it declares and
     /// the arguments.
-    pub(crate) fn delivering(&self) -> Option<(Delivery, Handing)> {
+    pub(super) fn delivering(&self) -> Option<(Delivery, Handing)> {
         let parts = (
             self.app.clone(),
             self.procedure.to_vec(),

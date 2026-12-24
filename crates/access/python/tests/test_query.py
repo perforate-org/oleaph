@@ -9,23 +9,19 @@ import pytest
 from oleaph import (
     DecodeError,
     Edge,
-    EdgeLabel,
     NodeId,
-    NodeLabel,
     Path,
     QueryResult,
+    _ask,  # pyright: ignore[reportPrivateUsage]
     errors,
     temporal,
 )
 from oleaph import Node as GraphNode
 from oleaph._frame import Reader
 from oleaph._value import QueryParameter
-from oleaph.query import decode_result, encode_query
+from oleaph.query import decode_result
 
 from .node import Node, opened
-
-PERSON = NodeLabel(0)
-FOLLOWS = EdgeLabel(0)
 
 GIVEN: dict[str, QueryParameter] = {
     "nothing": None,
@@ -154,7 +150,7 @@ async def test_what_no_query_takes_is_not_sent(node: Node) -> None:
 
 
 def test_a_query_lies_as_its_text_then_a_record_of_its_parameters() -> None:
-    assert encode_query("", {}) == bytes([0, 0, 0, 0, 30, 0, 0, 0, 0])
+    assert _ask.gql("", {}) == bytes([0, 0, 0, 0, 0, 30, 0, 0, 0, 0])
 
 
 def test_narrow_numbers_are_read_by_their_width() -> None:
@@ -197,14 +193,9 @@ async def test_a_query_sees_nodes_edges_and_paths_by_their_names(
 ) -> None:
     async with opened(node, name) as db:
         graph = db.graph
-        person = NodeLabel(20)
-        knows = EdgeLabel(20)
-        alice = await graph.add_node(labels=[person])
-        bob = await graph.add_node(labels=[person], near=[alice])
-        await graph.add_edge(alice, bob, knows)
-        await graph.name_label(person, "Person")
-        await graph.name_label(person, "Person")
-        await graph.name_label(knows, "KNOWS")
+        alice = await graph.add_node(["Person"])
+        bob = await graph.add_node(["Person"], near=[alice])
+        await graph.add_edge(alice, bob, "KNOWS", {"since": 2020})
         result = await db.gql(
             """
             MATCH (a:Person)-[e:KNOWS]->(b) WHERE element_id(a) = $id
@@ -213,7 +204,7 @@ async def test_a_query_sees_nodes_edges_and_paths_by_their_names(
             id=alice,
         )
         a, b = (GraphNode(id, ["Person"], {}) for id in (alice, bob))
-        e = Edge("KNOWS", from_=alice, to=bob)
+        e = Edge("KNOWS", from_=alice, to=bob, properties={"since": 2020})
         assert result.into(Followed) == [Followed(a, e, bob)]
         walks = await db.gql("MATCH q = (:Person)-[:KNOWS]->{1,3}(b) RETURN q")
         assert walks.into(Walk) == [Walk(Path([a, b], [e]))]
@@ -251,21 +242,6 @@ async def test_a_query_changes_the_graph_all_of_it_or_not_at_all(
         assert await names() == ["R2", "R3"]
         await db.gql("MATCH (r:Robot) DETACH DELETE r")
         assert await names() == []
-
-
-async def test_a_label_has_one_name_and_a_name_one_label(node: Node) -> None:
-    async with opened(node) as db:
-        graph = db.graph
-        await graph.name_label(NodeLabel(7), "City")
-        with pytest.raises(errors.AlreadyExistsError):
-            await graph.name_label(NodeLabel(7), "Town")
-        with pytest.raises(errors.AlreadyExistsError):
-            await graph.name_label(NodeLabel(8), "City")
-        await graph.name_label(EdgeLabel(8), "City")
-        with pytest.raises(errors.InvalidArgumentError):
-            await graph.name_label(NodeLabel(9), "")
-        with pytest.raises(errors.InvalidArgumentError):
-            await graph.name_label(NodeLabel(40_000), "Far")
 
 
 async def test_a_query_that_cannot_be_answered_says_why(node: Node) -> None:

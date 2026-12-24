@@ -428,6 +428,11 @@ impl Procedures {
         self.outbox.iter().map(|(id, sent)| (*id, sent))
     }
 
+    /// The outcall `id`, if it awaits an answer.
+    pub(crate) fn awaited(&self, id: OutcallId) -> Option<&Sent> {
+        self.outbox.get(&id)
+    }
+
     /// What the half of a split from `at` on keeps: every body and app,
     /// the outcalls whose handlers' first keys lie there, which this half
     /// then no longer awaits, and the bytes `held` its keys hold, which

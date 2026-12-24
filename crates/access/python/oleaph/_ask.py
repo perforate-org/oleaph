@@ -1,0 +1,154 @@
+"""What may be asked of a namespace's graph, each as the frame that asks it.
+
+``crates/access/gql/src/query/statement/frame.rs`` is the other side.
+"""
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import Literal
+
+from ._frame import BYTE, NODE, UNSIGNED, sized
+from ._value import QueryParameter, encode_record
+from .nodes import NodeId
+
+type Direction = Literal["out", "in", "both"]
+"""Which way edges are taken from a node: along them, against them, or both."""
+
+type Properties = Mapping[str, QueryParameter]
+"""Values by the names of properties."""
+
+_WAYS: dict[Direction, int] = {"out": 0, "in": 1, "both": 2}
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """One step of :meth:`Graph.traverse`: the edges it takes from each node.
+
+    They are those of any label unless ``label`` is one.
+    """
+
+    label: str | None = None
+    direction: Direction = "out"
+
+
+class _Tag(IntEnum):
+    GQL = 0
+    ADD_NODE = 1
+    REMOVE_NODE = 2
+    ADD_EDGE = 3
+    REMOVE_EDGES = 4
+    SET_PROPERTIES = 5
+    ADD_LABELS = 6
+    REMOVE_LABELS = 7
+    NODES = 8
+    NEIGHBORS = 9
+    EDGES = 10
+    DEGREES = 11
+    LINKED = 12
+    FOLLOW = 13
+
+
+def _asking(tag: _Tag, *parts: bytes) -> bytes:
+    return BYTE.pack(tag) + b"".join(parts)
+
+
+def _many(each: Iterable[bytes]) -> bytes:
+    """``each``, after how many there are."""
+    parts = [*each]
+    return UNSIGNED.pack(len(parts)) + b"".join(parts)
+
+
+def _name(name: str) -> bytes:
+    return sized(name.encode())
+
+
+def _names(names: Iterable[str]) -> bytes:
+    if isinstance(names, str):
+        raise TypeError(f"labels are a list, as [{names!r}]")
+    return _many(_name(name) for name in names)
+
+
+def _nodes(ids: Iterable[NodeId]) -> bytes:
+    return _many(NODE.pack(id) for id in ids)
+
+
+def _hop(step: Step) -> bytes:
+    way = _WAYS.get(step.direction)
+    if way is None:
+        raise ValueError(f'{step.direction!r} is no direction: "out", "in" or "both"')
+    return BYTE.pack(way) + _names([] if step.label is None else [step.label])
+
+
+def gql(text: str, parameters: Properties) -> bytes:
+    """The query ``text``, whose parameters are ``parameters``."""
+    return _asking(_Tag.GQL, _name(text), encode_record(parameters))
+
+
+def add_node(
+    labels: Iterable[str], properties: Properties, near: Iterable[NodeId]
+) -> bytes:
+    """Adds a node: its ``id``."""
+    given = encode_record(properties)
+    return _asking(_Tag.ADD_NODE, _names(labels), _nodes(near), given)
+
+
+def remove_node(id: NodeId) -> bytes:
+    """Removes a node: how many are ``removed``."""
+    return _asking(_Tag.REMOVE_NODE, NODE.pack(id))
+
+
+def add_edge(from_: NodeId, to: NodeId, label: str, properties: Properties) -> bytes:
+    """Adds an edge."""
+    ends = NODE.pack(from_) + NODE.pack(to)
+    return _asking(_Tag.ADD_EDGE, ends, _name(label), encode_record(properties))
+
+
+def remove_edges(from_: NodeId, to: NodeId, label: str) -> bytes:
+    """Removes edges: how many are ``removed``."""
+    return _asking(_Tag.REMOVE_EDGES, NODE.pack(from_), NODE.pack(to), _name(label))
+
+
+def set_properties(id: NodeId, properties: Properties) -> bytes:
+    """Sets properties of a node, or takes them away."""
+    return _asking(_Tag.SET_PROPERTIES, NODE.pack(id), encode_record(properties))
+
+
+def add_labels(id: NodeId, labels: Iterable[str]) -> bytes:
+    """Gives a node labels."""
+    return _asking(_Tag.ADD_LABELS, NODE.pack(id), _names(labels))
+
+
+def remove_labels(id: NodeId, labels: Iterable[str]) -> bytes:
+    """Takes labels away from a node."""
+    return _asking(_Tag.REMOVE_LABELS, NODE.pack(id), _names(labels))
+
+
+def nodes(ids: Iterable[NodeId]) -> bytes:
+    """Reads nodes: each ``node`` that is there."""
+    return _asking(_Tag.NODES, _nodes(ids))
+
+
+def neighbors(id: NodeId, step: Step) -> bytes:
+    """Takes a step from a node: the ``neighbor`` at the end of each edge."""
+    return _asking(_Tag.NEIGHBORS, _nodes([id]), _hop(step))
+
+
+def edges(id: NodeId, step: Step) -> bytes:
+    """Takes a step from a node: each ``edge``."""
+    return _asking(_Tag.EDGES, _nodes([id]), _hop(step))
+
+
+def degree(id: NodeId, step: Step) -> bytes:
+    """Takes a step from a node: the ``degree``, no row where it is none."""
+    return _asking(_Tag.DEGREES, _nodes([id]), _hop(step))
+
+
+def linked(from_: NodeId, to: NodeId, label: str) -> bytes:
+    """Looks for an edge: a row where there is one."""
+    return _asking(_Tag.LINKED, NODE.pack(from_), NODE.pack(to), _name(label))
+
+
+def follow(starts: Iterable[NodeId], steps: Iterable[Step]) -> bytes:
+    """Takes steps, one after another: each node ``reached``, once."""
+    return _asking(_Tag.FOLLOW, _nodes(starts), _many(_hop(step) for step in steps))
