@@ -231,6 +231,14 @@ fn a_hono_app_sets_a_timer_whose_firing_its_procedure_takes() {
     assert_eq!(get(&mut state, 4, "/count"), (200, "10".to_owned()));
 }
 
+#[test]
+fn a_range_reads_the_first_entries_from_either_end() {
+    let mut state = installed();
+    let mut list = |version, path| visit(&mut state, (version, 1_000), (Method::Post, path, ""));
+    assert_eq!(list(2, "/list"), (200, "ann bob".to_owned()));
+    assert_eq!(list(3, "/list?reverse"), (200, "cat bob".to_owned()));
+}
+
 /// What firing the timer `(set, index)` at `moment` replies, applied at `version`.
 fn fire(
     state: &mut KvState,

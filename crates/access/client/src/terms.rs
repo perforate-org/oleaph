@@ -12,8 +12,8 @@ use crate::remote::{Call, Status};
 pub(crate) fn claim(call: &Call) -> Option<Claim> {
     Some(match call {
         Call::Begin => Claim::State,
-        Call::Get { key, at } => Claim::KeysAt(one(key)?, *at),
-        Call::Scan { span, at } => Claim::KeysAt(span.clone(), *at),
+        Call::Get { key, at } => Claim::KeysAt(one(key)?.into(), *at),
+        Call::Scan { window, at } => Claim::KeysAt(window.clone(), *at),
         Call::Status { ingress, expiry } => {
             Claim::Receipt(IngressId::new(*ingress), Time::new(*expiry))
         }
@@ -122,10 +122,12 @@ mod tests {
         Claim, Disallowed, ImportId, IngressId, Lookup, Receipt, Settled, Time, Ungrounded,
         Unimported,
     };
+    use oleaph_codec::Order;
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
     use oleaph_storage::{
-        Command, End, MessageId, Outcome, PartDigest, Span, TxnId, Version, WriteBatch,
+        Command, End, Limit, MessageId, Outcome, PartDigest, Span, TxnId, Version, Window,
+        WriteBatch,
     };
 
     use super::{claim, one, status, told};
@@ -142,16 +144,17 @@ mod tests {
         let key = b"a".to_vec();
         assert_eq!(
             claim(&Call::Get { at, key }),
-            Some(Claim::KeysAt(one(b"a").unwrap(), at)),
+            Some(Claim::KeysAt(one(b"a").unwrap().into(), at)),
             "get"
         );
         let span = Span::new("b", End::Unbounded).unwrap();
+        let window = Window::new(span, Order::Descending, Limit::entries(3));
         assert_eq!(
             claim(&Call::Scan {
                 at,
-                span: span.clone()
+                window: window.clone()
             }),
-            Some(Claim::KeysAt(span, at)),
+            Some(Claim::KeysAt(window, at)),
             "scan"
         );
         let ingress = [7; 32];

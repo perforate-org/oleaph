@@ -52,7 +52,8 @@ use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
     Abort, AppName, Command, Digest, End, Face, Fate, KeyValue, Lock, MAX_PARTS, MessageId,
-    Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
+    Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, Window,
+    WriteBatch,
 };
 
 mod answering;
@@ -77,8 +78,8 @@ pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
 pub use self::places::{
-    Ask, Indexed, Indexing, Known, MOST_RANKED, Order, Place, Ranked, Ranking, Slice, Sliced,
-    Slicing, Sorted, Standing,
+    Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
+    Sorted, Standing,
 };
 pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
@@ -260,14 +261,14 @@ pub enum Call {
     /// may each have applied another version, so a client reads such a
     /// shard with the other two.
     Latest(Vec<Vec<u8>>),
-    /// The entries in a span as of the newest version the replica
-    /// applied, in key order: [`Call::Scan`] at the version
+    /// The entries a window asks for as of the newest version the replica
+    /// applied, in its order: [`Call::Scan`] at the version
     /// [`Call::Begin`] gives, in one round, as [`Call::Latest`] reads
     /// keys. A [`Reply::Entries`]. A crash fault tolerant shard's leader
     /// answers it.
-    LatestRange(Span),
+    LatestRange(Window),
     /// A read of a sorted set as of the newest version the replica
-    /// applied, as [`Call::LatestRange`] reads a span. A
+    /// applied, as [`Call::LatestRange`] reads a window. A
     /// [`Reply::Ranked`]. A crash fault tolerant shard's leader answers it.
     LatestRanking(Ranking),
     /// A read of a list as of the newest version the replica applied, as
@@ -275,7 +276,7 @@ pub enum Call {
     /// A crash fault tolerant shard's leader answers it.
     LatestIndexing(Indexing),
     /// A read of the keys of a span by their places as of the newest
-    /// version the replica applied, as [`Call::LatestRange`] reads all of
+    /// version the replica applied, as [`Call::LatestRange`] reads
     /// them. A [`Reply::Slice`]. A crash fault tolerant shard's leader
     /// answers it.
     LatestSlice(Span, Slicing),
@@ -311,12 +312,12 @@ pub enum Call {
         /// How long the leader waits, at most.
         within: Duration,
     },
-    /// The entries in a span at a version, in key order.
+    /// The entries a window asks for at a version, in its order.
     Scan {
         /// The version to read.
         at: Version,
-        /// The keys to read.
-        span: Span,
+        /// The entries to read.
+        window: Window,
     },
     /// Replicate and apply a command.
     Propose(Command),
@@ -734,9 +735,8 @@ impl Call {
             Self::Latest(keys) | Self::Await { keys, .. } => {
                 oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice))
             }
-            Self::LatestRange(span) | Self::LatestSlice(span, _) | Self::Scan { span, .. } => {
-                spanned(span)
-            }
+            Self::LatestRange(window) | Self::Scan { window, .. } => spanned(window.span()),
+            Self::LatestSlice(span, _) => spanned(span),
             Self::LatestRanking(ranking) => oleaph_storage::Reach::of([ranking.key()]),
             Self::LatestIndexing(indexing) => oleaph_storage::Reach::of([indexing.key()]),
             // A graph's partitions are not keys.
@@ -801,7 +801,10 @@ impl Call {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
             }
-            Self::LatestRange(span) => put_span(out, LATEST_RANGE, span)?,
+            Self::LatestRange(window) => {
+                out.push(LATEST_RANGE);
+                window.encode(out)?;
+            }
             Self::LatestRanking(ranking) => put_body(out, LATEST_RANKING, ranking)?,
             Self::LatestSlice(span, slicing) => {
                 put_span(out, LATEST_SLICE, span)?;
@@ -823,7 +826,11 @@ impl Call {
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
             Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
-            Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
+            Self::Scan { at, window } => {
+                out.push(SCAN);
+                out.extend_from_slice(&at.get().to_le_bytes());
+                window.encode(out)?;
+            }
             Self::Propose(command) => {
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
                 put_tagged(out, PROPOSE, encoded.payload())?;
@@ -939,7 +946,7 @@ impl Call {
                 keys: read_keys(reader)?,
                 within: Duration::from_millis(reader.read()?),
             }),
-            LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
+            LATEST_RANGE => Ok(Self::LatestRange(Window::decode(reader)?)),
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_SLICE => read_latest_slice(reader),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
@@ -960,7 +967,7 @@ impl Call {
             CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
-                span: Span::decode(reader)?,
+                window: Window::decode(reader)?,
             }),
             PROPOSE => Ok(Self::Propose(Command::decode(reader.bytes()?)?)),
             SUBMIT => Ok(Self::Submit(reader.bytes()?.to_vec())),

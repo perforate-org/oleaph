@@ -10,7 +10,7 @@ from .client import Cluster, Namespace, client_key, connect
 from .errors import DecodeError, OleaphError
 from .graph import Graph, Snapshot
 from .labels import Direction, EdgeLabel, NodeLabel, Property, Step
-from .maps import Bounds, Map
+from .maps import Bounds, Map, RangeOptions
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult
 
@@ -32,6 +32,7 @@ __all__ = [
     "Path",
     "Property",
     "QueryResult",
+    "RangeOptions",
     "Snapshot",
     "Step",
     "client_key",

@@ -202,6 +202,11 @@ impl Branch {
         })
     }
 
+    /// How many children it has: one for each cell, and the last.
+    pub(crate) const fn children(&self) -> usize {
+        self.cells.len().saturating_add(1)
+    }
+
     /// The child at `index`: a cell's, or the last one past them.
     pub(crate) fn child(&self, index: usize) -> Option<PageId> {
         self.cells.get(index).map_or_else(
