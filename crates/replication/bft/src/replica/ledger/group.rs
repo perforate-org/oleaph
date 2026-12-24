@@ -41,11 +41,6 @@ impl Group {
         self.ids.contains(&id)
     }
 
-    /// Whether no command waits.
-    pub(super) const fn is_empty(&self) -> bool {
-        self.commands.is_empty()
-    }
-
     /// Takes out the commands that wait, to apply.
     pub(super) fn take(&mut self) -> Vec<(Version, Command)> {
         self.commands.split_off(0)
@@ -98,5 +93,33 @@ impl Becomes {
 impl From<Settled> for Becomes {
     fn from(settled: Settled) -> Self {
         Self::Known(settled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_crypto::Principal;
+    use oleaph_shard::Applied;
+    use oleaph_storage::{Command, Outcome, Version};
+
+    use super::Group;
+    use crate::fixture::caller;
+    use crate::order::{Ingress, Nonce};
+    use crate::view::Time;
+
+    #[test]
+    fn a_group_holds_an_ingress_until_its_command_applied() {
+        let id = |nonce| {
+            let sender = Principal::of(&caller().verifying_key());
+            Ingress::new(Time::new(9), Nonce::new([nonce; 16]), sender, Vec::new()).id()
+        };
+        let mut group = Group::default();
+        let version = Version::new(1);
+        group.add((id(1), Time::new(9)), (version, Command::Tick));
+        assert_eq!([1, 2].map(|nonce| group.holds(id(nonce))), [true, false]);
+        assert_eq!(group.take(), [(version, Command::Tick)]);
+        let kept = group.keep(vec![Applied::Data(Outcome::Committed(version))]);
+        assert_eq!(kept.len(), 1);
+        assert!(!group.holds(id(1)));
     }
 }

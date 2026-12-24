@@ -323,5 +323,23 @@ mod tests {
         let pairs = (0..64).flat_map(|first| (0..64).map(move |then| [first, then]));
         let hashes: BTreeSet<u64> = pairs.map(hash).collect();
         assert_eq!(hashes.len(), 4096);
+        let mut bytes = Spread::default();
+        bytes.write(&[7, 9]);
+        assert_eq!(bytes.finish(), hash([7, 9]), "one by one");
+    }
+
+    #[test]
+    fn the_first_and_the_last_bits_of_hashes_are_as_many_of_each() {
+        for (step, shift) in [(1, 0), (1, 57), (128, 0), (128, 57)] {
+            let mut of_bits = [0_u32; 128];
+            for place in 0..1024 {
+                let mut spread = Spread::default();
+                spread.write_u32(place * step);
+                let bits = (spread.finish() >> shift) & 127;
+                of_bits[usize::try_from(bits).unwrap()] += 1;
+            }
+            // Eight each, were they alike.
+            assert!(of_bits.iter().all(|many| *many < 24), "{of_bits:?}");
+        }
     }
 }

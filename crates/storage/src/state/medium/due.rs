@@ -304,6 +304,19 @@ mod tests {
     }
 
     #[test]
+    fn no_fewer_than_enough_keys_are_taken() {
+        let kept = NonZeroU64::new(4096).unwrap();
+        let forgetting = Forgetting::new(Version::new(10_000), kept);
+        let mut due = Due::none();
+        due.add(b"a".to_vec(), Some(Version::new(3)));
+        due.add(b"b".to_vec(), Some(Version::new(5)));
+        due.add(b"later".to_vec(), Some(Version::new(10_000)));
+        assert!(due.take(forgetting, 3).is_empty(), "too few");
+        assert_eq!(due.take(forgetting, 2), [b"a", b"b"]);
+        assert!(due.take(forgetting, 1).is_empty(), "taken");
+    }
+
+    #[test]
     fn a_key_is_visited_an_eighth_of_the_retention_late() {
         let kept = NonZeroU64::new(4096).unwrap();
         let forgetting = Forgetting::new(Version::new(10_000), kept);

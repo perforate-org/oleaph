@@ -111,7 +111,7 @@ impl<M: Lanes> KvStateOn<M> {
                 outcomes.append(&mut self.apply_in_lanes(moment, some, lanes, notes)?);
             } else {
                 // With the one that is to apply alone, if there is one.
-                let some = left.by_ref().take(apart.saturating_add(1));
+                let some = left.by_ref().take(apart.saturating_add(1)).collect();
                 outcomes.append(&mut self.apply_in_turn(moment, some, notes)?);
             }
         }
@@ -122,10 +122,10 @@ impl<M: Lanes> KvStateOn<M> {
     fn apply_in_turn<N: Notes>(
         &mut self,
         moment: Deadline,
-        commands: impl Iterator<Item = (Version, Command)>,
+        commands: Vec<(Version, Command)>,
         notes: &mut N,
     ) -> Result<Vec<Outcome>, M::Error> {
-        let outcomes = commands.map(|(version, command)| {
+        let outcomes = commands.into_iter().map(|(version, command)| {
             self.apply_owing((version, moment), command, |change| notes.note(change))
         });
         outcomes.collect()
@@ -287,20 +287,21 @@ impl<M: Lanes> KvStateOn<M> {
     fn unite<N: Notes>(&mut self, ran: Vec<Ran<M, N>>, notes: &mut N) -> Vec<(usize, Outcome)> {
         let mut outcomes = Vec::new();
         let mut keys = Vec::with_capacity(ran.len());
-        let mut last = self.version;
+        let mut made = None;
         for mut lane in ran {
             keys.push(lane.keys);
             self.due.join(lane.due);
             outcomes.append(&mut lane.outcomes);
             notes.join(lane.notes);
-            last = lane.made.map_or(last, |made| made.max(last));
+            made = made.max(lane.made);
         }
         self.keys.unite(keys);
-        if last > self.version {
-            self.version = last;
+        if let Some(made) = made {
+            // Those that waited may all be before what a lane made.
+            self.version = self.version.max(made);
             let horizon = self.forgetting().horizon();
             let forgot = |marked| notes.note(Noted::Moment(marked));
-            let _same = self.clock.mark(last, horizon, forgot);
+            let _same = self.clock.mark(self.version, horizon, forgot);
         }
         outcomes
     }
@@ -318,8 +319,7 @@ impl<'c> Waiting<'c> {
             self.points.range::<[u8], _>(bounds).next().is_some()
                 || self.spans.iter().any(|other| other.overlaps(span))
         };
-        !(self.points.is_empty() && self.spans.is_empty())
-            && (points(command).any(is_named) || spans.iter().any(holds_named))
+        points(command).any(is_named) || spans.iter().any(holds_named)
     }
 
     /// Has `command`, which names `spans`, wait too.
@@ -436,5 +436,100 @@ impl<'c> OfKeys<'c> {
                 members.filter_map(|members| of(&members.range())).collect()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Bound::{self, Excluded, Included, Unbounded};
+
+    use super::{Place, apart, cuts, lane_for, places, sampled};
+    use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
+    use crate::command::{Command, OfKeys};
+    use crate::version::Version;
+
+    fn put(keys: &[&str]) -> Command {
+        let none = WriteBatch::new();
+        Command::Kv(keys.iter().fold(none, |batch, key| batch.put(*key, "1")))
+    }
+
+    /// One that reads what lies between `start` and `end`.
+    fn scan(start: Bound<&[u8]>, end: Bound<&[u8]>) -> Command {
+        let reads = ReadSet::new(Default::default(), vec![KeyRange::new(start, end)]);
+        Command::Txn(Transaction::new(Version::ZERO, reads, WriteBatch::new()))
+    }
+
+    fn parted() -> [Vec<u8>; 2] {
+        [b"h".to_vec(), b"p".to_vec()]
+    }
+
+    #[test]
+    fn a_command_is_of_the_lane_that_holds_all_it_names() {
+        let lane = |command: Command| {
+            let spans = command.of_keys().map_or_else(Vec::new, OfKeys::spans);
+            lane_for(&command, &spans, &parted())
+        };
+        assert_eq!(lane(put(&[])), Some(0));
+        assert_eq!(lane(put(&["a", "g"])), Some(0));
+        assert_eq!(lane(put(&["h"])), Some(1));
+        assert_eq!(lane(put(&["z"])), Some(2));
+        assert_eq!(lane(put(&["a", "h"])), None);
+        assert_eq!(lane(scan(Included(b"a"), Excluded(b"h"))), Some(0));
+        assert_eq!(lane(scan(Included(b"a"), Included(b"h"))), None);
+        assert_eq!(lane(scan(Included(b"h"), Excluded(b"p"))), Some(1));
+        assert_eq!(lane(scan(Included(b"h"), Unbounded)), None);
+        assert_eq!(lane(scan(Included(b"p"), Unbounded)), Some(2));
+    }
+
+    #[test]
+    fn what_names_a_key_of_one_that_waits_waits() {
+        let commands = [
+            put(&["b"]),
+            put(&["a", "z"]),
+            put(&["a"]),
+            put(&["b"]),
+            scan(Included(b"x"), Unbounded),
+            put(&["y"]),
+            scan(Included(b"q"), Excluded(b"x")),
+        ];
+        let commands = commands.map(|command| (Version::ZERO, command));
+        let (lane, after) = (Place::Lane, Place::After);
+        assert_eq!(
+            places(&commands, &parted()),
+            [lane(0), after, after, lane(0), after, after, lane(2)]
+        );
+    }
+
+    #[test]
+    fn what_an_app_is_charged_for_is_not_apart() {
+        let is_apart = |command: Command| apart(&command).is_some();
+        assert!(is_apart(put(&["a"])));
+        assert!(!is_apart(put(&["a", "app/shop/a"])));
+        assert!(!is_apart(put(&["objects/a"])));
+        assert!(!is_apart(scan(Included(b"n"), Excluded(b"p"))));
+        assert!(!is_apart(scan(
+            Included(b"objects/a"),
+            Included(b"objects/b")
+        )));
+        assert!(!is_apart(scan(Included(b"a"), Excluded(b"b"))));
+        assert!(is_apart(scan(Included(b"x"), Unbounded)));
+        assert!(!is_apart(scan(Unbounded, Unbounded)));
+        assert!(!is_apart(scan(
+            Included(b"app/shop/"),
+            Included(b"app/shop/b")
+        )));
+    }
+
+    #[test]
+    fn lanes_part_where_as_many_keys_lie_in_each() {
+        let keys: Vec<[u8; 1]> = (0..100_u8).rev().map(|key| [key]).collect();
+        let of = |lanes| cuts(keys.iter().map(<[u8; 1]>::as_slice), lanes);
+        assert_eq!(of(4), [[25], [50], [75]]);
+        assert!(of(1).is_empty());
+        let same = [b"a".as_slice(), b"a", b"a", b"b"];
+        assert_eq!(cuts(same.into_iter(), 4), [b"b"], "none before the first");
+        assert_eq!(sampled(&keys, 2).count(), 100, "each of a few");
+        let many = [0; 1000];
+        assert_eq!(sampled(&many, 2).count(), 143, "one in seven of many");
     }
 }

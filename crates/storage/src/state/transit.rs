@@ -715,6 +715,21 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_reads_as_far_back_as_the_state() {
+        let floor = Version::new(4);
+        let transit = Transit {
+            litter: Spans::from(span("a", "f")),
+            floor,
+            ..Transit::EMPTY
+        };
+        let of_lane = Transit {
+            floor,
+            ..Transit::EMPTY
+        };
+        assert_eq!(transit.aside(), of_lane);
+    }
+
+    #[test]
     fn a_span_is_clear_only_with_no_key() {
         let state = state(&[("b", "1")]);
         let kept = Kept::new(&state.keys, Version::new(1));

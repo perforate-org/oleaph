@@ -1617,9 +1617,6 @@ impl Ledger {
     ///
     /// As [`Ledger::advance`].
     fn write_gathered(&mut self) -> Result<(), Fault> {
-        if self.group.is_empty() {
-            return Ok(());
-        }
         let commands = self.group.take();
         let now = moment(self.receipts.now());
         let applied = self

@@ -327,7 +327,7 @@ impl<V: Pack> CowMap<V> {
     pub(super) fn join(&mut self, right: Self) {
         if self.len == 0 {
             *self = right;
-        } else if right.len > 0 {
+        } else {
             let len = self.len.saturating_add(right.len);
             let left = mem::replace(&mut self.root, empty());
             let depths = (left.depth(), right.root.depth());

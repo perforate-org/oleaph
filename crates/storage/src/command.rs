@@ -450,6 +450,15 @@ mod tests {
     use oleaph_codec::DecodeError;
 
     #[test]
+    fn a_command_of_keys_changes_nothing_else() {
+        assert!(Command::Kv(WriteBatch::new()).is_of_keys());
+        assert!(Command::Script(Script::new()).is_of_keys());
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let decide = Decide::new(TxnId::new(1), primary, Deadline::new(1), Decision::Abort);
+        assert!(!Command::Decide(decide).is_of_keys());
+    }
+
+    #[test]
     fn only_a_command_that_finds_itself_taken_is_repeated() {
         assert!(Command::Tick.is_repeatable());
         assert!(!Command::Kv(WriteBatch::new()).is_repeatable(), "a write");

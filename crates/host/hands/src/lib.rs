@@ -48,9 +48,8 @@ pub fn split<T: Send, R: Send, E: Send>(
     hands: NonZeroUsize,
     run: impl Fn(T) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
-    let others = hands.get().min(tasks.len()).saturating_sub(1);
-    let pool = OTHERS.as_ref().filter(|_| others > 0);
-    let Some(pool) = pool else {
+    let others = NonZeroUsize::new(hands.get().min(tasks.len()).saturating_sub(1));
+    let Some((others, pool)) = others.zip(OTHERS.as_ref()) else {
         return tasks.into_iter().map(run).collect();
     };
     let done = Mutex::new(Vec::with_capacity(tasks.len()));
@@ -63,7 +62,7 @@ pub fn split<T: Send, R: Send, E: Send>(
         }
     };
     pool.in_place_scope(|scope| {
-        for _ in 0..others {
+        for _ in 0..others.get() {
             scope.spawn(|_| work());
         }
         work();
@@ -81,7 +80,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
-    use std::sync::Barrier;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
 
     use super::{most, split};
 
@@ -113,18 +113,21 @@ mod tests {
 
     #[test]
     fn two_threads_run_at_once() {
-        // Each waits for the other: one after another, neither would end.
-        let both = Barrier::new(2);
-        let met = split(vec![(), ()], hands(2), |()| {
-            let _leader = both.wait();
-            Ok::<_, ()>(())
+        // Each waits for word of the other: one after another, the first would
+        // wait for nothing.
+        let long = Duration::from_secs(10);
+        let ((to_one, by_one), (to_other, by_other)) = (channel(), channel());
+        let ends = vec![(to_one, by_other), (to_other, by_one)];
+        let met = split(ends, hands(2), |(other, own)| {
+            other.send(()).map_err(|_gone| ())?;
+            own.recv_timeout(long).map_err(|_none| ())
         });
         assert_eq!(met, Ok(vec![(), ()]));
     }
 
     #[test]
     fn no_more_threads_than_cores_are_asked_for() {
-        assert!(most() <= std::thread::available_parallelism().unwrap());
-        assert!(most() <= hands(4));
+        let cores = std::thread::available_parallelism().unwrap();
+        assert_eq!(most(), cores.min(hands(4)));
     }
 }

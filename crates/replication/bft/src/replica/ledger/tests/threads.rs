@@ -12,6 +12,7 @@ use oleaph_storage::{
 };
 use proptest::prelude::*;
 
+use super::super::{Becomes, Grounds};
 use super::filed::FILES;
 use crate::fixture::{Tick, caller, client, shard, vouchers};
 use crate::order::{Ingress, Nonce, Order, SignedBatch};
@@ -129,6 +130,22 @@ fn ledger(kept: u64) -> Ledger {
     let writer = Principal::of(&caller().verifying_key());
     Ledger::new(ShardState::new(shard(), KvState::new(kept)))
         .writers(Writers::Only(BTreeSet::from([writer])))
+}
+
+/// Commands of keys wait to apply together, but where one watches for a moment,
+/// which each may be the first to reach.
+#[test]
+fn commands_of_keys_gather_unless_one_watches() {
+    let sender = Principal::of(&caller().verifying_key());
+    let gathers = |mut ledger: Ledger, ask: Ask| {
+        let ingress = Ingress::new(Time::new(9), Nonce::new([1; 16]), sender, ask.bytes());
+        let becomes = ledger.take(Ok(ingress), &Grounds::default());
+        matches!(becomes, Ok(Becomes::Gathered))
+    };
+    assert!(gathers(ledger(1), Ask::Put(1, 1)));
+    assert!(!gathers(ledger(1), Ask::Decide), "not of keys alone");
+    let watching = ledger(1).watching(Time::new(u64::MAX));
+    assert!(!gathers(watching, Ask::Put(1, 1)));
 }
 
 proptest! {

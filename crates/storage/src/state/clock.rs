@@ -347,6 +347,17 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_is_settled_once_its_moment_is_marked() {
+        let mut clock = Clock::default();
+        let settled = |clock: &Clock| [0, 5, 6].map(|at| clock.is_settled(Deadline::new(at)));
+        assert_eq!(settled(&clock), [true, false, false]);
+        let _moved = clock.stamp(Deadline::new(5));
+        assert_eq!(settled(&clock), [false; 3], "not marked yet");
+        let _made = make(&mut clock, 1, 5, 0);
+        assert_eq!(settled(&clock), [true, true, false]);
+    }
+
+    #[test]
     fn versions_read_the_moment_they_were_made_at() {
         let mut clock = Clock::default();
         assert_eq!(clock.now(), Deadline::new(0), "the start");

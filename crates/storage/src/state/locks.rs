@@ -650,6 +650,17 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_goes_by_the_span_held_still() {
+        let mut locks = decode(&encode(0, &[], &[])).unwrap();
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let span = Span::new("b", End::Unbounded).unwrap();
+        let passage = Passage::new(TxnId::new(1), primary, Deadline::new(5), span);
+        locks.hold_still(passage).unwrap();
+        let of_lane = locks.aside();
+        assert_eq!(of_lane.still, locks.still);
+    }
+
+    #[test]
     fn nothing_is_forgotten_past_the_fence() {
         let forgotten = |up_to: u64| {
             let mut encoded = encode(2, &[], &[]);

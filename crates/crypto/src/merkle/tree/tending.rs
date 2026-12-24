@@ -98,21 +98,25 @@ pub fn write(tree: &mut Tree, written: &[Written], hands: NonZeroUsize) {
 }
 
 /// `hands`, or fewer if `written` is not `few` keys for each: too little work
-/// to be worth handing some over.
-fn enough(hands: NonZeroUsize, written: &[Written], few: NonZeroUsize) -> NonZeroUsize {
-    let worth = NonZeroUsize::new(written.len().div_ceil(few.get()));
-    worth.map_or(NonZeroUsize::MIN, |worth| worth.min(hands))
+/// to be worth handing some over. `None` when one is enough.
+fn enough(hands: NonZeroUsize, written: &[Written], few: NonZeroUsize) -> Option<NonZeroUsize> {
+    let worth = NonZeroUsize::new(written.len().div_ceil(few.get()))?;
+    Some(worth.min(hands)).filter(|hands| *hands > NonZeroUsize::MIN)
 }
 
-/// As [`tend`] says, in `hands` threads, however few keys there are.
+/// As [`tend`] says, in `hands` threads, however few keys there are: in this
+/// one alone if there are none.
 fn tend_in<E: Send>(
     tree: &mut Tree,
     written: &[Written],
-    hands: NonZeroUsize,
+    hands: Option<NonZeroUsize>,
     turn: &(impl Fn(&Plot, &[Written]) -> Result<Option<Plot>, E> + Sync),
 ) -> Result<(), E> {
-    let parted = Parted::of(tree, written, hands.get().saturating_mul(SHARES));
-    let Some(parted) = parted.filter(|parted| hands.get() > 1 && parted.is_several()) else {
+    let parted = hands.and_then(|hands| {
+        let parted = Parted::of(tree, written, hands.get().saturating_mul(SHARES))?;
+        Some((hands, parted))
+    });
+    let Some((hands, parted)) = parted else {
         return change(&mut tree.batch(), written, turn);
     };
     let grown = parted.grow(tree, hands, turn)?;
@@ -159,7 +163,8 @@ fn around<'w>(
     at: Position,
 ) -> (&'w [Written], &'w [Written], &'w [Written]) {
     let is_apart = |other: &[u8]| split(other, key).is_some_and(|parts| parts < at);
-    let start = written.partition_point(|(other, _)| is_apart(other) && other.as_slice() < key);
+    let start =
+        written.partition_point(|(other, _)| is_apart(other) && other.as_slice().cmp(key).is_lt());
     let (before, rest) = written.split_at(start);
     let end = rest.partition_point(|(other, _)| !is_apart(other));
     let (within, after) = rest.split_at(end);
@@ -168,7 +173,7 @@ fn around<'w>(
 
 impl<'w> Parted<'w> {
     /// `tree` parted into up to about `wanted` subtrees, to take `written`:
-    /// `None` when it holds nothing.
+    /// `None` when there is no more than one to be had.
     fn of(tree: &Tree, written: &'w [Written], wanted: usize) -> Option<Self> {
         let whole = Share {
             root: tree.top()?,
@@ -192,12 +197,7 @@ impl<'w> Parted<'w> {
             };
             parted.part(tree, share, &mut hangs)?;
         }
-        Some(parted)
-    }
-
-    /// Whether there is more than one subtree.
-    const fn is_several(&self) -> bool {
-        self.shares.len() > 1
+        (parted.shares.len() > 1).then_some(parted)
     }
 
     /// Parts subtree `share` in two at the branch at its top: the left takes
@@ -296,7 +296,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Parted, Written, around, enough, tend_in};
+    use super::{Parted, Written, around, enough, tend, tend_in};
     use crate::merkle::bits::split;
     use crate::merkle::{Digest, Leaves, Plot, Stand, Tree};
 
@@ -329,9 +329,13 @@ mod tests {
             hold(&mut leaves, within);
             Ok::<_, Infallible>(plot_of(&leaves.into_iter().collect::<Leaves>()))
         };
-        let hands = NonZeroUsize::new(hands).unwrap();
-        tend_in(tree, written, hands, &turn).unwrap();
+        tend_in(tree, written, several(hands), &turn).unwrap();
         hold(model, written);
+    }
+
+    /// `hands`, if that is more than one.
+    fn several(hands: usize) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(hands).filter(|hands| hands.get() > 1)
     }
 
     fn hold(model: &mut Model, written: &[Written]) {
@@ -451,16 +455,59 @@ mod tests {
         for share in &parted.shares {
             assert_eq!(share.written.len(), 256, "alike");
         }
+        assert!(Parted::of(&tree, &written, 1).is_none(), "no more than one");
+        assert!(Parted::of(&Tree::new(), &written, 16).is_none(), "none");
+    }
+
+    #[test]
+    fn many_keys_are_written_as_they_are_one_by_one() {
+        let written = |from: u16, byte: u8| -> Vec<Written> {
+            let keys = (from..from + 1000).map(|key| key.to_be_bytes().to_vec());
+            keys.map(|key| (key, Some(Digest::of(&[byte])))).collect()
+        };
+        let hands = NonZeroUsize::new(4).unwrap();
+        let mut model = Model::new();
+        let mut tree = Tree::new();
+        for keys in [written(0, 0), written(500, 1)] {
+            super::write(&mut tree, &keys, hands);
+            hold(&mut model, &keys);
+            assert_eq!(tree.root(), tree_of(&model, None).root());
+        }
+        let gone: Vec<Written> = model.keys().map(|key| (key.clone(), None)).collect();
+        let same = |plot: &Plot, _: &[Written]| Ok::<_, Infallible>(Some(plot.clone()));
+        tend(&mut tree, &gone, hands, same).unwrap();
+        assert_eq!(tree.len(), 0);
+    }
+
+    #[test]
+    fn places_threads_leave_are_taken_again() {
+        let mut model = Model::new();
+        let mut tree = Tree::new();
+        let keys = (0..500_u16).map(|key| (key.to_be_bytes().to_vec(), Some(Digest::of(b""))));
+        let some: Vec<Written> = keys.collect();
+        let none: Vec<Written> = some.iter().map(|(key, _)| (key.clone(), None)).collect();
+        let places = [(); 3].map(|()| {
+            write(&mut tree, &mut model, &some, 4);
+            write(&mut tree, &mut model, &none, 4);
+            write(&mut tree, &mut model, &some, 4);
+            (tree.beds.places().0, tree.forks.places().0)
+        });
+        assert_eq!(places, [places[0]; 3], "no more than the first time");
+    }
+
+    #[test]
+    fn a_batch_says_where_it_is() {
+        let mut tree = Tree::new();
+        let said = format!("{:?}", tree.batch());
+        assert!(said.starts_with("Batch { root: None"), "{said}");
     }
 
     #[test]
     fn few_keys_take_few_threads() {
         let count = |count| NonZeroUsize::new(count).unwrap();
-        let threads = |keys| enough(count(4), &vec![(Vec::new(), None); keys], count(16)).get();
-        assert_eq!(
-            [0, 1, 16, 17, 48, 49, 1000].map(threads),
-            [1, 1, 1, 2, 3, 4, 4]
-        );
+        let threads = |keys| enough(count(4), &vec![(Vec::new(), None); keys], count(16));
+        assert_eq!([0, 1, 16].map(threads), [None; 3], "one is enough");
+        assert_eq!([17, 48, 49, 1000].map(threads), [2, 3, 4, 4].map(several));
     }
 
     #[test]
@@ -475,7 +522,7 @@ mod tests {
             let failed = tend_in(
                 &mut tree,
                 &written,
-                NonZeroUsize::new(hands).unwrap(),
+                several(hands),
                 &|_: &Plot, _: &[Written]| Err("unread"),
             );
             assert_eq!(failed, Err("unread"));

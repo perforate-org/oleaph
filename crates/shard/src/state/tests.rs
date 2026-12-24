@@ -259,9 +259,13 @@ fn applying_notes_the_keys_it_writes_and_no_others() {
     assert!(noted.is_empty(), "nothing written, nothing noted");
 }
 
-/// What was told of last, of each key, and of all else.
-#[derive(Default, PartialEq, Eq, Debug)]
-struct Wrote(BTreeMap<Vec<u8>, String>);
+/// What was told of last, of each key, and of all else, and how many threads
+/// told of their own.
+#[derive(Default, Debug)]
+struct Wrote {
+    told: BTreeMap<Vec<u8>, String>,
+    threads: usize,
+}
 
 impl Notes for Wrote {
     fn note(&mut self, noted: Noted<'_>) {
@@ -271,11 +275,12 @@ impl Notes for Wrote {
         } else {
             told.clone().into_bytes()
         };
-        let _before = self.0.insert(about, told);
+        let _before = self.told.insert(about, told);
     }
 
     fn join(&mut self, mut later: Self) {
-        self.0.append(&mut later.0);
+        self.told.append(&mut later.told);
+        self.threads += 1;
     }
 }
 
@@ -286,14 +291,14 @@ fn commands_apply_in_lanes_as_one_after_another() {
     let mut serial = ShardState::new(shard, KvState::default());
     let mut laned = serial.clone();
     let hands = NonZeroUsize::new(4).unwrap();
-    let mut commands: Vec<_> = (0..100_u64)
+    let mut commands: Vec<_> = (0..1000_u64)
         .map(|n| {
             let head = char::from(b"abcdefghijklmnopqrstuvwxyz"[usize::try_from(n % 26).unwrap()]);
             (Version::new(n + 1), put(&format!("{head}{n}")))
         })
         .collect();
     // One that is not of keys alone falls between.
-    commands[50].1 = Command::Tick;
+    commands[500].1 = Command::Tick;
     let moment = Deadline::new(7);
     let (mut in_turn, mut apart) = (Wrote::default(), Wrote::default());
     let expected: Vec<_> = commands
@@ -309,10 +314,11 @@ fn commands_apply_in_lanes_as_one_after_another() {
         .apply_apart(moment, commands, hands, &mut apart)
         .sure();
     assert_eq!(applied, expected);
+    assert_eq!(apart.threads, 4, "two for those before the tick and after");
     assert!(matches!(applied[0], Applied::Misrouted(_)), "a0 is outside");
     serial.forget_owed(|noted| in_turn.note(noted)).sure();
     laned.forget_apart(hands, &mut apart).sure();
-    assert_eq!(apart, in_turn);
+    assert_eq!(apart.told, in_turn.told);
     assert_eq!(laned, serial);
 }
 

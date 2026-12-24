@@ -889,3 +889,46 @@ fn sent_content(kv: &FieldedState, id: OutcallId) -> Option<Vec<u8>> {
     let (_, message) = messages(kv).find(|(sent, _)| *sent == id)?;
     Some(message_content(message))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use oleaph_storage::{Noted, Notes as _, Version};
+
+    use super::{Files, Known, Touched, latest};
+
+    #[test]
+    fn what_a_thread_was_told_later_counts() {
+        let told = |keys: &[(&str, Known)], moment| {
+            let mut told = Touched::default();
+            let keys = keys
+                .iter()
+                .map(|(key, known)| (key.as_bytes().to_vec(), *known));
+            told.keys.extend(keys);
+            told.note(Noted::Moment(Version::new(moment)));
+            told
+        };
+        let mut all = told(&[("a", Known::Gone), ("b", Known::Gone)], 1);
+        let mut second = told(&[("b", Known::Unread)], 2);
+        second.join(told(&[("c", Known::Unread)], 3));
+        all.join(second);
+        assert_eq!(all.moments, BTreeSet::from([1, 2, 3].map(Version::new)));
+        assert_eq!(all.files, Files::Same);
+        let expected = [
+            ("a", Known::Gone),
+            ("b", Known::Unread),
+            ("c", Known::Unread),
+        ];
+        assert_eq!(
+            latest(all.before.clone(), all.keys.clone()),
+            expected.map(|(key, known)| (key.as_bytes().to_vec(), known))
+        );
+        let mut later = Touched::default();
+        later.refiled();
+        all.join(later);
+        assert_eq!(all.files, Files::Others);
+        all.join(Touched::default());
+        assert_eq!(all.files, Files::Others, "for good");
+    }
+}

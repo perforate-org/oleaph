@@ -233,6 +233,68 @@ fn stamped(draws: Vec<Draw>, version: &mut u64) -> Vec<(Version, Command)> {
     numbered.collect()
 }
 
+/// How many changes each of several threads told of.
+#[derive(Debug, Default)]
+struct Shares {
+    own: usize,
+    others: Vec<usize>,
+}
+
+impl Notes for Shares {
+    fn note(&mut self, noted: Noted<'_>) {
+        if let Noted::Key(..) = noted {
+            self.own = self.own.checked_add(1).unwrap();
+        }
+    }
+
+    fn join(&mut self, later: Self) {
+        self.others.push(later.own);
+    }
+}
+
+/// Many commands on keys of their own are shared out alike, and so are the
+/// versions they leave behind.
+#[test]
+fn lanes_take_alike() {
+    let mut state = KvState::new(retention(1));
+    let hands = NonZeroUsize::new(4).unwrap();
+    let moment = Deadline::new(0);
+    let mut version = 0;
+    for _height in 0..2 {
+        // The first time it learns when each key is due.
+        state.forget_apart(hands, &mut Shares::default()).unwrap();
+        let puts = (0..KEYS).map(|key| Draw::Put(vec![(key, Some(key))]));
+        let commands = stamped(puts.collect(), &mut version);
+        let mut told = Shares::default();
+        let _outcomes = state
+            .apply_apart(moment, commands, hands, &mut told)
+            .unwrap();
+        assert_eq!((told.own, told.others), (0, vec![50; 4]));
+    }
+    let mut alone = state.clone();
+    let mut told = Shares::default();
+    state.forget_apart(hands, &mut told).unwrap();
+    // The key written last keeps its version before.
+    assert_eq!((told.own, told.others), (0, vec![49, 50, 50, 50]));
+    let mut told = Shares::default();
+    alone.forget_apart(NonZeroUsize::MIN, &mut told).unwrap();
+    assert_eq!((told.own, told.others), (199, Vec::new()), "in one thread");
+    assert_eq!(alone, state);
+}
+
+/// Commands too few for two lanes apply without any.
+#[test]
+fn few_commands_take_no_lane() {
+    let mut state = KvState::new(retention(1));
+    let puts = (0..31).map(|key| Draw::Put(vec![(key, Some(key))]));
+    let commands = stamped(puts.collect(), &mut 0);
+    let mut told = Shares::default();
+    let hands = NonZeroUsize::new(4).unwrap();
+    let applied = state.apply_apart(Deadline::new(0), commands, hands, &mut told);
+    assert_eq!(applied.unwrap().len(), 31);
+    assert_eq!((told.own, told.others), (31, Vec::new()));
+}
+
 /// One that reads at a version that only an aborted command could have made
 /// aborts, whichever versions the others make meanwhile.
 #[test]
