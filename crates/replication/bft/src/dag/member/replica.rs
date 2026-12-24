@@ -572,11 +572,12 @@ impl<H: Host> Replica<H> {
             return None;
         }
         let proof = Carried::Sent(ids.clone(), certified).encode().ok()?;
-        if ids.len() > 1 && proof.len() > SignedBatch::ROOM {
-            let half = ids.len().div_ceil(2);
-            return self.sent(ids.into_iter().take(half).collect());
+        let half = ids.len().div_ceil(2);
+        let fits = (..=SignedBatch::ROOM).contains(&proof.len());
+        if fits || half == ids.len() {
+            return Some((ids, proof));
         }
-        Some((ids, proof))
+        self.sent(ids.into_iter().take(half).collect())
     }
 
     /// Which of the messages `ids`, sent to apps of the shard, came to

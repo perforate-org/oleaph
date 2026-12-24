@@ -52,6 +52,8 @@ const TRAIL: u64 = 1 << 20;
 /// When the tests' ingresses expire.
 const EXPIRY: u64 = 1_000_000_000;
 
+mod letters;
+
 /// What the replicas of a test share: the messages on their way, the
 /// rounds they wait for, and their clock.
 #[derive(Debug, Default)]
@@ -1332,103 +1334,6 @@ fn members_that_were_answered_alike_hand_the_app_the_answer() {
     }
     let late = cluster.finish(cluster.replica(3).answer(&answer));
     assert!(late.unwrap_err().to_string().contains("awaits"));
-}
-
-#[test]
-fn members_prove_what_their_apps_send_away_and_hand_them_the_replies() {
-    use crate::replica::Turn;
-    use crate::replica::fixture::{
-        apply, controlling, install, proving, shop, side, signed_for, vouched,
-    };
-    use oleaph_storage::{Call, OutcallId};
-
-    /// Where the other shard starts: past what the app notes.
-    const HALF: &[u8] = b"app/shop/t";
-    let half = |_| {
-        let state = ShardState::new(side(HALF, 1), KvState::default());
-        Ledger::new(state).on(controlling(proving()))
-    };
-    let cluster = Cluster::shaped((half, |config| config));
-    let prefixes = [b"count".to_vec(), b"said".to_vec()].to_vec();
-    let tell = Call::app(
-        shop(),
-        b"tell".to_vec(),
-        prefixes,
-        vec![b"shop 5 x".to_vec()],
-    );
-    for (nonce, command) in [(1, install()), (2, Write::Call(tell))] {
-        let bytes = command.encode().unwrap().payload().to_vec();
-        let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(EXPIRY, nonce, bytes));
-        let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
-        assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
-        cluster.carry();
-    }
-    let goes_first = |among: &Cluster, node: u64| {
-        let letters = among.replica(node).letters();
-        letters.first().unwrap().turn() == Turn::Now
-    };
-    let firsts = (1..=4).filter(|node| goes_first(&cluster, *node));
-    assert_eq!(firsts.count(), 1);
-    for _ in 0..4 {
-        cluster.beat();
-    }
-    // Once the one whose turn it is falls silent, it is another's.
-    let first = (1..=4).find(|node| goes_first(&cluster, *node)).unwrap();
-    cluster.cut(&[first]);
-    let others: Vec<u64> = (1..=4).filter(|node| *node != first).collect();
-    for nonce in 3..9 {
-        let bytes = Write::Kv(WriteBatch::new().put("a", "1")).encode().unwrap();
-        let bytes = bytes.payload().to_vec();
-        let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(EXPIRY, nonce, bytes));
-        let _ran = cluster.finish(cluster.replica(others[0]).offer(signed));
-    }
-    let now = others.iter().filter(|node| goes_first(&cluster, **node));
-    assert_eq!(now.count(), 1);
-    cluster.cut(&[]);
-    let replica = cluster.replica(others[0]);
-    let letter = replica.letters().remove(0);
-    let unknown = OutcallId::new(Version::new(9), 0);
-    assert_eq!(replica.sent([unknown].into()), None, "nobody sent it");
-    let (vouched_for, sent) = replica.sent([letter.id(), unknown].into()).unwrap();
-    assert_eq!(vouched_for, [letter.id()].into(), "of those it shows");
-    let astray = poll_once(replica.carry(sent.clone())).unwrap_err();
-    assert!(matches!(astray, Error::Misrouted { .. }), "{astray:?}");
-
-    let there = ShardState::new(side(HALF, 2), KvState::default());
-    let sender = Setting::Peer(ShardId::new(1), vouchers());
-    let mut there = Ledger::new(there).on(controlling(proving()).with(sender));
-    let installing = signed_for(&side(HALF, 2), &install(), 1);
-    let _installed = apply(&mut there, Order::Command(installing).encode());
-    let taken = apply(&mut there, Order::Carry(sent).encode());
-    assert_eq!(taken, Settled::Carried);
-    let claim = Claim::Taken([letter.message()].into());
-    let reply = vouched(&there, 2, there.prove(&claim).unwrap());
-
-    assert_eq!(cluster.read(1, "app/shop/count"), None, "it waits");
-    cluster
-        .finish(replica.hand([letter.message()].into(), reply.clone()))
-        .unwrap();
-    cluster.carry();
-    for node in 1..=4 {
-        let counted = cluster.read(node, "app/shop/count");
-        assert_eq!(counted.as_deref(), Some(&b"."[..]), "{node}");
-        assert!(cluster.replica(node).letters().is_empty(), "{node}");
-    }
-    // What proves nothing goes in no block.
-    let height = replica.height();
-    let again = poll_once(replica.hand([letter.message()].into(), reply));
-    assert!(again.unwrap_err().to_string().contains("awaits"));
-    assert!(poll_once(replica.carry(vec![9])).is_err());
-    assert_eq!(replica.height(), height);
-}
-
-/// What `answer`, which waits for nothing, comes to.
-fn poll_once<T>(answer: impl Future<Output = T>) -> T {
-    let mut context = Context::from_waker(noop_waker_ref());
-    match std::pin::pin!(answer).poll(&mut context) {
-        Poll::Ready(answered) => answered,
-        Poll::Pending => panic!("it waits"),
-    }
 }
 
 #[test]
