@@ -100,19 +100,27 @@ pub(super) fn kinds<M: Memory>(graph: &Graph<M>, node: NodeId) -> Vec<(EdgeLabel
         .collect()
 }
 
-/// The node at the other end of each of `node`'s edges of `label` in
-/// `direction`, with what the edge carries, in `graph`'s order.
-pub(super) fn directed<M: Memory>(
+/// What `each` makes of the node at the other end of each of `node`'s edges
+/// of `label` in `direction` and of what the edge carries, in `graph`'s
+/// order; or the first error it makes.
+pub(super) fn directed<M: Memory, T, E>(
     graph: &Graph<M>,
     node: NodeId,
     label: EdgeLabel,
     direction: Direction,
-) -> Vec<(NodeId, Option<EdgeValue>)> {
+    each: impl Fn(NodeId, Option<EdgeValue>) -> Result<T, E>,
+) -> Result<Vec<T>, E> {
+    let edges = usize::try_from(graph.degree(node, label, direction)).unwrap_or_default();
     let graph = LowLevel::new(graph);
     let kind = graph.kind(label);
-    let mut found = Vec::new();
+    let mut found = Ok(Vec::with_capacity(edges));
     graph.visit_values(node, label, direction, |other, value| {
-        found.push((other, EdgeValue::carried(kind, value)));
+        if let Ok(made) = &mut found {
+            match each(other, EdgeValue::carried(kind, value)) {
+                Ok(one) => made.push(one),
+                Err(error) => found = Err(error),
+            }
+        }
     });
     found
 }

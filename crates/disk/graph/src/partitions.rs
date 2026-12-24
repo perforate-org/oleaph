@@ -1234,10 +1234,11 @@ impl<M: Memory> Partition<M> {
     fn sides(&self, vgp: Vgp, node: NodeId) -> Result<Vec<Side>, Error> {
         let mut sides = Vec::new();
         for (label, direction) in edges::kinds(&self.graph, node) {
-            for (other, value) in edges::directed(&self.graph, node, label, direction) {
+            let side = |other, value| {
                 let other = self.view().vertex(vgp, other)?;
-                sides.push(Side::new(label, direction, other).carrying(value));
-            }
+                Ok(Side::new(label, direction, other).carrying(value))
+            };
+            sides.extend(edges::directed(&self.graph, node, label, direction, side)?);
         }
         Ok(sides)
     }
