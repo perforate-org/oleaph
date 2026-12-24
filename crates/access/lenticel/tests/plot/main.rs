@@ -157,6 +157,9 @@ impl Shards for OneShard {
     }
 }
 
+/// How long the leases of the tests last.
+const TERM: Duration = Duration::from_secs(6);
+
 /// A shard, and a runtime for the tasks that reach it.
 struct Cluster {
     shard: Arc<OneShard>,
@@ -173,6 +176,12 @@ impl Cluster {
             shard: Arc::new(OneShard::new()),
             runtime,
         }
+    }
+
+    /// Moves the shard's clock on.
+    fn pass(&self, passed: Duration) {
+        let millis = u64::try_from(passed.as_millis()).unwrap();
+        let _before = self.shard.now.fetch_add(millis, Ordering::Relaxed);
     }
 
     fn plot(&self, worker: &str) -> OleaphPlot<OneShard> {
@@ -383,15 +392,11 @@ fn a_plot_of_another_version_is_not_claimed() {
 #[test]
 fn a_lease_has_one_holder_at_a_time() {
     let cluster = Cluster::new();
-    keeps_a_lease(&mut cluster.lease("bot"), |passed| {
-        let millis = u64::try_from(passed.as_millis()).unwrap();
-        let _before = cluster.shard.now.fetch_add(millis, Ordering::Relaxed);
-    });
+    keeps_a_lease(&mut cluster.lease("bot"), |passed| cluster.pass(passed));
 }
 
 #[test]
 fn a_lease_whose_answer_is_lost_is_still_held() {
-    const TERM: Duration = Duration::from_secs(6);
     let cluster = Cluster::new();
     let mut lease = cluster.lease("bot");
     let (one, other) = (Holder::random(), Holder::random());
@@ -403,8 +408,41 @@ fn a_lease_whose_answer_is_lost_is_still_held() {
 }
 
 #[test]
+fn only_the_holder_of_the_lease_claims() {
+    let cluster = Cluster::new();
+    let [mut one, mut other] = [(); 2].map(|()| {
+        let lease = cluster.lease("bot");
+        (
+            cluster.plot("bot").claimed_with(&lease),
+            lease,
+            Holder::random(),
+        )
+    });
+    let refused = |claimed: Result<lenticel_core::PlotSnapshot, PlotError>| {
+        assert!(matches!(claimed, Err(PlotError::Backend(_))), "{claimed:?}");
+    };
+    refused(one.0.claim());
+    assert_eq!(one.1.hold(one.2, TERM), Ok(Held::ByCaller));
+    let generation = one.0.claim().unwrap().generation();
+    assert_eq!(generation, Generation::INITIAL);
+
+    assert_eq!(other.1.hold(other.2, TERM), Ok(Held::ByAnother));
+    refused(other.0.claim());
+    assert_eq!(one.0.verify_generation(generation), Ok(()), "not disturbed");
+
+    cluster.pass(TERM);
+    refused(one.0.claim());
+    assert_eq!(other.1.hold(other.2, TERM), Ok(Held::ByCaller));
+    refused(one.0.claim());
+    let next = other.0.claim().unwrap().generation();
+    assert_eq!(Ok(next), generation.next());
+
+    cluster.pass(TERM);
+    refused(other.0.claim());
+}
+
+#[test]
 fn a_lease_is_apart_from_the_plot_and_from_other_workers() {
-    const TERM: Duration = Duration::from_secs(6);
     let cluster = Cluster::new();
     let holder = Holder::random();
     let held = cluster.lease("bot").hold(holder, TERM);

@@ -161,11 +161,11 @@ pub async fn worker(working: &Working) -> Result<(), NodeError> {
     }
     let (shards, runtime) = (Arc::new(client), Handle::current());
     let name = working.worker();
-    let mut plot = OleaphPlot::new(Arc::clone(&shards), namespace, name, runtime.clone());
+    let lease = OleaphLease::new(Arc::clone(&shards), namespace, name, runtime.clone());
+    let mut plot = OleaphPlot::new(shards, namespace, name, runtime).claimed_with(&lease);
     if let Some(listener) = redis {
         plot = plot.with_redis(listener);
     }
-    let lease = OleaphLease::new(shards, namespace, name, runtime);
     let mut ended = signal(SignalKind::terminate())?;
     let asked = async {
         tokio::select! {

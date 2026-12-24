@@ -15,6 +15,7 @@ use oleaph_storage::{Abort, Answer, Bounds, Deadline, Ends, Failure, Lives, Op, 
 use tokio::runtime::Handle;
 
 use crate::guard::{Fence, failed, unexpected};
+use crate::lease::{OleaphLease, Tenant};
 use crate::names::{Names, Single, WorkerName};
 use crate::owned::Owned;
 use crate::reached::Reached;
@@ -40,6 +41,8 @@ pub struct OleaphPlot<S> {
     fence: Fence<S>,
     names: Names,
     owned: Option<Owned>,
+    /// This runner, if only the holder of a lease may claim.
+    tenant: Option<Tenant>,
     /// Where the program finds a Redis server, if it is to have one.
     redis: Option<Redis<S>>,
 }
@@ -65,6 +68,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             reached,
             names,
             owned: None,
+            tenant: None,
             redis: None,
         }
     }
@@ -88,9 +92,27 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         self
     }
 
+    /// Lets this runner claim the Plot only while it holds `lease`, as the
+    /// shard sees it when the claim applies.
+    ///
+    /// Without this a claim sent before the runner was cut off may apply long
+    /// after, and stop the runner that has the lease by then.
+    #[must_use]
+    pub fn claimed_with(mut self, lease: &OleaphLease<S>) -> Self {
+        self.tenant = Some(lease.tenant().clone());
+        self
+    }
+
     /// Raises the generation, and checks that this version can read the Plot.
     fn raise(&self) -> Result<Generation, PlotError> {
-        let script = Script::new()
+        let guards = match &self.tenant {
+            Some(tenant) => vec![tenant.has_lease().ok_or_else(without_lease)?],
+            None => Vec::new(),
+        };
+        let guarded = guards.len();
+        let script = guards
+            .into_iter()
+            .fold(Script::new(), Script::then)
             .then(Op::Add {
                 key: self.names.single(Single::Generation),
                 by: 1,
@@ -103,13 +125,16 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
                 lives: Lives::Ending(Ends::Never),
             });
         let answers = self.sent_again(&script).map_err(|error| {
-            if matches!(error, Error::Refused(Abort::Failed(Failure::Overflow(_)))) {
+            if let Error::Refused(Abort::Failed(Failure::Overflow(_))) = error {
                 PlotError::GenerationOverflow
+            } else if let Error::Refused(Abort::Failed(Failure::OutOfBounds(_))) = error {
+                // Only the guard has bounds.
+                without_lease()
             } else {
                 failed(&error)
             }
         })?;
-        let [Answer::Integer(raised), Answer::Value(format)] = answers.as_slice() else {
+        let Some([Answer::Integer(raised), Answer::Value(format)]) = answers.get(guarded..) else {
             return Err(unexpected(&answers));
         };
         if let Some(format) = format.as_deref().filter(|format| *format != FORMAT) {
@@ -414,6 +439,10 @@ fn lives(expiry: KeyExpiry) -> Result<Lives, PlotError> {
         KeyExpiry::AtUnixMs(at) => Lives::Ending(Ends::At(Deadline::new(at))),
         _ => return Err(unexpected(&expiry)),
     })
+}
+
+fn without_lease() -> PlotError {
+    PlotError::Backend("this runner does not hold the lease".to_owned())
 }
 
 fn not_owned() -> PlotError {
