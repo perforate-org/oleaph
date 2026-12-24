@@ -1,10 +1,12 @@
 //! What a program asks of a graph without GQL.
 
 use std::collections::BTreeMap;
+use std::slice::from_ref;
 
 use oleaph_client::Snapshot;
+use oleaph_gql::{Hop, Statement, Way};
 use oleaph_graph::GlobalVertexId;
-use oleaph_query::{Hop, Name, Queries, Statement, Text, Value, Way};
+use oleaph_query::{Name, Queries, Text, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
@@ -14,9 +16,11 @@ use crate::graph::{HERE, cluster, name};
 
 /// The rows that `statement` comes to.
 async fn rows(cluster: &Cluster, statement: &Statement) -> Vec<Vec<Value>> {
-    let (text, parameters) = (statement.text(), statement.parameters());
-    let answer = Queries::new(cluster).gql(HERE, text, parameters).await;
-    let answer = answer.unwrap_or_else(|error| panic!("{text}: {error}"));
+    let (text, parameters) = statement.query();
+    let answer = Queries::new(cluster)
+        .ask(HERE, text.clone(), parameters)
+        .await;
+    let answer = answer.unwrap_or_else(|error| panic!("{text:?}: {error}"));
     let mut rows = answer.rows().to_vec();
     rows.sort_by_key(|row| format!("{row:?}"));
     rows
@@ -93,20 +97,27 @@ fn a_node_is_what_a_program_makes_of_it() {
         assert_eq!(count(&cluster, &Statement::set(node, &record([]))).await, 1);
 
         let late = name("Late one");
-        for changed in [1, 0] {
-            let label = Statement::label(node, &late);
-            assert_eq!(count(&cluster, &label).await, changed);
+        let both = [late.clone(), name("`")];
+        let has_late = "MATCH (n:`Late one`) RETURN COUNT(*) AS n";
+        for (change, has) in [
+            (Statement::add_labels(node, &both), 1),
+            (Statement::add_labels(node, &both), 1),
+            (Statement::add_labels(node, &[]), 1),
+            (Statement::remove_labels(node, &both), 0),
+            (Statement::remove_labels(node, &both), 0),
+        ] {
+            assert_eq!(count(&cluster, &change).await, 1);
+            assert_eq!(ask(&cluster, has_late).await, [[Value::Int64(has)]]);
         }
-        for changed in [1, 0] {
-            let unlabel = Statement::unlabel(node, &late);
-            assert_eq!(count(&cluster, &unlabel).await, changed);
-        }
+        let ticked = "MATCH (n:`\\``) RETURN COUNT(*) AS n";
+        assert_eq!(ask(&cluster, ticked).await, [[Value::Int64(0)]]);
         for removed in [1, 0] {
             let remove = Statement::remove_node(node);
             assert_eq!(count(&cluster, &remove).await, removed);
         }
         assert_eq!(count(&cluster, &Statement::set(node, &given)).await, 0);
-        assert_eq!(count(&cluster, &Statement::label(node, &late)).await, 0);
+        let label = Statement::add_labels(node, &[late]);
+        assert_eq!(count(&cluster, &label).await, 0);
         assert_eq!(rows(&cluster, &Statement::nodes(&[node])).await, [[]; 0]);
     });
 }
@@ -186,14 +197,22 @@ fn edges_are_what_a_program_makes_of_them() {
         let dated = shown.filter(|edge| edge.contains("2020") && edge.contains("work"));
         assert_eq!(dated.count(), 1, "{edges:?}");
 
-        let pairs = [[a, b], [b, a], [a, b], [c, a], [b, c]];
-        let linked = rows(&cluster, &Statement::linked(&pairs, &knows)).await;
-        assert_eq!(linked, ids(&[[a, b], [c, a]]));
+        for (pair, is_linked) in [
+            ([a, b], true),
+            ([b, a], false),
+            ([c, a], true),
+            ([b, c], false),
+        ] {
+            let linked = rows(&cluster, &Statement::linked(pair, &knows)).await;
+            assert_eq!(linked.len(), usize::from(is_linked), "{pair:?}");
+        }
         let hops = [out.clone(), hop(Way::Out, &[&likes])];
         let reached = rows(&cluster, &Statement::follow(&[a, b, c], &hops)).await;
-        assert_eq!(reached, ids(&[[a, c]]));
+        assert_eq!(reached, [[id(c)]]);
+        let twice = rows(&cluster, &Statement::follow(&[a, c], from_ref(&any))).await;
+        assert_eq!(twice.len(), 3, "each once: {twice:?}");
         let nowhere = rows(&cluster, &Statement::follow(&[a], &[])).await;
-        assert_eq!(nowhere, ids(&[[a, a]]));
+        assert_eq!(nowhere, [[id(a)]]);
 
         for removed in [2, 0] {
             let remove = Statement::remove_edges([a, b], &knows);
@@ -246,9 +265,7 @@ fn statements_are_one_transaction_that_keeps_to_the_indexes() {
 
         let all = async |statements: &[Statement]| {
             let texts = statements.iter();
-            let texts: Vec<_> = texts
-                .map(|one| (Text::gql(one.text()), one.parameters()))
-                .collect();
+            let texts: Vec<_> = texts.map(Statement::query).collect();
             queries.all(HERE, &texts).await
         };
         let taken = [

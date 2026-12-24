@@ -12,7 +12,7 @@ import {
   type TemporalParts,
   TemporalValue,
 } from "../src/index.ts";
-import { putQuery, putRecord, Reader, readResult, readValue, Writer } from "../src/wire.ts";
+import { asks, putRecord, Reader, readResult, readValue, Writer } from "../src/wire.ts";
 
 const bytes = (...held: number[]) => Uint8Array.from(held);
 
@@ -52,8 +52,18 @@ test("a value is read as it was laid out", () => {
 });
 
 test("a query lies as its text, then a record of its parameters", () => {
-  const { frame } = putQuery("", {});
-  assert.deepEqual([...frame], [0, 0, 0, 0, 30, 0, 0, 0, 0]);
+  const { frame } = asks.gql("", {});
+  assert.deepEqual([...frame], [0, 0, 0, 0, 0, 30, 0, 0, 0, 0]);
+  assert.deepEqual([...asks.sql("", []).frame], [14, 0, 0, 0, 0, 28, 0, 0, 0, 0]);
+});
+
+test("edges are taken one of three ways", () => {
+  const node = NodeId.at(0, 7);
+  const ways = (["out", "in", "both"] as const).map(
+    (direction) => asks.degree(node, { direction }).frame[13],
+  );
+  assert.deepEqual(ways, [0, 1, 2]);
+  assert.throws(() => asks.degree(node, { direction: "outgoing" as never }), TypeError);
 });
 
 test("narrow numbers are read by their width", () => {

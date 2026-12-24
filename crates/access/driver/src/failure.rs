@@ -2,14 +2,14 @@
 
 use std::fmt;
 use std::io;
-use std::str::Utf8Error;
 
-use leaph_gql::value::ValueBinaryError;
 use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
-use oleaph_graph::{Failure as Unapplied, Refusal, TooMany};
+use oleaph_graph::{Failure as Unapplied, Refusal};
 use oleaph_join::Error as JoinError;
-use oleaph_query::{BadName, Broken, Error as CatalogError, Fault, Unanswered, Unindexed, Unnamed};
+use oleaph_query::{
+    Broken, Error as CatalogError, Fault, Misread, Missing, Unanswered, Unindexed, Unnamed,
+};
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Failure as Held};
 
@@ -54,7 +54,8 @@ codes! {
     /// The namespace is Byzantine fault tolerant, and no charter given
     /// leads to it.
     MissingCharter = "missing-charter",
-    /// An insert found its key taken, or a label its name or its number.
+    /// An insert found its key taken, a constraint found another node with
+    /// a value that only one may have, or an index has the name.
     AlreadyExists = "already-exists",
     /// A counter does not hold an integer.
     NotAnInteger = "not-an-integer",
@@ -169,12 +170,6 @@ impl From<Refusal> for Failure {
     }
 }
 
-impl From<TooMany> for Failure {
-    fn from(error: TooMany) -> Self {
-        Self::new(Code::Internal, &error)
-    }
-}
-
 impl From<Unanswered> for Failure {
     fn from(unanswered: Unanswered) -> Self {
         let code = match unanswered {
@@ -242,24 +237,17 @@ impl From<DecodeError> for Failure {
     }
 }
 
-/// What was laid out as text is none.
-impl From<Utf8Error> for Failure {
-    fn from(error: Utf8Error) -> Self {
+/// A frame asks for no statement.
+impl From<Misread> for Failure {
+    fn from(error: Misread) -> Self {
         Self::new(Code::InvalidArgument, &error)
     }
 }
 
-/// A value does not read.
-impl From<ValueBinaryError> for Failure {
-    fn from(error: ValueBinaryError) -> Self {
-        Self::new(Code::InvalidArgument, &error)
-    }
-}
-
-/// What a label is to be called is no name.
-impl From<BadName> for Failure {
-    fn from(error: BadName) -> Self {
-        Self::new(Code::InvalidArgument, &error)
+/// A statement was to change a node that is not there.
+impl From<Missing> for Failure {
+    fn from(error: Missing) -> Self {
+        Self::new(Code::NodeNotFound, &error)
     }
 }
 

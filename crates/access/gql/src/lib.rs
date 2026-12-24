@@ -43,6 +43,7 @@ pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::edit::{Draft, Edit, Edited};
 #[cfg(feature = "json")]
 pub use query::json;
+pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};

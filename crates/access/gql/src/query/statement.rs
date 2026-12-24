@@ -1,23 +1,47 @@
-//! What a program asks of a graph without a word of GQL, as the GQL it is.
+//! What a program asks of a graph, also without a word of GQL: that is then
+//! the GQL it is.
 //!
 //! So a program's graph and a query's are one, whichever changes it: what a
 //! label is, what a property keeps, which entries an index has.
 
+mod frame;
+
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
-use oleaph_gql::{Name, Value};
+use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
-/// A GQL query and its parameters.
+pub use self::frame::Misread;
+use crate::catalog::name::Name;
+use crate::parsed::text::Text;
+use crate::query::answer::Answer;
+
+/// A query and its parameters.
 ///
 /// The functions that make one say what it answers. Nodes go by their
 /// `ELEMENT_ID`s. A name that the namespace does not have finds nothing, and
 /// is given a number when it is written.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Statement {
-    text: String,
+    text: Text,
     parameters: BTreeMap<String, Value>,
+    none: Nothing,
+}
+
+/// A node to change is not there, so nothing was changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("there is no such node")]
+#[non_exhaustive]
+pub struct Missing;
+
+/// What it says that a statement came to none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Nothing {
+    /// That there was none.
+    Told,
+    /// That a node it needs is not there.
+    Gone,
 }
 
 /// Which way a hop takes edges.
@@ -121,9 +145,28 @@ impl Parameters {
 
     /// `text` with these.
     fn of(self, text: String) -> Statement {
+        Statement::new(Text::gql(text), self.0)
+    }
+
+    /// The statement that has `clause` do each of `items` to the node `n`,
+    /// whose id is `$n`: `changed`, 1 if the node is there.
+    fn changing(self, clause: &str, items: &[String]) -> Statement {
+        let change = if items.is_empty() {
+            String::new()
+        } else {
+            format!("{clause} {} ", items.join(", "))
+        };
+        self.needing_nodes(format!(
+            "MATCH (n) WHERE ELEMENT_ID(n) = $n {change}RETURN COUNT(*) AS changed"
+        ))
+    }
+
+    /// `text` with these, which counts the nodes it changes, or the edges it
+    /// adds to them.
+    fn needing_nodes(self, text: String) -> Statement {
         Statement {
-            text,
-            parameters: self.0,
+            none: Nothing::Gone,
+            ..self.of(text)
         }
     }
 }
@@ -133,23 +176,53 @@ const fn id(vertex: GlobalVertexId) -> Value {
 }
 
 impl Statement {
-    /// The GQL query `text`, whose parameters `$name` are the values of
+    /// The query `text`, whose parameters `$name` are the values of
     /// `parameters`.
     #[must_use]
-    pub const fn new(text: String, parameters: BTreeMap<String, Value>) -> Self {
-        Self { text, parameters }
+    pub const fn new(text: Text, parameters: BTreeMap<String, Value>) -> Self {
+        Self {
+            text,
+            parameters,
+            none: Nothing::Told,
+        }
     }
 
-    /// Its text.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
+    /// What `ask` answers to its text and its parameters.
+    ///
+    /// # Errors
+    ///
+    /// Those of `ask`, and [`Missing`] when nothing was changed as a node is
+    /// not there: the one to change, or either end of the edge to add.
+    pub async fn answered<'s, F, E>(
+        &'s self,
+        ask: impl FnOnce(Text, &'s BTreeMap<String, Value>) -> F + Send,
+    ) -> Result<Answer, E>
+    where
+        F: Future<Output = Result<Answer, E>> + Send,
+        E: From<Missing>,
+    {
+        let answer = ask(self.text.clone(), &self.parameters).await?;
+        let is_none = matches!(answer.rows(), [row] if *row == [Value::Int64(0)]);
+        if self.none == Nothing::Gone && is_none {
+            Err(Missing.into())
+        } else {
+            Ok(answer)
+        }
     }
 
-    /// Its parameters, by their names.
+    /// The statement that a program in another language asks for as `frame`.
+    ///
+    /// # Errors
+    ///
+    /// [`Misread`] when it asks for none.
+    pub fn decode(frame: &[u8]) -> Result<Self, Misread> {
+        frame::decode(frame)
+    }
+
+    /// Its text and its parameters, as one query of a transaction of several.
     #[must_use]
-    pub const fn parameters(&self) -> &BTreeMap<String, Value> {
-        &self.parameters
+    pub fn query(&self) -> (Text, &BTreeMap<String, Value>) {
+        (self.text.clone(), &self.parameters)
     }
 
     /// Adds a node with `labels` and `properties` on the shard of the most of
@@ -194,7 +267,7 @@ impl Statement {
         let mut parameters = Parameters::default().with("a", from).with("b", to);
         let properties = parameters.pattern(properties);
         let label = Quoted(label);
-        parameters.of(format!(
+        parameters.needing_nodes(format!(
             "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
              INSERT (a)-[:{label}{properties}]->(b) RETURN COUNT(*) AS added"
         ))
@@ -223,35 +296,28 @@ impl Statement {
             format!("n.{} = {value}", Quoted(name))
         });
         let items: Vec<_> = items.collect();
-        let set = if items.is_empty() {
-            String::new()
-        } else {
-            format!("SET {} ", items.join(", "))
-        };
-        parameters.of(format!(
-            "MATCH (n) WHERE ELEMENT_ID(n) = $n {set}RETURN COUNT(*) AS changed"
-        ))
+        parameters.changing("SET", &items)
     }
 
-    /// Puts `label` on `node`: `changed`, 1 if the node is there and did not
-    /// carry it.
+    /// Puts each of `labels` on `node`: `changed`, 1 if the node is there.
     #[must_use]
-    pub fn label(node: GlobalVertexId, label: &Name) -> Self {
-        let label = Quoted(label);
-        Parameters::default().with("n", node).of(format!(
-            "MATCH (n) WHERE ELEMENT_ID(n) = $n AND n IS NOT LABELED {label} \
-             SET n:{label} RETURN COUNT(*) AS changed"
-        ))
+    pub fn add_labels(node: GlobalVertexId, labels: &[Name]) -> Self {
+        Self::label("SET", node, labels)
     }
 
-    /// Takes `label` off `node`: `changed`, 1 if the node carried it.
+    /// Takes each of `labels` off `node`: `changed`, 1 if the node is there.
     #[must_use]
-    pub fn unlabel(node: GlobalVertexId, label: &Name) -> Self {
-        let label = Quoted(label);
-        Parameters::default().with("n", node).of(format!(
-            "MATCH (n) WHERE ELEMENT_ID(n) = $n AND n IS LABELED {label} \
-             REMOVE n:{label} RETURN COUNT(*) AS changed"
-        ))
+    pub fn remove_labels(node: GlobalVertexId, labels: &[Name]) -> Self {
+        Self::label("REMOVE", node, labels)
+    }
+
+    /// Has `clause` do what it does with labels to each of `labels` at `node`.
+    fn label(clause: &str, node: GlobalVertexId, labels: &[Name]) -> Self {
+        let items = labels.iter().map(|label| format!("n:{}", Quoted(label)));
+        let items: Vec<_> = items.collect();
+        Parameters::default()
+            .with("n", node)
+            .changing(clause, &items)
     }
 
     /// What there is of `nodes`: `id` and the `node` with its labels and
@@ -293,25 +359,20 @@ impl Statement {
         ))
     }
 
-    /// Which of `pairs` an edge of `label` leads from the first to the second
-    /// of: the ids of both, `a` and `b`, once.
+    /// Whether an edge of `label` leads from the first node to the second: one
+    /// row, `linked`, if so.
     #[must_use]
-    pub fn linked(pairs: &[[GlobalVertexId; 2]], label: &Name) -> Self {
-        let pairs = pairs.iter().map(|pair| {
-            let names = ["a", "b"].map(str::to_owned);
-            Value::Record(names.into_iter().zip(pair.map(id)).collect())
-        });
-        let pairs = Value::List(pairs.collect());
+    pub fn linked([from, to]: [GlobalVertexId; 2], label: &Name) -> Self {
+        let parameters = Parameters::default().with("a", from).with("b", to);
         let label = Quoted(label);
-        Parameters(BTreeMap::from([("pairs".to_owned(), pairs)])).of(format!(
-            "FOR pair IN $pairs MATCH (a)-[:{label}]->(b) \
-             WHERE ELEMENT_ID(a) = pair.a AND ELEMENT_ID(b) = pair.b \
-             RETURN DISTINCT pair.a AS a, pair.b AS b"
+        parameters.of(format!(
+            "MATCH (a)-[:{label}]->(b) WHERE ELEMENT_ID(a) = $a AND ELEMENT_ID(b) = $b \
+             RETURN TRUE AS linked LIMIT 1"
         ))
     }
 
-    /// Where `hops` lead from each of `nodes`, one after another: `id` and
-    /// the id of a node `reached`, each pair once.
+    /// Where `hops` lead from `nodes`, one after another: the id of each node
+    /// `reached`, once.
     #[must_use]
     pub fn follow(nodes: &[GlobalVertexId], hops: &[Hop]) -> Self {
         let hops: Vec<_> = hops.iter().map(|hop| hop.taking("")).collect();
@@ -322,7 +383,46 @@ impl Statement {
         };
         Parameters::ids(nodes).of(format!(
             "FOR id IN $ids MATCH {pattern} WHERE ELEMENT_ID(n) = id \
-             RETURN DISTINCT id, ELEMENT_ID({last}) AS reached"
+             RETURN DISTINCT ELEMENT_ID({last}) AS reached"
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::slice::from_ref;
+
+    use futures_util::FutureExt as _;
+    use leaph_gql::Value;
+    use oleaph_graph::GlobalVertexId;
+
+    use super::{Missing, Statement};
+    use crate::catalog::name::Name;
+    use crate::query::answer::Answer;
+
+    #[test]
+    fn a_statement_says_whether_it_missed_a_node() {
+        let vertex = GlobalVertexId::from_bits(1).unwrap();
+        let (person, none) = ("Person".parse::<Name>().unwrap(), BTreeMap::new());
+        let answer = |count| Answer::new(vec!["n".to_owned()], vec![vec![Value::Int64(count)]]);
+        for (statement, misses) in [
+            (Statement::set(vertex, &none), true),
+            (Statement::add_labels(vertex, from_ref(&person)), true),
+            (Statement::remove_labels(vertex, from_ref(&person)), true),
+            (Statement::add_edge([vertex, vertex], &person, &none), true),
+            (Statement::remove_edges([vertex, vertex], &person), false),
+            (Statement::remove_node(vertex), false),
+        ] {
+            let answered = |given: Answer| {
+                let answered = statement.answered(async |_, _| Ok::<_, Missing>(given));
+                answered.now_or_never().unwrap()
+            };
+            let missed = if misses { Err(Missing) } else { Ok(answer(0)) };
+            assert_eq!(answered(answer(0)), missed, "{statement:?}");
+            assert_eq!(answered(answer(1)), Ok(answer(1)), "{statement:?}");
+            let nothing = Answer::default();
+            assert_eq!(answered(nothing.clone()), Ok(nothing), "{statement:?}");
+        }
     }
 }

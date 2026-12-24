@@ -14,15 +14,13 @@
 //! - [`Cluster`], its [`Namespace`]s, a [`Snapshot`] of a graph and a
 //!   [`Look`] at a key are what a binding wraps.
 //! - `frame` reads the writes a call hands over and lays out what it is
-//!   answered; `graph` does the same for reads and changes of the graph, and
-//!   `query` for queries and their answers.
+//!   answered, and `query` lays out the answers of queries.
 //! - [`Failure`] names what went wrong by the code the languages tell errors
 //!   apart by.
 
 mod cluster;
 mod failure;
 mod frame;
-mod graph;
 mod link;
 mod namespace;
 mod query;
