@@ -93,3 +93,23 @@ impl Lost {
         Some((id, peer))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{node, peer};
+    use super::{Call, Canvass, Missed};
+
+    #[test]
+    fn as_many_as_must_agree_are_asked_at_once_and_waited_for_until_they_answer() {
+        let mut canvass = Canvass::new(4).unwrap();
+        let read = Call::Latest(vec![b"k".to_vec()]);
+        assert_eq!(canvass.wants(&read), 2);
+        assert_eq!(canvass.wants(&Call::Begin), 3);
+        let [one, two] = [1, 2].map(node);
+        canvass.ask(one);
+        canvass.ask(two);
+        assert_eq!(*canvass.waiting(), [one, two].into());
+        assert_eq!(canvass.hear((one, peer(1), Err(Missed::Late))), None);
+        assert_eq!(*canvass.waiting(), [two].into());
+    }
+}

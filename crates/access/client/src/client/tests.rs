@@ -26,7 +26,7 @@ use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
-fn peer(id: u8) -> Peer {
+pub(super) fn peer(id: u8) -> Peer {
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [id; 32]).verifying_key();
     Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
 }

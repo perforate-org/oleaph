@@ -1190,3 +1190,22 @@ fn starting(
         origin,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Awaited, Chore};
+
+    #[test]
+    fn the_console_waits_for_the_chore_it_asked_for_alone() {
+        let mut awaited = Awaited::Next(Chore::Send);
+        assert!(awaited.is_for(Chore::Send));
+        assert!(!awaited.is_for(Chore::Index));
+        awaited.began(Chore::Index);
+        assert_eq!(awaited, Awaited::Next(Chore::Send), "another's round");
+        awaited.began(Chore::Send);
+        assert_eq!(awaited, Awaited::Begun(Chore::Send));
+        assert!(awaited.is_for(Chore::Send));
+        assert!(!awaited.is_for(Chore::Index));
+        assert!(!Awaited::Nothing.is_for(Chore::Send));
+    }
+}
