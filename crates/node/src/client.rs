@@ -37,7 +37,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::NodeError;
-use crate::args::{Gateway, Installing, Joining, Numbered, Op, Session};
+use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
 
 /// Runs `session` as one transaction and says what it read and how it
 /// came out.
@@ -95,6 +95,29 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
         .install(namespace, &install)
         .await?;
     Ok(format!("ok: {}'s shards installed it", joining.namespace()))
+}
+
+/// Opens or erases the namespace `lodger` names, which shares its shard with
+/// others, and says so.
+///
+/// # Errors
+///
+/// When it cannot join the cluster, or the namespace is not opened or not
+/// erased, as one whose name is another's.
+pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
+    let joining = lodger.joining();
+    let (_endpoint, client) = joining.entry().join().await?;
+    let name = joining.namespace();
+    match lodger.lodges() {
+        Lodges::Open => {
+            let _id: NamespaceId = client.open(name).await?;
+            Ok(format!("ok: {name} is open"))
+        }
+        Lodges::Erase => {
+            client.erase(name).await?;
+            Ok(format!("ok: {name} is erased"))
+        }
+    }
 }
 
 /// Serves `joining`'s namespace to an AI as an MCP server, over standard

@@ -138,6 +138,28 @@ const KIND_AHEAD: u8 = 13;
 const KIND_WHOLE: u8 = 14;
 
 impl Command {
+    /// The command, or, for a [transaction whole](Whole), one that does the
+    /// same and has the shard keep no decision of it; `None` when an app
+    /// wrote that transaction, or it does more than read and write keys.
+    pub(crate) fn undecided(self) -> Option<Self> {
+        match self {
+            Self::Whole(whole) => whole.into_transaction().map(Self::Txn),
+            Self::Kv(_)
+            | Self::Txn(_)
+            | Self::Prepare(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Script(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => Some(self),
+        }
+    }
+
     /// Whether proposing the command again, when it is not known whether
     /// it applied, changes nothing more: a step of a protocol that names
     /// the transaction or the passage it is of finds itself taken. Any
@@ -250,9 +272,10 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// [`Error::EmptyBatch`] when a write batch or a transaction writes
-    /// nothing or a script does nothing, and [`Error::BatchTooLarge`] when the payload does not fit
-    /// one record, as a vertex given more labels than a `u32` counts.
+    /// [`Error::EmptyBatch`] when a write batch writes nothing, or a
+    /// transaction or a script does nothing, and [`Error::BatchTooLarge`]
+    /// when the payload does not fit one record, as a vertex given more
+    /// labels than a `u32` counts.
     pub fn encode(self) -> Result<Encoded> {
         Self::encoding(self, Written::Something)
     }
@@ -282,7 +305,9 @@ impl Command {
             }
             Self::Txn(transaction) => {
                 payload.push(KIND_TXN);
-                let _writes: &WriteBatch = written(transaction.writes())?;
+                if transaction.is_empty() {
+                    return Err(Error::EmptyBatch);
+                }
                 transaction.encode(&mut payload)?;
             }
             Self::Prepare(prepare) => {
@@ -506,11 +531,16 @@ mod tests {
             ),
             "empty"
         );
-        let reads_only = Transaction::new(Version::ZERO, ReadSet::default(), WriteBatch::new());
+        let nothing = Transaction::new(Version::ZERO, ReadSet::default(), WriteBatch::new());
         assert!(
-            matches!(Command::Txn(reads_only).encode(), Err(Error::EmptyBatch)),
-            "a transaction that writes nothing"
+            matches!(Command::Txn(nothing).encode(), Err(Error::EmptyBatch)),
+            "a transaction that does nothing"
         );
+        let reads = ReadSet::new(BTreeSet::from([b"k".to_vec()]), Vec::new());
+        let checks = Command::Txn(Transaction::new(Version::ZERO, reads, WriteBatch::new()));
+        let encoded = checks.clone().encode().unwrap();
+        let decoded = Encoded::decode(encoded.payload().to_vec()).unwrap();
+        assert_eq!(decoded.command(), &checks, "one that only checks a read");
         assert!(
             matches!(
                 Command::Script(Script::new()).encode(),

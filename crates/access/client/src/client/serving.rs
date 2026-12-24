@@ -1,0 +1,117 @@
+//! What the client does for those that carry keys through it, and that find
+//! and open namespaces through it.
+
+use std::collections::BTreeSet;
+
+use oleaph_bft::{Grounds, Listed};
+use oleaph_consensus::NodeId;
+use oleaph_crypto::Principal;
+use oleaph_meta::NamespaceName;
+use oleaph_shard::{NamespaceId, ShardId, ShardMap};
+use oleaph_storage::{Span, Version};
+
+use super::carry::{Carries, Lands};
+use super::tenant::{At, Home, Lodges};
+use super::{Client, Time, Unresolved};
+use crate::remote::{Call, Reach, Reply};
+use crate::signed::Signer;
+
+impl<R: Reach, T: Time> Lands for Client<R, T> {
+    async fn settle(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        [submit, ask]: [Call; 2],
+    ) -> Option<Reply> {
+        self.settle_each(committee, shard, submit, vec![ask])
+            .await
+            .into_iter()
+            .next()
+            .flatten()
+    }
+}
+
+impl<R: Reach, T: Time> Carries for Client<R, T> {
+    fn signer(&self) -> Option<&Signer> {
+        self.signer.as_ref()
+    }
+
+    fn map(&self, namespace: NamespaceId) -> Option<ShardMap> {
+        self.known.lock().maps.get(&namespace).cloned()
+    }
+
+    fn committee_of(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
+        self.committee(shard)
+    }
+}
+
+impl<R: Reach, T: Time> Lodges for Client<R, T> {
+    fn directory(&self) -> Option<ShardId> {
+        self.directory
+    }
+
+    fn writer(&self) -> Option<Principal> {
+        self.signer.as_ref().map(Signer::sender)
+    }
+
+    async fn begun(&self, shard: ShardId, at: Option<Version>) -> Result<At, Unresolved> {
+        let anchor = self.follow(shard).await.ok_or(Unresolved::Unanchored)?;
+        let committee = anchor.committee();
+        if let Some(at) = at {
+            return Ok((committee, at));
+        }
+        let now = self.version(shard, &committee).await;
+        Ok((committee, now.ok_or(Unresolved::Unanswered)?))
+    }
+
+    async fn value(
+        &self,
+        shard: ShardId,
+        (committee, at): &At,
+        key: Vec<u8>,
+    ) -> Option<Option<Vec<u8>>> {
+        self.held((shard, committee), *at, key).await
+    }
+
+    async fn proof(&self, shard: ShardId, span: Span) -> Option<Grounds> {
+        let anchor = self.anchor(shard)?;
+        let spans = [span];
+        let shows = |listed: &Listed| {
+            let entries = listed.entries(shard, anchor.vouchers(), &spans);
+            entries.is_ok_and(|entries| !entries.is_empty())
+        };
+        let members = anchor.committee();
+        let listed = self.listed(shard, members, spans.to_vec(), shows);
+        listed.await?.into_grounds()
+    }
+
+    async fn submit(
+        &self,
+        shard: ShardId,
+        command: Vec<u8>,
+        grounds: Option<&Grounds>,
+    ) -> Option<Reply> {
+        let committee = self.follow(shard).await?.committee();
+        let target = self.target(shard)?;
+        let signer = self.signer.as_ref()?;
+        let reply = match grounds {
+            None => self.batched(&committee, &target, signer, command).await,
+            Some(grounds) => {
+                let calls = signer.sign_grounded(&target, command, self.time.now(), grounds)?;
+                self.settle(&committee, shard, calls).await
+            }
+        }?;
+        self.provers.lock().wrote(shard, &reply);
+        Some(reply)
+    }
+
+    fn house(&self, name: &NamespaceName, home: Home) -> Result<NamespaceId, Unresolved> {
+        let mut known = self.known.lock();
+        if !known.anchors.contains_key(&home.shard()) {
+            return Err(Unresolved::Unanchored);
+        }
+        let housed = known.house(name, home);
+        drop(known);
+        housed.ok_or(Unresolved::Unnamed)
+    }
+}

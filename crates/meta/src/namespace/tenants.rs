@@ -152,6 +152,22 @@ impl Listed {
         self.shard
     }
 
+    /// The place of the errand that opened it on its shard: it is there once
+    /// the shard ran more.
+    #[must_use]
+    pub const fn opened(&self) -> u64 {
+        self.opened
+    }
+
+    /// Reads the value under [`Tenants::entry_key`].
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` hold anything else.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        whole(bytes, Self::decode)
+    }
+
     /// How far it is.
     #[must_use]
     pub const fn phase(&self) -> Phase {
@@ -310,7 +326,7 @@ impl Tenants {
     ///
     /// When what `kv` holds of it does not read.
     pub fn listed(kv: &FieldedState, tenant: Tenant) -> Result<Option<Listed>, Unlistable> {
-        held(kv, &numbered(ENTRIES, tenant.get()), Listed::decode)
+        held(kv, &Self::entry_key(tenant), Listed::decode)
     }
 
     /// The first `most` namespaces `kv` lists, by their numbers.
@@ -372,8 +388,28 @@ impl Tenants {
         held(kv, &Errand::key(shard, place), Errand::decode)
     }
 
-    fn name_key(name: &NamespaceName) -> Vec<u8> {
+    /// The key of the number of the namespace that goes by `name`, which
+    /// [`Tenants::number`] reads.
+    #[must_use]
+    pub fn name_key(name: &NamespaceName) -> Vec<u8> {
         [NAMES, name.as_str().as_bytes()].concat()
+    }
+
+    /// The namespace whose number `bytes` are, the value under
+    /// [`Tenants::name_key`].
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` hold anything else.
+    pub fn number(bytes: &[u8]) -> Result<Tenant, DecodeError> {
+        whole(bytes, tenant)
+    }
+
+    /// The key of what the directory records of `tenant`, which
+    /// [`Listed::from_bytes`] reads.
+    #[must_use]
+    pub fn entry_key(tenant: Tenant) -> Vec<u8> {
+        numbered(ENTRIES, tenant.get())
     }
 
     /// How loaded `shard` is, if it takes namespaces.
@@ -502,7 +538,7 @@ impl Tenants {
                 numbered(SHARED, shard.get()),
                 Load { held, ..load }.to_bytes(),
             )
-            .delete(numbered(ENTRIES, tenant.get()))
+            .delete(Self::entry_key(tenant))
             .delete(numbered(ERASING, tenant.get()))
             .delete(Self::name_key(&entry.name))
             .delete(Errand::key(shard, entry.opened))
@@ -516,7 +552,7 @@ fn listing(batch: WriteBatch, tenant: Tenant, entry: &Listed) -> Result<WriteBat
     entry
         .encode(&mut bytes)
         .map_err(|_| Unlistable::Exhausted)?;
-    Ok(batch.put(numbered(ENTRIES, tenant.get()), bytes))
+    Ok(batch.put(Tenants::entry_key(tenant), bytes))
 }
 
 /// Reads a namespace's number, `u64`.
@@ -653,6 +689,8 @@ mod tests {
             let wanted = Errand::Open(tenant, Tenancy::new([principal(owner)]));
             let errand = Tenants::errand(&kv, shard, place).unwrap();
             assert_eq!(errand, Some(wanted), "{shard} {place}");
+            let entry = Tenants::listed(&kv, tenant).unwrap().unwrap();
+            assert_eq!(entry.opened(), place, "{tenant}");
         }
         assert_eq!(Tenants::errand(&kv, WEST, 1).unwrap(), None, "no more");
     }
