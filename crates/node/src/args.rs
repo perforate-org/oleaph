@@ -69,7 +69,7 @@
 //! the key it signs BFT votes with, or with `--caller` the principal it
 //! signs BFT ingress as, for a charter's `writer` lines, or with
 //! `--caller-key` the key behind that principal, which names the node's
-//! operator in the global registry (see [`crate::registration`]).
+//! operator in the global registry (see [`crate::charter::registration`]).
 //!
 //! `--bft` runs the node's replica of the BFT shard a
 //! [charter](oleaph_charter) names. A node that serves clients from
