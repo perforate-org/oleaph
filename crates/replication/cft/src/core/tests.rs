@@ -344,8 +344,8 @@ impl Cluster {
             let core = &replica.core;
             assert_eq!(
                 core.left_out(),
-                core.standing() != Standing::Leader && !core.members().includes(*id),
-                "{id} is left out only once no leader sends to it"
+                core.standing() != Standing::Leader && !core.members().left().includes(*id),
+                "{id} is left out only once no leader may send to it"
             );
         }
         let terms: BTreeSet<Term> = self.leaders.iter().map(|(term, _)| *term).collect();

@@ -304,8 +304,8 @@ pub enum Outcome<O = ()> {
     Declined(ChangeError),
     /// This replica founded no shard.
     NotFounded(FoundError),
-    /// This replica stopped leading, left out of the members, before it
-    /// learned what became of it: it may commit or not.
+    /// This replica stopped leading, left out of the members or about to
+    /// be, before it learned what became of it: it may commit or not.
     Unknown,
     /// The leader appended the command at this place in its log, in its
     /// term, in memory: see [`Handle::append`].
@@ -1620,9 +1620,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
             self.apply(commit);
             let settled = self.core.settle();
             self.carry(settled)?;
-            self.orphan();
             self.compact_if_due()?;
         }
+        self.orphan();
         self.release();
         Ok(())
     }
@@ -1825,7 +1825,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         lose(&mut self.holding, write);
     }
 
-    /// Once it stepped down, left out of the members, it learns of no
+    /// Once it stepped down, left out of the members, it may learn of no
     /// more commits: its proposals' outcomes are unknown.
     fn orphan(&mut self) {
         if self.waiting.is_empty() || !self.core.left_out() {

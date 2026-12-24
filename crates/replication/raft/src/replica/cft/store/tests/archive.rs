@@ -2,8 +2,11 @@
 //! of them.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::num::NonZeroU64;
 use std::path::Path;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
 use oleaph_cft::{Index, Trailed};
@@ -18,8 +21,10 @@ use super::{MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, set
 use crate::backup::Backup;
 use crate::backup::archive::audit::{Audit, Check, Checkup, Verdict};
 use crate::backup::archive::trim::{Trim, Trimmed};
+use crate::backup::archive::vault::Vault;
 use crate::backup::archive::{Archive, Broken};
 use crate::backup::rewind::Unplayable;
+use crate::replica::cft::Replica;
 use crate::replica::cft::store::Store;
 
 /// Sets the clock of every node to `millis`.
@@ -68,7 +73,9 @@ async fn round(stores: &[Store<Test, Posts>], archive: &Archive, millis: u64) ->
         .iter()
         .map(|store| {
             let now = Deadline::new(millis);
-            archive.round(store.id(), &store.replicas(), now).unwrap()
+            archive
+                .round(store.id(), &store.replicas(), || now)
+                .unwrap()
         })
         .map(|sent| sent.bases.len())
         .sum()
@@ -267,6 +274,124 @@ fn an_archive_takes_a_base_when_entries_are_lost_or_outweigh_the_last() {
     });
 }
 
+/// The files of an archive, and a shard that is written to as chunks of
+/// its image are put.
+#[derive(Debug)]
+struct Busy {
+    files: Archive,
+    replica: Arc<Replica<Test>>,
+    /// How many MiB are written to it with each chunk.
+    each: usize,
+}
+
+impl Busy {
+    /// Writes a MiB to the shard: a cluster of one applies it at once.
+    fn write(&self) -> io::Result<()> {
+        let batch = WriteBatch::new().put("busy", "b".repeat(1 << 20));
+        let mut writing = Box::pin(self.replica.write(batch));
+        match writing
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(written) => written.map(drop).map_err(io::Error::other),
+            Poll::Pending => Err(io::Error::other("the write waits")),
+        }
+    }
+}
+
+impl Vault for Busy {
+    fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if folder == "chunk" {
+            (0..self.each).try_for_each(|_| self.write())?;
+        }
+        self.files.vault().put(folder, name, bytes)
+    }
+
+    fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.files.vault().get(folder, name)
+    }
+
+    fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
+        self.files.vault().holds(folder, name)
+    }
+
+    fn names(&self, folder: &str) -> io::Result<Vec<String>> {
+        self.files.vault().names(folder)
+    }
+
+    fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
+        self.files.vault().dated(folder)
+    }
+
+    fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
+        self.files.vault().remove(folder, name)
+    }
+
+    fn place(&self, folder: &str, name: &str) -> String {
+        self.files.vault().place(folder, name)
+    }
+}
+
+/// How many bases the round after one sends in which `each` MiB were
+/// written to a shard with each chunk of its base, whether the archive gives
+/// back what lies between that base and the next, and how many pages the
+/// first round sent.
+fn written_to(each: usize) -> (usize, Vec<Verdict>, usize) {
+    SimRuntime::with_seed(17).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1], 20 << 20);
+        at(1_000);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        for key in 0..6 {
+            let value = "v".repeat(1 << 20);
+            put(&stores, ShardId::FIRST, &key.to_string(), &value).await;
+        }
+        let archive = Archive::new(root.path().join("archive"));
+        let busy = Archive::on(Busy {
+            files: archive.clone(),
+            replica: leader(&stores, ShardId::FIRST).await,
+            each,
+        });
+        assert_eq!(round(&stores, &busy, 2_000).await, 2);
+        let pages = files(&root.path().join("archive").join("log"));
+        drop(busy);
+        let next = round(&stores, &archive, 3_000).await;
+        let day = 24 * 60 * 60 * 1_000;
+        let _bases = round(&stores, &archive, 3_000 + day).await;
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+        (next, checks(&archive, ShardId::FIRST), pages)
+    })
+}
+
+#[test]
+fn a_shard_written_to_while_its_base_is_sent_loses_nothing() {
+    // More in all than it keeps. As the entries outweigh the base, another
+    // follows.
+    let (next, verdicts, _) = written_to(5);
+    assert_eq!((next, verdicts), (1, vec![Verdict::Sound; 2]));
+}
+
+#[test]
+fn entries_go_beside_a_base_once_they_fill_a_page() {
+    assert_eq!(written_to(0).2, 1, "none came");
+    // Some ten MiB, one with each chunk: a page before the base, one amid
+    // it and one after, not one with each chunk.
+    assert_eq!(written_to(1).2, 3);
+}
+
+#[test]
+fn a_base_that_entries_were_lost_after_calls_for_another() {
+    let (next, verdicts, _) = written_to(30);
+    assert_eq!(next, 1);
+    assert!(
+        matches!(&*verdicts, [Verdict::Unsound(_), Verdict::Sound]),
+        "{verdicts:?}"
+    );
+}
+
 #[test]
 fn a_base_is_what_the_last_and_the_entries_since_give() {
     SimRuntime::with_seed(15).block_on(async {
@@ -307,7 +432,9 @@ fn a_base_is_what_the_last_and_the_entries_since_give() {
         assert_eq!(none, 0, "only entries after the bases");
         let again = |store: &Store<Test, Posts>| {
             let now = Deadline::new(5_000 + day);
-            archive.round(store.id(), &store.replicas(), now).unwrap()
+            archive
+                .round(store.id(), &store.replicas(), || now)
+                .unwrap()
         };
         assert!(
             stores.iter().map(again).all(|sent| sent.entries == 0),
@@ -354,7 +481,9 @@ fn an_archive_finds_what_a_node_whose_clock_is_behind_sent() {
         }
         // Five minutes behind.
         let behind = Deadline::new(100_000);
-        let _sent = archive.round(id(1), &stores[0].replicas(), behind).unwrap();
+        let _sent = archive
+            .round(id(1), &stores[0].replicas(), || behind)
+            .unwrap();
         let backup = archive.rewind(Deadline::new(400_999)).unwrap();
         let one = value(&backup, ShardId::FIRST, "b");
         assert_eq!(one, Some(b"one".to_vec()));
@@ -568,7 +697,7 @@ fn an_archive_of_another_log_is_refused() {
                 put(&stores, ShardId::FIRST, "k", &each.to_string()).await;
             }
             let led = leader(&stores, ShardId::FIRST).await;
-            let sent = archive.round(id(1), &[led], Deadline::new(2_000));
+            let sent = archive.round(id(1), &[led], || Deadline::new(2_000));
             refused.push(matches!(sent, Err(Broken::Foreign(ShardId::FIRST))));
             for store in stores {
                 store.shutdown().unwrap();
