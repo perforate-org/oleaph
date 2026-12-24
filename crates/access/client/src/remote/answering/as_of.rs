@@ -2,6 +2,7 @@
 
 mod part;
 mod rows;
+mod walk;
 
 use std::error::Error;
 use std::mem::take;
@@ -10,16 +11,27 @@ use std::task::Poll;
 
 use oleaph_consensus::Replicated;
 use oleaph_gql::Stage;
+use oleaph_graph::Found;
 use oleaph_shard::Reading;
 use oleaph_storage::{Command, Deadline, Keys, Unsettled};
 
 use self::part::{Part, Unread};
 use self::rows::Rows;
+use self::walk::Walking;
 use crate::remote::{AsOf, Look, Reply, Sight, failed};
 
 /// The most times a leader moves its shard's clock on for one call: more
 /// than a moment, a microsecond, takes to pass.
 const MOST_TICKS: usize = 32;
+
+/// How many steps rows take and how many rows are made of them, both
+/// counted together, while the shard does nothing else: about a
+/// millisecond's worth, as [`MOST_LATEST`](crate::remote::MOST_LATEST) reads
+/// are. Of a walk, how many vertices it goes on from, and edges it takes.
+const MOST_AT_ONCE: usize = 1 << 10;
+
+/// How often the shard goes on with the rows or the walk of one look.
+const TURNS: u32 = 16;
 
 /// Why a [`Look`] finds nothing in a shard.
 #[derive(Debug)]
@@ -44,12 +56,37 @@ impl<E: Error> From<Unread<E>> for Blind<E> {
     }
 }
 
+/// What a shard goes on with, some at a time.
+#[derive(Debug)]
+enum Way<'a> {
+    Rows(Rows),
+    Walk(Walking<'a>),
+}
+
+impl Way<'_> {
+    /// Takes it on in `part`, for a turn.
+    fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Stage, Blind<M::Error>> {
+        match self {
+            Self::Rows(rows) => rows.go(part),
+            Self::Walk(walking) => Ok(walking.go(part)?),
+        }
+    }
+
+    /// Where it came to.
+    fn finish<E>(self) -> Result<Sight, Blind<E>> {
+        match self {
+            Self::Rows(rows) => rows.finish().map(Sight::Rows),
+            Self::Walk(walking) => Ok(Sight::Walked(walking.finish())),
+        }
+    }
+}
+
 /// What the looks of one call find in a shard, some at a time.
 #[derive(Debug)]
 struct Sights<'a> {
     ahead: slice::Iter<'a, Look>,
-    /// Rows that have not gone as far as they may.
-    rows: Option<Rows>,
+    /// What has not gone as far as it may.
+    way: Option<Way<'a>>,
     seen: Vec<Sight>,
 }
 
@@ -57,7 +94,7 @@ impl<'a> Sights<'a> {
     fn new(looks: &'a [Look]) -> Self {
         Self {
             ahead: looks.iter(),
-            rows: None,
+            way: None,
             seen: Vec::new(),
         }
     }
@@ -66,15 +103,18 @@ impl<'a> Sights<'a> {
     /// before the rest is.
     fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Poll<Vec<Sight>>, Blind<M::Error>> {
         loop {
-            match self.rows.as_mut().map(|rows| rows.go(part)).transpose()? {
+            match self.way.as_mut().map(|way| way.go(part)).transpose()? {
                 Some(Stage::Paused) => return Ok(Poll::Pending),
                 Some(Stage::Over) | None => {}
             }
-            if let Some(rows) = self.rows.take() {
-                self.seen.push(Sight::Rows(rows.finish()?));
+            if let Some(way) = self.way.take() {
+                self.seen.push(way.finish()?);
             }
             match self.ahead.next() {
-                Some(Look::Rows(fragment)) => self.rows = Some(Rows::begin(part, fragment)?),
+                Some(Look::Rows(fragment)) => {
+                    self.way = Some(Way::Rows(Rows::begin(part, fragment)?));
+                }
+                Some(Look::Walk(walk)) => self.way = Some(Way::Walk(Walking::begin(part, walk)?)),
                 Some(look) => self.seen.push(see(look, part)?),
                 None => return Ok(Poll::Ready(take(&mut self.seen))),
             }
@@ -82,7 +122,7 @@ impl<'a> Sights<'a> {
     }
 }
 
-/// What `look`, for no rows, finds in `part`, or why nothing.
+/// What `look`, for no rows and no walk, finds in `part`, or why nothing.
 fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error>> {
     match look {
         Look::Vertex(read) if part.holds(read.vgp()) => Ok(Sight::Vertex(part.vertex(read)?)),
@@ -94,9 +134,15 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
             shard: part.shard().clone(),
             at: part.version()?,
         }),
-        Look::Vertex(_) | Look::Vertices(_) | Look::Value(_) | Look::Rows(_) | Look::Start(_) => {
-            Err(Blind::Elsewhere)
-        }
+        Look::Common(common) => Ok(Sight::Vertex(
+            walk::common(part, common)?.map(Found::Neighbors),
+        )),
+        Look::Vertex(_)
+        | Look::Vertices(_)
+        | Look::Value(_)
+        | Look::Rows(_)
+        | Look::Start(_)
+        | Look::Walk(_) => Err(Blind::Elsewhere),
     }
 }
 

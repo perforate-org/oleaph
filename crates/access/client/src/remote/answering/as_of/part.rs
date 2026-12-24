@@ -56,6 +56,12 @@ impl<'s, M: Keys> Part<'s, M> {
         holds_partition(self.state.shard().keys(), vgp)
     }
 
+    /// Whether the shard holds each of `vertices`.
+    pub(super) fn holds_each(&self, vertices: &[GlobalVertexId]) -> bool {
+        let mut runs = vertices.chunk_by(|a, b| a.vgp() == b.vgp());
+        runs.all(|run| run.first().is_none_or(|vertex| self.holds(vertex.vgp())))
+    }
+
     /// Whether the shard holds each of `partitions`.
     pub(super) fn holds_all(&self, partitions: &RangeInclusive<Vgp>) -> bool {
         holds_partitions(self.state.shard().keys(), partitions)

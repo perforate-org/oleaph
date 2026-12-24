@@ -5,17 +5,26 @@
 //! ```text
 //! as-of     = u64(moment) count u32 look*
 //! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
-//!           | 5 u16(vgp)
+//!           | 5 u16(vgp) | 6 walk | 7 common
 //! found     = count u32 sight*
+//! walk      = count u32 step* count u32 vertex*
+//! common    = vertex vertex step
 //! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
-//!           | 5 shard u64(version)
+//!           | 5 shard u64(version) | 6 walked
+//! walked    = u32(taken) finding
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
+//!
+//! `step` is as [`Step::encode`] writes it, and `finding` as
+//! [`found`](oleaph_graph::found) does.
 
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, Vgp};
+use oleaph_graph::{
+    Ask as _, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
+    found,
+};
 use oleaph_shard::Shard;
 use oleaph_storage::{Deadline, Unsettled, Version};
 
@@ -26,6 +35,8 @@ const VERTICES: u8 = 2;
 const VALUE: u8 = 3;
 const ROWS: u8 = 4;
 const START: u8 = 5;
+const WALK: u8 = 6;
+const COMMON: u8 = 7;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
@@ -47,6 +58,148 @@ pub enum Look {
     /// Of where a transaction starts that read the shard, which holds this
     /// partition, as of the moment: a [`Sight::Start`].
     Start(Vgp),
+    /// Of how far some hops lead from vertices that the shard holds: a
+    /// [`Sight::Walked`].
+    Walk(Walk),
+    /// Of what one hop leads to from both of two vertices, which the shard
+    /// holds: a [`Sight::Vertex`] of [`Neighbors`](oleaph_graph::Neighbors).
+    Common(Common),
+}
+
+/// Hops one after another, from some vertices on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walk {
+    starts: Vec<GlobalVertexId>,
+    steps: Vec<Step>,
+}
+
+impl Walk {
+    /// Where `steps` lead from `starts`, at most [`MOST_LATEST`] of them.
+    #[must_use]
+    pub const fn new(starts: Vec<GlobalVertexId>, steps: Vec<Step>) -> Self {
+        Self { starts, steps }
+    }
+
+    /// Where it starts.
+    pub(crate) fn starts(&self) -> &[GlobalVertexId] {
+        &self.starts
+    }
+
+    /// The hops, in their order.
+    pub(crate) fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_count(out, self.steps.len())?;
+        for step in &self.steps {
+            step.encode(out);
+        }
+        found::encode_page(&self.starts, out).map_err(io::Error::other)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let steps = (0..reader.read::<u32>()?)
+            .map(|_| Step::decode(reader))
+            .collect::<Result<_, _>>()?;
+        let starts = found::decode_page(reader)?;
+        Ok(Self { starts, steps })
+    }
+}
+
+/// The vertices reached, or why the graph read none of one on the way.
+pub(crate) type Reached = Result<Vec<GlobalVertexId>, Refusal>;
+
+/// How far a [`Walk`] was taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walked {
+    taken: u32,
+    found: Finding,
+}
+
+impl Walked {
+    /// The first `taken` hops, which lead to `reached`, each vertex once.
+    #[must_use]
+    pub fn new(taken: u32, reached: Result<Vec<GlobalVertexId>, Refusal>) -> Self {
+        let found = reached.map(Found::Neighbors);
+        Self { taken, found }
+    }
+
+    /// The vertices it came to, and those of `steps`, the walk's, that are
+    /// left to take. `None` when it is no answer to the walk: it took none
+    /// of them, or more than there are, or came to no vertices.
+    pub(crate) fn into_reached(self, steps: &[Step]) -> Option<(Reached, &[Step])> {
+        let taken = usize::try_from(self.taken).ok()?;
+        let left = steps.get(taken..).filter(|_| taken > 0)?;
+        let reached = match self.found {
+            Ok(found) => Ok(Neighbors::found(found)?),
+            Err(refusal) => Err(refusal),
+        };
+        Some((reached, left))
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.taken.to_le_bytes());
+        found::encode(&self.found, out).map_err(io::Error::other)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            taken: reader.read()?,
+            found: found::decode(reader)?,
+        })
+    }
+}
+
+/// The vertices that one hop leads to from both of two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Common {
+    of: [GlobalVertexId; 2],
+    step: Step,
+}
+
+impl Common {
+    /// The vertices that `step` leads to from both of `of`.
+    #[must_use]
+    pub const fn new(of: [GlobalVertexId; 2], step: Step) -> Self {
+        Self { of, step }
+    }
+
+    /// The two it leads from.
+    pub(crate) const fn of(&self) -> [GlobalVertexId; 2] {
+        self.of
+    }
+
+    /// What is read of each of the two.
+    pub(crate) fn reads(&self) -> [Neighbors; 2] {
+        self.of.map(|vertex| Neighbors::along(vertex, self.step))
+    }
+
+    /// What it finds, each vertex once, ascending, when its
+    /// [`Common::reads`] find `one` and `other`.
+    pub(crate) fn among(
+        mut one: Vec<GlobalVertexId>,
+        mut other: Vec<GlobalVertexId>,
+    ) -> Vec<GlobalVertexId> {
+        one.sort_unstable();
+        one.dedup();
+        other.sort_unstable();
+        one.retain(|vertex| other.binary_search(vertex).is_ok());
+        one
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        for vertex in self.of {
+            out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+        }
+        self.step.encode(out);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let one = GlobalVertexId::decode(reader)?;
+        let other = GlobalVertexId::decode(reader)?;
+        Ok(Self::new([one, other], Step::decode(reader)?))
+    }
 }
 
 /// What a [`Look`] finds.
@@ -70,6 +223,8 @@ pub enum Sight {
         /// The version.
         at: Version,
     },
+    /// How far the shard took the hops, and where to.
+    Walked(Walked),
 }
 
 impl Look {
@@ -95,6 +250,14 @@ impl Look {
                 out.push(START);
                 out.extend_from_slice(&vgp.get().to_le_bytes());
             }
+            Self::Walk(walk) => {
+                out.push(WALK);
+                walk.encode(out)?;
+            }
+            Self::Common(common) => {
+                out.push(COMMON);
+                common.encode(out);
+            }
         }
         Ok(())
     }
@@ -106,6 +269,8 @@ impl Look {
             VALUE => Ok(Self::Value(reader.bytes()?.to_vec())),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
             START => Ok(Self::Start(Vgp::new(reader.read()?))),
+            WALK => Ok(Self::Walk(Walk::decode(reader)?)),
+            COMMON => Ok(Self::Common(Common::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -116,11 +281,11 @@ impl Sight {
         match self {
             Self::Vertex(found) => {
                 out.push(VERTEX);
-                oleaph_graph::found::encode(found, out).map_err(io::Error::other)
+                found::encode(found, out).map_err(io::Error::other)
             }
             Self::Vertices(page) => {
                 out.push(VERTICES);
-                oleaph_graph::found::encode_page(page, out).map_err(io::Error::other)
+                found::encode_page(page, out).map_err(io::Error::other)
             }
             Self::Value(value) => {
                 out.push(VALUE);
@@ -136,19 +301,24 @@ impl Sight {
                 out.extend_from_slice(&at.get().to_le_bytes());
                 Ok(())
             }
+            Self::Walked(walked) => {
+                out.push(WALK);
+                walked.encode(out)
+            }
         }
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
-            VERTEX => Ok(Self::Vertex(oleaph_graph::found::decode(reader)?)),
-            VERTICES => Ok(Self::Vertices(oleaph_graph::found::decode_page(reader)?)),
+            VERTEX => Ok(Self::Vertex(found::decode(reader)?)),
+            VERTICES => Ok(Self::Vertices(found::decode_page(reader)?)),
             VALUE => Ok(Self::Value(read_value(reader)?)),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
             START => Ok(Self::Start {
                 shard: Shard::decode(reader)?,
                 at: Version::new(reader.read()?),
             }),
+            WALK => Ok(Self::Walked(Walked::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

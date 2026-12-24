@@ -453,21 +453,27 @@ const FOLLOWS: crate::Step = crate::Step::new(
     lara_graph::Direction::Outgoing,
 );
 
-/// A read of whom each of `vertices` follows, at the clock's 100.
+/// Where `steps` lead from `vertices`, at the clock's 100.
+fn walk(vertices: &[oleaph_graph::GlobalVertexId], steps: &[crate::Step]) -> Call {
+    let walk = crate::Walk::new(vertices.to_vec(), steps.to_vec());
+    let looks = vec![crate::Look::Walk(walk)];
+    Call::AsOf(crate::AsOf::new(Deadline::new(100), looks))
+}
+
+/// One hop of [`FOLLOWS`] from `vertices`.
 fn hop(vertices: &[oleaph_graph::GlobalVertexId]) -> Call {
-    let read = |vertex: &_| {
-        crate::Look::Vertex(oleaph_graph::GraphRead::Neighbors(
-            oleaph_graph::Neighbors::new(
-                *vertex,
-                lara_graph::EdgeLabel::new(2),
-                lara_graph::Direction::Outgoing,
-            ),
-        ))
-    };
-    Call::AsOf(crate::AsOf::new(
-        Deadline::new(100),
-        vertices.iter().map(read).collect(),
-    ))
+    walk(vertices, &[FOLLOWS])
+}
+
+/// Both hops of [`FOLLOWS`] from `vertices`.
+fn both(vertices: &[oleaph_graph::GlobalVertexId]) -> Call {
+    walk(vertices, &[FOLLOWS, FOLLOWS])
+}
+
+/// A walk that took `taken` hops and came to `reached`.
+fn came(taken: u32, reached: Vec<oleaph_graph::GlobalVertexId>) -> Reply {
+    let walked = crate::Walked::new(taken, Ok(reached));
+    Reply::AsOf(vec![crate::Sight::Walked(walked)])
 }
 
 type Reached = Result<Result<Vec<oleaph_graph::GlobalVertexId>, oleaph_graph::Refusal>, Error>;
@@ -486,30 +492,16 @@ fn a_traversal_reads_every_hop_as_of_one_moment() {
     let now = crate::Snapshot::now(&Scripted::default(), NamespaceId::DEFAULT).moment();
     assert_eq!(now, Deadline::new(100), "the coordinators' clock");
     let [a, b, c, d] = [vertex(1, 1), vertex(1, 2), vertex(9000, 1), vertex(9000, 2)];
-    let found = |found: Vec<Vec<_>>| {
-        Reply::AsOf(
-            found
-                .into_iter()
-                .map(neighbors)
-                .map(Ok)
-                .map(crate::Sight::Vertex)
-                .collect(),
-        )
-    };
     let shards = Scripted {
         // Where the slot of partition 8192 starts.
         second: Some(&[0xFF, 0x20, 0x00]),
-        ..Scripted::new([
-            found(vec![vec![b, c, c]]),
-            found(vec![vec![d]]),
-            found(vec![vec![d, a]]),
-        ])
+        ..Scripted::new([came(1, vec![b, c]), came(1, vec![d]), came(1, vec![a, d])])
     };
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(vec![a, d])), "each once");
     assert_eq!(
         *shards.calls.lock(),
-        [hop(&[a]), hop(&[b]), hop(&[c])],
-        "one call to each shard a hop"
+        [both(&[a]), hop(&[b]), hop(&[c])],
+        "one call to each shard a hop, once there are several"
     );
 }
 
@@ -522,10 +514,10 @@ fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
     let shards = Scripted {
         second: Some(&[0xFF, 0x20, 0x00]),
         ..Scripted::new([
-            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
+            came(1, Vec::new()),
             Reply::Unsettled(open),
             misrouted(),
-            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
+            came(1, Vec::new()),
         ])
     };
     assert_eq!(two_hops(&shards, &[a, c]), Ok(Ok(Vec::new())));
@@ -547,12 +539,12 @@ fn a_snapshot_moves_the_clock_of_a_byzantine_shard_on() {
         ..Scripted::new([
             Reply::Unsettled(open),
             Reply::Applied(Outcome::Committed(Version::new(4))),
-            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
+            came(2, Vec::new()),
         ])
     };
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
     let tick = Call::Propose(Command::Tick);
-    assert_eq!(*shards.calls.lock(), [hop(&[a]), tick, hop(&[a])]);
+    assert_eq!(*shards.calls.lock(), [both(&[a]), tick, both(&[a])]);
 }
 
 #[test]
@@ -565,14 +557,20 @@ fn a_snapshot_a_shard_forgot_or_answers_wrongly_fails() {
         "a new one may be read"
     );
     let missing = oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(1));
-    let refused = Scripted::new([Reply::AsOf(vec![crate::Sight::Vertex(Err(missing))])]);
+    let stopped = crate::Walked::new(1, Err(missing));
+    let refused = Scripted::new([Reply::AsOf(vec![crate::Sight::Walked(stopped)])]);
     assert_eq!(
         two_hops(&refused, &[a]),
         Ok(Err(missing)),
         "why it read none"
     );
-    let short = Scripted::new([Reply::AsOf(Vec::new())]);
-    assert!(matches!(two_hops(&short, &[a]), Err(Error::Failed(_))));
+    let short = Reply::AsOf(Vec::new());
+    let odd = Reply::AsOf(vec![crate::Sight::Value(None)]);
+    for reply in [short, odd, came(0, vec![a]), came(3, vec![a])] {
+        let shards = Scripted::new([reply.clone()]);
+        let failed = two_hops(&shards, &[a]);
+        assert!(matches!(failed, Err(Error::Failed(_))), "{reply:?}");
+    }
 }
 
 #[test]
@@ -592,7 +590,7 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
         },
         aborted(),
         aborted(),
-        Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
+        came(2, Vec::new()),
     ]);
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
     let is_decision = |call: &&Call| matches!(call, Call::Propose(Command::Decide(_)));

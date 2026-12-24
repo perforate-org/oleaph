@@ -25,7 +25,7 @@ use oleaph_storage::{Command, Deadline, Unsettled, Version};
 
 use super::{Direct, Pauses, answer_to, misrouted, pauses};
 use crate::across::partition_start;
-use crate::remote::{AsOf, Call, Look, MOST_LATEST, Reply, Sight};
+use crate::remote::{AsOf, Call, Common, Look, MOST_LATEST, Reached, Reply, Sight, Walk};
 use crate::shards::{Error, Shards};
 
 /// The graph of a namespace as of one moment, whichever shards hold it.
@@ -81,6 +81,27 @@ fn rows(sight: &Sight) -> Result<Carried, Error> {
     Carried::decode(rows).map_err(|_| unfit())
 }
 
+/// A call for each of `parts`, of where `steps` lead from its vertices.
+fn walks(
+    parts: Vec<(ShardId, Vec<GlobalVertexId>)>,
+    steps: &[Step],
+) -> Vec<(ShardId, Part<Vec<GlobalVertexId>>)> {
+    let walk = |(shard, starts): (_, Vec<_>)| {
+        let look = Look::Walk(Walk::new(starts.clone(), steps.to_vec()));
+        (shard, vec![(starts, look)])
+    };
+    parts.into_iter().map(walk).collect()
+}
+
+/// Where the walk that a look sent came to, and those of its `steps` that
+/// are left.
+fn walked(sight: Sight, steps: &[Step]) -> Result<(Reached, &[Step]), Error> {
+    let Sight::Walked(walked) = sight else {
+        return Err(unfit());
+    };
+    walked.into_reached(steps).ok_or_else(unfit)
+}
+
 /// A shard answered something other than what each look asks for.
 fn unfit() -> Error {
     Error::Failed("an answer for each read".to_owned())
@@ -115,6 +136,11 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// once. Or why the graph read none of a vertex on the way, as a
     /// refusal.
     ///
+    /// A shard that holds every vertex reached takes as many hops on as
+    /// it can by itself, so what costs a round trip is to leave a shard,
+    /// not each hop. Vertices on several shards are gone on from hop by
+    /// hop, on every shard at once.
+    ///
     /// # Errors
     ///
     /// As [`Snapshot::read`].
@@ -124,18 +150,104 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         steps: &[Step],
     ) -> Result<Result<BTreeSet<GlobalVertexId>, Refusal>, Error> {
         let mut reached: BTreeSet<_> = starts.into_iter().collect();
-        for step in steps {
-            let reads: Vec<_> = reached
-                .iter()
-                .map(|vertex| Neighbors::along(*vertex, *step))
-                .collect();
-            let found = self.read(&reads).await?;
-            reached = match found.into_iter().collect::<Result<Vec<_>, _>>() {
-                Ok(found) => found.into_iter().flatten().collect(),
+        let mut ahead = steps;
+        while !ahead.is_empty() && !reached.is_empty() {
+            (reached, ahead) = match self.go_on(reached, ahead).await? {
+                Ok(gone) => gone,
                 Err(refusal) => return Ok(Err(refusal)),
             };
         }
         Ok(Ok(reached))
+    }
+
+    /// Where the first of `steps` leads from `starts`, or more of them
+    /// when one shard takes them, and those that are left.
+    async fn go_on<'s>(
+        &self,
+        starts: BTreeSet<GlobalVertexId>,
+        steps: &'s [Step],
+    ) -> Result<Result<(BTreeSet<GlobalVertexId>, &'s [Step]), Refusal>, Error> {
+        let (first, rest) = steps.split_at_checked(1).unwrap_or((steps, &[]));
+        let mut unread: Vec<_> = starts.into_iter().collect();
+        let mut reached = BTreeSet::new();
+        let mut is_begun = false;
+        let mut pauses = pauses();
+        while !unread.is_empty() {
+            let parts = self.holders(&unread)?;
+            let is_alone = parts.len() == 1 && !is_begun;
+            let along = if is_alone { steps } else { first };
+            let round = self.round(walks(parts, along)).await?;
+            for (_, sight) in round.found {
+                let (found, left) = walked(sight, along)?;
+                match found {
+                    Ok(found) if is_alone => return Ok(Ok((found.into_iter().collect(), left))),
+                    Ok(found) => reached.extend(found),
+                    Err(refusal) => return Ok(Err(refusal)),
+                }
+                is_begun = true;
+            }
+            unread = round.unread.into_iter().flatten().collect();
+            if let Some(error) = round.waits {
+                self.pause(&mut pauses, error).await?;
+            }
+        }
+        Ok(Ok((reached, rest)))
+    }
+
+    /// `vertices` by the shard that holds them, at most [`MOST_LATEST`] at
+    /// a time.
+    fn holders(
+        &self,
+        vertices: &[GlobalVertexId],
+    ) -> Result<Vec<(ShardId, Vec<GlobalVertexId>)>, Error> {
+        let mut shards: BTreeMap<ShardId, Vec<GlobalVertexId>> = BTreeMap::new();
+        for run in vertices.chunk_by(|a, b| a.vgp() == b.vgp()) {
+            let Some(first) = run.first() else { continue };
+            let shard = self.partition(first.vgp())?;
+            shards.entry(shard).or_default().extend(run);
+        }
+        let mut parts = Vec::new();
+        for (shard, held) in shards {
+            parts.extend(held.chunks(MOST_LATEST).map(|part| (shard, part.to_vec())));
+        }
+        Ok(parts)
+    }
+
+    /// What `common` finds, each once, ascending; or why the graph read
+    /// none of one of its two vertices, as a refusal. A shard that holds
+    /// both compares what they lead to itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn common(
+        &self,
+        common: Common,
+    ) -> Result<Result<Vec<GlobalVertexId>, Refusal>, Error> {
+        let mut pauses = pauses();
+        loop {
+            let [shard, beside] = common.of().map(|vertex| self.partition(vertex.vgp()));
+            let shard = shard?;
+            if shard != beside? {
+                let found = self.read(&common.reads()).await?;
+                let found: Result<Vec<_>, _> = found.into_iter().collect();
+                return match found.map(<[_; 2]>::try_from) {
+                    Ok(Ok([one, other])) => Ok(Ok(Common::among(one, other))),
+                    Ok(Err(_)) => Err(unfit()),
+                    Err(refusal) => Ok(Err(refusal)),
+                };
+            }
+            let round = self
+                .round(vec![(shard, vec![((), Look::Common(common))])])
+                .await?;
+            match round.found.into_iter().next() {
+                Some(((), Sight::Vertex(found))) => return answer_to::<Neighbors>(found),
+                Some(_) => return Err(unfit()),
+                None => {}
+            }
+            self.pause(&mut pauses, round.waits.unwrap_or_else(unfit))
+                .await?;
+        }
     }
 
     /// What each of `asks` finds, in their order. It waits for what may
@@ -368,7 +480,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             Look::Vertices(roster) => self.partition(*roster.partitions().start()),
             Look::Value(key) => self.direct.locate(self.namespace, key),
             Look::Start(vgp) => self.partition(*vgp),
-            Look::Rows(_) => Err(unfit()),
+            Look::Rows(_) | Look::Walk(_) | Look::Common(_) => Err(unfit()),
         }
     }
 
