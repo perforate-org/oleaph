@@ -32,6 +32,7 @@ lara-graph.workspace = true
 oleaph-bft = { workspace = true, optional = true }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
+oleaph-data.workspace = true
 oleaph-gql.workspace = true
 oleaph-graph.workspace = true
 oleaph-crypto = { workspace = true, optional = true }
@@ -44,7 +45,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 oleaph-crypto.workspace = true
-oleaph-data.workspace = true
 oleaph-web.workspace = true
 proptest.workspace = true
 

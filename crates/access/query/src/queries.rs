@@ -3,12 +3,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_client::Shards;
-use oleaph_gql::{Answer, Answered, Catalog, Parsed, Query, Unfit, Value};
+use oleaph_client::{Basis, Moment, Shards, Tries, Unmade};
+use oleaph_gql::{Answer, Answered, Catalog, Edit, Parsed, Query, Refused, Unfit, Value};
 use oleaph_shard::NamespaceId;
 
 use crate::catalogs::{Catalogs, Error};
-use oleaph_client::Moment;
 
 /// How often a query is begun again, at a new moment, when a shard no
 /// longer knows the one it was asked for.
@@ -81,10 +80,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// one moment, whichever shards hold it and wherever they move
     /// meanwhile.
     ///
+    /// One that changes the graph makes all its changes at one moment, as if
+    /// it ran then, or none. Names that it writes and the namespace does not
+    /// have yet are given numbers first, for good.
+    ///
     /// # Errors
     ///
     /// [`Unanswered`]. Nothing is read of a query that is invalid or
-    /// refused but the names in it.
+    /// refused but the names in it. After
+    /// [`Error::Uncertain`](oleaph_client::Error::Uncertain) alone, its
+    /// changes may have been made.
     pub async fn gql(
         &self,
         namespace: NamespaceId,
@@ -92,13 +97,41 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
+        if parsed.is_edit() {
+            self.edit(namespace, &parsed, parameters).await
+        } else {
+            self.look(namespace, &parsed, parameters).await
+        }
+    }
+
+    /// As [`Self::gql`], for whoever may read the namespace but not change
+    /// it: a query that would is refused.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`], and [`Refused`] for one that changes the graph.
+    pub async fn read(
+        &self,
+        namespace: NamespaceId,
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        self.look(namespace, &Parsed::of(text)?, parameters).await
+    }
+
+    /// The answer of `namespace` to `parsed`, which changes nothing.
+    async fn look(
+        &self,
+        namespace: NamespaceId,
+        parsed: &Parsed,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
         let mut catalog = self.known.get(namespace);
-        let mut query = Query::new(&parsed, &catalog, parameters)?;
+        let mut query = Query::new(parsed, &catalog, parameters)?;
         if !query.unknown().is_empty() {
             catalog = self.catalog(namespace).await?;
-            query = Query::new(&parsed, &catalog, parameters)?;
+            query = Query::new(parsed, &catalog, parameters)?;
         }
-        drop(parsed);
         for _ in 1..TRIES {
             match self.run(namespace, &query, &catalog).await {
                 Err(Unanswered::Broken(Broken::Unread(oleaph_client::Error::Unsettled(_)))) => {}
@@ -126,6 +159,69 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                     Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
                 }
             }
+        }
+    }
+
+    /// The answer of `namespace` to `parsed`, which may change its graph.
+    async fn edit(
+        &self,
+        namespace: NamespaceId,
+        parsed: &Parsed,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let mut catalog = self.known.get(namespace);
+        let mut edit = Edit::new(parsed, &catalog, parameters);
+        if let Err(Unfit::Refused(Refused::Unlearned(names))) = &edit {
+            catalog = Arc::new(Catalogs::new(self.shards).learn(namespace, names).await?);
+            self.known.keep(namespace, &catalog);
+            edit = Edit::new(parsed, &catalog, parameters);
+        } else if edit.as_ref().is_ok_and(|edit| !edit.unknown().is_empty()) {
+            catalog = self.catalog(namespace).await?;
+            edit = Edit::new(parsed, &catalog, parameters);
+        }
+        let edit = edit?;
+        let mut tries = Tries::default();
+        loop {
+            let unmade = match self.carry_out(namespace, (&edit, &catalog), &tries).await? {
+                Ok(answer) => return Ok(answer),
+                Err(unmade) => unmade,
+            };
+            let again = tries.again(self.shards, unmade).await;
+            again.map_err(Broken::Unread)?;
+        }
+    }
+
+    /// Runs `edit` over `namespace` as it is now and makes its changes: its
+    /// answer by the names in `catalog` or a newer one, or why they were not
+    /// made.
+    async fn carry_out(
+        &self,
+        namespace: NamespaceId,
+        (edit, catalog): (&Edit, &Catalog),
+        tries: &Tries,
+    ) -> Result<Result<Answer, Unmade>, Unanswered> {
+        let basis = Basis::now(self.shards, namespace);
+        let mut edited = match edit.run(&basis).await {
+            Ok(edited) => edited,
+            Err(Broken::Unread(error)) => return Ok(Err(error.into())),
+            Err(broken) => return Err(broken.into()),
+        };
+        let changes = edited.changes();
+        // It answers once before anything changes, so that nothing can go
+        // wrong with its answer any more once it has.
+        let unplaced = changes.added.iter().map(|added| added.vertex);
+        let unplaced = unplaced.map(|vertex| (vertex, vertex)).collect();
+        let newer = match edited.answer(catalog, &unplaced).await? {
+            Answered::Named(_) => None,
+            Answered::Numbered(_) => Some(self.catalog(namespace).await?),
+        };
+        let placed = match basis.commit(&changes, tries).await {
+            Ok(placed) => placed,
+            Err(unmade) => return Ok(Err(unmade)),
+        };
+        let catalog = newer.as_deref().unwrap_or(catalog);
+        match edited.answer(catalog, &placed).await? {
+            Answered::Named(answer) | Answered::Numbered(answer) => Ok(Ok(answer)),
         }
     }
 

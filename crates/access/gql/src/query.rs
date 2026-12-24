@@ -1,15 +1,21 @@
 //! A query on its way from its text to its answer.
 
+pub(crate) mod answer;
+pub(crate) mod edit;
+#[cfg(feature = "json")]
+pub mod json;
+
 use std::collections::BTreeMap;
 
 use leaph_gql::Value;
 
-use crate::answer::{self, Answered};
+use self::answer::{Answered, Placed};
 use crate::catalog::Catalog;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::Slot;
-use crate::plan::lower::Lowered;
+use crate::plan::lower::{Lowered, Purpose};
+use crate::plan::{Plan, Slot};
 use crate::row::Row;
+use crate::run::changed::Changes;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
 use crate::spread::asked::Asked;
@@ -35,7 +41,7 @@ impl Query {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Self, Unfit> {
-        let lowered = parsed.lowered(catalog, parameters)?;
+        let lowered = parsed.lowered(Purpose::Read, catalog, parameters)?;
         let asked = Asked::new(parsed.text(), parameters, catalog, &lowered);
         Ok(Self { asked, lowered })
     }
@@ -83,14 +89,7 @@ impl Query {
         &'q self,
         graph: &'q G,
     ) -> Result<Found<'q, G>, Broken<G::Error>> {
-        let plan = &self.lowered.plan;
-        let mut run = Run::new(graph);
-        let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
-        Ok(Found {
-            run,
-            columns: &plan.columns,
-            rows,
-        })
+        Found::of(&self.lowered.plan, graph).await
     }
 }
 
@@ -102,13 +101,45 @@ pub struct Found<'q, G> {
     rows: Vec<Row>,
 }
 
-impl<G: Graph> Found<'_, G> {
+impl<'q, G: Graph> Found<'q, G> {
+    /// What `plan` finds in `graph`, all of which is read from here.
+    pub(crate) async fn of(plan: &'q Plan, graph: &'q G) -> Result<Self, Broken<G::Error>> {
+        let mut run = Run::new(graph);
+        let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
+        Ok(Self {
+            run,
+            columns: &plan.columns,
+            rows,
+        })
+    }
+
+    /// What the query changed.
+    pub(crate) fn changes(&self) -> Changes {
+        self.run.changes()
+    }
+
+    /// It as an answer, the vertices that the query added where they are
+    /// `placed`.
+    pub(crate) async fn placed(
+        &mut self,
+        catalog: &Catalog,
+        placed: &Placed,
+    ) -> Result<Answered, Broken<G::Error>> {
+        // Rows of no columns are nothing to return.
+        let rows = if self.columns.is_empty() {
+            &[]
+        } else {
+            self.rows.as_slice()
+        };
+        answer::answer(self.run.known(), self.columns, rows, (catalog, placed)).await
+    }
+
     /// It as an answer, the graph shown by the names in `catalog`.
     ///
     /// # Errors
     ///
     /// [`Broken`].
     pub async fn answer(&mut self, catalog: &Catalog) -> Result<Answered, Broken<G::Error>> {
-        answer::answer(&mut self.run, self.columns, &self.rows, catalog).await
+        self.placed(catalog, &Placed::new()).await
     }
 }

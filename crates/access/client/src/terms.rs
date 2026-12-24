@@ -29,6 +29,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
+        | Call::LatestSlice(..)
         | Call::AsOf(_)
         | Call::Moving(_)
         | Call::Fate(_)

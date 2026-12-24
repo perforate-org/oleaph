@@ -80,6 +80,7 @@ impl Tally {
             | Reply::Entries(_)
             | Reply::Ranked(_)
             | Reply::Indexed(_)
+            | Reply::Slice(_)
             | Reply::Graph(_)
             | Reply::AsOf(_)
             | Reply::Moved(_)

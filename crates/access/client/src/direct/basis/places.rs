@@ -1,0 +1,212 @@
+//! Which numbers the vertices that a query adds get.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use lara_graph::NodeId;
+use oleaph_gql::Changes;
+use oleaph_graph::{Ends, Failure, Finding, Found, GlobalVertexId, Place, Refusal, Vgp};
+use oleaph_shard::NamespaceId;
+use oleaph_storage::group::Slot;
+use oleaph_storage::{Abort, Settling};
+
+use crate::direct::placing::place;
+use crate::shards::{Error, Shards};
+
+/// About how many bytes a vertex takes, with the edges that led to its
+/// place.
+const VERTEX: u64 = 128;
+
+/// The numbers that new vertices get, by what they went by before.
+pub(super) type Numbers = BTreeMap<GlobalVertexId, GlobalVertexId>;
+
+/// What there is of some partitions.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Rooms(BTreeMap<Vgp, Room>);
+
+/// What there is of a partition.
+#[derive(Debug, Clone, Copy)]
+struct Room {
+    /// The number the next vertex gets.
+    next: u32,
+    /// The bytes it takes.
+    bytes: u64,
+}
+
+impl Rooms {
+    /// Notes what a read of the room of `vgp` found.
+    pub(super) fn note(&mut self, vgp: Vgp, finding: &Finding) -> Result<(), Error> {
+        let (next, bytes) = match finding {
+            Ok(Found::Room { next, bytes }) => (*next, *bytes),
+            // The shard opens the partition for its first vertex.
+            Err(Refusal::Unheld(_)) => (0, 0),
+            Ok(_) => return Err(Error::Failed("no room of a partition".to_owned())),
+            Err(refusal) => return Err(Error::Refused(Abort::Graph(*refusal))),
+        };
+        let _before = self.0.insert(vgp, Room { next, bytes });
+        Ok(())
+    }
+
+    /// The number of another vertex in `vgp`, whose room is noted.
+    fn take(&mut self, vgp: Vgp) -> Result<GlobalVertexId, Error> {
+        let full = Refusal::Failed {
+            vgp,
+            failure: Failure::Full,
+        };
+        let full = || Error::Refused(Abort::Graph(full));
+        let room = self.0.get_mut(&vgp).ok_or_else(full)?;
+        let number = room.next;
+        room.next = number.checked_add(1).ok_or_else(full)?;
+        room.bytes = room.bytes.saturating_add(VERTEX);
+        Ok(GlobalVertexId::new(vgp, NodeId::new(number)))
+    }
+}
+
+/// The vertices that a query adds, each with those that its new edges lead
+/// to or from.
+#[derive(Debug)]
+pub(super) struct Newcomers {
+    /// In the order they are numbered in.
+    vertices: Vec<GlobalVertexId>,
+    /// Of each of them.
+    neighbors: BTreeMap<GlobalVertexId, Vec<GlobalVertexId>>,
+}
+
+impl Newcomers {
+    /// Those of `changes`.
+    pub(super) fn of(changes: &Changes) -> Self {
+        let vertices = changes.added.iter().map(|added| added.vertex);
+        let linked = changes.linked.iter().copied();
+        Self::among(vertices.collect(), linked)
+    }
+
+    /// `vertices`, some of which edges `linked` lead to or from.
+    fn among(vertices: Vec<GlobalVertexId>, linked: impl Iterator<Item = Ends>) -> Self {
+        let mut neighbors: BTreeMap<_, _> = vertices
+            .iter()
+            .map(|vertex| (*vertex, Vec::new()))
+            .collect();
+        let both = linked.flat_map(|ends| [(ends.from(), ends.to()), (ends.to(), ends.from())]);
+        for (vertex, other) in both.filter(|(vertex, other)| vertex != other) {
+            if let Some(near) = neighbors.get_mut(&vertex) {
+                near.push(other);
+            }
+        }
+        Self {
+            vertices,
+            neighbors,
+        }
+    }
+
+    /// The number of each, near those of its neighbors that have one, `rooms`
+    /// being what is known of the partitions; or else those that it takes to
+    /// know besides. `drawn` says where those without neighbors go.
+    pub(super) fn place(
+        &self,
+        (shards, namespace): (&impl Shards, NamespaceId),
+        (drawn, settling): (Slot, Settling),
+        rooms: &Rooms,
+    ) -> Result<Result<Numbers, BTreeSet<Vgp>>, Error> {
+        let mut rooms = rooms.clone();
+        let mut numbers = Numbers::new();
+        let mut unknown = BTreeSet::new();
+        for vertex in &self.vertices {
+            let near: Vec<_> = self.near(*vertex, &numbers).collect();
+            let (_, place) = place(shards, namespace, &near, drawn)?;
+            let place = settled(place, settling);
+            let bytes = |vgp| rooms.0.get(&vgp).map(|room| room.bytes).ok_or(vgp);
+            if let Ok(vgp) = place.choose(bytes) {
+                let _none = numbers.insert(*vertex, rooms.take(vgp)?);
+            } else {
+                unknown.extend(place.vgps().filter(|vgp| !rooms.0.contains_key(vgp)));
+            }
+        }
+        Ok(if unknown.is_empty() {
+            Ok(numbers)
+        } else {
+            Err(unknown)
+        })
+    }
+
+    /// The neighbors of `vertex` that have a number, new ones as `numbers`
+    /// has it.
+    fn near(
+        &self,
+        vertex: GlobalVertexId,
+        numbers: &Numbers,
+    ) -> impl Iterator<Item = GlobalVertexId> {
+        let near = self.neighbors.get(&vertex).into_iter().flatten();
+        near.filter_map(|other| {
+            if self.neighbors.contains_key(other) {
+                numbers.get(other).copied()
+            } else {
+                Some(*other)
+            }
+        })
+    }
+}
+
+/// `place` as `settling` has it.
+fn settled(place: Place, settling: Settling) -> Place {
+    match settling {
+        Settling::Beside => place,
+        Settling::Around => place.around(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeId};
+    use oleaph_graph::{Ends, Failure, Found, GlobalVertexId, Refusal, Vgp};
+    use oleaph_storage::Abort;
+
+    use super::{Newcomers, Numbers, Rooms, VERTEX};
+    use crate::shards::Error;
+
+    #[test]
+    fn a_partition_numbers_vertices_until_it_is_full() {
+        let vgp = Vgp::new(3);
+        let mut rooms = Rooms::default();
+        let (next, bytes) = (u32::MAX - 1, 7);
+        rooms.note(vgp, &Ok(Found::Room { next, bytes })).unwrap();
+        let first = GlobalVertexId::new(vgp, NodeId::new(next));
+        assert_eq!(rooms.take(vgp), Ok(first));
+        assert_eq!(rooms.0.get(&vgp).map(|room| room.bytes), Some(7 + VERTEX));
+        let failure = Failure::Full;
+        let full = Err(Error::Refused(Abort::Graph(Refusal::Failed {
+            vgp,
+            failure,
+        })));
+        assert_eq!(rooms.take(vgp), full);
+        assert!(rooms.take(Vgp::new(4)).is_err(), "nothing is known of it");
+    }
+
+    #[test]
+    fn a_partition_that_is_not_there_has_nothing() {
+        let vgp = Vgp::new(3);
+        let mut rooms = Rooms::default();
+        rooms.note(vgp, &Err(Refusal::Unheld(vgp))).unwrap();
+        let first = GlobalVertexId::new(vgp, NodeId::new(0));
+        assert_eq!(rooms.take(vgp), Ok(first));
+        for other in [Ok(Found::Degree(1)), Err(Refusal::Absent)] {
+            assert!(rooms.note(vgp, &other).is_err(), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_vertex_goes_near_the_others_that_have_a_number() {
+        let vertex = |vgp, number| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(number));
+        let [one, two] = [0, 1].map(|number| vertex(u16::MAX, number));
+        let old = vertex(3, 7);
+        let links = [(one, two), (one, one), (old, two), (two, old)];
+        let links = links.map(|(from, to)| Ends::new(from, EdgeLabel::new(2), to));
+        let newcomers = Newcomers::among(vec![one, two], links.into_iter());
+        let near = |new, numbers: &Numbers| newcomers.near(new, numbers).collect::<Vec<_>>();
+        let nothing = Numbers::new();
+        assert_eq!(near(one, &nothing), [], "nor is it near itself");
+        assert_eq!(near(two, &nothing), [old, old]);
+        let numbered = vertex(5, 9);
+        let numbers = Numbers::from([(one, numbered)]);
+        assert_eq!(near(one, &numbers), []);
+        assert_eq!(near(two, &numbers), [numbered, old, old]);
+    }
+}

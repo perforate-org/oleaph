@@ -10,10 +10,9 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::Members;
 
-use super::ranking::{
-    MOST_RANKED, Order, Place, Sorted, held_of, put_count, put_place, read_count, read_place,
-    spanning, window,
-};
+use super::ranking::{Order, Sorted, held_of, spanning, window};
+use super::{Body, MOST_RANKED, Place};
+use crate::remote::put_count;
 
 /// A read of the values of a list from one place to another, as `LRANGE`
 /// reads them.
@@ -71,6 +70,13 @@ impl Indexing {
         self.list.head()
     }
 
+    /// The keys it reads by name, for who reads them together ahead.
+    #[must_use]
+    pub fn named(&self) -> Vec<Vec<u8>> {
+        let head = std::iter::once(self.key().to_vec());
+        head.chain(self.refused.iter().cloned()).collect()
+    }
+
     /// The keys it reads, from first to past the last: the list's, and
     /// those it refuses.
     #[must_use]
@@ -96,38 +102,37 @@ impl Indexing {
         let Some((from, to)) = window(length, self.first, self.last, Order::Rising) else {
             return Ok(Indexed::empty(length));
         };
-        let Some(found) = source.nth(start, &end, from)? else {
-            return Ok(Indexed::empty(length));
-        };
         let take = to.saturating_sub(from).saturating_add(1).min(MOST_RANKED);
         let mut values = Vec::new();
-        for key in source.keys(&found, &end, take)? {
+        for key in source.keys(start, &end, from, take)? {
             values.extend(source.value(&key)?);
         }
         Ok(Indexed::Window { length, values })
     }
+}
 
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+impl Body for Indexing {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_bytes(out, self.list.head())?;
         put_count(out, self.refused.len())?;
         self.refused
             .iter()
             .try_for_each(|key| put_bytes(out, key))?;
-        put_place(out, self.first);
-        put_place(out, self.last);
+        self.first.encode(out);
+        self.last.encode(out);
         Ok(())
     }
 
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let list = Members::new(reader.bytes()?);
         let mut refused = Vec::new();
-        for _ in 0..read_count(reader)? {
+        for _ in 0..reader.read::<u32>()? {
             refused.push(reader.bytes()?.to_vec());
         }
         Ok(Self {
             list,
-            first: read_place(reader)?,
-            last: read_place(reader)?,
+            first: Place::decode(reader)?,
+            last: Place::decode(reader)?,
             refused,
         })
     }
@@ -144,8 +149,10 @@ impl Indexed {
             values: Vec::new(),
         }
     }
+}
 
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+impl Body for Indexed {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Refused(key) => {
                 out.push(INDEXED_REFUSED);
@@ -161,13 +168,13 @@ impl Indexed {
         Ok(())
     }
 
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             INDEXED_REFUSED => Self::Refused(reader.bytes()?.to_vec()),
             INDEXED_WINDOW => {
                 let length = reader.read()?;
                 let mut values = Vec::new();
-                for _ in 0..read_count(reader)? {
+                for _ in 0..reader.read::<u32>()? {
                     values.push(reader.bytes()?.to_vec());
                 }
                 Self::Window { length, values }

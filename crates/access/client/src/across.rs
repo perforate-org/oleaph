@@ -349,6 +349,19 @@ struct Part {
     drawn: Vec<EdgeIntents>,
 }
 
+impl Part {
+    /// Nothing yet, on `shard` as it was at `read_at`.
+    const fn new(shard: Shard, assurance: Assurance, read_at: Version) -> Self {
+        Self {
+            shard,
+            assurance,
+            draft: Draft::new(read_at),
+            edges: Vec::new(),
+            drawn: Vec::new(),
+        }
+    }
+}
+
 /// A shard the transaction touched, with its part.
 type Touched = (ShardId, Part);
 
@@ -723,8 +736,12 @@ impl<S: Shards> Across<'_, S> {
     /// Makes `drawn`, changes to the graph of `namespace` and what was read
     /// there for them, the transaction's own: on each shard, those of the
     /// partitions it holds.
-    async fn draw_in(&mut self, namespace: NamespaceId, drawn: &EdgeIntents) -> Result<(), Error> {
-        let reached: BTreeSet<Vgp> = drawn.reached().collect();
+    pub(crate) async fn draw_in(
+        &mut self,
+        namespace: NamespaceId,
+        drawn: &EdgeIntents,
+    ) -> Result<(), Error> {
+        let reached: BTreeSet<Vgp> = drawn.reached().map(|vgps| *vgps.start()).collect();
         let mut held: BTreeMap<ShardId, BTreeSet<Vgp>> = BTreeMap::new();
         for vgp in reached {
             let shard = self.holder(namespace, vgp).await?;
@@ -784,6 +801,29 @@ impl<S: Shards> Across<'_, S> {
         coordinator.carry_out(plan, prepares).await
     }
 
+    /// Starts the part of `shard`, which was read at `read_at`, unless the
+    /// transaction touched it before.
+    pub(crate) fn start(&mut self, shard: Shard, read_at: Version) -> Result<(), Error> {
+        let namespace = shard.namespace();
+        let assurance = self.coordinator.shards.assurance(namespace);
+        let assurance = assurance.ok_or(Error::Unmapped(namespace))?;
+        self.admits(namespace, assurance)?;
+        let part = self.parts.entry(shard.id());
+        let _started = part.or_insert_with(|| Part::new(shard, assurance, read_at));
+        Ok(())
+    }
+
+    /// Notes that `key` of `namespace` was read, as of when the part of its
+    /// shard started: a write to it since fails the commit.
+    pub(crate) async fn note_read(
+        &mut self,
+        namespace: NamespaceId,
+        key: &[u8],
+    ) -> Result<(), Error> {
+        self.part(namespace, key).await?.draft.note_read(key);
+        Ok(())
+    }
+
     /// The part of the shard that holds `key` of `namespace`, started
     /// when the transaction first touches the shard.
     async fn part(&mut self, namespace: NamespaceId, key: &[u8]) -> Result<&mut Part, Error> {
@@ -800,13 +840,7 @@ impl<S: Shards> Across<'_, S> {
                     Some(other) => return Err(Error::of(other)),
                     None => return Err(Error::Unanswered),
                 };
-                vacant.insert(Part {
-                    shard: held,
-                    assurance,
-                    draft: Draft::new(read_at),
-                    edges: Vec::new(),
-                    drawn: Vec::new(),
-                })
+                vacant.insert(Part::new(held, assurance, read_at))
             }
         };
         if part.shard.namespace() != namespace || !part.shard.keys().contains(key) {
@@ -1071,6 +1105,7 @@ mod tests {
                 | Call::LatestRange(_)
                 | Call::LatestRanking(_)
                 | Call::LatestIndexing(_)
+                | Call::LatestSlice(..)
                 | Call::LatestGraph(_)
                 | Call::AsOf(_)
                 | Call::Moving(_)
@@ -1421,6 +1456,7 @@ mod tests {
                 | Call::LatestRange(_)
                 | Call::LatestRanking(_)
                 | Call::LatestIndexing(_)
+                | Call::LatestSlice(..)
                 | Call::LatestGraph(_)
                 | Call::AsOf(_)
                 | Call::Moving(_)

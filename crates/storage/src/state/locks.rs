@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{EdgeIntents, Touched};
+use oleaph_graph::{Change, EdgeIntents, Touched};
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::hand::Passage;
@@ -262,6 +262,14 @@ impl Locks {
         self.prepared
             .values()
             .find(|held| held.prepare.part().edges().contends(edges))
+            .map(Held::in_the_way)
+    }
+
+    /// The first part prepared that read a list that `addition` may add to.
+    pub(super) fn holds_lists(&self, addition: &Change) -> Option<Abort> {
+        let mut prepared = self.prepared.values();
+        prepared
+            .find(|held| held.prepare.part().edges().listed_before(addition))
             .map(Held::in_the_way)
     }
 

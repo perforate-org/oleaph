@@ -14,7 +14,7 @@ use oleaph_storage::{
 };
 
 use self::writers::Writers;
-use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, bounds, failed};
+use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed};
 
 pub(super) mod as_of;
 pub(super) mod query;
@@ -45,6 +45,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Latest(keys) | Call::Await { keys, .. } => latest(replica, &keys).await,
         Call::LatestRange(span) => latest_range(replica, &span).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
+        Call::LatestSlice(span, slicing) => latest_slice(replica, &span, &slicing).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
         Call::LatestGraph(read) => latest_graph(replica, &read).await,
         // Boxed as a proposal is: it may move the shard's clock on.
@@ -404,6 +405,24 @@ async fn latest_indexing(replica: &impl Replicated, indexing: &Indexing) -> Repl
             // The leader's clock, as for `Call::Latest`.
             let latest = kv.latest_by(Deadline::of(SystemTime::now()));
             Ok(Ok::<_, Unreadable>(indexing.read(&latest)?))
+        },
+    )
+    .await
+}
+
+/// The answer to [`Call::LatestSlice`]: what `slicing` finds in
+/// `span` as of the newest version the replica applied.
+async fn latest_slice(replica: &impl Replicated, span: &Span, slicing: &Slicing) -> Reply {
+    let (start, end) = bounds(span);
+    held(
+        replica,
+        |held| held.holds(start, end),
+        Reply::Slice,
+        // What it counts does not depend on the moment.
+        |state| {
+            Ok(Ok::<_, Unreadable>(
+                slicing.read(span, &mut state.kv().latest())?,
+            ))
         },
     )
     .await

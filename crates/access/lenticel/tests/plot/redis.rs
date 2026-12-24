@@ -243,6 +243,18 @@ fn steps() -> impl Strategy<Value = Step> {
         "RPOP K",
         "LLEN K",
         "LINDEX K 1",
+        "LINDEX K -1",
+        "LPOP K 2",
+        "RPOP K 3",
+        "LTRIM K 1 2",
+        "LSET K 1 V",
+        "LINSERT K BEFORE V x",
+        "LREM K 1 V",
+        "LRANGE K 1 2",
+        "ZRANGE K 1 2",
+        "ZREVRANGE K 0 1",
+        "ZCOUNT K 2 9",
+        "ZPOPMIN K",
         "LRANGE K 0 -1",
     ]);
     let command = (forms, "[a-d]", "[m-p]", "[0-9]|v", 1..20_u8).prop_map(
@@ -558,6 +570,138 @@ fn keys_of_one_command_are_read_together() {
     assert_eq!(read, "*3\r\n$1\r\n1\r\n$1\r\n2\r\n$1\r\n3\r\n");
     let after = cluster.shard.asked.load(Ordering::Relaxed);
     assert_eq!(after.checked_sub(before), Some(1), "calls");
+}
+
+/// How many calls each command makes on a list and a sorted set of 1,000
+/// members, whether a turn is open or not.
+#[test]
+fn a_command_reads_no_more_than_it_needs() {
+    let cluster = Cluster::new();
+    let mut worker = Worker::new(&cluster);
+    let mut client = worker.client();
+    let numbers: Vec<_> = (0..1000).map(|number| number.to_string()).collect();
+    let mut push = vec!["RPUSH", "list"];
+    push.extend(numbers.iter().map(String::as_str));
+    let mut add = vec!["ZADD", "board"];
+    for number in &numbers {
+        add.extend([number.as_str(), number.as_str()]);
+    }
+    for command in [push, add] {
+        client.send(&command);
+        assert_eq!(client.reply(), b":1000\r\n");
+    }
+    let one = |value: &str| format!("${}\r\n{value}\r\n", value.len());
+    let mut asked = |command: &str| {
+        let before = cluster.shard.asked.load(Ordering::Relaxed);
+        let reply = client.ask(command);
+        let after = cluster.shard.asked.load(Ordering::Relaxed);
+        (reply, after.checked_sub(before).unwrap())
+    };
+    worker.open();
+    for (command, reply, most) in [
+        ("LPOP list", one("0"), 2),
+        ("RPOP list", one("999"), 2),
+        ("LINDEX list 500", one("501"), 3),
+        ("LRANGE list -1 -1", format!("*1\r\n{}", one("998")), 2),
+        ("LTRIM list 0 989", "+OK\r\n".to_owned(), 7),
+        ("LLEN list", ":990\r\n".to_owned(), 1),
+        ("ZRANK board 700", ":700\r\n".to_owned(), 2),
+        ("ZRANGE board 10 10", format!("*1\r\n{}", one("10")), 3),
+        ("ZCOUNT board 100 199", ":100\r\n".to_owned(), 2),
+    ] {
+        let (found, calls) = asked(command);
+        assert_eq!(found, reply, "{command}");
+        assert!(calls <= most, "{command}: {calls} calls");
+    }
+    worker.end().unwrap();
+    assert_eq!(client.ask("LINDEX list -1"), one("990"));
+}
+
+/// Pushes the numbers from 0 to before `end` to the list `name`.
+fn push(client: &mut Client, name: &str, end: u32) {
+    let numbers: Vec<_> = (0..end).map(|number| number.to_string()).collect();
+    let mut command = vec!["RPUSH", name];
+    command.extend(numbers.iter().map(String::as_str));
+    client.send(&command);
+    assert_eq!(client.reply(), format!(":{end}\r\n").as_bytes(), "{name}");
+}
+
+/// The keys the shard told of, by their places, while `client` got the reply
+/// to `command`.
+fn told(cluster: &Cluster, client: &mut Client, command: &str) -> (String, u64) {
+    let before = cluster.shard.told.load(Ordering::Relaxed);
+    let reply = client.ask(command);
+    let after = cluster.shard.told.load(Ordering::Relaxed);
+    (reply, after.checked_sub(before).unwrap())
+}
+
+#[test]
+fn a_list_that_ends_soon_is_kept_whole_for_the_next_run() {
+    let cluster = Cluster::new();
+    let mut worker = Worker::new(&cluster);
+    let mut client = worker.client();
+    for (name, seconds) in [("soon", 60), ("late", 7_200)] {
+        push(&mut client, name, 2_500);
+        assert_eq!(client.ask(&format!("EXPIRE {name} {seconds}")), ":1\r\n");
+    }
+    let middle = "$4\r\n1200\r\n";
+    let mut index = |name: &str| {
+        let (reply, keys) = told(&cluster, &mut client, &format!("LINDEX {name} 1200"));
+        assert_eq!(reply, middle, "{name}");
+        keys
+    };
+    assert!(index("soon") < 10, "no turn runs again");
+    worker.open();
+    assert!(index("late") < 10, "it is there when the turn runs again");
+    let keys = index("soon");
+    assert!((2_500..2_510).contains(&keys), "all of them once: {keys}");
+    worker.send();
+
+    let _before = cluster.shard.now.fetch_add(61_000, Ordering::Relaxed);
+    client = worker.crash();
+    assert_eq!(client.ask("LLEN soon"), ":0\r\n", "no turn is open");
+    worker.open();
+    assert_eq!(client.ask("LINDEX soon 1200"), middle);
+    assert_eq!(client.ask("LINDEX soon -1"), "$4\r\n2499\r\n");
+    assert_eq!(client.ask("LLEN soon"), ":2500\r\n");
+}
+
+#[test]
+fn many_unsent_writes_are_counted_by_the_worker() {
+    for (writes, whole) in [(1_024, false), (1_025, true)] {
+        let cluster = Cluster::new();
+        let mut worker = Worker::new(&cluster);
+        let mut client = worker.client();
+        push(&mut client, "list", 1_100);
+        worker.open();
+        let more = vec!["x"; writes];
+        client.send(&[&["RPUSH", "list"], more.as_slice()].concat());
+        let _length = client.reply();
+        let (reply, keys) = told(&cluster, &mut client, "LINDEX list 700");
+        assert_eq!(reply, "$3\r\n700\r\n");
+        assert_eq!(keys >= 1_100, whole, "{writes} writes: {keys}");
+    }
+}
+
+#[test]
+fn a_long_list_is_read_a_page_at_a_time() {
+    let cluster = Cluster::new();
+    let mut worker = Worker::new(&cluster);
+    let mut client = worker.client();
+    push(&mut client, "list", 2_500);
+    worker.open();
+    let values = |numbers: std::ops::Range<u32>| {
+        let head = format!("*{}\r\n", numbers.len());
+        numbers.fold(head, |reply, number| {
+            let number = number.to_string();
+            format!("{reply}${}\r\n{number}\r\n", number.len())
+        })
+    };
+    for (last, numbers, count) in [("-1", 100..2_500, 2_400), ("2147", 100..2_148, 2_048)] {
+        let (reply, keys) = told(&cluster, &mut client, &format!("LRANGE list 100 {last}"));
+        assert_eq!(reply, values(numbers), "to {last}");
+        assert!((count..count + 10).contains(&keys), "each once: {keys}");
+    }
 }
 
 #[test]

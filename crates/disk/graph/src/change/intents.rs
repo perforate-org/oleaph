@@ -10,16 +10,18 @@
 //! `u64` of a vertex and `sightings` as [`Sightings`]'.
 
 use std::num::TryFromIntError;
+use std::ops::RangeInclusive;
 
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::change::Change;
 use crate::change::own::OwnChange;
+use crate::change::seen::{Sightings, Sought};
+use crate::found::Finding;
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::EdgeIntent;
 use crate::read::GraphRead;
-use crate::read::found::Finding;
-use crate::read::gathered::Sightings;
+use crate::read::Roster;
 use crate::removal::{Removal, Removals};
 
 /// What one shard means to change in one transaction, and what that read of
@@ -211,9 +213,14 @@ impl EdgeIntents {
         self.additions.iter().copied()
     }
 
-    /// Whether each read finds the same still, as `find` finds it now.
-    pub(crate) fn is_borne_out(&self, find: impl Fn(&GraphRead) -> Finding) -> bool {
-        self.seen.bear_out(find)
+    /// Whether what was read is the same still, as `find` and `list` find it
+    /// now.
+    pub(crate) fn is_borne_out(
+        &self,
+        find: impl Fn(&GraphRead) -> Finding,
+        list: impl Fn(&Roster) -> Vec<GlobalVertexId>,
+    ) -> bool {
+        self.seen.bear_out(find, list)
     }
 
     /// The partitions they change, in no order, some more than once.
@@ -227,16 +234,49 @@ impl EdgeIntents {
             .chain(additions)
     }
 
-    /// The partitions they change or were read, as [`Self::vgps`] tells
-    /// them.
-    pub fn reached(&self) -> impl Iterator<Item = Vgp> + '_ {
-        self.vgps().chain(self.seen.reads().map(GraphRead::vgp))
+    /// The partitions they change, as [`Self::vgps`] tells them, and those
+    /// that were read: together, those that were read at once.
+    pub fn reached(&self) -> impl Iterator<Item = RangeInclusive<Vgp>> + '_ {
+        self.vgps().map(|vgp| vgp..=vgp).chain(self.seen.vgps())
+    }
+
+    /// Whether a list that was read may be another once `addition`, of a
+    /// vertex not numbered yet, is made: another change is told by
+    /// [`Self::contends`].
+    #[must_use]
+    pub fn listed_before(&self, addition: &Change) -> bool {
+        let gains = |labels| {
+            self.seen.sought().any(|sought| match sought {
+                Sought::Roster(roster) => roster.may_gain(addition.vgps(), labels),
+                Sought::Read(_) => false,
+            })
+        };
+        addition.newcomer().is_some_and(gains)
     }
 
     /// Whether one of these removes `vertex`: nothing else may change what
     /// it has until that is decided.
     fn removes(&self, vertex: GlobalVertexId) -> bool {
         self.removals.iter().any(|of| of.vertex() == vertex)
+    }
+
+    /// Whether `sought` may be found otherwise once these are carried out.
+    fn turns(&self, sought: &Sought) -> bool {
+        match sought {
+            Sought::Read(read) => self.changes(read),
+            Sought::Roster(roster) => self.moves_on(roster),
+        }
+    }
+
+    /// Whether `roster` may find other vertices once these are carried out.
+    fn moves_on(&self, roster: &Roster) -> bool {
+        // A vertex added has its labels among what is owned.
+        let mut owned = self.owned.iter();
+        let mut additions = self.additions.iter();
+        let mut removals = self.removals.iter();
+        owned.any(|change| roster.may_find(change.vertex(), |label| change.is_of_label(label)))
+            || additions.any(|vertex| roster.may_find(*vertex, |_| false))
+            || removals.any(|of| roster.may_find(of.vertex(), |_| true))
     }
 
     /// Whether `read` may find something else once these are carried out.
@@ -275,8 +315,8 @@ impl EdgeIntents {
                 .any(|change| other.owns_contending(change))
             || self.removals.iter().any(|removal| other.hinders(removal))
             || other.removals.iter().any(|removal| self.hinders(removal))
-            || self.seen.reads().any(|read| other.changes(read))
-            || other.seen.reads().any(|read| self.changes(read))
+            || self.seen.sought().any(|sought| other.turns(sought))
+            || other.seen.sought().any(|sought| self.turns(sought))
     }
 
     /// Whether one of these changes the edge of `intent` in its way.

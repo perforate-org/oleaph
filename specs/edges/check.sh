@@ -26,6 +26,7 @@ if runs mutants; then
     "a removal of the vertex that leaves a shard out|s/    Acts.get\(t\) == .removeAlone. implies [^\n]*\n//"
     "an edge added to a vertex that is gone|s/    not\(gone\(s\)\),\n//"
     "a read that is not looked at again|s/    sees\(t\) implies bearsOut\(t, s\),\n//"
+    "a query that reads a moment still open|s/    at <= closed\(s\),\n    found/    found/"
     "a read that does not stay|s/(def contends[^=]*=)/\$1 not(Acts.get(t) == \"see\" or Acts.get(u) == \"see\") and/"
     "calls that add an edge and do not wait for each other|s/exists\(v => Acts.get\(v\) != .link.\)/exists(v => not(links(v)))/"
     "an aborted part carried out|s/if \(fate.get\(t\) == .committed.\) carrying/if (fate.get(t) != \"open\") carrying/"

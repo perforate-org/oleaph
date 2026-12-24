@@ -130,12 +130,19 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
             Ok(Sight::Vertices(part.list(roster)?))
         }
         Look::Value(key) if part.holds_key(key) => Ok(Sight::Value(part.value(key)?)),
+        Look::Start(vgp) if part.holds(*vgp) => Ok(Sight::Start {
+            shard: part.shard().clone(),
+            at: part.version()?,
+        }),
         Look::Common(common) => Ok(Sight::Vertex(
             walk::common(part, common)?.map(Found::Neighbors),
         )),
-        Look::Vertex(_) | Look::Vertices(_) | Look::Value(_) | Look::Rows(_) | Look::Walk(_) => {
-            Err(Blind::Elsewhere)
-        }
+        Look::Vertex(_)
+        | Look::Vertices(_)
+        | Look::Value(_)
+        | Look::Rows(_)
+        | Look::Start(_)
+        | Look::Walk(_) => Err(Blind::Elsewhere),
     }
 }
 

@@ -201,14 +201,15 @@ impl<H: Holding + ?Sized> Sorted for Read<'_, '_, H> {
         self.session.borrow_mut().count(start, end)
     }
 
-    fn nth(&self, start: &[u8], end: &[u8], index: u64) -> Result<Option<Vec<u8>>, H::Error> {
+    fn keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, H::Error> {
         let (start, end) = between(start, end);
-        self.session.borrow_mut().nth(start, end, index)
-    }
-
-    fn keys(&self, start: &[u8], end: &[u8], take: u64) -> Result<Vec<Vec<u8>>, H::Error> {
-        let (start, end) = between(start, end);
-        self.session.borrow_mut().keys(start, end, take)
+        self.session.borrow_mut().keys(start, end, skip, take)
     }
 }
 

@@ -1,9 +1,10 @@
 //! The keys of a database as one command sees them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::ops::Bound;
 
-use oleaph_client::{Error, Page, Shards};
+use oleaph_client::{Error, Known, Page, Place, Shards, Slice, Sliced, Slicing};
 use oleaph_storage::group::{self, Slot};
 use oleaph_storage::{Answer, Deadline, End, Holding, KvOp, Lifetime, Op, Script, Span, Unread};
 
@@ -13,8 +14,14 @@ use crate::reached::Reached;
 /// The bytes of a grouped key before its name.
 const SLOTTED: usize = 3;
 
-/// The most keys read at once.
+/// The most keys read at once that a command did not ask for together.
 const MOST_READ: usize = 256;
+
+/// The most keys one call reads for a command that asked for more.
+const PAGE: u64 = 1024;
+
+/// The most keys of a turn that the shard is told of to count with them.
+const MOST_KNOWN: usize = 1024;
 
 /// Where the keys of a database lie on the shard.
 ///
@@ -78,6 +85,17 @@ type Between = (Vec<u8>, Vec<u8>);
 /// what it wrote.
 type Over<'a> = [&'a BTreeMap<Vec<u8>, Left>; 2];
 
+/// How many keys of a range hold a value, and those asked for.
+type Counted = (u64, Vec<Vec<u8>>);
+
+/// What is known of the keys of a range that hold a value.
+#[derive(Debug)]
+struct Window {
+    count: u64,
+    /// Some of them, by their places.
+    keys: BTreeMap<u64, Vec<u8>>,
+}
+
 /// What the shard holds with what the turn knows over it.
 ///
 /// It keeps what it read, so a command reads each key once.
@@ -87,19 +105,31 @@ pub(super) struct View<'a, S> {
     placed: &'a Placed,
     over: Over<'a>,
     read: BTreeMap<Vec<u8>, Left>,
-    /// The ranges it read, with the keys that hold a value.
-    ranges: BTreeMap<Between, Vec<Vec<u8>>>,
+    /// The ranges it read whole, with the keys that hold a value.
+    whole: BTreeMap<Between, Vec<Vec<u8>>>,
+    /// What it knows of the ranges it read in part.
+    windows: BTreeMap<Between, Window>,
+    /// What ends until then has to be kept for the next run of the turn, if
+    /// one is open.
+    soon: Option<Deadline>,
     failure: Option<Error>,
 }
 
 impl<'a, S: Shards + Send + 'static> View<'a, S> {
-    pub(super) const fn new(reached: &'a Reached<S>, placed: &'a Placed, over: Over<'a>) -> Self {
+    pub(super) const fn new(
+        reached: &'a Reached<S>,
+        placed: &'a Placed,
+        over: Over<'a>,
+        soon: Option<Deadline>,
+    ) -> Self {
         Self {
             reached,
             placed,
             over,
             read: BTreeMap::new(),
-            ranges: BTreeMap::new(),
+            whole: BTreeMap::new(),
+            windows: BTreeMap::new(),
+            soon,
             failure: None,
         }
     }
@@ -138,28 +168,211 @@ impl<'a, S: Shards + Send + 'static> View<'a, S> {
         Ok(())
     }
 
-    /// The keys of the shard in `range` that hold a value, in order.
-    fn keys_inside(&mut self, range: Between) -> Result<Vec<Vec<u8>>, Error> {
-        if let Some(keys) = self.ranges.get(&range) {
+    /// The keys of the shard in `range` that hold a value, in order, all
+    /// read.
+    fn keys_inside(&mut self, range: &Between) -> Result<Vec<Vec<u8>>, Error> {
+        if let Some(keys) = self.whole.get(range) {
             return Ok(keys.clone());
         }
         let (start, end) = range.clone();
-        let Some(span) = Span::new(start, End::Before(end)) else {
-            return Ok(Vec::new());
-        };
-        let entries = self.reached.range(span.clone())?;
-        let mut keys: BTreeSet<_> = entries.into_iter().map(|(key, _)| key).collect();
-        // Most commands that list keys read them next.
-        self.fetch_inside(keys.iter().cloned().collect())?;
-        for (key, left) in self.changed(span.start(), span.end()) {
+        let mut keys = BTreeSet::new();
+        let mut from = start.clone();
+        // The first page tells how many are left.
+        let mut pages = u64::MAX;
+        while let Some(rest) = pages.checked_sub(1) {
+            let Some(span) = Span::new(from, End::Before(end.clone())) else {
+                break;
+            };
+            let slicing = Slicing::new(Place::Ahead(0), PAGE);
+            let slice = self.reached.slice(span, slicing)?;
+            pages = rest.min(slice.count().div_ceil(PAGE).saturating_sub(1));
+            let found = self.take_in(slice);
+            from = found.last().map(|last| past(last)).unwrap_or_default();
+            keys.extend(found);
+        }
+        for (key, left) in self.changed(&start, &End::Before(end)) {
             let _changed = match left {
                 Some(_) => keys.insert(key.clone()),
                 None => keys.remove(key),
             };
         }
         let keys: Vec<_> = keys.into_iter().collect();
-        let _new = self.ranges.insert(range, keys.clone());
+        let _new = self.whole.insert(range.clone(), keys.clone());
         Ok(keys)
+    }
+
+    /// Keeps what `slice` told: its keys, in order.
+    fn take_in(&mut self, slice: Slice) -> Vec<Vec<u8>> {
+        let mut keys = Vec::new();
+        for sliced in slice.into_keys() {
+            match sliced {
+                Sliced::Stored {
+                    key,
+                    value,
+                    lifetime,
+                } => {
+                    let left = Some((value, lifetime));
+                    let _first = self.read.entry(key.clone()).or_insert(left);
+                    keys.push(key);
+                }
+                Sliced::Known(key) => keys.push(key),
+                _ => {}
+            }
+        }
+        keys
+    }
+
+    /// The `take` keys from the one at `first` on in `range`, and how many
+    /// there are in all: counted by the shard, or `None` if it cannot count
+    /// what the turn sees.
+    fn slice(
+        &mut self,
+        (start, end): &Between,
+        first: Place,
+        take: u64,
+    ) -> Result<Option<Counted>, Error> {
+        let known: BTreeMap<_, _> = self
+            .changed(start, &End::Before(end.clone()))
+            .map(|(key, left)| {
+                let known = left.as_ref().map_or(Known::Gone, |_| Known::Held);
+                (key.clone(), known)
+            })
+            .collect();
+        if known.len() > MOST_KNOWN || self.ends_soon(start) {
+            return Ok(None);
+        }
+        let Some(span) = Span::new(start.clone(), End::Before(end.clone())) else {
+            return Ok(Some((0, Vec::new())));
+        };
+        let slicing = Slicing::new(first, take).knowing(known);
+        let slice = self.reached.slice(span, slicing)?;
+        Ok(Some((slice.count(), self.take_in(slice))))
+    }
+
+    /// Whether the group that `inside` lies in may be gone when the turn runs
+    /// again. Then the shard counts other keys than now, so the turn has to
+    /// keep all of them.
+    ///
+    /// The members of a group live as long as its head, which each command
+    /// reads before it counts them.
+    fn ends_soon(&self, inside: &[u8]) -> bool {
+        let Some(soon) = self.soon else { return false };
+        let Some((name, _)) = group::split(inside) else {
+            return true;
+        };
+        let start = group::key(&name, b"");
+        let end = End::past_prefix(&start);
+        let range = (Bound::Included(start.as_slice()), end.bound());
+        let read = self.read.range::<[u8], _>(range);
+        let mut known = read.chain(self.changed(&start, &end));
+        known.any(|(_, left)| {
+            let deadline = left.as_ref().and_then(|(_, lifetime)| lifetime.deadline());
+            deadline.is_some_and(|deadline| deadline <= soon)
+        })
+    }
+
+    /// How many keys of the shard in `range` hold a value.
+    fn count_inside(&mut self, range: &Between) -> Result<u64, Error> {
+        if let Some(window) = self.windows.get(range) {
+            return Ok(window.count);
+        }
+        // Whoever asks for the last key counts them first.
+        let Some((count, last)) = self.slice(range, Place::Behind(0), 1)? else {
+            let count = self.keys_inside(range)?.len();
+            return Ok(u64::try_from(count).unwrap_or(u64::MAX));
+        };
+        let keys = count.checked_sub(1).into_iter().zip(last).collect();
+        let _new = self.windows.insert(range.clone(), Window { count, keys });
+        Ok(count)
+    }
+
+    /// The key at `index` among those of the shard in `range` that hold a
+    /// value.
+    fn nth_inside(&mut self, range: &Between, index: u64) -> Result<Option<Vec<u8>>, Error> {
+        let window = self.windows.get(range);
+        if let Some(window) = window
+            && (index >= window.count || window.keys.contains_key(&index))
+        {
+            return Ok(window.keys.get(&index).cloned());
+        }
+        // Whoever reads one after the other gets more and more at once.
+        let has = window.map_or(0, |window| window.keys.len());
+        let take = u64::try_from(has.clamp(1, MOST_READ)).unwrap_or(1);
+        let falls = index
+            .checked_add(1)
+            .is_some_and(|next| window.is_some_and(|window| window.keys.contains_key(&next)));
+        let first = if falls {
+            index.saturating_add(1).saturating_sub(take)
+        } else {
+            index
+        };
+        let Some((count, keys)) = self.slice(range, Place::Ahead(first), take)? else {
+            let index = usize::try_from(index).unwrap_or(usize::MAX);
+            return Ok(self.keys_inside(range)?.get(index).cloned());
+        };
+        let widened = self.windows.entry(range.clone()).or_insert(Window {
+            count,
+            keys: BTreeMap::new(),
+        });
+        widened.keys.extend((first..).zip(keys));
+        Ok(widened.keys.get(&index).cloned())
+    }
+
+    /// The `take` keys after the first `skip` of the shard in `range` that
+    /// hold a value.
+    fn some_inside(
+        &mut self,
+        range: &Between,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let wanted = skip..skip.saturating_add(take);
+        if let Some(window) = self.windows.get(range) {
+            // What is past the last key is known not to be there.
+            let end = wanted.end.min(window.count);
+            let some = wanted.start.min(end)..end;
+            let known: Vec<_> = window.keys.range(some.clone()).collect();
+            if u64::try_from(known.len()) == Ok(some.end.saturating_sub(some.start)) {
+                return Ok(known.into_iter().map(|(_, key)| key.clone()).collect());
+            }
+        }
+        let mut found = Vec::new();
+        let (mut first, mut end) = (wanted.start, wanted.end);
+        while let Some(left) = NonZeroU64::new(end.saturating_sub(first)) {
+            let page = left.get().min(PAGE);
+            let Some((count, keys)) = self.slice(range, Place::Ahead(first), page)? else {
+                let skip = usize::try_from(skip).unwrap_or(usize::MAX);
+                let take = usize::try_from(take).unwrap_or(usize::MAX);
+                let keys = self.keys_inside(range)?;
+                return Ok(keys.into_iter().skip(skip).take(take).collect());
+            };
+            found.extend(keys);
+            end = end.min(count);
+            first = first.saturating_add(page);
+        }
+        Ok(found)
+    }
+
+    /// Where the keys of the commands from `start` to `end` lie on the shard,
+    /// and a key in the slot they are in.
+    fn between<'key>(
+        &self,
+        start: Bound<&'key [u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<(&'key [u8], Between), Unread> {
+        let after = |key: &[u8]| past(&self.placed.inside(key));
+        let (like, from) = match start {
+            Bound::Included(key) => (key, self.placed.inside(key)),
+            Bound::Excluded(key) => (key, after(key)),
+            // The commands read no more than one group.
+            Bound::Unbounded => return Err(Unread::Undeclared),
+        };
+        let to = match end {
+            Bound::Included(key) => after(key),
+            Bound::Excluded(key) => self.placed.inside(key),
+            Bound::Unbounded => return Err(Unread::Undeclared),
+        };
+        Ok((like, (from, to)))
     }
 
     /// The entries from `start` on, the first of all if it is empty, a page
@@ -236,24 +449,49 @@ impl<S: Shards + Send + 'static> Holding for View<'_, S> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, Unread> {
-        // The first key after `key`.
-        let after = |key: &[u8]| [self.placed.inside(key).as_slice(), &[0]].concat();
-        let (like, from) = match start {
-            Bound::Included(key) => (key, self.placed.inside(key)),
-            Bound::Excluded(key) => (key, after(key)),
-            // The commands read no more than one group.
-            Bound::Unbounded => return Err(Unread::Undeclared),
-        };
-        let to = match end {
-            Bound::Included(key) => after(key),
-            Bound::Excluded(key) => self.placed.inside(key),
-            Bound::Unbounded => return Err(Unread::Undeclared),
-        };
-        let keys = self.keys_inside((from, to));
+        let (like, range) = self.between(start, end)?;
+        let keys = self.keys_inside(&range);
         let keys = self.told(keys)?;
         let outside = keys.iter().filter_map(|key| self.placed.outside(like, key));
         Ok(outside.collect())
     }
+
+    fn nth_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Vec<u8>>, Unread> {
+        let (like, range) = self.between(start, end)?;
+        let key = self.nth_inside(&range, index);
+        let key = self.told(key)?;
+        Ok(key.and_then(|key| self.placed.outside(like, &key)))
+    }
+
+    fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, Unread> {
+        let (_, range) = self.between(start, end)?;
+        let count = self.count_inside(&range);
+        self.told(count)
+    }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Unread> {
+        let (like, range) = self.between(start, end)?;
+        let keys = self.some_inside(&range, skip, take);
+        let keys = self.told(keys)?;
+        let outside = keys.iter().filter_map(|key| self.placed.outside(like, key));
+        Ok(outside.collect())
+    }
+}
+
+/// The first key after `key`.
+fn past(key: &[u8]) -> Vec<u8> {
+    [key, &[0]].concat()
 }
 
 #[cfg(test)]
