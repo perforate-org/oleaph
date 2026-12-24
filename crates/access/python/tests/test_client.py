@@ -42,6 +42,13 @@ async def test_maps_read_back_what_a_batch_wrote(node: Node, name: str) -> None:
         paged = db.scan(scores, gt=("alice", 0), le=("alice", 2))
         assert [entry async for entry in paged] == alice
         assert await db.range(scores, ge=("b", 0), lt=("a", 0)) == []
+        last = await db.range(scores, reverse=True, limit=2)
+        assert last == [(("bob", 1), 7), (("alice", 2), -5)]
+        assert await db.range(scores, prefix=("alice",), limit=1) == alice[:1]
+        assert [entry async for entry in db.scan(scores, limit=1)] == alice[:1]
+        assert await db.range(scores, limit=0) == []
+        with pytest.raises(ValueError, match="less than zero"):
+            await db.range(scores, limit=-1)
         assert [entry async for entry in db.scan(scores, lt=("", 0))] == []
         await db.write(Batch().delete(scores, ("alice", 1)))
         assert await db.get(scores, ("alice", 1)) is None
@@ -143,6 +150,8 @@ async def test_a_scan_comes_a_page_at_a_time_however_many_there_are(node: Node) 
             await db.write(batch)
         seen = [(at, len(held)) async for at, held in db.scan(pages)]
         assert seen == [(at, len(body)) for at in range(30)]
+        back = [at async for at, _ in db.scan(pages, reverse=True, limit=25)]
+        assert back == [*range(29, 4, -1)]
 
 
 async def test_many_calls_at_once_are_each_answered_their_own(node: Node) -> None:

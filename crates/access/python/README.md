@@ -28,6 +28,7 @@ async def main() -> None:
         # Entries in key order.
         await db.range(scores, prefix=("alice",))
         await db.range(scores, ge=("alice", 1), lt=("alice", 10))
+        await db.range(scores, prefix=("alice",), reverse=True, limit=1)  # the last
 
         # The shard adds, and only if what is left is enough.
         await db.add(scores, ("alice", 1), 120)  # 120

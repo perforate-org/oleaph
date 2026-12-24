@@ -130,6 +130,21 @@ fn entries_list_a_prefixs_keys_in_order() {
 }
 
 #[test]
+fn entries_back_list_the_last_of_a_prefixs_keys_first() {
+    let mut state = KvState::default();
+    let _written = apply(&mut state, 1, call("entries", &["k"], &[]));
+    let _beside = apply(&mut state, 2, call("entries", &["l"], &[]));
+    let mut listed =
+        |at, wrote: &[&str]| apply(&mut state, at, call("entries-back", &["k"], wrote));
+    assert_eq!(listed(3, &[]), called(3, b"kcckbb"));
+    assert_eq!(
+        listed(4, &["d"]),
+        called(4, b"kddkcc"),
+        "its own writes too"
+    );
+}
+
+#[test]
 fn a_call_that_declares_the_empty_prefix_reaches_every_key() {
     assert_eq!(run("entries", &[""], &[]), called(1, b"aabb"));
     assert_eq!(run("stray", &[""], &[]), called(1, b""), "nothing stray");
@@ -209,7 +224,7 @@ fn an_app_reaches_keys_outside_its_space_as_its_namespace_grants() {
             grants,
         }),
     );
-    assert_eq!(apply(&mut state, 5, share()), called(5, b"adaada2"));
+    assert_eq!(apply(&mut state, 5, share()), called(5, b"adaada22"));
     assert_eq!(state.get(b"users/1").unwrap(), None, "moved");
     assert_eq!(
         state.get(b"users/2").unwrap().as_deref(),

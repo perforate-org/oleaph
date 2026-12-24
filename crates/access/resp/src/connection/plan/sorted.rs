@@ -145,8 +145,8 @@ pub(in crate::connection) fn reply_found(found: Found, reading: Reading) -> Resu
 /// The rank of the member that stands as `standing`, counted in `order`.
 const fn ranked(standing: Standing, order: Order) -> u64 {
     match order {
-        Order::Falling => standing.rank_falling(),
-        Order::Rising | _ => standing.rank(),
+        Order::Descending => standing.rank_falling(),
+        Order::Ascending => standing.rank(),
     }
 }
 

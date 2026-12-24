@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 use std::ops::Bound::Unbounded;
 use std::path::Path;
 
-use oleaph_codec::Reader;
+use oleaph_codec::{Order, Reader};
 use proptest::prelude::*;
 
 use super::Strata;
@@ -13,6 +13,7 @@ use crate::state::{
     AnyMedium, Budget, Entry, Keys as _, KvState, KvStateOn, Layering, Medium, Memory, Paged,
     Restrata, Spans, Stratified as _, Sure as _, Versions,
 };
+use crate::state::{Limit, Window};
 use crate::version::{Retention, Version};
 
 /// Pages in a new store in `dir`.
@@ -212,7 +213,22 @@ proptest! {
                 let (start, end) = (bound(start), bound(end));
                 let expected: Vec<Entry<'_>> = memory.view(newest).unwrap().range(start, end).map(crate::state::Sure::sure).collect();
                 let read: Vec<Entry<'_>> = moving.state.view(newest).unwrap().range(start, end).map(Result::unwrap).collect();
-                prop_assert_eq!(read, expected, "range {:?}..{:?} at {}", start, end, newest);
+                prop_assert_eq!(&read, &expected, "range {:?}..{:?} at {}", start, end, newest);
+                let Some(span) = Span::between(start, end) else {
+                    continue;
+                };
+                for (order, most) in [(Order::Ascending, 3), (Order::Descending, 3), (Order::Descending, usize::MAX)] {
+                    let mut all = expected.clone();
+                    if order == Order::Descending {
+                        all.reverse();
+                    }
+                    all.truncate(most);
+                    let window = Window::new(span.clone(), order, Limit::entries(u64::try_from(most).unwrap()));
+                    let few: Vec<Entry<'_>> = moving.state.latest().window(&window).map(Result::unwrap).collect();
+                    prop_assert_eq!(&few, &all, "{:?}", window);
+                    let held: Vec<Entry<'_>> = memory.latest().window(&window).map(crate::state::Sure::sure).collect();
+                    prop_assert_eq!(held, all, "{:?} in memory", window);
+                }
             }
         }
         // It settles, at most a step per key and span besides.

@@ -4,6 +4,7 @@ use std::ops::{Bound, Range};
 use std::path::Path;
 use std::sync::Arc;
 
+use oleaph_codec::Order;
 use oleaph_crypto::merkle::Plot;
 
 use crate::bounds::Bounds;
@@ -155,7 +156,14 @@ impl Fields {
     /// with what it holds.
     #[must_use]
     pub fn leaves(&self, start: Bound<&[u8]>) -> Leaves {
-        Leaves::new(Arc::clone(&self.held), start)
+        self.walk(Order::Ascending, start)
+    }
+
+    /// Every leaf from `first` on, in `order`, as [`Fields::leaves`] gives
+    /// them.
+    #[must_use]
+    pub fn walk(&self, order: Order, first: Bound<&[u8]>) -> Leaves {
+        Leaves::new(Arc::clone(&self.held), order, first)
     }
 
     /// Those at `which`, counted in the order of their keys, to write anew
@@ -276,7 +284,11 @@ impl Fields {
 
 /// The leaves of `field` before `at`, and those from there on.
 fn halves(field: &Arc<Field>, at: &[u8]) -> Result<(Vec<Leaf>, Vec<Leaf>), FieldError> {
-    let alone = Leaves::new(Arc::from([Arc::clone(field)]), Bound::Unbounded);
+    let alone = Leaves::new(
+        Arc::from([Arc::clone(field)]),
+        Order::Ascending,
+        Bound::Unbounded,
+    );
     let mut left = alone.collect::<Result<Vec<_>, _>>()?;
     let right = left.split_off(left.partition_point(|(key, _)| key.as_slice() < at));
     Ok((left, right))

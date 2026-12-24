@@ -1,8 +1,7 @@
 /** Writes to maps, gathered to apply as one. */
 
 import { IntegerLayout, type TypedMap, whole } from "@oleaph/data";
-
-import { Writer } from "./frame.ts";
+import { Writer } from "@oleaph/data/wire";
 
 /** The writes a frame can hold, by the tag `Act` in `driver/src/frame.rs` reads. */
 const Act = { put: 0, delete: 1, insert: 2, add: 3 } as const;

@@ -10,20 +10,10 @@ use std::io;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::{Keys, Members, Score, Scores, View};
+use oleaph_storage::{Keys, Members, Order, Score, Scores, View};
 
 use super::{Body, MOST_RANKED, Place};
 use crate::remote::put_count;
-
-/// The order a window reads in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Order {
-    /// The lowest score first, as `ZRANGE`.
-    Rising,
-    /// The highest score first, as `ZRANGE REV`.
-    Falling,
-}
 
 /// What a [`Ranking`] asks of its set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +179,7 @@ impl Ranking {
                     .filter_map(|key| self.set.read_ranked(key))
                     .map(|(score, name)| (name.to_vec(), score))
                     .collect();
-                if *order == Order::Falling {
+                if *order == Order::Descending {
                     members.reverse();
                 }
                 Ranked::Window(members)
@@ -236,10 +226,7 @@ impl Body for Ranking {
                 put_bound(out, *high);
                 first.encode(out);
                 last.encode(out);
-                out.push(match order {
-                    Order::Rising => RISING,
-                    Order::Falling => FALLING,
-                });
+                order.encode(out);
             }
             Ask::Count { low, high } => {
                 out.push(ASK_COUNT);
@@ -266,11 +253,7 @@ impl Body for Ranking {
                 high: read_bound(reader)?,
                 first: Place::decode(reader)?,
                 last: Place::decode(reader)?,
-                order: match reader.read::<u8>()? {
-                    RISING => Order::Rising,
-                    FALLING => Order::Falling,
-                    other => return Err(DecodeError::Tag(other)),
-                },
+                order: Order::decode(reader)?,
             },
             ASK_COUNT => Ask::Count {
                 low: read_bound(reader)?,
@@ -486,17 +469,14 @@ pub(super) fn window(count: u64, first: Place, last: Place, order: Order) -> Opt
         return None;
     }
     Some(match order {
-        Order::Rising => (from, to),
-        Order::Falling => (top.checked_sub(to)?, top.checked_sub(from)?),
+        Order::Ascending => (from, to),
+        Order::Descending => (top.checked_sub(to)?, top.checked_sub(from)?),
     })
 }
 
 const ASK_WINDOW: u8 = 1;
 const ASK_COUNT: u8 = 2;
 const ASK_RANK: u8 = 3;
-
-const RISING: u8 = 1;
-const FALLING: u8 = 2;
 
 const UNBOUNDED: u8 = 0;
 const INCLUDED: u8 = 1;

@@ -316,17 +316,17 @@ const COMMANDS: &[(&str, Reader)] = &[
         Ok(Command::Sorted(Sorted::Card(words.last()?)))
     }),
     ("zcount", sorted::count),
-    ("zrank", |words| sorted::rank(words, Order::Rising)),
-    ("zrevrank", |words| sorted::rank(words, Order::Falling)),
+    ("zrank", |words| sorted::rank(words, Order::Ascending)),
+    ("zrevrank", |words| sorted::rank(words, Order::Descending)),
     ("zrange", |words| sorted::range(words, None)),
     ("zrevrange", |words| {
-        sorted::range(words, Some((By::Rank, Order::Falling)))
+        sorted::range(words, Some((By::Rank, Order::Descending)))
     }),
     ("zrangebyscore", |words| {
-        sorted::range(words, Some((By::Score, Order::Rising)))
+        sorted::range(words, Some((By::Score, Order::Ascending)))
     }),
     ("zrevrangebyscore", |words| {
-        sorted::range(words, Some((By::Score, Order::Falling)))
+        sorted::range(words, Some((By::Score, Order::Descending)))
     }),
     ("sadd", set::add),
     ("srem", set::rem),
