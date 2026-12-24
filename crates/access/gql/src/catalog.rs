@@ -10,7 +10,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
-use self::index::{IndexId, Indexes, Phase, Sharing, Unindexed};
+use self::index::{Index, IndexId, Indexes, Mark, Phase, Sharing, Unindexed};
 use self::name::Name;
 use self::numbers::{Kind, Numbers, is_given};
 
@@ -181,8 +181,43 @@ impl Catalog {
         &self.indexes
     }
 
+    /// The indexes whose entries whoever changes a vertex is to keep, for it
+    /// to go by as long as it takes.
+    #[must_use]
+    pub(crate) fn kept_indexes(&self) -> Indexes {
+        self.indexes.kept()
+    }
+
+    /// The mark of a partition whose vertices are changed by this catalog.
+    #[must_use]
+    pub const fn mark(&self) -> Mark {
+        self.indexes.mark()
+    }
+
+    /// The number of the index called `name`, if it is of that `sharing`.
+    #[must_use]
+    pub fn index_called(&self, name: &Name, sharing: Sharing) -> Option<IndexId> {
+        let (id, index) = self.indexes.named(name)?;
+        (index.sharing() == sharing).then_some(id)
+    }
+
+    /// Whether index `id` is still being built, rather than whole.
+    ///
+    /// # Errors
+    ///
+    /// [`Unindexed::Missing`], and [`Unindexed::Untimely`] when it goes.
+    pub fn is_building(&self, id: IndexId) -> Result<bool, Unindexed> {
+        let index = self.indexes.get(id).ok_or(Unindexed::Missing(id))?;
+        match index.phase() {
+            Phase::Building => Ok(true),
+            Phase::Ready => Ok(false),
+            Phase::Leaving | Phase::Gone => Err(Unindexed::Untimely(index.name().clone())),
+        }
+    }
+
     /// The next catalog, with an index `name` of the vertices of `label` by
-    /// `property`, which is to be built, and its number.
+    /// `property`, which is to be built, and its number: this one, when it
+    /// has that index and someone left it half built.
     ///
     /// # Errors
     ///
@@ -197,17 +232,29 @@ impl Catalog {
         if !is_given(label.id()) {
             return Err(Unindexed::Foreign(label.id()));
         }
+        if let Some((id, begun)) = self.indexes.named(name) {
+            let is_same = (begun.label(), begun.property()) == (label, property);
+            if is_same && begun.sharing() == sharing && begun.phase() == Phase::Building {
+                return Ok((self.clone(), id));
+            }
+        }
         let (indexes, id) = self.indexes.with(name, (label, property), sharing)?;
         Ok((self.indexed(indexes), id))
     }
 
-    /// The next catalog, in which index `id` has come to `phase`.
+    /// The next catalog, in which index `id` has come to `phase`: this one,
+    /// when it had, also when it is further on its way out.
     ///
     /// # Errors
     ///
     /// [`Unindexed::Missing`], and [`Unindexed::Untimely`] when that is not
     /// the next of its phases.
     pub fn advance(&self, id: IndexId, phase: Phase) -> Result<Self, Unindexed> {
+        let at = self.indexes.get(id).map(Index::phase);
+        let is_out = phase >= Phase::Leaving && at >= Some(phase);
+        if is_out || at == Some(phase) {
+            return Ok(self.clone());
+        }
         Ok(self.indexed(self.indexes.advanced(id, phase)?))
     }
 
@@ -477,12 +524,45 @@ mod tests {
             assert!(next.version() > catalog.version(), "a newer one");
             assert_eq!(next.indexes().get(id).unwrap().phase(), phase);
             assert_eq!(Catalog::decode(&next.encode().unwrap()), Ok(next.clone()));
+            assert_eq!(next.advance(id, phase), Ok(next.clone()), "it is there");
             catalog = next;
         }
+        assert_eq!(catalog.advance(id, Phase::Leaving), Ok(catalog.clone()));
+        let untimely = Unindexed::Untimely(name("i"));
+        assert_eq!(catalog.advance(id, Phase::Ready), Err(untimely));
         let last = catalog.forget(id).unwrap();
         assert!(last.version() > catalog.version(), "a newer one");
         assert_eq!(last.indexes().get(id), None);
         assert_eq!(last.forget(id), Err(Unindexed::Missing(id)));
+    }
+
+    #[test]
+    fn an_index_left_half_built_is_the_one_to_go_on_with() {
+        let person = Named::NodeLabel(name("Person"));
+        let catalog = Catalog::default().learn([&person]).unwrap();
+        let label = catalog.node_label(&name("Person")).unwrap();
+        let [age, size] = [1, 2].map(|number| (label, PropertyId::new(number)));
+        let i = name("i");
+        let (begun, id) = catalog.index(&i, age, Sharing::Many).unwrap();
+        assert_eq!(begun.is_building(id), Ok(true));
+        assert_eq!(begun.index(&i, age, Sharing::Many), Ok((begun.clone(), id)));
+        let named = Err(Unindexed::Named(i.clone()));
+        assert_eq!(begun.index(&i, size, Sharing::Many), named);
+        assert_eq!(begun.index(&i, age, Sharing::One), named);
+        assert_eq!(begun.index_called(&i, Sharing::Many), Some(id));
+        assert_eq!(begun.index_called(&i, Sharing::One), None);
+        assert_eq!(begun.index_called(&name("j"), Sharing::Many), None);
+
+        let ready = begun.advance(id, Phase::Ready).unwrap();
+        assert_eq!(ready.is_building(id), Ok(false));
+        assert_eq!(ready.index(&i, age, Sharing::Many), named);
+        let leaving = ready.advance(id, Phase::Leaving).unwrap();
+        assert_eq!(leaving.is_building(id), Err(Unindexed::Untimely(i)));
+        assert_eq!(catalog.is_building(id), Err(Unindexed::Missing(id)));
+        assert_eq!(
+            catalog.advance(id, Phase::Ready),
+            Err(Unindexed::Missing(id))
+        );
     }
 
     #[test]

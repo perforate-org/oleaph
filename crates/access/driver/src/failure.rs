@@ -9,7 +9,7 @@ use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
 use oleaph_graph::{Failure as Unapplied, Refusal, TooMany};
 use oleaph_join::Error as JoinError;
-use oleaph_query::{BadName, Broken, Error as CatalogError, Unanswered, Unnamed};
+use oleaph_query::{BadName, Broken, Error as CatalogError, Unanswered, Unindexed, Unnamed};
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Failure as Held};
 
@@ -197,9 +197,14 @@ impl From<CatalogError> for Failure {
     fn from(error: CatalogError) -> Self {
         let code = match error {
             CatalogError::Client(error) => return error.into(),
-            CatalogError::Unnamed(Unnamed::Taken { .. }) => Code::Taken,
-            CatalogError::Unnamed(Unnamed::Full) => Code::Full,
-            CatalogError::Unnamed(Unnamed::Reserved(_)) => Code::Invalid,
+            CatalogError::Unnamed(Unnamed::Taken { .. })
+            | CatalogError::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_)) => Code::Taken,
+            CatalogError::Unnamed(Unnamed::Full) | CatalogError::Unindexed(Unindexed::Full) => {
+                Code::Full
+            }
+            CatalogError::Unnamed(Unnamed::Reserved(_)) | CatalogError::Unindexed(_) => {
+                Code::Invalid
+            }
             CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Failed,
         };
         Self::new(code, &error)

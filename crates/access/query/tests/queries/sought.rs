@@ -60,7 +60,8 @@ fn a_change_that_missed_a_node_is_not_made_once_there_is_one() {
                     FILTER a IS NULL INSERT (:Seen)";
         let edit = Edit::new(&Parsed::of(text).unwrap(), &catalog, &id).unwrap();
         let basis = Basis::now(&cluster, HERE);
-        let changes = edit.run(Draft::of(&basis)).await.unwrap().changes();
+        let changes = edit.run(Draft::of(&basis, &catalog)).await.unwrap();
+        let changes = changes.changes().unwrap();
         assert_eq!(changes.added.len(), 1);
         assert_eq!(add(&cluster).await, missing);
         let made = basis.commit(&changes, &Tries::default()).await;

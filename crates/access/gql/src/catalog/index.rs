@@ -18,10 +18,10 @@ use std::fmt;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_data::{PropertyId, Record};
-use oleaph_graph::GlobalVertexId;
+use oleaph_data::{PropertyId, Record, index_mark_key};
+use oleaph_graph::{GlobalVertexId, Vgp};
 
-use self::entry::{Seen, Unordered, Upkeep, entry};
+use self::entry::{Place, Seen, Unordered, Upkeep};
 use super::name::Name;
 
 /// The number of an index: none has it again, for the entries of one that
@@ -36,7 +36,7 @@ impl fmt::Display for IndexId {
 }
 
 /// How many vertices an index lets have one value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "there is no third")]
 pub enum Sharing {
     /// As many as there are.
@@ -45,8 +45,8 @@ pub enum Sharing {
     One,
 }
 
-/// How far an index has come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// How far an index has come, the first first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "the spec has no other")]
 pub enum Phase {
     /// Writers keep it, and what was there before is being added.
@@ -186,6 +186,12 @@ impl Mark {
         Ok(Self(version))
     }
 
+    /// The key that `partition` keeps it under.
+    #[must_use]
+    pub fn key(partition: Vgp) -> Vec<u8> {
+        index_mark_key(partition.get())
+    }
+
     /// Its bytes.
     #[must_use]
     pub fn encode(self) -> Vec<u8> {
@@ -210,6 +216,9 @@ pub enum Unindexed {
     /// There is no such index.
     #[error("there is no index {0}")]
     Missing(IndexId),
+    /// No index has that name.
+    #[error("there is no index called {0}")]
+    Unknown(Name),
     /// It has not come that far, or further already.
     #[error("the index {0} is not at the phase before that")]
     Untimely(Name),
@@ -275,8 +284,21 @@ impl Indexes {
         })
     }
 
-    /// What is to become of the entries of `vertex`, which was `before` and
-    /// is `after`; `None` where it is not there. Entries that go come first.
+    /// Those among them whose entries writers keep.
+    pub(crate) fn kept(&self) -> Self {
+        let mut kept = self.clone();
+        kept.held.retain(|_, index| index.phase.is_kept());
+        kept
+    }
+
+    /// Whether whoever changes a vertex is to know all of it, to keep the
+    /// entries of some index.
+    pub(crate) fn are_kept(&self) -> bool {
+        self.held.values().any(|index| index.phase.is_kept())
+    }
+
+    /// How the entries of a vertex change that was `before` and is `after`;
+    /// `None` where it is not there.
     ///
     /// # Errors
     ///
@@ -284,35 +306,38 @@ impl Indexes {
     /// of.
     pub fn upkeep(
         &self,
-        vertex: GlobalVertexId,
         before: Option<Seen<'_>>,
         after: Option<Seen<'_>>,
-    ) -> Result<Vec<Upkeep>, Unordered> {
-        let mut removed = Vec::new();
-        let mut put = Vec::new();
+    ) -> Result<Upkeep, Unordered> {
+        let mut upkeep = Upkeep::default();
         for (id, index) in self.iter().filter(|(_, index)| index.phase.is_kept()) {
             let [was, is] = [before, after]
                 .map(|seen| seen.and_then(|(labels, record)| index.value_of(labels, record)));
             if was == is {
                 continue;
             }
-            // A value that no index can tell of has no entry to remove.
-            let was = was.and_then(|was| entry(id, index, was, vertex).ok().flatten());
-            let is = is.map(|is| entry(id, index, is, vertex)).transpose()?;
-            let is = is.flatten();
+            let place = |kept| Place::of(id, index.sharing, kept);
+            // A value that no index can tell of has no entry to lose.
+            let was = was.and_then(|was| place(was).ok().flatten());
+            let is = is.map(place).transpose()?.flatten();
             // 1 and 1.0 are kept as different bytes, and are one value.
-            if was == is {
-                continue;
+            if was != is {
+                upkeep.lost.extend(was);
+                upkeep.gained.extend(is);
             }
-            removed.extend(was.map(|(key, _)| Upkeep::Remove(key)));
-            put.extend(is.map(|(key, value)| Upkeep::Put {
-                key,
-                value,
-                sharing: index.sharing,
-            }));
         }
-        removed.append(&mut put);
-        Ok(removed)
+        Ok(upkeep)
+    }
+
+    /// Where index `id` has a vertex that is `seen`; `None` where it does
+    /// not.
+    pub(crate) fn place(&self, id: IndexId, seen: Seen<'_>) -> Result<Option<Place>, Unordered> {
+        let Some(index) = self.held.get(&id) else {
+            return Ok(None);
+        };
+        let kept = index.value_of(seen.0, seen.1);
+        let place = kept.map(|kept| Place::of(id, index.sharing, kept));
+        Ok(place.transpose()?.flatten())
     }
 
     /// These and an index `name` of the vertices of `label` by `property`,
@@ -328,7 +353,7 @@ impl Indexes {
                 return Err(Unindexed::Named(name.clone()));
             }
             // One that goes is no reason not to have another.
-            let stays = matches!(index.phase, Phase::Building | Phase::Ready);
+            let stays = index.phase < Phase::Leaving;
             if stays && (index.label, index.property) == (label, property) {
                 return Err(Unindexed::Alike(index.name.clone()));
             }
@@ -495,6 +520,10 @@ mod tests {
             assert_eq!(at.without(id).is_ok(), phase == Phase::Gone);
             assert_eq!(at.advanced(id, phase), untimely, "it is there");
             assert_eq!(phase.is_kept(), phase != Phase::Gone);
+            assert_eq!(at.are_kept(), phase != Phase::Gone);
+            let kept = at.kept();
+            assert_eq!(kept.mark(), at.mark());
+            assert_eq!(kept.get(id).is_some(), phase != Phase::Gone);
         }
         let [.., last] = &life;
         assert_eq!(last.iter().count(), 0);
@@ -627,9 +656,17 @@ mod tests {
         // The bytes of one index, after the 16 of what all have.
         let bytes = encoded(&building);
         let (head, one) = bytes.split_at(16);
+        let mut other = one.to_vec();
+        other[8] = b'j';
         let mut twice = [head, one, one].concat();
         twice[12] = 2;
         assert_eq!(decoded(&twice), invalid);
+        let mut same = [head, one, &other].concat();
+        same[12] = 2;
+        assert_eq!(decoded(&same), invalid, "a number twice");
+        same[16 + one.len()] = 1;
+        same[8] = 2;
+        assert!(decoded(&same).is_ok(), "but for that");
         let phase = bytes.len() - 9;
         for place in [phase, phase - 1] {
             let mut unknown = bytes.clone();

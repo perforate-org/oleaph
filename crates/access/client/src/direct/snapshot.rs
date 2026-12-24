@@ -281,23 +281,31 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     }
 
     /// Where a transaction that read the graph starts on each shard that
-    /// holds some of `partitions`, those of one shard at once.
+    /// holds some of `touched`, and what each of `keys` held, in their
+    /// order: all at once.
     pub(super) async fn starts(
         &self,
-        partitions: impl IntoIterator<Item = Vgp>,
-    ) -> Result<Vec<(Shard, Version)>, Error> {
+        touched: impl IntoIterator<Item = Vec<u8>>,
+        keys: impl IntoIterator<Item = Vec<u8>>,
+    ) -> Result<(Vec<(Shard, Version)>, Vec<Option<Vec<u8>>>), Error> {
         let mut shards = BTreeMap::new();
-        for vgp in partitions {
-            let _first = shards.entry(self.partition(vgp)?).or_insert(vgp);
+        for key in touched {
+            let shard = self.direct.locate(self.namespace, &key)?;
+            let _first = shards.entry(shard).or_insert(key);
         }
-        let looks = shards.into_values().map(Look::Start).collect();
-        let found = self.look(looks).await?.into_iter().map(|sight| {
-            let Sight::Start { shard, at } = sight else {
+        let looks = shards.into_values().map(Look::Start);
+        let looks = looks.chain(keys.into_iter().map(Look::Value)).collect();
+        let (mut starts, mut values) = (Vec::new(), Vec::new());
+        for sight in self.look(looks).await? {
+            if let Sight::Start { shard, at } = sight {
+                starts.push((shard, at));
+            } else if let Sight::Value(value) = sight {
+                values.push(value);
+            } else {
                 return Err(unfit());
-            };
-            Ok((shard, at))
-        });
-        found.collect()
+            }
+        }
+        Ok((starts, values))
     }
 
     /// What each of `keys` held, in their order: on every shard as of
@@ -338,22 +346,46 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// asked for.
     pub(super) async fn pages(&self, label: Option<NodeLabel>) -> Result<Vec<Listed>, Error> {
         let mut listed = Vec::new();
-        let mut unread = vec![Roster::new(label, every_partition(), Roster::MOST)];
+        let mut unread = vec![Self::roster(label)];
+        while !unread.is_empty() {
+            let (pages, rest) = self.page(&unread).await?;
+            listed.extend(pages);
+            unread = rest;
+        }
+        Ok(listed)
+    }
+
+    /// What lists the vertices of the graph: those that carry `label`, or
+    /// all of them without one.
+    #[must_use]
+    pub const fn roster(label: Option<NodeLabel>) -> Roster {
+        Roster::new(label, every_partition(), Roster::MOST)
+    }
+
+    /// The first vertices that each of `rosters` lists on each shard, by
+    /// what the shard was asked for, and what lists the rest, at this moment
+    /// or another.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn page(&self, rosters: &[Roster]) -> Result<(Vec<Listed>, Vec<Roster>), Error> {
+        let (mut listed, mut rest) = (Vec::new(), Vec::new());
+        let mut unread = rosters.to_vec();
         let mut pauses = pauses();
         while !unread.is_empty() {
             let round = self.round(self.rosters(&unread)?).await?;
-            let mut left = round.unread;
             for (roster, sight) in round.found {
-                let listed_here = page(sight)?;
-                left.extend(roster.rest(&listed_here));
-                listed.push((roster, listed_here));
+                let page = page(sight)?;
+                rest.extend(roster.rest(&page));
+                listed.push((roster, page));
             }
-            unread = left;
+            unread = round.unread;
             if let Some(error) = round.waits {
                 self.pause(&mut pauses, error).await?;
             }
         }
-        Ok(listed)
+        Ok((listed, rest))
     }
 
     /// Where the rows of `fragment` come to, each taken on by the shard that
@@ -477,8 +509,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         match look {
             Look::Vertex(read) => self.partition(read.vgp()),
             Look::Vertices(roster) => self.partition(*roster.partitions().start()),
-            Look::Value(key) => self.direct.locate(self.namespace, key),
-            Look::Start(vgp) => self.partition(*vgp),
+            Look::Value(key) | Look::Start(key) => self.direct.locate(self.namespace, key),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) => Err(unfit()),
         }
     }

@@ -79,6 +79,19 @@ impl<'f> Sight<'f> {
         Ok(self.or_miss(self.facts.record(owner), Want::Record(owner)))
     }
 
+    /// Asks for all of `owner` that has to be known when some of it is
+    /// written, for the entries of indexes to be kept.
+    pub(super) fn keep(&self, owner: Owner) -> Result<(), Fault> {
+        let Owner::Node(vertex) = owner else {
+            return Ok(());
+        };
+        if self.facts.is_indexed() {
+            let _labels = self.labels(vertex)?;
+            let _record = self.record(owner)?;
+        }
+        Ok(())
+    }
+
     /// The properties of `owner`, none while they are not known.
     pub(crate) fn properties(
         &self,

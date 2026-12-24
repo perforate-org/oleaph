@@ -15,7 +15,7 @@ use leaph_gql::{Value, range_bounds, text_prefix_range_bounds, value_to_index_ke
 use oleaph_data::Record;
 use oleaph_graph::GlobalVertexId;
 
-use super::{Index, IndexId, Sharing};
+use super::{IndexId, Sharing};
 
 /// What the keys of every index begin with: past the last slot, where no
 /// name's key is.
@@ -35,52 +35,71 @@ const WHOLE: &str = "oleaph 2026-12 the whole of an indexed value";
 #[non_exhaustive]
 pub struct Unordered;
 
-/// What a transaction that changes a vertex does to the entries of indexes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Upkeep {
-    /// The entry of a value the vertex has no more goes.
-    Remove(Vec<u8>),
-    /// An entry comes.
-    Put {
-        /// Its key.
-        key: Vec<u8>,
-        /// What it keeps there.
-        value: Vec<u8>,
-        /// How many vertices may have the value: with [`Sharing::One`],
-        /// there must be nothing at the key.
-        sharing: Sharing,
-    },
+/// Where an index has a value, whichever vertices have it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place {
+    key: Vec<u8>,
+    sharing: Sharing,
 }
 
-/// A key and what is kept there.
-pub(super) type Entry = (Vec<u8>, Vec<u8>);
+impl Place {
+    /// That of the value that is kept as `kept`, in an index of such
+    /// `sharing` whose number is `id`; `None` for a null.
+    pub(super) fn of(
+        id: IndexId,
+        sharing: Sharing,
+        kept: &[u8],
+    ) -> Result<Option<Self>, Unordered> {
+        let value = Value::from_binary_bytes(kept).map_err(|_| Unordered)?;
+        let value = value_to_index_key_bytes(&value).map_err(|_| Unordered)?;
+        Ok(value.map(|value| Self {
+            key: place(id, &cut(value)),
+            sharing,
+        }))
+    }
+
+    /// How many vertices may have the value: with [`Sharing::One`], there
+    /// must be nothing yet where an entry goes.
+    #[must_use]
+    pub const fn sharing(&self) -> Sharing {
+        self.sharing
+    }
+
+    /// The entry there that tells of `vertex`: its key, and what it keeps.
+    #[must_use]
+    pub fn entry(&self, vertex: GlobalVertexId) -> (Vec<u8>, Vec<u8>) {
+        let mut key = self.key.clone();
+        let vertex = vertex.to_bits().to_be_bytes();
+        match self.sharing {
+            Sharing::Many => {
+                key.extend_from_slice(&vertex);
+                (key, Vec::new())
+            }
+            Sharing::One => (key, vertex.to_vec()),
+        }
+    }
+}
+
+/// How the entries of a vertex change with it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Upkeep {
+    /// Where one goes.
+    pub lost: Vec<Place>,
+    /// Where one comes.
+    pub gained: Vec<Place>,
+}
+
+impl Upkeep {
+    /// Whether none does.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.lost.is_empty() && self.gained.is_empty()
+    }
+}
 
 /// What a vertex is to indexes: the labels it carries, and what it keeps.
 pub type Seen<'v> = (&'v [NodeLabel], &'v Record);
-
-/// The entry of `vertex` in `index`, whose number is `id`, for what it keeps
-/// under the property; `None` for a null.
-pub(super) fn entry(
-    id: IndexId,
-    index: &Index,
-    kept: &[u8],
-    vertex: GlobalVertexId,
-) -> Result<Option<Entry>, Unordered> {
-    let value = Value::from_binary_bytes(kept).map_err(|_| Unordered)?;
-    let Some(value) = value_to_index_key_bytes(&value).map_err(|_| Unordered)? else {
-        return Ok(None);
-    };
-    let mut key = place(id, &cut(value));
-    let vertex = vertex.to_bits().to_be_bytes();
-    Ok(Some(match index.sharing {
-        Sharing::Many => {
-            key.extend_from_slice(&vertex);
-            (key, Vec::new())
-        }
-        Sharing::One => (key, vertex.to_vec()),
-    }))
-}
 
 /// What a query looks for in an index.
 #[derive(Debug, Clone, PartialEq)]
@@ -197,7 +216,7 @@ mod tests {
     use oleaph_graph::{GlobalVertexId, Vgp};
     use proptest::prelude::*;
 
-    use super::{IndexId, Sharing, Sought, Unordered, Upkeep, all};
+    use super::{IndexId, Place, Sharing, Sought, Unordered, Upkeep, all};
     use crate::catalog::index::{Indexes, Phase};
     use crate::catalog::name::Name;
 
@@ -221,9 +240,9 @@ mod tests {
 
     /// The entry of `vertex` when it has `value`.
     fn entry(indexes: &Indexes, of: GlobalVertexId, has: &Value) -> (Vec<u8>, Vec<u8>) {
-        let put = indexes.upkeep(of, None, Some((&[LABEL], &record(has))));
-        match put.unwrap().as_slice() {
-            [Upkeep::Put { key, value, .. }] => (key.clone(), value.clone()),
+        let upkeep = indexes.upkeep(None, Some((&[LABEL], &record(has))));
+        match upkeep.unwrap().gained.as_slice() {
+            [place] => place.entry(of),
             other => panic!("one entry comes: {other:?}"),
         }
     }
@@ -319,39 +338,81 @@ mod tests {
     }
 
     #[test]
+    fn long_texts_are_told_apart_only_where_they_differ_early() {
+        let (indexes, id) = indexed(Sharing::Many);
+        let is_in = |op, than: &str, kept: &str| {
+            let (key, _) = entry(&indexes, vertex(1), &Value::Text(kept.to_owned()));
+            let sought = Sought::Compared(op, Value::Text(than.to_owned()));
+            let stretch = sought.stretch(id).unwrap();
+            stretch.start <= key && key < stretch.end
+        };
+        // An entry has all of a text of 253 bytes, and no more.
+        let whole = "x".repeat(253);
+        assert!(!is_in(CmpOp::Lt, &whole, &whole), "it is not less");
+        assert!(is_in(CmpOp::Le, &whole, &whole));
+        // The hashes of longer ones fall on either side of what follows.
+        for number in 10..40 {
+            let longer = format!("{whole}xx{number}");
+            for (op, than) in [(CmpOp::Lt, "xx5"), (CmpOp::Ge, "xx1"), (CmpOp::Le, "xx5")] {
+                let than = format!("{whole}{than}");
+                assert!(is_in(op, &than, &longer), "{number}");
+            }
+            assert!(is_in(CmpOp::Eq, &longer, &longer));
+            assert!(!is_in(CmpOp::Eq, &format!("{longer}0"), &longer));
+        }
+    }
+
+    #[test]
     fn the_entry_of_a_vertex_follows_what_it_is() {
         let (indexes, id) = indexed(Sharing::One);
         let [one, same, two] = [Value::Int64(1), Value::Float64(1.0), Value::Int64(2)];
-        let of = vertex(7);
         let [first, equal, second, null] = [&one, &same, &two, &Value::Null].map(record);
         let nothing = Record::default();
-        let upkeep = |before, after| indexes.upkeep(of, before, after).unwrap();
-        let (key, _) = entry(&indexes, of, &one);
-        let (other, kept) = entry(&indexes, of, &two);
-        let put = Upkeep::Put {
-            key: other,
-            value: kept,
-            sharing: Sharing::One,
+        let at = |value: &Value| -> Vec<Place> {
+            let kept = value.to_binary_bytes().unwrap();
+            Place::of(id, Sharing::One, &kept)
+                .unwrap()
+                .into_iter()
+                .collect()
         };
+        let lost = Upkeep {
+            lost: at(&one),
+            gained: Vec::new(),
+        };
+        let both = Upkeep {
+            gained: at(&two),
+            ..lost.clone()
+        };
+        let none = Upkeep::default();
+        assert_eq!(
+            [&lost, &both, &none].map(Upkeep::is_empty),
+            [false, false, true]
+        );
         let labels = [NodeLabel::new(0x8003), LABEL];
         let had = Some((labels.as_slice(), &first));
-        let gone = [Upkeep::Remove(key)];
-        assert_eq!(
-            upkeep(had, Some((&labels, &second))),
-            [gone.as_slice(), &[put]].concat()
-        );
-        assert_eq!(upkeep(had, had), [], "nothing changed");
-        assert_eq!(upkeep(had, Some((&labels, &equal))), [], "it is as much");
-        assert_eq!(upkeep(had, None), gone, "the vertex goes");
-        assert_eq!(upkeep(had, Some((&labels[..1], &first))), gone);
-        assert_eq!(upkeep(had, Some((&labels, &nothing))), gone);
-        assert_eq!(upkeep(None, Some((&labels, &null))), [], "no value");
-        let mut last = indexes;
-        for phase in [Phase::Ready, Phase::Leaving, Phase::Gone] {
-            assert_eq!(last.upkeep(of, had, None).unwrap().len(), 1, "{phase:?}");
-            last = last.advanced(id, phase).unwrap();
+        for (after, expected, why) in [
+            (Some((labels.as_slice(), &second)), &both, "another value"),
+            (had, &none, "nothing changed"),
+            (Some((&labels, &equal)), &none, "it is as much"),
+            (None, &lost, "the vertex goes"),
+            (Some((&labels[..1], &first)), &lost, "its label goes"),
+            (Some((&labels, &nothing)), &lost, "the property goes"),
+            (Some((&labels, &null)), &lost, "a null is no value"),
+        ] {
+            assert_eq!(indexes.upkeep(had, after).as_ref(), Ok(expected), "{why}");
         }
-        assert_eq!(last.upkeep(of, had, None), Ok(Vec::new()), "not kept");
+        let gained = indexes.upkeep(None, had).unwrap();
+        assert_eq!((gained.lost, gained.gained), (Vec::new(), at(&one)));
+        let mut later = indexes;
+        for phase in [Phase::Ready, Phase::Leaving, Phase::Gone] {
+            assert_eq!(
+                later.upkeep(had, None),
+                Ok(lost.clone()),
+                "before {phase:?}"
+            );
+            later = later.advanced(id, phase).unwrap();
+        }
+        assert_eq!(later.upkeep(had, None), Ok(none), "not kept");
     }
 
     #[test]
@@ -359,7 +420,7 @@ mod tests {
         let (indexes, _) = indexed(Sharing::Many);
         let endless = record(&Value::Float64(f64::INFINITY));
         let seen = Some(([LABEL].as_slice(), &endless));
-        assert_eq!(indexes.upkeep(vertex(1), None, seen), Err(Unordered));
-        assert_eq!(indexes.upkeep(vertex(1), seen, None), Ok(Vec::new()));
+        assert_eq!(indexes.upkeep(None, seen), Err(Unordered));
+        assert_eq!(indexes.upkeep(seen, None), Ok(Upkeep::default()));
     }
 }

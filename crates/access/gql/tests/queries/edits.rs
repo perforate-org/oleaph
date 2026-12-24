@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Broken, Catalog, Edit, Fault, Named, Parsed, Refused, Unfit, Value};
+use oleaph_gql::{
+    Answer, Broken, Catalog, Edit, Fault, Named, Parsed, Refused, Sharing, Unfit, Value,
+};
 
 use crate::graph::{Failed, Held};
 use crate::written::{people, shown};
@@ -585,6 +587,70 @@ fn an_edit_reads_the_labels_of_a_node_only_to_write_them() {
         let (mut held, _known) = people();
         let _edited = held.edit(text, &BTreeMap::new()).unwrap();
         assert_eq!(held.fetched(), fetched, "{text}");
+    }
+}
+
+/// People, whose ages an index keeps and whose names another, each for one.
+fn indexed() -> Held {
+    let (held, _known) = people();
+    let held = held.indexed(["Person", "age"], Sharing::Many);
+    held.indexed(["Person", "name"], Sharing::One)
+}
+
+#[test]
+fn an_edit_keeps_the_entries_of_the_nodes_it_changes() {
+    let changes: [(&[&str], isize); 11] = [
+        (&["INSERT (:Person {name: 'Eve', age: 1})"], 2),
+        (&["INSERT (:Admin {name: 'Eve', age: 1})"], 0),
+        (&["INSERT (n:Person {name: 'Eve'}) DELETE n"], 0),
+        // One of them had none.
+        (&["MATCH (n:Person) SET n.age = 1"], 1),
+        (&["MATCH (n:Admin) SET n.name = 'Eve'"], 0),
+        (&["MATCH (n:Admin) REMOVE n.age"], -1),
+        (&["MATCH (n:Admin) REMOVE n:Person"], -2),
+        (&["MATCH (n:Admin) REMOVE n:Person SET n:Person"], 0),
+        (&["MATCH (n:Admin) DETACH DELETE n"], -2),
+        (
+            &[
+                "MATCH (n:Admin) SET n.age = 1",
+                "MATCH (n:Admin) DETACH DELETE n",
+            ],
+            -2,
+        ),
+        // Two that give each other their names.
+        (
+            &["MATCH (a:Person {name: 'Ada'}), (b:Person {name: 'Bob'}) \
+               SET a.name = b.name, b.name = a.name"],
+            0,
+        ),
+    ];
+    for (texts, gained) in changes {
+        let mut held = indexed();
+        let before = held.entries();
+        let _edited = held.edits(texts).unwrap();
+        assert!(held.is_indexed_right(), "{texts:?}");
+        let wanted = before.checked_add_signed(gained);
+        assert_eq!(Some(held.entries()), wanted, "{texts:?}");
+    }
+}
+
+#[test]
+fn a_value_that_has_no_place_in_an_index_is_not_kept() {
+    let endless = Value::Float64(f64::INFINITY);
+    let endless = BTreeMap::from([("endless".to_owned(), endless)]);
+    for (text, wanted) in [
+        (
+            "INSERT (:Person {name: 'x'}), (:Person {name: 'x'})",
+            Fault::Taken,
+        ),
+        ("INSERT (:Person {age: $endless})", Fault::Unordered),
+    ] {
+        let mut held = indexed();
+        let failed = held.edit(text, &endless).unwrap_err();
+        assert!(
+            matches!(failed, Failed::Fault(fault) if fault == wanted),
+            "{text}"
+        );
     }
 }
 

@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
-use oleaph_graph::{EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels};
+use oleaph_graph::{EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels, Refusal};
 
 use super::Broken;
 use super::changed::{Changed, Changes, is_new};
 use super::fault::Fault;
+use crate::catalog::index::Indexes;
 use crate::catalog::numbers::with_properties;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
@@ -38,6 +39,48 @@ pub(crate) struct Facts {
     /// The record of an edge that the graph keeps no properties of.
     bare: Record,
     changed: Changed,
+    /// Whose entries the changes are to keep.
+    indexes: Indexes,
+}
+
+/// What was read of some vertices and edges, to be known from now on.
+#[derive(Debug)]
+pub(super) struct Read {
+    labels: Vec<(GlobalVertexId, Result<Vec<NodeLabel>, Refusal>)>,
+    /// The vertices that need not be there.
+    doubted: BTreeSet<GlobalVertexId>,
+    records: Vec<(Owner, Option<Vec<u8>>)>,
+}
+
+impl Read {
+    /// Reads `missing` from `graph`, all at once.
+    pub(super) async fn of<G: Graph>(
+        graph: &G,
+        missing: BTreeSet<Want>,
+    ) -> Result<Self, Broken<G::Error>> {
+        let (mut labels, mut records) = (BTreeSet::new(), Vec::new());
+        let mut doubted = BTreeSet::new();
+        for want in missing {
+            match want {
+                Want::Vertex(vertex) => {
+                    labels.extend([vertex]);
+                    doubted.extend([vertex]);
+                }
+                Want::Labels(vertex) => labels.extend([vertex]),
+                Want::Record(owner) => records.extend(place(owner).map(|record| (owner, record))),
+            }
+        }
+        let (owners, records): (Vec<_>, Vec<_>) = records.into_iter().unzip();
+        let asks: Vec<_> = labels.iter().copied().map(NodeLabels::new).collect();
+        let (found, held) = try_join(graph.read(&asks), graph.records(&records))
+            .await
+            .map_err(Broken::Unread)?;
+        Ok(Self {
+            labels: labels.into_iter().zip(found).collect(),
+            doubted,
+            records: owners.into_iter().zip(held).collect(),
+        })
+    }
 }
 
 /// Where the graph keeps the properties of `owner`; `None` for an edge that
@@ -50,6 +93,20 @@ fn place(owner: Owner) -> Option<RecordOf> {
 }
 
 impl Facts {
+    /// Nothing, where changes keep the entries of `indexes`.
+    pub(super) fn keeping(indexes: Indexes) -> Self {
+        Self {
+            indexes,
+            ..Self::default()
+        }
+    }
+
+    /// Whether changes keep the entries of indexes, so that all of a vertex
+    /// is to be known where some of it is written.
+    pub(super) fn is_indexed(&self) -> bool {
+        self.indexes.are_kept()
+    }
+
     /// Another vertex, which carries `labels`, ascending, and keeps `record`
     /// beside it; `None` when there are too many.
     pub(super) fn add_vertex(
@@ -117,9 +174,12 @@ impl Facts {
     }
 
     /// All that was changed.
-    pub(super) fn changes(&self) -> Changes {
-        self.changed
-            .all(|vertex| self.labels(vertex), |owner| self.record(owner))
+    pub(super) fn changes(&self) -> Result<Changes, Fault> {
+        self.changed.all(
+            &self.indexes,
+            |vertex| self.labels(vertex),
+            |owner| self.record(owner),
+        )
     }
 
     /// The vertices that carry `label`, or all of them without one, where
@@ -164,30 +224,14 @@ impl Facts {
         self.records.get(&owner).or_else(bare)
     }
 
-    /// Reads `missing` from `graph`, all at once.
-    pub(super) async fn read<G: Graph>(
-        &mut self,
-        graph: &G,
-        missing: BTreeSet<Want>,
-    ) -> Result<(), Broken<G::Error>> {
-        let (mut labels, mut records) = (BTreeSet::new(), Vec::new());
-        let mut doubted = BTreeSet::new();
-        for want in missing {
-            match want {
-                Want::Vertex(vertex) => {
-                    labels.extend([vertex]);
-                    doubted.extend([vertex]);
-                }
-                Want::Labels(vertex) => labels.extend([vertex]),
-                Want::Record(owner) => records.extend(place(owner).map(|record| (owner, record))),
-            }
-        }
-        let (owners, records): (Vec<_>, Vec<_>) = records.into_iter().unzip();
-        let asks: Vec<_> = labels.iter().copied().map(NodeLabels::new).collect();
-        let (found, held) = try_join(graph.read(&asks), graph.records(&records))
-            .await
-            .map_err(Broken::Unread)?;
-        for (vertex, carried) in labels.into_iter().zip(found) {
+    /// Knows what was `read`.
+    pub(super) fn learn<E>(&mut self, read: Read) -> Result<(), Broken<E>> {
+        let Read {
+            labels,
+            doubted,
+            records,
+        } = read;
+        for (vertex, carried) in labels {
             if doubted.contains(&vertex)
                 && carried
                     .as_ref()
@@ -198,11 +242,29 @@ impl Facts {
                 let _none = self.labels.insert(vertex, carried?);
             }
         }
-        for (owner, bytes) in owners.into_iter().zip(held) {
+        for (owner, bytes) in records {
             let record = bytes.map_or_else(|| Ok(Record::default()), Record::from_bytes);
             let _none = self.records.insert(owner, record?);
         }
         Ok(())
+    }
+
+    /// What is not known of `vertices` and has to be, for the entries of
+    /// indexes to be kept when they are gone.
+    pub(super) fn unindexed(&self, vertices: &BTreeSet<GlobalVertexId>) -> BTreeSet<Want> {
+        if !self.indexes.are_kept() {
+            return BTreeSet::new();
+        }
+        let wants = vertices.iter().flat_map(|vertex| {
+            let owner = Owner::Node(*vertex);
+            let labels = self.labels(*vertex).is_none();
+            let record = self.record(owner).is_none();
+            let labels = labels.then_some(Want::Labels(*vertex));
+            labels
+                .into_iter()
+                .chain(record.then_some(Want::Record(owner)))
+        });
+        wants.collect()
     }
 
     /// The edges that a hop `along` takes, of those `taken`, from each of

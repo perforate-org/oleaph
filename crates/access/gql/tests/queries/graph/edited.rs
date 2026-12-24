@@ -22,6 +22,7 @@ impl Clone for Held {
             last: self.last,
             nodes: self.nodes.clone(),
             catalog: self.catalog.clone(),
+            entries: self.entries.clone(),
             trips: AtomicUsize::new(self.trips()),
             turns: self.turns,
             fetched: AtomicUsize::new(self.fetched()),
@@ -52,7 +53,7 @@ pub(super) fn edit(
         };
         edits.push(edit?);
     }
-    let mut draft = Draft::of(&*held);
+    let mut draft = Draft::of(&*held, &held.catalog);
     let mut changes = Changes::default();
     let mut answers = Vec::new();
     for edit in &edits {
@@ -61,7 +62,7 @@ pub(super) fn edit(
             Answered::Named(answer) => answer,
             Answered::Numbered(_) => return Err(Failed::Nameless),
         });
-        changes = edited.changes();
+        changes = edited.changes()?;
         draft = edited.into_draft();
     }
     let (after, placed) = changed(held, &changes);
@@ -138,6 +139,19 @@ fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
         assert!(left.is_empty(), "it names every edge that goes: {left:?}");
         let _applied = partitions.apply(&Change::RemoveNode(*vertex)).unwrap();
         let _was = after.records.remove(&RecordOf::vertex(*vertex));
+    }
+    for moved in &changes.moved {
+        let vertex = place(moved.vertex);
+        for lost in &moved.upkeep.lost {
+            let (key, value) = lost.entry(vertex);
+            assert_eq!(after.entries.remove(&key), Some(value), "it was there");
+        }
+    }
+    for moved in &changes.moved {
+        for gained in &moved.upkeep.gained {
+            let (key, value) = gained.entry(place(moved.vertex));
+            assert_eq!(after.entries.insert(key, value), None, "none was there");
+        }
     }
     after.nodes.extend(placed.values());
     after

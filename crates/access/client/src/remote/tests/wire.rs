@@ -50,7 +50,7 @@ fn look() -> impl Strategy<Value = Look> {
         )
             .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most)),
         bytes().prop_map(Look::Value),
-        any::<u16>().prop_map(|vgp| Look::Start(oleaph_graph::Vgp::new(vgp))),
+        bytes().prop_map(Look::Start),
         any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
             vec![vertex(vgp, node)],
             vec![step]

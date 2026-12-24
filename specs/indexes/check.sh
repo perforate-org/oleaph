@@ -38,7 +38,7 @@ if runs simulate; then
   # Witnesses: each state worth checking is reached at random.
   for witness in isRead isMissed; do
     step "simulation reaches: not $witness"
-    if quint run "${backend[@]}" --main many --invariant "$witness" \
+    if quint run "${backend[@]}" --main few --invariant "$witness" \
       --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
       echo "no run reached it"
       exit 1

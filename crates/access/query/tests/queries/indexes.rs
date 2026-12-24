@@ -1,0 +1,213 @@
+//! Indexes that come and go while queries change the graph.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use futures_util::future::{join, join_all};
+use oleaph_client::Direct;
+use oleaph_query::{Broken, Catalogs, Error, Fault, Known, Queries, Unanswered, Unindexed, Value};
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_sim::Cluster;
+use oleaph_storage::{End, Span};
+use openraft_rt_sim::SimRuntime;
+
+use crate::edits::{ask, change};
+use crate::graph::{HERE, cluster, name};
+
+const MAKE: &str = "CREATE INDEX ages FOR (n:Person) ON (n.age)";
+const DROP: &str = "DROP INDEX ages";
+const ONLY: &str = "CREATE CONSTRAINT names FOR (n:Person) REQUIRE n.name IS UNIQUE";
+
+/// Every entry of an index that there is, in order.
+async fn entries(cluster: &Cluster) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let start = b"\xFF\xFFX".to_vec();
+    let span = Span::new(start, End::Before(b"\xFF\xFFY".to_vec())).unwrap();
+    Direct::new(cluster).range(HERE, &span).await.unwrap()
+}
+
+/// Asserts that the index `of` tells of each person with a `property` once
+/// and of nobody else, in the order of what they have.
+async fn assert_whole(cluster: &Cluster, of: &str, property: &str, why: &str) {
+    let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+    let (_, index) = catalog.indexes().named(&name(of)).unwrap();
+    let entries = entries(cluster).await;
+    let entries = entries.iter();
+    let told: Vec<_> = entries
+        .map(|(key, value)| Value::Uint64(index.vertex(key, value).unwrap().to_bits()))
+        .collect();
+    let text = format!(
+        "MATCH (n:Person) WHERE n.{property} IS NOT NULL \
+         RETURN ELEMENT_ID(n) AS id, n.{property} AS has ORDER BY has, id"
+    );
+    let wanted = ask(cluster, &text).await;
+    let wanted: Vec<_> = wanted.into_iter().map(|row| row[0].clone()).collect();
+    assert_eq!(told, wanted, "{why}");
+}
+
+fn failed(answer: Result<oleaph_query::Answer, Unanswered>) -> Unanswered {
+    answer.unwrap_err()
+}
+
+#[test]
+fn an_index_holds_what_was_there_and_what_comes() {
+    SimRuntime::with_seed(71).block_on(async {
+        let cluster = cluster(71).await;
+        change(
+            &cluster,
+            "INSERT (:Person {name: 'Ann', age: 30}), (:Person {name: 'Bob', age: 7}), \
+             (:Person {name: 'Cy'}), (:City {name: 'Rome', age: 2700})",
+        )
+        .await;
+        change(&cluster, MAKE).await;
+        assert_eq!(entries(&cluster).await.len(), 2);
+        assert_whole(&cluster, "ages", "age", "what was there").await;
+        for text in [
+            "INSERT (:Person {name: 'Di', age: 8})",
+            "MATCH (n:Person) WHERE n.name = 'Cy' SET n.age = 9",
+            "MATCH (n:Person) WHERE n.name = 'Ann' REMOVE n:Person",
+            "MATCH (n:City) SET n:Person",
+            "MATCH (n:Person) WHERE n.name = 'Di' DETACH DELETE n",
+            "MATCH (n:Person) WHERE n.name = 'Bob' REMOVE n.age",
+        ] {
+            change(&cluster, text).await;
+            assert_whole(&cluster, "ages", "age", text).await;
+        }
+        change(&cluster, DROP).await;
+        assert_eq!(entries(&cluster).await, []);
+        change(&cluster, "INSERT (:Person {name: 'Eve', age: 1})").await;
+        assert_eq!(entries(&cluster).await, []);
+        let catalog = Catalogs::new(&cluster).read(HERE).await.unwrap();
+        assert_eq!(catalog.indexes().iter().count(), 0);
+    });
+}
+
+/// Changes people, as `who`, by names that no other knows of.
+async fn busy(cluster: &Cluster, who: usize) {
+    let known: Arc<Known> = Arc::default();
+    let queries = Queries::knowing(cluster, known);
+    let none = BTreeMap::new();
+    for turn in 0..12 {
+        let is = format!("{{name: '{who}-{turn}', age: {}}}", (turn * 7 + who) % 5);
+        let before = turn - turn % 3;
+        for text in [
+            format!("INSERT (:Person {is})"),
+            format!("MATCH (n:Person {{name: '{who}-{before}'}}) SET n.age = {turn}"),
+            format!("MATCH (n:Person {{name: '{who}-{before}'}}) FILTER n.age > 7 DELETE n"),
+        ] {
+            let answer = queries.gql(HERE, &text, &none).await;
+            assert!(answer.is_ok(), "{text}: {answer:?}");
+        }
+    }
+}
+
+fn made_while_busy(seed: u64) {
+    SimRuntime::with_seed(seed).block_on(async {
+        let cluster = cluster(seed).await;
+        change(&cluster, "INSERT (:Person {name: 'Ann', age: 3})").await;
+        let busy = |some: std::ops::Range<usize>| join_all(some.map(|who| busy(&cluster, who)));
+        let _made = join(busy(0..3), change(&cluster, MAKE)).await;
+        assert_whole(&cluster, "ages", "age", "it was made meanwhile").await;
+        let _dropped = join(busy(3..6), change(&cluster, DROP)).await;
+        assert_eq!(
+            entries(&cluster).await,
+            [],
+            "seed {seed}: it went meanwhile"
+        );
+    });
+}
+
+#[test]
+fn an_index_is_made_and_dropped_while_others_write() {
+    (72..74).for_each(made_while_busy);
+}
+
+#[test]
+fn a_value_that_only_one_may_have_is_given_once() {
+    SimRuntime::with_seed(75).block_on(async {
+        let cluster = cluster(75).await;
+        let queries = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        let taken = |error: Unanswered| {
+            assert!(
+                matches!(error, Unanswered::Broken(Broken::Fault(Fault::Taken))),
+                "{error}"
+            );
+        };
+        change(
+            &cluster,
+            "INSERT (:Person {name: 'Ann'}), (:Person {name: 'Ann'})",
+        )
+        .await;
+        taken(failed(queries.gql(HERE, ONLY, &none).await));
+        assert_eq!(entries(&cluster).await, [], "nothing is left of it");
+
+        change(&cluster, "MATCH (n:Person) DELETE n").await;
+        change(&cluster, "INSERT (:Person {name: 'Ann'})").await;
+        change(&cluster, ONLY).await;
+        assert_whole(&cluster, "names", "name", "what was there").await;
+        let again = "INSERT (:Person {name: 'Ann'})";
+        taken(failed(queries.gql(HERE, again, &none).await));
+
+        let bob = "INSERT (:Person {name: 'Bob'})";
+        let at_once = join_all((0..3).map(|_| queries.gql(HERE, bob, &none))).await;
+        let (made, refused): (Vec<_>, Vec<_>) = at_once.into_iter().partition(Result::is_ok);
+        assert_eq!(made.len(), 1);
+        for answer in refused {
+            taken(failed(answer));
+        }
+
+        // Two give each other their names, and one leaves its own.
+        let swap = "MATCH (a:Person {name: 'Ann'}), (b:Person {name: 'Bob'}) \
+                    SET a.name = b.name, b.name = a.name";
+        change(&cluster, swap).await;
+        assert_whole(&cluster, "names", "name", "swapped").await;
+        change(&cluster, "MATCH (n:Person {name: 'Bob'}) DELETE n").await;
+        change(&cluster, bob).await;
+        assert_whole(&cluster, "names", "name", "it was free").await;
+    });
+}
+
+#[test]
+fn a_change_with_nothing_to_do_says_so_or_holds() {
+    SimRuntime::with_seed(76).block_on(async {
+        let cluster = cluster(76).await;
+        let queries = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        change(&cluster, MAKE).await;
+        let mut said = Vec::new();
+        for text in [
+            MAKE,
+            "CREATE INDEX other FOR (n:Person) ON (n.age)",
+            "DROP INDEX other",
+            // It is no constraint.
+            "DROP CONSTRAINT ages",
+        ] {
+            let error = failed(queries.gql(HERE, text, &none).await);
+            let Unanswered::Catalog(Error::Unindexed(error)) = error else {
+                panic!("{text}: {error}")
+            };
+            said.push(error);
+        }
+        let [ages, other] = ["ages", "other"].map(name);
+        let wanted = [
+            Unindexed::Named(ages.clone()),
+            Unindexed::Alike(ages.clone()),
+            Unindexed::Unknown(other),
+            Unindexed::Unknown(ages),
+        ];
+        assert_eq!(said, wanted);
+        for text in [
+            "CREATE INDEX ages IF NOT EXISTS FOR (n:Person) ON (n.age)",
+            "CREATE INDEX other IF NOT EXISTS FOR (n:Person) ON (n.age)",
+            "DROP INDEX other IF EXISTS",
+        ] {
+            change(&cluster, text).await;
+        }
+        let read = queries.read(HERE, DROP, &none).await;
+        assert!(matches!(read, Err(Unanswered::Unfit(_))), "{read:?}");
+        let all = queries.all(HERE, &[(DROP, &none)]).await;
+        assert!(matches!(all, Err(Unanswered::Unfit(_))), "{all:?}");
+        let catalog = Catalogs::new(&cluster).read(HERE).await.unwrap();
+        assert_eq!(catalog.indexes().iter().count(), 1);
+    });
+}

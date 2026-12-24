@@ -28,6 +28,23 @@ const NAMED: u8 = b'N';
 /// After [`OWN`], the records of the edges that leave the slot's nodes.
 const EDGES: u8 = b'E';
 
+/// After [`OWN`], the mark of the slot's nodes for indexes.
+const INDEXES: u8 = b'I';
+
+/// The key of what `partition` keeps for those who change its nodes, which
+/// tells them which indexes there are to keep: beside the nodes, as their
+/// records are.
+///
+/// ```text
+/// 0xFF | partition u16 | 0x00 0x00 | 'I'
+/// ```
+#[must_use]
+pub fn index_mark_key(partition: u16) -> Vec<u8> {
+    let mut key = own(partition);
+    key.push(INDEXES);
+    key
+}
+
 /// The key of the record of an edge that leaves `from`, `number` telling it
 /// from the others that do: beside the node, as the node's own record is.
 ///

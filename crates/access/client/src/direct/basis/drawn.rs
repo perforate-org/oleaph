@@ -10,12 +10,7 @@ use oleaph_graph::{
 };
 use oleaph_storage::TxnId;
 
-use super::places::Numbers;
-
-/// The number of `vertex` in the graph, which is in `numbers` if it is new.
-fn numbered(vertex: GlobalVertexId, numbers: &Numbers) -> GlobalVertexId {
-    numbers.get(&vertex).copied().unwrap_or(vertex)
-}
+use super::places::{Numbers, numbered};
 
 /// An edge that a query adds, as the graph is to have it.
 #[derive(Debug, PartialEq, Eq)]

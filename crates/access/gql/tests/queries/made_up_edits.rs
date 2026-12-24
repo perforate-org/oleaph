@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Broken};
+use oleaph_gql::{Answer, Broken, Sharing};
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
@@ -107,6 +107,7 @@ fn check(held: &mut Held, model: &mut Model, edit: &Edit) -> Result<(), TestCase
     let text = edit.text();
     let done = held.edit(&text, &BTreeMap::new());
     prop_assert_eq!(done.is_ok(), wanted.is_ok(), "{}", &text);
+    prop_assert!(held.is_indexed_right(), "after {}", &text);
     if wanted.is_ok() {
         *model = after;
     }
@@ -132,6 +133,9 @@ proptest! {
         edits in vec(edits(), 1..=4),
     ) {
         let mut held = held(&drawing);
+        for label in NODE_LABELS {
+            held = held.indexed([label, "x"], Sharing::Many);
+        }
         let mut model = Model::of(&drawing);
         for edit in edits.iter().filter(|edit| !edit.clauses.is_empty()) {
             // Edits of all there is make a graph large in no time.

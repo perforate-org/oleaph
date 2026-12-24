@@ -11,6 +11,7 @@ pub(crate) mod changed;
 pub(crate) mod eval;
 mod facts;
 pub(crate) mod fault;
+pub(crate) mod fill;
 mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
@@ -26,8 +27,10 @@ use leaph_gql::Value;
 
 use self::branch::Marked;
 use self::changed::Changes;
+use self::facts::Facts;
 use self::fault::Fault;
 use self::known::Known;
+use crate::catalog::index::Indexes;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Listed, Repeats, Slot, Step};
 use crate::row::Row;
@@ -121,13 +124,21 @@ impl<'run, G: Graph> Run<'run, G> {
         }
     }
 
+    /// One that is to change `graph`, and to keep the entries of `indexes`
+    /// as it does.
+    pub(crate) fn changing(graph: &'run G, indexes: Indexes) -> Self {
+        Self {
+            known: Known::with(graph, Facts::keeping(indexes)),
+        }
+    }
+
     /// The graph as it knows it.
     pub(crate) const fn known(&mut self) -> &mut Known<'run, G> {
         &mut self.known
     }
 
     /// What it has changed.
-    pub(crate) fn changes(&self) -> Changes {
+    pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.known.facts().changes()
     }
 

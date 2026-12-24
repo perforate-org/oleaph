@@ -19,6 +19,11 @@ const VERTEX: u64 = 128;
 /// The numbers that new vertices get, by what they went by before.
 pub(super) type Numbers = BTreeMap<GlobalVertexId, GlobalVertexId>;
 
+/// The number of `vertex` in the graph, which is in `numbers` if it is new.
+pub(super) fn numbered(vertex: GlobalVertexId, numbers: &Numbers) -> GlobalVertexId {
+    numbers.get(&vertex).copied().unwrap_or(vertex)
+}
+
 /// What there is of some partitions.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Rooms(BTreeMap<Vgp, Room>);

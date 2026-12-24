@@ -21,7 +21,8 @@
 /// changes for others too, which makes it newer and is no reason to trust
 /// this one less. The code is `crates/access/gql/src/catalog/index.rs`
 /// (`Indexes::may_change`, `Indexes::may_read`, `Indexes::upkeep`,
-/// `Index::is_known_by`). A transaction is one step here: that it is as good
+/// `Index::is_known_by`); `Indexed::writes` of `crates/access/client` is
+/// `write`, and `Indexing` of `crates/access/query` whoever builds. A transaction is one step here: that it is as good
 /// as one is what `specs/txn` and `specs/snapshot` check.
 module indexes {
   /// Those who read catalogs and go by them: nodes, and whoever builds.
@@ -298,6 +299,7 @@ module many {
 
   /// A built index is read once a partition is marked.
   run anIndexIsBuiltTest = built
+    .expect(not(trusts("A", 1)))
     .then(mark("A", 1))
     .expect(safety and trusts("A", 1) and not(trusts("A", 0)) and entries == Set((1, "u")))
 
@@ -386,6 +388,12 @@ module many {
     .then(mark("A", 0))
     .then(clear)
     .fail()
+}
+
+/// As little as an index comes and goes over, for a run to get to its end.
+module few {
+  import indexes(Clients = Set("A", "B"), PartitionOf = Map("u" -> 0), Values = Set(1),
+    Unique = false, Most = 4).*
 }
 
 module one {

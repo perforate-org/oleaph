@@ -12,6 +12,7 @@ use crate::catalog::Catalog;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
 use crate::run::changed::Changes;
+use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::heading::heading;
 use crate::run::{Broken, Run};
@@ -87,11 +88,12 @@ pub struct Draft<'q, G> {
 }
 
 impl<'q, G: Graph> Draft<'q, G> {
-    /// `graph`, of which nothing is changed.
+    /// `graph`, of which nothing is changed. What is changed keeps the
+    /// entries of the indexes in `catalog`, which the edits are to go by.
     #[must_use]
-    pub fn of(graph: &'q G) -> Self {
+    pub fn of(graph: &'q G, catalog: &Catalog) -> Self {
         Self {
-            run: Run::new(graph),
+            run: Run::changing(graph, catalog.kept_indexes()),
         }
     }
 }
@@ -104,8 +106,13 @@ pub struct Edited<'q, G> {
 
 impl<'q, G: Graph> Edited<'q, G> {
     /// What is to be changed by all the edits so far.
-    #[must_use]
-    pub fn changes(&self) -> Changes {
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Unordered`] when a vertex is to have a value that an index
+    /// it belongs in cannot tell of, and [`Fault::Taken`] when two are to
+    /// have one that only one may.
+    pub fn changes(&self) -> Result<Changes, Fault> {
         self.found.changes()
     }
 

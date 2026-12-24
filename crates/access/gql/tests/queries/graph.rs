@@ -11,11 +11,11 @@ use futures_util::FutureExt as _;
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Catalog, Changes, Fragment, Graph, Name, Named,
-    Parsed, Parted, Query, RecordOf, Unfit, Value,
+    Answer, Answered, Apart, Broken, Carried, Catalog, Changes, Fault, Fragment, Graph, Name,
+    Named, Parsed, Parted, Query, RecordOf, Sharing, Unfit, Value,
 };
 use oleaph_graph::{
-    Applied, Ask, Change, Ends, GlobalVertexId, Partitions, Refusal, SharedMemory, Vgp,
+    Applied, Ask, Change, Ends, GlobalVertexId, NodeLabels, Partitions, Refusal, SharedMemory, Vgp,
 };
 
 /// The partitions of the nodes, one after another.
@@ -57,6 +57,8 @@ pub(crate) enum Failed {
     Unfit(#[from] Unfit),
     #[error(transparent)]
     Broken(#[from] Broken<Infallible>),
+    #[error(transparent)]
+    Fault(#[from] Fault),
     #[error("the answer lacks a name")]
     Nameless,
 }
@@ -70,6 +72,8 @@ pub(crate) struct Held {
     last: u64,
     nodes: Vec<GlobalVertexId>,
     catalog: Catalog,
+    /// The entries of the indexes in the catalog.
+    entries: BTreeMap<Vec<u8>, Vec<u8>>,
     /// How many fragments were sent to a shard.
     trips: AtomicUsize,
     /// How often a shard goes on with a fragment.
@@ -94,6 +98,7 @@ impl Held {
             last: 0,
             nodes: Vec::new(),
             catalog: Catalog::default().learn(names).unwrap(),
+            entries: BTreeMap::new(),
             trips: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
@@ -235,6 +240,41 @@ impl Held {
     /// fails, the graph is as it was.
     pub(crate) fn edits(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
         Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
+    }
+
+    /// This graph with an index of the vertices of `label` by `property`.
+    pub(crate) fn indexed(mut self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
+        let named = format!("{label}_{property}").parse().unwrap();
+        let [label, property] = [label, property].map(|name| name.parse().unwrap());
+        let of = self.catalog.node_label(&label).unwrap();
+        let of = (of, self.catalog.property(&property).unwrap());
+        (self.catalog, _) = self.catalog.index(&named, of, sharing).unwrap();
+        self.entries = self.wanted_entries();
+        self
+    }
+
+    /// How many entries its indexes have.
+    pub(crate) fn entries(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the entries of its indexes are those of its nodes.
+    pub(crate) fn is_indexed_right(&self) -> bool {
+        self.entries == self.wanted_entries()
+    }
+
+    fn wanted_entries(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        let mut entries = BTreeMap::new();
+        for vertex in &self.nodes {
+            let labels = self.partitions.read(&NodeLabels::new(*vertex).read());
+            let labels = NodeLabels::found(labels.unwrap()).unwrap();
+            let record = self.records.get(&RecordOf::vertex(*vertex));
+            let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
+            let seen = (labels.as_slice(), &record.unwrap_or_default());
+            let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
+            entries.extend(upkeep.gained.iter().map(|place| place.entry(*vertex)));
+        }
+        entries
     }
 
     /// The answer to `text`, made by two shards.

@@ -11,6 +11,7 @@
 
 mod edits;
 mod graph;
+mod indexes;
 mod late;
 mod led;
 mod moved;

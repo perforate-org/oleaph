@@ -22,8 +22,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Ask as _, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
-    found,
+    Ask as _, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, found,
 };
 use oleaph_shard::Shard;
 use oleaph_storage::{Deadline, Unsettled, Version};
@@ -56,8 +55,8 @@ pub enum Look {
     /// want partitions that the shard holds.
     Rows(Vec<u8>),
     /// Of where a transaction starts that read the shard, which holds this
-    /// partition, as of the moment: a [`Sight::Start`].
-    Start(Vgp),
+    /// key, as of the moment: a [`Sight::Start`].
+    Start(Vec<u8>),
     /// Of how far some hops lead from vertices that the shard holds: a
     /// [`Sight::Walked`].
     Walk(Walk),
@@ -246,9 +245,9 @@ impl Look {
                 out.push(ROWS);
                 put_bytes(out, fragment)?;
             }
-            Self::Start(vgp) => {
+            Self::Start(key) => {
                 out.push(START);
-                out.extend_from_slice(&vgp.get().to_le_bytes());
+                put_bytes(out, key)?;
             }
             Self::Walk(walk) => {
                 out.push(WALK);
@@ -268,7 +267,7 @@ impl Look {
             VERTICES => Ok(Self::Vertices(Roster::decode(reader)?)),
             VALUE => Ok(Self::Value(reader.bytes()?.to_vec())),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
-            START => Ok(Self::Start(Vgp::new(reader.read()?))),
+            START => Ok(Self::Start(reader.bytes()?.to_vec())),
             WALK => Ok(Self::Walk(Walk::decode(reader)?)),
             COMMON => Ok(Self::Common(Common::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),

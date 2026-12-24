@@ -16,6 +16,7 @@ use crate::plan::lower::{Lowered, Purpose};
 use crate::plan::{Plan, Slot};
 use crate::row::Row;
 use crate::run::changed::Changes;
+use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
 use crate::spread::asked::Asked;
@@ -119,7 +120,7 @@ impl<'q, G: Graph> Found<'q, G> {
     }
 
     /// What was changed.
-    pub(crate) fn changes(&self) -> Changes {
+    pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.run.changes()
     }
 

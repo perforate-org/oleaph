@@ -9,6 +9,7 @@
 
 mod drawn;
 mod errand;
+mod indexed;
 mod noted;
 mod places;
 mod tries;
@@ -17,19 +18,20 @@ use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
 use oleaph_gql::{Changes, Graph, RecordOf};
-use oleaph_graph::{Ask, GlobalVertexId, GraphRead, Refusal, Roster};
-use oleaph_shard::NamespaceId;
+use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
+use oleaph_shard::{NamespaceId, Shard};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Abort, Settling};
+use oleaph_storage::{Abort, Settling, Version};
 use parking_lot::Mutex;
 
 pub use self::errand::{Errand, Fate, Returned};
+use self::indexed::Indexed;
 use self::noted::Noted;
 use self::places::{Newcomers, Numbers, Rooms};
 pub use self::tries::{Tries, Unmade};
 use super::placing::draw;
 use super::{Snapshot, answer_to, misrouted, outrun};
-use crate::across::{Across, Coordinator, Ending, Transacted};
+use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
 use crate::shards::{Error, Shards};
 
 /// The graph of a namespace as of one moment, for a query to run over that
@@ -74,7 +76,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     /// # Errors
     ///
     /// [`Unmade`]. None of them is made then, unless it is
-    /// [`Error::Uncertain`].
+    /// [`Unmade::Failed`] with [`Error::Uncertain`].
     pub async fn commit(
         &self,
         changes: &Changes,
@@ -86,7 +88,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         let numbers = self
             .place(changes, (draw(self.shards), tries.settling()))
             .await?;
-        let across = self.across(changes, &numbers).await.map_err(unsent)?;
+        let across = self.across(changes, &numbers).await?;
         settled(across.settle().await)?;
         Ok(numbers)
     }
@@ -108,43 +110,68 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         let numbers = self
             .place(changes, (errand.home(), errand.settling()))
             .await?;
-        let across = self.across(changes, &numbers).await.map_err(unsent)?;
+        let across = self.across(changes, &numbers).await?;
         settled(across.settle_as(errand.lock()).await.map_err(unsent)?)?;
         Ok(numbers)
     }
 
     /// A transaction that makes `changes`, the vertices they add numbered as
-    /// in `numbers`, if all that was read stands.
+    /// in `numbers`, and keeps the indexes with them, if all that was read
+    /// stands.
     async fn across(
         &self,
         changes: &Changes,
         numbers: &Numbers,
-    ) -> Result<Across<'shards, S>, Error> {
+    ) -> Result<Across<'shards, S>, Unmade> {
         let noted = std::mem::take(&mut *self.noted.lock());
-        let (keys, seen) = noted.into_parts()?;
+        let (read, seen) = noted.into_parts()?;
         let links = drawn::links(changes, numbers, self.shards.next_txn());
         let drawn = drawn::intents(changes, numbers, &links)
             .ok_or_else(|| Error::Failed("a change to a vertex that goes".to_owned()))?;
         let drawn = drawn.having_seen(seen);
-        let writes = drawn::records(changes, numbers, &links);
-        let beside = keys.iter().chain(writes.iter().map(|(record, _)| record));
-        let reached = drawn.reached().map(|vgps| *vgps.start());
-        let reached = reached.chain(beside.map(RecordOf::vgp));
+        let writes = drawn::records(changes, numbers, &links).into_iter();
+        let mut writes: Vec<Write> = writes
+            .map(|(record, bytes)| (record.key(), bytes))
+            .collect();
+        let indexed = Indexed::of(changes, numbers);
+        let mut keys: Vec<_> = read.iter().map(RecordOf::key).collect();
+        let doubted = indexed.doubted();
+        keys.extend_from_slice(&doubted);
+        let mut touched = drawn
+            .reached()
+            .map(|vgps| partition_start(*vgps.start()).map(|start| start.to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        touched.extend(writes.iter().map(|(key, _)| key.clone()));
+        touched.extend(keys.iter().cloned().chain(indexed.touched()));
+        let found = self.graph.starts(touched, doubted.iter().cloned()).await;
+        let (starts, held) = found.map_err(unsent)?;
+        writes.extend(indexed.writes(&doubted.into_iter().zip(held).collect())?);
+        let across = self.begun(starts, (keys, writes), &drawn).await;
+        across.map_err(unsent)
+    }
+
+    /// A transaction from `starts` on that read `keys`, makes `writes` and
+    /// changes the graph as `drawn`.
+    async fn begun(
+        &self,
+        starts: Vec<(Shard, Version)>,
+        (keys, writes): (Vec<Vec<u8>>, Vec<Write>),
+        drawn: &EdgeIntents,
+    ) -> Result<Across<'shards, S>, Error> {
         let mut across = Coordinator::new(self.shards).begin(self.namespace);
-        for (shard, at) in self.graph.starts(reached).await? {
+        for (shard, at) in starts {
             across.start(shard, at)?;
         }
-        for record in keys {
-            across.note_read(self.namespace, &record.key()).await?;
+        for key in keys {
+            across.note_read(self.namespace, &key).await?;
         }
-        for (record, bytes) in writes {
-            let key = record.key();
+        for (key, bytes) in writes {
             match bytes {
                 Some(bytes) => across.put_in(self.namespace, &key, bytes).await?,
                 None => across.delete_in(self.namespace, &key).await?,
             }
         }
-        across.draw_in(self.namespace, &drawn).await?;
+        across.draw_in(self.namespace, drawn).await?;
         Ok(across)
     }
 
@@ -171,6 +198,9 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         }
     }
 }
+
+/// A key, and what it is to hold, if anything.
+type Write = (Vec<u8>, Option<Vec<u8>>);
 
 /// What a query is to make of `error`, before which no part of its
 /// transaction was sent: the shards may have split since it read them.

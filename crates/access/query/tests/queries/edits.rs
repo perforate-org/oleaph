@@ -14,7 +14,7 @@ use crate::graph::{HERE, MIDDLE, cluster, slot};
 use crate::moved::hand_over;
 
 /// The rows that `text` comes to.
-async fn ask(cluster: &Cluster, text: &str) -> Vec<Vec<Value>> {
+pub(crate) async fn ask(cluster: &Cluster, text: &str) -> Vec<Vec<Value>> {
     let answer = Queries::new(cluster)
         .gql(HERE, text, &BTreeMap::new())
         .await;
@@ -25,7 +25,7 @@ async fn ask(cluster: &Cluster, text: &str) -> Vec<Vec<Value>> {
 }
 
 /// Has `text`, which returns nothing, change the graph.
-async fn change(cluster: &Cluster, text: &str) {
+pub(crate) async fn change(cluster: &Cluster, text: &str) {
     assert!(ask(cluster, text).await.is_empty(), "{text}");
 }
 

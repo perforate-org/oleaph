@@ -6,7 +6,10 @@ use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Record;
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
+use super::fault::Fault;
 use super::graph::RecordOf;
+use crate::catalog::index::entry::{Place, Upkeep};
+use crate::catalog::index::{Indexes, Mark, Sharing};
 use crate::catalog::numbers::with_properties;
 use crate::row::element::{Edge, Owner};
 
@@ -44,6 +47,13 @@ pub struct Changes {
     pub unlinked: Vec<Unlinked>,
     /// The edges that had properties and keep others now.
     pub revised: Vec<Revised>,
+    /// The vertices whose entries in indexes change.
+    pub moved: Vec<Moved>,
+    /// Partitions that are marked though none of their vertices changes.
+    pub marked: Vec<Vgp>,
+    /// What marks them from now on, and the partitions of all the vertices
+    /// that change.
+    pub mark: Mark,
 }
 
 impl Changes {
@@ -56,7 +66,58 @@ impl Changes {
             && self.linked.is_empty()
             && self.unlinked.is_empty()
             && self.revised.is_empty()
+            && self.moved.is_empty()
+            && self.marked.is_empty()
     }
+
+    /// Those that mark each of `partitions` with `mark`, so that whoever
+    /// changes a vertex there is to know of the indexes that it is of.
+    #[must_use]
+    pub fn marking(mark: Mark, partitions: impl IntoIterator<Item = Vgp>) -> Self {
+        Self {
+            marked: partitions.into_iter().collect(),
+            mark,
+            ..Self::default()
+        }
+    }
+
+    /// Those that give each of `gained` the entry that belongs there, by
+    /// `indexes`.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Taken`] when two have a value that only one may.
+    pub(super) fn filling(
+        indexes: &Indexes,
+        gained: impl IntoIterator<Item = (GlobalVertexId, Place)>,
+    ) -> Result<Self, Fault> {
+        let moved = gained.into_iter().map(|(vertex, place)| {
+            let upkeep = Upkeep {
+                gained: vec![place],
+                ..Upkeep::default()
+            };
+            Moved { vertex, upkeep }
+        });
+        let moved: Vec<_> = moved.collect();
+        if is_one_shared(&moved) {
+            return Err(Fault::Taken);
+        }
+        let partitions: BTreeSet<_> = moved.iter().map(|moved| moved.vertex.vgp()).collect();
+        Ok(Self {
+            moved,
+            ..Self::marking(indexes.mark(), partitions)
+        })
+    }
+}
+
+/// A vertex whose entries in indexes change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Moved {
+    /// The vertex, by the number it has or goes by.
+    pub vertex: GlobalVertexId,
+    /// How they change.
+    pub upkeep: Upkeep,
 }
 
 /// A vertex that a query adds.
@@ -248,6 +309,16 @@ impl Changed {
         vertices.filter(|vertex| !self.is_gone(*vertex))
     }
 
+    /// The vertices of the graph some of which was written, those that are
+    /// gone since among them.
+    fn written_vertices(&self) -> BTreeSet<GlobalVertexId> {
+        let kept = self.records.keys().filter_map(|owner| match owner {
+            Owner::Node(vertex) => Some(*vertex),
+            Owner::Edge(_) => None,
+        });
+        self.labels.keys().copied().chain(kept).collect()
+    }
+
     /// Whether what the graph says of the labels of `vertex` holds no more.
     pub(super) fn is_outdated(&self, vertex: GlobalVertexId) -> bool {
         self.is_gone(vertex) || self.labels.contains_key(&vertex)
@@ -255,11 +326,15 @@ impl Changed {
 
     /// All of it, where a vertex carries `labels` and a vertex or an edge
     /// keeps `record` now.
+    ///
+    /// Of each vertex that is written or gone, all is known if `indexes` are
+    /// kept.
     pub(super) fn all<'f>(
-        &self,
+        &'f self,
+        indexes: &Indexes,
         labels: impl Fn(GlobalVertexId) -> Option<&'f [NodeLabel]>,
         record: impl Fn(Owner) -> Option<&'f Record>,
-    ) -> Changes {
+    ) -> Result<Changes, Fault> {
         let added = self.new_vertices().filter_map(|vertex| {
             Some(Added {
                 vertex,
@@ -267,12 +342,7 @@ impl Changed {
                 record: record(Owner::Node(vertex))?.clone(),
             })
         });
-        let vertices = self.records.keys().filter_map(|owner| match owner {
-            Owner::Node(vertex) => Some(*vertex),
-            Owner::Edge(_) => None,
-        });
-        let written: BTreeSet<_> = self.labels.keys().copied().chain(vertices).collect();
-        let written = written.into_iter();
+        let written = self.written_vertices().into_iter();
         let rewritten = written.filter(|vertex| !self.is_gone(*vertex));
         let rewritten = rewritten.map(|vertex| Rewritten {
             vertex,
@@ -294,14 +364,53 @@ impl Changed {
         linking.linked.extend(new);
         let gone = self.unlinked.iter().filter(|edge| self.is_old(**edge));
         linking.unlinked.extend(gone.copied().map(unlinked));
-        Changes {
+        Ok(Changes {
             added: added.collect(),
             rewritten: rewritten
                 .filter(|vertex| vertex.labels.is_some() || vertex.record.is_some())
                 .collect(),
             removed: removed.collect(),
+            moved: self.moved(indexes, &labels, &record)?,
+            mark: indexes.mark(),
             ..linking
+        })
+    }
+
+    /// The vertices whose entries in `indexes` change, where they carry
+    /// `labels` and keep `record` now, those that are gone what they did last.
+    fn moved<'f>(
+        &'f self,
+        indexes: &Indexes,
+        labels: impl Fn(GlobalVertexId) -> Option<&'f [NodeLabel]>,
+        record: impl Fn(Owner) -> Option<&'f Record>,
+    ) -> Result<Vec<Moved>, Fault> {
+        if !indexes.are_kept() {
+            return Ok(Vec::new());
         }
+        let gone = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));
+        let mut all = self.written_vertices();
+        all.extend(gone.chain(self.new_vertices()));
+        let mut moved = Vec::new();
+        for vertex in all {
+            let owner = Owner::Node(vertex);
+            let now = labels(vertex).zip(record(owner));
+            let before = if is_new(vertex) {
+                None
+            } else {
+                let carried = self.labels.get(&vertex).map(Vec::as_slice);
+                let held = self.records.get(&owner);
+                now.map(|(carries, holds)| (carried.unwrap_or(carries), held.unwrap_or(holds)))
+            };
+            let after = now.filter(|_| !self.is_gone(vertex));
+            let upkeep = indexes.upkeep(before, after)?;
+            if !upkeep.is_empty() {
+                moved.push(Moved { vertex, upkeep });
+            }
+        }
+        if is_one_shared(&moved) {
+            return Err(Fault::Taken);
+        }
+        Ok(moved)
     }
 
     /// What was written of the properties of edges that the graph has, which
@@ -325,6 +434,13 @@ impl Changed {
         }
         changes
     }
+}
+
+/// Whether two of `moved` come to one place that only one may have.
+fn is_one_shared(moved: &[Moved]) -> bool {
+    let mut gained = moved.iter().flat_map(|moved| &moved.upkeep.gained);
+    let mut taken = BTreeSet::new();
+    !gained.all(|place| place.sharing() == Sharing::Many || taken.insert(place))
 }
 
 /// `edge`, without properties so far, added with those of `record`; `None`
