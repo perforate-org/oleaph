@@ -619,7 +619,10 @@ fn commands_handed_in_are_checked_for_the_shard_the_replica_now_holds() {
     let dir = TempDir::new().unwrap();
     let there = open(&dir, 1, &cluster.net, elsewhere);
     let order = Order::Command(put(1, "a", b"1")).encode();
-    let good = || there.intake.foresight().order(&order, Time::ZERO);
+    let good = || {
+        let foresight = there.intake.foresight();
+        foresight.check(foresight.carried(&order, Time::ZERO))
+    };
     assert_eq!(good(), 0, "for another shard");
     let here = &cluster.replica(1).inner.lock().member;
     assert!(there.intake.take(here).is_empty());
@@ -674,14 +677,15 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     use super::foresight::Foresight;
     let cluster = Cluster::new();
     let foresight = Foresight::of(&cluster.replica(1).inner.lock().member);
+    let good = |bytes: &[u8]| foresight.check(foresight.carried(bytes, Time::ZERO));
     let signed = put(1, "a", b"1");
     let order = |given: SignedIngress| Order::Command(given).encode();
-    assert_eq!(foresight.order(&order(signed.clone()), Time::ZERO), 1);
-    assert_eq!(foresight.order(b"junk", Time::ZERO), 0, "garbled");
+    assert_eq!(good(&order(signed.clone())), 1);
+    assert_eq!(good(b"junk"), 0, "garbled");
     let elsewhere = Shard::whole(NamespaceId::new(9), ShardId::new(9));
     let command = signed.ingress().clone();
     let forged = SignedIngress::sign(&caller(), &elsewhere, command);
-    assert_eq!(foresight.order(&order(forged), Time::ZERO), 0, "forged");
+    assert_eq!(good(&order(forged)), 0, "forged");
     let _given = cluster.put(2, signed);
     let mut carried = None;
     while carried.is_none() {
@@ -706,23 +710,21 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     let message = Message::Blocks(blocks);
     assert!(Foresight::signed(&message));
     let mut checked = BTreeSet::new();
+    let mut fresh = |given: &Message| {
+        let mut due = Vec::new();
+        foresight.gather(given, Time::ZERO, &mut checked, &mut due);
+        foresight.check(due)
+    };
     assert_eq!(
-        foresight.message(&message, Time::ZERO, &mut checked),
+        fresh(&message),
         count.saturating_add(1),
         "each block's, and the ingress's"
     );
+    assert_eq!(fresh(&message), 0, "none again");
+    assert_eq!(fresh(&Message::Awaits), 0);
     assert_eq!(Foresight::named([&message]), checked, "the blocks it names");
-    assert_eq!(
-        foresight.message(&message, Time::ZERO, &mut checked),
-        0,
-        "none again"
-    );
     assert!(!Foresight::signed(&Message::Awaits));
     assert!(Foresight::named([&Message::Awaits]).is_empty());
-    assert_eq!(
-        foresight.message(&Message::Awaits, Time::ZERO, &mut checked),
-        0
-    );
 }
 
 #[test]
@@ -1219,7 +1221,8 @@ fn a_replica_tells_which_member_makes_no_blocks() {
     cluster.carry();
     assert_eq!(cluster.replica(1).epoch(), Epoch::new(1));
     let fresh = cluster.replica(1).tracks();
-    assert!(fresh.values().all(|track| track.missed() == 0), "{fresh:?}");
+    let back = fresh[&NodeId::new(4)];
+    assert_eq!(back.missed(), 0, "what it missed was before: {fresh:?}");
 }
 
 #[test]

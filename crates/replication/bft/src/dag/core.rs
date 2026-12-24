@@ -50,6 +50,7 @@ use crate::vertex::Given;
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
+mod closing;
 mod firsts;
 mod freight;
 mod handover;
@@ -61,6 +62,7 @@ mod spread;
 mod waiting;
 mod witnesses;
 
+pub use self::closing::Closing;
 pub use self::handover::Handover;
 pub use self::journal::{Journal, Kept};
 pub use self::propose::Proposer;
