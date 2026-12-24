@@ -145,7 +145,11 @@ const fn single(step: &Step) -> Option<(Slot, Slot)> {
 /// Turns the hops of `steps` round that lead to `slot` from `first`.
 fn turn(steps: &mut [Step], slot: Slot, first: Option<Slot>) {
     let mut at = slot;
-    while Some(at) != first {
+    // Each of them is turned once at most.
+    for _ in 0..steps.len() {
+        if Some(at) == first {
+            return;
+        }
         let leads = |step: &&mut Step| single(step).is_some_and(|(_, to)| to == at);
         let Some(Step::Hop(hop)) = steps.iter_mut().find(leads) else {
             return;

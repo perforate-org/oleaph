@@ -609,3 +609,33 @@ fn told_apart(found: Hops) -> Edges {
     }
     edges
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeId};
+    use oleaph_data::{PropertyId, Record};
+    use oleaph_graph::{Ends, GlobalVertexId, Vgp};
+
+    use super::{Edge, Facts, Owner, Want};
+    use crate::catalog::index::{Indexes, Sharing};
+    use crate::catalog::name::Name;
+    use crate::catalog::numbers::with_properties;
+
+    #[test]
+    fn only_edges_of_an_index_are_to_be_known_and_only_once() {
+        let vertex = |number| GlobalVertexId::new(Vgp::new(3), NodeId::new(number));
+        let [known, other] = [0x8000, 0x8002].map(EdgeLabel::new);
+        let edge = |label, number| {
+            let with = with_properties(label).unwrap();
+            Edge::new(Ends::new(vertex(1), with, vertex(2)), number)
+        };
+        let of = (known.into(), PropertyId::new(1));
+        let name = Name::new("i").unwrap();
+        let (indexes, _) = Indexes::default().with(&name, of, Sharing::Many).unwrap();
+        let mut facts = Facts::keeping(indexes);
+        facts.rewrite(Owner::Edge(edge(known, 1)), Record::default());
+        let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
+        let unknown = Want::Record(Owner::Edge(edge(known, 2)));
+        assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
+    }
+}

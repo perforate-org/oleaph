@@ -303,6 +303,12 @@ impl Held {
         self.entries.len()
     }
 
+    /// Whether all of `entries` are in its indexes.
+    pub(crate) fn has_entries(&self, entries: &BTreeMap<Vec<u8>, Vec<u8>>) -> bool {
+        let mut entries = entries.iter();
+        entries.all(|(key, value)| self.entries.get(key) == Some(value))
+    }
+
     /// Whether the entries of its indexes are those of its nodes and edges.
     pub(crate) fn is_indexed_right(&self) -> bool {
         self.entries == self.wanted_entries()

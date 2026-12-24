@@ -152,7 +152,9 @@ const fn sharing(kind: IndexKind) -> Sharing {
 
 #[cfg(test)]
 mod tests {
-    use super::{IndexChange, Labeled, Otherwise, Sharing};
+    use super::{IndexChange, Labeled, Name, Otherwise, Sharing};
+    use crate::catalog::Catalog;
+    use crate::catalog::index::Carriers;
     use crate::parsed::{Parsed, Unfit};
 
     fn changes(text: &str) -> Vec<IndexChange> {
@@ -196,6 +198,23 @@ mod tests {
             drop("c", Sharing::One, Otherwise::Fails),
         ];
         assert_eq!(changes(text), wanted);
+    }
+
+    #[test]
+    fn what_an_index_is_of_goes_by_the_numbers_of_a_catalog() {
+        let labels: [Name; 2] = ["L", "M"].map(|label| label.parse().unwrap());
+        let [node, edge] = [Labeled::Nodes, Labeled::Edges];
+        let named = [node(labels[0].clone()), edge(labels[1].clone())];
+        let catalog = Catalog::default().learn(&named.each_ref().map(Labeled::named));
+        let catalog = catalog.unwrap();
+        let nodes = catalog.node_label(&labels[0]).map(Carriers::Nodes);
+        let edges = catalog.edge_label(&labels[1]).map(Carriers::Edges);
+        assert!(nodes.is_some() && edges.is_some());
+        assert_eq!(
+            named.each_ref().map(|of| of.carriers(&catalog)),
+            [nodes, edges]
+        );
+        assert_eq!(edge(labels[0].clone()).carriers(&catalog), None);
     }
 
     #[test]

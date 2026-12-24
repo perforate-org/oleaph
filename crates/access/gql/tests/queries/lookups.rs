@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Mark, Sharing, Value};
+use futures_util::FutureExt as _;
+use oleaph_gql::{Answer, Mark, Sharing, Value, fill_edges, numbered_edges};
 
 use crate::graph::{Failed, Held};
 use crate::written::people;
@@ -233,6 +234,47 @@ fn edges_of_a_value_are_found_in_their_index_with_both_ends() {
             let looked_for = ask(&unmarked, text, &BTreeMap::new()).unwrap();
             assert_eq!(names(&looked_for), *wanted, "without it: {text}");
         }
+    }
+}
+
+#[test]
+fn the_first_of_two_that_are_as_good_is_gone_from() {
+    for (text, sides) in [
+        // One is over 35; three are over 1.
+        (
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE a.age > 35 AND b.age > 1 RETURN b.name",
+            2,
+        ),
+        // Those of an edge are read with it.
+        (
+            "MATCH (a:Person)-[e:KNOWS]->(b) WHERE a.age > 35 AND e.age > 1 RETURN b.name",
+            2,
+        ),
+    ] {
+        let held = tied().ready();
+        let before = held.sides();
+        let _answer = held.gql(text, &BTreeMap::new()).unwrap();
+        assert_eq!(held.sides() - before, sides, "{text}");
+    }
+}
+
+#[test]
+fn an_index_is_filled_with_an_entry_of_each_edge_that_has_the_property() {
+    let held = tied();
+    let catalog = held.catalog();
+    for (called, many) in [("KNOWS_age", 4), ("KNOWS_name", 1)] {
+        let (id, index) = catalog.indexes().named(&called.parse().unwrap()).unwrap();
+        let filled = async {
+            let edges = numbered_edges(&held, index.carriers(), held.nodes()).await?;
+            fill_edges(&held, (catalog, id), &edges).await
+        };
+        let changes = filled.now_or_never().unwrap().unwrap();
+        let entries = changes.entered.iter();
+        let entries = entries.map(|(edge, place)| place.edge_entry(*edge));
+        let entries: BTreeMap<_, _> = entries.collect();
+        assert_eq!(entries.len(), many);
+        assert!(held.has_entries(&entries), "{called}");
+        assert_eq!(changes.mark, catalog.mark());
     }
 }
 
