@@ -21,7 +21,7 @@
 //! fallible call; checking goes through the crate's own `ML-DSA.Verify`,
 //! so a mistake in that frame would fail every check.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ml_dsa::{MlDsa65, MlDsaParams};
@@ -79,7 +79,7 @@ impl Context {
 
 /// A parameter set the faster signer signs with too. Its signatures are
 /// those of `ml_dsa`, byte for byte, given the same randomness.
-pub(crate) trait Swift: MlDsaParams {
+pub(crate) trait Swift: MlDsaParams + 'static {
     /// The signing key as FIPS 204 encodes it, which that signer reads.
     type Key: Clone + Zeroize;
 
@@ -89,6 +89,9 @@ pub(crate) trait Swift: MlDsaParams {
     /// The signature of `key` over `message` under `context`, with
     /// `noise` as FIPS 204's `rnd`, unless the signer gave up.
     fn sign(key: &Self::Key, context: &[u8], message: &[u8], noise: [u8; 32]) -> Option<Box<[u8]>>;
+
+    /// The expanded public keys of the set lately used.
+    fn recent() -> &'static Mutex<Recent<Self>>;
 }
 
 /// Makes `$params` [`Swift`] with the functions of `$module`, and `$key`
@@ -129,6 +132,11 @@ macro_rules! swift {
                     .ok()
                     .map(|signature| Box::from(signature.as_slice()))
             }
+
+            fn recent() -> &'static Mutex<Recent<Self>> {
+                static KEYS: Mutex<Recent<$params>> = Mutex::new(Recent::NONE);
+                &KEYS
+            }
         }
     };
 }
@@ -156,7 +164,9 @@ impl<P: Swift> LatticeSecret<P> {
     /// The key whose seed, FIPS 204's `ξ`, is `seed`, and its public key.
     pub(crate) fn from_seed(seed: [u8; 32]) -> (Self, LatticePublic<P>) {
         let expanded = ml_dsa::ExpandedSigningKey::<P>::from_seed(&seed.into());
-        let public = LatticePublic::new(expanded.verifying_key());
+        let public = LatticePublic {
+            encoded: expanded.verifying_key().encode(),
+        };
         let lattice = Self {
             seed: Zeroizing::new(seed),
             expanded,
@@ -213,27 +223,42 @@ impl<P: Swift> PartialEq for LatticeSecret<P> {
 
 impl<P: Swift> Eq for LatticeSecret<P> {}
 
-/// An ML-DSA public key of parameter set `P`, ML-DSA-65 unless named,
-/// with its FIPS 204 encoding. The key holds its expanded matrix (about
-/// 30 KiB for ML-DSA-65), which makes checking several times faster than
-/// parsing the key.
+/// An ML-DSA public key of parameter set `P`, ML-DSA-65 unless named, as
+/// FIPS 204 encodes it. Checking a signature takes its expanded matrix,
+/// about 30 KiB for ML-DSA-65, which takes longer to make than a signature
+/// to check: [`Recent`] keeps those lately used, so that a key that is only
+/// passed on, or whose signature was checked before, does without.
 #[derive(Clone)]
 pub(crate) struct LatticePublic<P: MlDsaParams = MlDsa65> {
-    key: ml_dsa::VerifyingKey<P>,
     encoded: ml_dsa::EncodedVerifyingKey<P>,
 }
 
-impl<P: MlDsaParams> LatticePublic<P> {
-    fn new(key: ml_dsa::VerifyingKey<P>) -> Self {
-        let encoded = key.encode();
-        Self { key, encoded }
-    }
-
+impl<P: Swift> LatticePublic<P> {
     /// The key encoded as `bytes`: any string of the right length is one,
     /// since `pkDecode` takes any.
     pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let encoded = ml_dsa::EncodedVerifyingKey::<P>::try_from(bytes).ok()?;
-        Some(Self::new(ml_dsa::VerifyingKey::decode(&encoded)))
+        Some(Self { encoded })
+    }
+
+    /// The key with its matrix, as [`Recent`] keeps it.
+    fn expanded(&self) -> Arc<ml_dsa::VerifyingKey<P>> {
+        let recent = P::recent();
+        let name = *blake3::hash(&self.encoded).as_bytes();
+        // A thread that panicked holding the keys left them usable: at
+        // worst it lost some.
+        let known = recent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name);
+        known.unwrap_or_else(|| {
+            let key = Arc::new(ml_dsa::VerifyingKey::decode(&self.encoded));
+            recent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .keep(name, Arc::clone(&key));
+            key
+        })
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
@@ -250,54 +275,47 @@ impl<P: MlDsaParams> LatticePublic<P> {
     /// cannot be altered and still check.
     fn verify_in(&self, context: Context, message: &[u8], signature: &[u8]) -> bool {
         ml_dsa::Signature::<P>::try_from(signature).is_ok_and(|decoded| {
-            self.key
+            self.expanded()
                 .verify_with_context(message, context.bytes(), &decoded)
         })
     }
 }
 
-impl LatticePublic {
-    /// [`Self::from_bytes`], shared with the other holders of the key if
-    /// it was decoded lately.
-    pub(crate) fn recalled(bytes: &[u8]) -> Option<Arc<Self>> {
-        recall(&LATTICE_KEYS, bytes, Self::as_bytes, Self::from_bytes)
-    }
+/// How many expanded keys a [`Recent`] keeps for certain: twice as many at
+/// most.
+const RECENT: usize = 128;
+
+/// The expanded keys of one parameter set lately used, by the hash of their
+/// encodings: the last [`RECENT`], and some used before. A client signs
+/// every request with one key, and a committee's members every block with
+/// theirs.
+pub(crate) struct Recent<P: MlDsaParams> {
+    young: BTreeMap<[u8; 32], Arc<ml_dsa::VerifyingKey<P>>>,
+    /// What `young` was when it last filled up.
+    old: BTreeMap<[u8; 32], Arc<ml_dsa::VerifyingKey<P>>>,
 }
 
-/// How many keys of each kind [`recall`] keeps.
-const RECALLED: usize = 32;
+impl<P: MlDsaParams> Recent<P> {
+    const NONE: Self = Self {
+        young: BTreeMap::new(),
+        old: BTreeMap::new(),
+    };
 
-/// The ML-DSA keys decoded lately, latest first.
-static LATTICE_KEYS: Mutex<VecDeque<Arc<LatticePublic>>> = Mutex::new(VecDeque::new());
-
-/// The composite keys decoded lately, latest first.
-static HYBRID_KEYS: Mutex<VecDeque<Arc<HybridPublic>>> = Mutex::new(VecDeque::new());
-
-/// The key encoded as `bytes`, from the ones decoded lately if it is one
-/// of them, or else decoded and kept in their place. A client signs every
-/// request with one key, which each message that carries a request holds,
-/// and expanding its matrix costs several checks of a signature.
-fn recall<K>(
-    recent: &Mutex<VecDeque<Arc<K>>>,
-    bytes: &[u8],
-    encoding: impl Fn(&K) -> &[u8],
-    decode: impl FnOnce(&[u8]) -> Option<K>,
-) -> Option<Arc<K>> {
-    // A thread that panicked holding the keys left them whole: each
-    // change is one call on the queue.
-    let mut keys = recent.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(at) = keys.iter().position(|key| encoding(key) == bytes) {
-        let key = keys.remove(at)?;
-        keys.push_front(Arc::clone(&key));
-        return Some(key);
+    fn get(&mut self, name: [u8; 32]) -> Option<Arc<ml_dsa::VerifyingKey<P>>> {
+        if let Some(key) = self.young.get(&name) {
+            return Some(Arc::clone(key));
+        }
+        let key = self.old.remove(&name)?;
+        self.keep(name, Arc::clone(&key));
+        Some(key)
     }
-    drop(keys);
-    let key = Arc::new(decode(bytes)?);
-    let mut kept = recent.lock().unwrap_or_else(PoisonError::into_inner);
-    kept.push_front(Arc::clone(&key));
-    kept.truncate(RECALLED);
-    drop(kept);
-    Some(key)
+
+    fn keep(&mut self, name: [u8; 32], key: Arc<ml_dsa::VerifyingKey<P>>) {
+        if self.young.len() == RECENT {
+            self.old = std::mem::take(&mut self.young);
+        }
+        let _before = self.young.insert(name, key);
+    }
 }
 
 /// How many good signatures [`remembered`] keeps.
@@ -531,13 +549,6 @@ impl HybridPublic {
         Some(Self::new(LatticePublic::from_bytes(lattice)?, classic))
     }
 
-    /// [`Self::from_bytes`], shared with the other holders of the key if
-    /// it was decoded lately.
-    #[verifier::external]
-    pub(crate) fn recalled(bytes: &[u8]) -> Option<Arc<Self>> {
-        recall(&HYBRID_KEYS, bytes, Self::as_bytes, Self::from_bytes)
-    }
-
     #[verifier::external]
     pub(crate) const fn as_bytes(&self) -> &[u8] {
         &self.encoded
@@ -614,37 +625,41 @@ mod tests {
     use ml_dsa::MlDsa65;
 
     use super::{
-        Checked, Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret,
-        RECALLED, REMEMBERED, Swift, remembered, representative,
+        Checked, Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, RECENT,
+        REMEMBERED, Recent, Swift, remembered, representative,
     };
     use crate::Algorithm;
     use crate::attempt::{Attempt, Hedge};
     use zeroize::Zeroize as _;
 
     #[test]
-    fn a_key_decoded_lately_is_shared_until_others_push_it_out() {
-        let (_, one) = LatticeSecret::<MlDsa65>::from_seed([7; 32]);
-        let first = LatticePublic::recalled(one.as_bytes()).unwrap();
-        let again = LatticePublic::recalled(one.as_bytes()).unwrap();
-        assert!(Arc::ptr_eq(&first, &again), "shared");
-        assert!(*first == one, "the key");
-        for seed in 100..=100 + RECALLED {
-            let (_, other) = LatticeSecret::<MlDsa65>::from_seed([u8::try_from(seed).unwrap(); 32]);
-            let _other = LatticePublic::recalled(other.as_bytes()).unwrap();
+    fn a_key_used_lately_stays_expanded_until_others_push_it_out() {
+        let key = |seed: usize| {
+            let mut bytes = vec![0; Algorithm::MlDsa65.public_len()];
+            bytes[..8].copy_from_slice(&seed.to_le_bytes());
+            LatticePublic::<MlDsa65>::from_bytes(&bytes).unwrap()
+        };
+        let mut recent = Recent::<MlDsa65>::NONE;
+        let one = key(0).expanded();
+        assert!(Arc::ptr_eq(&one, &key(0).expanded()), "shared");
+        assert!(one.encode() == key(0).encoded, "the key");
+        let name = |seed: usize| *blake3::hash(&seed.to_le_bytes()).as_bytes();
+        assert!(recent.get(name(0)).is_none(), "none yet");
+        for seed in 0..RECENT {
+            recent.keep(name(seed), Arc::clone(&one));
         }
-        let later = LatticePublic::recalled(one.as_bytes()).unwrap();
-        assert!(!Arc::ptr_eq(&first, &later), "decoded again");
-        assert!(*later == one, "the same key");
-
-        let hybrid = HybridSecret::from_seed([9; 32]);
-        let bytes = hybrid.public().as_bytes();
-        let composite = HybridPublic::recalled(bytes).unwrap();
-        let shared = HybridPublic::recalled(bytes).unwrap();
-        assert!(
-            Arc::ptr_eq(&composite, &shared),
-            "a composite key is shared"
-        );
-        assert!(HybridPublic::recalled(&bytes[1..]).is_none(), "too short");
+        assert_eq!((recent.young.len(), recent.old.len()), (RECENT, 0));
+        recent.keep(name(RECENT), Arc::clone(&one));
+        assert_eq!((recent.young.len(), recent.old.len()), (1, RECENT));
+        // The first is used again, so the next to push the old ones out
+        // leave it.
+        assert!(recent.get(name(0)).is_some());
+        assert_eq!((recent.young.len(), recent.old.len()), (2, RECENT - 1));
+        for seed in RECENT..RECENT * 2 {
+            recent.keep(name(seed), Arc::clone(&one));
+        }
+        assert!(recent.get(name(0)).is_some(), "used since");
+        assert!(recent.get(name(1)).is_none(), "pushed out");
     }
 
     #[test]

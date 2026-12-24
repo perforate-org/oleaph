@@ -283,6 +283,22 @@ pub fn vouched(
     }
 }
 
+/// Whether the request `call` carries, if any, is signed by its caller, at
+/// `now` by a shard's clock and with `trust`: the costly part of
+/// [`vouched`], for whoever is yet to call it to do sooner.
+#[must_use]
+pub fn is_signed(call: &Call, now: Deadline, trust: &Trust) -> bool {
+    let face = if call.is_web() {
+        Face::Handler
+    } else {
+        Face::Procedures
+    };
+    call.proof().is_some_and(|request| {
+        body_of(request, call, face)
+            .is_some_and(|body| request.verify(&body, Clock::Shard(now), trust).is_ok())
+    })
+}
+
 /// The body of `request`, as `call` holds it if the request asks for it:
 /// `None` when it does not.
 fn body_of(request: &SignedRequest, call: &Call, face: Face) -> Option<Vec<u8>> {
