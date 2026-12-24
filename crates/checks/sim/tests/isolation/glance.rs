@@ -32,7 +32,7 @@ const READS: u64 = 3;
 const MAX_GAP_MS: u64 = 200;
 
 /// The list each write appends to on the primary, and the other.
-const LISTS: [u64; 2] = [0, SPLIT_AT];
+pub(super) const LISTS: [u64; 2] = [0, SPLIT_AT];
 
 /// Reads the lists by turns, each read after the last: how many came out.
 /// The lists get the same elements in the same order, so a read that finds
@@ -60,7 +60,7 @@ async fn read_on(cluster: &Cluster, seed: u64) -> u64 {
 
 /// Whether `second` holds the value of its list beside a transaction
 /// prepared there.
-async fn is_beside(cluster: &Cluster, second: ShardId) -> bool {
+pub(super) async fn is_beside(cluster: &Cluster, second: ShardId) -> bool {
     let read = Call::Latest(vec![key(SPLIT_AT)]);
     let reply = cluster.call(second, read).await;
     matches!(reply, Some(Reply::Beside(..)))

@@ -287,6 +287,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::LatestGraph(_)
         | Call::Moving(_)
         | Call::Fate(_)
+        | Call::Locked(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
