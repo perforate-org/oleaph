@@ -851,8 +851,6 @@ async fn follow_all(
 /// `credentials`', votes with where it is seated next.
 async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic, credentials: &Credentials) {
     let committees = replicas.all();
-    // A pledge a registry did not take is made again on the next round.
-    drop(pledge::pledge(store, &committees, quic, credentials).await);
     for shard in committees.keys() {
         // A member left unreplaced is looked at on the next round.
         drop(endorse::replace(store, &committees, quic, *shard).await);
@@ -864,6 +862,8 @@ async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic, credential
         drop(record::reshape(store, &committees, quic, *shard).await);
         convey::keep_up(&committees, *shard).await;
     }
+    // A pledge a registry did not take is made again on the next round.
+    drop(pledge::pledge(store, &committees, quic, credentials).await);
 }
 
 /// Tells on stderr why a replica of a shard a split made did not start,

@@ -6,8 +6,7 @@ use std::io::{Read as _, Write as _};
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 
 use super::{
-    ANSWER_TIMEOUT, Console, ask_for, consensus_key_of, enrol, enter, key_of, once, principal_of,
-    split_ledger,
+    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, key_of, once, principal_of, split_ledger,
 };
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
@@ -767,7 +766,6 @@ fn committee_of_one(
     dir: &std::path::Path,
     clients: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, String) {
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -778,8 +776,8 @@ fn committee_of_one(
     std::fs::write(
         &charter,
         format!(
-            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n\
-             member 1 {listen} {transport} {consensus} alice\n"
+            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n{}",
+            alone(dir, 40, &listen)
         ),
     )
     .unwrap();
@@ -1028,18 +1026,18 @@ pub(super) fn registered_committee_with(
     more: &[&str],
 ) -> (Console, String, [String; 2]) {
     let (dir, client_dir) = keeps;
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .to_string();
-    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    let member = alone(dir, 40, &listen);
+    let seat = alone(dir, 90, &listen);
     let controller = principal_of(client_dir);
     let charter = format!("shard 40\nnamespace 7 ledger\n{member}");
     let [registry, ledger, file] = ["registry", "ledger", "registration"]
         .map(|name| dir.join(name).to_str().unwrap().to_owned());
-    std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
+    std::fs::write(&registry, format!("shard 90\nregistry\n{seat}")).unwrap();
     std::fs::write(&ledger, format!("{charter}controller {controller}\n")).unwrap();
     let client_key = key_of(client_dir);
     let args = [
@@ -1064,7 +1062,7 @@ pub(super) fn registered_committee_with(
         .strip_prefix("calling apps over HTTP at http://")
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
-    enrol(&mut console, dir, &file, &consensus);
+    enrol(&mut console, dir, &file);
     enter(&mut console, &file, &charter);
     (console, addr, [registry, file])
 }

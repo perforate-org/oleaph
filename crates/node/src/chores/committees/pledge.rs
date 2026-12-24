@@ -16,6 +16,7 @@ use oleaph_net::{BftReplica, Quic, Store};
 use oleaph_shard::ShardId;
 
 use super::endorse::read;
+use super::record;
 use crate::charter::Committees;
 use crate::charter::votes::{Credentials, Seating};
 use crate::client;
@@ -68,7 +69,7 @@ pub async fn pledge(
 }
 
 /// Has `registry` hold the key, as the shard of `replica` follows it, or
-/// keeps it. A shard that does neither records no node.
+/// keeps it: through this node's replica of it, where it has one. A shard that does neither records no node.
 async fn to(
     store: &Store,
     committees: &Committees,
@@ -94,11 +95,17 @@ async fn to(
         return Ok(());
     }
     let certificate = credentials.certify(pledge, vouchers.domain());
-    let command = Mutation::Pledge(certificate)
-        .encode()
-        .map_err(|error| oleaph_consensus::Error::Failed(error.to_string().into()))?;
-    let members = vouchers.committee().members().collect();
-    if client.enter(registry, &members, command).await {
+    let mutation = Mutation::Pledge(certificate);
+    let taken = if let Some(own) = committees.get(&registry) {
+        record::enter(own, registry, &mutation).await.is_ok()
+    } else {
+        let command = mutation
+            .encode()
+            .map_err(|error| oleaph_consensus::Error::Failed(error.to_string().into()))?;
+        let members = vouchers.committee().members().collect();
+        client.enter(registry, &members, command).await
+    };
+    if taken {
         Ok(())
     } else {
         Err(Unpledged::Untaken(registry))

@@ -247,7 +247,7 @@ async fn settling(
 }
 
 /// Has `registry` make `mutation`, of `shard`.
-async fn enter(
+pub(super) async fn enter(
     registry: &BftReplica,
     shard: ShardId,
     mutation: &Mutation,
