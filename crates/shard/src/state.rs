@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io;
-use std::ops::DerefMut;
+use std::ops::{ControlFlow, DerefMut};
 use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -14,10 +14,10 @@ use oleaph_graph::{
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
     Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered, Gathering,
-    Gathers, Hand, Handing, Held, Housing, Interpreted, Keys, KvStateOn, Layering, Medium, Memory,
-    Noted, Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata, Shelf,
-    Shelved, Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded,
-    Unsettled, Version, Way, WriteBatch, Writers,
+    Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted,
+    Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata, Shelf, Shelved,
+    Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Unsettled,
+    Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -39,6 +39,9 @@ pub enum Admission {
 /// sends, a chunk at a time, while the state goes on.
 pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 
+mod cursor;
+
+use self::cursor::{Cursor, PAGES, paged};
 use crate::manifest::Manifest;
 use crate::shard::{Halves, Shard, Split};
 use crate::sketch::{Look, Sketch};
@@ -130,10 +133,6 @@ pub enum Mark {
     /// The last page of a chunk of the graph's pages.
     Pages(oleaph_graph::Mark),
 }
-
-/// What begins a chunk of the graph's pages: a count of keys no chunk of
-/// keys has.
-const PAGES: [u8; 8] = 0_u64.to_le_bytes();
 
 /// A state taken to be sent: see [`ShardStateOn::cut`].
 #[derive(Debug)]
@@ -637,6 +636,18 @@ impl<M: Keys> ShardStateOn<M> {
         }))
     }
 
+    /// What the clock of the shard's keys will show once `command` applies
+    /// at `moment` ([`KvStateOn::now_after`]): what it shows now when the
+    /// command is not the shard's.
+    #[must_use]
+    pub fn now_after(&self, moment: Deadline, command: &Command) -> Deadline {
+        if command.fits(self.shard.namespace(), self.shard.keys()) {
+            self.kv.now_after(moment, command)
+        } else {
+            self.kv.now()
+        }
+    }
+
     /// The handover that brings the span on its way in, if one is.
     fn expected(&self) -> Option<TxnId> {
         self.kv.moving().arrival().map(Passage::id)
@@ -980,19 +991,13 @@ impl<M: Keys> ShardStateOn<M> {
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        'held: loop {
+        loop {
             let mut guard = lock();
             let (kept, meta) = taken(&guard);
-            // Its head, then a chunk a key at most, its pages, then the end.
-            let state = guard.as_mut();
-            let most = state
-                .kv
-                .most_chunks()
-                .saturating_add(state.graph.chunk_count())
-                .saturating_add(2);
+            let most = guard.as_mut().most_chunks();
             let start = guard.as_mut().start(meta)?;
             drop(guard);
-            let mut cursor = match start {
+            let cursor = match start {
                 Start::Frozen(freezing, head, graph) => {
                     let mut checkpoint = Self::checkpoint(&mut lock, freezing, &head)?;
                     checkpoint.graph = *graph;
@@ -1001,16 +1006,98 @@ impl<M: Keys> ShardStateOn<M> {
                 Start::Held(cursor) => cursor,
             };
             let mut chunks = Vec::new();
-            for _ in 0..most {
-                match cursor.next_chunk(lock().as_mut()) {
-                    Ok(Some(chunk)) => chunks.push(chunk),
-                    Ok(None) => return Ok((kept, Taken::Chunks(chunks))),
-                    Err(Uncut::Moved) => continue 'held,
-                    Err(error) => return Err(io::Error::from(error).into()),
-                }
+            let keep = |chunk| {
+                chunks.push(chunk);
+                Ok(())
+            };
+            if Self::drain(cursor, &mut lock, most, keep)?.is_break() {
+                return Ok((kept, Taken::Chunks(chunks)));
             }
-            return Err(io::Error::other("the chunks of a state did not end").into());
         }
+    }
+
+    /// Gives the chunks [`ShardState::chunks_after`] cuts of the state as it
+    /// is to `put`, one at a time, while entries go on applying, wherever
+    /// its keys are kept: unlike [`ShardStateOn::cut`] it checkpoints no
+    /// pages, and holds one chunk in memory.
+    ///
+    /// `taken` runs under the lock as the state is held; `put` gets what it
+    /// gave with each chunk, outside the lock, and it comes back at the
+    /// end. When the shard splits or the state is replaced meanwhile, both
+    /// begin again.
+    ///
+    /// # Errors
+    ///
+    /// When a key, a value or a lock is too long for its prefix, the medium
+    /// fails, or `put` does.
+    pub fn copy<G, T>(
+        mut lock: impl FnMut() -> G,
+        mut taken: impl FnMut(&G::Target) -> T,
+        mut put: impl FnMut(&mut T, Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<T>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        loop {
+            let mut guard = lock();
+            let mut kept = taken(&guard);
+            let most = guard.as_mut().most_chunks();
+            let cursor = guard.as_mut().hold()?;
+            drop(guard);
+            let drained = Self::drain(cursor, &mut lock, most, |chunk| put(&mut kept, chunk))?;
+            if drained.is_break() {
+                return Ok(kept);
+            }
+        }
+    }
+
+    /// Cuts every chunk from `cursor` on, at most `most`, each under the
+    /// lock `lock` takes alone, and gives it to `put` outside:
+    /// [`ControlFlow::Break`] after the last, and
+    /// [`ControlFlow::Continue`] when the state must be held again first.
+    fn drain<G>(
+        mut cursor: Cursor,
+        lock: &mut impl FnMut() -> G,
+        most: u64,
+        mut put: impl FnMut(Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<ControlFlow<()>>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        for _ in 0..most {
+            let chunk = lock().as_mut().next_chunk(&mut cursor);
+            match chunk {
+                Ok(Some(chunk)) => put(chunk)?,
+                Ok(None) => return Ok(ControlFlow::Break(())),
+                Err(Uncut::Moved) => return Ok(ControlFlow::Continue(())),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(io::Error::other("the chunks of a state did not end"))
+    }
+
+    /// The chunk `cursor` is at: see [`Cursor::next_chunk`].
+    fn next_chunk(&mut self, cursor: &mut Cursor) -> Result<Option<Vec<u8>>, Uncut>
+    where
+        M: Medium,
+    {
+        cursor.next_chunk(&self.shard, &mut self.kv)
+    }
+
+    /// How many chunks the state is cut into at most: its head, one a key,
+    /// its graph's pages, and the end.
+    fn most_chunks(&self) -> u64
+    where
+        M: Medium,
+    {
+        self.kv
+            .most_chunks()
+            .saturating_add(self.graph.chunk_count())
+            .saturating_add(2)
     }
 
     /// Starts taking the state as it is: sets the pages of its keys
@@ -1165,13 +1252,7 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         let head = self.head()?;
-        Ok(Cursor {
-            shard: self.shard.clone(),
-            head: Some(head),
-            held: Some(self.kv.hold()),
-            graph: self.graph.clone(),
-            pages: None,
-        })
+        Ok(Cursor::hold(&self.shard, head, &mut self.kv, &self.graph))
     }
 
     /// Moves keys a step towards where `layering` says they go, as
@@ -1305,57 +1386,6 @@ enum Start {
     Frozen(Freezing, Vec<u8>, Box<Partitions>),
     /// Held in memory, to be cut.
     Held(Cursor),
-}
-
-/// Where cutting a held state a chunk at a time goes on: see
-/// [`ShardStateOn::hold`].
-#[derive(Debug)]
-struct Cursor {
-    shard: Shard,
-    /// The head, encoded when the state was held, until it is cut.
-    head: Option<Vec<u8>>,
-    /// The keys as held, until they are all cut.
-    held: Option<Held>,
-    /// The graph as held: a copy that shares its pages.
-    graph: Partitions,
-    /// The last page cut.
-    pages: Option<oleaph_graph::Mark>,
-}
-
-impl Cursor {
-    /// The next chunk of the held state, or `None` past the last.
-    ///
-    /// # Errors
-    ///
-    /// [`Uncut::Moved`] when the shard split, or its state was replaced or
-    /// held again, since: hold it again. [`Uncut::Io`] when a key or value
-    /// is too long for its prefix.
-    fn next_chunk<M: Medium>(
-        &mut self,
-        state: &mut ShardStateOn<M>,
-    ) -> Result<Option<Vec<u8>>, Uncut> {
-        if state.shard != self.shard {
-            return Err(Uncut::Moved);
-        }
-        if let Some(head) = self.head.take() {
-            return Ok(Some(head));
-        }
-        if let Some(held) = &mut self.held {
-            if let Some(chunk) = held.next_chunk(&mut state.kv, Cut::DEFAULT)? {
-                return Ok(Some(chunk));
-            }
-            self.held = None;
-        }
-        Ok(self.graph.chunk_after(self.pages).map(|(chunk, mark)| {
-            self.pages = Some(mark);
-            paged(&chunk)
-        }))
-    }
-}
-
-/// A chunk of the graph's pages as the state's chunks carry it.
-fn paged(chunk: &[u8]) -> Vec<u8> {
-    [PAGES.as_slice(), chunk].concat()
 }
 
 #[cfg(test)]

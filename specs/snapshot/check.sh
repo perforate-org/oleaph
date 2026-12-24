@@ -21,6 +21,8 @@ if runs mutants; then
     "a commit at the primary's clock alone|s/val at = later\(shards.get\(p\).clock, past\)/val at = shards.get(p).clock/"
     "a late commit recorded as of when the shard is told|s/applying\(held, t, momentOf\(t\)\)/applying(held, t, held.clock)/"
     "a shard that stays behind a commit it is told of|s/clock: later\(held.clock, at\)/clock: held.clock/"
+    "a restore that leaves the parts it finds prepared|s/settled.fold\(end.by, \(_, t\) => t\)/end.by/"
+    "a restore cut at a commit's moment, whatever the clock|s/select\(a => a.then <= asked\)/select(a => a.at < asked)/"
   )
   check_mutants "$spec" two
 fi
@@ -29,7 +31,7 @@ if runs simulate; then
   simulate "$spec" two
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in sawALateCommit sawThePast; do
+  for witness in sawALateCommit sawThePast settledAPart; do
     step "simulation of two reaches: not $witness"
     if quint run "${backend[@]}" --main two --invariant "$witness" \
       --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then

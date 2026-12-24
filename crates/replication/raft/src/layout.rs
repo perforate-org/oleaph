@@ -35,10 +35,10 @@ use oleaph_storage::Medium;
 use oleaph_wal::{disk, sync_dir};
 use parking_lot::Mutex;
 
-use crate::codec::Meta;
 use crate::error::Result;
 #[cfg(test)]
 use crate::snapshot::SnapshotBytes;
+use crate::snapshot::codec::Meta;
 use crate::snapshot::{FILE, SnapshotDir};
 
 const SHARDS: &str = "shards";

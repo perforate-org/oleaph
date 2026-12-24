@@ -9,9 +9,9 @@ use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, ShardStateOn, Taken}
 use oleaph_storage::{AnyMedium, Budget, KvState, Layering, Paged, Restrata, Spans};
 use parking_lot::Mutex;
 
-use crate::codec::Meta;
 use crate::error::{Error, Result};
 use crate::layout::Home;
+use crate::snapshot::codec::Meta;
 
 /// Moves `state`'s keys, kept at `home`, a step towards keeping the keys
 /// of the spans `paged` in pages and the rest in memory: see

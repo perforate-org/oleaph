@@ -1,6 +1,7 @@
 //! Stores on `oleaph-cft` under the deterministic simulator, each
 //! reached through its inbox as the network would reach it.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -11,10 +12,12 @@ use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_graph::{Change, Partitions, Vgp};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Command, KvState, WriteBatch};
+use oleaph_storage::{Command, Deadline, KvState, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
+
+mod archive;
 
 use super::{Inbox, Replica, Store};
 use crate::backup::Backup;
@@ -29,7 +32,17 @@ use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::testing::peer;
 use crate::types::{Flush, NodeId, Peer, Recall};
 
-crate::declare_config!(Test, SimRuntime);
+crate::declare_config!(Test, SimRuntime, moment);
+
+thread_local! {
+    /// The moment proposals are stamped with, when a test sets it.
+    static MOMENT: Cell<Option<Deadline>> = const { Cell::new(None) };
+}
+
+/// The moment the test set, or the wall clock's.
+fn moment() -> Deadline {
+    MOMENT.get().unwrap_or_else(crate::wall)
+}
 
 /// The inboxes of the stores that are up, by node, and every connection
 /// made: to whom, reached where.
@@ -114,9 +127,19 @@ fn open(root: &tempfile::TempDir, posts: &Posts, nodes: &[u64]) -> Vec<Store<Tes
 
 /// The store of `member`, under `root`.
 fn open_as(root: &tempfile::TempDir, posts: &Posts, member: Member) -> Store<Test, Posts> {
+    open_with(root, posts, member, settings())
+}
+
+/// The store of `member`, under `root`, as `settings` say.
+fn open_with(
+    root: &tempfile::TempDir,
+    posts: &Posts,
+    member: Member,
+    settings: Settings,
+) -> Store<Test, Posts> {
     let dir = root.path().join(member.id().get().to_string());
     let node = member.id();
-    let store = Store::open(member, &dir, settings(), posts.clone()).unwrap();
+    let store = Store::open(member, &dir, settings, posts.clone()).unwrap();
     let _former = posts.0.lock().inboxes.insert(node, store.inbox());
     store
 }

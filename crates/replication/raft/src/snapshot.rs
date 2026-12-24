@@ -3,9 +3,9 @@
 //!
 //! ```text
 //! oleaph_codec::Format "OLRS", version 4, around:
-//! meta             as in crate::codec: the last entry, the membership's
+//! meta             as in crate::snapshot::codec: the last entry, the membership's
 //!                  entry and the membership with every peer
-//! state            as in crate::codec: the shard's state in its chunks
+//! state            as in crate::snapshot::codec: the shard's state in its chunks
 //! ```
 //!
 //! A snapshot is written to a temporary file, synced, renamed into place
@@ -23,9 +23,10 @@ use oleaph_shard::{Mark, ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::disk;
 
-use crate::codec::{Meta, cut, put_state, state, state_chunks};
 use crate::error::{Error, Result, SnapshotDamage};
+use crate::snapshot::codec::{Meta, cut, put_state, state, state_chunks};
 
+pub(crate) mod codec;
 pub(crate) mod staging;
 
 /// Version 2 added peers to the membership, version 3 the readable
@@ -193,6 +194,12 @@ impl SnapshotBytes {
         frame(Vec::new(), meta, chunks).map(Self::from_vec)
     }
 
+    /// Encodes the state in `chunks` with the meta that [`Meta::put`]
+    /// encoded as `meta`.
+    pub(crate) fn of_encoded(meta: &[u8], chunks: &[Vec<u8>]) -> io::Result<Self> {
+        encoded(Vec::new(), meta, chunks).map(Self::from_vec)
+    }
+
     /// The metadata and the state.
     pub(crate) fn decode<T: Meta>(&self) -> Result<(T, ShardState), SnapshotDamage> {
         decode(&self.0).map_err(SnapshotDamage::Format)
@@ -213,8 +220,14 @@ impl SnapshotBytes {
 fn frame<W: io::Write, T: Meta>(out: W, meta: &T, chunks: &[Vec<u8>]) -> io::Result<W> {
     let mut head = Vec::new();
     meta.put(&mut head);
+    encoded(out, &head, chunks)
+}
+
+/// Writes the snapshot of the state in `chunks` with the encoded `meta` to
+/// `out`.
+fn encoded<W: io::Write>(out: W, meta: &[u8], chunks: &[Vec<u8>]) -> io::Result<W> {
     FORMAT.write(out, |out| {
-        out.write_all(&head)?;
+        out.write_all(meta)?;
         put_state(out, chunks)
     })
 }
