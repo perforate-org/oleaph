@@ -763,7 +763,8 @@ pub struct Sent {
 
 impl Sent {
     /// `outcall`, which `app` asked for.
-    pub(crate) const fn new(app: AppName, outcall: Outcall) -> Self {
+    #[must_use]
+    pub const fn new(app: AppName, outcall: Outcall) -> Self {
         Self { app, outcall }
     }
 

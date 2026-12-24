@@ -29,6 +29,12 @@
 ///   part of a call whose request it took, or that another part prepared
 ///   there takes. It may also take a request alone, by a call that runs on
 ///   it only.
+/// - A call may hand an app the answer to an outcall, or tell it that a timer
+///   fired, instead of delivering a request (`Cause`). Its home is the shard
+///   that awaits the answer, and awaits it no longer as its part commits. So
+///   a request stands for an answer too: one taken is awaited no longer, and
+///   `takeAlone` is a home that runs the handler itself, or drops an answer
+///   whose handler can never run (`KvState::answer`).
 /// - What else a call leaves besides its writes, its outcalls and what it
 ///   publishes (`Leaving`), goes with its part on some shard: here a call
 ///   asks for one thing, which the home keeps as its part commits
@@ -114,7 +120,8 @@ module ahead {
   var forged: Set[str]
   /// All that was ever added.
   var added: int
-  /// The requests the home took, each with the reply it keeps (`Received`).
+  /// The requests the home took, each with the reply it keeps (`Received`),
+  /// and the answers it awaits no longer.
   var taken: str -> int
   /// How many times the home was left what each call asks for.
   var asked: str -> int

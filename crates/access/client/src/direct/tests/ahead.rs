@@ -9,7 +9,7 @@ use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Access, Command, Deadline, Delivery, Digest, End, Fuel, Install, Interpreted, MessageId,
-    Outcome, Span, TxnId, WriteBatch,
+    Outcalled, Outcome, Span, TxnId, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -537,5 +537,31 @@ fn a_message_delivered_twice_at_once_is_taken_once() {
         *pair.late.lock() = Some(message.clone());
         assert_eq!(pair.run_call(&message), Ok(replied("ok")), "{assurance:?}");
         assert_eq!(pair.late.lock().take(), None, "it was delivered between");
+    }
+}
+
+/// A timer's handler that writes on both shards, handed over twice, writes
+/// once, and is awaited no longer.
+#[test]
+fn a_handler_runs_across_shards_once() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        assert_eq!(pair.run("both", &["b", "y"]), Ok(replied("ok")));
+        assert_eq!(pair.awaiting(), [1, 0], "with the handler's first key");
+        let outbox = pair.shards[0].read(|state| {
+            let awaited = state.kv().outbox().map(|(id, sent)| (id, sent.clone()));
+            awaited.collect::<Vec<_>>()
+        });
+        let (id, sent) = outbox.now_or_never().unwrap().unwrap().remove(0);
+        let handler = oleaph_storage::Call::answering(&Outcalled::fired(id), sent);
+        assert_eq!(pair.run_call(&handler), Ok(replied("ok")), "{assurance:?}");
+        assert_eq!(pair.awaiting(), [0, 0], "{assurance:?}");
+        for name in ["b", "y"] {
+            assert_eq!(pair.value(name), b"rang", "{assurance:?}: {name}");
+        }
+        let _changed = pair.run("put", &["app/shop/b"]).unwrap();
+        let again = pair.run_call(&handler);
+        assert_eq!(again, Err(Error::Refused(Abort::Unawaited)));
+        assert_eq!(pair.value("b"), b"1", "{assurance:?}: it ran once");
     }
 }
