@@ -17,7 +17,7 @@ pub(crate) fn read<const N: usize>(text: &str) -> Option<Zeroizing<[u8; N]>> {
     let mut bytes = Zeroizing::new([0; N]);
     for byte in bytes.iter_mut() {
         let (high, low) = (digits.next()??, digits.next()??);
-        *byte = u8::try_from(high << 4 | low).ok()?;
+        *byte = u8::try_from(high.checked_mul(16)?.checked_add(low)?).ok()?;
     }
     digits.next().is_none().then_some(bytes)
 }

@@ -96,7 +96,7 @@ fn ending<const N: usize>(name: &str) -> Option<(&str, [u8; N])> {
     let mut bytes = [0; N];
     for byte in &mut bytes {
         let (high, low) = (digits.next()??, digits.next()??);
-        *byte = u8::try_from(high << 4 | low).ok()?;
+        *byte = u8::try_from(high.checked_mul(16)?.checked_add(low)?).ok()?;
     }
     Some((before, bytes))
 }

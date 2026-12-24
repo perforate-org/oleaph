@@ -391,7 +391,7 @@ fn only() -> Nonce {
 mod tests {
     use zeroize::Zeroizing;
 
-    use super::{HEAD, RecoveryKey, Unrecovered};
+    use super::{HEAD, RecoveryKey, Unrecovered, Written};
     use crate::{Keyring, Unopened};
 
     fn key(byte: u8) -> RecoveryKey {
@@ -422,7 +422,8 @@ mod tests {
             let opened = key.open(copy.name(), &sealed).unwrap();
             assert_eq!(*opened, secret.repeat(32));
             assert_eq!(other.open(copy.name(), &sealed), Err(Unopened::Foreign));
-            assert!(!format!("{copy:?}").contains(&*secret.repeat(32)));
+            let shown = format!("{copy:?}");
+            assert!(shown.contains(copy.name()) && !shown.contains(&*secret.repeat(32)));
         }
         let again: Vec<_> = ring.copies().map(|copy| copy.name().to_owned()).collect();
         assert_eq!(names, again, "called the same each time");
@@ -513,6 +514,18 @@ mod tests {
                 assert_eq!(read, Unrecovered::Mistaken(1), "{wrong}");
             }
         }
+    }
+
+    #[test]
+    fn a_text_is_one_whole_key_or_one_share_that_needs_others() {
+        let id = key(7).closing().unwrap().id();
+        let read = |share| Written::read(&Written::text(&[7; 32], share, &id)).is_some();
+        assert!(read(None) && read(Some((1, 2))) && read(Some((16, 16))));
+        assert!(!read(Some((0, 2))), "the secret itself");
+        assert!(!read(Some((1, 1))) && !read(Some((1, 0))));
+        let whole = key(7).whole().unwrap();
+        assert!(Written::read(&[&**whole, &**whole].join("\n")).is_none());
+        assert!(Written::read("").is_none());
     }
 
     /// Copies are kept for years: what opens them must not change unseen.
