@@ -72,6 +72,14 @@ impl Transit {
         self.floor
     }
 
+    /// What a lane of the state goes by of it: how far back it reads.
+    pub(super) fn aside(&self) -> Self {
+        Self {
+            floor: self.floor,
+            ..Self::EMPTY
+        }
+    }
+
     /// The span on its way in with the handover `id`.
     fn expects(&self, id: TxnId) -> Option<&Arrival> {
         self.arrival
@@ -704,6 +712,21 @@ mod tests {
         };
         assert_eq!(left, swept(Spans::from(span("a", "c"))));
         assert_eq!(right, swept(rest), "with the span that did not come");
+    }
+
+    #[test]
+    fn a_lane_reads_as_far_back_as_the_state() {
+        let floor = Version::new(4);
+        let transit = Transit {
+            litter: Spans::from(span("a", "f")),
+            floor,
+            ..Transit::EMPTY
+        };
+        let of_lane = Transit {
+            floor,
+            ..Transit::EMPTY
+        };
+        assert_eq!(transit.aside(), of_lane);
     }
 
     #[test]

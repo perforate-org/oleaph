@@ -454,7 +454,7 @@ impl Op {
     }
 
     /// The members whose keys it may read or remove all of.
-    fn clears(&self) -> impl Iterator<Item = &Members> {
+    pub(crate) fn clears(&self) -> impl Iterator<Item = &Members> {
         let (one, other) = match self {
             Self::Member { member, .. } => (Some(member.members()), None),
             Self::Score { scored, .. } => (Some(scored.members()), None),

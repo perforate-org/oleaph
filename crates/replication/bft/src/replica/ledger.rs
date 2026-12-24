@@ -3,6 +3,7 @@
 use oleaph_storage::Sure as _;
 use std::io;
 use std::mem;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use oleaph_crypto::{Principal, Trust};
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{
     Abort, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, NamespaceId, Noted,
-    OutcallId, Outcalled, Outcome, PartDigest, Request, TxnId, Version,
+    Notes as _, OutcallId, Outcalled, Outcome, PartDigest, Request, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -22,6 +23,7 @@ use oleaph_storage::{
     End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Span,
 };
 
+use self::group::{Becomes, Group};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
@@ -36,7 +38,7 @@ use super::rules::apps::{
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::writers::{Admit, Writers};
-use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread};
+use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
@@ -48,6 +50,7 @@ use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod group;
 mod reunion;
 mod slack;
 
@@ -190,6 +193,11 @@ pub struct Ledger {
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
     touched: Touched,
+    /// The commands of the height it is applying that wait to apply
+    /// together: empty between heights.
+    group: Group,
+    /// How many threads it applies a height in, at most.
+    hands: NonZeroUsize,
     /// The version the last command of the height it is applying took:
     /// none before the first, nor between heights.
     taken: Option<Version>,
@@ -274,6 +282,8 @@ impl Ledger {
             directing: Directing::Unread,
             origin: Origin::Chartered,
             touched: Touched::default(),
+            group: Group::default(),
+            hands: oleaph_hands::most(),
             taken: None,
             kept: Milestone::NONE,
             keeping: None,
@@ -339,6 +349,14 @@ impl Ledger {
     #[must_use]
     pub fn keeping_in(self, keeping_in: KeysIn) -> Self {
         Self { keeping_in, ..self }
+    }
+
+    /// The same ledger, which applies a height in up to `hands` threads from
+    /// now on. Each replica of the shard may choose its own: no root shows it.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn in_threads(self, hands: NonZeroUsize) -> Self {
+        Self { hands, ..self }
     }
 
     /// The same ledger, of the namespace called `name`: a call that carries
@@ -515,10 +533,12 @@ impl Ledger {
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
-        let settled = commands
+        let becoming = commands
             .into_iter()
             .map(|command| self.settle(command, time, vouchers))
             .collect::<Result<_, _>>()?;
+        self.write_gathered()?;
+        let settled = self.group.settle(becoming);
         self.run_errands(vouchers.committee())?;
         self.taken = None;
         self.forget_owed()?;
@@ -528,12 +548,7 @@ impl Ledger {
     /// Forgets the versions of its keys that no read sees any more, which
     /// the height's commands left to its end.
     fn forget_owed(&mut self) -> Result<(), Fault> {
-        let touched = &mut self.touched;
-        Ok(self.state.forget_owed(|change| {
-            if let Noted::Key(key, versions) = change {
-                touched.key(key, versions);
-            }
-        })?)
+        Ok(self.state.forget_apart(self.hands, &mut self.touched)?)
     }
 
     /// Names the state at the height it reached: brings the tree up to
@@ -1194,89 +1209,99 @@ impl Ledger {
     /// # Errors
     ///
     /// As [`Ledger::advance`], as for all that applies a command.
-    fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Result<Settled, Fault> {
+    fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Result<Becomes, Fault> {
         // Grounds that do not decode ground nothing.
         let grounded = |grounds: &[u8]| Grounds::decode(grounds).unwrap_or_default();
         let whole = match self.callers.whole(order) {
             Ok(whole) => whole,
-            Err(Unknown) => return Ok(Settled::Forged(Forgery::Unknown)),
+            Err(Unknown) => return Ok(Settled::Forged(Forgery::Unknown).into()),
         };
-        let (signed, grounds) = match Order::decode(&whole) {
-            Ok(Order::Command(signed)) => (signed, Grounds::default()),
-            Ok(Order::Grounded(signed, grounds)) => (signed, grounded(&grounds)),
-            Ok(Order::Import(signed, grounds)) => {
-                return self.admit(signed, time).map_or_else(
-                    |settled| Ok(*settled),
-                    |ingress| self.import(&ingress, &grounded(&grounds)),
-                );
+        let settled = match Order::decode(&whole) {
+            Ok(Order::Command(signed)) => {
+                let ingress = self.spoken(signed, time);
+                return self.take(ingress, &Grounds::default());
+            }
+            Ok(Order::Grounded(signed, grounds)) => {
+                let ingress = self.spoken(signed, time);
+                return self.take(ingress, &grounded(&grounds));
             }
             Ok(Order::Batch(batch)) => return self.settle_batch(batch, time),
-            Ok(Order::Change(change)) => return Ok(Settled::Change(change.epoch())),
-            Ok(Order::Endorse(..) | Order::Reshape(..)) => return Ok(Settled::Endorsed),
-            Ok(Order::Answer(answer, by)) => return Ok(self.answered(&answer, &by, vouchers)),
-            Ok(Order::Carry(carried)) => return self.carry(&carried),
-            Ok(Order::Tick) => return Ok(Settled::Ticked),
+            Ok(Order::Import(signed, grounds)) => {
+                self.write_gathered()?;
+                let ingress = self.spoken(signed, time);
+                match ingress.and_then(|ingress| self.fresh(ingress)) {
+                    Ok(ingress) => self.import(&ingress, &grounded(&grounds))?,
+                    Err(settled) => *settled,
+                }
+            }
+            Ok(Order::Change(change)) => Settled::Change(change.epoch()),
+            Ok(Order::Endorse(..) | Order::Reshape(..)) => Settled::Endorsed,
+            Ok(Order::Answer(answer, by)) => {
+                self.write_gathered()?;
+                self.answered(&answer, &by, vouchers)
+            }
+            Ok(Order::Carry(carried)) => {
+                self.write_gathered()?;
+                self.carry(&carried)?
+            }
+            Ok(Order::Tick) => Settled::Ticked,
             Ok(Order::Amend(bytes)) => {
-                let mut reader = Reader::new(&bytes);
-                let Ok(certificate) = AmendmentCertificate::decode(&mut reader)
-                    .and_then(|certificate| reader.finish().map(|()| certificate))
-                else {
-                    return Ok(Settled::Garbled);
-                };
-                let amended = self.terms.amend(&certificate, vouchers);
-                return Ok(amended.map_or_else(Settled::Refused, Settled::Amended));
+                self.write_gathered()?;
+                self.amend(&bytes, vouchers)
             }
             Ok(Order::List(bytes)) => {
-                let Ok(listed) = Listed::decode(&bytes) else {
-                    return Ok(Settled::Garbled);
-                };
-                let taken = Undone::apart(self.list(&listed))?;
-                return Ok(taken.map_or_else(Settled::Unlisted, |(version, parted)| {
-                    Settled::Listed(version, parted)
-                }));
+                self.write_gathered()?;
+                match Listed::decode(&bytes) {
+                    Ok(listed) => Undone::apart(self.list(&listed))?
+                        .map_or_else(Settled::Unlisted, |(version, parted)| {
+                            Settled::Listed(version, parted)
+                        }),
+                    Err(_) => Settled::Garbled,
+                }
             }
-            Err(_) => return Ok(Settled::Garbled),
+            Err(_) => Settled::Garbled,
         };
-        self.admit(signed, time)
-            .and_then(|ingress| self.written(ingress))
-            .map_or_else(
-                |settled| Ok(*settled),
-                |ingress| self.command(ingress, &grounds),
-            )
+        Ok(settled.into())
+    }
+
+    /// What becomes of the amendment `bytes`, by the committee of `vouchers`.
+    fn amend(&mut self, bytes: &[u8], vouchers: &Vouchers) -> Settled {
+        let mut reader = Reader::new(bytes);
+        let certificate = AmendmentCertificate::decode(&mut reader)
+            .and_then(|certificate| reader.finish().map(|()| certificate));
+        certificate.map_or(Settled::Garbled, |certificate| {
+            let amended = self.terms.amend(&certificate, vouchers);
+            amended.map_or_else(Settled::Refused, Settled::Amended)
+        })
     }
 
     /// What becomes of each ingress of `batch`, in a block made at `time`,
     /// as of a command each: its signature is checked once for them all,
     /// and a forgery forges them all.
-    fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Result<Settled, Fault> {
+    fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Result<Becomes, Fault> {
         let chain = batch.chain();
         let ingresses = match batch.verified(self.state.shard(), time, &self.trust) {
             Ok(ingresses) => ingresses,
-            Err(forgery) => return Ok(Settled::Forged(forgery)),
+            Err(forgery) => return Ok(Settled::Forged(forgery).into()),
         };
         if let Some(first) = ingresses.first() {
             self.heard(first.sender(), &chain);
         }
-        let settled = ingresses.into_iter().map(|ingress| {
-            self.fresh(ingress)
-                .and_then(|ingress| self.written(ingress))
-                .map_or_else(
-                    |settled| Ok(*settled),
-                    |ingress| self.command(ingress, &Grounds::default()),
-                )
-        });
-        settled.collect::<Result<_, _>>().map(Settled::Batch)
+        let becoming = ingresses
+            .into_iter()
+            .map(|ingress| self.take(Ok(ingress), &Grounds::default()));
+        becoming.collect::<Result<_, _>>().map(Becomes::Batch)
     }
 
-    /// The ingress `signed` carries, if it speaks for its sender, comes in
-    /// time, for the first time; or what became of it.
-    fn admit(&mut self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
+    /// The ingress `signed` carries, if it speaks for its sender; or what
+    /// became of it.
+    fn spoken(&mut self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
         let sender = match signed.verify(self.state.shard(), time, &self.trust) {
             Ok(ingress) => ingress.sender(),
             Err(forgery) => return Err(Box::new(Settled::Forged(forgery))),
         };
         self.heard(sender, &signed.chain());
-        self.fresh(signed.into_ingress())
+        Ok(signed.into_ingress())
     }
 
     /// Keeps `chain`, the keys that showed they speak for `sender`, for
@@ -1299,17 +1324,54 @@ impl Ledger {
         Ok(ingress)
     }
 
-    /// `ingress`, if its sender is a writer, or it resolves a transaction
-    /// whose deadline passed, or it is a controller's change to what is
-    /// installed; or what became of it. An import needs no
-    /// writer: its feeds let its operator in.
-    fn written(&mut self, ingress: Ingress) -> Result<Ingress, Box<Settled>> {
-        let forbidden = self.writers.admit(ingress.sender()) == Admit::Forbidden;
-        if forbidden && !self.resolves(&ingress) && !self.installs(&ingress) {
-            self.keep(ingress.id(), ingress.expiry(), &Receipt::Forbidden);
-            return Err(Box::new(Settled::Forbidden(ingress.sender())));
+    /// What becomes of the command `ingress` carries, with `grounds`, unless
+    /// it settled before.
+    ///
+    /// Its sender is a writer, or it resolves a transaction whose deadline
+    /// passed, or it is a controller's change to what is installed: else it
+    /// changes nothing. An import needs no writer: its feeds let its
+    /// operator in.
+    fn take(
+        &mut self,
+        ingress: Result<Ingress, Box<Settled>>,
+        grounds: &Grounds,
+    ) -> Result<Becomes, Fault> {
+        if ingress
+            .as_ref()
+            .is_ok_and(|ingress| self.group.holds(ingress.id()))
+        {
+            // It came before: its receipt says what became of it.
+            self.write_gathered()?;
         }
-        Ok(ingress)
+        let ingress = match ingress.and_then(|ingress| self.fresh(ingress)) {
+            Ok(ingress) => ingress,
+            Err(settled) => return Ok((*settled).into()),
+        };
+        let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
+        if self.writers.admit(sender) == Admit::Forbidden {
+            self.write_gathered()?;
+            if !self.resolves(&ingress) && !self.installs(&ingress) {
+                self.keep(id, expiry, &Receipt::Forbidden);
+                return Ok(Settled::Forbidden(sender).into());
+            }
+        }
+        let wanted = self.commands.wanted(ingress.into_command());
+        // One that watches for a moment looks at each command.
+        let watches = matches!(self.brink, Brink::Ahead(_));
+        match wanted {
+            Wanted::Own(command) if command.is_of_keys() && !watches => {
+                let Some(version) = self.allot() else {
+                    return Ok(Settled::Exhausted.into());
+                };
+                self.group.add((id, expiry), (version, command));
+                Ok(Becomes::Gathered)
+            }
+            alone @ (Wanted::Own(_) | Wanted::Ruled(..) | Wanted::Garbled) => {
+                self.write_gathered()?;
+                let settled = self.command((id, expiry, sender), alone, grounds)?;
+                Ok(settled.into())
+            }
+        }
     }
 
     /// Whether `ingress` is a change to what the shard has installed, by
@@ -1342,17 +1404,19 @@ impl Ledger {
         decide.decision() == Decision::Abort && at_primary && (expired || decided)
     }
 
-    /// What becomes of the command `ingress` carries, with `grounds`.
-    fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Result<Settled, Fault> {
-        let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
+    /// What becomes of the command `wanted`, which an ingress carries, with
+    /// `grounds`.
+    fn command(
+        &mut self,
+        (id, expiry, sender): (IngressId, Time, Principal),
+        wanted: Wanted,
+        grounds: &Grounds,
+    ) -> Result<Settled, Fault> {
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
         let credence = self.credence().owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
         let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
-        let command = match self
-            .commands
-            .read(seen, signed, (ingress.into_command(), &proofs))
-        {
+        let command = match wanted.read(seen, signed, &proofs) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
                 self.keep(id, expiry, &Receipt::Unapplied);
@@ -1540,15 +1604,43 @@ impl Ledger {
         Ok(Settled::Applied(applied))
     }
 
+    /// The version after the last command's, for the next one to apply at:
+    /// `None` when the shard used every version there is.
+    fn allot(&mut self) -> Option<Version> {
+        let last = self.taken.unwrap_or_else(|| self.state.kv().version());
+        let next = last.get().checked_add(1).map(Version::new)?;
+        self.taken = Some(next);
+        Some(next)
+    }
+
+    /// Applies the commands that gathered, in several threads, as
+    /// [`Ledger::write`] does one, and keeps their receipts: before anything
+    /// that goes by what they did.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn write_gathered(&mut self) -> Result<(), Fault> {
+        let commands = self.group.take();
+        let now = moment(self.receipts.now());
+        let applied = self
+            .state
+            .apply_apart(now, commands, self.hands, &mut self.touched)?;
+        for ((id, expiry), receipt) in self.group.keep(applied) {
+            self.keep(id, expiry, &receipt);
+        }
+        Ok(())
+    }
+
     /// Applies `command` at the version after the last command's, with the
-    /// tree kept to match, but owes what it is to forget to the height's end; `None` when the shard used every version there is.
+    /// tree kept to match, but owes what it is to forget to the height's
+    /// end; `None` when the shard used every version there is.
     ///
     /// # Errors
     ///
     /// As [`Ledger::advance`].
     fn write(&mut self, command: Command) -> Result<Option<Applied>, Fault> {
-        let last = self.taken.unwrap_or_else(|| self.state.kv().version());
-        let Some(next) = last.get().checked_add(1).map(Version::new) else {
+        let Some(next) = self.allot() else {
             return Ok(None);
         };
         let now = moment(self.receipts.now());
@@ -1564,21 +1656,18 @@ impl Ledger {
             height,
             ..
         } = self;
-        self.taken = Some(next);
         let mut burned = 0_u64;
         let applied = self
             .state
             .apply_owing((next, now), command, |change| match change {
-                Noted::Key(key, versions) => {
-                    touched.key(key, versions);
-                }
-                Noted::Txn(txn) => touched.txn(txn),
-                Noted::Moment(version) => touched.moment(version),
-                Noted::Partition(vgp) => touched.partition(vgp),
                 Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                 Noted::Published(app, published) => apps.publish(*height, app, published),
-                // Keys that change hands keep their versions here.
-                Noted::Handed(_) | _ => {}
+                Noted::Key(..)
+                | Noted::Txn(_)
+                | Noted::Moment(_)
+                | Noted::Partition(_)
+                | Noted::Handed(_)
+                | _ => touched.note(change),
             })?;
         self.apps.burn(burned);
         Ok(Some(applied))

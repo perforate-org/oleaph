@@ -2,13 +2,15 @@
 
 use oleaph_codec::DecodeError;
 use oleaph_storage::Sure as _;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use oleaph_storage::{
     Abort, AppName, Body, Call, Calling, Command, Deadline, Decide, Decision, Draft, End, Incoming,
-    Install, Interpret, Interpreted, KvState, Language, Library, Lives, Memory, Method, Noted, Op,
-    Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Uncut, Unsettled, Version, When,
-    WriteBatch, Writers, interpret_with,
+    Install, Interpret, Interpreted, KvState, Language, Library, Lives, Memory, Method, Noted,
+    Notes, Op, Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Uncut, Unsettled, Version,
+    When, WriteBatch, Writers, interpret_with,
 };
 
 use lara_graph::{Direction, EdgeLabel};
@@ -255,6 +257,69 @@ fn applying_notes_the_keys_it_writes_and_no_others() {
         "outside the span"
     );
     assert!(noted.is_empty(), "nothing written, nothing noted");
+}
+
+/// What was told of last, of each key, and of all else, and how many threads
+/// told of their own.
+#[derive(Default, Debug)]
+struct Wrote {
+    told: BTreeMap<Vec<u8>, String>,
+    threads: usize,
+}
+
+impl Notes for Wrote {
+    fn note(&mut self, noted: Noted<'_>) {
+        let told = format!("{noted:?}");
+        let about = if let Noted::Key(key, _) = noted {
+            key.to_vec()
+        } else {
+            told.clone().into_bytes()
+        };
+        let _before = self.told.insert(about, told);
+    }
+
+    fn join(&mut self, mut later: Self) {
+        self.told.append(&mut later.told);
+        self.threads = self.threads.checked_add(1).unwrap();
+    }
+}
+
+#[test]
+fn commands_apply_in_lanes_as_one_after_another() {
+    let span = Span::new("b", End::Before(b"y".to_vec())).unwrap();
+    let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(1), span, Epoch::new(1));
+    let mut serial = ShardState::new(shard, KvState::default());
+    let mut laned = serial.clone();
+    let hands = NonZeroUsize::new(4).unwrap();
+    let mut commands: Vec<_> = (0..1000_u64)
+        .map(|n| {
+            let head = char::from(b"abcdefghijklmnopqrstuvwxyz"[usize::try_from(n % 26).unwrap()]);
+            (Version::new(n + 1), put(&format!("{head}{n}")))
+        })
+        .collect();
+    // One that is not of keys alone falls between.
+    commands[500].1 = Command::Tick;
+    let moment = Deadline::new(7);
+    let (mut in_turn, mut apart) = (Wrote::default(), Wrote::default());
+    let expected: Vec<_> = commands
+        .iter()
+        .map(|(version, command)| {
+            let noted = |noted: Noted<'_>| in_turn.note(noted);
+            serial
+                .apply_owing((*version, moment), command.clone(), noted)
+                .sure()
+        })
+        .collect();
+    let applied = laned
+        .apply_apart(moment, commands, hands, &mut apart)
+        .sure();
+    assert_eq!(applied, expected);
+    assert_eq!(apart.threads, 4, "two for those before the tick and after");
+    assert!(matches!(applied[0], Applied::Misrouted(_)), "a0 is outside");
+    serial.forget_owed(|noted| in_turn.note(noted)).sure();
+    laned.forget_apart(hands, &mut apart).sure();
+    assert_eq!(apart.told, in_turn.told);
+    assert_eq!(laned, serial);
 }
 
 #[test]
