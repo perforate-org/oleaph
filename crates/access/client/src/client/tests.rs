@@ -431,6 +431,7 @@ fn a_client_routes_each_namespace_by_its_own_shards() {
         "default"
     );
     assert_eq!(client.locate(id, b"a"), Some(own.id()), "its own shard");
+    assert_eq!(client.located(id, b"a"), Some(own.clone()), "whole");
     assert_eq!(
         client.locate(NamespaceId::DEFAULT, b"a"),
         Some(ShardId::FIRST),

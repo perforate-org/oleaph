@@ -31,9 +31,7 @@ use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{
-    AppName, Body, Digest, Face, Install, Language, Published, Sizes, Unadmitted,
-};
+use oleaph_storage::{AppName, Body, Digest, Face, Install, Language, Published};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -95,12 +93,8 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
     let (joining, installation) = installing.into_parts();
     let install = installation.read()?;
     if let Install::App { body, .. } = &install {
-        crate::speak_wasm(joining.entry().dir())?;
-        match oleaph_storage::admit(Language::Wasm, body, &Sizes::DEFAULT) {
-            // Built without Wasm, it measures only the body.
-            Ok(()) | Err(Unadmitted::Uninterpreted) => {}
-            Err(unadmitted) => return Err(unadmitted.into()),
-        }
+        // Its members compile it, and say whether it runs.
+        crate::weigh_app(body)?;
     }
     let (_endpoint, client) = joining.entry().join().await?;
     let namespace = resolve(&client, joining.namespace()).await?;

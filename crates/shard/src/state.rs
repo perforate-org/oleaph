@@ -13,11 +13,10 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Hand, Handing, Held,
-    Housing, Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome,
-    PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata, Shelf, Shelved, Shelving,
-    Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Version, Way,
-    WriteBatch, Writers,
+    Abort, AnyMedium, Command, Cut, Deadline, Fielded, Freezing, Hand, Handing, Held, Housing,
+    Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome, PagedCheckpoint,
+    PagedError, PagesError, Passage, Piece, Restrata, Shelf, Shelved, Shelving, Span, Spans,
+    Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.

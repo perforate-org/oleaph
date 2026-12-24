@@ -41,6 +41,12 @@ pub trait Shards: Sync {
         runs
     }
 
+    /// The shard [`Shards::locate`] names, with the keys it holds, as far
+    /// as this client knows: `None` when it does not know them.
+    fn located(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
+        None
+    }
+
     /// How `namespace` is kept, as far as this client knows, or `None`
     /// when it knows no such namespace.
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance>;
@@ -133,6 +139,10 @@ impl<S: Shards + Send> Shards for Arc<S> {
 
     fn partitions(&self, namespace: NamespaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
         S::partitions(self, namespace)
+    }
+
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        S::located(self, namespace, key)
     }
 
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
@@ -423,6 +433,11 @@ mod tests {
             vec![(Vgp::new(1)..=Vgp::new(2), ShardId::new(3))]
         }
 
+        fn located(&self, namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
+            self.note("located");
+            Some(Shard::whole(namespace, ShardId::new(3)))
+        }
+
         fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
             self.note("assurance");
             Some(Assurance::Cft)
@@ -479,6 +494,8 @@ mod tests {
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(namespace, b"k"), Some(ShardId::new(3)));
         assert_eq!(noted.partitions(namespace).len(), 1);
+        let located = noted.located(namespace, b"k").map(|held| held.id());
+        assert_eq!(located, Some(ShardId::new(3)));
         assert_eq!(noted.assurance(namespace), Some(Assurance::Cft));
         assert_eq!(noted.refresh().now_or_never().map(|all| all.len()), Some(1));
         assert_eq!(
@@ -501,6 +518,7 @@ mod tests {
             [
                 "locate",
                 "partitions",
+                "located",
                 "assurance",
                 "refresh",
                 "call",

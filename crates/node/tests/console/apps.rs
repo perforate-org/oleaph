@@ -970,6 +970,15 @@ fn a_controller_installs_on_a_bft_namespace() {
     assert!(twice, "a second apart");
     drop(http(&addr, "DELETE", "/ledger/web/every", ""));
     refused("apps", ours, &["install", "shop", charter], "no such app");
+    let module = dir.path().join("module.wasm");
+    std::fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
+    let module = module.to_str().unwrap();
+    refused(
+        "apps",
+        ours,
+        &["install", "shop", module],
+        "not a component",
+    );
     // Of no controller's.
     let stranger = stranger_dir.path();
     refused("apps", stranger, &["writers", "apps"], "did not apply");

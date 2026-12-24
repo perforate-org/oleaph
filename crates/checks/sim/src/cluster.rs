@@ -1439,6 +1439,10 @@ impl Shards for Cluster {
         Some(self.maps.lock().get(&namespace)?.locate(key).id())
     }
 
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        Some(self.maps.lock().get(&namespace)?.locate(key).clone())
+    }
+
     /// As the registry the client last read has it.
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
         self.assurances.lock().get(&namespace).copied()

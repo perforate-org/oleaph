@@ -233,6 +233,24 @@ pub(crate) const fn speak_wasm(_dir: &Path) -> Result<(), NodeError> {
     Ok(())
 }
 
+/// Whether `body` may be sent to a shard to install as an app, as far as a
+/// client that compiles nothing can tell.
+///
+/// # Errors
+///
+/// When it is no component, or larger than a namespace lets an app be.
+#[cfg(feature = "wasm")]
+pub(crate) fn weigh_app(body: &[u8]) -> Result<(), NodeError> {
+    Ok(oleaph_wasm::weigh(body, &oleaph_storage::Sizes::DEFAULT)?)
+}
+
+/// Lets every body through: the node is built without Wasm, and the
+/// shard's members, which have it, refuse what is no app.
+#[cfg(not(feature = "wasm"))]
+pub(crate) const fn weigh_app(_body: &[u8]) -> Result<(), NodeError> {
+    Ok(())
+}
+
 /// How long a replica that lacks the body of an app waits before it looks
 /// in the meta shard's records again.
 const MODULE_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
