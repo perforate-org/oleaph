@@ -116,3 +116,47 @@ impl<'s, M: Keys> Part<'s, M> {
         swept.map_err(Unread::Medium)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+    use oleaph_gql::{Graph as _, Page, Stretch};
+    use oleaph_graph::Vgp;
+    use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+    use oleaph_storage::{Command, Deadline, KvState, Order, Sure as _, Version, WriteBatch};
+
+    use super::Part;
+
+    #[test]
+    fn the_entries_of_a_page_are_the_first_from_the_end_that_it_is_read_from() {
+        let whole = Shard::whole(NamespaceId::DEFAULT, ShardId::new(5));
+        let mut state = ShardState::new(whole, KvState::default());
+        let batch = ["a", "b", "c", "d"].into_iter();
+        let batch = batch.fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
+        let now = Deadline::new(10);
+        for (at, moment, some) in [(1, now, batch), (2, Deadline::new(20), WriteBatch::new())] {
+            let command = Command::Kv(some);
+            let _put = state
+                .apply_noting(Version::new(at), moment, command, |_| {})
+                .sure();
+        }
+        let keys = |end: &str, order, most| {
+            let mut stretch = Stretch::default();
+            stretch.start = b"b".to_vec();
+            stretch.end = end.into();
+            let page = Page {
+                partition: Vgp::new(0),
+                stretch,
+                order,
+                most,
+            };
+            let part = Part::new((&state).into(), now);
+            let paged = part.paged(&[page]).now_or_never().unwrap().unwrap();
+            let entries = paged.into_iter().flat_map(|paged| paged.entries);
+            entries.flat_map(|(key, _)| key).collect::<Vec<_>>()
+        };
+        assert_eq!(keys("d", Order::Ascending, 9), b"bc");
+        assert_eq!(keys("d", Order::Descending, 1), b"c");
+        assert_eq!(keys("b", Order::Ascending, 9), b"", "it is empty");
+    }
+}

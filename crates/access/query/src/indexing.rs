@@ -246,13 +246,13 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         let mut keys = Vec::new();
         for (mut page, there) in pages.into_iter().zip(found) {
             let is_full = u32::try_from(there.entries.len()) == Ok(page.most);
-            keys.extend(there.entries.into_iter().map(|(key, _)| key));
-            if let Some(last) = keys.last()
+            if let Some((last, _)) = there.entries.last()
                 && is_full
             {
                 page.stretch.start.clone_from(last);
                 rest.push(page);
             }
+            keys.extend(there.entries.into_iter().map(|(key, _)| key));
         }
         self.remove(&keys).await?;
         Ok(rest)
