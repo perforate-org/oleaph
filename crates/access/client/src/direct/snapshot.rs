@@ -9,10 +9,12 @@
 //! the moment moves it on, or is waited for.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
+use oleaph_gql::{Carried, Fragment};
 use oleaph_graph::{Ask, GlobalVertexId, Neighbors, Refusal, Roster, Step, Vgp};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, ShardId};
@@ -47,6 +49,12 @@ struct Round<K> {
     waits: Option<Error>,
 }
 
+/// The most rows of a query that one call carries: [`MOST_LATEST`].
+const MOST_ROWS: NonZeroUsize = match NonZeroUsize::new(MOST_LATEST) {
+    Some(most) => most,
+    None => NonZeroUsize::MIN,
+};
+
 /// Every partition a shard may hold.
 const fn every_partition() -> RangeInclusive<Vgp> {
     Vgp::new(Slot::FIRST.get())..=Vgp::new(Slot::LAST.get())
@@ -58,6 +66,14 @@ fn page(sight: Sight) -> Result<Vec<GlobalVertexId>, Error> {
         return Err(unfit());
     };
     Ok(page)
+}
+
+/// Where the rows of a query that a look sent came to.
+fn rows(sight: &Sight) -> Result<Carried, Error> {
+    let Sight::Rows(rows) = sight else {
+        return Err(unfit());
+    };
+    Carried::decode(rows).map_err(|_| unfit())
 }
 
 /// A shard answered something other than what each look asks for.
@@ -189,6 +205,44 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         Ok(listed)
     }
 
+    /// Where the rows of `fragment` come to, each taken on by the shard that
+    /// holds the partition it wants. It asks every such shard at once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn carry(&self, fragment: Fragment) -> Result<Carried, Error> {
+        let mut carried = Vec::new();
+        let mut unread = vec![fragment];
+        let mut pauses = pauses();
+        while !unread.is_empty() {
+            let round = self.round(self.fragments(unread)?).await?;
+            for (_, sight) in round.found {
+                carried.push(rows(&sight)?);
+            }
+            unread = round.unread;
+            if let Some(error) = round.waits {
+                self.pause(&mut pauses, error).await?;
+            }
+        }
+        Ok(carried.into_iter().collect())
+    }
+
+    /// `fragments`, each cut to the rows that one shard takes on, at most
+    /// [`MOST_LATEST`] of them: a call for each.
+    fn fragments(&self, fragments: Vec<Fragment>) -> Result<Vec<(ShardId, Part<Fragment>)>, Error> {
+        let mut calls = Vec::new();
+        for fragment in fragments {
+            for (shard, part) in fragment.divided(MOST_ROWS, |vgp| self.partition(vgp))? {
+                let bytes = part
+                    .encode()
+                    .map_err(|error| Error::Failed(error.to_string()))?;
+                calls.push((shard, vec![(part, Look::Rows(bytes))]));
+            }
+        }
+        Ok(calls)
+    }
+
     /// What each of `looks` finds, in their order.
     async fn look(&self, looks: Vec<Look>) -> Result<Vec<Sight>, Error> {
         let mut found: BTreeMap<usize, Sight> = BTreeMap::new();
@@ -269,12 +323,17 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
 
     /// The shard that holds what `look` reads, or starts to.
     fn holder(&self, look: &Look) -> Result<ShardId, Error> {
-        let of = |vgp| self.direct.locate(self.namespace, &partition_start(vgp)?);
         match look {
-            Look::Vertex(read) => of(read.vgp()),
-            Look::Vertices(roster) => of(*roster.partitions().start()),
+            Look::Vertex(read) => self.partition(read.vgp()),
+            Look::Vertices(roster) => self.partition(*roster.partitions().start()),
             Look::Value(key) => self.direct.locate(self.namespace, key),
+            Look::Rows(_) => Err(unfit()),
         }
+    }
+
+    /// The shard that holds partition `vgp`.
+    fn partition(&self, vgp: Vgp) -> Result<ShardId, Error> {
+        self.direct.locate(self.namespace, &partition_start(vgp)?)
     }
 
     /// What `part` finds on `shard`; the inner error when asking again

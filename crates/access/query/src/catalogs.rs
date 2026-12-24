@@ -2,10 +2,9 @@
 
 use oleaph_client::{Direct, Next, Shards};
 use oleaph_codec::DecodeError;
+use oleaph_gql::{Catalog, Named, Unnamed};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::group::{self, Slot};
-
-use crate::catalog::{Catalog, Named, Unnamed};
 
 /// The catalogs of the namespaces on some shards.
 ///
