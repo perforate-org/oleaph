@@ -908,6 +908,15 @@ fn slices() -> impl Strategy<Value = Call> {
     })
 }
 
+fn watching() -> impl Strategy<Value = Call> {
+    let ingresses =
+        proptest::collection::vec((any::<[u8; 32]>(), any::<u64>()), 0..=super::MOST_WATCHED);
+    (ingresses, any::<u32>()).prop_map(|(ingresses, millis)| Call::Watch {
+        ingresses,
+        within: std::time::Duration::from_millis(u64::from(millis)),
+    })
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -970,14 +979,7 @@ fn call() -> impl Strategy<Value = Call> {
         bytes().prop_map(Call::Submit),
         (any::<[u8; 32]>(), any::<u64>())
             .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
-        (
-            proptest::collection::vec((any::<[u8; 32]>(), any::<u64>()), 0..=super::MOST_WATCHED),
-            any::<u32>()
-        )
-            .prop_map(|(ingresses, millis)| Call::Watch {
-                ingresses,
-                within: std::time::Duration::from_millis(u64::from(millis)),
-            }),
+        watching(),
         (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
         any::<u64>().prop_map(Call::Successions),
         Just(Call::Reshaped),
