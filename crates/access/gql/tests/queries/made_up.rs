@@ -175,7 +175,12 @@ fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        // A failure is told in time, if not at its smallest.
+        max_shrink_time: 10_000,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn made_up_queries_are_answered_as_the_model_answers_them(

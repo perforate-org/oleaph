@@ -113,7 +113,12 @@ fn check(held: &mut Held, model: &mut Model, edit: &Edit) -> Result<(), TestCase
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        // A failure is told in time, if not at its smallest.
+        max_shrink_time: 10_000,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn made_up_edits_come_to_what_the_model_comes_to(
