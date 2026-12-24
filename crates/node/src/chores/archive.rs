@@ -126,7 +126,7 @@ impl Archiving {
         let new = new.filter(|shard| !self.seen.contains_key(shard));
         self.checks.expect(new);
         said.extend(self.checks.next(&self.archive, &replicas).await);
-        if leads(&replicas, ShardId::META) {
+        if led(&replicas).contains(&ShardId::META) {
             said.extend(self.trims.next(&self.archive, self.bodies.as_ref()).await);
         }
         let idle = self.idle(&replicas);
@@ -230,7 +230,8 @@ impl Checks {
             None => None,
         };
         let due = self.due.pop_first();
-        if let Some(shard) = due.filter(|shard| leads(replicas, *shard)) {
+        let led = led(replicas);
+        if let Some(shard) = due.filter(|shard| led.contains(shard)) {
             let audit = Audit::of(archive.clone());
             let going = tokio::task::spawn_blocking(move || audit.check(shard));
             self.going = Some((shard, going));
@@ -332,17 +333,20 @@ async fn trimmed(
     Ok(trimmed)
 }
 
-/// Whether one of `replicas` is of `shard` and leads it.
-fn leads(replicas: &[Arc<Replica>], shard: ShardId) -> bool {
+/// The shards that one of `replicas` leads.
+fn led(replicas: &[Arc<Replica>]) -> BTreeSet<ShardId> {
     let duties = replicas
         .iter()
         .map(|replica| (replica.shard_id(), replica.duty()));
-    is_led(duties, shard)
+    led_by(duties)
 }
 
-/// Whether the replica of `shard` leads it, by the `duties` of a node's.
-fn is_led(mut duties: impl Iterator<Item = (ShardId, Duty)>, shard: ShardId) -> bool {
-    duties.any(|(of, duty)| of == shard && duty == Duty::Mine)
+/// The shards that a node leads, by the `duties` of its replicas.
+fn led_by(duties: impl Iterator<Item = (ShardId, Duty)>) -> BTreeSet<ShardId> {
+    duties
+        .filter(|(_, duty)| *duty == Duty::Mine)
+        .map(|(shard, _)| shard)
+        .collect()
 }
 
 /// Has each of `idle` apply a tick. One that cannot is no leader any more,
@@ -367,7 +371,7 @@ mod tests {
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
     use oleaph_shard::ShardId;
 
-    use super::{Archiving, Checks, Duty, Reach, TRIMMED, Trims, is_led};
+    use super::{Archiving, Checks, Duty, Reach, TRIMMED, Trims, led_by};
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {
@@ -467,14 +471,7 @@ mod tests {
 
     #[test]
     fn a_node_sees_to_the_shards_it_leads() {
-        let other = ShardId::new(9);
         let duties = [(ShardId::META, Duty::Mine), (ShardId::FIRST, Duty::Others)];
-        for (shard, led) in [
-            (ShardId::META, true),
-            (ShardId::FIRST, false),
-            (other, false),
-        ] {
-            assert_eq!(is_led(duties.into_iter(), shard), led, "{shard}");
-        }
+        assert_eq!(led_by(duties.into_iter()), [ShardId::META].into());
     }
 }
