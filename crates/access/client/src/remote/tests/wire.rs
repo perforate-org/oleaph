@@ -62,9 +62,9 @@ fn look() -> impl Strategy<Value = Look> {
         ))),
         (bytes(), 0..9_usize, any::<bool>(), any::<u32>()).prop_map(
             |(start, beside, is_back, count)| {
-                let sweep = Sweep::new(Span::new(start, End::Unbounded).unwrap(), beside);
+                let span = Span::new(start, End::Unbounded).unwrap();
                 let way = if is_back { Way::Down } else { Way::Up };
-                Look::Sweep(sweep.first(way, count))
+                Look::Sweep(Sweep::new(span, (way, count), beside))
             }
         ),
     ]

@@ -12,8 +12,9 @@
 //!
 //! ```text
 //! fragment = asked place count u32 (u16(vgp) step row)*
-//! carried  = count u32 (1 u32(times) | 2 u16(vgp) | 3 | 4) step row
+//! carried  = mark? count u32 (1 u32(times) | 2 u16(vgp) | 3 | 4) step row
 //! step     = u32
+//! mark?    = 0 | 1 u64
 //! ```
 
 use std::collections::{BTreeMap, HashMap};
@@ -22,13 +23,15 @@ use std::io;
 use std::iter::repeat_n;
 use std::num::NonZeroUsize;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, Way as Sense};
 use oleaph_graph::Vgp;
 
+use crate::catalog::index::entry::Stretch;
+use crate::catalog::mark;
 use crate::parsed::Unfit;
 use crate::plan::Step;
 use crate::row::{Row, put_count};
-use crate::run::graph::Graph;
+use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
 use crate::run::wanted::Wanted;
 use crate::run::{Broken, Run, is_within_bounds};
@@ -310,7 +313,10 @@ impl Way {
         });
         let left = self.ahead.into_iter().rev().chain(alike);
         came.extend(left.map(|placed| (Standing::Left, placed)));
-        Carried(came)
+        Carried {
+            indexes: None,
+            rows: came,
+        }
     }
 }
 
@@ -404,8 +410,11 @@ impl Fragment {
     ///
     /// [`Unfit`] when its query cannot be asked.
     pub fn begin(self) -> Result<Going, Unfit> {
+        let first = self.partitions().next();
         let rows = self.rows.into_iter().map(|(_, placed)| placed).collect();
         Ok(Going {
+            unmarked: first,
+            indexes: None,
             steps: self.list.of(self.asked.lowered()?.plan.steps),
             way: Way::new(rows, Unmoved::Torn),
         })
@@ -449,6 +458,10 @@ impl Fragment {
 /// The rows of a [`Fragment`] on their way through a part of the graph.
 #[derive(Debug)]
 pub struct Going {
+    /// A partition that is there, until its mark is read.
+    unmarked: Option<Vgp>,
+    /// What it says of the indexes.
+    indexes: Option<mark::Mark>,
     steps: Vec<Step>,
     way: Way,
 }
@@ -472,41 +485,82 @@ impl Going {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
+        if let Some(partition) = self.unmarked.take() {
+            self.indexes = marked(graph, partition).await?;
+        }
         self.way.go(graph, &self.steps, most).await
     }
 
     /// Where the rows came to, those that may go on among them.
     #[must_use]
     pub fn finish(self) -> Carried {
-        self.way.finish(&self.steps)
+        Carried {
+            indexes: self.indexes,
+            ..self.way.finish(&self.steps)
+        }
+    }
+}
+
+/// What `partition` of `graph` says of the indexes, if it is there: a query
+/// that finds its first vertex by an id reads no other mark, and is to learn
+/// of new ones too.
+async fn marked<E, G>(graph: &G, partition: Vgp) -> Result<Option<mark::Mark>, E>
+where
+    E: Error + Send,
+    G: Graph<Error = Apart<E>>,
+{
+    let nothing = Page {
+        partition,
+        stretch: Stretch::default(),
+        way: Sense::Up,
+        most: 0,
+    };
+    match graph.paged(&[nothing]).await {
+        Ok(found) => Ok(found.first().map(|page| page.mark)),
+        Err(Apart::Elsewhere(_) | Apart::Everywhere) => Ok(None),
+        Err(Apart::Unread(error)) => Err(error),
     }
 }
 
 impl FromIterator<Self> for Carried {
     /// What several parts of a graph made of their rows.
     fn from_iter<I: IntoIterator<Item = Self>>(iter: I) -> Self {
-        Self(iter.into_iter().flat_map(|part| part.0).collect())
+        let mut all = Self::default();
+        for part in iter {
+            all.indexes = all.indexes.max(part.indexes);
+            all.rows.extend(part.rows);
+        }
+        all
     }
 }
 
 /// Where the rows of a fragment came to.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Carried(Vec<(Standing, Placed)>);
+pub struct Carried {
+    /// The newest mark that a part of the graph said it has.
+    indexes: Option<mark::Mark>,
+    rows: Vec<(Standing, Placed)>,
+}
 
 impl Carried {
     /// How far its rows are; `None` once one waits for something else than
     /// a part of the graph to take it on.
     pub(crate) fn mark(&self) -> Option<Mark> {
-        let mut rows = self.0.iter();
+        let mut rows = self.rows.iter();
         rows.try_fold(Mark::default(), |mark, (standing, placed)| match standing {
             Standing::Wanting(_) | Standing::Left => Some(mark.and(placed)),
             Standing::Done | Standing::Whole => None,
         })
     }
 
+    /// The newest mark of the graph that they met.
+    pub(crate) const fn indexes(&self) -> Option<mark::Mark> {
+        self.indexes
+    }
+
     /// The rows, and what each waits for.
     pub(crate) fn into_rows(self) -> Vec<(Standing, Placed)> {
-        self.0
+        self.rows
     }
 
     /// Its bytes.
@@ -518,7 +572,7 @@ impl Carried {
         // Many rows that wait for the others may be alike by now.
         let mut entries: Vec<(Standing, u32, Vec<u8>)> = Vec::new();
         let mut done: HashMap<Vec<u8>, usize> = HashMap::new();
-        for (standing, placed) in &self.0 {
+        for (standing, placed) in &self.rows {
             let mut bytes = Vec::new();
             placed.encode(&mut bytes)?;
             let next = entries.len();
@@ -534,6 +588,8 @@ impl Carried {
             }
         }
         let mut out = Vec::new();
+        out.push(u8::from(self.indexes.is_some()));
+        out.extend(self.indexes.iter().flat_map(|mark| mark.encode()));
         put_count(&mut out, entries.len())?;
         for (standing, times, placed) in entries {
             standing.encode(&mut out);
@@ -553,6 +609,11 @@ impl Carried {
     /// than a query may have.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
+        let indexes = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(mark::Mark::read(&mut reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         let mut rows = Vec::new();
         for _ in 0..reader.read::<u32>()? {
             let standing = Standing::decode(&mut reader)?;
@@ -568,7 +629,7 @@ impl Carried {
             rows.extend(repeat_n((standing, placed), times));
         }
         reader.finish()?;
-        Ok(Self(rows))
+        Ok(Self { indexes, rows })
     }
 }
 
@@ -583,6 +644,7 @@ mod tests {
     use oleaph_graph::Vgp;
 
     use super::{Carried, Placed, Standing, advance};
+    use crate::catalog::mark::Mark;
     use crate::plan::Slot;
     use crate::row::Row;
     use crate::spread::Nowhere;
@@ -591,17 +653,39 @@ mod tests {
         Placed::new(3, Row::of([(Slot::FIRST, Value::Int64(held))]))
     }
 
+    fn carried(rows: Vec<(Standing, Placed)>) -> Carried {
+        Carried {
+            indexes: None,
+            rows,
+        }
+    }
+
+    #[test]
+    fn of_several_parts_the_newest_mark_is_told() {
+        let [old, new] = [2_u64, 300].map(|mark| Mark::decode(Some(&mark.to_le_bytes())).unwrap());
+        let of = |indexes| Carried {
+            indexes,
+            ..carried(vec![(Standing::Left, placed(1))])
+        };
+        let all: Carried = [Some(old), Some(new), None].map(of).into_iter().collect();
+        assert_eq!((all.indexes(), all.rows.len()), (Some(new), 3));
+        assert_eq!(Carried::decode(&all.encode().unwrap()), Ok(all));
+        let mut bytes = carried(Vec::new()).encode().unwrap();
+        bytes[0] = 2;
+        assert_eq!(Carried::decode(&bytes), Err(DecodeError::Tag(2)));
+    }
+
     #[test]
     fn rows_that_are_alike_and_done_are_told_once() {
         let done = |held| (Standing::Done, placed(held));
         let wanting = (Standing::Wanting(Vgp::new(7)), placed(1));
-        let alike = Carried(vec![done(1); 1000]).encode().unwrap();
-        let one = Carried(vec![done(1)]).encode().unwrap();
+        let alike = carried(vec![done(1); 1000]).encode().unwrap();
+        let one = carried(vec![done(1)]).encode().unwrap();
         assert_eq!(alike.len(), one.len());
         let mixed = vec![done(2), wanting.clone(), done(1), wanting.clone(), done(2)];
-        let told = Carried::decode(&Carried(mixed).encode().unwrap());
+        let told = Carried::decode(&carried(mixed).encode().unwrap());
         let together = vec![done(2), done(2), wanting.clone(), done(1), wanting];
-        assert_eq!(told, Ok(Carried(together)));
+        assert_eq!(told, Ok(carried(together)));
     }
 
     #[test]
@@ -610,7 +694,7 @@ mod tests {
             let nowhere = Nowhere::<Infallible>(PhantomData);
             let rows = vec![placed(1); rows];
             let Ok(carried) = advance(&nowhere, &[], rows).now_or_never().unwrap();
-            carried.0.first().map(|(standing, _)| *standing)
+            carried.rows.first().map(|(standing, _)| *standing)
         };
         assert_eq!(standing(1 << 20), Some(Standing::Done));
         assert_eq!(standing((1 << 20) + 1), Some(Standing::Left));
@@ -618,12 +702,12 @@ mod tests {
 
     #[test]
     fn more_rows_than_a_query_may_have_are_none() {
-        let mut bytes = Carried(vec![(Standing::Done, placed(1))]).encode().unwrap();
-        // How often it comes, past the count of rows and the tag.
-        let (times, most) = (5..9, 1_u32 << 20);
+        let mut bytes = carried(vec![(Standing::Done, placed(1))]).encode().unwrap();
+        // How often it comes, past no mark, the count of rows and the tag.
+        let (times, most) = (6..10, 1_u32 << 20);
         bytes[times.clone()].copy_from_slice(&most.to_le_bytes());
         assert_eq!(
-            Carried::decode(&bytes).map(|rows| rows.0.len()),
+            Carried::decode(&bytes).map(|told| told.rows.len()),
             Ok(1 << 20)
         );
         bytes[times].copy_from_slice(&(most + 1).to_le_bytes());

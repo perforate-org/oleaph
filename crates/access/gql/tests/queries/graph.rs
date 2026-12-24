@@ -12,9 +12,9 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec::Way;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, Fault, Fragment, Graph,
-    Listing, Mark, Name, Named, Numbered, Page, Paged, Parsed, Parted, Phase, Query, RecordOf,
-    Seen, Sharing, Stretch, Unfit, Value,
+    Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, End, Fault, Fragment,
+    Graph, Listing, Mark, Name, Named, Numbered, Page, Paged, Parsed, Parted, Phase, Query,
+    RecordOf, Seen, Sharing, Stretch, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -266,13 +266,30 @@ impl Held {
 
     /// This graph with an index of the edges of `label`, or else of the
     /// vertices, by `property`.
-    pub(crate) fn indexed(mut self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
-        let named = format!("{label}_{property}").parse().unwrap();
-        let [label, property] = [label, property].map(|name| name.parse().unwrap());
-        let edges = self.catalog.edge_label(&label).map(Carriers::Edges);
-        let nodes = || self.catalog.node_label(&label).map(Carriers::Nodes);
+    pub(crate) fn indexed(self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
+        let called = name(label);
+        let edges = self.catalog.edge_label(&called).map(Carriers::Edges);
+        let nodes = || self.catalog.node_label(&called).map(Carriers::Nodes);
         let of = edges.or_else(nodes).unwrap();
-        let of = (of, self.catalog.property(&property).unwrap());
+        self.indexing(&format!("{label}_{property}"), of, property, sharing)
+    }
+
+    /// This graph with an index of the edges of `label` by `property`, of each
+    /// vertex that is this `end` of them.
+    pub(crate) fn indexed_at(self, end: End, [label, property]: [&str; 2]) -> Self {
+        let edges = self.catalog.edge_label(&name(label)).unwrap();
+        let called = format!("{label}_{property}_{end:?}");
+        self.indexing(
+            &called,
+            Carriers::EdgesAt(end, edges),
+            property,
+            Sharing::Many,
+        )
+    }
+
+    fn indexing(mut self, called: &str, of: Carriers, property: &str, sharing: Sharing) -> Self {
+        let named = called.parse().unwrap();
+        let of = (of, self.catalog.property(&name(property)).unwrap());
         (self.catalog, _) = self.catalog.index(&named, of, sharing).unwrap();
         self.entries = self.wanted_entries();
         self
@@ -335,7 +352,7 @@ impl Held {
         let mut entries = Vec::new();
         let indexes = self.catalog.indexes().iter();
         let labels = indexes.filter_map(|(_, index)| match index.carriers() {
-            Carriers::Edges(label) => Some(label),
+            Carriers::Edges(label) | Carriers::EdgesAt(_, label) => Some(label),
             Carriers::Nodes(_) => None,
         });
         for label in labels {
@@ -505,7 +522,9 @@ impl Graph for Held {
     }
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
-        let _before = self.looks.fetch_add(pages.len(), Ordering::Relaxed);
+        // One that wants no entry asks for the mark alone.
+        let looks = pages.iter().filter(|page| page.most > 0).count();
+        let _before = self.looks.fetch_add(looks, Ordering::Relaxed);
         let found = pages.iter().map(|page| {
             let Stretch { start, end, .. } = page.stretch.clone();
             let held = self.entries.range(start..end);

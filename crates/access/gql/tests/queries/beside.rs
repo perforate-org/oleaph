@@ -1,0 +1,281 @@
+//! Edges that an index tells of beside their vertices.
+
+use std::collections::BTreeMap;
+
+use oleaph_gql::{Answer, End, Mark, Named, Value};
+use proptest::collection::vec;
+use proptest::prelude::*;
+
+use crate::graph::{Failed, Held, Node, name};
+
+/// A way to ask a graph a query.
+type Ask = fn(&Held, &str, &BTreeMap<String, Value>) -> Result<Answer, Failed>;
+
+const ASKS: [Ask; 2] = [Held::gql, Held::spread];
+
+/// What an edge keeps.
+#[derive(Debug, Clone, Copy)]
+enum Kept {
+    Nothing,
+    /// A property that no index is of.
+    Another,
+    /// Nothing any more.
+    Once,
+    At(i64),
+    /// This and a half.
+    AtHalf(i64),
+}
+
+/// The edges of these from one node to another, by their numbers.
+fn graph(nodes: usize, edges: &[(usize, usize, Kept)]) -> Held {
+    let names = [
+        Named::NodeLabel(name("P")),
+        Named::EdgeLabel(name("R")),
+        Named::Property(name("n")),
+        Named::Property(name("at")),
+        Named::Property(name("x")),
+    ];
+    let nodes: Vec<_> = (0_i64..)
+        .take(nodes)
+        .map(|number| Node {
+            labels: vec!["P"],
+            properties: BTreeMap::from([("n", Value::Int64(number))]),
+        })
+        .collect();
+    let mut held = Held::new(&names, &nodes, &[]);
+    for (from, to, kept) in edges {
+        let keeps = match kept {
+            Kept::Nothing => String::new(),
+            Kept::Another => "{x: 1}".to_owned(),
+            Kept::Once => "{at: 1}".to_owned(),
+            Kept::At(at) => format!("{{at: {at}, x: 2}}"),
+            Kept::AtHalf(at) => format!("{{at: {at}.5e0}}"),
+        };
+        let ends = format!("MATCH (a:P {{n: {from}}}), (b:P {{n: {to}}})");
+        let _made = held
+            .edit(
+                &format!("{ends} INSERT (a)-[:R {keeps}]->(b)"),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+    }
+    held
+}
+
+/// `held`, with an index of the edges at either end, which are kept by the
+/// edits that take the properties away from those that had one [`Kept::Once`].
+fn indexed(held: Held, edges: &[(usize, usize, Kept)]) -> Held {
+    let held = held.indexed_at(End::From, ["R", "at"]);
+    let mut held = held.indexed_at(End::To, ["R", "at"]).ready();
+    unset(&mut held, edges);
+    assert!(held.is_indexed_right(), "after {edges:?}");
+    held
+}
+
+fn unset(held: &mut Held, edges: &[(usize, usize, Kept)]) {
+    for (from, to, kept) in edges {
+        if matches!(kept, Kept::Once) {
+            let text = format!(
+                "MATCH (a:P {{n: {from}}})-[e:R]->(b:P {{n: {to}}}) \
+                 WHERE e.at = 1 AND e.x IS NULL REMOVE e.at"
+            );
+            let _changed = held.edit(&text, &BTreeMap::new()).unwrap();
+        }
+    }
+}
+
+fn node(held: &Held, at: usize) -> BTreeMap<String, Value> {
+    let id = held.nodes()[at].to_bits();
+    [("id".to_owned(), Value::Uint64(id))].into()
+}
+
+/// Node 0 with an edge to each other, the later the higher its number, of
+/// `many`; and one without a value.
+fn star(many: i64) -> Held {
+    let last = usize::try_from(many).unwrap() + 1;
+    let at = (1..=many).zip(1_usize..);
+    let edges: Vec<_> = at
+        .map(|(at, to)| (0, to, Kept::At(at)))
+        .chain([(0, last, Kept::Nothing)])
+        .collect();
+    indexed(graph(last + 1, &edges), &edges)
+}
+
+/// Queries of [`star`] from the node of `$id`, the numbers they find, and how
+/// many pages of an index and how often edges of a node are looked at.
+const ANSWERS: &[(&str, &[i64], [usize; 2])] = &[
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id AND e.at = 7 RETURN b.n",
+        &[7],
+        [1, 0],
+    ),
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id AND e.at > 38 RETURN b.n ORDER BY b.n",
+        &[39, 40],
+        [1, 0],
+    ),
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id AND e.at = NULL RETURN b.n",
+        &[],
+        [0, 0],
+    ),
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id RETURN b.n ORDER BY e.at LIMIT 3",
+        &[1, 2, 3],
+        [1, 0],
+    ),
+    // It has all of the others first.
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id \
+         RETURN b.n ORDER BY e.at DESC NULLS LAST LIMIT 2",
+        &[40, 39],
+        [1, 0],
+    ),
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id \
+         RETURN b.n ORDER BY e.at DESC NULLS LAST OFFSET 1 LIMIT 2",
+        &[39, 38],
+        [1, 0],
+    ),
+    // Those without a value are read of the node itself.
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id \
+         RETURN b.n ORDER BY e.at DESC NULLS FIRST LIMIT 2",
+        &[41, 40],
+        [2, 1],
+    ),
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id AND e.at <= 9 \
+         RETURN b.n ORDER BY e.at DESC LIMIT 2",
+        &[9, 8],
+        [1, 0],
+    ),
+    // Pages of 2, 4 and 8.
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id AND b.n < 32 \
+         RETURN b.n ORDER BY e.at DESC NULLS LAST LIMIT 2",
+        &[31, 30],
+        [3, 0],
+    ),
+    // All before it, in both orders.
+    (
+        "MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id RETURN b.n ORDER BY b.n LIMIT 1",
+        &[1],
+        [0, 2],
+    ),
+];
+
+#[test]
+fn a_few_edges_of_a_node_are_read_and_no_others() {
+    let held = star(40);
+    for ask in ASKS {
+        for (text, wanted, looks) in ANSWERS {
+            let counted = || [held.looks(), held.sides()];
+            let before = counted();
+            let answer = ask(&held, text, &node(&held, 0)).unwrap();
+            let after = counted();
+            let numbers = answer.rows().iter().map(|row| row[0].as_i128().unwrap());
+            let wanted: Vec<_> = wanted.iter().copied().map(i128::from).collect();
+            assert_eq!(numbers.collect::<Vec<_>>(), wanted, "{text}");
+            let looked = [after[0] - before[0], after[1] - before[1]];
+            assert_eq!(looked, *looks, "{text}");
+        }
+    }
+}
+
+#[test]
+fn the_first_few_of_a_node_take_a_trip_to_it_and_one_to_what_they_lead_to() {
+    for (text, trips) in [
+        // What they lead to is read of the few that are left, or else in the
+        // two shards at once.
+        (
+            "RETURN b.n, e.at ORDER BY e.at DESC NULLS LAST LIMIT 3",
+            [1, 3],
+        ),
+        (
+            "AND b.n < 90 RETURN e.at ORDER BY e.at DESC NULLS LAST LIMIT 3",
+            [3, 0],
+        ),
+    ] {
+        let held = star(40);
+        let before = held.fetched();
+        let text = format!("MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id {text}");
+        let answer = held.spread(&text, &node(&held, 0)).unwrap();
+        assert_eq!(answer.rows().len(), 3);
+        assert_eq!([held.trips(), held.fetched() - before], trips, "{text}");
+    }
+}
+
+/// What rows are put in order by, and those that conditions keep.
+const ORDERS: [&str; 6] = [
+    "e.at, b.n, a.n",
+    "e.at DESC, b.n, a.n",
+    "e.at NULLS FIRST, b.n, a.n",
+    "e.at DESC NULLS LAST, b.n, a.n",
+    "at DESC, b.n, a.n",
+    "b.n, e.at, a.n",
+];
+const CONDITIONS: [&str; 7] = [
+    "e.at IS NULL",
+    "TRUE",
+    "e.at >= 1",
+    "e.at < 2 AND b.n <> 1",
+    "e.at = 1",
+    "e.x IS NULL",
+    "b.n > 2",
+];
+const PATTERNS: [&str; 5] = [
+    "(a)-[e:R]->(b)",
+    "(b)<-[e:R]-(a)",
+    "(b)-[e:R]->(a)",
+    "(a)-[e:R]-(b)",
+    "(a)-[:R]->(c)-[e:R]->(b)",
+];
+
+fn edges() -> impl Strategy<Value = Vec<(usize, usize, Kept)>> {
+    let kept = prop_oneof![
+        Just(Kept::Nothing),
+        Just(Kept::Another),
+        Just(Kept::Once),
+        (0_i64..4).prop_map(Kept::At),
+        (0_i64..4).prop_map(Kept::At),
+        (0_i64..4).prop_map(Kept::AtHalf),
+    ];
+    vec((0_usize..2, 0_usize..6, kept), 0..12)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { max_shrink_time: 10_000, ..ProptestConfig::default() })]
+    #[test]
+    fn an_index_beside_the_nodes_changes_no_answer(
+        edges in edges(),
+        order in prop::sample::select(ORDERS.to_vec()),
+        condition in prop::sample::select(CONDITIONS.to_vec()),
+        pattern in prop::sample::select(PATTERNS.to_vec()),
+        (first, most) in (0_usize..3, 1_usize..5),
+        is_known in any::<bool>(),
+    ) {
+        let mut plain = graph(6, &edges);
+        unset(&mut plain, &edges);
+        let held = indexed(graph(6, &edges), &edges);
+        let of = if is_known { "ELEMENT_ID(a) = $id AND " } else { "" };
+        let text = format!(
+            "MATCH {pattern} WHERE {of}{condition} \
+             RETURN a.n, b.n, e.at AS at, e.x ORDER BY {order} OFFSET {first} LIMIT {most}"
+        );
+        // Those alike in all that the order goes by may come in any.
+        let told = |answer: &Answer| -> Vec<_> {
+            answer.rows().iter().map(|row| format!("{:?}", &row[..3])).collect()
+        };
+        let wanted = told(&plain.gql(&text, &node(&plain, 0)).unwrap());
+        for ask in ASKS {
+            let answer = ask(&held, &text, &node(&held, 0)).unwrap();
+            prop_assert_eq!(&told(&answer), &wanted, "{}", &text);
+        }
+        let held = held.marked(Mark::default());
+        for ask in ASKS {
+            let answer = ask(&held, &text, &node(&held, 0)).unwrap();
+            prop_assert_eq!(&told(&answer), &wanted, "unmarked: {}", &text);
+        }
+    }
+}

@@ -221,7 +221,9 @@ impl<G: Parted> Trip<'_, G> {
             sorted.wanting = wanting.split_off(at_once.get().min(wanting.len()));
             if !wanting.is_empty() {
                 at_once = at_once.saturating_add(at_once.get());
-                sorted.add(self.carry(wanting).await?);
+                let carried = self.carry(wanting).await?;
+                run.known().meet(carried.indexes());
+                sorted.add(carried);
             }
             done.add(sorted.done)?;
             ahead = sorted.left;

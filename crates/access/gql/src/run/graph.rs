@@ -5,10 +5,10 @@ use std::future::Future;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::Way;
-use oleaph_data::{Beside, NodeId, edge_record_key};
+use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
-use crate::catalog::index::entry::Stretch;
+use crate::catalog::index::entry::{Stretch, node_of};
 use crate::catalog::mark::Mark;
 
 /// The place of a record, which keeps the properties of a vertex or an edge:
@@ -48,8 +48,7 @@ impl RecordOf {
     /// The key that keeps it.
     #[must_use]
     pub fn key(&self) -> Vec<u8> {
-        let [_, _, high, low, number @ ..] = self.beside.to_bits().to_be_bytes();
-        let node = NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number));
+        let node = node_of(self.beside);
         self.edge.map_or_else(
             || Beside::records().key(node),
             |edge| edge_record_key(node, edge),

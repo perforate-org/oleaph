@@ -525,17 +525,19 @@ fn linked(indexes: &Indexes, edge: Edge, record: &Record) -> Result<Option<Linke
     let Some(label) = label else {
         return Ok(None);
     };
-    let seen = Seen::Edge(edge.label(), record);
+    // One without properties has no number to be told by.
+    let seen = (!record.is_empty()).then(|| Seen::Edge(edge.label(), record));
     Ok(Some(Linked {
         ends: Ends::new(ends.from(), label, ends.to()),
-        gained: indexes.upkeep(None, Some(seen))?.gained,
+        gained: indexes.upkeep(None, seen)?.gained,
         record: record.clone(),
     }))
 }
 
 /// `edge`, which kept `record` if it had properties, taken away.
 fn unlinked(indexes: &Indexes, edge: Edge, record: Option<&Record>) -> Result<Unlinked, Unordered> {
-    let seen = record.map(|record| Seen::Edge(edge.label(), record));
+    let kept = edge.number().and(record);
+    let seen = kept.map(|kept| Seen::Edge(edge.label(), kept));
     Ok(Unlinked {
         ends: edge.ends(),
         number: edge.number(),

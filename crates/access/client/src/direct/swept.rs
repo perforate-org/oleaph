@@ -146,8 +146,8 @@ impl Sweeping {
     pub(super) fn looks(&self) -> Vec<Look> {
         let beside = self.unread.len();
         let looks = self.unread.iter().map(|unread| {
-            let sweep = Sweep::new(unread.span.clone(), beside);
-            Look::Sweep(sweep.first(unread.way, unread.most))
+            let first = (unread.way, unread.most);
+            Look::Sweep(Sweep::new(unread.span.clone(), first, beside))
         });
         looks.collect()
     }

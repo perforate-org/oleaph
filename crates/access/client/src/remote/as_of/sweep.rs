@@ -23,28 +23,18 @@ impl Sweep {
     /// comes to more.
     const MOST: u32 = 1 << 18;
 
-    /// That of `span`, one of `beside` that are asked for together, from its
-    /// start on.
+    /// That of the first entries of `span`, one of `beside` that are asked
+    /// for together: from its end on if it goes down, and so many at most, but
+    /// one at least. One shard is to hold all of a span that is read from its
+    /// end.
     #[must_use]
-    pub fn new(span: Span, beside: usize) -> Self {
+    pub fn new(span: Span, (way, count): (Way, u32), beside: usize) -> Self {
         let beside = u32::try_from(beside).unwrap_or(u32::MAX).max(1);
         Self {
             span,
-            way: Way::Up,
-            most: Self::MOST.checked_div(beside).unwrap_or(1).max(1),
-            count: u32::MAX,
-        }
-    }
-
-    /// It from the other end on if `way` is down, and `count` entries at
-    /// most, but one at least. One shard is to hold all of a span that is
-    /// read from its end.
-    #[must_use]
-    pub fn first(self, way: Way, count: u32) -> Self {
-        Self {
             way,
+            most: Self::MOST.checked_div(beside).unwrap_or(1).max(1),
             count: count.max(1),
-            ..self
         }
     }
 
@@ -193,6 +183,9 @@ mod tests {
 
     use super::{Sweep, Swept};
 
+    /// All of a span, from its start on.
+    const ALL: (Way, u32) = (Way::Up, u32::MAX);
+
     fn span(start: &str, end: &str) -> Span {
         Span::new(start, End::Before(end.as_bytes().to_vec())).unwrap()
     }
@@ -210,7 +203,7 @@ mod tests {
     #[test]
     fn a_sweep_ends_with_its_bytes_its_shard_or_its_span() {
         let all = span("a", "z");
-        let whole = Sweep::new(all.clone(), 1);
+        let whole = Sweep::new(all.clone(), ALL, 1);
         let entries = vec![entry("b"), entry("c"), entry("d")];
         let done = swept(&whole, None);
         assert_eq!(done, Swept::new(entries.clone(), None));
@@ -233,15 +226,15 @@ mod tests {
                 Some(span("c\0", "z"))
             ))
         );
-        assert_eq!(Sweep::new(rest.clone(), usize::MAX).most, 1);
-        assert_eq!(Sweep::new(rest.clone(), 4).most, Sweep::MOST >> 2);
-        assert_eq!(Sweep::new(rest, 0).most, Sweep::MOST);
+        assert_eq!(Sweep::new(rest.clone(), ALL, usize::MAX).most, 1);
+        assert_eq!(Sweep::new(rest.clone(), ALL, 4).most, Sweep::MOST >> 2);
+        assert_eq!(Sweep::new(rest, ALL, 0).most, Sweep::MOST);
     }
 
     #[test]
     fn a_sweep_back_leaves_what_is_before_the_last_that_it_read() {
         let all = span("a", "z");
-        let sweep = |count| Sweep::new(all.clone(), 1).first(Way::Down, count);
+        let sweep = |count| Sweep::new(all.clone(), (Way::Down, count), 1);
         let entries = ["d", "c", "b"].map(entry);
         let swept = |count| {
             let entries = entries.clone().map(Ok::<_, Infallible>);

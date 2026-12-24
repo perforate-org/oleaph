@@ -22,6 +22,10 @@
 /// such an edge as well. One that is added or taken away is one that has
 /// nothing before or after.
 ///
+/// So is an index of the edges of each vertex by themselves, whose entries do
+/// lie beside the vertex. The mark that a query reads for it is that of the
+/// partition whose entries it reads, which is one as good as any.
+///
 /// The spec is about one index, over the values of vertices; the catalog
 /// changes for others too, which makes it newer and is no reason to trust
 /// this one less. The code is `crates/access/gql/src/catalog/index.rs`
