@@ -1,7 +1,7 @@
 //! Commands applied in lanes against the same applied one after another.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
@@ -18,7 +18,7 @@ use crate::outcome::Outcome;
 use crate::span::NamespaceId;
 use crate::state::medium::{Fielded, Gathers as _, Housing as _, Lanes, Memory};
 use crate::state::{KvState, KvStateOn, Noted, Notes, Versions};
-use crate::version::Version;
+use crate::version::{HistoryLimit, Version};
 
 /// How many keys there are, one byte each.
 const KEYS: u8 = 200;
@@ -293,6 +293,26 @@ fn few_commands_take_no_lane() {
     let applied = state.apply_apart(Deadline::new(0), commands, hands, &mut told);
     assert_eq!(applied.unwrap().len(), 31);
     assert_eq!((told.own, told.others), (31, Vec::new()));
+}
+
+/// How far back a state with a [limit](HistoryLimit) reads goes by what the
+/// commands before wrote over: it comes to the same in several threads.
+#[test]
+fn a_state_with_a_limit_forgets_the_same() {
+    let limit = HistoryLimit::new(NonZeroU64::new(100).unwrap());
+    let mut serial = KvState::new(retention(4096)).limited(limit);
+    let mut laned = serial.clone();
+    let hands = NonZeroUsize::new(4).unwrap();
+    let mut version = 0;
+    for _height in 0..3 {
+        let puts = (0..KEYS).map(|key| Draw::Put(vec![(key, Some(key))]));
+        let commands = stamped(puts.collect(), &mut version);
+        let _told = apply_both((&mut serial, &mut laned), Deadline::new(0), commands, hands);
+        assert_eq!(laned, serial);
+        assert_eq!(encoded(&laned), encoded(&serial));
+    }
+    let versions = serial.version().get().checked_sub(serial.horizon().get());
+    assert!(versions.unwrap() < 200, "{versions:?} of 600 are kept");
 }
 
 /// One that reads at a version that only an aborted command could have made

@@ -182,8 +182,13 @@ impl<M: Lanes> KvStateOn<M> {
         if !self.clock.is_settled(moment) || self.writers() != Writers::Anyone {
             return 0;
         }
+        // How far back a command reads and forgets goes by the bytes those
+        // before it wrote over.
+        if self.lookback.limit().is_some() {
+            return 0;
+        }
         let last = commands.last().map_or(self.version, |(last, _)| *last);
-        let oldest = self.retention.horizon(last);
+        let oldest = self.lookback.horizon(last);
         // One readable, or not, whichever versions those before it make.
         let may = |command: &Command| {
             let readable = |at| oldest <= at && at <= self.version;
@@ -271,7 +276,7 @@ impl<M: Lanes> KvStateOn<M> {
             .map(|keys| Self {
                 keys,
                 version: self.version,
-                retention: self.retention,
+                lookback: self.lookback.clone(),
                 clock: self.clock.clone(),
                 locks: self.locks.aside(),
                 procedures: Procedures::EMPTY,

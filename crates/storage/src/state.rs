@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io::{self, Write};
-use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 use std::path::Path;
 
@@ -26,10 +25,10 @@ use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::{Lifetime, Stored, alive};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::{Span, Spans};
-use crate::version::{Retention, Unreadable, Unsettled, Version};
+use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
-use self::chunks::{cut_after, put_record, read_record};
+use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Seen, Stamped};
 pub use self::lanes::Notes;
 use self::locks::Locks;
@@ -118,7 +117,7 @@ pub enum Noted<'key> {
 pub struct KvStateOn<M> {
     keys: M,
     version: Version,
-    retention: Retention,
+    lookback: Lookback,
     clock: Clock,
     locks: Locks,
     procedures: Procedures,
@@ -127,7 +126,7 @@ pub struct KvStateOn<M> {
     /// The version a reader holds readable past the retention, if one
     /// does: see [`KvState::hold`]. It is not part of the state, and is
     /// not encoded.
-    held: Option<Version>,
+    held: Option<HeldAt>,
     /// The keys whose versions the horizon is due to change: see
     /// [`Due`]. It follows from the keys, and is not encoded.
     due: Due,
@@ -148,7 +147,7 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
     fn eq(&self, other: &Self) -> bool {
         self.keys == other.keys
             && self.version == other.version
-            && self.retention == other.retention
+            && self.lookback == other.lookback
             && self.clock == other.clock
             && self.locks == other.locks
             && self.transit == other.transit
@@ -220,7 +219,7 @@ impl KvStateOn<AnyMedium> {
         Some(Self {
             keys: self.keys.share()?,
             version: self.version,
-            retention: self.retention,
+            lookback: self.lookback.clone(),
             clock: self.clock.clone(),
             locks: self.locks.clone(),
             procedures: self.procedures.clone(),
@@ -254,7 +253,7 @@ impl<M: Keys> KvStateOn<M> {
         Self {
             keys,
             version: Version::ZERO,
-            retention,
+            lookback: Lookback::new(retention),
             clock: Clock::new(),
             locks: Locks::EMPTY,
             procedures: Procedures::EMPTY,
@@ -270,7 +269,7 @@ impl<M: Keys> KvStateOn<M> {
         KvStateOn {
             keys: N::from(self.keys),
             version: self.version,
-            retention: self.retention,
+            lookback: self.lookback,
             clock: self.clock,
             locks: self.locks,
             procedures: self.procedures,
@@ -302,7 +301,7 @@ impl<M: Keys> KvStateOn<M> {
         Ok(KvStateOn {
             keys,
             version: self.version,
-            retention: self.retention,
+            lookback: self.lookback.clone(),
             clock: self.clock.clone(),
             locks: self.locks.clone(),
             procedures: self.procedures.clone(),
@@ -310,6 +309,17 @@ impl<M: Keys> KvStateOn<M> {
             held: None,
             due: Due::Unknown,
         })
+    }
+
+    /// The same state, keeping at most about `limit` bytes of values written
+    /// over for reads at older versions, from the next write on. A state
+    /// starts without a limit.
+    #[must_use]
+    pub fn limited(self, limit: HistoryLimit) -> Self {
+        Self {
+            lookback: self.lookback.within(limit),
+            ..self
+        }
     }
 
     /// Applies `command` at `version`, which must be above
@@ -417,13 +427,19 @@ impl<M: Keys> KvStateOn<M> {
         self.due.forget(keys, forgetting, &mut noted)
     }
 
-    /// Where writes forget: behind the retention's horizon, or the held
-    /// version's when that is older.
+    /// What writes forget: what no read at a readable version sees, or none
+    /// more than when a version was held.
     fn forgetting(&self) -> Forgetting {
-        let horizon = self.horizon();
-        let held = self.held.map(|held| self.retention.horizon(held));
-        let horizon = held.map_or(horizon, |held| horizon.min(held));
-        Forgetting::new(horizon, self.retention.get())
+        self.held.map_or_else(
+            || {
+                Forgetting::new(
+                    self.horizon(),
+                    self.retention().get(),
+                    self.lookback.floor(),
+                )
+            },
+            HeldAt::forgetting,
+        )
     }
 
     /// Applies `command` at the version and moment of `stamp` as
@@ -786,6 +802,7 @@ impl<M: Keys> KvStateOn<M> {
         let _marked = self.clock.mark(version, forgetting.horizon(), |marked| {
             noted(Noted::Moment(marked));
         });
+        let mut superseded = 0_u64;
         for op in writes.into_ops() {
             let Some((key, value)) = self.written(op)? else {
                 continue;
@@ -794,6 +811,8 @@ impl<M: Keys> KvStateOn<M> {
             self.keys.write(&key, version, |history| {
                 let before = history.due();
                 let held = history.at(history.newest());
+                let over = held.map_or(0, <[u8]>::len);
+                superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, value.as_deref());
                 history.write(version, value.map(Vec::into_boxed_slice));
                 forgetting.forget(history);
@@ -801,6 +820,7 @@ impl<M: Keys> KvStateOn<M> {
                 noted(Noted::Key(&key, Some(history)));
             })?;
         }
+        self.lookback.count(version, superseded);
         Ok(Outcome::Committed(version))
     }
 
@@ -889,7 +909,7 @@ impl<M: Keys> KvStateOn<M> {
         Ok(Self {
             keys,
             version: self.version,
-            retention: self.retention,
+            lookback: self.lookback.clone(),
             clock: self.clock.clone(),
             locks: self.locks.split_off(at),
             procedures: self.procedures.split_off(at, moved),
@@ -903,8 +923,9 @@ impl<M: Keys> KvStateOn<M> {
     /// they are, to be cut a chunk at a time by [`KvState::next_chunk`] while
     /// writes go on: they forget nothing a read at the held version sees
     /// until the last chunk is cut, the state splits or it is held again.
-    pub const fn hold(&mut self) -> Held {
-        self.held = Some(self.version);
+    pub fn hold(&mut self) -> Held {
+        self.held = None;
+        self.held = Some(HeldAt::new(self.version, self.forgetting()));
         Held::at(self.version)
     }
 
@@ -922,21 +943,23 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        let Some(after) = held.after() else {
+        if held.is_cut() {
             return Ok(None);
-        };
-        let at = held.version();
-        let is_held = self.held == Some(at);
-        if self.version != at && !is_held {
+        }
+        let is_held = self.holds(held.version());
+        if self.version != held.version() && !is_held {
             return Err(Uncut::Moved);
         }
-        let next = cut_after(&self.keys, cut, (at, self.version), after)?;
-        let (chunk, last) = next.unzip();
-        if last.is_none() && is_held {
+        let chunk = held.cut_next(&self.keys, cut, self.version)?;
+        if chunk.is_none() && is_held {
             self.held = None;
         }
-        held.pass(last);
         Ok(chunk)
+    }
+
+    /// Whether a reader holds version `at`.
+    fn holds(&self, at: Version) -> bool {
+        self.held.is_some_and(|held| held.is_at(at))
     }
 
     /// Whether a transaction across shards is prepared here and not decided
@@ -1205,13 +1228,13 @@ impl<M: Keys> KvStateOn<M> {
     /// How many versions stay readable.
     #[must_use]
     pub const fn retention(&self) -> Retention {
-        self.retention
+        self.lookback.retention()
     }
 
     /// The oldest version that still reads as it was.
     #[must_use]
-    pub const fn horizon(&self) -> Version {
-        self.retention.horizon(self.version)
+    pub fn horizon(&self) -> Version {
+        self.lookback.horizon(self.version)
     }
 
     fn readable(&self, at: Version) -> Result<(), Unreadable> {
@@ -1219,7 +1242,7 @@ impl<M: Keys> KvStateOn<M> {
         if at < floor {
             return Err(Unreadable::Forgotten { at, horizon: floor });
         }
-        self.retention.readable(self.version, at)
+        self.lookback.readable(self.version, at)
     }
 
     /// The state as it was at version `at`, at the moment the version
@@ -1504,7 +1527,7 @@ impl<M: Keys> KvStateOn<M> {
     /// Writes the state as
     ///
     /// ```text
-    /// retention u64 | version u64 | clock | keys u64
+    /// version u64 | lookback | clock | keys u64
     /// (key | versions u32 | (version u64 | tag u8 | value?)*)*
     /// locks | procedures | transit
     /// ```
@@ -1513,7 +1536,9 @@ impl<M: Keys> KvStateOn<M> {
     /// length prefixed value as the state stores it, with its lifetime,
     /// tag 0 marks a removal. The clock is the moment the last command
     /// applied at, `u64`, then the marked versions and their moments,
-    /// `count u32 | (version u64 | moment u64)*`. The locks are the
+    /// `count u32 | (version u64 | moment u64)*`. The lookback is
+    /// the retention, the [`HistoryLimit`], the oldest version it lets read
+    /// and the runs of versions counted, with their bytes. The locks are the
     /// prepared transactions and the decisions, the procedures the bodies
     /// of the Wasm components its calls ran, and the transit the keys it
     /// keeps but does not hold.
@@ -1523,8 +1548,8 @@ impl<M: Keys> KvStateOn<M> {
     /// When `out` fails, the medium fails, or a key or value is too long
     /// for its prefix.
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.version.get().to_le_bytes())?;
+        self.lookback.encode(out)?;
         self.clock.encode(out)?;
         out.write_all(&self.keys.count().to_le_bytes())?;
         for record in self.all_versions() {
@@ -1549,12 +1574,13 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium<Error = Infallible> + Default,
     {
-        let retention = NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let version = Version::new(reader.read()?);
+        let lookback = Lookback::decode(reader, version)?;
         let clock = Clock::decode(reader, version)?;
         let count = reader.read::<u64>()?;
-        let mut state = Self::new(Retention::new(retention));
+        let mut state = Self::new(lookback.retention());
         state.version = version;
+        state.lookback = lookback;
         state.clock = clock;
         let mut last = None;
         for _ in 0..count {
@@ -1606,15 +1632,16 @@ impl<M: Keys> KvStateOn<M> {
         cut_after(&self.keys, cut, (self.version, self.version), after)
     }
 
-    /// Writes all of the state but its keys: `retention u64 | version u64
-    /// | clock | locks | procedures | transit`, as [`KvState::encode`] writes them.
+    /// Writes all of the state but its keys: `version u64 | lookback |
+    /// clock | locks | procedures | transit`, as [`KvState::encode`] writes
+    /// them.
     ///
     /// # Errors
     ///
     /// When `out` fails or a lock is too long for its prefix.
     pub fn encode_head(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.version.get().to_le_bytes())?;
+        self.lookback.encode(out)?;
         self.clock.encode(out)?;
         self.locks.encode(out)?;
         self.procedures.encode(out)?;
@@ -1629,15 +1656,15 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// When the head does not decode.
     pub fn reopen(head: &mut Reader<'_>, keys: M) -> Result<Self, DecodeError> {
-        let (retention, version, clock, locks, procedures, transit) = read_head(head)?;
+        let version = Version::new(head.read()?);
         Ok(Self {
             keys,
             version,
-            retention,
-            clock,
-            locks,
-            procedures,
-            transit,
+            lookback: Lookback::decode(head, version)?,
+            clock: Clock::decode(head, version)?,
+            locks: Locks::decode(head, version)?,
+            procedures: Procedures::decode(head)?,
+            transit: Transit::decode(head, version)?,
             held: None,
             due: Due::Unknown,
         })
@@ -1656,7 +1683,7 @@ impl<M: Keys> KvStateOn<M> {
     {
         self.keys.refill(state.keys, state.version)?;
         self.version = state.version;
-        self.retention = state.retention;
+        self.lookback = state.lookback;
         self.clock = state.clock;
         self.locks = state.locks;
         self.procedures = state.procedures;
@@ -1813,28 +1840,6 @@ impl<M: Keys> KvStateOn<M> {
         *last = Some(key);
         Ok(Ok(()))
     }
-}
-
-/// Reads a head [`KvState::encode_head`] wrote: the retention, the
-/// version, the clock and the locks.
-/// What [`KvState::encode_head`] writes.
-type Head = (Retention, Version, Clock, Locks, Procedures, Transit);
-
-fn read_head(head: &mut Reader<'_>) -> Result<Head, DecodeError> {
-    let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
-    let version = Version::new(head.read()?);
-    let clock = Clock::decode(head, version)?;
-    let locks = Locks::decode(head, version)?;
-    let procedures = Procedures::decode(head)?;
-    let transit = Transit::decode(head, version)?;
-    Ok((
-        Retention::new(retention),
-        version,
-        clock,
-        locks,
-        procedures,
-        transit,
-    ))
 }
 
 /// The keys [`KvStateOn::expired`] found expired, and the key to look on
