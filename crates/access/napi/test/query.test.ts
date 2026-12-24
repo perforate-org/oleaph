@@ -104,7 +104,7 @@ test("a table refuses what it does not hold", async () => {
   await assert.rejects(db.sql(add, [1, "Bob"]), failing("already-exists"));
   await assert.rejects(db.sql(add, [2, null]), failing("constraint-violation"));
   await assert.rejects(db.sql(add, ["two", "Bob"]), failing("type-mismatch"));
-  assert.deepEqual((await db.sql("SELECT * FROM owners")).rows, [{ id: 1n, name: "Ann" }]);
+  assert.deepEqual((await db.sql("SELECT * FROM owners")).rows, [{ id: 1, name: "Ann" }]);
 });
 
 for (const kind of ["default", "ledger"]) {
