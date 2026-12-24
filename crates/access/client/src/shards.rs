@@ -190,10 +190,6 @@ impl<S: Shards + Send> Shards for Arc<S> {
         S::located(self, namespace, key)
     }
 
-    fn parts(&self, namespace: NamespaceId, span: &Span) -> Vec<(Span, ShardId)> {
-        S::parts(self, namespace, span)
-    }
-
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
         S::assurance(self, namespace)
     }
