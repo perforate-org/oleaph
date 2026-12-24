@@ -30,7 +30,7 @@ use self::handlers::Handlers;
 pub use self::handlers::{Due, Handler};
 pub use self::letters::Letter;
 use self::letters::Letters;
-pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, replied};
+pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub use self::posts::Posted;
 use self::posts::Posts;
 pub(crate) use self::sitting::Sitting;
@@ -127,7 +127,7 @@ impl Apps {
         &self,
         (here, _, kv): (&Shard, &Terms, &FieldedState),
         shown: Shown,
-    ) -> Result<Brought, Disallowed> {
+    ) -> Result<Brought, Unbrought> {
         let brought = self.letters.read(shown, (here, kv))?;
         // The handler of one it holds runs across shards.
         let due = match &brought {

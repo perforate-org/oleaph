@@ -1391,6 +1391,8 @@ fn members_prove_what_their_apps_send_away_and_hand_them_the_replies() {
     assert_eq!(replica.sent([unknown].into()), None, "nobody sent it");
     let (vouched_for, sent) = replica.sent([letter.id(), unknown].into()).unwrap();
     assert_eq!(vouched_for, [letter.id()].into(), "of those it shows");
+    let astray = poll_once(replica.carry(sent.clone())).unwrap_err();
+    assert!(matches!(astray, Error::Misrouted { .. }), "{astray:?}");
 
     let there = ShardState::new(side(HALF, 2), KvState::default());
     let sender = Setting::Peer(ShardId::new(1), vouchers());

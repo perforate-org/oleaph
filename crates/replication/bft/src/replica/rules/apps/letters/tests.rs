@@ -6,7 +6,7 @@ use oleaph_storage::{
     NamespaceId, OutcallId, Outcome, Passage, Prepare, Primary, Span, Unhanded, Version, Way,
 };
 
-use super::{Carried, Incoming, Letter, Letters};
+use super::{Carried, Incoming, Letter, Letters, Unbrought};
 use crate::committee::Conveyance;
 use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Order;
@@ -102,8 +102,8 @@ fn carry(ledger: &mut Ledger, carried: &Carried) -> Settled {
     assert_eq!(Carried::decode(&bytes).as_ref(), Ok(carried));
     let foretold = ledger.takes(&bytes);
     let settled = apply(ledger, Order::Carry(bytes).encode());
-    if let Err(disallowed) = foretold {
-        assert_eq!(settled, Settled::Disallowed(disallowed));
+    if let Err(why) = foretold {
+        assert_eq!(settled, Settled::Disallowed(why.into()));
     }
     assert_eq!(ledger.attested(), ledger.afresh());
     settled
@@ -276,6 +276,8 @@ fn a_message_is_for_the_shard_of_its_keys_alone() {
     let mut here = ledger(1);
     tells(&mut here, 2, "shop 5 x");
     let message = sent(&here, 1, letter(&here).id());
+    let foretold = here.takes(&message.encode().unwrap());
+    assert_eq!(foretold, Err(Unbrought::Astray));
     assert_eq!(refused(&mut here, &message), "it is for another shard");
 }
 

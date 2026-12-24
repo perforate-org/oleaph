@@ -285,6 +285,27 @@ fn run(id: OutcallId) -> u64 {
     at.get().checked_div(RUN).unwrap_or_default()
 }
 
+/// Why something a proof from another shard shows brings a shard nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Unbrought {
+    /// It is a message for keys the shard does not hold: whoever brings it is
+    /// to look for the shard that does.
+    #[error("it is for another shard")]
+    Astray,
+    /// The shard's rules do not allow it.
+    #[error(transparent)]
+    Disallowed(#[from] Disallowed),
+}
+
+impl From<Unbrought> for Disallowed {
+    fn from(why: Unbrought) -> Self {
+        match why {
+            Unbrought::Astray => Self::new(why),
+            Unbrought::Disallowed(disallowed) => disallowed,
+        }
+    }
+}
+
 /// What a proof brought a shard.
 #[derive(Debug)]
 pub(crate) enum Brought {
@@ -379,15 +400,15 @@ impl Letters {
         &self,
         shown: Shown,
         (here, kv): (&Shard, &FieldedState),
-    ) -> Result<Brought, Disallowed> {
+    ) -> Result<Brought, Unbrought> {
         match shown {
             Shown::Message(incoming, call) => {
                 if self.0.contains_key(&incoming.message()) {
                     Ok(Brought::Known)
                 } else if !here.keys().contains(&incoming.home) {
-                    Err(Disallowed::new("it is for another shard"))
+                    Err(Unbrought::Astray)
                 } else if kv.shuts(&incoming.home).is_some() {
-                    Err(Disallowed::new("its keys are changing hands"))
+                    Err(Disallowed::new("its keys are changing hands").into())
                 } else {
                     Ok(Brought::Message(incoming.sent, call))
                 }
@@ -397,7 +418,7 @@ impl Letters {
                 if sent.is_some_and(|delivery| delivery.id() == id) {
                     Ok(Brought::Reply(came))
                 } else {
-                    Err(Disallowed::new("no app awaits the reply"))
+                    Err(Disallowed::new("no app awaits the reply").into())
                 }
             }
         }

@@ -37,7 +37,7 @@ use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
     Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms,
-    Turn, Unlisted, given, moment as clocked, statement,
+    Turn, Unbrought, Unlisted, given, moment as clocked, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -604,12 +604,17 @@ impl<H: Host> Replica<H> {
     ///
     /// # Errors
     ///
-    /// When it proves nothing the shard would take now, before any height
-    /// holds it or once one does, or as [`Replica::offer`].
+    /// [`Error::Misrouted`] when it brings a message for keys the shard does
+    /// not hold; when it proves nothing else the shard would take now, before
+    /// any height holds it or once one does, or as [`Replica::offer`].
     pub async fn carry(&self, carried: Vec<u8>) -> Result<()> {
         let refused = |why: Disallowed| Error::Failed(why.to_string().into());
         // Anyone may bring a proof: what is none goes in no block.
-        self.inner.lock().member.takes(&carried).map_err(refused)?;
+        let takes = self.inner.lock().member.takes(&carried);
+        takes.map_err(|why| match why {
+            Unbrought::Astray => misrouted(self.shard()),
+            Unbrought::Disallowed(why) => refused(why),
+        })?;
         let settled = self.submit(&Order::Carry(carried)).await?;
         if settled == Settled::Carried {
             Ok(())

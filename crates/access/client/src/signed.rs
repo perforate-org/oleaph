@@ -15,7 +15,7 @@ use oleaph_bft::{
     Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
     Order, Settled, SignedBatch, SignedIngress, Time,
 };
-use oleaph_consensus::Replicated as _;
+use oleaph_consensus::{Error, Replicated as _};
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{
@@ -396,7 +396,10 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
         };
         once(replica, &claim, shows).await
     } else if let Call::Deliver(ids, proof) = call {
-        brought(replica, &claim, (ids, proof)).await
+        match brought(replica, &claim, (ids, proof)).await {
+            Ok(brought) => brought,
+            Err(Astray(held)) => return Reply::Misrouted(held),
+        }
     } else {
         replica.certify(&claim)
     };
@@ -416,25 +419,47 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
 /// for no other: one whose handler runs across shards, or that the shard
 /// would not take yet, is not to hold up the rest. When none did, it waits for
 /// the first that does.
+///
+/// # Errors
+///
+/// When the shard holds the keys of none of them, so that whoever brings them
+/// looks for the one that does.
 async fn brought<H: Host>(
     replica: &Replica<H>,
     claim: &Claim,
     (ids, proof): (&BTreeSet<MessageId>, &[u8]),
-) -> Option<Certified> {
+) -> Result<Option<Certified>, Astray> {
     let every = |shown: &Certified| ids.iter().all(|id| shown.claims_taken(*id));
     if let Some(known) = replica.certify(claim).filter(every) {
-        return Some(known);
+        return Ok(Some(known));
     }
     let carried = replica.carry(proof.to_vec()).await;
     let took = replica.took(ids);
     if !took.is_empty() {
         let shows = |shown: &Certified| took.iter().all(|id| shown.claims_taken(*id));
-        once(replica, claim, shows).await
-    } else if carried.is_ok() {
-        let any = |shown: &Certified| ids.iter().any(|id| shown.claims_taken(*id));
-        once(replica, claim, any).await
-    } else {
-        None
+        return Ok(once(replica, claim, shows).await);
+    }
+    match carried {
+        Ok(()) => {
+            let any = |shown: &Certified| ids.iter().any(|id| shown.claims_taken(*id));
+            Ok(once(replica, claim, any).await)
+        }
+        Err(why) => Astray::of(why).map_or(Ok(None), Err),
+    }
+}
+
+/// Messages were brought to this shard, which does not hold their keys.
+#[derive(Debug, PartialEq, Eq)]
+struct Astray(Shard);
+
+impl Astray {
+    /// What a shard that took nothing for `why` tells, if that is why.
+    fn of(why: Error) -> Option<Self> {
+        if let Error::Misrouted { shard } = why {
+            Some(Self(*shard))
+        } else {
+            None
+        }
     }
 }
 
@@ -533,11 +558,21 @@ mod tests {
 
     use std::time::Duration;
 
-    use super::{Signer, patience, settled};
+    use super::{Astray, Error, Signer, patience, settled};
     use crate::remote::{AsOf, Call, Reply, Status};
 
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32])
+    }
+
+    #[test]
+    fn a_message_is_astray_only_where_its_keys_are_not() {
+        let held = Shard::first();
+        let misrouted = Error::Misrouted {
+            shard: Box::new(held.clone()),
+        };
+        assert_eq!(Astray::of(misrouted), Some(Astray(held)));
+        assert_eq!(Astray::of(Error::Failed("no proof".into())), None);
     }
 
     #[test]

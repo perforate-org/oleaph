@@ -56,7 +56,7 @@ use crate::order::{IngressId, Order};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Claim as Shown, Depot, Disallowed, Handler, Haul, Helping, Ledger, Letter, Listed, Lookup,
-    Posted, Proof, Settled, Sitting, Terms, Turn, Unlisted, Written, moment, start,
+    Posted, Proof, Settled, Sitting, Terms, Turn, Unbrought, Unlisted, Written, moment, start,
 };
 use crate::view::{Epoch, Time};
 
@@ -501,7 +501,7 @@ impl Member {
     }
 
     /// Whether the shard would take `carried` now, a proof from another.
-    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
+    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
         self.ledger.takes(carried)
     }
 

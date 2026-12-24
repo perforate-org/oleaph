@@ -33,6 +33,7 @@ use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
     self, Apps, Brought, Handler, Incoming, Letter, Posted, Runs, Shown, Sitting, Spent, Turn,
+    Unbrought,
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::writers::{Admit, Writers};
@@ -665,8 +666,8 @@ impl Ledger {
 
     /// Why a height that held `carried` now would take nothing from it, if
     /// it would not.
-    pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
-        let mut nothing = Disallowed::new("it shows nothing");
+    pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
+        let mut nothing = Disallowed::new("it shows nothing").into();
         for shown in Apps::open(self.standing(), carried)?.into_iter().rev() {
             match self.apps.brought(self.standing(), shown) {
                 Ok(_) => return Ok(()),
@@ -1453,7 +1454,7 @@ impl Ledger {
     fn bring(&mut self, shown: Shown) -> Result<Settled, Fault> {
         let brought = match self.apps.brought(self.standing(), shown) {
             Ok(brought) => brought,
-            Err(disallowed) => return Ok(Settled::Disallowed(disallowed)),
+            Err(why) => return Ok(Settled::Disallowed(why.into())),
         };
         if self.apps.rests() {
             return Ok(Settled::Disallowed(Disallowed::new(
