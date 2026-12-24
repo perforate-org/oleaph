@@ -47,8 +47,16 @@ machine that ran the bot for 12 s. The worker there goes on running, which a kil
 | --- | --- | --- | --- | --- |
 | the other nodes | 210 of 210 | all right | 9 | 5.9 s (4.6–6.5) |
 | the other nodes and Discord | 140 of 140 | all right | 6 | 5.9 s (5.4–6.5) |
-| Discord | 60 of 60 | all right | 3 | none |
+| Discord | 60 of 60 | all right | 3 | none yet, see below |
 
-In 8 of the 15 cuts from the other nodes the machine also led the shard. A worker that only loses
-Discord keeps the lease, so no other takes over, and the messages wait until it is back. Nodes on
-separate machines are not covered.
+In 8 of the 15 cuts from the other nodes the machine also led the shard.
+
+Since then a worker offers its lease when its machine no longer reaches Discord, and only a worker whose
+machine does takes it. With cuts of 20 s from Discord only:
+
+| Cut off from Discord | Handled once | Bot's own counts | Cuts | Takeover, range |
+| --- | --- | --- | --- | --- |
+| the machine that ran the bot | 80 of 80 | all right | 3 | 11.6–12.0 s |
+| all three machines | 80 of 80 | all right | 3 | none, the bot stayed |
+
+Nodes on separate machines are not covered.
