@@ -12,7 +12,7 @@ use std::time::Duration;
 use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{
     Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
-    Order, Settled, SignedBatch, SignedIngress, Time,
+    Onward, Order, Settled, SignedBatch, SignedIngress, Time,
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{Chain, Principal, SigningKey};
@@ -20,7 +20,7 @@ use oleaph_shard::Shard;
 use oleaph_storage::{Abort, Command, Deadline, KvStateOn, Span, Unreadable, Unsettled, Version};
 
 use crate::proved;
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
+use crate::remote::{Call, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -352,18 +352,10 @@ async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u
 }
 
 /// How each epoch after `epoch` succeeded the one before, as `replica`
-/// knows: the first [`MAX_SUCCESSIONS`] of them.
+/// knows, and its word that it sits in the last of them.
 fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
-    let mut bytes = Vec::new();
-    let mut known = replica.successions(epoch);
-    known.truncate(MAX_SUCCESSIONS);
-    let written = put_count(&mut bytes, known.len()).and_then(|()| {
-        known
-            .iter()
-            .try_for_each(|succession| succession.encode(&mut bytes))
-    });
-    match written {
-        Ok(()) => Reply::Successions(bytes),
+    match Onward::new(replica.successions(epoch), replica.presence()).encode() {
+        Ok(bytes) => Reply::Successions(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }
 }

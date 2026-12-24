@@ -1,4 +1,4 @@
-//! The clock a client goes by.
+//! What a client needs of the runtime it runs on.
 
 use std::future::Future;
 use std::time::Duration;

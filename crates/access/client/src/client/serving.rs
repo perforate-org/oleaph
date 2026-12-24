@@ -10,10 +10,10 @@ use oleaph_meta::NamespaceName;
 use oleaph_shard::{NamespaceId, ShardId, ShardMap};
 use oleaph_storage::{Span, Version};
 
-use super::canvass::Asks;
+use super::agree::Asks;
 use super::carry::{Carries, Lands};
-use super::tenant::{At, Home, Lodges};
-use super::{Client, Missed, Time, Unresolved};
+use super::tenant::{At, Home, Lodges, Unresolved};
+use super::{Client, Missed, Time};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::signed::Signer;
 
@@ -56,7 +56,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
     }
 
     async fn begun(&self, shard: ShardId, at: Option<Version>) -> Result<At, Unresolved> {
-        let anchor = self.follow(shard).await.ok_or(Unresolved::Unanchored)?;
+        let anchor = self.sitting(shard).await.ok_or(Unresolved::Unanchored)?;
         let committee = anchor.committee();
         if let Some(at) = at {
             return Ok((committee, at));
@@ -75,7 +75,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
     }
 
     async fn proof(&self, shard: ShardId, span: Span) -> Option<Grounds> {
-        let anchor = self.anchor(shard)?;
+        let anchor = self.sitting(shard).await?;
         let spans = [span];
         let shows = |listed: &Listed| {
             let entries = listed.entries(shard, anchor.vouchers(), &spans);
@@ -92,7 +92,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         command: Vec<u8>,
         grounds: Option<&Grounds>,
     ) -> Option<Reply> {
-        let committee = self.follow(shard).await?.committee();
+        let committee = self.sitting(shard).await?.committee();
         let target = self.target(shard)?;
         let signer = self.signer.as_ref()?;
         let reply = match grounds {

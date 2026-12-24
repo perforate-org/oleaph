@@ -18,15 +18,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Certified, Consented, IngressId, Keys, Lookup, Reshaping, Signatures, Succession, Time,
-    Vouched, Vouchers,
+    Certified, Consented, IngressId, Keys, Lookup, Reshaping, Signatures, Time, Vouched, Vouchers,
 };
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Abort, Outcome, Unreadable, Version};
 
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status};
+use crate::remote::{Call, Reply, Status};
 use crate::terms::{one, status};
 
 /// How long ago a state may have been attested for a client to begin a
@@ -156,21 +155,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Certified> {
     let certified = Certified::decode(&mut reader).ok()?;
     reader.finish().ok()?;
     Some(certified)
-}
-
-/// What `bytes`, a [`Reply::Successions`], hold: no more than
-/// [`MAX_SUCCESSIONS`].
-pub(crate) fn successions(bytes: &[u8]) -> Option<Vec<Succession>> {
-    let mut reader = Reader::new(bytes);
-    let count = usize::try_from(reader.read::<u32>().ok()?).ok()?;
-    if count > MAX_SUCCESSIONS {
-        return None;
-    }
-    let successions = (0..count)
-        .map(|_| Succession::decode(&mut reader).ok())
-        .collect::<Option<Vec<_>>>()?;
-    reader.finish().ok()?;
-    Some(successions)
 }
 
 /// The most a member says its shard's committee consents to at once: a

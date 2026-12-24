@@ -34,7 +34,7 @@ use self::absent::Absent;
 #[cfg(feature = "bft")]
 use self::agree::Tally;
 #[cfg(feature = "bft")]
-use self::anchor::{Anchor, Following};
+use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
 use self::batch::{Batching, Joined, Taken, Turn, yielded};
 #[cfg(feature = "bft")]
@@ -42,7 +42,7 @@ use self::budget::Budget;
 #[cfg(feature = "bft")]
 use self::carry::Lands as _;
 #[cfg(feature = "bft")]
-use self::hand::{Hearing, Write};
+use self::hand::{Hearing, Write, handed_on};
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Lodging};
 use crate::across::Mixed;
@@ -58,7 +58,7 @@ use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Certified, Grounds, Listed, Succession, Vouched};
+use oleaph_bft::{Certified, Grounds, Listed, Onward, Succession, Vouched};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
@@ -75,8 +75,6 @@ mod batch;
 #[cfg(feature = "bft")]
 mod budget;
 #[cfg(feature = "bft")]
-mod canvass;
-#[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
 pub use self::carry::{Carriage, Carried, Uncarried};
@@ -87,27 +85,9 @@ mod serving;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::Unopened;
+pub use self::tenant::{Unopened, Unresolved};
 mod time;
 pub use self::time::Time;
-
-/// How many members more than the first a write that did not settle has
-/// been handed to once the client hands it on in the `round`-th round of
-/// asking after it, if it does then: in rounds 2, 4, 8 and so on.
-///
-/// The first is some two seconds in, as a member that stands still for a
-/// while leaves the blocks it made too old to commit, and the writes in
-/// them settle only by way of another. Each after waits twice as long as
-/// the one before: members slow for their load are not helped by more of
-/// it.
-#[cfg(feature = "bft")]
-fn handed_on(round: u128) -> Option<usize> {
-    round
-        .is_power_of_two()
-        .then(|| round.ilog2())
-        .filter(|more| *more > 0)
-        .and_then(|more| usize::try_from(more).ok())
-}
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -121,6 +101,11 @@ const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 /// How long a client waits for one member of a committee before it asks
 /// another in its place.
 const ASK_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How many times a client asks a committee whether it sits still before
+/// it gives up on a call, [`STATUS_PAUSE`] apart.
+#[cfg(feature = "bft")]
+const CHECK_TRIES: usize = 10;
 
 /// A client of a cluster, reached through `R` on the runtime `T`.
 #[derive(Debug)]
@@ -167,6 +152,9 @@ pub struct Client<R, T> {
     /// What this client keeps to believe one member's proofs.
     #[cfg(feature = "bft")]
     provers: Mutex<Provers>,
+    /// Which call checks that a shard's committee sits still.
+    #[cfg(feature = "bft")]
+    checks: Checks,
     /// The global meta shard it finds namespaces in, if any.
     #[cfg(feature = "bft")]
     global: Option<ShardId>,
@@ -359,30 +347,13 @@ impl Known {
     /// followed it further already.
     #[cfg(feature = "bft")]
     fn believe(&mut self, anchor: Anchor) {
-        let known = self.anchors.get(&anchor.shard());
-        if known.is_none_or(|known| !known.past(&anchor)) {
-            drop(self.anchors.insert(anchor.shard(), anchor));
-        }
+        let anchor = match self.anchors.get(&anchor.shard()) {
+            Some(known) if known.past(&anchor) => return,
+            Some(known) => anchor.knowing(known),
+            None => anchor,
+        };
+        drop(self.anchors.insert(anchor.shard(), anchor));
     }
-}
-
-/// Why a client resolves a namespace's name to none.
-#[cfg(feature = "bft")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unresolved {
-    /// Nothing the client asked names it.
-    #[error("no namespace goes by the name")]
-    Unnamed,
-    /// Only a region meta tells of it, a Byzantine fault tolerant one:
-    /// neither a charter nor the global meta shard vouches for its
-    /// committee.
-    #[error("no charter vouches for the namespace's committee")]
-    Unanchored,
-    /// The global meta shard's members, or the nodes of the region meta,
-    /// did not answer.
-    #[error("no registry that may name it answered")]
-    Unanswered,
 }
 
 impl<R: Reach, T: Time> Client<R, T> {
@@ -437,6 +408,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             batching: Batching::default(),
             #[cfg(feature = "bft")]
             provers: Mutex::new(Provers::default()),
+            #[cfg(feature = "bft")]
+            checks: Checks::default(),
             #[cfg(feature = "bft")]
             global: None,
             #[cfg(feature = "bft")]
@@ -895,16 +868,44 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Where the Byzantine fault tolerant shard `shard` stands, followed on
     /// from where this client last knew it to the newest epoch its members
     /// tell of, each by the committee before it; or `None` when no charter
-    /// or global meta shard vouches for the shard.
+    /// or global meta shard vouches for the shard, or no quorum of the
+    /// newest committee said that it sits in the epoch still.
     #[cfg(feature = "bft")]
     async fn follow(&self, shard: ShardId) -> Option<Anchor> {
-        let mut following = Following::from(self.anchor(shard)?);
-        while let Some((id, peer, request)) = following.next() {
-            let reply = self.ask_member(id, peer, &request).await;
-            following.take(id, reply);
+        let now = moment(self.time.now());
+        let ask =
+            |(id, peer, request)| async move { (id, self.ask_member(id, peer, &request).await) };
+        let following = Following::from(self.anchor(shard)?, now);
+        let followed = following.through(&self.time, ask).await;
+        self.known.lock().believe(followed);
+        self.anchor(shard)?.checked(now)
+    }
+
+    /// Where the Byzantine fault tolerant shard `shard` stands, whose
+    /// committee this client may take at the word of `f + 1`: as it last
+    /// followed it, if a quorum of that committee said lately that it sits
+    /// in its epoch, or else as it follows it on now. Between two epochs no
+    /// quorum may say so for a moment, so it asks more than once.
+    #[cfg(feature = "bft")]
+    async fn sitting(&self, shard: ShardId) -> Option<Anchor> {
+        let now = moment(self.time.now());
+        let known = self.anchor(shard)?;
+        if let Some(anchor) = known.checked(now) {
+            return Some(anchor);
         }
-        self.known.lock().believe(following.into_anchor());
-        self.anchor(shard)
+        let turns = self.checks.of(shard);
+        let _turn = turns.lock().await;
+        // Another call may have asked meanwhile.
+        if let Some(anchor) = self.anchor(shard)?.checked(moment(self.time.now())) {
+            return Some(anchor);
+        }
+        for _ in 0..CHECK_TRIES {
+            if let Some(anchor) = self.follow(shard).await {
+                return Some(anchor);
+            }
+            self.time.pause(STATUS_PAUSE).await;
+        }
+        None
     }
 
     /// The Byzantine fault tolerant shards this client routes to: the
@@ -997,7 +998,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             else {
                 continue;
             };
-            let Some(successions) = proved::successions(&bytes) else {
+            let Ok(successions) = Onward::decode(&bytes).map(Onward::into_successions) else {
                 continue;
             };
             let chained =
@@ -1178,7 +1179,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Some(proved) = self.prove(committee, &call, shard).await {
             return Some(proved);
         }
-        canvass::agree(self, &self.time, committee, call, shard).await
+        agree::agree(self, &self.time, committee, call, shard).await
     }
 
     /// What the member of `committee` this client asks for proofs answers to
@@ -1231,13 +1232,14 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// What `certified` shows, if its certificate is one that whoever vouches
     /// for `shard` signed: the committee this client followed the shard to,
-    /// or, when that one did not sign it, the one its members then lead on
-    /// to.
+    /// if a quorum of it said lately that it sits still, or, when that one
+    /// did not sign it, the one its members then lead on to.
     #[cfg(feature = "bft")]
     async fn vouched<'c>(&self, shard: ShardId, certified: &'c Certified) -> Option<Vouched<'c>> {
-        let anchor = self.anchor(shard)?;
-        if let Ok(vouched) = certified.open(anchor.vouchers()) {
-            return Some(vouched);
+        let known = self.anchor(shard)?.checked(moment(self.time.now()));
+        let vouched = known.and_then(|anchor| certified.open(anchor.vouchers()).ok());
+        if vouched.is_some() {
+            return vouched;
         }
         let newer = self.follow(shard).await?;
         certified.open(newer.vouchers()).ok()
@@ -1673,9 +1675,14 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// tells of is not asked.
     async fn call_keepers(&self, shard: ShardId, call: Call) -> Option<Reply> {
         #[cfg(feature = "bft")]
-        if let Some(committee) = self.committee(shard) {
+        if self.committee(shard).is_some() {
             // Its state would weigh on every call, of any shard.
-            return Box::pin(self.call_committee(committee, shard, call)).await;
+            return Box::pin(async move {
+                let sitting = self.time.within(CALL_TIMEOUT, self.sitting(shard)).await;
+                let committee = sitting.flatten()?.committee();
+                self.call_committee(committee, shard, call).await
+            })
+            .await;
         }
         if self.known.lock().keepers(shard).is_none() {
             let refused = format!("no charter vouches for {shard}'s committee");

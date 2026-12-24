@@ -28,7 +28,6 @@ use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{End, KeyValue, Outcome, Prefix, Span, Version};
 
-use super::Unresolved;
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
 use crate::shards::pauses::{Pauses, pauses};
@@ -240,6 +239,24 @@ pub enum Unopened {
     /// errands before it yet: it will, without this client.
     #[error("the namespace is listed, and its shard is to open it still")]
     Pending,
+}
+
+/// Why a client resolves a namespace's name to none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unresolved {
+    /// Nothing the client asked names it.
+    #[error("no namespace goes by the name")]
+    Unnamed,
+    /// Only a region meta tells of it, a Byzantine fault tolerant one:
+    /// neither a charter nor the global meta shard vouches for its
+    /// committee.
+    #[error("no charter vouches for the namespace's committee")]
+    Unanchored,
+    /// The global meta shard's members, or the nodes of the region meta,
+    /// did not answer.
+    #[error("no registry that may name it answered")]
+    Unanswered,
 }
 
 impl From<Unresolved> for Unopened {

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_bft::{
-    Claim, Epoch, IngressId, Ledger, Listed as Proofs, Order, Setting, Shared, SignedIngress,
-    Tenant, Terms, Time as Moment,
+    Claim, Epoch, IngressId, Ledger, Listed as Proofs, Onward, Order, Presence, Setting, Shared,
+    SignedIngress, Tenant, Terms, Time as Moment,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
@@ -24,7 +24,7 @@ use oleaph_storage::{Deadline, KvState, Span, WriteBatch};
 use parking_lot::Mutex;
 
 use super::{Home, Lodges, Lodging, MOST_STEPS, Unopened};
-use crate::proved::fixture::{ATTESTED, certified, encoded, vouchers};
+use crate::proved::fixture::{self, ATTESTED, certified, encoded, vouchers};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::signed::Signer;
 use crate::terms::{claim, status, told};
@@ -110,7 +110,6 @@ impl Town {
                 let became = ingresses.iter().map(|asked| Self::became(ledger, asked));
                 Reply::Statuses(became.collect())
             }
-            Call::Successions(_) => Reply::Successions(0_u32.to_le_bytes().to_vec()),
             other @ (Call::Begin
             | Call::Get { .. }
             | Call::Latest(_)
@@ -130,6 +129,7 @@ impl Town {
             | Call::Txn(..)
             | Call::Deliver(..)
             | Call::Grounded(..)
+            | Call::Successions(_)
             | Call::Reshaped
             | Call::Parcel { .. }
             | Call::Search(_)
@@ -149,11 +149,23 @@ impl Town {
     }
 }
 
+/// What `node` answers that is asked what came after the first epoch:
+/// nothing, and that it sits there.
+fn sits(node: NodeId) -> io::Result<Reply> {
+    let key = fixture::key(u8::try_from(node.get()).map_err(io::Error::other)?);
+    let word = Presence::sign(&key, fixture::DOMAIN, ATTESTED);
+    let onward = Onward::new(Vec::new(), Some(word));
+    Ok(Reply::Successions(onward.encode()?))
+}
+
 impl Reach for Roads {
-    async fn reach(&self, _node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
+    async fn reach(&self, node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
         let Request::Shard(shard, call) = request else {
             return Err(io::ErrorKind::NotConnected.into());
         };
+        if matches!(call, Call::Successions(_)) {
+            return sits(node);
+        }
         let one_less = |left: u32| left.checked_sub(1);
         if *shard == EAST
             && self
