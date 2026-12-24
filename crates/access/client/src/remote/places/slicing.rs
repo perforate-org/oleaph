@@ -255,7 +255,7 @@ impl Sliced {
                 let deadline = lifetime.deadline();
                 out.push(deadline.map_or(LASTING, |_| ENDING));
                 if let Some(deadline) = deadline {
-                    out.extend_from_slice(&deadline.millis().to_le_bytes());
+                    out.extend_from_slice(&deadline.micros().to_le_bytes());
                 }
                 put_bytes(out, key)?;
                 put_bytes(out, value)
@@ -267,7 +267,7 @@ impl Sliced {
         let lifetime = match reader.read::<u8>()? {
             KNOWN => return Ok(Self::Known(reader.bytes()?.to_vec())),
             LASTING => Lifetime::Lasting,
-            ENDING => Lifetime::Until(Deadline::new(reader.read()?)),
+            ENDING => Lifetime::Until(Deadline::from_micros(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self::Stored {

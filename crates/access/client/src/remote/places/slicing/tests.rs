@@ -16,7 +16,7 @@ fn key() -> impl Strategy<Value = Vec<u8>> {
 fn stored() -> impl Strategy<Value = Stored> {
     let lifetime = prop_oneof![
         Just(Lifetime::Lasting),
-        any::<u64>().prop_map(|at| Lifetime::Until(Deadline::new(at))),
+        any::<u64>().prop_map(|at| Lifetime::Until(Deadline::from_micros(at))),
     ];
     let value = prop::collection::vec(any::<u8>(), 0..3);
     prop::collection::btree_map(key(), (value, lifetime), 0..12)
