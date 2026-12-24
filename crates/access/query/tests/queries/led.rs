@@ -214,6 +214,20 @@ fn a_change_takes_one_call() {
 }
 
 #[test]
+fn who_knows_the_indexes_does_not_read_of_them_again() {
+    SimRuntime::with_seed(78).block_on(async {
+        let cluster = cluster(78).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let _made = led.gql("INSERT (:Person {name: 'Ann'})").await.unwrap();
+        let index = "CREATE INDEX i FOR (a:Person) ON (a.age)";
+        drop(led.gql(index).await.unwrap());
+        // One call finds out that nobody is, with the mark of the indexes.
+        let nobody = "MATCH (a:Person {age: 5}) RETURN a.name";
+        assert_eq!(led.calls_of(nobody).await, 1);
+    });
+}
+
+#[test]
 fn a_query_that_cannot_be_carried_out_says_why() {
     SimRuntime::with_seed(73).block_on(async {
         let cluster = cluster(73).await;

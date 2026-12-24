@@ -45,6 +45,8 @@ mod namespaces;
 mod pledges;
 #[path = "global/renewing.rs"]
 mod renewing;
+#[path = "global/tenants.rs"]
+mod tenants;
 
 /// The meta shard, which holds every key.
 fn meta_shard() -> Shard {

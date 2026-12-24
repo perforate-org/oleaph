@@ -44,11 +44,10 @@ use self::carry::{Carries, Lands};
 use self::hand::{Hearing, Write};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
+#[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-#[cfg(feature = "bft")]
-use crate::remote::onward::Onward;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
 use crate::shards::untold::{Task, Untold};
 use crate::shards::{Ended, Shards, Witnesses};
@@ -57,7 +56,7 @@ use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Certified, Listed, Succession, dag::Weight};
+use oleaph_bft::{Certified, Listed, Onward, Succession, dag::Weight};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]

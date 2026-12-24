@@ -262,7 +262,7 @@ impl Nodes {
         use crate::proved::fixture::{DOMAIN, key};
         let key = key(u8::try_from(node.get()).map_err(io::Error::other)?);
         let word = oleaph_bft::Presence::sign(&key, DOMAIN, *self.sit.lock());
-        let onward = crate::remote::onward::Onward::new(Vec::new(), Some(word));
+        let onward = oleaph_bft::Onward::new(Vec::new(), Some(word));
         Ok(Reply::Successions(onward.encode()?))
     }
 

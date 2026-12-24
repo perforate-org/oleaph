@@ -47,8 +47,8 @@ impl<'order> Proofs<'order> {
     ///
     /// A proof stays good however old, on the word of a quorum: fewer may
     /// be as many as lost their keys since their epoch ended. The rules
-    /// rely on it only for a key whose value never changes, or that says
-    /// itself when it is from.
+    /// rely on it only for a key whose value never changes or only grows,
+    /// or that says itself when it is from.
     #[must_use]
     pub fn value(&self, shard: ShardId, key: &[u8]) -> Option<Vec<u8>> {
         let alone = Span::new(key, End::Before([key, &[0]].concat()))?;

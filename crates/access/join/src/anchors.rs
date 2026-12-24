@@ -62,7 +62,7 @@ impl Anchor {
     /// What `charter` tells a client, if it charters the registry or names
     /// a namespace.
     fn of(charter: &Charter) -> Option<Self> {
-        let leads = if charter.keeps() == Keeps::Registry {
+        let leads = if *charter.keeps() == Keeps::Registry {
             Leads::ToNames
         } else {
             let (namespace, name) = charter.namespace()?;

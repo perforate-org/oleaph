@@ -11,11 +11,13 @@ pub(crate) mod changed;
 pub(crate) mod eval;
 mod facts;
 pub(crate) mod fault;
+pub(crate) mod fill;
 mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
 pub(crate) mod heading;
 pub(crate) mod known;
+mod lookup;
 mod walk;
 pub(crate) mod wanted;
 
@@ -26,8 +28,11 @@ use leaph_gql::Value;
 
 use self::branch::Marked;
 use self::changed::Changes;
+use self::facts::Facts;
 use self::fault::Fault;
 use self::known::Known;
+use crate::catalog::index::Indexes;
+use crate::catalog::mark::Mark;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Listed, Repeats, Slot, Step};
 use crate::row::Row;
@@ -121,13 +126,26 @@ impl<'run, G: Graph> Run<'run, G> {
         }
     }
 
+    /// One that is to change `graph`, and to keep the entries of `indexes`
+    /// as it does.
+    pub(crate) fn changing(graph: &'run G, indexes: Indexes) -> Self {
+        Self {
+            known: Known::with(graph, Facts::keeping(indexes)),
+        }
+    }
+
     /// The graph as it knows it.
     pub(crate) const fn known(&mut self) -> &mut Known<'run, G> {
         &mut self.known
     }
 
+    /// The newest mark of the graph that it met, if any.
+    pub(crate) const fn mark(&self) -> Option<Mark> {
+        self.known.facts().mark()
+    }
+
     /// What it has changed.
-    pub(crate) fn changes(&self) -> Changes {
+    pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.known.facts().changes()
     }
 
@@ -158,6 +176,15 @@ impl<'run, G: Graph> Run<'run, G> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
             Step::Seek(slot, id) => self.seek(*slot, id, rows).await,
+            Step::Lookup(slot, label, lookup) => {
+                lookup::lookup(&mut self.known, (*slot, *label), lookup, rows).await
+            }
+            Step::Along(hop, lookup) => {
+                let (mut found, others) = lookup::along(&mut self.known, hop, lookup, rows).await?;
+                let others = self.scan(hop.from, Listed::Every, &others).await?;
+                found.extend(walk::hop(self.known.parts(), hop, &others).await?);
+                Ok(found)
+            }
             Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
             Step::Filter(conditions) => self.filter(conditions, rows).await,
             Step::Let(slot, value) => {
@@ -275,7 +302,7 @@ impl<'run, G: Graph> Run<'run, G> {
 
     /// A row for each vertex `listed`, for each of `rows`.
     async fn scan(
-        &self,
+        &mut self,
         slot: Slot,
         listed: Listed,
         rows: &[Row],
@@ -288,9 +315,7 @@ impl<'run, G: Graph> Run<'run, G> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let (graph, facts) = self.known.parts();
-        let vertices = graph.vertices(label).await.map_err(Broken::Unread)?;
-        let vertices = facts.vertices(label, vertices);
+        let vertices = lookup::vertices(&mut self.known, label).await?;
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
@@ -378,8 +403,13 @@ impl<'run, G: Graph> Run<'run, G> {
         let values = self
             .known
             .settle(|sight| {
-                let of = |row| keys.iter().map(|(key, _)| sight.eval(key, row)).collect();
-                rows.iter().map(of).collect::<Result<Vec<Vec<_>>, _>>()
+                let of = |row| -> Result<Vec<_>, Fault> {
+                    let keys = keys.iter().map(|(key, _)| sight.eval(key, row));
+                    let keys: Vec<_> = keys.collect::<Result<_, _>>()?;
+                    function::known(&keys)?;
+                    Ok(keys)
+                };
+                rows.iter().map(of).collect::<Result<Vec<_>, _>>()
             })
             .await?;
         let orders: Vec<_> = keys.iter().map(|(_, order)| *order).collect();

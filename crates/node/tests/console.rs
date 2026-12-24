@@ -20,6 +20,8 @@ mod objects;
 mod redis;
 #[path = "console/search.rs"]
 mod search;
+#[path = "console/tenants.rs"]
+mod tenants;
 #[path = "console/worker.rs"]
 mod worker;
 

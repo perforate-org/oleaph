@@ -26,6 +26,7 @@ use crate::NodeError;
 
 pub mod amendment;
 pub mod chronicle;
+pub mod directory;
 pub mod founding;
 pub mod lineage;
 pub mod proposal;

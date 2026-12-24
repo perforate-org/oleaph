@@ -4,6 +4,7 @@
 //! ```text
 //! # a comment
 //! shard <id>
+//! registry | shared <directory shard id> | steward <principal>
 //! namespace <id> <name>
 //! member <id> <addr> <transport key> <vote key> <operator>
 //! writer <principal>
@@ -23,6 +24,14 @@
 //! shard keeps the registry of every BFT shard's committee, and takes
 //! only the changes its rules allow (see `oleaph-node`'s registrations), not
 //! data. Every member must read the same line.
+//!
+//! A charter with a `shared` line charters a shard that many namespaces
+//! share, each with its own writers, as the directory of namespaces that
+//! the shard it names keeps places them there ([`oleaph_bft::Shared`]).
+//! One with `steward` lines charters such a directory: anyone opens
+//! namespaces in it, on the shards those principals name
+//! ([`oleaph_meta::tenants::Tenants`]). Neither takes `writer` lines, and
+//! neither splits. Every member must read the same lines.
 //!
 //! A charter with a `namespace` line makes a Byzantine fault tolerant
 //! namespace of that id and name, which the shard holds all of; a member
@@ -171,6 +180,9 @@ pub enum CharterError {
     /// Identity signs with classical keys.
     #[error("an `ic-root-key` line needs `callers classical`: Internet Identity signs classically")]
     RootKeyWithoutClassical,
+    /// `writer` lines for a shard whose own rules say who writes what.
+    #[error("a shard many namespaces share, or their directory, takes no `writer` line")]
+    WritersOfShared,
 }
 
 /// What is wrong with one line of a charter, a proposal or an amendment.
@@ -232,15 +244,17 @@ pub enum Problem {
     /// operator's signature.
     #[error("a registration records one thing, with one signature of its operator")]
     SecondSubject,
-    /// A second `registry` line.
-    #[error("a charter says once that its shard keeps the registry")]
-    SecondRegistry,
+    /// A second line that says what the shard keeps.
+    #[error("a charter says one thing its shard keeps")]
+    SecondKeeping,
+    /// A steward named twice.
+    #[error("{0} is a steward already")]
+    SameSteward(Principal),
 }
 
-/// What a BFT shard keeps: data its writers write as they please, or the
-/// registry of the global meta shard, which takes only the changes its
-/// rules allow.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What a BFT shard keeps: data its writers write as they please, or
+/// something that takes only the changes its rules allow.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Keeps {
     /// Data, as its writers write it.
@@ -248,6 +262,12 @@ pub enum Keeps {
     Data,
     /// The registry: the shard is the global meta shard.
     Registry,
+    /// The namespaces that share the shard, as the directory in this other
+    /// shard places them there.
+    Shared(ShardId),
+    /// The directory of the namespaces that share shards, which these
+    /// stewards name.
+    Directory(BTreeSet<Principal>),
 }
 
 /// A kind of file that names a BFT shard's committee, by the lines it
@@ -269,7 +289,8 @@ impl std::fmt::Display for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Charter => {
-                "`shard <id>`, `registry`, `namespace <id> <name>`, \
+                "`shard <id>`, `registry`, `shared <shard id>`, `steward <principal>`, \
+                 `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
                  `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>`, \
@@ -405,10 +426,15 @@ impl Draft {
     fn line(&mut self, words: &[&str]) -> Result<(), Problem> {
         match words {
             ["shard", id] => shard_line(&mut self.shard, id),
-            ["registry"] => match self.keeps.replace(Keeps::Registry) {
-                Some(_) => Err(Problem::SecondRegistry),
-                None => Ok(()),
-            },
+            ["registry"] => self.keep(Keeps::Registry),
+            ["shared", directory] => {
+                let directory = directory.parse().map_err(|_| Problem::Unreadable)?;
+                self.keep(Keeps::Shared(ShardId::new(directory)))
+            }
+            ["steward", principal] => {
+                let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
+                self.steward(principal)
+            }
             ["namespace", id, name] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 let name = name.parse().map_err(|_| Problem::Unreadable)?;
@@ -469,6 +495,26 @@ impl Draft {
         }
     }
 
+    /// Takes in what the shard keeps, which no line said before.
+    fn keep(&mut self, keeps: Keeps) -> Result<(), Problem> {
+        match self.keeps.replace(keeps) {
+            Some(_) => Err(Problem::SecondKeeping),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes in a steward of the directory the shard keeps.
+    fn steward(&mut self, principal: Principal) -> Result<(), Problem> {
+        let Some(Keeps::Directory(stewards)) = &mut self.keeps else {
+            return self.keep(Keeps::Directory(BTreeSet::from([principal])));
+        };
+        if stewards.insert(principal) {
+            Ok(())
+        } else {
+            Err(Problem::SameSteward(principal))
+        }
+    }
+
     /// The charter the lines make.
     fn finish(self) -> Result<Charter, CharterError> {
         let shard = self.shard.ok_or(CharterError::NoShard)?;
@@ -476,6 +522,11 @@ impl Draft {
         // The seats name every member's peer, and no one else's.
         let first = Change::new(Epoch::FIRST, committee, peers)
             .ok_or(CharterError::Committee(Unfit::Empty))?;
+        let keeps = self.keeps.unwrap_or_default();
+        let ruled = matches!(keeps, Keeps::Shared(_) | Keeps::Directory(_));
+        if ruled && !self.writers.is_empty() {
+            return Err(CharterError::WritersOfShared);
+        }
         let writers = if self.writers.is_empty() {
             Writers::Anyone
         } else {
@@ -489,7 +540,7 @@ impl Draft {
         };
         Ok(Charter {
             shard,
-            keeps: self.keeps.unwrap_or_default(),
+            keeps,
             namespace: self.namespace,
             first,
             writers,
@@ -551,8 +602,8 @@ impl Charter {
 
     /// What the shard keeps.
     #[must_use]
-    pub const fn keeps(&self) -> Keeps {
-        self.keeps
+    pub const fn keeps(&self) -> &Keeps {
+        &self.keeps
     }
 
     /// The namespace the shard holds all of, for the meta shard to
@@ -704,6 +755,41 @@ mod tests {
     }
 
     #[test]
+    fn a_charter_says_whether_namespaces_share_the_shard() {
+        let [ann, bob] = [1, 2].map(|id| Principal::of(&secret(id).public_key(KeyPurpose::Caller)));
+        let parse = |lines: &str| Charter::parse(&format!("shard 40\n{lines}\n{}", member(1, "a")));
+        let keeps = |lines: &str| parse(lines).unwrap().keeps().clone();
+        assert_eq!(keeps(""), Keeps::Data);
+        assert_eq!(keeps("shared 90"), Keeps::Shared(ShardId::new(90)));
+        assert_eq!(
+            keeps(&format!("steward {ann}\nsteward {bob}")),
+            Keeps::Directory(BTreeSet::from([ann, bob]))
+        );
+
+        let twice = |problem| Err(CharterError::Line { line: 3, problem });
+        for (lines, problem) in [
+            ("registry\nshared 90".to_owned(), Problem::SecondKeeping),
+            ("shared 90\nshared 91".to_owned(), Problem::SecondKeeping),
+            (format!("shared 90\nsteward {ann}"), Problem::SecondKeeping),
+            (format!("steward {ann}\nregistry"), Problem::SecondKeeping),
+            (
+                format!("steward {ann}\nsteward {ann}"),
+                Problem::SameSteward(ann),
+            ),
+            ("\nshared s90".to_owned(), Problem::Unreadable),
+        ] {
+            assert_eq!(parse(&lines), twice(problem), "{lines}");
+        }
+        for kept in ["shared 90".to_owned(), format!("steward {ann}")] {
+            assert_eq!(
+                parse(&format!("{kept}\nwriter {bob}")),
+                Err(CharterError::WritersOfShared),
+                "{kept}"
+            );
+        }
+    }
+
+    #[test]
     fn a_charter_may_make_a_namespace() {
         let text = format!(
             "shard 40\nnamespace 7 ledger\n{}\n{}",
@@ -724,18 +810,18 @@ mod tests {
     #[test]
     fn a_charter_may_keep_the_registry() {
         let data = format!("shard 90\n{}", member(1, "a"));
-        assert_eq!(Charter::parse(&data).unwrap().keeps(), Keeps::Data, "data");
+        assert_eq!(Charter::parse(&data).unwrap().keeps(), &Keeps::Data, "data");
         let registry = format!("{data}\nregistry");
         assert_eq!(
             Charter::parse(&registry).unwrap().keeps(),
-            Keeps::Registry,
+            &Keeps::Registry,
             "the registry"
         );
         assert_eq!(
             Charter::parse(&format!("{registry}\nregistry")),
             Err(CharterError::Line {
                 line: 4,
-                problem: Problem::SecondRegistry,
+                problem: Problem::SecondKeeping,
             }),
             "once"
         );

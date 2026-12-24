@@ -6,7 +6,8 @@ use std::sync::atomic::AtomicUsize;
 use futures_util::FutureExt as _;
 use oleaph_data::Value as _;
 use oleaph_gql::{
-    Answer, Answered, Changes, Draft, Edit, Named, Parsed, RecordOf, Refused, Unfit, Value,
+    Answer, Answered, Changes, Draft, Edit, Named, Numbered, Parsed, Place, RecordOf, Refused,
+    Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask as _, Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId, Incident, Vgp,
@@ -22,10 +23,15 @@ impl Clone for Held {
             last: self.last,
             nodes: self.nodes.clone(),
             catalog: self.catalog.clone(),
+            entries: self.entries.clone(),
             trips: AtomicUsize::new(self.trips()),
             turns: self.turns,
             fetched: AtomicUsize::new(self.fetched()),
+            mark: self.mark,
+            looks: AtomicUsize::new(self.looks()),
             scans: AtomicUsize::new(self.scans()),
+            refusal: self.refusal,
+            sides: AtomicUsize::new(self.sides()),
         }
     }
 }
@@ -52,7 +58,7 @@ pub(super) fn edit(
         };
         edits.push(edit?);
     }
-    let mut draft = Draft::of(&*held);
+    let mut draft = Draft::of(&*held, &held.catalog);
     let mut changes = Changes::default();
     let mut answers = Vec::new();
     for edit in &edits {
@@ -61,7 +67,7 @@ pub(super) fn edit(
             Answered::Named(answer) => answer,
             Answered::Numbered(_) => return Err(Failed::Nameless),
         });
-        changes = edited.changes();
+        changes = edited.changes()?;
         draft = edited.into_draft();
     }
     let (after, placed) = changed(held, &changes);
@@ -102,6 +108,7 @@ fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
         };
         let _effect = partitions.carry_out(&intent).unwrap();
     }
+    let mut turned = Vec::new();
     for linked in &changes.linked {
         let ends = linked.ends;
         let ends = Ends::new(place(ends.from()), ends.label(), place(ends.to()));
@@ -111,6 +118,11 @@ fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
             after.last += 1;
             let record = RecordOf::edge(ends.from(), after.last);
             let _none = after.records.insert(record, linked.record.to_bytes());
+            let edge = Numbered {
+                ends,
+                number: after.last,
+            };
+            turned.extend(turns(&[], &linked.gained, |at| at.edge_entry(edge)));
             let value = carried(after.last);
             Change::AddEdgeWithValue { ends, value }
         };
@@ -125,7 +137,7 @@ fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
     }
     for revised in &changes.revised {
         let record = revised.record.to.to_bytes();
-        let before = after.records.insert(revised.place, record);
+        let before = after.records.insert(revised.place(), record);
         assert_eq!(
             before,
             Some(revised.record.from.to_bytes()),
@@ -139,11 +151,62 @@ fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
         let _applied = partitions.apply(&Change::RemoveNode(*vertex)).unwrap();
         let _was = after.records.remove(&RecordOf::vertex(*vertex));
     }
+    turned.extend(changes.moved.iter().flat_map(|moved| {
+        let vertex = place(moved.vertex);
+        turns(&moved.upkeep.lost, &moved.upkeep.gained, move |at| {
+            at.entry(vertex)
+        })
+    }));
+    turned.extend(changes.unlinked.iter().flat_map(|unlinked| {
+        // One without a number is in none.
+        let (ends, number) = (unlinked.ends, unlinked.number.unwrap_or_default());
+        turns(&unlinked.lost, &[], move |at| {
+            at.edge_entry(Numbered { ends, number })
+        })
+    }));
+    turned.extend(changes.revised.iter().flat_map(|revised| {
+        let (edge, upkeep) = (revised.edge, &revised.upkeep);
+        turns(&upkeep.lost, &upkeep.gained, move |at| at.edge_entry(edge))
+    }));
+    turn(&mut after.entries, turned);
     after.nodes.extend(placed.values());
     after
         .nodes
         .retain(|vertex| !changes.removed.contains(vertex));
     (after, placed)
+}
+
+/// An entry that comes or goes.
+enum Turn {
+    Lost(Vec<u8>, Vec<u8>),
+    Gained(Vec<u8>, Vec<u8>),
+}
+
+/// The entries that go from the places `lost`, and that come to those `gained`.
+fn turns(
+    lost: &[Place],
+    gained: &[Place],
+    entry: impl Fn(&Place) -> (Vec<u8>, Vec<u8>),
+) -> Vec<Turn> {
+    let go = lost.iter().map(&entry);
+    let come = gained.iter().map(&entry);
+    let go = go.map(|(key, value)| Turn::Lost(key, value));
+    go.chain(come.map(|(key, value)| Turn::Gained(key, value)))
+        .collect()
+}
+
+/// Has `entries` turn, what goes first.
+fn turn(entries: &mut BTreeMap<Vec<u8>, Vec<u8>>, turned: Vec<Turn>) {
+    let mut come = Vec::new();
+    for one in turned {
+        match one {
+            Turn::Lost(key, value) => assert_eq!(entries.remove(&key), Some(value), "it was there"),
+            Turn::Gained(key, value) => come.push((key, value)),
+        }
+    }
+    for (key, value) in come {
+        assert_eq!(entries.insert(key, value), None, "none was there");
+    }
 }
 
 /// What an edge carries that goes by `number`.

@@ -28,7 +28,7 @@ use crate::committee::{Change, Domain, Vouchers};
 use crate::dag::ledger::Base;
 use crate::rejection::Rejection;
 use crate::view::Time;
-use crate::wire::{put_signature, read_signature};
+use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 /// The end of the epoch a member sits in, as it waits for a quorum of the
 /// committee to say the same: the closings it has, its own among them if
@@ -163,6 +163,109 @@ impl Presence {
     }
 }
 
+/// What a member answers a client that asks what came after an epoch.
+///
+/// It is how each epoch after that one succeeded the one before, as far as
+/// the member knows, and the member's word that it sits in the last of
+/// them, if it does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Onward {
+    successions: Vec<Succession>,
+    presence: Option<Presence>,
+}
+
+impl Onward {
+    /// The most successions one holds: a client that gets as many asks
+    /// again, from the last.
+    pub const MOST: usize = 64;
+
+    /// The first [`Onward::MOST`] of `successions`, and, if those are
+    /// all of them, `presence`.
+    #[must_use]
+    pub fn new(mut successions: Vec<Succession>, presence: Option<Presence>) -> Self {
+        let presence = presence.filter(|_| successions.len() <= Self::MOST);
+        successions.truncate(Self::MOST);
+        Self {
+            successions,
+            presence,
+        }
+    }
+
+    /// The first [`Onward::MOST`] of those `known` tells, as many as it is
+    /// asked for, and, if those are all of them, `presence`.
+    ///
+    /// # Errors
+    ///
+    /// When `known` fails.
+    pub fn of(
+        known: impl FnOnce(usize) -> io::Result<Vec<Succession>>,
+        presence: Option<Presence>,
+    ) -> io::Result<Self> {
+        known(Self::MOST.saturating_add(1)).map(|known| Self::new(known, presence))
+    }
+
+    /// The successions.
+    #[must_use]
+    pub fn successions(&self) -> &[Succession] {
+        &self.successions
+    }
+
+    /// The successions alone.
+    #[must_use]
+    pub fn into_successions(self) -> Vec<Succession> {
+        self.successions
+    }
+
+    /// The member's word that it sits in the epoch they lead to.
+    #[must_use]
+    pub const fn presence(&self) -> Option<&Presence> {
+        self.presence.as_ref()
+    }
+
+    /// Its bytes: the count, `u32`, each succession, then the member's
+    /// word, if it gave one.
+    ///
+    /// # Errors
+    ///
+    /// When a part is too long for its count.
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        put_count(&mut out, self.successions.len())?;
+        for succession in &self.successions {
+            succession.encode(&mut out)?;
+        }
+        if let Some(presence) = &self.presence {
+            presence.encode(&mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// Reads what [`Onward::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When a part does not parse, or there are more than
+    /// [`Onward::MOST`] or other bytes after it.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let count = usize::try_from(read_count(&mut reader)?).unwrap_or(usize::MAX);
+        if count > Self::MOST {
+            return Err(DecodeError::Invalid);
+        }
+        let successions = (0..count)
+            .map(|_| Succession::decode(&mut reader))
+            .collect::<Result<_, _>>()?;
+        let presence = (reader.remaining() > 0)
+            .then(|| Presence::decode(&mut reader))
+            .transpose()?;
+        reader.finish()?;
+        Ok(Self {
+            successions,
+            presence,
+        })
+    }
+}
+
 /// What a member signs to say that it sat in the epoch of `domain` at
 /// `time`.
 fn statement(domain: Domain, time: Time) -> Vec<u8> {
@@ -177,7 +280,7 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_consensus::NodeId;
 
-    use super::{Closing, Presence};
+    use super::{Closing, Onward, Presence};
     use crate::checkpoint::{Milestone, Succession};
     use crate::committee::{Domain, Vouchers};
     use crate::dag::{Base, Config};
@@ -280,5 +383,35 @@ mod tests {
         assert!(reader.finish().is_ok(), "all of it");
         let _last = bytes.pop();
         assert!(Presence::decode(&mut Reader::new(&bytes)).is_err(), "cut");
+    }
+
+    #[test]
+    fn what_came_after_an_epoch_survives_its_encoding() {
+        let word = Presence::sign(&key(2), vouchers().domain(), AT);
+        let next = told(&[1, 2, 3, 4], &[1, 2, 3]);
+        let one = Onward::new(vec![next.clone()], Some(word.clone()));
+        let bytes = one.encode().unwrap();
+        assert_eq!(Onward::decode(&bytes).as_ref(), Ok(&one));
+        assert!(Onward::decode(&bytes[..bytes.len() - 1]).is_err(), "cut");
+        assert!(
+            Onward::decode(&[&bytes[..], &[0]].concat()).is_err(),
+            "more"
+        );
+        assert_eq!(one.successions(), std::slice::from_ref(&next));
+        assert_eq!(one.presence(), Some(&word));
+        assert_eq!(one.into_successions(), std::slice::from_ref(&next));
+        // As many as it may hold go with the word; of more, it tells the
+        // first, and gives no word of where those lead.
+        let known = |count, said| Onward::new(vec![next.clone(); count], said);
+        let most = known(Onward::MOST, Some(word.clone()));
+        assert_eq!(most.presence(), Some(&word));
+        assert_eq!(Onward::decode(&most.encode().unwrap()).as_ref(), Ok(&most));
+        let more = known(Onward::MOST + 1, Some(word));
+        assert_eq!(more.successions(), most.successions());
+        assert_eq!(more.presence(), None);
+        let mut many = known(Onward::MOST, None).encode().unwrap();
+        many[0] += 1;
+        next.encode(&mut many).unwrap();
+        assert!(Onward::decode(&many).is_err(), "too many");
     }
 }

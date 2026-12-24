@@ -6,6 +6,7 @@
 //! number, 8 bytes, high first | 0x01 | key    a key of its own
 //! number, 8 bytes, high first | 0x02          its fence
 //! 0x00                                        how many errands the shard ran
+//! 0x01                                        what they used past their shares
 //! ```
 //!
 //! The number is as long for every tenant, so the keys of one lie next to
@@ -32,6 +33,10 @@ use oleaph_storage::{Command, End, Span, Spans};
 
 /// The key of how many errands the shard ran, before every tenant's.
 pub(super) const ERRANDS_RAN: &[u8] = &[0x00];
+
+/// The key of what the tenants used past their shares. It lies between two
+/// tenants, in the keys of neither.
+pub(super) const SPARE_USED: &[u8] = &[0x01];
 
 /// The bytes of a tenant's number, which its keys start with.
 const NUMBER: usize = 8;
@@ -188,6 +193,10 @@ mod tests {
         assert_eq!(SHOP.key(b"k"), [0, 0, 0, 0, 0, 0, 0, 7, 1, b'k'], "key");
         assert_eq!(SHOP.fence(), [0, 0, 0, 0, 0, 0, 0, 7, 2], "fence");
         assert!(super::ERRANDS_RAN < Tenant::new(0).record().as_slice());
+        let around = [u64::MAX >> 8, 1 << 56].map(|number| Tenant::new(number).all());
+        for tenant in around {
+            assert!(!tenant.contains(super::SPARE_USED), "{tenant:?}");
+        }
         assert_eq!(SHOP.to_string(), "t7", "shown");
         assert_eq!(SHOP.get(), 7, "raw");
     }

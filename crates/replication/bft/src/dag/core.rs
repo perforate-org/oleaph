@@ -63,7 +63,7 @@ mod spread;
 mod waiting;
 mod witnesses;
 
-pub use self::closing::{Closing, Presence};
+pub use self::closing::{Closing, Onward, Presence};
 pub use self::handover::Handover;
 pub use self::journal::{Journal, Kept};
 pub use self::propose::Proposer;

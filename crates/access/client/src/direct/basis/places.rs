@@ -19,6 +19,11 @@ const VERTEX: u64 = 128;
 /// The numbers that new vertices get, by what they went by before.
 pub(super) type Numbers = BTreeMap<GlobalVertexId, GlobalVertexId>;
 
+/// The number of `vertex` in the graph, which is in `numbers` if it is new.
+pub(super) fn numbered(vertex: GlobalVertexId, numbers: &Numbers) -> GlobalVertexId {
+    numbers.get(&vertex).copied().unwrap_or(vertex)
+}
+
 /// What there is of some partitions.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Rooms(BTreeMap<Vgp, Room>);
@@ -62,7 +67,7 @@ impl Rooms {
 }
 
 /// The vertices that a query adds, each with those that its new edges lead
-/// to or from.
+/// to or from, or that the query held when there are none.
 #[derive(Debug)]
 pub(super) struct Newcomers {
     /// In the order they are numbered in.
@@ -76,7 +81,20 @@ impl Newcomers {
     pub(super) fn of(changes: &Changes) -> Self {
         let vertices = changes.added.iter().map(|added| added.vertex);
         let linked = changes.linked.iter().map(|linked| linked.ends);
-        Self::among(vertices.collect(), linked)
+        let mut among = Self::among(vertices.collect(), linked);
+        for added in &changes.added {
+            among.or_near(added.vertex, &added.near);
+        }
+        among
+    }
+
+    /// Has the new `vertex` go near `others` if none of its edges says better.
+    fn or_near(&mut self, vertex: GlobalVertexId, others: &[GlobalVertexId]) {
+        if let Some(near) = self.neighbors.get_mut(&vertex)
+            && near.is_empty()
+        {
+            near.extend_from_slice(others);
+        }
     }
 
     /// `vertices`, some of which edges `linked` lead to or from.
@@ -208,5 +226,18 @@ mod tests {
         let numbers = Numbers::from([(one, numbered)]);
         assert_eq!(near(one, &numbers), []);
         assert_eq!(near(two, &numbers), [numbered, old, old]);
+    }
+    #[test]
+    fn a_vertex_without_edges_goes_near_what_the_query_held() {
+        let vertex = |vgp, number| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(number));
+        let [one, two] = [0, 1].map(|number| vertex(u16::MAX, number));
+        let [old, held] = [3, 4].map(|vgp| vertex(vgp, 7));
+        let mut near = Newcomers::among(vec![one, two], [].into_iter());
+        let _new = near.neighbors.insert(two, vec![old]);
+        near.or_near(two, &[held]);
+        near.or_near(one, &[held]);
+        near.or_near(old, &[held]);
+        let near = |new| near.near(new, &Numbers::new()).collect::<Vec<_>>();
+        assert_eq!([one, two, old].map(near), [vec![held], vec![old], vec![]]);
     }
 }

@@ -42,8 +42,8 @@ use std::ops::Bound;
 use oleaph_consensus::{NodeId, Tolerance};
 
 pub use self::core::{
-    Cadence, Closing, Config, Core, Event, Handover, Journal, Kept, Patience, Presence, Proposer,
-    Standing, Step, Unfit, Wait, Words,
+    Cadence, Closing, Config, Core, Event, Handover, Journal, Kept, Onward, Patience, Presence,
+    Proposer, Standing, Step, Unfit, Wait, Words,
 };
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};

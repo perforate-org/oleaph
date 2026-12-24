@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Carried, Fragment, Named, Value};
+use oleaph_gql::{Answer, Carried, Fragment, Named, Sharing, Value};
 use proptest::collection::{btree_set, vec};
 use proptest::option;
 use proptest::prelude::*;
@@ -48,6 +48,8 @@ fn conditions(nodes: usize) -> impl Strategy<Value = Condition> {
     let plain = prop_oneof![
         (0..nodes).prop_map(Condition::IsNull),
         (0..nodes, 0_i64..4).prop_map(|(node, most)| Condition::Less(node, most)),
+        (0..nodes, -1_i64..3).prop_map(|(node, least)| Condition::Above(node, least)),
+        (0..nodes, 0_i64..3).prop_map(|(node, x)| Condition::Is(node, x)),
         (0..nodes, 0..nodes).prop_map(|(one, other)| Condition::Equal(one, other)),
     ];
     plain.prop_recursive(2, 6, 2, |part| {
@@ -156,8 +158,13 @@ pub(crate) fn held(drawing: &Drawing) -> Held {
 
 /// Asks `asked` of `drawing`, one after another.
 fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
-    let held = held(drawing);
-    for asked in all {
+    let plain = held(drawing);
+    let indexed = NODE_LABELS.into_iter().fold(held(drawing), |held, label| {
+        held.indexed([label, "x"], Sharing::Many)
+    });
+    let indexed = indexed.ready();
+    let both = |asked| [(&plain, asked), (&indexed, asked)];
+    for (held, asked) in all.iter().flat_map(both) {
         let text = asked.to_string();
         let answer = held.gql(&text, &BTreeMap::new());
         let answer = answer.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
