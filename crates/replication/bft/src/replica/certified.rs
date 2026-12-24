@@ -151,14 +151,22 @@ fn taken_label(id: MessageId) -> Vec<u8> {
 
 /// The content of the leaf of a message sent: the call it makes.
 fn message_content(message: &Message) -> Vec<u8> {
-    let call = Call::delivered(message).map(Command::Call);
-    // A message that did not encode could not have been sent.
-    call.and_then(|call| call.encode().ok())
-        .map_or_else(Vec::new, |encoded| encoded.payload().to_vec())
+    Call::delivered(message).map_or_else(Vec::new, call_content)
 }
 
-/// The call [`message_content`] wrote.
-fn read_sent(content: &[u8]) -> Result<Call, DecodeError> {
+/// `call`, which a message makes, as it encodes.
+pub(crate) fn call_content(call: Call) -> Vec<u8> {
+    // A message that did not encode could not have been sent.
+    let encoded = Command::Call(call).encode().ok();
+    encoded.map_or_else(Vec::new, |encoded| encoded.payload().to_vec())
+}
+
+/// The call [`call_content`] wrote.
+///
+/// # Errors
+///
+/// When `content` is no call.
+pub(crate) fn read_sent(content: &[u8]) -> Result<Call, DecodeError> {
     if let Command::Call(call) = Command::decode(content)? {
         Ok(call)
     } else {

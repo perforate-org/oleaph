@@ -556,6 +556,49 @@ fn a_call_across_shards_takes_no_message_past_its_moment() {
     assert_eq!(late, Ok(Outcome::Aborted(Abort::Expired)));
 }
 
+/// One prepared in time may commit after the message's moment: whoever
+/// delivers it again then is not told that it came too late.
+#[test]
+fn a_message_a_part_takes_is_not_late_before_the_part_is_decided() {
+    let late = Deadline::new(51);
+    for (decision, runs) in [
+        (Decision::Commit(Deadline::new(51)), true),
+        (Decision::Abort, false),
+    ] {
+        let [mut left, _] = delivering();
+        let mut at = |version, command| {
+            let taken = left.apply_noting(Version::new(version), late, command, |_| {});
+            (taken.unwrap(), left.became(delivery(), late))
+        };
+        let (again, became) = at(4, Command::Call(delivered()));
+        assert!(
+            matches!(again, Outcome::Aborted(Abort::Held { by: ID, .. })),
+            "{again:?}"
+        );
+        assert_eq!(became, None, "not known yet");
+        let (id, primary, deadline) = txn();
+        let decide = Decide::new(id, primary, deadline, decision);
+        let (_, settled) = at(5, Command::Decide(decide));
+        let (told, _) = at(6, Command::Call(delivered()));
+        assert_eq!(settled.as_ref(), Some(&told), "as it is told");
+        let ran = matches!(told, Outcome::Called { .. });
+        assert_eq!(ran, runs, "{told:?}");
+        assert!(ran || told == Outcome::Aborted(Abort::Expired));
+    }
+}
+
+#[test]
+fn what_a_message_became_is_open_until_its_moment_and_forgotten_an_hour_after() {
+    let left = shards(PUTS)[0].clone();
+    assert_eq!(left.became(delivery(), Deadline::new(50)), None);
+    let hour = 3_600_000_u64;
+    let forgotten = hour.checked_add(51).unwrap();
+    for (now, why) in [(51, Abort::Expired), (forgotten, Abort::Unrecalled)] {
+        let became = left.became(delivery(), Deadline::new(now));
+        assert_eq!(became, Some(Outcome::Aborted(why)), "at {now}");
+    }
+}
+
 /// The part that takes a message is of its call's first key, whatever else
 /// it touches.
 #[test]

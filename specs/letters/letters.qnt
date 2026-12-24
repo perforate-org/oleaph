@@ -18,11 +18,21 @@
 ///   to had it run, as forgotten after, and keeps that as long from then
 ///   on.
 ///
+/// A message may reach keys of further shards. The receiving shard then
+/// keeps it (`Handlers::owe_message`) for its members to run across them, in
+/// two phases (`ahead/ahead.qnt`): it prepares its part, before the message's
+/// moment passes, only of the call that very message makes, and runs it as
+/// the part commits, whenever that is. It refuses the message as above once
+/// the moment passed, but not while a part that takes it is undecided
+/// (`KvState::became`).
+///
 /// The keys a message is for may go to another shard (`convey/convey.qnt`),
 /// which is the receiving one from then on. What messages came to stays
 /// behind, so the shard gives no keys away while it still keeps what any
 /// message for them came to (`Letters::is_for`), and takes no message for
-/// keys it holds still for a handover, which is one step here.
+/// keys it holds still for a handover, which is one step here. Nor does it
+/// give them while a part takes one (`Locks::contends`); one it only keeps to
+/// be run, it forgets, and the shard the keys go to is brought it.
 ///
 /// The model:
 ///
@@ -49,6 +59,8 @@ module letters {
 
   /// The messages.
   const Ids: Set[int]
+  /// Those that reach keys of further shards.
+  const Wide: Set[int]
   /// How long after it is sent a message may be taken (`LIFE`).
   const Life: int
   /// How long after its moment the receiving shard keeps what a message
@@ -85,6 +97,10 @@ module letters {
   /// What the receiving shard keeps of the messages it was brought, each
   /// with the moment it forgets it after.
   var came: int -> { fate: Told, until: int }
+  /// The messages it keeps to be run across shards.
+  var owed: Set[Letter]
+  /// Those of which it prepared a part that is not decided.
+  var prepared: Set[int]
   /// What some state of the receiving shard attests messages came to.
   var attestedCame: Set[(int, Told)]
   /// How many times each message ran.
@@ -102,6 +118,8 @@ module letters {
     outbox' = outbox.put(id, sending + Life),
     attestedSent' = attestedSent.union(Set({ id: id, until: sending + Life })),
     came' = came,
+    owed' = owed,
+    prepared' = prepared,
     attestedCame' = attestedCame,
     runs' = runs,
     told' = told,
@@ -109,33 +127,99 @@ module letters {
     receiving' = receiving,
   }
 
+  /// The messages it still keeps what they came to.
+  def kept: Set[int] = came.keys().filter(id => not(receiving > came.get(id).until))
+
+  /// The receiving shard keeps that `letter` came to `fate`, and it ran if it
+  /// has a reply.
+  action comes(letter: Letter, fate: Told): bool = {
+    val remembered = kept.mapBy(id => came.get(id))
+    val moment = if (receiving > letter.until) receiving else letter.until
+    all {
+      came' = remembered.put(letter.id, { fate: fate, until: moment + Memory }),
+      attestedCame' = attestedCame.union(Set((letter.id, fate))),
+      runs' = runs.setBy(letter.id, n => if (fate == Replied) n + 1 else n),
+    }
+  }
+
+  /// How it refuses `letter`, whose moment passed.
+  def refusal(letter: Letter): Told =
+    if (receiving > letter.until + Memory) Unknown else Late
+
   /// Someone brings the receiving shard `letter`, with a proof if there is
   /// one (`Letters::read`, then `Letters::keep`).
   action bring(letter: Letter): bool = {
-    val kept = came.keys().filter(id => not(receiving > came.get(id).until))
-    val remembered = kept.mapBy(id => came.get(id))
-    val moment = if (receiving > letter.until) receiving else letter.until
-    val fate =
-      if (receiving > letter.until + Memory) Unknown
-      else if (receiving > letter.until) Late
-      else Replied
+    val wide = Wide.contains(letter.id)
     all {
       attestedSent.contains(letter),
-      if (kept.contains(letter.id)) all {
-        came' = remembered,
+      if (kept.contains(letter.id) or wide) all {
+        came' = kept.mapBy(id => came.get(id)),
         attestedCame' = attestedCame,
         runs' = runs,
-      } else all {
-        came' = remembered.put(letter.id, { fate: fate, until: moment + Memory }),
-        attestedCame' = attestedCame.union(Set((letter.id, fate))),
-        runs' = runs.setBy(letter.id, n => if (fate == Replied) n + 1 else n),
-      },
+      } else comes(letter, if (receiving > letter.until) refusal(letter) else Replied),
+      owed' = if (wide and not(kept.contains(letter.id))) owed.union(Set(letter)) else owed,
+      prepared' = prepared,
       outbox' = outbox,
       attestedSent' = attestedSent,
       told' = told,
       sending' = sending,
       receiving' = receiving,
     }
+  }
+
+  /// The receiving shard is sent its part of a call across shards that
+  /// takes `letter` (`Handlers::owes`, then `KvState::run_ahead`).
+  action prepare(letter: Letter): bool = all {
+    owed.contains(letter),
+    not(prepared.contains(letter.id)),
+    receiving <= letter.until,
+    prepared' = prepared.union(Set(letter.id)),
+    owed' = owed,
+    outbox' = outbox,
+    attestedSent' = attestedSent,
+    came' = came,
+    attestedCame' = attestedCame,
+    runs' = runs,
+    told' = told,
+    sending' = sending,
+    receiving' = receiving,
+  }
+
+  /// The part that takes `letter` is decided: it `commits`, or aborts.
+  action decide(letter: Letter, commits: bool): bool = all {
+    prepared.contains(letter.id),
+    attestedSent.contains(letter),
+    prepared' = prepared.exclude(Set(letter.id)),
+    if (commits) all {
+      comes(letter, Replied),
+      owed' = owed.exclude(Set(letter)),
+    } else all {
+      came' = came,
+      attestedCame' = attestedCame,
+      runs' = runs,
+      owed' = owed,
+    },
+    outbox' = outbox,
+    attestedSent' = attestedSent,
+    told' = told,
+    sending' = sending,
+    receiving' = receiving,
+  }
+
+  /// The receiving shard gives up `letter`, which did not run in time
+  /// (`Handlers::settle`).
+  action lapse(letter: Letter): bool = all {
+    owed.contains(letter),
+    not(prepared.contains(letter.id)),
+    receiving > letter.until,
+    comes(letter, refusal(letter)),
+    owed' = owed.exclude(Set(letter)),
+    prepared' = prepared,
+    outbox' = outbox,
+    attestedSent' = attestedSent,
+    told' = told,
+    sending' = sending,
+    receiving' = receiving,
   }
 
   /// Someone brings the sending shard that `id` came to `fate`, with a proof
@@ -147,6 +231,8 @@ module letters {
     told' = told.put(id, fate),
     attestedSent' = attestedSent,
     came' = came,
+    owed' = owed,
+    prepared' = prepared,
     attestedCame' = attestedCame,
     runs' = runs,
     sending' = sending,
@@ -161,6 +247,8 @@ module letters {
     outbox' = outbox,
     attestedSent' = attestedSent,
     came' = came,
+    owed' = owed,
+    prepared' = prepared,
     attestedCame' = attestedCame,
     runs' = runs,
     told' = told,
@@ -174,6 +262,8 @@ module letters {
     outbox' = outbox,
     attestedSent' = attestedSent,
     came' = came,
+    owed' = owed,
+    prepared' = prepared,
     attestedCame' = attestedCame,
     runs' = runs,
     told' = told,
@@ -184,7 +274,10 @@ module letters {
   action give(moment: int): bool = all {
     moment >= receiving,
     came.keys().forall(id => receiving > came.get(id).until),
+    prepared == Set(),
     came' = Map(),
+    owed' = Set(),
+    prepared' = prepared,
     receiving' = moment,
     sending' = sending,
     outbox' = outbox,
@@ -200,6 +293,8 @@ module letters {
     outbox' = Map(),
     attestedSent' = Set(),
     came' = Map(),
+    owed' = Set(),
+    prepared' = Set(),
     attestedCame' = Set(),
     runs' = Ids.mapBy(_ => 0),
     told' = Map(),
@@ -210,9 +305,18 @@ module letters {
     nondet until = 0.to(MaxClock + Life).oneOf()
     nondet fate = Set(Replied, Late, Unknown).oneOf()
     nondet moment = 0.to(MaxClock).oneOf()
+    nondet commits = Set(true, false).oneOf()
     any {
       send(id),
       bring({ id: id, until: until }),
+      // Of what it keeps, for calls across shards to come about more often.
+      all {
+        owed != Set(),
+        {
+          nondet letter = owed.oneOf()
+          any { prepare(letter), decide(letter, commits), lapse(letter) }
+        },
+      },
       hand(id, fate),
       tickSending(moment),
       tick(moment),
@@ -246,11 +350,13 @@ module letters {
   val repliedOnce: bool = not(told.keys().exists(id => told.get(id) == Replied))
   val toldLate: bool = not(told.keys().exists(id => told.get(id) == Late))
   val toldUnknown: bool = not(told.keys().exists(id => told.get(id) == Unknown))
+  val ranLate: bool = not(attestedSent.exists(letter =>
+    prepared.contains(letter.id) and receiving > letter.until))
 }
 
 /// Two messages that live 2, whose replies are kept 2 more.
 module l2 {
-  import letters(Ids = Set(1, 2), Life = 2, Memory = 2, MaxClock = 8).*
+  import letters(Ids = Set(1, 2), Wide = Set(), Life = 2, Memory = 2, MaxClock = 8).*
 
   /// A message brought twice runs once, and its reply is handed on.
   run aMessageBroughtTwiceRunsOnceTest =
@@ -333,4 +439,72 @@ module l2 {
       .then(send(1))
       .then(hand(1, Replied))
       .fail()
+}
+
+/// The same, of which the second reaches further shards.
+module w2 {
+  import letters(Ids = Set(1, 2), Wide = Set(2), Life = 2, Memory = 2, MaxClock = 8).*
+
+  pure val two: Letter = { id: 2, until: 2 }
+
+  run brought = init.then(send(2)).then(bring(two))
+
+  /// It runs as the part that takes it commits, and once.
+  run aMessageRunsAcrossShardsOnceTest =
+    brought
+      .then(all { assert(runs.get(2) == 0 and attestedCame == Set()), prepare(two) })
+      .then(bring(two))
+      .then(decide(two, true))
+      .then(bring(two))
+      .then(all { assert(runs.get(2) == 1 and owed == Set()), hand(2, Replied) })
+      .then(all { assert(told.get(2) == Replied), assert(safety), tick(1) })
+
+  /// A part that aborts took nothing: another takes it.
+  run anAbortedPartTakesNoMessageTest =
+    brought
+      .then(prepare(two))
+      .then(decide(two, false))
+      .then(prepare(two))
+      .then(decide(two, true))
+      .then(all { assert(runs.get(2) == 1), assert(safety), tick(1) })
+
+  /// One prepared in time is not refused while that is undecided, though its
+  /// moment passed.
+  run aMessageAPartTakesIsNotLateTest =
+    brought.then(prepare(two)).then(tick(3)).then(lapse(two)).fail()
+  run aMessageAPartTookLateIsAnsweredTest =
+    brought
+      .then(prepare(two))
+      .then(tick(3))
+      .then(decide(two, true))
+      .then(hand(2, Replied))
+      .then(all { assert(told.get(2) == Replied), assert(safety), tick(4) })
+
+  /// One that did not run in time is late, and never runs after.
+  run aMessageThatLapsedNeverRunsTest =
+    brought
+      .then(tick(3))
+      .then(lapse(two))
+      .then(all { assert(attestedCame == Set((2, Late))), hand(2, Late) })
+      .then(tick(6))
+      .then(bring(two))
+      .then(prepare(two))
+      .fail()
+
+  /// Nor is it prepared past its moment, or by two calls at a time.
+  run aLateMessageIsNotPreparedTest = brought.then(tick(3)).then(prepare(two)).fail()
+  run aMessageIsTakenByOneCallAtATimeTest = brought.then(prepare(two)).then(prepare(two)).fail()
+
+  /// One no app sent is prepared nowhere.
+  run nothingUnprovedIsPreparedTest = init.then(send(2)).then(prepare(two)).fail()
+
+  /// Its keys go nowhere while a part takes it; else it runs where they went.
+  run keysAPartTakesAMessageForStayTest = brought.then(prepare(two)).then(give(1)).fail()
+  run aWaitingMessageRunsWhereItsKeysWentTest =
+    brought
+      .then(give(1))
+      .then(all { assert(owed == Set()), bring(two) })
+      .then(prepare(two))
+      .then(decide(two, true))
+      .then(all { assert(runs.get(2) == 1), assert(safety), tick(2) })
 }
