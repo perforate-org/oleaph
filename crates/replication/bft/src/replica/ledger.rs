@@ -1454,7 +1454,7 @@ impl Ledger {
     fn bring(&mut self, shown: Shown) -> Result<Settled, Fault> {
         let brought = match self.apps.brought(self.standing(), shown) {
             Ok(brought) => brought,
-            Err(why) => return Ok(Settled::Disallowed(why.into())),
+            Err(why) => return Ok(Settled::Disallowed(why.told())),
         };
         if self.apps.rests() {
             return Ok(Settled::Disallowed(Disallowed::new(

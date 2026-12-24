@@ -103,7 +103,7 @@ fn carry(ledger: &mut Ledger, carried: &Carried) -> Settled {
     let foretold = ledger.takes(&bytes);
     let settled = apply(ledger, Order::Carry(bytes).encode());
     if let Err(why) = foretold {
-        assert_eq!(settled, Settled::Disallowed(why.into()));
+        assert_eq!(settled, Settled::Disallowed(why.told()));
     }
     assert_eq!(ledger.attested(), ledger.afresh());
     settled

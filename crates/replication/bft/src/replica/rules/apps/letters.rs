@@ -297,11 +297,12 @@ pub(crate) enum Unbrought {
     Disallowed(#[from] Disallowed),
 }
 
-impl From<Unbrought> for Disallowed {
-    fn from(why: Unbrought) -> Self {
-        match why {
-            Unbrought::Astray => Self::new(why),
-            Unbrought::Disallowed(disallowed) => disallowed,
+impl Unbrought {
+    /// What the shard tells of it once a height held the proof.
+    pub(crate) fn told(self) -> Disallowed {
+        match self {
+            Self::Astray => Disallowed::new(self),
+            Self::Disallowed(disallowed) => disallowed,
         }
     }
 }
