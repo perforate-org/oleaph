@@ -17,6 +17,7 @@
 //! tenants/shared/<shard>           a shard that takes some: how many
 //!                                  errands it was asked, and how many
 //!                                  namespaces it has
+//! tenants/erasing/<number>         empty: this one is being erased
 //! tenants/errand/<shard><place>    an errand of a shard, in its order
 //! ```
 //!
@@ -41,6 +42,7 @@ const OPENED: &[u8] = b"tenants/opened";
 const ENTRIES: &[u8] = b"tenants/entry/";
 const NAMES: &[u8] = b"tenants/name/";
 const SHARED: &[u8] = b"tenants/shared/";
+const ERASING: &[u8] = b"tenants/erasing/";
 
 const SHARE: u8 = 1;
 const OPEN: u8 = 2;
@@ -311,6 +313,43 @@ impl Tenants {
         held(kv, &numbered(ENTRIES, tenant.get()), Listed::decode)
     }
 
+    /// The first `most` namespaces `kv` lists, by their numbers.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of them does not read.
+    pub fn first(kv: &FieldedState, most: usize) -> Result<Vec<(Tenant, Listed)>, Unlistable> {
+        Self::under(kv, ENTRIES, most)
+    }
+
+    /// The first `most` of those being erased, by their numbers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tenants::first`].
+    pub fn erasing(kv: &FieldedState, most: usize) -> Result<Vec<(Tenant, Listed)>, Unlistable> {
+        Self::under(kv, ERASING, most)
+    }
+
+    /// The namespaces of the first `most` numbers under `prefix`.
+    fn under(
+        kv: &FieldedState,
+        prefix: &[u8],
+        most: usize,
+    ) -> Result<Vec<(Tenant, Listed)>, Unlistable> {
+        let (first, last) = (numbered(prefix, 0), numbered(prefix, u64::MAX));
+        let held = kv.range(Bound::Included(&first), Bound::Included(&last));
+        let named = held.take(most).map(|entry| {
+            let (key, _value) = entry?;
+            let number = key.strip_prefix(prefix).and_then(|id| id.try_into().ok());
+            let number = number.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
+            let tenant = Tenant::new(u64::from_be_bytes(number));
+            let listed = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+            Ok((tenant, listed))
+        });
+        named.collect()
+    }
+
     /// The namespace that goes by `name`, if `kv` lists one.
     ///
     /// # Errors
@@ -436,6 +475,7 @@ impl Tenants {
             Self::load(kv, entry.shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
         let batch = load.ask(entry.shard, &Errand::Erase(tenant))?;
         let phase = Phase::Erasing(load.asked);
+        let batch = batch.put(numbered(ERASING, tenant.get()), Vec::new());
         listing(batch, tenant, &Listed { phase, ..entry })
     }
 
@@ -463,6 +503,7 @@ impl Tenants {
                 Load { held, ..load }.to_bytes(),
             )
             .delete(numbered(ENTRIES, tenant.get()))
+            .delete(numbered(ERASING, tenant.get()))
             .delete(Self::name_key(&entry.name))
             .delete(Errand::key(shard, entry.opened))
             .delete(Errand::key(shard, place)))

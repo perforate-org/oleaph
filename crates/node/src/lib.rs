@@ -45,11 +45,11 @@ use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Lineage};
 use crate::charter::{Committees, Kin, Seat};
-use crate::chores::committees::{convey, endorse, follow, record};
+use crate::chores::committees::{convey, endorse, errand, follow, record};
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
-use oleaph_charter::Charter;
+use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
 use oleaph_join::secret;
 
@@ -365,6 +365,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         mut lineage,
         mut born,
         mut unrecorded,
+        shared,
         anchors,
         chunks,
         said: restored,
@@ -384,6 +385,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut follows = tokio::time::interval(follow::EVERY);
     let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
     let mut replaces = tokio::time::interval(endorse::EVERY);
+    let mut errands = tokio::time::interval(errand::EVERY);
     let mut reaps = tokio::time::interval(reap::EVERY);
     let mut sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
@@ -498,8 +500,13 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = replaces.tick() => {
-                endorse_all(&store, &replicas, &quic).await;
+                endorse_all(&store, &replicas, &quic, &shared).await;
                 awaited.ran(Chore::Endorse, &mut out).await?;
+                continue;
+            }
+            _ = errands.tick(), if !shared.is_empty() => {
+                carry_all(&store, &replicas, &quic, &shared).await;
+                awaited.ran(Chore::Errand, &mut out).await?;
                 continue;
             }
             _ = indexings.tick() => {
@@ -532,6 +539,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .await
         {
             Reply::Show(text) => say(&mut out, &text).await?,
+            // No charter is of a shard to bring anything: no round comes.
+            Reply::After(Chore::Errand) if shared.is_empty() => {
+                say(&mut out, "ok: nothing to errand").await?;
+            }
             // Charters left to record are all recorded: no round comes.
             Reply::After(Chore::Record) if unrecorded.is_empty() => {
                 say(&mut out, "ok: nothing to record").await?;
@@ -830,19 +841,54 @@ async fn follow_all(
 /// Has each BFT shard's committee endorse what it should: members to
 /// replace, splits, and the changes, splits and handovers its registry
 /// records.
-async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
+///
+/// A shard among `shared` never splits: what it keeps is not for its keys'
+/// order to divide.
+async fn endorse_all(
+    store: &Store,
+    replicas: &Replicas,
+    quic: &Quic,
+    shared: &BTreeMap<ShardId, Keeps>,
+) {
     let committees = replicas.all();
     for shard in committees.keys() {
         // A member left unreplaced is looked at on the next round.
         drop(endorse::replace(store, &committees, quic, *shard).await);
         // A shard left too large is looked at on the next round.
-        drop(endorse::divide(store, &committees, quic, *shard).await);
+        if !shared.contains_key(shard) {
+            drop(endorse::divide(store, &committees, quic, *shard).await);
+        }
         // A registry records the changes it misses on the next round.
         drop(record::record(store, &committees, quic, *shard).await);
         // And the splits and handovers its shards' committees endorsed.
         drop(record::reshape(store, &committees, quic, *shard).await);
         convey::keep_up(&committees, *shard).await;
     }
+}
+
+/// Has each of `shared`, the shards many namespaces share and their
+/// directories, take what the others prove for it.
+async fn carry_all(
+    store: &Store,
+    replicas: &Replicas,
+    quic: &Quic,
+    shared: &BTreeMap<ShardId, Keeps>,
+) {
+    let committees = replicas.all();
+    for (shard, keeps) in shared {
+        // An errand not brought is brought on a later round.
+        drop(errand::carry((store, quic), &committees, (*shard, keeps)).await);
+    }
+}
+
+/// The shards of `charters` that many namespaces share, and those that keep
+/// their directories.
+fn shared(charters: &[Charter]) -> BTreeMap<ShardId, Keeps> {
+    charters
+        .iter()
+        .filter(|charter| matches!(charter.keeps(), Keeps::Shared(_) | Keeps::Directory(_)))
+        .map(|charter| (charter.shard(), charter.keeps().clone()))
+        .collect()
 }
 
 /// Tells on stderr why a replica of a shard a split made did not start,
@@ -894,6 +940,8 @@ struct Opened {
     /// The namespaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
+    /// Those of its shards many namespaces share, and their directories.
+    shared: BTreeMap<ShardId, Keeps>,
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::Chunks>,
@@ -923,9 +971,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     ));
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
-    let mut chartered = Vec::new();
-    let mut kept = Vec::new();
-    let mut said = Vec::new();
+    let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
         let started = bft(path, settings, member.secret(), quic.clone(), &tidings).await?;
@@ -999,6 +1045,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         lineage,
         born,
         unrecorded: chartered,
+        shared: shared(&kept),
         anchors,
         chunks,
         said,

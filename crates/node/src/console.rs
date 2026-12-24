@@ -100,6 +100,11 @@
 //! carry <name> <id>        carry the handover the registry holds open for BFT shard <id> of a namespace, as this
 //!                          node's caller
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
+//! tenants <id>             the namespaces that share shards, as the directory shard <id> keeps lists them, each with its
+//!                          number, name, shard, stage and owner
+//! tenant <id> share <id>   have that directory place namespaces on the second shard from now on; a steward's to ask
+//! tenant <id> open <name>  open a namespace there, which is then this node's caller's
+//! tenant <id> erase <n>    erase the namespace of that number for good; its owner's to ask
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
 //! backup <dir>             write every CFT shard this node holds, and its large objects, to <dir>, which must not
@@ -144,6 +149,7 @@ use crate::args::installation::Installation;
 use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
+use crate::charter::directory::Asking;
 use crate::charter::proposal::Proposal;
 use crate::charter::registration::Registration;
 use crate::chores::Chore;
@@ -289,6 +295,8 @@ pub enum Command {
     Register(PathBuf),
     /// Shows every shard a registry records.
     Registry(ShardId),
+    /// Asks a directory of the namespaces that share shards.
+    Tenants(Asking),
     /// Finds where the namespace of a name lives, in the registry a
     /// charter file charters, as a client does.
     Find(PathBuf, NamespaceName),
@@ -331,9 +339,10 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
-                    | find <charter> <name> \
+                    | find <charter> <name> | tenants <id> \
+                    | tenant <id> share <id>|open <name>|erase <n> \
                     | collect | reap | backup <dir> \
-                    | after beat|keep|reap|sweep|check|follow|endorse|index|record|send|archive | quit";
+                    | after beat|keep|reap|sweep|check|follow|endorse|errand|index|record|send|archive | quit";
 
 impl Command {
     /// Reads one line; `None` when it is not a command.
@@ -395,6 +404,9 @@ impl Command {
             ["vouch", file] => Self::Vouch(PathBuf::from(file)),
             ["register", file] => Self::Register(PathBuf::from(file)),
             ["registry", id] => Self::Registry(ShardId::new(id.parse().ok()?)),
+            [verb @ ("tenants" | "tenant"), words @ ..] => {
+                Self::Tenants(Asking::read(verb, words)?)
+            }
             ["find", file, name] => Self::Find(PathBuf::from(file), name.parse().ok()?),
             ["collect"] => Self::Collect,
             ["reap"] => Self::Reap,
@@ -503,20 +515,25 @@ pub async fn execute(
         Command::Vouch(file) => vouch(committees, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
+        Command::Tenants(asking) => asking.run(committees).await,
         Command::Find(file, name) => find(store, ask, &file, &name).await,
         Command::Collect => match crate::chores::sweep::collect(store, ask, anchors).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
         },
-        Command::Reap => format!(
-            "ok: reaped {}",
-            crate::chores::reap::Reaping::default().next(store).await
-        ),
+        Command::Reap => reap(store).await,
         Command::Backup(dir) => back_up(store, committees, (ask, anchors), &dir).await,
         Command::After(chore) => return Reply::After(chore),
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Removes the expired values among the first keys of each shard this node
+/// leads.
+async fn reap(store: &Store) -> String {
+    let reaped = crate::chores::reap::Reaping::default().next(store).await;
+    format!("ok: reaped {reaped}")
 }
 
 /// Adds `id`, reached as `peer`, as a learner of every shard this node
