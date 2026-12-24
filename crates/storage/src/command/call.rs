@@ -1400,6 +1400,20 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         let read = self.holding.count_between(start, end);
         self.kept(read)
     }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Unread> {
+        if !self.call.declares_between(start, end) {
+            return self.stray(start);
+        }
+        let read = self.holding.some_between(start, end, skip, take);
+        self.kept(read)
+    }
 }
 /// What a shard keeps that a call runs with: the body of the version
 /// it runs, if the shard has it, and how many instructions it may run.

@@ -133,6 +133,11 @@ impl Shards for OneShard {
                 });
                 Some(Reply::Entries(entries.collect()))
             }
+            Call::LatestSlice(span, slicing) => {
+                let state = &self.state.lock().0;
+                let slice = slicing.read(&span, &mut state.latest_by(now)).unwrap();
+                Some(Reply::Slice(slice))
+            }
             Call::Begin => {
                 let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST);
                 let at = self.state.lock().0.version();

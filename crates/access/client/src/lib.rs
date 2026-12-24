@@ -49,10 +49,11 @@ pub use oleaph_graph::Step;
 pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Hit, Indexed,
-    Indexing, JUDGE_PATIENCE, Judging, Look, MOST_CHUNK, MOST_HITS, MOST_JUDGED, MOST_LATEST,
-    MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Order, Place, Placed, Procedure,
-    Progress, Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed, Reply,
-    Request, Routed, Search, Sight, Sorted, Standing, Status, UnknownQuality, answer,
+    Indexing, JUDGE_PATIENCE, Judging, Known, Look, MOST_CHUNK, MOST_HITS, MOST_JUDGED,
+    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Order, Place, Placed,
+    Procedure, Progress, Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed,
+    Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status,
+    UnknownQuality, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]

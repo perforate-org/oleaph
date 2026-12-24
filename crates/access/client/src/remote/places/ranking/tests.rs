@@ -6,7 +6,7 @@ use oleaph_codec::Reader;
 use oleaph_storage::{Command, KvState, Retention, Score, Scores, Version, WriteBatch};
 use proptest::prelude::*;
 
-use super::{Ask, Order, Place, Ranked, Ranking, Standing};
+use super::{Ask, Body as _, Order, Place, Ranked, Ranking, Standing};
 
 /// The keys a set of `members` is kept in, as scripts write them.
 fn kept(set: &Scores, members: &BTreeMap<Vec<u8>, Score>) -> BTreeMap<Vec<u8>, Vec<u8>> {

@@ -196,23 +196,8 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.keys.count(&KeyRange::new(start, end))
     }
 
-    /// The key at `index`, from zero, among those between `start` and
-    /// `end` that hold a value now, counted as [`Session::count`] counts.
-    ///
-    /// # Errors
-    ///
-    /// When the keys cannot be read.
-    pub fn nth(
-        &mut self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-        index: u64,
-    ) -> Result<Option<Vec<u8>>, H::Error> {
-        Ok(self.keys.nths(&KeyRange::new(start, end), [index])?.pop())
-    }
-
-    /// The first `take` keys between `start` and `end` that hold a value
-    /// now, in order, as [`Session::count`] counts them.
+    /// The `take` keys after the first `skip` between `start` and `end` that
+    /// hold a value now, in order, as [`Session::count`] counts them.
     ///
     /// # Errors
     ///
@@ -221,11 +206,10 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         &mut self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
+        skip: u64,
         take: u64,
     ) -> Result<Vec<Vec<u8>>, H::Error> {
-        let mut keys = self.keys.keys_between(&KeyRange::new(start, end))?;
-        keys.truncate(usize::try_from(take).unwrap_or(usize::MAX));
-        Ok(keys)
+        self.keys.some(&KeyRange::new(start, end), skip, take)
     }
 
     /// The keys between `start` and `end` that live now, in order, with

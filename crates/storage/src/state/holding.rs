@@ -29,6 +29,20 @@ use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, Spans};
 use crate::version::Version;
 
+/// Where the keys of `holding` between `start` and `end` go on after the
+/// first `skip`, if they do.
+fn after<H: Holding>(
+    holding: &mut H,
+    start: Bound<&[u8]>,
+    end: Bound<&[u8]>,
+    skip: u64,
+) -> Result<Option<Bound<Vec<u8>>>, H::Error> {
+    if skip == 0 {
+        return Ok(Some(start.map(<[u8]>::to_vec)));
+    }
+    Ok(holding.nth_between(start, end, skip)?.map(Bound::Included))
+}
+
 /// The newest version's keys, with what each holds: alive or not.
 impl<M: Keys> Holding for &KvStateOn<M> {
     type Error = M::Error;
@@ -42,14 +56,7 @@ impl<M: Keys> Holding for &KvStateOn<M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, M::Error> {
-        let mut keys = Vec::new();
-        for record in self.histories(start, end) {
-            let (key, history) = record?;
-            if history.at(self.version).is_some() {
-                keys.push(key.into_owned());
-            }
-        }
-        Ok(keys)
+        self.some_between(start, end, 0, u64::MAX)
     }
 
     fn nth_between(
@@ -68,6 +75,27 @@ impl<M: Keys> Holding for &KvStateOn<M> {
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         self.keys.holding(start, end, self.version)
     }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        let Some(from) = after(self, start, end, skip)? else {
+            return Ok(Vec::new());
+        };
+        self.histories(from.as_ref().map(Vec::as_slice), end)
+            .filter(|record| {
+                record
+                    .as_ref()
+                    .map_or(true, |(_, history)| history.at(self.version).is_some())
+            })
+            .take(usize::try_from(take).unwrap_or(usize::MAX))
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
+    }
 }
 
 /// The keys as of the view's version, with what each held: alive or not
@@ -84,9 +112,7 @@ impl<M: Keys> Holding for View<'_, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, M::Error> {
-        self.stored_range(start, end)
-            .map(|record| record.map(|(key, _)| key.into_owned()))
-            .collect()
+        self.some_between(start, end, 0, u64::MAX)
     }
 
     fn nth_between(
@@ -100,6 +126,22 @@ impl<M: Keys> Holding for View<'_, M> {
 
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         self.count_stored(start, end)
+    }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        let Some(from) = after(self, start, end, skip)? else {
+            return Ok(Vec::new());
+        };
+        self.stored_range(from.as_ref().map(Vec::as_slice), end)
+            .take(usize::try_from(take).unwrap_or(usize::MAX))
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
     }
 }
 

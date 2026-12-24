@@ -57,12 +57,11 @@ use oleaph_storage::{
 mod answering;
 mod as_of;
 mod chunk;
-mod indexing;
 #[cfg(feature = "json")]
 pub mod json;
 mod moving;
+mod places;
 mod procedure;
-mod ranking;
 mod route;
 mod search;
 
@@ -73,10 +72,13 @@ pub(crate) use self::answering::query::is_told;
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::as_of::{AsOf, Look, Sight};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
-pub use self::indexing::{Indexed, Indexing};
 pub use self::moving::{Moved, Moving};
+use self::places::Body;
+pub use self::places::{
+    Ask, Indexed, Indexing, Known, MOST_RANKED, Order, Place, Ranked, Ranking, Slice, Sliced,
+    Slicing, Sorted, Standing,
+};
 pub use self::procedure::{MOST_PROCEDURES, Procedure};
-pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
 pub use self::route::{Asking, Chosen, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
@@ -122,6 +124,7 @@ const FACE: u8 = 33;
 const REHEARSE: u8 = 34;
 const DELIVER: u8 = 35;
 const READINESS: u8 = 36;
+const LATEST_SLICE: u8 = 37;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -161,6 +164,7 @@ const MOVED: u8 = 36;
 const FACED: u8 = 37;
 const REHEARSED: u8 = 38;
 const READIED: u8 = 39;
+const SLICE: u8 = 40;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -261,6 +265,11 @@ pub enum Call {
     /// [`Call::LatestRanking`] reads a sorted set. A [`Reply::Indexed`].
     /// A crash fault tolerant shard's leader answers it.
     LatestIndexing(Indexing),
+    /// A read of the keys of a span by their places as of the newest
+    /// version the replica applied, as [`Call::LatestRange`] reads all of
+    /// them. A [`Reply::Slice`]. A crash fault tolerant shard's leader
+    /// answers it.
+    LatestSlice(Span, Slicing),
     /// A read of a vertex in the shard's graph as of the
     /// newest command the replica applied. A [`Reply::Graph`]. A crash
     /// fault tolerant shard's leader answers it.
@@ -496,6 +505,8 @@ pub enum Reply {
     Ranked(Ranked),
     /// What an [`Indexing`] found.
     Indexed(Indexed),
+    /// What a [`Slicing`] found.
+    Slice(Slice),
     /// What a [`GraphRead`] found.
     Graph(Finding),
     /// The answer to [`Call::AsOf`]: what each read found, in
@@ -685,12 +696,8 @@ impl Call {
             Self::Latest(keys) | Self::Await { keys, .. } => {
                 oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice))
             }
-            Self::LatestRange(span) | Self::Scan { span, .. } => {
-                let end = match span.end() {
-                    End::Before(end) => Some(end.as_slice()),
-                    End::Unbounded | _ => None,
-                };
-                oleaph_storage::Reach::of(std::iter::once(span.start()).chain(end))
+            Self::LatestRange(span) | Self::LatestSlice(span, _) | Self::Scan { span, .. } => {
+                spanned(span)
             }
             Self::LatestRanking(ranking) => oleaph_storage::Reach::of([ranking.key()]),
             Self::LatestIndexing(indexing) => oleaph_storage::Reach::of([indexing.key()]),
@@ -748,18 +755,13 @@ impl Call {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
             }
-            Self::LatestRange(span) => {
-                out.push(LATEST_RANGE);
-                span.encode(out)?;
+            Self::LatestRange(span) => put_span(out, LATEST_RANGE, span)?,
+            Self::LatestRanking(ranking) => put_body(out, LATEST_RANKING, ranking)?,
+            Self::LatestSlice(span, slicing) => {
+                put_span(out, LATEST_SLICE, span)?;
+                slicing.encode(out)?;
             }
-            Self::LatestRanking(ranking) => {
-                out.push(LATEST_RANKING);
-                ranking.encode(out)?;
-            }
-            Self::LatestIndexing(indexing) => {
-                out.push(LATEST_INDEXING);
-                indexing.encode(out)?;
-            }
+            Self::LatestIndexing(indexing) => put_body(out, LATEST_INDEXING, indexing)?,
             Self::LatestGraph(read) => put_read(out, read),
             Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
@@ -812,10 +814,7 @@ impl Call {
             }
             Self::Reshaped => out.push(RESHAPE),
             Self::Parcel { at, span } => put_span_at(out, PARCEL, *at, span)?,
-            Self::Digests(span) => {
-                out.push(DIGESTS);
-                span.encode(out)?;
-            }
+            Self::Digests(span) => put_span(out, DIGESTS, span)?,
             Self::Accept {
                 id,
                 given_up,
@@ -853,6 +852,7 @@ impl Call {
             Self::LatestRange(_)
             | Self::LatestRanking(_)
             | Self::LatestIndexing(_)
+            | Self::LatestSlice(..)
             | Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
@@ -895,6 +895,7 @@ impl Call {
             }),
             LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
+            LATEST_SLICE => read_latest_slice(reader),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
             LATEST_GRAPH => Ok(Self::LatestGraph(GraphRead::decode(reader)?)),
             AS_OF => Ok(Self::AsOf(AsOf::decode(reader)?)),
@@ -1001,6 +1002,7 @@ impl Reply {
             | Self::Entries(_)
             | Self::Ranked(_)
             | Self::Indexed(_)
+            | Self::Slice(_)
             | Self::Graph(_)
             | Self::AsOf(_)
             | Self::Moved(_)
@@ -1066,20 +1068,14 @@ impl Reply {
                     .iter()
                     .try_for_each(|value| put_value(&mut out, value.as_deref()))?;
             }
-            Self::Entries(entries) => {
-                out.push(ENTRIES);
-                put_count(&mut out, entries.len())?;
-                for (key, value) in entries {
-                    put_bytes(&mut out, key)?;
-                    put_bytes(&mut out, value)?;
-                }
-            }
+            Self::Entries(entries) => put_entries(&mut out, entries)?,
             Self::Applied(outcome) => {
                 out.push(APPLIED);
                 outcome.encode(&mut out).map_err(io::Error::other)?;
             }
-            Self::Ranked(ranked) => put_ranked(&mut out, ranked)?,
-            Self::Indexed(indexed) => put_indexed(&mut out, indexed)?,
+            Self::Ranked(ranked) => put_body(&mut out, RANKED, ranked)?,
+            Self::Indexed(indexed) => put_body(&mut out, INDEXED, indexed)?,
+            Self::Slice(slice) => put_body(&mut out, SLICE, slice)?,
             Self::Graph(found) => {
                 out.push(GRAPH);
                 oleaph_graph::found::encode(found, &mut out).map_err(io::Error::other)?;
@@ -1174,6 +1170,7 @@ impl Reply {
             }
             APPLIED => Self::Applied(Outcome::decode(&mut reader)?),
             RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
+            SLICE => Self::Slice(Slice::decode(&mut reader)?),
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
             THEN => Self::AsOf(as_of::read_found(&mut reader)?),
@@ -1237,6 +1234,12 @@ fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Resu
     out.push(tag);
     out.extend_from_slice(&at.get().to_le_bytes());
     span.encode(out)
+}
+
+/// A [`Call::LatestSlice`], after its tag.
+fn read_latest_slice(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let span = Span::decode(reader)?;
+    Ok(Call::LatestSlice(span, Slicing::decode(reader)?))
 }
 
 /// A [`Call::Txn`], after its tag.
@@ -1582,16 +1585,35 @@ fn put_read(out: &mut Vec<u8>, read: &GraphRead) {
     read.encode(out);
 }
 
-/// Appends `ranked`, tagged.
-fn put_ranked(out: &mut Vec<u8>, ranked: &Ranked) -> io::Result<()> {
-    out.push(RANKED);
-    ranked.encode(out)
+/// Appends `body`, tagged.
+fn put_body(out: &mut Vec<u8>, tag: u8, body: &impl Body) -> io::Result<()> {
+    out.push(tag);
+    body.encode(out)
 }
 
-/// Appends `indexed`, tagged.
-fn put_indexed(out: &mut Vec<u8>, indexed: &Indexed) -> io::Result<()> {
-    out.push(INDEXED);
-    indexed.encode(out)
+/// Appends `span`, tagged.
+fn put_span(out: &mut Vec<u8>, tag: u8, span: &Span) -> io::Result<()> {
+    out.push(tag);
+    span.encode(out)
+}
+
+/// Appends `entries`, tagged.
+fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
+    out.push(ENTRIES);
+    put_count(out, entries.len())?;
+    entries.iter().try_for_each(|(key, value)| {
+        put_bytes(out, key)?;
+        put_bytes(out, value)
+    })
+}
+
+/// The keys at the ends of `span`.
+fn spanned(span: &Span) -> Option<oleaph_storage::Reach<'_>> {
+    let end = match span.end() {
+        End::Before(end) => Some(end.as_slice()),
+        End::Unbounded | _ => None,
+    };
+    oleaph_storage::Reach::of(std::iter::once(span.start()).chain(end))
 }
 
 /// The keys of `span` as range bounds.

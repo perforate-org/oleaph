@@ -5,7 +5,7 @@ use oleaph_codec::Reader;
 use oleaph_storage::{Command, KvState, Members, Retention, Version, WriteBatch};
 use proptest::prelude::*;
 
-use super::{Indexed, Indexing};
+use super::{Body as _, Indexed, Indexing};
 use crate::remote::Place;
 
 /// The keys a list of `values` is kept in, as scripts write them: each

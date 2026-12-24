@@ -23,7 +23,7 @@ use parking_lot::Mutex;
 use super::{Direct, MOST_PAUSE, Next, TRIES, Watched};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Order, Place,
-    Procedure, Quality, Ranked, Ranking, Reply, Routed, Search,
+    Procedure, Quality, Ranked, Ranking, Reply, Routed, Search, Slicing,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -1416,6 +1416,32 @@ fn an_indexing_on_a_cft_shard_is_one_call() {
     assert!(index(&failing).is_err());
     let splitting = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
     assert!(index(&splitting).is_err(), "gives up");
+}
+
+#[test]
+fn a_slice_is_one_call_to_a_cft_shard() {
+    let (span, slicing) = (oleaph_storage::Span::FULL, Slicing::new(Place::Ahead(0), 1));
+    let slice = |shards: &Scripted| {
+        let slice = Direct::new(shards).slice(NamespaceId::DEFAULT, &span, &slicing);
+        slice.now_or_never().expect("ready")
+    };
+    let Ok(found) = slicing.read(
+        &span,
+        &mut BTreeMap::from([(b"k".to_vec(), (b"v".to_vec(), Lifetime::Lasting))]),
+    );
+    let shards = Scripted::new([misrouted(), Reply::Slice(found.clone())]);
+    assert_eq!(slice(&shards), Ok(found), "after a split");
+    assert_eq!(shards.calls.lock().len(), 2);
+    let failing = Scripted::new([Reply::Failed("no".to_owned())]);
+    assert!(slice(&failing).is_err());
+    let splitting = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
+    assert!(slice(&splitting).is_err(), "gives up");
+    let byzantine = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([])
+    };
+    assert!(slice(&byzantine).is_err(), "one member cannot vouch");
+    assert!(byzantine.calls.lock().is_empty());
 }
 
 #[test]
