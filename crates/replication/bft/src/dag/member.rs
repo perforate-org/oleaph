@@ -804,6 +804,20 @@ impl Member {
         Ok(Some(written.height()))
     }
 
+    /// Has the ledger go by the files its keys were written into, once they
+    /// are, and more written if they are due.
+    fn gather(&mut self) -> io::Result<()> {
+        if let Some(gathered) = self.depot.gathered()? {
+            self.ledger.gathered(&gathered)?;
+        }
+        if !self.depot.is_gathering()
+            && let Some(gathering) = self.ledger.gathering()?
+        {
+            self.depot.gather(gathering)?;
+        }
+        Ok(())
+    }
+
     /// Has the ledger keep later states by `written`, one of its own, and
     /// lets go of the files that no state needs anymore.
     fn kept(&mut self, written: &Written) -> io::Result<()> {
@@ -1125,6 +1139,7 @@ impl Member {
         if named && Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
         }
+        self.gather()?;
         let saved = if self.ledger.falls() || ended.is_some() {
             let base = self.core.base(self.ledger.height());
             let base =

@@ -187,7 +187,7 @@ impl Layers {
         let mut layers = Vec::with_capacity(shelf.layers.len());
         let mut changed = CowMap::default();
         for (ids, keys) in &shelf.layers {
-            let (layer, _) = fields.beside(ids)?;
+            let layer = fields.beside(ids)?;
             put(&mut changed, &layer, newest)?;
             layers.push(Layer {
                 fields: layer,
@@ -270,7 +270,7 @@ impl Shelving {
             keys = keys.saturating_add(1);
             leaf.map_err(|error| failed = Some(error)).ok()
         };
-        let (mut fields, _) = self.fields.beside(&[])?;
+        let mut fields = self.fields.beside(&[])?;
         let merging = fields.merging(0..0);
         let merged = match self.taken {
             Taken::All => {

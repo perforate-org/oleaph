@@ -36,8 +36,8 @@ impl Stock {
     ///
     /// When a file is missing or cannot be read.
     pub fn open(dir: &Path, shelf: &Shelf) -> Result<Self, PagedError> {
-        let (fields, _) = Fields::open(dir, labels(), shelf.fields())?;
-        let layers = shelf.made_of().map(|ids| Ok(fields.beside(ids)?.0));
+        let fields = Fields::open(dir, labels(), shelf.fields())?;
+        let layers = shelf.made_of().map(|ids| Ok(fields.beside(ids)?));
         let layers = layers.collect::<Result<_, PagedError>>()?;
         Ok(Self { fields, layers })
     }

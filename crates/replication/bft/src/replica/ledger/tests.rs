@@ -1,5 +1,7 @@
 //! The ledger applying what a committee decided.
 
+mod filed;
+mod outage;
 mod states;
 
 use crate::rejection::Faulty as _;
