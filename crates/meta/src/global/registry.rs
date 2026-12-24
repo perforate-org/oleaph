@@ -42,6 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
 
+use oleaph_bft::dag::Weight;
 use oleaph_bft::{
     Certified, Change, Committee, Conveyance, Directory, Disallowed, Epoch, Fault, Feeds, Grant,
     Granted, Height, Listing, Peers, Rejection, Rules, Succession, Undone, Unproved, Vouched,
@@ -988,12 +989,13 @@ impl Registry {
         let conveyance = Self::conveyance(kv, shard)?
             .filter(|conveyance| conveyance.giver() == shard)
             .ok_or(Refusal::Settled(shard))?;
-        let vouched = giver
-            .open(vouchers)
-            .map_err(|rejection| Refusal::Unendorsed {
-                side: Side::Committee,
-                rejection,
-            })?;
+        let vouched =
+            giver
+                .open(vouchers, Weight::Quorum)
+                .map_err(|rejection| Refusal::Unendorsed {
+                    side: Side::Committee,
+                    rejection,
+                })?;
         let done = given(&conveyance, &vouched).map_err(Refusal::Unproved)?;
         Ok((conveyance, done))
     }

@@ -32,7 +32,9 @@ use crate::committee::{
     Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Tenure,
     Vouchers,
 };
-use crate::dag::{Certificate, Given, Message, Picture, Presence, Round, Standing, Trailed, Wait};
+use crate::dag::{
+    Certificate, Given, Message, Picture, Presence, Round, Standing, Trailed, Wait, Weight, Words,
+};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
@@ -125,9 +127,9 @@ struct Inner {
     /// Where it learned the members of the committees it followed
     /// are.
     peers: BTreeMap<NodeId, Peer>,
-    /// The highest ledger it knows a committee certified, the last
+    /// The highest ledgers it knows a committee certified, the last
     /// it learned of.
-    attested: Option<Certificate>,
+    attested: Words,
     /// The round whose leaders it waits for, or after which it waits
     /// briefly, with a timer of the host.
     timed: Option<Wait>,
@@ -143,7 +145,7 @@ struct Inner {
 type Seen = (
     Epoch,
     crate::vertex::Applied,
-    Option<crate::vertex::Applied>,
+    [Option<crate::vertex::Applied>; 2],
 );
 
 impl Inner {
@@ -210,7 +212,7 @@ impl Inner {
         (
             self.member.epoch(),
             self.member.applied(),
-            self.attested.as_ref().map(Certificate::applied),
+            self.attested.applied(),
         )
     }
 
@@ -298,7 +300,7 @@ impl<H: Host> Replica<H> {
             peers,
             waiting: BTreeMap::new(),
             watching: Vec::new(),
-            attested: None,
+            attested: Words::default(),
             timed: None,
             health: Health::Running,
             moving: Vec::new(),
@@ -606,7 +608,7 @@ impl<H: Host> Replica<H> {
     /// here sent it.
     #[must_use]
     pub fn sent(&self, id: OutcallId) -> Option<Vec<u8>> {
-        let certified = self.certify(&Claim::Sent(id))?;
+        let certified = self.certify(&Claim::Sent(id), Weight::Quorum)?;
         let shows = certified.claims_sent(id);
         let carried = shows.then_some(Carried::Sent(id, certified))?;
         carried.encode().ok()
@@ -787,42 +789,44 @@ impl<H: Host> Replica<H> {
         }
     }
 
-    /// The highest ledger the replica knows more than `f` members of
-    /// a committee say they applied, with their word: of the committee
-    /// of its epoch, or of the one before until that one certifies.
+    /// The highest ledger the replica knows as many members of a
+    /// committee as `weight` asks for say they applied, with their word: of
+    /// the committee of its epoch, or of the one before until that one
+    /// certifies.
     #[must_use]
-    pub fn attested(&self) -> Option<Certificate> {
-        self.inner.lock().attested.clone()
+    pub fn attested(&self, weight: Weight) -> Option<Certificate> {
+        self.inner.lock().attested.of(weight).cloned()
     }
 
     /// A proof of `claim` and the committee's certificate of the state
-    /// it shows, if more than `f` members say they applied the ledger
-    /// the replica is at.
+    /// it shows, if as many members as `weight` asks for say they applied
+    /// one of the last few ledgers of the replica. Another shard takes only
+    /// a quorum's.
     #[must_use]
-    pub fn certify(&self, claim: &Claim) -> Option<Certified> {
-        self.certify_each(std::slice::from_ref(claim))?.pop()
+    pub fn certify(&self, claim: &Claim, weight: Weight) -> Option<Certified> {
+        self.certify_each(std::slice::from_ref(claim), weight)?
+            .pop()
     }
 
     /// Proofs of the keys in each of `spans`, all of one state the
     /// committee certified, for a shard that follows this one as its
-    /// registry: if more than `f` members say they applied the ledger
-    /// the replica is at, and there are at most 16 spans.
+    /// registry: if a quorum says it applied one of the last few ledgers
+    /// of the replica, and there are at most 16 spans.
     #[must_use]
     pub fn listed(&self, spans: &[Span]) -> Option<Listed> {
         let claims: Vec<_> = spans.iter().cloned().map(Claim::Keys).collect();
-        Listed::new(self.certify_each(&claims)?)
+        Listed::new(self.certify_each(&claims, Weight::Quorum)?)
     }
 
-    /// A proof of each of `claims`, all of the ledger the replica is
-    /// at, with the committee's certificate of it, if more than `f`
-    /// members say they applied it.
-    fn certify_each(&self, claims: &[Claim]) -> Option<Vec<Certified>> {
+    /// A proof of each of `claims`, all of one ledger, with the
+    /// committee's certificate of it, if as many members as `weight` asks
+    /// for say they applied it.
+    fn certify_each(&self, claims: &[Claim], weight: Weight) -> Option<Vec<Certified>> {
         let inner = self.inner.lock();
-        // The ledger may have moved on since the certificate.
         // The ledger may have moved on since the certificate: it proves
         // against the state of the certificate's height, which it keeps
         // for a few heights.
-        let certificate = inner.attested.as_ref()?;
+        let certificate = inner.attested.of(weight)?;
         let height = certificate.applied().height();
         let certified = claims.iter().map(|claim| {
             let proof = inner.member.prove(height, claim).ok()??;
@@ -1190,9 +1194,7 @@ impl<H: Host> Replica<H> {
                 wait.lasts(first, first.saturating_mul(LONGEST_WAIT)),
             );
         }
-        if let Some(certificate) = done.certified() {
-            inner.attested = Some(certificate.clone());
-        }
+        inner.attested.learn(done.certified());
         if done.succeeded().is_some() {
             // The rounds of the next epoch count from the first again.
             inner.timed = done.timer();

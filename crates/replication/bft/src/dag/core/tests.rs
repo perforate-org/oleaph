@@ -12,7 +12,7 @@ use super::{Cadence, Config, Core, Event, Patience, Standing, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
     Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
-    Payload, Quota, Round, Scores, Slot, Subdag,
+    Payload, Quota, Round, Scores, Slot, Subdag, Weight,
 };
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
@@ -55,6 +55,7 @@ struct Seat {
     /// The commands of those, in the order they run.
     ran: Vec<Vec<u8>>,
     certified: Vec<Certificate>,
+    settled: Vec<Certificate>,
     /// How many of the sub-DAGs it committed its node has applied.
     applied: usize,
 }
@@ -332,6 +333,7 @@ impl Seat {
             committed: Vec::new(),
             ran: Vec::new(),
             certified: Vec::new(),
+            settled: Vec::new(),
             applied: 0,
         }
     }
@@ -359,7 +361,10 @@ impl Seat {
             let ran = self.core.commands(subdag);
             self.ran.extend(ran.map(Cow::into_owned));
         }
-        self.certified.extend(step.certified().cloned());
+        self.certified
+            .extend(step.certified().of(Weight::OneHonest).cloned());
+        self.settled
+            .extend(step.certified().of(Weight::Quorum).cloned());
     }
 }
 
@@ -955,12 +960,21 @@ fn the_members_certify_the_ledger_that_two_of_them_say_they_applied() {
             .collect();
         assert_eq!(heights, [1, 2], "member {}", seat.core.node());
         for certificate in &seat.certified {
-            assert_eq!(
-                certificate.verify(committee.committee(), committee.domain()),
-                Ok(())
-            );
+            assert_eq!(certificate.verify(&committee, Weight::OneHonest), Ok(()));
         }
         assert_eq!(seat.certified[0].applied(), ledger(1));
+        assert!(seat.settled.is_empty(), "no quorum says either");
+    }
+    // Then a third member says what those two do.
+    network.act(0, Event::Applied(says(2)));
+    network.run(11);
+    for seat in &network.seats {
+        assert_eq!(seat.certified.len(), 2, "nothing new to f + 1");
+        let [settled] = seat.settled.as_slice() else {
+            panic!("a quorum says one ledger");
+        };
+        assert_eq!(settled.applied(), ledger(2));
+        assert_eq!(settled.verify(&committee, Weight::Quorum), Ok(()));
     }
 }
 

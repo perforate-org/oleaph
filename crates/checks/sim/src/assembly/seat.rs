@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{
     Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Handover,
-    Message, Parcel, Reach, Reply, Round, Slot, Step, Subdag, Wait, Waits,
+    Message, Parcel, Reach, Reply, Round, Slot, Step, Subdag, Wait, Waits, Weight,
 };
 use oleaph_bft::{Epoch, Height, Succession, Time, Vouchers};
 use oleaph_consensus::NodeId;
@@ -500,8 +500,10 @@ impl Seat {
                 return Ok(Went::On);
             }
         }
-        let certified = step.certified();
-        certified.map_or(Ok(()), |certificate| self.certify(certificate, record))?;
+        for weight in [Weight::OneHonest, Weight::Quorum] {
+            let certified = step.certified().of(weight);
+            certified.map_or(Ok(()), |word| self.certify(word, weight, record))?;
+        }
         Ok(Went::Nowhere)
     }
 
@@ -591,14 +593,18 @@ impl Seat {
     /// Checks that `certificate` holds the word of enough members for a
     /// ledger the members committed, as `record` has them: it is the
     /// highest this member got then, if it got no higher.
-    fn certify(&mut self, certificate: &Certificate, record: &Record) -> Result<(), Discord> {
+    fn certify(
+        &mut self,
+        certificate: &Certificate,
+        weight: Weight,
+        record: &Record,
+    ) -> Result<(), Discord> {
         let ledger = certificate.applied();
         let unsound = Discord::Miscertified {
             member: self.node(),
             height: ledger.height(),
         };
-        let (members, domain) = (self.vouchers.committee(), self.vouchers.domain());
-        if certificate.verify(members, domain).is_err() {
+        if certificate.verify(&self.vouchers, weight).is_err() {
             return Err(unsound);
         }
         let mut ledgers = record.run().filter_map(record::applied);

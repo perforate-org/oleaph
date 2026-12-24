@@ -28,6 +28,8 @@
 ///   knows for a state signed just now, and again whenever its last such
 ///   check is older than `Window`. In between, `f + 1` members vouch for
 ///   a state, as one of them is honest.
+/// - A shard's ledger has no clock to ask by, and may know a committee long
+///   succeeded. It takes the word of a quorum, which counts for good.
 ///
 /// The model is at the level of whole epochs:
 ///
@@ -352,7 +354,13 @@ module tenures {
   /// one is honest.
   val vouched: bool = trusting implies lost(client.epoch).size() <= F
 
-  val safety: bool = and { oneLine, quiet, provable, closes, vouched }
+  /// A quorum of an epoch, however long ago it ended, has an honest member
+  /// whose key the thief does not have: whoever cannot tell whether a
+  /// committee sits still, as another shard's ledger or a member that lags,
+  /// takes its word for a state from a quorum (`Weight::Quorum`).
+  val lasting: bool = epochs.forall(e => lost(e).size() < Quorum)
+
+  val safety: bool = and { oneLine, quiet, provable, closes, vouched, lasting }
 
   // Witnesses: states the simulations should reach.
   val neverRenewed: bool = tip < 2

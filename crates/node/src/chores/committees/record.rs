@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use oleaph_bft::dag::Weight;
 use oleaph_bft::{
     Certified, Claim, Conveyance, Division, Reshaping, Settled, Signatures, Succession,
 };
@@ -234,7 +235,7 @@ async fn settling(
     };
     let id = conveyance.id();
     let proof = match own {
-        Some(own) => own.certify(&Claim::Txn(id)),
+        Some(own) => own.certify(&Claim::Txn(id), Weight::Quorum),
         None => client.stands(shard, standing, id).await,
     };
     let Some(proof) = proof else {

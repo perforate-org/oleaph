@@ -1734,7 +1734,7 @@ fn listed(meta: &Meta, here: u64) -> Listed {
     fixture::listed(
         &meta.ledger,
         ShardId::new(here),
-        &[1, 2],
+        &[1, 2, 3],
         self::meta().domain(),
     )
 }
@@ -1892,12 +1892,12 @@ fn a_committee_anchors_the_ledgers_its_members_applied_each_past_the_last() {
             "no such shard",
         ),
         (
-            anchoring(7, 2000, domain, &[11]),
+            anchoring(7, 2000, domain, &[11, 12]),
             Refusal::Unendorsed {
                 side: Side::Committee,
-                rejection: Rejection::Short { have: 1, need: 2 },
+                rejection: Rejection::Short { have: 2, need: 3 },
             },
-            "the word of one, who may be the faulty one",
+            "the word of two, whose keys may be others' since",
         ),
         (
             anchoring(7, 2000, self::meta().domain(), &[11, 12, 13]),
@@ -1932,7 +1932,7 @@ fn a_committee_anchors_the_ledgers_its_members_applied_each_past_the_last() {
     }
     assert_eq!(anchored(&meta), Some(held), "as it was");
     // More than `f` of the committee are enough: one of them is correct.
-    let second = anchoring(7, 4000, domain, &[13, 14]);
+    let second = anchoring(7, 4000, domain, &[11, 13, 14]);
     assert_eq!(meta.make(&second), meta.applied(7), "the next");
     assert_eq!(anchored(&meta).unwrap().applied(), ledger_at(4000));
 

@@ -44,6 +44,7 @@ use oleaph_storage::{
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Vouched};
 use crate::replica::terms::{Peers, Taking, Terms};
+use crate::vertex::attest::Weight;
 
 /// Whether `here`, a shard that holds `prepared` prepared, if anything,
 /// may take `decide` on `grounds`, on its `terms`.
@@ -63,14 +64,15 @@ pub(crate) fn check(
     }
 }
 
-/// The proof of `certified`, if the committee `peers` name for the shard
-/// it is from certified it.
+/// The proof of `certified`, if a quorum of the committee `peers` name for
+/// the shard it is from certified it: that committee may have been
+/// succeeded, for all the ledger knows.
 pub(super) fn open<'certified>(
     peers: &Peers,
     certified: &'certified Certified,
 ) -> Option<Vouched<'certified>> {
     let vouchers = peers.of(certified.claimed())?;
-    certified.open(vouchers).ok()
+    certified.open(vouchers, Weight::Quorum).ok()
 }
 
 /// The proofs that go with a decision: as many as its outline has parts.

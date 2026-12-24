@@ -15,9 +15,9 @@ use crate::checkpoint::{Height, Interval};
 use crate::committee::Domain;
 use crate::dag::Certificate;
 use crate::dag::Scores;
-use crate::dag::Stated;
 use crate::dag::sync::{Namer, Transfer};
 use crate::dag::{Applied, Base, Block, Closing, Command, Config, Message, Parcel, Round, Wait};
+use crate::dag::{Stated, Weight};
 use crate::fixture::{
     change_in, change_to, closed_in, closed_to, ingress, key, keyring, order, vouchers,
 };
@@ -182,9 +182,11 @@ impl Table {
         self.timers[seat] = done.timer().map(Wait::round).or(self.timers[seat]);
         let certified = done
             .certified()
+            .of(Weight::OneHonest)
             .map(|certificate| certificate.applied().height());
         self.certified[seat] = self.certified[seat].max(certified);
-        self.words.extend(done.certified().cloned());
+        self.words
+            .extend(done.certified().of(Weight::Quorum).cloned());
         self.leapt[seat] = done.leapt().or(self.leapt[seat]);
         self.succeeded[seat] = done.succeeded().or(self.succeeded[seat]);
     }

@@ -68,7 +68,7 @@ use crate::committee::{Conveyance, Vouchers};
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Page, Receipt};
-use crate::vertex::attest::Certificate;
+use crate::vertex::attest::{Certificate, Weight};
 use crate::view::Time;
 
 mod tree;
@@ -867,14 +867,14 @@ impl Certified {
         Self { proof, certificate }
     }
 
-    /// The proof, once its certificate checks against `vouchers`.
+    /// The proof, once its certificate checks against `vouchers` as the
+    /// word of as many members as `weight` asks for.
     ///
     /// # Errors
     ///
     /// As [`Certificate::verify`].
-    pub fn open(&self, vouchers: &Vouchers) -> Result<Vouched<'_>, Rejection> {
-        self.certificate
-            .verify(vouchers.committee(), vouchers.domain())?;
+    pub fn open(&self, vouchers: &Vouchers, weight: Weight) -> Result<Vouched<'_>, Rejection> {
+        self.certificate.verify(vouchers, weight)?;
         Ok(Vouched {
             proof: &self.proof,
             root: self.certificate.applied().root(),

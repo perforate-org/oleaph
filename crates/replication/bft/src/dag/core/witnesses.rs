@@ -1,6 +1,6 @@
 //! Who said it has applied which ledger, among the blocks a member
 //! holds: what makes the [`Certificate`](crate::dag::Certificate) of
-//! the highest ledger that more than `f` members say they applied.
+//! the highest ledger that enough members say they applied.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,20 +8,22 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::merkle::Digest;
 
 use crate::checkpoint::Height;
-use crate::dag::{Applied, BlockHeader, BlockId};
+use crate::dag::{Applied, BlockHeader, BlockId, Weight};
 
 /// Who said it has applied which ledger, among the blocks a member
-/// holds: what it needs to make the certificate of the highest ledger
-/// that more than `f` members say they applied.
+/// holds: what it needs to make the certificates of the highest ledger
+/// that more than `f` members say they applied, and of the highest that a
+/// quorum does.
 #[derive(Debug, Clone)]
 pub(super) struct Witnesses {
-    /// For each ledger above the last certified, the first block of each
-    /// author that says so.
+    /// For each ledger above the last a quorum certified, the first block
+    /// of each author that says so.
     said: BTreeMap<(Height, [u8; 32]), BTreeMap<NodeId, BlockId>>,
-    /// The height of the last ledger given out as certified.
-    certified: Height,
-    /// How many members are more than may be faulty.
-    need: usize,
+    /// The heights of the last ledgers given out as certified: by more
+    /// than `f` members, and by a quorum, which is no later.
+    vouched: Height,
+    settled: Height,
+    tolerance: Tolerance,
 }
 
 impl Witnesses {
@@ -30,15 +32,16 @@ impl Witnesses {
     pub(super) const fn new(tolerance: Tolerance) -> Self {
         Self {
             said: BTreeMap::new(),
-            certified: Height::ZERO,
-            need: tolerance.one_honest(),
+            vouched: Height::ZERO,
+            settled: Height::ZERO,
+            tolerance,
         }
     }
 
     /// Notes what the block `id` of `header` says its author applied.
     pub(super) fn note(&mut self, id: BlockId, header: &BlockHeader) {
         for applied in header.attested() {
-            if applied.height() > self.certified {
+            if applied.height() > self.settled {
                 let _first = self
                     .said
                     .entry((applied.height(), *applied.root().as_bytes()))
@@ -62,22 +65,30 @@ impl Witnesses {
         self.said.retain(|_, authors| !authors.is_empty());
     }
 
-    /// The highest ledger above the last given out that enough members
-    /// say they applied, with their blocks: once, and no lower one after
-    /// it.
-    pub(super) fn ripe(&mut self) -> Option<(Applied, Vec<BlockId>)> {
+    /// The highest ledger above the last given out that as many members
+    /// as `weight` asks for say they applied, with their blocks: once, and
+    /// no lower one after it.
+    pub(super) fn ripe(&mut self, weight: Weight) -> Option<(Applied, Vec<BlockId>)> {
+        let need = weight.of(self.tolerance);
         let (height, root, blocks) = self
             .said
             .iter()
-            .rfind(|(_, authors)| authors.len() >= self.need)
+            .rfind(|(_, authors)| authors.len() >= need)
             .map(|((height, root), authors)| {
                 (*height, *root, authors.values().copied().collect())
             })?;
-        self.certified = height;
-        // What is said of the ledgers above it stays.
-        self.said = height
-            .next()
-            .map_or_else(BTreeMap::new, |next| self.said.split_off(&(next, [0; 32])));
+        match weight {
+            // A quorum has yet to say so, of this one or an earlier.
+            Weight::OneHonest if height <= self.vouched => return None,
+            Weight::OneHonest => self.vouched = height,
+            Weight::Quorum => {
+                self.settled = height;
+                // What is said of the ledgers above it stays.
+                self.said = height
+                    .next()
+                    .map_or_else(BTreeMap::new, |next| self.said.split_off(&(next, [0; 32])));
+            }
+        }
         Some((Applied::new(height, Digest::new(root)), blocks))
     }
 }
@@ -91,7 +102,9 @@ mod tests {
 
     use super::Witnesses;
     use crate::checkpoint::Height;
-    use crate::dag::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload, Round};
+    use crate::dag::{
+        Applied, Attested, Block, BlockHeader, Claims, Origin, Payload, Round, Weight,
+    };
     use crate::fixture::{DOMAIN, committee, key};
     use crate::view::{Epoch, Time};
 
@@ -127,20 +140,30 @@ mod tests {
             id
         };
         let one = note(&mut witnesses, &block(1, 1, applied(9), applied(8)));
-        assert_eq!(witnesses.ripe(), None, "one member's word");
+        assert_eq!(witnesses.ripe(Weight::OneHonest), None, "one member's word");
         let again = block(1, 2, applied(9), applied(8));
         let _twice = note(&mut witnesses, &again);
-        assert_eq!(witnesses.ripe(), None, "the same member's again");
+        assert_eq!(
+            witnesses.ripe(Weight::OneHonest),
+            None,
+            "the same member's again"
+        );
         let two = note(&mut witnesses, &block(2, 3, applied(10), applied(9)));
-        assert_eq!(witnesses.ripe(), Some((applied(9), vec![one, two])));
-        assert_eq!(witnesses.ripe(), None, "once");
+        assert_eq!(
+            witnesses.ripe(Weight::OneHonest),
+            Some((applied(9), vec![one, two]))
+        );
+        assert_eq!(witnesses.ripe(Weight::OneHonest), None, "once");
         // Nothing at or below it after: what members say of 8 and 9 now
         // is not noted. What was said of 10 before counts.
         let _late = note(&mut witnesses, &block(3, 4, applied(9), applied(8)));
         let _later = note(&mut witnesses, &block(4, 5, applied(9), applied(8)));
-        assert_eq!(witnesses.ripe(), None, "certified already");
+        assert_eq!(witnesses.ripe(Weight::OneHonest), None, "certified already");
         let three = note(&mut witnesses, &block(3, 6, applied(10), applied(9)));
-        assert_eq!(witnesses.ripe(), Some((applied(10), vec![two, three])));
+        assert_eq!(
+            witnesses.ripe(Weight::OneHonest),
+            Some((applied(10), vec![two, three]))
+        );
         // Of two ledgers with enough, the higher: the lower is passed.
         let low = [
             block(1, 7, applied(11), applied(11)),
@@ -157,13 +180,42 @@ mod tests {
             .iter()
             .map(|block| note(&mut witnesses, block))
             .collect();
-        assert_eq!(witnesses.ripe(), Some((applied(12), ids)));
-        assert_eq!(witnesses.ripe(), None);
+        assert_eq!(witnesses.ripe(Weight::OneHonest), Some((applied(12), ids)));
+        assert_eq!(witnesses.ripe(Weight::OneHonest), None);
         // Another root at a height is another ledger.
         let other = Applied::new(Height::new(13), Digest::new([8; 32]));
         let _one = note(&mut witnesses, &block(1, 7, applied(13), applied(12)));
         let _two = note(&mut witnesses, &block(2, 7, other, applied(12)));
-        assert_eq!(witnesses.ripe(), None);
+        assert_eq!(witnesses.ripe(Weight::OneHonest), None);
+    }
+
+    #[test]
+    fn a_quorum_s_word_comes_apart_from_that_of_one_honest_member() {
+        let mut witnesses = Witnesses::new(committee().tolerance());
+        let note = |tally: &mut Witnesses, block: &Block| {
+            let id = block.header().id();
+            tally.note(id, block.header());
+            id
+        };
+        let one = note(&mut witnesses, &block(1, 1, applied(9), applied(9)));
+        let two = note(&mut witnesses, &block(2, 1, applied(9), applied(9)));
+        assert_eq!(witnesses.ripe(Weight::Quorum), None, "two of four");
+        let first = Some((applied(9), vec![one, two]));
+        assert_eq!(witnesses.ripe(Weight::OneHonest), first);
+        // Two go on, and the third says so of the ledger they left.
+        let up =
+            [1, 2].map(|author| note(&mut witnesses, &block(author, 2, applied(10), applied(9))));
+        let three = note(&mut witnesses, &block(3, 2, applied(9), applied(9)));
+        let second = Some((applied(10), up.to_vec()));
+        assert_eq!(witnesses.ripe(Weight::OneHonest), second);
+        assert_eq!(witnesses.ripe(Weight::OneHonest), None, "once");
+        let quorum = Some((applied(9), vec![one, two, three]));
+        assert_eq!(witnesses.ripe(Weight::Quorum), quorum, "an earlier one");
+        assert_eq!(witnesses.ripe(Weight::Quorum), None, "once");
+        assert_eq!(witnesses.ripe(Weight::OneHonest), None, "nothing new");
+        let last = note(&mut witnesses, &block(4, 3, applied(10), applied(9)));
+        let higher = Some((applied(10), vec![up[0], up[1], last]));
+        assert_eq!(witnesses.ripe(Weight::Quorum), higher, "what stayed counts");
     }
 
     #[test]
@@ -180,10 +232,17 @@ mod tests {
         // What the others say stays, as one more is let go.
         let three = note(&mut witnesses, &block(3, 3, applied(10), applied(10)));
         witnesses.forget(&BTreeSet::from([three]));
-        assert_eq!(witnesses.ripe(), None, "one member's word is left");
+        assert_eq!(
+            witnesses.ripe(Weight::OneHonest),
+            None,
+            "one member's word is left"
+        );
         // Its author says so again with a block its holder keeps.
         let again = note(&mut witnesses, &block(1, 4, applied(9), applied(8)));
         witnesses.forget(&BTreeSet::new());
-        assert_eq!(witnesses.ripe(), Some((applied(9), vec![again, two])));
+        assert_eq!(
+            witnesses.ripe(Weight::OneHonest),
+            Some((applied(9), vec![again, two]))
+        );
     }
 }

@@ -58,7 +58,7 @@ use self::quota::{Load, Tally};
 pub use self::rota::Rota;
 pub use self::sync::{AUTHORS, BURST, Message, Reach, Reply, Stated, Waits, answer, asks};
 pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
-pub use crate::vertex::attest::Certificate;
+pub use crate::vertex::attest::{Certificate, Weight, Words};
 pub use crate::vertex::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Given, HEADER_LEN,
     NoParcel, Origin, Parcel, Payload, TooLong, Unsound, Vertex,

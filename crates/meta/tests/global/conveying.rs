@@ -190,7 +190,7 @@ impl Party {
     }
 
     fn proof(&self, conveyance: &Conveyance) -> Certified {
-        self.proof_by(conveyance, &[11, 12])
+        self.proof_by(conveyance, &[11, 12, 13])
     }
 }
 
@@ -405,7 +405,7 @@ fn a_conveyance_not_made_in_time_is_dropped_and_not_opened_again() {
         refused(&Refusal::Settled(TAKER)),
         "the taker's proof settles nothing"
     );
-    let unsigned = settling(giver.proof_by(&first, &[11]));
+    let unsigned = settling(giver.proof_by(&first, &[11, 12]));
     assert!(
         matches!(meta.make(&unsigned), Settled::Disallowed(_)),
         "too few signers"

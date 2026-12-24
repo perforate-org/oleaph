@@ -46,9 +46,9 @@ use super::past::{Passed, Trailed};
 use super::picture::Picture;
 use super::sync::{Asked, Namer, Transfer};
 use super::{
-    Applied, Attested, Base, Block, BlockId, Certificate, Closing, Config, Core, Event, Given,
-    Handover, Journal, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait, Waits,
-    asks,
+    Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
+    Journal, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait, Waits, Weight,
+    Words, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, ChangeCertificate, Domain, Tenure, Vouchers};
@@ -188,7 +188,7 @@ pub struct Done {
     sends: Vec<(NodeId, Message)>,
     settled: Vec<Settling>,
     timer: Option<Wait>,
-    certified: Option<Certificate>,
+    certified: Words,
     leapt: Option<Height>,
     succeeded: Option<Epoch>,
 }
@@ -214,11 +214,11 @@ impl Done {
         self.timer
     }
 
-    /// The highest ledger enough members say they applied, when the
-    /// member learned of a higher one.
+    /// The highest ledgers enough members say they applied, where the
+    /// member learned of higher ones.
     #[must_use]
-    pub const fn certified(&self) -> Option<&Certificate> {
-        self.certified.as_ref()
+    pub const fn certified(&self) -> &Words {
+        &self.certified
     }
 
     /// The height the ledger moved on to without applying the heights
@@ -1257,16 +1257,15 @@ impl Member {
             self.show(block, done)?;
         }
         done.timer = step.timer().or(done.timer);
-        done.certified = step.certified().cloned().or_else(|| done.certified.take());
-        if let Some(certificate) = step.certified() {
+        done.certified.learn(step.certified());
+        if let Some(certificate) = step.certified().of(Weight::OneHonest) {
             self.transfer.certified(certificate);
-            if let Some(trail) = &mut self.trail {
-                trail.word(
-                    certificate,
-                    self.ledger.height(),
-                    self.ledger.kv().version(),
-                );
-            }
+        }
+        // Whoever reads the record may do so long after the epoch.
+        let settled = step.certified().of(Weight::Quorum);
+        if let Some((certificate, trail)) = settled.zip(self.trail.as_mut()) {
+            let version = self.ledger.kv().version();
+            trail.word(certificate, self.ledger.height(), version);
         }
         let named = self.named(step.committed());
         let mut applied = Vec::new();

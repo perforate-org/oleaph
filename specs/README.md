@@ -13,7 +13,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `numbers/numbers.qnt` | アプリの呼び出しがシャードをまたいで足す頂点の番号(`crates/disk/graph` の `Apart::make`・`Partitions::numbers`・`partitions/reserved.rs`、`crates/shard` の `Sketch::takes`・`ShardStateOn::carry_out`): 呼び出しは走ったときに番号を知らされ、区画は準備のときにその番号がまだ次の番号なら頂点でないノードを置いて取っておき、コミットで頂点にし、中止なら消す。取っておいた番号は代理頂点にも他の頂点にも渡らない |
 | `collect/collect.qnt` | シャード横断トランザクションの決定を忘れること(`crates/access/client` の `Collector`、`crates/storage` の `Locks`・`Collect`・`KvState::decide`): 全シャードに柵を立ててから忘れ、忘れるまでは、準備していないプライマリも「アボート」と答える |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
-| `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
+| `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん、またはほかの台帳のために定足数ぶん(`Weight`)集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `handover/handover.qnt` | シャードが持つ範囲のキー(と、それに付くグラフの区画)を、同じ名前空間の別のシャードへ引き渡すこと: 書き込みを受けながら移す先に少しずつ写し、短い間だけ範囲を止めて残りを写し、渡す側をプライマリとする 1 つのトランザクションで持ち主を替える |
 | `convey/convey.qnt` | BFT シャードどうしの引き渡しと、全体 s0 の登録簿が記録する分割との順番: 登録簿が両方の委員会の同意つきで引き渡しを先に記録し、決着するまでどちらのシャードの分割も別の引き渡しも受けない。決着は渡す側の状態の証明だけで行う(範囲の epoch が進んでいれば渡した、期限を過ぎて準備もなければもう渡さない) |
@@ -660,6 +660,8 @@ feed を残す、feed なしで開く、feed の一部だけで開く、feed な
 - `provable`: 誰かが入ったエポックへの道筋は、ほかの誰にでも見せられる(証拠を作る前に鍵を消さない)。
 - `closes`: 正直なメンバーが全員次に進めば、f + 1 本の鍵がなくなっている(持ち越しの上限の根拠)。
 - `vouched`: クライアントが信じる f + 1 の証言には、正直なメンバーのものが含まれる。
+- `lasting`: どれだけ前に終わったエポックでも、盗む側が定足数の鍵を持つことはない。時計で聞き直せない
+  シャードの台帳(ほかのシャードの証明を確かめるとき)が、定足数の証言だけを信じる根拠(`Weight::Quorum`)。
 
 ### tenure: 感度分析
 
@@ -702,7 +704,8 @@ feed を残す、feed なしで開く、feed の一部だけで開く、feed な
   1 回だけで、委員会がそのノードを座らせると使い切る。座っているメンバーのその後の鍵はシャードの
   中の話で、モデルにはない。
 - `Anchor`: シャードの委員が適用した台帳(高さ)を s0 に記録する。要るのはそのシャードの
-  今の委員会の f + 1 台の言葉だけ(故障が f 台までなら 1 台は正しく、その台帳は確定している)で、
+  登録簿が知る委員会の定足数の言葉だけ(その委員会がもう交代していて、鍵が f + 1 本より多く漏れていても、
+  定足数には届かないので、1 台は正しく、その台帳は確定している)で、
   高さは前に記録したものより必ず後。実装は `Mutation::Anchor` の `AnchorCertificate`
   (DAG のヘッダの証明書 `dag::Certificate` を運ぶ)で、登録簿は記録したときのエポックと一緒に
   `Registry::anchor` で返す。台帳の中身(証明つきの状態の根)はモデルにない。

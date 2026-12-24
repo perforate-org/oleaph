@@ -156,8 +156,8 @@ module registry {
   /// operator on where the node listens; `Require` sets what members
   /// must meet; `Split` hands the keys of shard `shard`'s span from `at`
   /// on to a new shard, as the `gen`th change of its span; `Anchor`
-  /// records the ledger of shard `shard` at `height`, which more than
-  /// `f` of its committee say they applied (`AnchorCertificate`).
+  /// records the ledger of shard `shard` at `height`, which a quorum of
+  /// its committee says it applied (`AnchorCertificate`).
   type Mutation =
     | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
@@ -274,11 +274,6 @@ module registry {
   pure def quorumOf(committee: Set[str], signers: Set[str]): bool =
     committee.intersect(signers).size() >= quorum(committee.size())
 
-  /// Whether `signers` hold more than `f` of `committee`: one of them is
-  /// correct while no more than `f` are faulty.
-  pure def wordOf(committee: Set[str], signers: Set[str]): bool =
-    committee.intersect(signers).size() > faults(committee.size())
-
   /// The bound of shard `s`'s span in `r`: the next start in its
   /// namespace, or `End`.
   pure def endOf(r: Registry, s: int): int =
@@ -341,12 +336,13 @@ module registry {
         and r.starts.get(d.shard) < d.at and d.at < endOf(r, d.shard)
         and fresh(r) <= MaxShards + 2
         and quorumOf(r.committees.get(d.shard), signers)
-    // Of any shard, s0 too: more than `f` of its committee of today say
-    // they applied it, the headers of a DAG certificate, and it is past
-    // the one anchored before.
+    // Of any shard, s0 too: a quorum of its committee, as s0 knows it,
+    // says it applied it, the headers of a DAG certificate, and it is past
+    // the one anchored before. The committee may have been succeeded, and
+    // then `f + 1` are not enough (`specs/tenure`).
     | Anchor(a) =>
       r.committees.keys().contains(a.shard) and a.height > anchorOf(r, a.shard)
-        and wordOf(r.committees.get(a.shard), signers)
+        and quorumOf(r.committees.get(a.shard), signers)
     | Pledge(p) =>
       not(r.pledged.get(p.node).contains(p.key))
         and signers.contains(p.node)

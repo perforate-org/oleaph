@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use oleaph_bft::dag::Weight;
 use oleaph_bft::{
     Certified, Consented, IngressId, Keys, Lookup, Reshaping, Signatures, Time, Vouched, Vouchers,
 };
@@ -116,6 +117,17 @@ pub(crate) fn answer(
         | Call::Digests(_)
         | Call::Accept { .. }
         | Call::Witness { .. } => None,
+    }
+}
+
+/// Of how many members the word is to be that proves the answer to `call`:
+/// of a quorum where another shard's ledger is to act on the proof, as it
+/// cannot tell whether the committee sits still.
+pub(crate) const fn weight(call: &Call) -> Weight {
+    if matches!(call, Call::Txn(..) | Call::Deliver(..)) {
+        Weight::Quorum
+    } else {
+        Weight::OneHonest
     }
 }
 
@@ -307,9 +319,12 @@ pub(crate) mod fixture {
     }
 
     /// A proof of `claim` from `ledger`, with the certificate that members
-    /// 1 and 2 said they applied its state at `time`.
+    /// 1 and 2 said they applied its state at `time`, and member 3 for a
+    /// claim other shards act on.
     pub(crate) fn certified(ledger: &Ledger, claim: &Claim, time: Time) -> Certified {
-        let signers = [1, 2].map(|member| (NodeId::new(u64::from(member)), key(member)));
+        let settles = matches!(claim, Claim::Txn(_) | Claim::Taken(_));
+        let signers = if settles { 1..=3 } else { 1..=2 };
+        let signers = signers.map(|member| (NodeId::new(u64::from(member)), key(member)));
         let certificate = certificate(ledger, signers, DOMAIN, time);
         Certified::new(ledger.prove(claim).unwrap(), certificate)
     }
@@ -327,6 +342,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::time::Duration;
 
+    use oleaph_bft::dag::Weight;
     use oleaph_bft::{Claim, Domain, Time, Vouchers};
     use oleaph_consensus::NodeId;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
@@ -383,7 +399,7 @@ mod tests {
     fn proved(call: &Call, now: Time, floor: u64) -> Option<Reply> {
         let ledger = ledger(left());
         let certified = certified(&ledger, &claim(call)?, ATTESTED);
-        let vouched = certified.open(&vouchers()).unwrap();
+        let vouched = certified.open(&vouchers(), Weight::OneHonest).unwrap();
         answer(call, &vouched, now, Version::new(floor))
     }
 
@@ -494,7 +510,7 @@ mod tests {
     fn calls_no_proof_answers_get_none() {
         let ledger = ledger(left());
         let certified = certified(&ledger, &Claim::State, ATTESTED);
-        let vouched = certified.open(&vouchers()).unwrap();
+        let vouched = certified.open(&vouchers(), Weight::OneHonest).unwrap();
         let write = Call::Propose(Command::Kv(WriteBatch::new()));
         for call in [
             write,
@@ -518,7 +534,10 @@ mod tests {
         assert_eq!(decode(&[bytes.clone(), vec![0]].concat()), None, "trailing");
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None, "cut short");
         let others = Vouchers::new(vouchers().committee().clone(), Domain::new([4; 32]));
-        assert!(certified.open(&others).is_err(), "another domain");
+        assert!(
+            certified.open(&others, Weight::OneHonest).is_err(),
+            "another domain"
+        );
     }
 
     fn members(ids: &[u64]) -> BTreeSet<NodeId> {

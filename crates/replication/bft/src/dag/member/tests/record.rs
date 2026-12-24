@@ -196,7 +196,7 @@ fn a_record_that_was_tampered_with_shows() {
         replay.pass(passed).unwrap();
     }
     let forged = Certificate::of(word.applied(), []);
-    let short = Rejection::Short { have: 0, need: 2 };
+    let short = Rejection::Short { have: 0, need: 3 };
     assert_eq!(replay.show(&forged), Err(Unfounded::Forged(short)));
 }
 

@@ -30,7 +30,9 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Tenure,
     Vouchers,
 };
-use crate::dag::{BlockId, Config, Depth, Given, Member, Message, Parcel, Round, Voter};
+use crate::dag::{
+    BlockId, Config, Depth, Given, Member, Message, Parcel, Round, Voter, Weight, Words,
+};
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, key, key_in, keyring, peers, shard, vouchers,
 };
@@ -1796,27 +1798,36 @@ fn a_host_tells_the_time_of_its_nodes_clock() {
 fn a_member_proves_what_the_committee_says_it_applied() {
     let cluster = Cluster::new();
     let replica = cluster.replica(2);
-    assert_eq!(replica.attested(), None);
-    assert_eq!(replica.certify(&Claim::State), None, "nothing certified");
+    assert_eq!(replica.attested(Weight::OneHonest), None);
+    assert_eq!(
+        replica.certify(&Claim::State, Weight::Quorum),
+        None,
+        "nothing certified"
+    );
     cluster.run(1, put(1, "a", b"1"));
     for _ in 0..4 {
         cluster.beat();
     }
-    let first = replica.attested().unwrap();
+    let first = replica.attested(Weight::Quorum).unwrap();
     assert_eq!(first.applied().height(), replica.height());
-    let certified = replica.certify(&Claim::Keys(Span::FULL)).unwrap();
+    let certified = replica
+        .certify(&Claim::Keys(Span::FULL), Weight::Quorum)
+        .unwrap();
     let mut bytes = Vec::new();
     certified.encode(&mut bytes).unwrap();
     let mut reader = Reader::new(&bytes);
     let read = Certified::decode(&mut reader).unwrap();
     reader.finish().unwrap();
     assert_eq!(read, certified, "round trip");
-    let vouched = read.open(&vouchers()).unwrap();
+    let vouched = read.open(&vouchers(), Weight::Quorum).unwrap();
     assert!(vouched.state().is_ok(), "of the state the committee names");
     assert_eq!(vouched.time(), first.time(), "as fresh as its oldest block");
     assert!(first.time() > Time::ZERO);
     let elsewhere = Vouchers::new(vouchers().committee().clone(), Domain::new([7; 32]));
-    assert!(read.open(&elsewhere).is_err(), "another committee's word");
+    assert!(
+        read.open(&elsewhere, Weight::Quorum).is_err(),
+        "another committee's word"
+    );
     assert!(replica.listed(&[Span::FULL, Span::FULL]).is_some());
     assert_eq!(
         replica.listed(&vec![Span::FULL; 17]),
@@ -1829,12 +1840,14 @@ fn a_member_proves_what_the_committee_says_it_applied() {
     for _ in 0..4 {
         cluster.beat();
     }
-    let second = replica.attested().unwrap();
+    let second = replica.attested(Weight::Quorum).unwrap();
     assert!(second.applied().height() > first.applied().height());
-    assert!(replica.certify(&Claim::State).is_some());
-    replica.inner.lock().attested = Some(first);
-    let then = replica.certify(&Claim::Keys(Span::FULL)).unwrap();
-    let earlier = then.open(&vouchers()).unwrap();
+    assert!(replica.certify(&Claim::State, Weight::Quorum).is_some());
+    replica.inner.lock().attested = Words::new(None, Some(first));
+    let then = replica
+        .certify(&Claim::Keys(Span::FULL), Weight::Quorum)
+        .unwrap();
+    let earlier = then.open(&vouchers(), Weight::Quorum).unwrap();
     let at = earlier.state().unwrap().version();
     assert_eq!(
         earlier.keys(at, &Span::FULL),
@@ -1843,8 +1856,13 @@ fn a_member_proves_what_the_committee_says_it_applied() {
     );
     for (key, value) in [(b"a", Some(b"1".to_vec())), (b"b", None), (b"c", None)] {
         let one = Span::new(key.as_slice(), End::Before([key.as_slice(), &[0]].concat())).unwrap();
-        let proof = replica.certify(&Claim::Keys(one.clone())).unwrap();
-        let shown = proof.open(&vouchers()).unwrap().keys(at, &one);
+        let proof = replica
+            .certify(&Claim::Keys(one.clone()), Weight::Quorum)
+            .unwrap();
+        let shown = proof
+            .open(&vouchers(), Weight::Quorum)
+            .unwrap()
+            .keys(at, &one);
         let expected: Vec<(Vec<u8>, Vec<u8>)> = value
             .into_iter()
             .map(|value| (key.to_vec(), value))
@@ -1953,5 +1971,5 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     assert_eq!(epoch.unwrap(), Epoch::new(1));
     assert_eq!(replica.epoch(), Epoch::new(1));
     assert_eq!(replica.height().get(), 4);
-    assert!(replica.attested().is_some());
+    assert!(replica.attested(Weight::OneHonest).is_some());
 }

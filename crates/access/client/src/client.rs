@@ -56,7 +56,7 @@ use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Certified, Listed, Succession};
+use oleaph_bft::{Certified, Listed, Succession, dag::Weight};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
@@ -977,7 +977,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 continue;
             };
             let proof = proved::decode(&bytes).filter(|proof| {
-                proof.claimed() == shard && proof.open(standing.vouchers()).is_ok()
+                proof.claimed() == shard && proof.open(standing.vouchers(), Weight::Quorum).is_ok()
             });
             if proof.is_some() {
                 return proof;
@@ -1176,13 +1176,14 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// one its members then lead on to.
     #[cfg(feature = "bft")]
     async fn check(&self, shard: ShardId, call: &Call, certified: &Certified) -> Option<Reply> {
+        let weight = proved::weight(call);
         let known = self.anchor(shard)?.checked(moment(self.time.now()));
-        let vouched = known.and_then(|anchor| certified.open(anchor.vouchers()).ok());
+        let vouched = known.and_then(|anchor| certified.open(anchor.vouchers(), weight).ok());
         let vouched = if let Some(vouched) = vouched {
             vouched
         } else {
             let newer = self.follow(shard).await?;
-            certified.open(newer.vouchers()).ok()?
+            certified.open(newer.vouchers(), weight).ok()?
         };
         // The proof is the answer, for the shard that acts on it to check
         // again.

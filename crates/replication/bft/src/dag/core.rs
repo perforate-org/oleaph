@@ -41,11 +41,11 @@ use super::{
 };
 use crate::checkpoint::Height;
 use crate::committee::{Domain, Endorsement, Vouchers};
-use crate::dag::Certificate;
 use crate::dag::{
     Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload,
     Unsound, Vertex,
 };
+use crate::dag::{Certificate, Weight, Words};
 use crate::vertex::Given;
 use crate::view::{Epoch, Rank, Time};
 
@@ -475,7 +475,7 @@ pub struct Step {
     lacking: BTreeSet<(NodeId, Carried)>,
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
-    certified: Option<Certificate>,
+    certified: Words,
     base: Option<Base>,
     timer: Option<Wait>,
     unfit: Option<Unfit>,
@@ -533,12 +533,12 @@ impl Step {
         &self.committed
     }
 
-    /// The highest ledger that more than `f` members' blocks newly say
-    /// they applied, with their headers: the shard's state at that
-    /// height, for whoever reads it.
+    /// The highest ledgers that more than `f` members' blocks newly say
+    /// they applied, and that a quorum's do, with their headers: the
+    /// shard's state at that height, for whoever reads it.
     #[must_use]
-    pub const fn certified(&self) -> Option<&Certificate> {
-        self.certified.as_ref()
+    pub const fn certified(&self) -> &Words {
+        &self.certified
     }
 
     /// Where the member starts again from now on, when this step moved
@@ -1057,11 +1057,16 @@ impl Core {
         if let Some(wait) = &mut step.timer {
             wait.lapses = self.lapses();
         }
-        step.certified = self.witnesses.ripe().map(|(applied, blocks)| {
-            let blocks = blocks.iter().filter_map(|id| self.blocks.whole(*id));
-            Certificate::of(applied, blocks)
-        });
+        step.certified = Words::new(self.word(Weight::OneHonest), self.word(Weight::Quorum));
         step
+    }
+
+    /// The word of as many members as `weight` asks for, if their blocks
+    /// give it newly.
+    fn word(&mut self, weight: Weight) -> Option<Certificate> {
+        let (applied, blocks) = self.witnesses.ripe(weight)?;
+        let blocks = blocks.iter().filter_map(|id| self.blocks.whole(*id));
+        Some(Certificate::of(applied, blocks))
     }
 
     /// Takes `block` in, or keeps it until it holds what the block waits

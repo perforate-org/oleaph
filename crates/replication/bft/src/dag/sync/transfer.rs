@@ -24,7 +24,7 @@ use self::catchup::Catchup;
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
 use crate::committee::Vouchers;
-use crate::dag::Certificate;
+use crate::dag::{Certificate, Weight};
 use crate::replica::{Haul, Outline, Summary};
 
 mod catchup;
@@ -54,9 +54,7 @@ impl Stated {
     #[must_use]
     pub fn kept(&self, vouchers: &Vouchers, after: Height) -> Option<Milestone> {
         let kept = self.claimed().filter(|kept| kept.height() > after)?;
-        let vouched = self
-            .certificate
-            .verify(vouchers.committee(), vouchers.domain());
+        let vouched = self.certificate.verify(vouchers, Weight::OneHonest);
         vouched.is_ok().then_some(kept)
     }
 
