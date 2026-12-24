@@ -191,7 +191,7 @@ impl<V: Value> Beside<V> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Beside, edge_record_key};
+    use super::{Beside, edge_record_key, index_mark_key};
     use crate::error::Malformed;
     use crate::node::NodeId;
     use crate::record::Record;
@@ -244,6 +244,12 @@ mod tests {
         );
         let records = Beside::<Record>::records();
         assert_eq!(records.read_key(&key), Err(Malformed::Outside), "no node's");
+    }
+
+    #[test]
+    fn what_a_partition_says_of_its_indexes_lies_in_it() {
+        let key = index_mark_key(0x0102);
+        assert_eq!(key, *b"\xFF\x01\x02\x00\x00I");
     }
 
     #[test]

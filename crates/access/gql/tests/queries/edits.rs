@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use oleaph_gql::{
     Answer, Broken, Catalog, Edit, Fault, Named, Parsed, Refused, Sharing, Unfit, Value,
 };
+use oleaph_graph::Refusal;
 
 use crate::graph::{Failed, Held};
+use crate::sought;
 use crate::written::{people, shown};
 
 /// Edits with what they answer, and a query of the graph after each with
@@ -773,6 +775,37 @@ fn an_edge_that_should_have_a_number_and_does_not_is_not_read() {
     ] {
         let failed = held.gql(text, &BTreeMap::new());
         assert!(matches!(failed, Err(Failed::Broken(Broken::Unnumbered))));
+    }
+    let between =
+        "MATCH (a:Admin) MATCH (b:Person {name: 'Bob'}) MATCH (a)-[e:KNOWS]->(b) RETURN e";
+    let failed = held.gql(between, &BTreeMap::new());
+    assert!(matches!(failed, Err(Failed::Broken(Broken::Unnumbered))));
+}
+
+#[test]
+fn a_graph_that_refuses_to_tell_of_edges_is_not_one_without_any() {
+    let (held, _known) = people();
+    let between =
+        "MATCH (a:Admin) MATCH (b:Person {name: 'Bob'}) MATCH (a)-[e:KNOWS]->(b) RETURN e";
+    let refusal = Refusal::Absent;
+    let failed = held.refusing(refusal).gql(between, &BTreeMap::new());
+    assert!(matches!(failed, Err(Failed::Broken(Broken::Graph(why))) if why == refusal));
+}
+
+#[test]
+fn an_edge_that_a_query_added_is_between_its_two_ends_by_its_label_alone() {
+    let (mut held, _known) = people();
+    let among = "MATCH (a:Person {name: 'Bob'}) MATCH (b:Person {name: 'Ada'}) \
+                INSERT (a)-[:SENT]->(b), (a)-[:SENT]->(a), (:Person {name: 'Eve'})<-[:SENT]-(b) \
+                NEXT MATCH (c:Person) MATCH (d:Person) MATCH (c)-[e:SENT]->(d) \
+                RETURN c.name, d.name";
+    let other = "MATCH (a:Person {name: 'Bob'}) MATCH (b:Person {name: 'Ada'}) \
+                 INSERT (a)-[:SENT]->(b) \
+                 NEXT MATCH (a:Person {name: 'Bob'}) MATCH (b:Person {name: 'Ada'}) \
+                 MATCH (a)-[e:LIVES]->(b) RETURN a.name";
+    for (text, wanted) in [(among, "Ada, Eve; Bob, Ada; Bob, Bob"), (other, "")] {
+        let (answer, _changes) = held.edit(text, &BTreeMap::new()).unwrap();
+        assert_eq!(sought::rows(&answer), wanted);
     }
 }
 

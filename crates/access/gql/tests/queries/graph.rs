@@ -90,6 +90,8 @@ pub(crate) struct Held {
     scans: AtomicUsize,
     /// How often edges of a vertex were, whatever they lead to.
     sides: AtomicUsize,
+    /// Why it tells of no edge between two vertices.
+    refusal: Option<Refusal>,
 }
 
 pub(crate) fn name(text: &str) -> Name {
@@ -114,6 +116,7 @@ impl Held {
             looks: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
             sides: AtomicUsize::new(0),
+            refusal: None,
         };
         for vgp in PARTITIONS {
             held.partitions.hold_new(Vgp::new(vgp)).unwrap();
@@ -163,6 +166,12 @@ impl Held {
         let _applied = self.partitions.apply(&Change::AddEdge(ends)).unwrap();
     }
 
+    /// The graph when it tells of no edge between two vertices, for `refusal`.
+    pub(crate) fn refusing(self, refusal: Refusal) -> Self {
+        let refusal = Some(refusal);
+        Self { refusal, ..self }
+    }
+
     /// The graph on shards that take no row on.
     pub(crate) fn idle(self) -> Self {
         Self { turns: 0, ..self }
@@ -196,6 +205,10 @@ impl Held {
             let _before = self
                 .sides
                 .fetch_add(usize::from(is_side), Ordering::Relaxed);
+            assert_ne!(read.vgp(), Vgp::new(u16::MAX), "a node with no place yet");
+            if let (GraphRead::Between(_), Some(refusal)) = (&read, self.refusal) {
+                return Err(refusal);
+            }
             let found = self.partitions.read(&read)?;
             Ok(A::found(found).unwrap())
         });

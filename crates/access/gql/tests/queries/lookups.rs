@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
-use oleaph_gql::{Answer, Mark, Sharing, Value, fill_edges, numbered_edges};
+use oleaph_gql::{Answer, Mark, Sharing, Value, fill, fill_edges, numbered_edges};
 
 use crate::graph::{Failed, Held};
 use crate::written::people;
@@ -250,6 +250,12 @@ fn the_first_of_two_that_are_as_good_is_gone_from() {
             "MATCH (a:Person)-[e:KNOWS]->(b) WHERE a.age > 35 AND e.age > 1 RETURN b.name",
             2,
         ),
+        // A stretch with two ends has less than one with one: it is Bob's.
+        (
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) \
+             WHERE a.age > 1 AND b.age > 20 AND b.age < 30 RETURN b.name",
+            2,
+        ),
     ] {
         let held = tied().ready();
         let before = held.sides();
@@ -259,14 +265,35 @@ fn the_first_of_two_that_are_as_good_is_gone_from() {
 }
 
 #[test]
+fn an_index_is_filled_with_an_entry_of_each_node_that_has_the_property() {
+    let held = indexed();
+    let catalog = held.catalog();
+    for (called, many) in [("Person_age", 3), ("Person_name", 4)] {
+        let (id, _index) = catalog.indexes().named(&called.parse().unwrap()).unwrap();
+        let building = catalog.building(id).unwrap().unwrap();
+        let filled = fill(&held, building, held.nodes()).now_or_never();
+        let changes = filled.unwrap().unwrap();
+        let entries = changes.moved.iter().flat_map(|moved| {
+            let places = moved.upkeep.gained.iter();
+            places.map(|place| place.entry(moved.vertex))
+        });
+        let entries: BTreeMap<_, _> = entries.collect();
+        assert_eq!(entries.len(), many, "{called}");
+        assert!(held.has_entries(&entries), "{called}");
+        assert_eq!(changes.mark, catalog.mark());
+    }
+}
+
+#[test]
 fn an_index_is_filled_with_an_entry_of_each_edge_that_has_the_property() {
     let held = tied();
     let catalog = held.catalog();
     for (called, many) in [("KNOWS_age", 4), ("KNOWS_name", 1)] {
         let (id, index) = catalog.indexes().named(&called.parse().unwrap()).unwrap();
+        let building = catalog.building(id).unwrap().unwrap();
         let filled = async {
             let edges = numbered_edges(&held, index.carriers(), held.nodes()).await?;
-            fill_edges(&held, (catalog, id), &edges).await
+            fill_edges(&held, building, &edges).await
         };
         let changes = filled.now_or_never().unwrap().unwrap();
         let entries = changes.entered.iter();
@@ -344,7 +371,9 @@ fn an_edit_sees_what_it_changed_through_an_index() {
     let sees = |change: &str| {
         let mut held = indexed().ready();
         let text = format!("{change} NEXT MATCH (a:Person) WHERE a.age = 25 RETURN a.name");
-        let (answer, _) = held.edit(&text, &BTreeMap::new()).unwrap();
+        let mark = held.catalog().mark();
+        let (answer, changes) = held.edit(&text, &BTreeMap::new()).unwrap();
+        assert_eq!(changes.mark, mark, "it says which indexes it knows");
         names(&answer)
     };
     for (change, wanted) in [

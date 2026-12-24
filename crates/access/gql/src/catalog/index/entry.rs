@@ -410,6 +410,17 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_is_no_longer_for_a_longer_text() {
+        let (indexes, _) = indexed(Sharing::Many);
+        let [long, longer] = [400, 4000].map(|length| {
+            let text = Value::Text("x".repeat(length));
+            entry(&indexes, vertex(1), &text).0
+        });
+        assert_eq!(long.len(), longer.len());
+        assert_ne!(long, longer);
+    }
+
+    #[test]
     fn long_texts_are_told_apart_only_where_they_differ_early() {
         let (indexes, id) = indexed(Sharing::Many);
         let is_in = |op, than: &str, kept: &str| {

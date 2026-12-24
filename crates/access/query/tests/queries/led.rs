@@ -214,6 +214,20 @@ fn a_change_takes_one_call() {
 }
 
 #[test]
+fn who_knows_the_indexes_reads_as_often_as_where_there_are_none() {
+    SimRuntime::with_seed(78).block_on(async {
+        let cluster = cluster(78).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let _made = led.gql("INSERT (:Person {name: 'Ann'})").await.unwrap();
+        let text = "MATCH (a:Person) RETURN a.name";
+        let before = led.calls_of(text).await;
+        let index = "CREATE INDEX i FOR (a:Person) ON (a.age)";
+        drop(led.gql(index).await.unwrap());
+        assert_eq!(led.calls_of(text).await, before);
+    });
+}
+
+#[test]
 fn a_query_that_cannot_be_carried_out_says_why() {
     SimRuntime::with_seed(73).block_on(async {
         let cluster = cluster(73).await;
