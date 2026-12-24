@@ -156,6 +156,7 @@ impl<'run, G: Graph> Run<'run, G> {
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
+            Step::Seek(slot, id) => self.seek(*slot, id, rows).await,
             Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
             Step::Filter(conditions) => self.filter(conditions, rows).await,
             Step::Let(slot, value) => {
@@ -297,6 +298,27 @@ impl<'run, G: Graph> Run<'run, G> {
             found = within_bounds(found)?;
         }
         Ok(found)
+    }
+
+    /// Those of `rows` for which there is a vertex of the id `id`, with it.
+    async fn seek(
+        &mut self,
+        slot: Slot,
+        id: &Expr,
+        rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let found = self
+            .known
+            .settle(|sight| {
+                rows.iter()
+                    .map(|row| sight.vertex(&sight.eval(id, row)?))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        let rows = rows.into_iter().zip(found);
+        Ok(rows
+            .filter_map(|(row, vertex)| Some(row.with(slot, Element::Node(vertex?).into_value())))
+            .collect())
     }
 
     /// Those of `rows` for which each of `conditions` is true.

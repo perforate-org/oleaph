@@ -9,6 +9,7 @@ mod early;
 pub(crate) mod expr;
 pub(crate) mod lower;
 mod narrow;
+mod seek;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::SetOp;
@@ -187,6 +188,8 @@ pub(crate) enum Unmatched {
 pub(crate) enum Step {
     /// A row for each vertex listed, for each row.
     Scan(Slot, Listed),
+    /// The rows for which there is a vertex of this id, and the vertex.
+    Seek(Slot, Expr),
     /// A row for each place a hop leads.
     Hop(Hop),
     /// The rows for which each of these is true.
@@ -277,6 +280,7 @@ impl Step {
     pub(crate) const fn is_by_row(&self) -> bool {
         match self {
             Self::Scan(..)
+            | Self::Seek(..)
             | Self::Hop(_)
             | Self::Filter(_)
             | Self::Let(..)
@@ -309,7 +313,7 @@ impl Step {
     pub(crate) fn exprs(&mut self) -> Vec<&mut Expr> {
         match self {
             Self::Filter(all) => all.iter_mut().collect(),
-            Self::Let(_, value) => vec![value],
+            Self::Seek(_, value) | Self::Let(_, value) => vec![value],
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
                 let folds = folds
@@ -347,6 +351,7 @@ impl Step {
             Self::Combine { with, .. } => vec![with],
             Self::Merge(matcher, _) => vec![&mut matcher.steps],
             Self::Scan(..)
+            | Self::Seek(..)
             | Self::Hop(_)
             | Self::Filter(_)
             | Self::Let(..)
@@ -368,7 +373,7 @@ impl Step {
             Landing::Fill(slot) | Landing::Meet(slot) => slot,
         };
         match self {
-            Self::Scan(slot, _) | Self::Let(slot, _) => vec![*slot],
+            Self::Scan(slot, _) | Self::Seek(slot, _) | Self::Let(slot, _) => vec![*slot],
             Self::Hop(hop) => {
                 let mut places = vec![hop.from, landed(hop.to)];
                 places.extend(hop.edge.map(landed));

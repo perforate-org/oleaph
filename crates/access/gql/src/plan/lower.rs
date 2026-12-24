@@ -25,6 +25,7 @@ use crate::catalog::{Catalog, Named};
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::narrow::narrow;
+use crate::plan::seek::seek;
 use crate::plan::{
     Along, Branch, Hop, Landing, Listed, Plan, Reach, Repeats, Step, Taken, Unmatched, Walks,
 };
@@ -102,7 +103,7 @@ pub(crate) fn lower(
         purpose,
     };
     let mut scope = Scope::default();
-    let mut steps = lower.steps(plan.ops(), &mut scope)?;
+    let mut steps = seek(lower.steps(plan.ops(), &mut scope)?);
     lower.terms.learned()?;
     if steps.iter_mut().any(changes_within) {
         return Err(Refused::unsupported("a change within a query"));

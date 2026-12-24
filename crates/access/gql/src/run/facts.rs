@@ -19,6 +19,8 @@ use crate::run::graph::{Graph, RecordOf};
 /// Something to know of a vertex or an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Want {
+    /// Whether it is there.
+    Vertex(GlobalVertexId),
     /// Its labels.
     Labels(GlobalVertexId),
     /// Its properties, or those of an edge.
@@ -30,6 +32,8 @@ pub(crate) enum Want {
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
+    /// Those that the graph does not have.
+    absent: BTreeSet<GlobalVertexId>,
     records: BTreeMap<Owner, Record>,
     /// The record of an edge that the graph keeps no properties of.
     bare: Record,
@@ -140,6 +144,15 @@ impl Facts {
         vertices
     }
 
+    /// Whether there is such a vertex as `vertex`, if that is known.
+    pub(super) fn has(&self, vertex: GlobalVertexId) -> Option<bool> {
+        if self.changed.is_gone(vertex) || self.absent.contains(&vertex) {
+            Some(false)
+        } else {
+            self.labels(vertex).map(|_| true)
+        }
+    }
+
     /// The labels of `vertex`, if they are known.
     pub(super) fn labels(&self, vertex: GlobalVertexId) -> Option<&[NodeLabel]> {
         self.labels.get(&vertex).map(Vec::as_slice)
@@ -157,10 +170,15 @@ impl Facts {
         graph: &G,
         missing: BTreeSet<Want>,
     ) -> Result<(), Broken<G::Error>> {
-        let (mut labels, mut records) = (Vec::new(), Vec::new());
+        let (mut labels, mut records) = (BTreeSet::new(), Vec::new());
+        let mut doubted = BTreeSet::new();
         for want in missing {
             match want {
-                Want::Labels(vertex) => labels.push(vertex),
+                Want::Vertex(vertex) => {
+                    labels.extend([vertex]);
+                    doubted.extend([vertex]);
+                }
+                Want::Labels(vertex) => labels.extend([vertex]),
                 Want::Record(owner) => records.extend(place(owner).map(|record| (owner, record))),
             }
         }
@@ -170,7 +188,15 @@ impl Facts {
             .await
             .map_err(Broken::Unread)?;
         for (vertex, carried) in labels.into_iter().zip(found) {
-            let _none = self.labels.insert(vertex, carried?);
+            if doubted.contains(&vertex)
+                && carried
+                    .as_ref()
+                    .is_err_and(|refusal| refusal.is_no_vertex())
+            {
+                let _is_new = self.absent.insert(vertex);
+            } else {
+                let _none = self.labels.insert(vertex, carried?);
+            }
         }
         for (owner, bytes) in owners.into_iter().zip(held) {
             let record = bytes.map_or_else(|| Ok(Record::default()), Record::from_bytes);

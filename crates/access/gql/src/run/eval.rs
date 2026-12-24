@@ -48,6 +48,16 @@ impl<'f> Sight<'f> {
         known
     }
 
+    /// The vertex whose id is `id`, if there is one; none while that is not
+    /// known.
+    pub(super) fn vertex(&self, id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
+        let vertex = function::vertex(id)?;
+        Ok(vertex.filter(|vertex| {
+            let has = self.or_miss(self.facts.has(*vertex), Want::Vertex(*vertex));
+            has.unwrap_or_default()
+        }))
+    }
+
     /// The labels of `vertex`, none while they are not known.
     pub(crate) fn labels(&self, vertex: GlobalVertexId) -> Result<&'f [NodeLabel], Fault> {
         self.facts.is_there(vertex)?;

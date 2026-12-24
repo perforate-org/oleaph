@@ -224,19 +224,7 @@ fn refused(abort: Abort) -> Unmade {
 /// Whether `refusal` says that the graph is not what a query read, which
 /// changes nothing that is not there.
 const fn is_overtaken(refusal: Refusal) -> bool {
-    use oleaph_graph::Failure;
-
-    matches!(
-        refusal,
-        Refusal::Unheld(_)
-            | Refusal::Ghost(_)
-            | Refusal::Absent
-            | Refusal::Scattered(_)
-            | Refusal::Failed {
-                failure: Failure::Missing,
-                ..
-            }
-    )
+    refusal.is_no_vertex() || matches!(refusal, Refusal::Absent | Refusal::Scattered(_))
 }
 
 impl<S: Shards> Graph for Basis<'_, S> {

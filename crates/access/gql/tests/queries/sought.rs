@@ -1,0 +1,173 @@
+//! Nodes that a query says the ids of.
+
+use std::collections::BTreeMap;
+
+use oleaph_gql::{Answer, Value};
+use oleaph_graph::{GlobalVertexId, Vgp};
+
+use crate::graph::{Failed, Held};
+use crate::written::people;
+
+/// Queries with Bob's id as `$bob` and Rome's as `$rome`, their rows, and how
+/// often all nodes are looked at for them.
+const ANSWERS: &[(&str, &str, usize)] = &[
+    (
+        "MATCH (a) WHERE ELEMENT_ID(a) = $bob RETURN a.name",
+        "Bob",
+        0,
+    ),
+    (
+        "MATCH (a) WHERE $bob = ELEMENT_ID(a) RETURN a.name",
+        "Bob",
+        0,
+    ),
+    (
+        "MATCH (a:Person) WHERE ELEMENT_ID(a) = $bob RETURN a.name",
+        "Bob",
+        0,
+    ),
+    (
+        "MATCH (a:Person) WHERE ELEMENT_ID(a) = $rome RETURN a.name",
+        "",
+        0,
+    ),
+    (
+        "MATCH (a) WHERE a.age = 25 AND (ELEMENT_ID(a) = $bob AND a.name <> 'Ada') RETURN a.name",
+        "Bob",
+        0,
+    ),
+    (
+        "MATCH (a)-[:KNOWS]->(b)-[:LIVES]->(c) WHERE ELEMENT_ID(a) = $bob RETURN b.name, c.name",
+        "Cyd, Oslo",
+        0,
+    ),
+    (
+        "MATCH (a), (b) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = $rome RETURN a.name, b.name",
+        "Bob, Rome",
+        0,
+    ),
+    (
+        "FOR id IN [$rome, $bob, $rome] MATCH (a) WHERE ELEMENT_ID(a) = id RETURN a.name",
+        "Bob; Rome; Rome",
+        0,
+    ),
+    (
+        "MATCH (a) WHERE ELEMENT_ID(a) = $bob \
+         OPTIONAL MATCH (b) WHERE ELEMENT_ID(b) = $rome RETURN a.name, b.name",
+        "Bob, Rome",
+        0,
+    ),
+    // Not one node, or not one that is known by then.
+    (
+        "MATCH (a) WHERE ELEMENT_ID(a) = $bob OR a.name = 'Rome' RETURN a.name",
+        "Bob; Rome",
+        1,
+    ),
+    (
+        "MATCH (a) WHERE ELEMENT_ID(a) = ELEMENT_ID(a) AND a.name = 'Bob' RETURN a.name",
+        "Bob",
+        1,
+    ),
+    (
+        "MATCH (a:Nobody) WHERE ELEMENT_ID(a) = $bob RETURN a.name",
+        "",
+        0,
+    ),
+];
+
+/// A way to ask a graph a query.
+type Ask = fn(&Held, &str, &BTreeMap<String, Value>) -> Result<Answer, Failed>;
+
+/// The graph, and the id of the node called `name` in it.
+fn known() -> (Held, impl Fn(&str) -> u64) {
+    let (held, known) = people();
+    let id = move |name: &str| {
+        *known
+            .iter()
+            .find(|(_, called)| ***called == *name)
+            .unwrap()
+            .0
+    };
+    (held, id)
+}
+
+fn rows(answer: &Answer) -> String {
+    let rows = answer.rows().iter().map(|row| {
+        let row = row.iter().map(|value| {
+            let Value::Text(name) = value else {
+                panic!("no name: {value:?}")
+            };
+            name.as_str()
+        });
+        row.collect::<Vec<_>>().join(", ")
+    });
+    let mut rows: Vec<_> = rows.collect();
+    rows.sort();
+    rows.join("; ")
+}
+
+#[test]
+fn a_node_whose_id_is_told_is_found_without_a_look_at_all() {
+    let asks: [Ask; 2] = [Held::gql, Held::spread];
+    for ask in asks {
+        for (text, wanted, scans) in ANSWERS {
+            let (held, id) = known();
+            let parameters = [("bob", "Bob"), ("rome", "Rome")];
+            let parameters =
+                parameters.map(|(name, who)| (name.to_owned(), Value::Uint64(id(who))));
+            let answer = ask(&held, text, &parameters.into()).unwrap();
+            assert_eq!(
+                (rows(&answer).as_str(), held.scans()),
+                (*wanted, *scans),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_id_of_no_node_finds_none() {
+    let (held, ids) = known();
+    let bob = ids("Bob");
+    let nowhere = GlobalVertexId::new(Vgp::new(77), GlobalVertexId::from_bits(bob).unwrap().node());
+    let find = |id: Value| {
+        let text = "MATCH (a) WHERE ELEMENT_ID(a) = $id RETURN a.name";
+        held.gql(text, &BTreeMap::from([("id".to_owned(), id)]))
+    };
+    let signed = i64::try_from(bob).unwrap();
+    let float: f64 = bob.to_string().parse().unwrap();
+    for same in [Value::Int64(signed), Value::Float64(float)] {
+        assert_eq!(rows(&find(same).unwrap()), "Bob");
+    }
+    let none = [
+        Value::Null,
+        Value::Uint64(bob + 1000),
+        Value::Uint64(nowhere.to_bits()),
+        Value::Uint64(u64::from(Vgp::COUNT) << 32),
+        // What a node that a query adds goes by until it has an id.
+        Value::Uint64(0xFFFF << 32),
+        Value::Uint64(u64::MAX),
+        Value::Int64(-1),
+        Value::Float64(float + 0.5),
+    ];
+    for id in none {
+        let found = find(id.clone()).unwrap();
+        assert!(found.rows().is_empty(), "{id:?}");
+    }
+    let text = find(Value::Text("Bob".to_owned()));
+    assert!(matches!(text, Err(Failed::Broken(_))), "it is no id");
+    assert_eq!(held.scans(), 0);
+}
+
+#[test]
+fn an_edit_finds_the_nodes_that_are_there_by_then() {
+    let (mut held, id) = known();
+    let parameters = BTreeMap::from([("id".to_owned(), Value::Uint64(id("Dan")))]);
+    let text = "MATCH (a) WHERE ELEMENT_ID(a) = $id SET a.age = 1 RETURN a.name";
+    assert_eq!(rows(&held.edit(text, &parameters).unwrap().0), "Dan");
+    let gone = "MATCH (a:Person) WHERE ELEMENT_ID(a) = $id DETACH DELETE a \
+                RETURN 1 AS one NEXT MATCH (b) WHERE ELEMENT_ID(b) = $id RETURN b.name";
+    assert!(held.edit(gone, &parameters).unwrap().0.rows().is_empty());
+    assert!(held.edit(text, &parameters).unwrap().0.rows().is_empty());
+    assert_eq!(held.scans(), 0);
+}

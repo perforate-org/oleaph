@@ -73,6 +73,8 @@ pub(crate) struct Held {
     turns: usize,
     /// How many vertices and records were read from outside of their shard.
     fetched: AtomicUsize,
+    /// How often all vertices were looked at.
+    scans: AtomicUsize,
 }
 
 pub(crate) fn name(text: &str) -> Name {
@@ -92,6 +94,7 @@ impl Held {
             trips: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
+            scans: AtomicUsize::new(0),
         };
         for vgp in PARTITIONS {
             held.partitions.hold_new(Vgp::new(vgp)).unwrap();
@@ -154,6 +157,11 @@ impl Held {
     /// How many vertices and records were read from outside of their shard.
     pub(crate) fn fetched(&self) -> usize {
         self.fetched.load(Ordering::Relaxed)
+    }
+
+    /// How often all vertices were looked at.
+    pub(crate) fn scans(&self) -> usize {
+        self.scans.load(Ordering::Relaxed)
     }
 
     /// What there is of each of `asks`.
@@ -330,6 +338,7 @@ impl Graph for Held {
     }
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
+        let _before = self.scans.fetch_add(1, Ordering::Relaxed);
         let carries = |vertex: &GlobalVertexId| {
             label.is_none_or(|label| {
                 let labels = self.partitions.node_labels(*vertex).unwrap();

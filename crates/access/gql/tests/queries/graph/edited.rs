@@ -25,6 +25,7 @@ impl Clone for Held {
             trips: AtomicUsize::new(self.trips()),
             turns: self.turns,
             fetched: AtomicUsize::new(self.fetched()),
+            scans: AtomicUsize::new(self.scans()),
         }
     }
 }
