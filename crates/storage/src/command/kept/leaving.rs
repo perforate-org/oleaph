@@ -181,3 +181,24 @@ fn put_count(out: &mut Vec<u8>, count: usize) -> Result<()> {
     out.extend_from_slice(&count.to_le_bytes());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Leaving;
+    use crate::command::script::asked::{Published, Said};
+
+    #[test]
+    fn a_part_that_leaves_nothing_says_so_in_a_byte() {
+        let encoded = |left: &Leaving| {
+            let mut bytes = Vec::new();
+            left.encode(&mut bytes).unwrap();
+            bytes
+        };
+        assert_eq!(encoded(&Leaving::default()), [0]);
+        let left = Leaving {
+            published: vec![Published::new("news", Said::Text("hi".into()))],
+            ..Leaving::default()
+        };
+        assert_eq!(encoded(&left).first(), Some(&1));
+    }
+}
