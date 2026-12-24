@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::path::Path;
 
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, FieldError, Fields, Written};
 
@@ -21,8 +21,8 @@ use super::cow::{Weigh as _, Weight};
 use super::paged::decode;
 use super::sweeping::sweep_in_batches;
 use super::{
-    History, Keeping, Keys, Medium, Memory, PagedError, Sure as _, Swept, holding_of_all,
-    nth_holding_of_all, reaching_of_all,
+    History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept, holding_of_all,
+    is_ordered, nth_holding_of_all, reaching_of_all,
 };
 use crate::state::{Footprint, Version, Versions};
 
@@ -78,6 +78,24 @@ impl Kept {
     fn versions(&self, key: &[u8], newest: Version) -> Result<Option<Versions>, PagedError> {
         let content = self.fields.get(&label(key))?;
         content.map(|bytes| decode(&bytes, newest)).transpose()
+    }
+
+    /// What each lane goes by of it, parted before each of `cuts`: the same
+    /// fields, and all that the keys weigh, so that what those of the lane
+    /// weigh less since shows.
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        let lane = |layers| Self {
+            fields: self.fields.clone(),
+            weight: self.weight,
+            layers,
+        };
+        self.layers.part(cuts).into_iter().map(lane).collect()
+    }
+
+    /// Takes in what changed in `lane`, since the keys weighed `before`.
+    fn join(&mut self, before: Weight, lane: Self) {
+        self.weight = self.weight.plus(lane.weight).minus(before);
+        self.layers.join(lane.layers);
     }
 }
 
@@ -292,6 +310,36 @@ impl Gathers for Fielded {
     }
 }
 
+/// Each lane reads the fields of them all, and holds the keys of its own that
+/// changed since.
+impl Lanes for Fielded {
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        let kept = self.kept.as_mut().map(|kept| kept.part(cuts));
+        let mut kept = kept.into_iter().flatten();
+        let lanes = self.changed.part(cuts).into_iter();
+        lanes
+            .map(|changed| Self {
+                changed,
+                kept: kept.next(),
+            })
+            .collect()
+    }
+
+    fn unite(&mut self, lanes: Vec<Self>) {
+        let (changed, others): (_, Vec<_>) = lanes
+            .into_iter()
+            .map(|lane| (lane.changed, lane.kept))
+            .unzip();
+        self.changed.unite(changed);
+        if let Some(kept) = &mut self.kept {
+            let before = kept.weight;
+            for lane in others.into_iter().flatten() {
+                kept.join(before, lane);
+            }
+        }
+    }
+}
+
 /// Sweeps `keys`, all in memory, and has `layers` note those that change.
 fn sweep_noting(
     keys: &mut Memory,
@@ -328,25 +376,23 @@ impl Keys for Fielded {
 
     fn walk<'a>(
         &'a self,
-        way: Way,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> FieldedRange<'a> {
-        let first = match way.ends(start, end).0 {
+        let (first, last) = order.ends(start, end);
+        let first = match first {
             Bound::Included(key) => Bound::Included(label(key)),
             Bound::Excluded(key) => Bound::Excluded(label(key)),
-            // The leaves of others lie after those of the keys as well.
-            Bound::Unbounded => labels()
-                .end()
-                .filter(|_| way == Way::Down)
-                .map_or(Bound::Unbounded, |last| Bound::Excluded(last.to_vec())),
+            Bound::Unbounded => Bound::Unbounded,
         };
         let first = first.as_ref().map(Vec::as_slice);
-        FieldedRange::new(way, (start, end), newest, || {
-            let gathered = self.fields().map(|fields| fields.walk(way, first));
-            (self.changed.0.walk(way, start, end), gathered)
-        })
+        if !is_ordered(start, end) {
+            return FieldedRange::empty();
+        }
+        let gathered = self.fields().map(|fields| fields.walk(order, first));
+        let changed = self.changed.0.walk(order, start, end);
+        FieldedRange::new(order, last, newest, (changed, gathered))
     }
 
     fn count(&self) -> u64 {

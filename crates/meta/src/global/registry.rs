@@ -40,9 +40,9 @@ use std::fmt;
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Certified, Change, ChangeCertificate, Committee, Conveyance, Directory, Disallowed, Epoch,
-    Fault, Feeds, Grant, Granted, Height, Listing, Peers, Rejection, Rules, Undone, Unproved,
-    Vouched, Vouchers,
+    Certified, Change, Committee, Conveyance, Directory, Disallowed, Epoch, Fault, Feeds, Grant,
+    Granted, Height, Listing, Peers, Rejection, Rules, Succession, Undone, Unproved, Vouched,
+    Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
 
@@ -223,15 +223,13 @@ impl Standing {
         }
     }
 
-    /// The standing after `certificate`'s change, if a quorum of this
-    /// one's committee endorses it and it starts the next epoch.
-    fn after(&self, certificate: &ChangeCertificate) -> Result<Self, Rejection> {
-        let vouchers = &self.vouchers;
-        certificate.verify(vouchers.committee(), vouchers.domain(), self.epoch)?;
+    /// The standing after `succession`, if a quorum of this one's
+    /// committee closed its epoch so.
+    fn after(&self, succession: &Succession) -> Result<Self, Rejection> {
         Ok(Self::new(
-            certificate.epoch(),
-            vouchers.after(certificate),
-            certificate.peers().collect(),
+            succession.epoch(),
+            succession.follow(&self.vouchers, self.epoch)?,
+            succession.peers().collect(),
         ))
     }
 
@@ -640,16 +638,16 @@ impl Registry {
                 };
                 Ok(batch.put(shard_key(shard), standing.to_bytes()))
             }
-            Mutation::Change { shard, certificate } => {
+            Mutation::Change { shard, succession } => {
                 let today = self.standing(kv, *shard)?.ok_or(Refusal::Unknown(*shard))?;
                 let standing =
                     today
-                        .after(certificate)
+                        .after(succession)
                         .map_err(|rejection| Refusal::Unendorsed {
                             side: Side::Committee,
                             rejection,
                         })?;
-                fit(kv, certificate.committee())?;
+                fit(kv, standing.vouchers().committee())?;
                 Ok(WriteBatch::new().put(shard_key(*shard), standing.to_bytes()))
             }
             Mutation::Operator(certificate) => self.admit(kv, certificate),

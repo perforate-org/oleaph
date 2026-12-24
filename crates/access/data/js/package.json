@@ -1,7 +1,7 @@
 {
   "name": "@oleaph/data",
   "version": "0.0.0",
-  "description": "How typed keys, values and maps lie as bytes in Oleaph, alike in JavaScript and Rust",
+  "description": "What apps and clients of Oleaph share: typed maps, and the values of queries",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -12,7 +12,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./t": "./src/type.ts"
+    "./wire": "./src/wire.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",

@@ -1,27 +1,17 @@
 """Queries and their results.
 
-A query goes as its text, in its language, and its parameters, a result comes as
-its columns and its rows. ``driver/src/query.rs`` is the other side.
+A query goes as its text and a record of its parameters, a result comes as its
+columns and its rows. ``driver/src/query.rs`` is the other side.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from ._frame import UNSIGNED, Reader, sized
 from ._shape import row_reader
-from ._value import (
-    QueryParameter,
-    QueryValue,
-    decode_value,
-    encode_record,
-    encode_value,
-)
+from ._value import QueryParameter, QueryValue, decode_value, encode_record
 from .nodes import NodeId
-
-# The languages of queries, as `Text` of `oleaph-gql` numbers them.
-_GQL = b"\x01"
-_SQL = b"\x02"
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,21 +68,16 @@ class QueryResult:
         ``Decimal``, one of ``datetime`` or of ``oleaph.temporal``, ``NodeId``,
         ``Node``, ``Edge``, ``Path``, a ``list`` or ``dict`` of them, another
         dataclass for a record, or a union. One named by a word of Python's own
-        ends in ``_``, as ``from_``. It fails as ``TypeMismatchError`` when there is no
+        ends in ``_``, as ``from_``. It fails as ``DecodeError`` when there is no
         such column or a value is of another type.
         """
         read = row_reader(row)
         return [read(each) for each in self.rows]
 
 
-def encode_gql(text: str, parameters: Mapping[str, QueryParameter]) -> bytes:
-    """Lays out the query ``text``, in GQL, with ``parameters`` by their names."""
-    return _GQL + sized(text.encode()) + encode_record(parameters)
-
-
-def encode_sql(text: str, parameters: Sequence[QueryParameter]) -> bytes:
-    """Lays out the query ``text``, in SQL, with ``parameters``, ``$1`` first."""
-    return _SQL + sized(text.encode()) + encode_value(parameters)
+def encode_query(text: str, parameters: Mapping[str, QueryParameter]) -> bytes:
+    """Lays out the query ``text`` with ``parameters``."""
+    return sized(text.encode()) + encode_record(parameters)
 
 
 def decode_result(read: Reader) -> QueryResult:

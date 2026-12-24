@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, join, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
@@ -134,14 +134,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = match Parsed::of(text) {
-            Err(Unfit::Indexing(changes)) => return self.index(namespace, changes).await,
+            Err(Unfit::Indexing(changes)) => {
+                return Box::pin(self.index(namespace, changes)).await;
+            }
             parsed => parsed?,
         };
         if parsed.is_edit() {
-            let mut answers = self.edit(namespace, &[(parsed, parameters)]).await?;
+            let mut answers = Box::pin(self.edit(namespace, &[(parsed, parameters)])).await?;
             Ok(answers.pop().unwrap_or_default())
         } else {
-            self.look(namespace, &parsed, parameters).await
+            Box::pin(self.look(namespace, &parsed, parameters)).await
         }
     }
 
@@ -162,7 +164,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             .iter()
             .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, *parameters)));
         let parsed: Vec<_> = parsed.collect::<Result<_, Unfit>>()?;
-        self.edit(namespace, &parsed).await
+        Box::pin(self.edit(namespace, &parsed)).await
     }
 
     /// As [`Self::gql`], for whoever may read the namespace but not change
@@ -177,7 +179,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        self.look(namespace, &Parsed::of(text)?, parameters).await
+        let parsed = Parsed::of(text)?;
+        Box::pin(self.look(namespace, &parsed, parameters)).await
     }
 
     /// As [`Self::read`], of `namespace` as it was at `moment`: each query of
@@ -197,7 +200,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let parsed = Parsed::of(text)?;
         let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
         let graph = Moment::at(self.shards, namespace, moment);
-        self.run((namespace, graph), &query, &catalog).await
+        Box::pin(self.run((namespace, graph), &query, &catalog)).await
     }
 
     /// Makes `changes` to the indexes of `namespace`, one after another.
@@ -221,15 +224,43 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parsed: &Parsed,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let (query, catalog) = self.query(namespace, parsed, parameters).await?;
+        let catalog = self.known.get(namespace);
+        let query = Query::new(parsed, &catalog, parameters)?;
+        if query.unknown().is_empty() {
+            return self.now(namespace, &query, &catalog).await;
+        }
+        // It may be the field of a record or a name that nothing has, and
+        // then the answer stands.
+        let (answer, newer) = join(
+            self.now(namespace, &query, &catalog),
+            self.catalog(namespace),
+        )
+        .await;
+        let newer = newer?;
+        let again = Query::new(parsed, &newer, parameters)?;
+        if again.unknown() == query.unknown() {
+            answer
+        } else {
+            self.now(namespace, &again, &newer).await
+        }
+    }
+
+    /// The answer of `namespace`, as it is now, to `query`, by the names in
+    /// `catalog` or a newer one.
+    async fn now(
+        &self,
+        namespace: NamespaceId,
+        query: &Query,
+        catalog: &Catalog,
+    ) -> Result<Answer, Unanswered> {
         let now = || (namespace, Moment::now(self.shards, namespace));
         for _ in 1..TRIES {
-            match self.run(now(), &query, &catalog).await {
+            match self.run(now(), query, catalog).await {
                 Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))) => {}
                 answered => return answered,
             }
         }
-        self.run(now(), &query, &catalog).await
+        self.run(now(), query, catalog).await
     }
 
     /// `parsed` by the names of `namespace`, and the names.
@@ -256,13 +287,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         query: &Query,
         catalog: &Catalog,
     ) -> Result<Answer, Unanswered> {
-        let mut found = query.spread(&graph).await?;
+        let mut found = Box::pin(query.spread(&graph)).await?;
         self.heed(namespace, found.mark(), catalog).await;
-        match found.answer(catalog).await? {
+        match Box::pin(found.answer(catalog)).await? {
             Answered::Named(answer) => Ok(answer),
             Answered::Numbered(_) => {
                 let newer = self.catalog(namespace).await?;
-                match found.answer(&newer).await? {
+                match Box::pin(found.answer(&newer)).await? {
                     Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
                 }
             }
@@ -282,7 +313,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut tries = Tries::default();
         loop {
             let elsewhere = if is_sent {
-                self.send(namespace, (asked, &edits), &tries).await?
+                Box::pin(self.send(namespace, (asked, &edits), &tries)).await?
             } else {
                 None
             };
@@ -290,8 +321,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 done
             } else {
                 is_sent = false;
-                self.carry_out(namespace, (&edits, &catalog), &tries)
-                    .await?
+                Box::pin(self.carry_out(namespace, (&edits, &catalog), &tries)).await?
             };
             let unmade = match done {
                 Ok(answers) => return Ok(answers),
@@ -458,7 +488,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut changes = Changes::default();
         let mut answers = Vec::new();
         for edit in edits {
-            let mut edited = match edit.run(draft).await {
+            let mut edited = match Box::pin(edit.run(draft)).await {
                 Ok(edited) => edited,
                 Err(Broken::Unread(error)) => return Ok(Err(error.into())),
                 Err(broken) => return Err(broken.into()),

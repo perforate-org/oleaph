@@ -26,6 +26,7 @@ use super::certified::{Certified, Keys, Unproved};
 use super::pieces::Piece;
 use super::rules::Disallowed;
 use super::rules::apps::Apps;
+use super::rules::grounds::Grounds;
 use super::terms::{Granted, Peers, Terms};
 use crate::checkpoint::Framed;
 use crate::committee::Vouchers;
@@ -206,6 +207,12 @@ impl Listed {
         (proofs.len() <= MAX_PROOFS).then_some(Self { proofs })
     }
 
+    /// The same proofs, as grounds a command stands on.
+    #[must_use]
+    pub fn into_grounds(self) -> Option<Grounds> {
+        Grounds::new(self.proofs)
+    }
+
     /// The order of it, as a block holds it.
     ///
     /// # Errors
@@ -288,7 +295,10 @@ impl Listed {
             if *at.get_or_insert(version) != version {
                 return Err(Unlisted::Partial);
             }
-            match vouched.keys(version, span).map_err(Unlisted::Unproved)? {
+            match vouched
+                .keys(version, &span.clone().into())
+                .map_err(Unlisted::Unproved)?
+            {
                 Keys::Read(read) => entries.extend(read),
                 Keys::Unreadable(_) | Keys::Misrouted(_) => return Err(Unlisted::Partial),
             }

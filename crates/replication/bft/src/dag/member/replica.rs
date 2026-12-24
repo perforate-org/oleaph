@@ -31,7 +31,7 @@ use crate::checkpoint::{Height, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
 };
-use crate::dag::{Certificate, Given, Message, Picture, Round, Standing, Trailed, Wait};
+use crate::dag::{Certificate, Given, Message, Picture, Presence, Round, Standing, Trailed, Wait};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
@@ -349,9 +349,11 @@ impl<H: Host> Replica<H> {
                 Foresight::of(&inner.member)
             };
             let now = self.host.now();
+            let mut due = Vec::new();
             for (_, message) in &messages {
-                let _good = foresight.message(message, now, &mut checked);
+                foresight.gather(message, now, &mut checked, &mut due);
             }
+            let _good = foresight.check(due);
         }
         let inner = &mut self.inner.lock();
         for (from, message) in messages {
@@ -418,6 +420,14 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
         self.inner.lock().member.successions(epoch)
+    }
+
+    /// The replica's word, by its node's clock, that it sits in the epoch
+    /// it follows, as [`Member::presence`] gives it.
+    #[must_use]
+    pub fn presence(&self) -> Option<Presence> {
+        let now = self.host.now();
+        self.inner.lock().member.presence(now)
     }
 
     /// Waits until its ledger moves from where it stands as this is
@@ -963,8 +973,8 @@ impl<H: Host> Replica<H> {
         }
     }
 
-    /// Issues `command`, a decision on a transaction across shards, with
-    /// the `grounds` it needs, as [`Replica::issue`] does.
+    /// Issues `command`, a decision on a transaction across shards, or one
+    /// the shard's rules take on proofs, with the `grounds` it needs, as [`Replica::issue`] does.
     ///
     /// # Errors
     ///

@@ -9,7 +9,7 @@ use oleaph_bft::dag::{
     Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Handover,
     Message, Parcel, Reach, Reply, Round, Slot, Step, Subdag, Wait, Waits,
 };
-use oleaph_bft::{ChangeCertificate, Epoch, Height, Time, Vouchers};
+use oleaph_bft::{Epoch, Height, Succession, Time, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
@@ -509,19 +509,19 @@ impl Seat {
     /// the member committed just now, is the height that runs the
     /// command that ends this one, as `record` has it.
     fn ended(&self, subdag: &Subdag, record: &Record) -> Option<(Handover, Base)> {
-        let (command, change) = record.ending()?;
+        let (command, succession) = record.ending()?;
         let height = subdag.height()?;
         let mut run = self.core.commands(subdag);
         if !run.any(|one| one == command.as_bytes()) {
             return None;
         }
         let base = self.core.base(height)?;
-        let handover = Handover::after(&self.config, change, base.scores().clone()).ok()?;
+        let handover = Handover::after(&self.config, succession, base.scores().clone()).ok()?;
         let opening = base.opening(handover.epoch());
         Some((handover, opening))
     }
 
-    /// Goes on to the epoch `change` starts by the state another
+    /// Goes on to the epoch `succession` starts by the state another
     /// member's node holds, as a member that was not there when its own
     /// epoch ended: it starts at `base`, the ledger as of that state,
     /// which says by which votes the epoch's leaders are picked. Says
@@ -529,15 +529,15 @@ impl Seat {
     /// `record` has those before.
     pub(super) fn crosses(
         &mut self,
-        change: &ChangeCertificate,
+        succession: &Succession,
         base: &Base,
         record: &Record,
     ) -> bool {
         let honest = matches!(self.conduct, Conduct::Honest);
-        if !honest || base.epoch() != change.epoch() {
+        if !honest || base.epoch() != succession.epoch() {
             return false;
         }
-        let Ok(handover) = Handover::after(&self.config, change, base.led_by().clone()) else {
+        let Ok(handover) = Handover::after(&self.config, succession, base.led_by().clone()) else {
             return false;
         };
         self.config = handover.seat(self.config.clone());

@@ -204,3 +204,30 @@ fn fills(step: &Step) -> Vec<Slot> {
     }
     fills
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeLabel};
+
+    use super::next;
+    use crate::plan::access::labeled;
+    use crate::plan::{Along, Hop, Landing, Reach, Slot, Step, Taken};
+
+    #[test]
+    fn what_drops_rows_goes_before_a_hop_once_it_has_what_it_reads() {
+        let first = Slot::FIRST;
+        let second = first.next();
+        let hop = Step::Hop(Hop {
+            from: first,
+            to: Landing::Fill(second),
+            edge: None,
+            along: Along::Out,
+            taken: Taken::Of(EdgeLabel::new(1)),
+            reach: Reach::One,
+        });
+        let of = |slot| labeled(slot, NodeLabel::new(1));
+        assert_eq!(next(&mut [hop.clone(), of(first)]), 1);
+        assert_eq!(next(&mut [hop.clone(), of(second)]), 0, "it is to come");
+        assert_eq!(next(&mut [of(second), hop]), 1);
+    }
+}

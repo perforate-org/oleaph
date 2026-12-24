@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use proptest::prelude::*;
 
 use super::{CowMap, FEWEST, FILL, Keep, MOST, Pack, Parts, Weigh, Weight};
@@ -75,6 +75,8 @@ enum Op {
     /// to those it keeps.
     Retain(u32),
     SplitOff(Vec<u8>),
+    /// Splits it at each of these, changes the parts, and joins them again.
+    Rejoin(BTreeMap<Vec<u8>, bool>),
     /// Clones it and holds the clone until the next fork or the end, so
     /// that the ops between run on shared nodes, then checks the clone did
     /// not change.
@@ -93,6 +95,7 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (key(), 1_u32..4).prop_map(|(key, by)| Op::Prune(key, by)),
         1 => (2_u32..6).prop_map(Op::Retain),
         1 => key().prop_map(Op::SplitOff),
+        2 => prop::collection::btree_map(key(), any::<bool>(), 0..6).prop_map(Op::Rejoin),
         1 => Just(Op::Fork),
     ]
 }
@@ -189,6 +192,26 @@ proptest! {
                     prop_assert_eq!(right.len(), expected_right.len());
                     sound(&right);
                 }
+                Op::Rejoin(cuts) => {
+                    let mut parts = vec![map];
+                    for (at, drops) in &cuts {
+                        let last = parts.last_mut().unwrap();
+                        let mut right = last.split_off(at);
+                        if *drops {
+                            // The first key past the cut goes, if any.
+                            let first = right.range(Unbounded, Unbounded).next().map(|(key, _)| key.to_vec());
+                            if let Some(first) = first {
+                                let _removed = (right.remove(&first), expected.remove(&first));
+                            }
+                        }
+                        parts.push(right);
+                    }
+                    map = CowMap::default();
+                    for part in parts {
+                        map.join(part);
+                        sound(&map);
+                    }
+                }
                 Op::Fork => {
                     if let Some((original, before)) = held.take() {
                         prop_assert_eq!(all(&original), before);
@@ -221,13 +244,12 @@ proptest! {
             } else {
                 Vec::new()
             };
-            prop_assert_eq!(&read, &wanted, "{:?}..{:?}", start, end);
-            let back = map.walk(Way::Down, as_ref(start), as_ref(end));
-            let mut back: Vec<_> = back.map(|(key, value)| (key.to_vec(), value.whole().into_owned())).collect();
-            back.reverse();
             if ordered(start, end) {
-                prop_assert_eq!(back, wanted, "{:?}..{:?} back", start, end);
+                let mut back: Vec<_> = map.walk(Order::Descending, as_ref(start), as_ref(end)).map(|(key, value)| (key.to_vec(), value.whole().into_owned())).collect();
+                back.reverse();
+                prop_assert_eq!(&back, &wanted, "{:?}..{:?}, back", start, end);
             }
+            prop_assert_eq!(read, wanted, "{:?}..{:?}", start, end);
             prop_assert_eq!(map.weigh(as_ref(start), as_ref(end)).counted(), odd(&expected, start, end), "{:?}..{:?}", start, end);
             let ranked: Vec<&Vec<u8>> = expected
                 .range::<Vec<u8>, _>((start.clone(), Unbounded))
@@ -351,7 +373,10 @@ fn a_map_shows_as_its_entries() {
     let model = BTreeMap::from([(b"a".to_vec(), 1_u32)]);
     assert_eq!(format!("{map:?}"), format!("{model:?}"));
     let range = map.range(Unbounded, Excluded(&b"b"[..]));
-    assert_eq!(format!("{range:?}"), "Range { end: Excluded([98]), .. }");
+    assert_eq!(
+        format!("{range:?}"),
+        "Range { order: Ascending, last: Excluded([98]), .. }"
+    );
 }
 
 /// Checks the shape of `map`: its root is a leaf or has two children or
@@ -399,6 +424,47 @@ fn shaped(
                 shaped(child, (start, end), depth.saturating_add(1), depths);
             }
         }
+    }
+}
+
+#[test]
+fn parts_joined_again_leave_no_node_small() {
+    let key = |at: u32| at.to_be_bytes().to_vec();
+    let build =
+        |keys: std::ops::Range<u32>| CowMap::<u32>::build(keys.map(|at| (key(at), at)).collect());
+    for size in [1, 5, 40, 700, 5_000] {
+        let whole = build(0..size);
+        for at in (0..=size).step_by(usize::try_from(size.div_ceil(13)).unwrap()) {
+            let mut left = whole.clone();
+            let right = left.split_off(&key(at));
+            left.join(right);
+            sound(&left);
+            assert_eq!(left, whole);
+            assert_eq!(depth(&left), depth(&whole), "{size} at {at}");
+            if let super::Node::Branch(root) = &*left.root {
+                let bounds = root
+                    .children
+                    .iter()
+                    .map(|child| (narrowest(child), widest(child)));
+                assert!(
+                    bounds.clone().all(|(least, _)| least >= FEWEST),
+                    "{size} at {at}"
+                );
+                assert!(
+                    bounds.clone().all(|(_, most)| most <= MOST),
+                    "{size} at {at}"
+                );
+            }
+        }
+        // One much deeper than the other.
+        let mut few = build(0..1);
+        few.join(build(1..size));
+        assert_eq!(few, whole);
+        sound(&few);
+        let mut many = build(0..size);
+        many.join(build(size..size + 1));
+        assert_eq!(many, build(0..size + 1));
+        sound(&many);
     }
 }
 

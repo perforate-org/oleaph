@@ -1,16 +1,16 @@
 /** A cluster joined, and typed reads and writes of its namespaces. */
 
-import type { Bounds, IntegerLayout, TypedMap } from "@oleaph/data";
+import type { IntegerLayout, QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
+import { putQuery, type Reader, readResult, Writer } from "@oleaph/data/wire";
 import { setTimeout as pause } from "node:timers/promises";
 
 import * as native from "../native/binding.cjs";
 import { Batch, type SumLimits } from "./batch.ts";
 import { Calls } from "./calls.ts";
 import { answered, OleaphError, returned } from "./error.ts";
-import { type Reader, Writer } from "./frame.ts";
+import type { Answer } from "./frame.ts";
 import { Graph } from "./graph.ts";
-import { putGql, putSql, type QueryResult, readResult } from "./query.ts";
-import type { QueryParameter } from "./query/value.ts";
+import { encodeWindow } from "./window.ts";
 
 /** How to join a cluster. */
 export type ConnectOptions = {
@@ -97,7 +97,7 @@ export class Namespace {
   }
 
   /** The frame that answers the call `begin` makes. */
-  #read(begin: (id: number) => void): Promise<Reader> {
+  #read(begin: (id: number) => void): Promise<Answer> {
     return this.#calls.read(begin);
   }
 
@@ -124,28 +124,8 @@ export class Namespace {
    * values it finds as `"query-failed"`.
    */
   async gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): Promise<QueryResult> {
-    return this.#query(putGql(query, parameters));
-  }
-
-  /**
-   * What the namespace's graph answers `query`, in SQL, whose parameters
-   * `$1`, `$2`, … are `parameters` in their order:
-   *
-   * ```ts
-   * const result = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
-   * ```
-   *
-   * Each label is a table: one of nodes has their properties as its columns,
-   * and one of edges has `id`, `src` and `dst` too. It answers, changes the
-   * graph and fails as {@link Namespace.gql} does.
-   */
-  async sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
-    return this.#query(putSql(query, parameters));
-  }
-
-  /** What the query that `asked` lays out answers. */
-  async #query({ frame }: Writer): Promise<QueryResult> {
-    return readResult(await this.#read((id) => this.#native.query(id, frame)));
+    const { frame } = putQuery(query, parameters);
+    return readResult(await this.#read((id) => this.#native.gql(id, frame)));
   }
 
   /** The value `key` of `map` holds, or `undefined` if it holds none. */
@@ -168,24 +148,24 @@ export class Namespace {
   }
 
   /**
-   * The entries of `map` within `bounds`, in key order:
+   * The entries of `map` that `options` ask for, in key order:
    *
    * ```ts
    * await db.range(scores, { prefix: ["alice"] });
    * await db.range(scores, { gte: ["alice", 1], lt: ["alice", 10] });
+   * await db.range(scores, { prefix: ["alice"], reverse: true, limit: 10 }); // the last ten
    * ```
    *
    * They are read at one version of the shard that holds them: one round
    * trip, and one more to each further shard they lie on. For more entries
    * than fit in memory, see {@link Namespace.scan}.
    */
-  async range<K, V>(map: TypedMap<K, V>, bounds: Bounds<K> = {}): Promise<Array<[K, V]>> {
-    const span = map.span(bounds);
-    if (span === undefined) {
+  async range<K, V>(map: TypedMap<K, V>, options: RangeOptions<K> = {}): Promise<Array<[K, V]>> {
+    const asked = encodeWindow(map, options);
+    if (asked === undefined) {
       return [];
     }
-    const { start, end } = span;
-    return [...typed(map, await this.#read((id) => this.#native.range(id, start, end)))];
+    return [...typed(map, await this.#read((id) => this.#native.range(id, asked)))];
   }
 
   /**
@@ -194,12 +174,14 @@ export class Namespace {
    * Each page is read at a version of its own, so a write meanwhile may show
    * in a later page.
    */
-  async *scan<K, V>(map: TypedMap<K, V>, bounds: Bounds<K> = {}): AsyncGenerator<[K, V], void> {
-    const span = map.span(bounds);
-    let next = span?.start;
+  async *scan<K, V>(
+    map: TypedMap<K, V>,
+    options: RangeOptions<K> = {},
+  ): AsyncGenerator<[K, V], void> {
+    let next = encodeWindow(map, options);
     while (next !== undefined) {
-      const start = next;
-      const page = await this.#read((id) => this.#native.page(id, start, span?.end));
+      const asked = next;
+      const page = await this.#read((id) => this.#native.page(id, asked));
       next = page.held();
       yield* typed(map, page);
     }

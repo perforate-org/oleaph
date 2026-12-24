@@ -177,6 +177,15 @@ pub(crate) enum Owner {
     Edge(Edge),
 }
 
+impl From<Owner> for Element {
+    fn from(owner: Owner) -> Self {
+        match owner {
+            Owner::Node(vertex) => Self::Node(vertex),
+            Owner::Edge(edge) => Self::Edge(edge),
+        }
+    }
+}
+
 /// A part of the graph, as a value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Element {

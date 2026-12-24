@@ -98,9 +98,9 @@ pub async fn record(
             None => client.successions(shard, &standing).await,
         };
         for succession in successions {
-            let certificate = succession.change().clone();
-            enter(replica, shard, &Mutation::Change { shard, certificate }).await?;
-            recorded.push((shard, succession.epoch().get()));
+            let epoch = succession.epoch().get();
+            enter(replica, shard, &Mutation::Change { shard, succession }).await?;
+            recorded.push((shard, epoch));
         }
     }
     Ok(recorded)

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, End, Fault, Fragment,
@@ -91,6 +91,8 @@ pub(crate) struct Held {
     scans: AtomicUsize,
     /// How often edges of a vertex were, whatever they lead to.
     sides: AtomicUsize,
+    /// Why it tells of no edge between two vertices.
+    refusal: Option<Refusal>,
 }
 
 pub(crate) fn name(text: &str) -> Name {
@@ -115,6 +117,7 @@ impl Held {
             looks: AtomicUsize::new(0),
             scans: AtomicUsize::new(0),
             sides: AtomicUsize::new(0),
+            refusal: None,
         };
         for vgp in PARTITIONS {
             held.partitions.hold_new(Vgp::new(vgp)).unwrap();
@@ -164,9 +167,20 @@ impl Held {
         let _applied = self.partitions.apply(&Change::AddEdge(ends)).unwrap();
     }
 
+    /// The graph when it tells of no edge between two vertices, for `refusal`.
+    pub(crate) fn refusing(self, refusal: Refusal) -> Self {
+        let refusal = Some(refusal);
+        Self { refusal, ..self }
+    }
+
     /// The graph on shards that take no row on.
     pub(crate) fn idle(self) -> Self {
         Self { turns: 0, ..self }
+    }
+
+    /// The graph on shards that take every row as far as they can.
+    pub(crate) fn patient(self) -> Self {
+        Self { turns: 100, ..self }
     }
 
     /// How many fragments were sent to a shard.
@@ -197,6 +211,10 @@ impl Held {
             let _before = self
                 .sides
                 .fetch_add(usize::from(is_side), Ordering::Relaxed);
+            assert_ne!(read.vgp(), Vgp::new(u16::MAX), "a node with no place yet");
+            if let (GraphRead::Between(_), Some(refusal)) = (&read, self.refusal) {
+                return Err(refusal);
+            }
             let found = self.partitions.read(&read)?;
             Ok(A::found(found).unwrap())
         });
@@ -551,9 +569,9 @@ impl Graph for Held {
             let held = self.entries.range(start..end);
             let held = held.map(|(key, value)| (key.clone(), value.clone()));
             let most = usize::try_from(page.most).unwrap();
-            let entries = match page.way {
-                Way::Up => held.take(most).collect(),
-                Way::Down => held.rev().take(most).collect(),
+            let entries = match page.order {
+                Order::Ascending => held.take(most).collect(),
+                Order::Descending => held.rev().take(most).collect(),
             };
             Paged {
                 mark: self.mark,

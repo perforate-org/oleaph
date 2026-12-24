@@ -28,6 +28,7 @@ async def main() -> None:
         # Entries in key order.
         await db.range(scores, prefix=("alice",))
         await db.range(scores, ge=("alice", 1), lt=("alice", 10))
+        await db.range(scores, prefix=("alice",), reverse=True, limit=1)  # the last
 
         # The shard adds, and only if what is left is enough.
         await db.add(scores, ("alice", 1), 120)  # 120
@@ -106,14 +107,6 @@ Queries change the graph too, each making all of its changes or none:
 ```python
 await db.gql("INSERT (:Person {name: $name})", name="Carol")
 await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", name="Carol")
-```
-
-The same graph answers SQL, in which each label is a table. The parameters are
-`$1`, `$2` and so on:
-
-```python
-await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", "Dan", 41)
-older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 ```
 
 - `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers

@@ -17,11 +17,12 @@ from typing import Any, Unpack, cast
 from . import _native
 from ._frame import LONG, Reader, sized
 from ._value import QueryParameter
+from ._window import encode_window
 from .batch import Batch
 from .errors import ConflictError
 from .graph import Graph
-from .maps import Bounds, Map
-from .query import QueryResult, decode_result, encode_gql, encode_sql
+from .maps import Map, RangeOptions
+from .query import QueryResult, decode_result, encode_query
 
 _TRIES = 96
 _FIRST_PAUSE = 0.001
@@ -150,23 +151,8 @@ class Namespace:
         ``InvalidArgumentError``, and one that fails over the values it finds as
         ``QueryFailedError``.
         """
-        return await self._query(encode_gql(query, parameters))
-
-    async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
-        """What the namespace's graph answers ``query``, in SQL.
-
-        The query's parameters ``$1``, ``$2``, … are ``parameters`` in order::
-
-            result = await db.sql("SELECT name FROM person WHERE age > $1", 30)
-
-        Each label is a table: one of nodes has their properties as its
-        columns, and one of edges has ``id``, ``src`` and ``dst`` too. It
-        answers, changes the graph and fails as :meth:`gql` does.
-        """
-        return await self._query(encode_sql(query, parameters))
-
-    async def _query(self, asked: bytes) -> QueryResult:
-        return decode_result(Reader(await self._inner.query(asked)))
+        asked = encode_query(query, parameters)
+        return decode_result(Reader(await self._inner.gql(asked)))
 
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""
@@ -183,28 +169,30 @@ class Namespace:
         return [_value(map, read.held()) for _ in keys]
 
     async def range[K, V](
-        self, map: Map[K, V], **bounds: Unpack[Bounds[K]]
+        self, map: Map[K, V], **options: Unpack[RangeOptions[K]]
     ) -> list[tuple[K, V]]:
-        """The entries of ``map`` within ``bounds``, in key order.
+        """The entries of ``map`` that ``options`` ask for, in key order.
 
         ::
 
             await db.range(scores, prefix=("alice",))
             await db.range(scores, ge=("alice", 1), lt=("alice", 10))
+            await db.range(scores, prefix=("alice",), reverse=True, limit=10)
 
-        ``ge``, ``gt``, ``le``, ``lt`` and ``prefix`` are the bounds. The
-        entries are read at one version of the shard that holds them: one round
+        ``ge``, ``gt``, ``le``, ``lt`` and ``prefix`` are the bounds. The last
+        of these reads the last ten entries, the last one first. The entries
+        are read at one version of the shard that holds them: one round
         trip, and one more to each further shard they lie on. For more entries
         than fit in memory, see :meth:`scan`.
         """
-        span = map.span(bounds)
-        if span is None:
+        asked = encode_window(map, options)
+        if asked is None:
             return []
-        read = Reader(await self._inner.range(span.start, span.end))
+        read = Reader(await self._inner.range(asked))
         return [*_entries(map, read)]
 
     async def scan[K, V](
-        self, map: Map[K, V], **bounds: Unpack[Bounds[K]]
+        self, map: Map[K, V], **options: Unpack[RangeOptions[K]]
     ) -> AsyncIterator[tuple[K, V]]:
         """The entries :meth:`range` reads, a page of about a megabyte at a time.
 
@@ -212,12 +200,10 @@ class Namespace:
         entries are taken, at a version of its own, so a write meanwhile may
         show in a later page.
         """
-        span = map.span(bounds)
-        start = None if span is None else span.start
-        end = None if span is None else span.end
-        while start is not None:
-            page = Reader(await self._inner.page(start, end))
-            start = page.held()
+        asked = encode_window(map, options)
+        while asked is not None:
+            page = Reader(await self._inner.page(asked))
+            asked = page.held()
             for entry in _entries(map, page):
                 yield entry
 

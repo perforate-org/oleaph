@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_gql::{Listing, Mark, Page, Paged, Stretch};
-use oleaph_storage::{End, KeyValue, Span};
+use oleaph_storage::{End, KeyValue, Limit, Span, Window};
 
-use crate::remote::{Look, Sight, Sweep};
+use crate::remote::{Look, MOST_SWEPT, Sight};
 use crate::shards::Error;
 
-/// All entries of a span that one shard held, the way round they were read.
+/// All entries of a span that one shard held, in the order they were read.
 pub(super) type Piece = (Span, Vec<KeyValue>);
 
 /// What the keys of marks held.
@@ -86,7 +86,7 @@ struct Unread {
     /// Which it is.
     place: usize,
     span: Span,
-    way: Way,
+    order: Order,
     /// How many more entries are wanted.
     most: u32,
 }
@@ -103,7 +103,11 @@ pub(super) struct Sweeping {
 impl Sweeping {
     /// The start of reading `stretches`, from the start of each on.
     pub(super) fn of(stretches: &[Stretch]) -> Self {
-        Self::begun(stretches.iter().map(|stretch| (stretch, Way::Up, u32::MAX)))
+        Self::begun(
+            stretches
+                .iter()
+                .map(|stretch| (stretch, Order::Ascending, u32::MAX)),
+        )
     }
 
     /// The start of reading `pages`.
@@ -111,23 +115,23 @@ impl Sweeping {
         Self::begun(
             pages
                 .iter()
-                .map(|page| (&page.stretch, page.way, page.most)),
+                .map(|page| (&page.stretch, page.order, page.most)),
         )
     }
 
     /// The start of reading `wanted`: so many of a stretch at most, from one
     /// end on. Nothing is read of one that is empty.
-    fn begun<'w>(wanted: impl ExactSizeIterator<Item = (&'w Stretch, Way, u32)>) -> Self {
+    fn begun<'w>(wanted: impl ExactSizeIterator<Item = (&'w Stretch, Order, u32)>) -> Self {
         let read = vec![Vec::new(); wanted.len()];
         let unread = wanted
             .enumerate()
-            .filter_map(|(place, (stretch, way, most))| {
+            .filter_map(|(place, (stretch, order, most))| {
                 let end = End::Before(stretch.end.clone());
                 let span = Span::new(stretch.start.clone(), end)?;
                 (most > 0).then_some(Unread {
                     place,
                     span,
-                    way,
+                    order,
                     most,
                 })
             });
@@ -137,17 +141,15 @@ impl Sweeping {
         }
     }
 
-    /// Whether all is read.
-    pub(super) const fn is_done(&self) -> bool {
-        self.unread.is_empty()
-    }
-
-    /// What reads the next part of each that is not read.
+    /// What reads the next part of each that is not read, all of which one
+    /// shard may be asked for: each reads its share of what one answers with.
+    /// Nothing, once all is read.
     pub(super) fn looks(&self) -> Vec<Look> {
-        let beside = self.unread.len();
+        let beside = u64::try_from(self.unread.len()).unwrap_or(u64::MAX);
+        let bytes = MOST_SWEPT.checked_div(beside).unwrap_or(MOST_SWEPT).max(1);
         let looks = self.unread.iter().map(|unread| {
-            let first = (unread.way, unread.most);
-            Look::Sweep(Sweep::new(unread.span.clone(), first, beside))
+            let limit = Limit::entries(unread.most.into()).within(bytes);
+            Look::Sweep(Window::new(unread.span.clone(), unread.order, limit))
         });
         looks.collect()
     }
@@ -163,7 +165,7 @@ impl Sweeping {
             let Sight::Swept(swept) = sight else {
                 return None;
             };
-            let (span, held, rest) = swept.of(unread.span, unread.way)?;
+            let (span, held, rest) = swept.of(unread.span, unread.order)?;
             let most = unread.most.checked_sub(u32::try_from(held.len()).ok()?)?;
             self.read.get_mut(unread.place)?.push((span, held));
             if let Some(rest) = rest

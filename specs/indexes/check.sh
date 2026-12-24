@@ -35,15 +35,14 @@ fi
 if runs simulate; then
   simulate "$spec" many one
 
-  # Witnesses: each state worth checking is reached at random.
-  for witness in isRead isMissed; do
-    step "simulation reaches: not $witness"
-    if quint run "${backend[@]}" --main few --invariant "$witness" \
-      --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
-      echo "no run reached it"
-      exit 1
-    fi
-  done
+  # A state worth checking is reached at random. A scenario reaches the
+  # other, which one run in some ten thousand comes to.
+  step "simulation reaches: not isRead"
+  if quint run "${backend[@]}" --main few --invariant isRead \
+    --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+    echo "no run reached it"
+    exit 1
+  fi
 fi
 
 if runs verify; then

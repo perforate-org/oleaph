@@ -8,6 +8,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::Found;
 use super::answer::{Answered, Unplaced};
+use super::heading::heading;
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
@@ -15,7 +16,6 @@ use crate::plan::lower::{Lowered, Purpose};
 use crate::run::changed::Changes;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::heading::heading;
 use crate::run::{Broken, Run};
 
 /// A query that may change the graph and can run.

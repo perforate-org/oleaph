@@ -39,9 +39,8 @@ pub enum Rejection {
     /// more until the next committee starts.
     #[error("{0} has ended")]
     Ended(Epoch),
-    /// A succession whose checkpoint does not end the epoch where its
-    /// change leads: the epoch it would start.
-    #[error("a checkpoint that does not end the epoch before {0} where its change leads")]
+    /// A succession of epochs none of which is known, this the first.
+    #[error("nothing is known of who decided {0} or any epoch after it")]
     Unended(Epoch),
     /// An amendment to other terms than the shard's, whose serial is
     /// this: it amends nothing.

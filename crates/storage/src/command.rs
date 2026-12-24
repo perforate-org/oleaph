@@ -122,6 +122,14 @@ impl Encoded {
 }
 
 const VERSION: u8 = 1;
+/// A command [of keys alone](Command::is_of_keys).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OfKeys<'c> {
+    Writes(&'c WriteBatch),
+    Txn(&'c Transaction),
+    Script(&'c Script),
+}
+
 const KIND_KV: u8 = 1;
 const KIND_TXN: u8 = 2;
 const KIND_PREPARE: u8 = 3;
@@ -138,6 +146,45 @@ const KIND_AHEAD: u8 = 13;
 const KIND_WHOLE: u8 = 14;
 
 impl Command {
+    /// Whether it reads and changes keys alone, and what it does shows in
+    /// itself: neither the graph, nor what is installed, prepared or awaited.
+    #[must_use]
+    pub const fn is_of_keys(&self) -> bool {
+        self.of_keys().is_some()
+    }
+
+    /// What it reads and changes, if that is [keys alone](Self::is_of_keys).
+    pub(crate) const fn of_keys(&self) -> Option<OfKeys<'_>> {
+        match self {
+            Self::Kv(batch) => Some(OfKeys::Writes(batch)),
+            Self::Txn(transaction) => Some(OfKeys::Txn(transaction)),
+            Self::Script(script) => Some(OfKeys::Script(script)),
+            Self::Prepare(_)
+            | Self::Whole(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => None,
+        }
+    }
+
+    /// The call of an app it makes, on this shard alone or across several.
+    #[must_use]
+    pub fn call(&self) -> Option<&Call> {
+        if let Self::Call(call) = self {
+            Some(call)
+        } else if let Self::Ahead(ahead) = self {
+            Some(ahead.call())
+        } else {
+            None
+        }
+    }
+
     /// Whether proposing the command again, when it is not known whether
     /// it applied, changes nothing more: a step of a protocol that names
     /// the transaction or the passage it is of finds itself taken. Any
@@ -413,6 +460,15 @@ mod tests {
     use crate::span::NamespaceId;
     use crate::version::Version;
     use oleaph_codec::DecodeError;
+
+    #[test]
+    fn a_command_of_keys_changes_nothing_else() {
+        assert!(Command::Kv(WriteBatch::new()).is_of_keys());
+        assert!(Command::Script(Script::new()).is_of_keys());
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let decide = Decide::new(TxnId::new(1), primary, Deadline::new(1), Decision::Abort);
+        assert!(!Command::Decide(decide).is_of_keys());
+    }
 
     #[test]
     fn only_a_command_that_finds_itself_taken_is_repeated() {

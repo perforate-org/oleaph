@@ -124,17 +124,17 @@ impl Namespace {
         self.answers.answer(id, self.here.get_many(keys));
     }
 
-    /// The entries from `start` on, before `end` if there is one.
+    /// The entries the window of the frame `asked` asks for.
     #[napi]
-    pub fn range(&self, id: u32, start: &[u8], end: Option<&[u8]>) {
-        self.answers.answer(id, self.here.range(start, end));
+    pub fn range(&self, id: u32, asked: &[u8]) {
+        self.answers.answer(id, self.here.range(asked));
     }
 
-    /// The first of the entries [`Namespace::range`] reads, and where the
-    /// next page starts.
+    /// The first of the entries [`Namespace::range`] reads, and the frame to
+    /// ask for the next page with.
     #[napi]
-    pub fn page(&self, id: u32, start: &[u8], end: Option<&[u8]>) {
-        self.answers.answer(id, self.here.page(start, end));
+    pub fn page(&self, id: u32, asked: &[u8]) {
+        self.answers.answer(id, self.here.page(asked));
     }
 
     /// Applies the writes of the frame `writes`, all or none: what its adds
@@ -164,8 +164,8 @@ impl Namespace {
 
     /// What the query of the frame `asked` answers.
     #[napi]
-    pub fn query(&self, id: u32, asked: &[u8]) {
-        self.answers.answer(id, self.here.query(asked));
+    pub fn gql(&self, id: u32, asked: &[u8]) {
+        self.answers.answer(id, self.here.gql(asked));
     }
 
     /// Calls the label of the frame `named` what it says.

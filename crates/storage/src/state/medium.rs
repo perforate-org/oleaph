@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::Bound;
 
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
@@ -20,6 +20,9 @@ pub use self::fielded::{
 pub use self::history::History;
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
+pub use self::strata::{
+    AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
+};
 use super::{Footprint, Version, Versions};
 
 mod checkpoints;
@@ -28,13 +31,11 @@ mod due;
 mod fielded;
 mod history;
 mod paged;
+mod strata;
 mod sweeping;
 
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, History<'a>);
-
-/// A key and what a write records there: its value, or none for a removal.
-pub(super) type Recorded = (Vec<u8>, Option<Vec<u8>>);
 
 /// Where a medium keeps its keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,7 +54,7 @@ pub trait Keys: Sync {
     /// Why it could not read or keep a key.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Its keys between two bounds, in key order or the other way round.
+    /// Its keys between two bounds, in an order.
     type Range<'a>: Iterator<Item = Result<Record<'a>, Self::Error>>
     where
         Self: 'a;
@@ -66,27 +67,24 @@ pub trait Keys: Sync {
     /// When it cannot read them.
     fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, Self::Error>;
 
-    /// Its keys between `start` and `end`, `way` round, none of their
-    /// versions newer than `newest`. An empty or reversed range yields
-    /// nothing.
-    fn walk<'a>(
-        &'a self,
-        way: Way,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-        newest: Version,
-    ) -> Self::Range<'a>;
-
-    /// Its keys between `start` and `end`, in key order, as
-    /// [`Keys::walk`] goes through them.
+    /// Its keys between `start` and `end`, none of their versions newer
+    /// than `newest`. An empty or reversed range yields nothing.
     fn range<'a>(
         &'a self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
         newest: Version,
     ) -> Self::Range<'a> {
-        self.walk(Way::Up, start, end, newest)
+        self.walk(Order::Ascending, (start, end), newest)
     }
+
+    /// Its keys as [`Keys::range`] gives them, in `order`.
+    fn walk<'a>(
+        &'a self,
+        order: Order,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+        newest: Version,
+    ) -> Self::Range<'a>;
 
     /// How many keys it keeps.
     fn count(&self) -> u64;
@@ -391,6 +389,24 @@ pub trait Medium: Keys {
     }
 }
 
+/// A [`Medium`] that parts its keys into lanes, spans side by side, to be
+/// changed each in a thread of its own and made one again.
+pub trait Lanes: Medium + Send {
+    /// Moves its keys into lanes, parted before each of `cuts`, in order:
+    /// one more than there are cuts. Until they [unite](Self::unite) again
+    /// it is of no use, and each is to be read and changed only at the keys
+    /// of its own.
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self>
+    where
+        Self: Sized;
+
+    /// Takes the keys of `lanes` back, all it was last
+    /// [parted](Self::part) into.
+    fn unite(&mut self, lanes: Vec<Self>)
+    where
+        Self: Sized;
+}
+
 /// What sweeping did to a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -420,14 +436,13 @@ impl Keys for Memory {
 
     fn walk<'a>(
         &'a self,
-        way: Way,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         _: Version,
     ) -> MemoryRange<'a> {
         MemoryRange(
             is_ordered(start, end)
-                .then(|| self.0.walk(way, start, end))
+                .then(|| self.0.walk(order, start, end))
                 .into_iter()
                 .flatten(),
         )
@@ -537,6 +552,18 @@ impl Medium for Memory {
     fn refill(&mut self, keys: Self, _: Version) -> Result<(), Infallible> {
         *self = keys;
         Ok(())
+    }
+}
+
+impl Lanes for Memory {
+    fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        self.0.part(cuts).into_iter().map(Self).collect()
+    }
+
+    fn unite(&mut self, lanes: Vec<Self>) {
+        for lane in lanes {
+            self.0.join(lane.0);
+        }
     }
 }
 

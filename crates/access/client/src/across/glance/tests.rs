@@ -19,7 +19,8 @@ use crate::across::{Coordinator, Transacted};
 use crate::direct::Direct;
 use crate::remote::tests::Fake;
 use crate::remote::{Ask, Call, Indexing, Place, Ranking, Reply, answer};
-use crate::shards::{Error, Shards, TRIES};
+use crate::shards::pauses::TRIES;
+use crate::shards::{Error, Shards};
 
 const SPACE: NamespaceId = NamespaceId::DEFAULT;
 const SECOND: ShardId = ShardId::new(2);
@@ -289,7 +290,7 @@ fn a_leader_names_the_locks_beside_each_read_of_its_newest_values() {
     let indexing = || Indexing::new(list.clone(), Place::Ahead(0), Place::Behind(0));
     for (key, call) in [
         (b"k".to_vec(), Call::Latest(vec![b"k".to_vec()])),
-        (b"k".to_vec(), Call::LatestRange(range)),
+        (b"k".to_vec(), Call::LatestRange(range.into())),
         (score, Call::LatestRanking(ranking())),
         (item, Call::LatestIndexing(indexing())),
     ] {

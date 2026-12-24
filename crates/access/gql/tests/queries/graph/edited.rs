@@ -30,6 +30,7 @@ impl Clone for Held {
             mark: self.mark,
             looks: AtomicUsize::new(self.looks()),
             scans: AtomicUsize::new(self.scans()),
+            refusal: self.refusal,
             sides: AtomicUsize::new(self.sides()),
         }
     }

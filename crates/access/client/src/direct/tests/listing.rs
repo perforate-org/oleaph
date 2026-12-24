@@ -1,7 +1,7 @@
 //! Entries of indexes, read as of a moment and checked as a change commits.
 
 use futures_util::FutureExt as _;
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Catalog, Changes, Graph as _, Listing, Mark, Name, Named, Page, Paged, Phase, Sharing, Sought,
@@ -87,17 +87,17 @@ fn a_page_beside_a_partition_is_read_from_either_end_and_no_further() {
     stretch.start = [&place[..], b"a"].concat();
     stretch.end = [&place[..], b"b"].concat();
     let entries = [1, 2, 3, 4, 5].map(|n| entry(&stretch, n, 200_000));
-    let page = |way, most| Page {
+    let page = |order, most| Page {
         partition,
         stretch: stretch.clone(),
-        way,
+        order,
         most,
     };
     let wanted = [
-        page(Way::Up, 3),
-        page(Way::Down, 3),
-        page(Way::Down, 9),
-        page(Way::Up, 0),
+        page(Order::Ascending, 3),
+        page(Order::Descending, 3),
+        page(Order::Descending, 9),
+        page(Order::Ascending, 0),
     ];
     let up = |most| entries.iter().take(most).cloned().collect::<Vec<_>>();
     let down = |most| entries.iter().rev().take(most).cloned().collect();

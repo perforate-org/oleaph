@@ -5,6 +5,7 @@ mod ahead;
 mod graph;
 mod installs;
 mod listing;
+mod queries;
 mod ranges;
 mod rows;
 mod walk;
@@ -25,10 +26,11 @@ use parking_lot::Mutex;
 
 use super::{Direct, Next, Watched};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Order, Place,
-    Procedure, Quality, Ranked, Ranking, Reply, Routed, Search, Slicing,
+    ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Place, Procedure,
+    Quality, Ranked, Ranking, Reply, Routed, Search, Slicing,
 };
-use crate::shards::{Ended, Error, MOST_PAUSE, Shards, TRIES, Witnesses};
+use crate::shards::pauses::{MOST_PAUSE, TRIES};
+use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// One shard of the default namespace, whose leader answers each call
 /// with the next reply of a script, and nothing once it runs out.
@@ -62,6 +64,8 @@ struct Scripted {
     /// How ready each member of a shard says it is at each look, the last
     /// for good, when this client knows the members.
     readiness: Option<BTreeMap<NodeId, Mutex<VecDeque<Reply>>>>,
+    /// What the replica beside this client applied, if there is one.
+    applied: Option<(Shard, Version)>,
     /// The version of each app installed, and the fuel of a call.
     installed: Option<(oleaph_storage::Digest, oleaph_storage::Fuel)>,
 }
@@ -84,6 +88,10 @@ impl Shards for Scripted {
             Some(start) if key >= start => Some(ShardId::new(2)),
             Some(_) | None => Some(ShardId::FIRST),
         }
+    }
+
+    fn located(&self, _namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        self.map.as_ref().map(|map| map.locate(key).clone())
     }
 
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
@@ -132,6 +140,10 @@ impl Shards for Scripted {
             };
         }
         self.witnesses.as_ref()?.get(&node).cloned()
+    }
+
+    async fn applied(&self, _shard: ShardId) -> Option<(Shard, Version)> {
+        self.applied.clone()
     }
 
     fn finished(&self, _write: &Witnesses, end: Ended) {
@@ -473,59 +485,6 @@ fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
 }
 
 #[test]
-fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
-    use oleaph_storage::{Access, Caller};
-    let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
-    let asked = |made: &oleaph_storage::Call, reply: Reply| {
-        let begun = || Reply::Begun {
-            shard: shard(),
-            at: Version::new(7),
-        };
-        let shards = Scripted {
-            assurance: Some(Assurance::Bft),
-            ..Scripted::new([begun(), reply])
-        };
-        let ran = Direct::new(&shards)
-            .run_call(NamespaceId::DEFAULT, made)
-            .now_or_never()
-            .expect("ready");
-        let calls = shards.calls.lock().clone();
-        (ran, calls)
-    };
-    let done = || {
-        Reply::Applied(Outcome::Called {
-            at: Stamp::new(Version::new(7), Deadline::new(0)),
-            reply: Interpreted::Replied(b"ok".to_vec()),
-        })
-    };
-    let query = crate::remote::Query::new(
-        Version::new(7),
-        Shards::now(&Scripted::default()),
-        call.clone(),
-    )
-    .unwrap();
-    assert_eq!(
-        asked(&call, done()),
-        (
-            Ok(Interpreted::Replied(b"ok".to_vec())),
-            vec![Call::Begin, Call::Query(Box::new(query))]
-        )
-    );
-    assert_eq!(
-        asked(&call, Reply::Applied(Outcome::Aborted(Abort::Uninstalled))).0,
-        Err(Error::Refused(Abort::Uninstalled))
-    );
-    let signed = call.by(Caller::Principal(oleaph_crypto::Principal::of(
-        &oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32])
-            .verifying_key(),
-    )));
-    assert!(
-        matches!(asked(&signed, done()).1.first(), Some(Call::Propose(_))),
-        "a caller has to sign for it"
-    );
-}
-
-#[test]
 fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
     use oleaph_storage::Face;
     let app = crate::fixture::shop();
@@ -796,41 +755,6 @@ fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
     assert!(matches!(read, Err(Error::Misrouted(_))), "{read:?}");
     assert!(shards.looks.lock().is_empty(), "learned");
     assert_eq!(*shards.calls.lock(), [Call::Begin], "before any is read");
-}
-
-#[test]
-fn a_page_of_a_span_ends_with_it() {
-    let span = |end: &[u8]| {
-        let end = oleaph_storage::End::Before(end.to_vec());
-        oleaph_storage::Span::new("a", end).expect("a span")
-    };
-    let page = |within: &oleaph_storage::Span, held: Option<Parcel>| {
-        let shards = Scripted::new([begun(), Reply::Parcel(held)]);
-        let page = Direct::new(&shards)
-            .page_of(NamespaceId::DEFAULT, within)
-            .now_or_never()
-            .expect("ready")
-            .expect("a page");
-        let calls = shards.calls.lock().clone();
-        (page.into_parts(), calls)
-    };
-    let one = || Some(parcel(&[("b", "2")]));
-    let entries = vec![(b"b".to_vec(), b"2".to_vec())];
-    let (whole, calls) = page(&span(b"c"), one());
-    assert_eq!(whole, (entries.clone(), Some(b"b\0".to_vec())), "after b");
-    let asked = Call::Parcel {
-        at: Version::new(4),
-        span: span(b"c"),
-    };
-    assert_eq!(calls, [Call::Begin, asked], "no key past the span is read");
-    let (last, _) = page(&span(b"b\0"), one());
-    assert_eq!(
-        last,
-        (entries, None),
-        "no key is left between b and its end"
-    );
-    let (empty, _) = page(&span(b"c"), None);
-    assert_eq!(empty, (Vec::new(), None), "nothing left of the span");
 }
 
 #[test]
@@ -1314,7 +1238,7 @@ fn board() -> Ranking {
             high: std::ops::Bound::Unbounded,
             first: Place::Ahead(0),
             last: Place::Behind(0),
-            order: Order::Falling,
+            order: oleaph_storage::Order::Descending,
         },
     )
 }
@@ -1377,7 +1301,9 @@ fn a_ranking_on_a_byzantine_shard_counts_the_set_read_whole() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                span: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end)).unwrap(),
+                window: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end))
+                    .unwrap()
+                    .into(),
             }
         ]
     );
@@ -1473,7 +1399,9 @@ fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                span: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end)).unwrap(),
+                window: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end))
+                    .unwrap()
+                    .into(),
             }
         ]
     );

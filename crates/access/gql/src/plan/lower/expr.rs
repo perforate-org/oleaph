@@ -216,139 +216,114 @@ impl<'q> Terms<'q> {
     }
 
     /// `expr` of a row of `scope`.
+    ///
+    /// Expressions nest as deep as a statement may, so this keeps next to
+    /// nothing of its own on the stack: each kind that has more to it is
+    /// a function by itself.
     #[expect(
-        clippy::too_many_lines,
         clippy::wildcard_enum_match_arm,
-        reason = "one arm for each kind of expression; those not named are refused"
+        reason = "the kinds of expression not named are refused"
     )]
     pub(super) fn expr(&mut self, expr: &ast::Expr, scope: &mut Scope) -> Result<Expr, Refused> {
-        use Function as F;
-        if let Some(test) = self.test(&expr.kind, scope)? {
-            return Ok(test);
-        }
-        let (function, arguments): (F, Vec<&ast::Expr>) = match &expr.kind {
-            ExprKind::Paren(inner) => return self.expr(inner, scope),
-            ExprKind::Literal(value) => return Ok(Expr::Constant(value.clone())),
-            ExprKind::Parameter(name) => {
-                let name = name.trim_start_matches('$');
-                let given = self.parameters.get(name).cloned();
-                return given
-                    .map(Expr::Constant)
-                    .ok_or_else(|| Refused::Parameter(name.to_owned()));
-            }
-            ExprKind::Variable(name) => {
-                let slot = scope.slot(name).map(Expr::Bound);
-                return slot.ok_or_else(|| Refused::Unbound(name.clone()));
-            }
-            ExprKind::PropertyAccess { expr: of, property } => {
-                return self.property(of, property, scope);
-            }
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.expr(inner, scope),
+            ExprKind::PropertyAccess { expr: of, property } => self.property(of, property, scope),
             ExprKind::PropertyExists { expr: of, property } => {
-                let value = self.property(of, property, scope)?;
-                return Ok(not(Expr::Apply(F::IsNull, vec![value])));
+                self.property(of, property, scope).map(is_there)
             }
-            ExprKind::And(left, right) => {
-                let both = [self.expr(left, scope)?, self.expr(right, scope)?];
-                return Ok(Expr::And(Box::new(both)));
-            }
-            ExprKind::Or(left, right) => {
-                let either = [self.expr(left, scope)?, self.expr(right, scope)?];
-                return Ok(Expr::Or(Box::new(either)));
-            }
+            ExprKind::IsNotNull(of) => self.expr(of, scope).map(is_there),
+            ExprKind::And(left, right) => self.pair(left, right, scope).map(Expr::And),
+            ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
             ExprKind::Cast { expr: of, target } => {
-                return Ok(Expr::Cast(Box::new(self.expr(of, scope)?), target.clone()));
+                let cast = |value| Expr::Cast(Box::new(value), target.clone());
+                self.expr(of, scope).map(cast)
             }
-            ExprKind::Coalesce(of) => return Ok(Expr::Coalesce(self.exprs(of, scope)?)),
+            ExprKind::Coalesce(of) => self.exprs(of, scope).map(Expr::Coalesce),
             ExprKind::CaseSimple {
                 operand,
                 when_clauses,
                 else_clause,
-            } => {
-                let operand = self.expr(operand, scope)?;
-                let is = |condition| Expr::Apply(F::Matches, vec![operand.clone(), condition]);
-                return self.case(when_clauses, else_clause.as_deref(), is, scope);
-            }
+            } => self.simple_case(operand, (when_clauses, else_clause.as_deref()), scope),
             ExprKind::CaseSearched {
                 when_clauses,
                 else_clause,
-            } => return self.case(when_clauses, else_clause.as_deref(), |is| is, scope),
+            } => self.case((when_clauses, else_clause.as_deref()), |is| is, scope),
             ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) => {
-                let fields = fields
-                    .iter()
-                    .map(|(name, value)| Ok((name.clone(), self.expr(value, scope)?)));
-                return Ok(Expr::Record(fields.collect::<Result<_, Refused>>()?));
+                self.record(fields, scope)
             }
-            ExprKind::LetIn { bindings, expr: of } => return self.let_in(bindings, of, scope),
-            ExprKind::Aggregate { .. } => return self.aggregate(expr, scope),
-            ExprKind::IsNotNull(of) => return Ok(not(self.apply(F::IsNull, vec![of], scope)?)),
-            ExprKind::IsNull(of) => (F::IsNull, vec![of]),
-            ExprKind::BinaryOp { left, op, right } => (F::Binary(*op), vec![left, right]),
-            ExprKind::UnaryOp { op, expr: of } => (F::Unary(*op), vec![of]),
-            ExprKind::Not(of) => (F::Not, vec![of]),
-            ExprKind::Xor(left, right) => (F::Xor, vec![left, right]),
-            ExprKind::Compare { left, op, right } => (F::Compare(*op), vec![left, right]),
-            ExprKind::AllDifferent(of) => (F::AllDifferent, of.iter().collect()),
-            ExprKind::Same(of) => (F::Same, of.iter().collect()),
-            ExprKind::Concat(left, right) => (F::Concat, vec![left, right]),
-            ExprKind::NullIf(value, null) => (F::NullIf, vec![value, null]),
-            ExprKind::ListLiteral(of) | ExprKind::ListConstructor { items: of, .. } => {
-                (F::List, of.iter().collect())
+            ExprKind::LetIn { bindings, expr: of } => self.let_in(bindings, of, scope),
+            ExprKind::Aggregate { .. } => self.aggregate(expr, scope),
+            ExprKind::IsLabeled { .. }
+            | ExprKind::IsTruth { .. }
+            | ExprKind::IsSourceOf { .. }
+            | ExprKind::IsDestOf { .. }
+            | ExprKind::IsDirected { .. } => self.test(&expr.kind, scope),
+            kind => match called(kind) {
+                Some((function, arguments)) => self.apply(function, arguments, scope),
+                None => self.leaf(kind, scope),
+            },
+        }
+    }
+
+    /// `kind`, which has no expression within.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the kinds of expression not named are refused"
+    )]
+    fn leaf(&self, kind: &ExprKind, scope: &Scope) -> Result<Expr, Refused> {
+        match kind {
+            ExprKind::Literal(value) => Ok(Expr::Constant(value.clone())),
+            ExprKind::Parameter(name) => {
+                let name = name.trim_start_matches('$');
+                let given = self.parameters.get(name).cloned();
+                given
+                    .map(Expr::Constant)
+                    .ok_or_else(|| Refused::Parameter(name.to_owned()))
             }
-            ExprKind::PathLength(of) => (F::PathLength, vec![of]),
-            ExprKind::Elements(of) => (F::Elements, vec![of]),
-            ExprKind::ElementId(of) => (F::ElementId, vec![of]),
-            ExprKind::Upper(of) => (F::Upper, vec![of]),
-            ExprKind::Lower(of) => (F::Lower, vec![of]),
-            ExprKind::Left(of, length) => (F::Left, vec![of, length]),
-            ExprKind::Right(of, length) => (F::Right, vec![of, length]),
-            ExprKind::Trim {
-                spec,
-                trim_char,
-                expr: of,
-            } => {
-                let spec = spec.unwrap_or(TrimSpec::Both);
-                (F::Trim(spec), trimmed(of, trim_char.as_deref()))
+            ExprKind::Variable(name) => {
+                let slot = scope.slot(name).map(Expr::Bound);
+                slot.ok_or_else(|| Refused::Unbound(name.clone()))
             }
-            ExprKind::FoldString {
-                kind,
-                expr: of,
-                chars,
-            } => {
-                let spec = match kind {
-                    StringFoldKind::BTrim => TrimSpec::Both,
-                    StringFoldKind::LTrim => TrimSpec::Leading,
-                    StringFoldKind::RTrim => TrimSpec::Trailing,
-                };
-                (F::Trim(spec), trimmed(of, chars.as_deref()))
-            }
-            ExprKind::CharLength { expr: of, .. } => (F::CharLength, vec![of]),
-            ExprKind::ByteLength { expr: of, .. } => (F::ByteLength, vec![of]),
-            ExprKind::Cardinality { expr: of, .. } => (F::Cardinality, vec![of]),
-            ExprKind::Abs(of) => (F::Abs, vec![of]),
-            ExprKind::Mod(left, right) => (F::Mod, vec![left, right]),
-            ExprKind::Floor(of) => (F::Floor, vec![of]),
-            ExprKind::Ceil(of) => (F::Ceil, vec![of]),
-            ExprKind::Sqrt(of) => (F::Sqrt, vec![of]),
-            ExprKind::Exp(of) => (F::Exp, vec![of]),
-            ExprKind::Ln(of) => (F::Ln, vec![of]),
-            ExprKind::Log(base, of) => (F::Log, vec![base, of]),
-            ExprKind::Log10(of) => (F::Log10, vec![of]),
-            ExprKind::Power(base, exponent) => (F::Power, vec![base, exponent]),
-            ExprKind::Sin(of) => (F::Sin, vec![of]),
-            ExprKind::Cos(of) => (F::Cos, vec![of]),
-            ExprKind::Tan(of) => (F::Tan, vec![of]),
-            ExprKind::Asin(of) => (F::Asin, vec![of]),
-            ExprKind::Acos(of) => (F::Acos, vec![of]),
-            ExprKind::Atan(of) => (F::Atan, vec![of]),
-            ExprKind::Sinh(of) => (F::Sinh, vec![of]),
-            ExprKind::Cosh(of) => (F::Cosh, vec![of]),
-            ExprKind::Tanh(of) => (F::Tanh, vec![of]),
-            ExprKind::Cot(of) => (F::Cot, vec![of]),
-            ExprKind::Degrees(of) => (F::Degrees, vec![of]),
-            ExprKind::Radians(of) => (F::Radians, vec![of]),
-            other => return Err(refused(other)),
-        };
-        self.apply(function, arguments, scope)
+            other => Err(refused(other)),
+        }
+    }
+
+    /// `left` and `right`.
+    fn pair(
+        &mut self,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        scope: &mut Scope,
+    ) -> Result<Box<[Expr; 2]>, Refused> {
+        Ok(Box::new([
+            self.expr(left, scope)?,
+            self.expr(right, scope)?,
+        ]))
+    }
+
+    /// The record of `fields`.
+    fn record(
+        &mut self,
+        fields: &[(String, ast::Expr)],
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let mut record = Vec::with_capacity(fields.len());
+        for (name, value) in fields {
+            record.push((name.clone(), self.expr(value, scope)?));
+        }
+        Ok(Expr::Record(record))
+    }
+
+    /// A `CASE` whose conditions are values that `operand` may be.
+    fn simple_case(
+        &mut self,
+        operand: &ast::Expr,
+        clauses: (&[WhenClause], Option<&ast::Expr>),
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let operand = self.expr(operand, scope)?;
+        let is = |value| Expr::Apply(Function::Matches, vec![operand.clone(), value]);
+        self.case(clauses, is, scope)
     }
 
     /// `function` of `arguments`.
@@ -358,9 +333,13 @@ impl<'q> Terms<'q> {
         arguments: Vec<&ast::Expr>,
         scope: &mut Scope,
     ) -> Result<Expr, Refused> {
-        let arguments = arguments.into_iter();
-        let arguments = arguments.map(|argument| self.expr(argument, scope));
-        Ok(Expr::Apply(function, arguments.collect::<Result<_, _>>()?))
+        // By hand, since a chain of iterators takes most of the stack that an
+        // expression in an expression does.
+        let mut values = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            values.push(self.expr(argument, scope)?);
+        }
+        Ok(Expr::Apply(function, values))
     }
 
     /// The `property` of `of`.
@@ -382,8 +361,7 @@ impl<'q> Terms<'q> {
     /// A `CASE` whose conditions `is` makes of what its clauses say.
     fn case(
         &mut self,
-        clauses: &[WhenClause],
-        otherwise: Option<&ast::Expr>,
+        (clauses, otherwise): (&[WhenClause], Option<&ast::Expr>),
         is: impl Fn(Expr) -> Expr,
         scope: &mut Scope,
     ) -> Result<Expr, Refused> {
@@ -422,7 +400,7 @@ impl<'q> Terms<'q> {
         clippy::wildcard_enum_match_arm,
         reason = "the other expressions are no such tests"
     )]
-    fn test(&mut self, kind: &ExprKind, scope: &mut Scope) -> Result<Option<Expr>, Refused> {
+    fn test(&mut self, kind: &ExprKind, scope: &mut Scope) -> Result<Expr, Refused> {
         use Function as F;
         let (is, negated) = match kind {
             ExprKind::IsLabeled {
@@ -481,9 +459,9 @@ impl<'q> Terms<'q> {
                 let is = self.apply(F::IsDirected, vec![of], scope)?;
                 (is, negated)
             }
-            _ => return Ok(None),
+            other => return Err(refused(other)),
         };
-        Ok(Some(if *negated { not(is) } else { is }))
+        Ok(if *negated { not(is) } else { is })
     }
 
     /// What the aggregate `expr` made of the group that the row stands for.
@@ -521,6 +499,11 @@ fn not(expr: Expr) -> Expr {
     Expr::Apply(Function::Not, vec![expr])
 }
 
+/// Whether `expr` is not NULL.
+fn is_there(expr: Expr) -> Expr {
+    not(Expr::Apply(Function::IsNull, vec![expr]))
+}
+
 /// The operands of a `TRIM` of `of`.
 fn trimmed<'q>(of: &'q ast::Expr, characters: Option<&'q ast::Expr>) -> Vec<&'q ast::Expr> {
     iter::once(of).chain(characters).collect()
@@ -546,5 +529,82 @@ fn refused(kind: &ExprKind) -> Refused {
         | ExprKind::CurrentLocalTimestamp => "the current time",
         ExprKind::SessionUser => "SESSION_USER",
         _ => "this expression",
+    })
+}
+
+/// The function that `kind` calls, and what of.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the other expressions are more than a function of values"
+)]
+fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
+    use Function as F;
+    Some(match kind {
+        ExprKind::IsNull(of) => (F::IsNull, vec![of]),
+        ExprKind::BinaryOp { left, op, right } => (F::Binary(*op), vec![left, right]),
+        ExprKind::UnaryOp { op, expr: of } => (F::Unary(*op), vec![of]),
+        ExprKind::Not(of) => (F::Not, vec![of]),
+        ExprKind::Xor(left, right) => (F::Xor, vec![left, right]),
+        ExprKind::Compare { left, op, right } => (F::Compare(*op), vec![left, right]),
+        ExprKind::AllDifferent(of) => (F::AllDifferent, of.iter().collect()),
+        ExprKind::Same(of) => (F::Same, of.iter().collect()),
+        ExprKind::Concat(left, right) => (F::Concat, vec![left, right]),
+        ExprKind::NullIf(value, null) => (F::NullIf, vec![value, null]),
+        ExprKind::ListLiteral(of) | ExprKind::ListConstructor { items: of, .. } => {
+            (F::List, of.iter().collect())
+        }
+        ExprKind::PathLength(of) => (F::PathLength, vec![of]),
+        ExprKind::Elements(of) => (F::Elements, vec![of]),
+        ExprKind::ElementId(of) => (F::ElementId, vec![of]),
+        ExprKind::Upper(of) => (F::Upper, vec![of]),
+        ExprKind::Lower(of) => (F::Lower, vec![of]),
+        ExprKind::Left(of, length) => (F::Left, vec![of, length]),
+        ExprKind::Right(of, length) => (F::Right, vec![of, length]),
+        ExprKind::Trim {
+            spec,
+            trim_char,
+            expr: of,
+        } => {
+            let spec = spec.unwrap_or(TrimSpec::Both);
+            (F::Trim(spec), trimmed(of, trim_char.as_deref()))
+        }
+        ExprKind::FoldString {
+            kind,
+            expr: of,
+            chars,
+        } => {
+            let spec = match kind {
+                StringFoldKind::BTrim => TrimSpec::Both,
+                StringFoldKind::LTrim => TrimSpec::Leading,
+                StringFoldKind::RTrim => TrimSpec::Trailing,
+            };
+            (F::Trim(spec), trimmed(of, chars.as_deref()))
+        }
+        ExprKind::CharLength { expr: of, .. } => (F::CharLength, vec![of]),
+        ExprKind::ByteLength { expr: of, .. } => (F::ByteLength, vec![of]),
+        ExprKind::Cardinality { expr: of, .. } => (F::Cardinality, vec![of]),
+        ExprKind::Abs(of) => (F::Abs, vec![of]),
+        ExprKind::Mod(left, right) => (F::Mod, vec![left, right]),
+        ExprKind::Floor(of) => (F::Floor, vec![of]),
+        ExprKind::Ceil(of) => (F::Ceil, vec![of]),
+        ExprKind::Sqrt(of) => (F::Sqrt, vec![of]),
+        ExprKind::Exp(of) => (F::Exp, vec![of]),
+        ExprKind::Ln(of) => (F::Ln, vec![of]),
+        ExprKind::Log(base, of) => (F::Log, vec![base, of]),
+        ExprKind::Log10(of) => (F::Log10, vec![of]),
+        ExprKind::Power(base, exponent) => (F::Power, vec![base, exponent]),
+        ExprKind::Sin(of) => (F::Sin, vec![of]),
+        ExprKind::Cos(of) => (F::Cos, vec![of]),
+        ExprKind::Tan(of) => (F::Tan, vec![of]),
+        ExprKind::Asin(of) => (F::Asin, vec![of]),
+        ExprKind::Acos(of) => (F::Acos, vec![of]),
+        ExprKind::Atan(of) => (F::Atan, vec![of]),
+        ExprKind::Sinh(of) => (F::Sinh, vec![of]),
+        ExprKind::Cosh(of) => (F::Cosh, vec![of]),
+        ExprKind::Tanh(of) => (F::Tanh, vec![of]),
+        ExprKind::Cot(of) => (F::Cot, vec![of]),
+        ExprKind::Degrees(of) => (F::Degrees, vec![of]),
+        ExprKind::Radians(of) => (F::Radians, vec![of]),
+        _ => return None,
     })
 }

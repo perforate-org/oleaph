@@ -18,7 +18,7 @@ use oleaph_storage::{
 };
 
 use super::held;
-use crate::remote::route::utf8;
+use crate::remote::procedure::utf8;
 use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
 
 const PROCEDURES: u8 = 0;
@@ -51,6 +51,12 @@ impl Query {
             && call.body().is_none()
             && call.cause().is_none();
         answers.then_some(Self { at, now, call })
+    }
+
+    /// The version it reads.
+    #[cfg(feature = "bft")]
+    pub(crate) const fn at(&self) -> Version {
+        self.at
     }
 
     /// Checks with `vouch` that whoever its call names as its caller made

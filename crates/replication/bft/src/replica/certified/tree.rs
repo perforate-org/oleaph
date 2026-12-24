@@ -2,24 +2,22 @@
 //! the state by its root and to prove what it holds.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::num::NonZeroUsize;
+use std::mem;
 use std::ops::Bound;
-use std::sync::LazyLock;
-use std::thread;
 
-use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness};
+use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness, write};
 use oleaph_field::{FieldError, Fields, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    FieldedState, Gathered, History, KvStateOn, Medium, Message, MessageId, OutcallId, PagedError,
-    Span, TxnId, Version, Versions,
+    FieldedState, Gathered, History, KvStateOn, Medium, Message, MessageId, Noted, Notes,
+    OutcallId, PagedError, TxnId, Version, Versions, Window,
 };
 
 use super::{
-    Outline, Proof, Roots, Shown, Shows, Summary, clock_span, import_label, key_label, marked,
-    message_content, moment_content, moment_label, page_label, sent_label, span_labels,
-    standing_content, taken_label, txn_label, versions_content,
+    Outline, Proof, Reading, Roots, Shown, Shows, Summary, clock_span, cut, import_label,
+    key_label, marked, message_content, moment_content, moment_label, page_label, sent_label,
+    standing_content, taken_label, txn_label, versions_content, window_labels,
 };
 use crate::order::IngressId;
 use crate::replica::imports::{ImportId, Imports};
@@ -59,6 +57,9 @@ impl Known {
 /// together once it applied, each once however often it changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Touched {
+    /// What was told of keys before those of `keys`, by other threads, the
+    /// earliest first.
+    before: Vec<BTreeMap<Vec<u8>, Known>>,
     keys: BTreeMap<Vec<u8>, Known>,
     pages: BTreeSet<Page>,
     txns: BTreeSet<TxnId>,
@@ -149,6 +150,55 @@ impl Touched {
     }
 }
 
+impl Notes for Touched {
+    fn note(&mut self, noted: Noted<'_>) {
+        match noted {
+            Noted::Key(key, versions) => self.key(key, versions),
+            Noted::Txn(txn) => self.txn(txn),
+            Noted::Moment(version) => self.moment(version),
+            Noted::Partition(vgp) => self.partition(vgp),
+            // Keys that change hands keep their versions here, and what an app
+            // burned or published is in no leaf.
+            Noted::Burned(_) | Noted::Published(..) | Noted::Handed(_) | _ => {}
+        }
+    }
+
+    fn join(&mut self, mut later: Self) {
+        // What `later` was told comes after all this was.
+        self.before.push(mem::replace(&mut self.keys, later.keys));
+        self.before.append(&mut later.before);
+        self.pages.append(&mut later.pages);
+        self.txns.append(&mut later.txns);
+        self.moments.append(&mut later.moments);
+        self.imports.append(&mut later.imports);
+        self.partitions.append(&mut later.partitions);
+        self.taken.append(&mut later.taken);
+        if later.files == Files::Others {
+            self.files = Files::Others;
+        }
+    }
+}
+
+/// What was told last of each key in `before`, of which the earliest is first,
+/// and then in `keys`: in the order of the keys.
+fn latest(
+    before: Vec<BTreeMap<Vec<u8>, Known>>,
+    keys: BTreeMap<Vec<u8>, Known>,
+) -> Vec<(Vec<u8>, Known)> {
+    let all = before.into_iter().chain([keys]).flatten();
+    let mut all: Vec<_> = all.collect();
+    // Those of one key stay in their order.
+    all.sort_by(|(one, _), (other, _)| one.cmp(other));
+    all.dedup_by(|later, earlier| {
+        let is_same = later.0 == earlier.0;
+        if is_same {
+            earlier.1 = later.1;
+        }
+        is_same
+    });
+    all
+}
+
 /// Sets `label`'s leaf to `digest`, or takes it out.
 fn put(batch: &mut Batch<'_>, label: &[u8], digest: Option<Digest>) {
     let _old = match digest {
@@ -169,15 +219,6 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
 /// How many of the last heights a ledger keeps the tree of, to prove
 /// reads against the state a committee certified while it applies more.
 pub(super) const RECENT: usize = 32;
-
-/// How many threads at most read the files of the keys a height wrote.
-const MOST_HANDS: usize = 4;
-
-/// How many do.
-static HANDS: LazyLock<NonZeroUsize> = LazyLock::new(|| {
-    let most = NonZeroUsize::new(MOST_HANDS).unwrap_or(NonZeroUsize::MIN);
-    thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(most))
-});
 
 /// The tree a ledger keeps over its keys, its graph and its receipts,
 /// as they change.
@@ -262,7 +303,7 @@ impl StateTree {
         };
         let mut tree = Tree::new();
         let since = kv.ungathered(None);
-        plant(&mut tree, (fields, &since), *HANDS)?;
+        plant(&mut tree, (fields, &since), oleaph_hands::most())?;
         Ok(Self::over(tree, state, held, taken))
     }
 
@@ -355,7 +396,12 @@ impl StateTree {
         let merged = gathered.merged();
         let fields = kv.fields().ok_or(FieldError::Stale)?;
         let since = kv.ungathered(Some(merged.bounds()));
-        Ok(replant(&mut self.tree, merged, (fields, &since), *HANDS)?)
+        Ok(replant(
+            &mut self.tree,
+            merged,
+            (fields, &since),
+            oleaph_hands::most(),
+        )?)
     }
 
     /// Keeps the tree as it is now, the tree of `height`, which is that of
@@ -380,7 +426,7 @@ impl StateTree {
     /// [`StateTree::prove_keys`] against the tree of `height`, one of
     /// the last it kept, with what `kv`, now, says it held then: unless
     /// it no longer keeps that tree, or `kv` forgot what it held there.
-    /// It proves `span` at version `at`, or at the version of that height
+    /// It proves `window` at version `at`, or at the version of that height
     /// without one.
     ///
     /// # Errors
@@ -390,7 +436,7 @@ impl StateTree {
         &self,
         height: Height,
         kv: &FieldedState,
-        span: &Span,
+        window: &Window,
         at: Option<Version>,
     ) -> Result<Option<Proof>, PagedError> {
         let Some(kept) = self.kept(height) else {
@@ -401,7 +447,8 @@ impl StateTree {
         if at > then {
             return Ok(None);
         }
-        let (start, end) = span_labels(span);
+        let cut = cut(kv, &kept.summary, window, at)?;
+        let (start, end) = window_labels(window, cut.as_deref());
         let range = (
             start.as_ref().map(Vec::as_slice),
             end.as_ref().map(Vec::as_slice),
@@ -425,7 +472,10 @@ impl StateTree {
             roots: kept.roots(),
             shows: Shows::Leaves {
                 shown,
-                clock: Some((from, clock)),
+                reading: Some(Reading {
+                    clock: (from, clock),
+                    cut,
+                }),
             },
         }))
     }
@@ -504,7 +554,10 @@ impl StateTree {
         Ok(shown.map(|shown| Proof {
             summary: kept.summary.clone(),
             roots: kept.roots(),
-            shows: Shows::Leaves { shown, clock: None },
+            shows: Shows::Leaves {
+                shown,
+                reading: None,
+            },
         }))
     }
 
@@ -556,6 +609,7 @@ impl StateTree {
         (receipts, imports): (&Receipts, &Imports),
     ) -> Result<(), PagedError> {
         let Touched {
+            before,
             keys,
             pages,
             txns,
@@ -574,55 +628,50 @@ impl StateTree {
                 Known::Unread => kv.versions(key)?.as_ref().map(History::digest),
             })
         };
-        let mut batch = if let Some(fields) = kv.fields() {
-            if files == Files::Others {
-                let since = kv.ungathered(None);
-                plant(&mut self.tree, (fields, &since), *HANDS)?;
-            } else {
-                let written = keys
-                    .into_iter()
-                    .map(|(key, known)| Ok((key_label(&key), digest(&key, known)?)))
-                    .collect::<Result<Vec<_>, PagedError>>()?;
-                tend(&mut self.tree, &written, fields, *HANDS)?;
-            }
-            self.tree.batch()
-        } else {
-            let mut batch = self.tree.batch();
-            for (key, known) in keys {
-                put(&mut batch, &key_label(&key), digest(&key, known)?);
-            }
-            batch
-        };
-        for page in pages {
-            put(&mut batch, &page_label(page), receipts.digest(page));
+        if let Some(fields) = kv.fields().filter(|_| files == Files::Others) {
+            let since = kv.ungathered(None);
+            plant(&mut self.tree, (fields, &since), oleaph_hands::most())?;
         }
+        let mut written = Vec::new();
+        if kv.fields().is_none() || files == Files::Same {
+            for (key, known) in latest(before, keys) {
+                written.push((key_label(&key), digest(&key, known)?));
+            }
+        }
+        let mut set = |label: Vec<u8>, content: Option<Vec<u8>>| {
+            written.push((label, content.map(|content| Digest::of(&content))));
+        };
         for id in txns {
             let content = kv.standing(id).map(|standing| standing_content(&standing));
-            set(&mut batch, &txn_label(id), content);
+            set(txn_label(id), content);
         }
         for version in moments {
-            set(
-                &mut batch,
-                &moment_label(version),
-                kv.moment_of(version).map(moment_content),
-            );
+            let made = kv.moment_of(version).map(moment_content);
+            set(moment_label(version), made);
         }
         for id in opened {
-            set(&mut batch, &import_label(id), imports.content(id));
+            set(import_label(id), imports.content(id));
         }
         for (id, content) in taken {
-            set(&mut batch, &taken_label(id), content);
+            set(taken_label(id), content);
         }
         // What an app asked for never changes: it is there until answered.
-        let mut answered = std::mem::take(&mut self.sent);
+        let mut answered = mem::take(&mut self.sent);
         for (id, message) in messages(kv) {
             if !answered.remove(&id) {
-                set(&mut batch, &sent_label(id), Some(message_content(message)));
+                set(sent_label(id), Some(message_content(message)));
             }
             let _new = self.sent.insert(id);
         }
         for id in answered {
-            let _old = batch.remove(&sent_label(id));
+            set(sent_label(id), None);
+        }
+        let pages = pages.into_iter();
+        written.extend(pages.map(|page| (page_label(page), receipts.digest(page))));
+        written.sort_unstable();
+        match kv.fields() {
+            Some(fields) => tend(&mut self.tree, &written, fields, oleaph_hands::most())?,
+            None => write(&mut self.tree, &written, oleaph_hands::most()),
         }
         Ok(())
     }
@@ -691,8 +740,9 @@ impl StateTree {
         }
     }
 
-    /// A proof of what `kv` holds in `span`, or of `key` alone, at
-    /// version `at`: with the moment `at` was made at.
+    /// A proof of what `kv` holds at version `at` of what `window` asks
+    /// for: with the moment `at` was made at, and no key past the one the
+    /// window is full with.
     ///
     /// # Errors
     ///
@@ -701,10 +751,11 @@ impl StateTree {
         &self,
         summary: Summary,
         kv: &FieldedState,
-        span: &Span,
+        window: &Window,
         at: Version,
     ) -> Result<Proof, PagedError> {
-        let (start, end) = span_labels(span);
+        let cut = cut(kv, &summary, window, at)?;
+        let (start, end) = window_labels(window, cut.as_deref());
         let content = |label: &[u8]| {
             let versions = versions_of(kv, label)?;
             Ok(versions.map(|versions| versions_content(&versions)))
@@ -724,7 +775,10 @@ impl StateTree {
             roots: self.roots(),
             shows: Shows::Leaves {
                 shown: self.show(kv, range, content)?,
-                clock: Some((from, moments)),
+                reading: Some(Reading {
+                    clock: (from, moments),
+                    cut,
+                }),
             },
         })
     }
@@ -779,7 +833,10 @@ impl StateTree {
         Ok(Proof {
             summary,
             roots: self.roots(),
-            shows: Shows::Leaves { shown, clock: None },
+            shows: Shows::Leaves {
+                shown,
+                reading: None,
+            },
         })
     }
 
@@ -846,4 +903,47 @@ fn versions_of<'k>(kv: &'k FieldedState, label: &[u8]) -> Result<Option<History<
 fn sent_content(kv: &FieldedState, id: OutcallId) -> Option<Vec<u8>> {
     let (_, message) = messages(kv).find(|(sent, _)| *sent == id)?;
     Some(message_content(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use oleaph_storage::{Noted, Notes as _, Version};
+
+    use super::{Files, Known, Touched, latest};
+
+    #[test]
+    fn what_a_thread_was_told_later_counts() {
+        let told = |keys: &[(&str, Known)], moment| {
+            let mut told = Touched::default();
+            let keys = keys
+                .iter()
+                .map(|(key, known)| (key.as_bytes().to_vec(), *known));
+            told.keys.extend(keys);
+            told.note(Noted::Moment(Version::new(moment)));
+            told
+        };
+        let mut all = told(&[("a", Known::Gone), ("b", Known::Gone)], 1);
+        let mut second = told(&[("b", Known::Unread)], 2);
+        second.join(told(&[("c", Known::Unread)], 3));
+        all.join(second);
+        assert_eq!(all.moments, BTreeSet::from([1, 2, 3].map(Version::new)));
+        assert_eq!(all.files, Files::Same);
+        let expected = [
+            ("a", Known::Gone),
+            ("b", Known::Unread),
+            ("c", Known::Unread),
+        ];
+        assert_eq!(
+            latest(all.before.clone(), all.keys.clone()),
+            expected.map(|(key, known)| (key.as_bytes().to_vec(), known))
+        );
+        let mut later = Touched::default();
+        later.refiled();
+        all.join(later);
+        assert_eq!(all.files, Files::Others);
+        all.join(Touched::default());
+        assert_eq!(all.files, Files::Others, "for good");
+    }
 }

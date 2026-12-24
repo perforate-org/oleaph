@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use futures_util::future::try_join_all;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_gql::{
     Carriers, Catalog, Changes, Graph as _, IndexChange, IndexId, Labeled, Name, Named, Numbered,
     Otherwise, Page, Paged, Phase, Sharing, Stretch, Unindexed, fill, fill_edges, numbered_edges,
@@ -29,6 +29,10 @@ const AT_A_TIME: u32 = 1024;
 
 /// How many transactions are under way at once.
 const AT_ONCE: usize = 8;
+
+/// How many vertices' entries are read and added in a go: enough to keep
+/// [`AT_ONCE`] transactions of [`EACH`] under way.
+const IN_A_GO: usize = 4096;
 
 /// The indexes of a namespace, as they are made and dropped.
 #[derive(Debug)]
@@ -160,7 +164,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         while !left.is_empty() {
             let (pages, rest) = self.page(&left).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
-            for some in vertices.chunks(EACH * AT_ONCE) {
+            for some in vertices.chunks(IN_A_GO) {
                 let edges = self.edges(carriers, some).await?;
                 let enter = |each| Work::Enter(id, each);
                 let work = match carriers {
@@ -222,7 +226,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         let pages = stretches.iter().map(|(partition, stretch)| Page {
             partition: *partition,
             stretch: stretch.clone(),
-            way: Way::Up,
+            order: Order::Ascending,
             most: AT_A_TIME,
         });
         let pages: Vec<_> = pages.collect();
@@ -347,14 +351,15 @@ async fn changes<S: Shards>(
 ) -> Result<Changes, Unanswered> {
     match work {
         Work::Mark(partitions) => Ok(Changes::marking(catalog.mark(), partitions.iter().copied())),
-        Work::Fill(id, vertices) if catalog.is_building(id)? => {
-            Ok(fill(basis, (catalog, id), vertices).await?)
-        }
-        Work::Enter(id, edges) if catalog.is_building(id)? => {
-            Ok(fill_edges(basis, (catalog, id), edges).await?)
-        }
-        // Someone else built it as well.
-        Work::Fill(..) | Work::Enter(..) => Ok(Changes::default()),
+        Work::Fill(id, vertices) => match catalog.building(id)? {
+            Some(building) => Ok(fill(basis, building, vertices).await?),
+            // Someone else built it as well.
+            None => Ok(Changes::default()),
+        },
+        Work::Enter(id, edges) => match catalog.building(id)? {
+            Some(building) => Ok(fill_edges(basis, building, edges).await?),
+            None => Ok(Changes::default()),
+        },
     }
 }
 

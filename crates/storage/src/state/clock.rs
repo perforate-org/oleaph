@@ -119,11 +119,12 @@ impl Clock {
         }
     }
 
-    /// What a read at `version` sees.
-    pub(super) fn at_version(&self, version: Version) -> Seen<'_> {
+    /// What a read at `version` sees, at `moment` or at the version's own if
+    /// that is later.
+    pub(super) fn at_version_by(&self, version: Version, moment: Deadline) -> Seen<'_> {
         Seen {
             at: version,
-            moment: self.at(version),
+            moment: moment.max(self.at(version)),
             late: &[],
         }
     }
@@ -182,6 +183,13 @@ impl Clock {
         }
         self.late.retain(|&(made, _)| made > horizon);
         marked
+    }
+
+    /// Whether a command at `moment` finds the clock as it is, marked
+    /// already: commands at that moment then only forget marks.
+    pub(super) fn is_settled(&self, moment: Deadline) -> bool {
+        let marked = self.marks.back().map_or(Deadline::new(0), |&(_, at)| at);
+        moment <= self.now && marked == self.now
     }
 
     /// The moment of mark `version`, if there is one.
@@ -337,6 +345,17 @@ mod tests {
             noted.push(version.get());
         });
         (stamped, marked, noted)
+    }
+
+    #[test]
+    fn a_clock_is_settled_once_its_moment_is_marked() {
+        let mut clock = Clock::default();
+        let settled = |now: &Clock| [0, 5, 6].map(|at| now.is_settled(Deadline::new(at)));
+        assert_eq!(settled(&clock), [true, false, false]);
+        let _moved = clock.stamp(Deadline::new(5));
+        assert_eq!(settled(&clock), [false; 3], "not marked yet");
+        let _made = make(&mut clock, 1, 5, 0);
+        assert_eq!(settled(&clock), [true, true, false]);
     }
 
     #[test]

@@ -21,8 +21,6 @@
 //!   runs the same code on its replicas.
 
 mod across;
-#[cfg(feature = "bft")]
-mod agree;
 mod client;
 mod direct;
 mod flush;
@@ -52,11 +50,12 @@ pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Common, Hit,
     Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Look, MOST_CHUNK, MOST_HITS, MOST_JUDGED,
-    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Order, Place, Placed,
+    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Place, Placed,
     Procedure, Progress, Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed,
-    Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Sweep,
-    Swept, UnknownQuality, Walk, Walked, answer,
+    Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept,
+    UnknownQuality, Walk, Walked, answer,
 };
+pub use shards::untold::{Task, Untold};
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Signer, answer_bft, patience};
