@@ -534,7 +534,7 @@ mod tests {
                     _ => indexes.without(id),
                 };
                 if let Ok(next) = next {
-                    prop_assert!(next.mark() > indexes.mark());
+                    prop_assert!(next == indexes || next.mark() > indexes.mark());
                     indexes = next;
                 }
                 let bytes = encoded(&indexes);

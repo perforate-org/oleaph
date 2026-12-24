@@ -65,6 +65,11 @@ const ANSWERS: &[(&str, &str, [usize; 2])] = &[
         [3, 0],
     ),
     (
+        "FOR who IN ['Bob', $bob, 'Cyd', 'Nobody'] MATCH (a:Person {name: who}) RETURN a.name",
+        "Bob; Bob; Cyd",
+        [3, 0],
+    ),
+    (
         "MATCH (a:Person {name: 'Bob'}) OPTIONAL MATCH (b:Person) WHERE b.name = a.name \
          RETURN a.name, b.name",
         "Bob, Bob",

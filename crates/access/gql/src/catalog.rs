@@ -264,8 +264,11 @@ impl Catalog {
         Ok(self.indexed(self.indexes.without(id)?))
     }
 
-    /// The next catalog, with `indexes`.
+    /// The next catalog, with `indexes`: this one, when it has them.
     fn indexed(&self, indexes: Indexes) -> Self {
+        if indexes == self.indexes {
+            return self.clone();
+        }
         Self {
             version: self.version.saturating_add(1),
             indexes,
