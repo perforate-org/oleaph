@@ -47,7 +47,7 @@ use oleaph_storage::{
 };
 
 use self::ahead::too_many;
-use self::resolve::{decide, decision, grounded, proving, resolve_expired};
+use self::resolve::{Lock, decide, decision, grounded, proving, resolve_expired};
 use crate::remote::{Call, Progress, Reply, bounds};
 use crate::shards::{Error, Shards};
 
@@ -821,18 +821,43 @@ impl<S: Shards> Across<'_, S> {
     /// Commits the transaction as [`Across::commit`] does, and tells why
     /// a shard refused its part, if one did.
     pub(crate) async fn settle(self) -> Ending {
+        let Some((shard, primary)) = primary(&self.parts) else {
+            return Ending::Out(Transacted::Committed(Version::ZERO));
+        };
+        let ttl = self.parts.values().map(|part| lock_ttl(part.assurance));
+        let ttl = ttl.max().unwrap_or(LOCK_TTL);
+        let plan = self.coordinator.plan(shard, primary, ttl);
+        self.settle_by(plan).await
+    }
+
+    /// As [`Across::settle`], decided where `lock` says and by when, and
+    /// known by its id: whoever knows them can settle it too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::get_in`], from the shard that is to decide it. It wrote
+    /// nothing then.
+    pub(crate) async fn settle_as(mut self, lock: Lock) -> Result<Ending, Error> {
+        let (id, primary, deadline) = lock.into_parts();
+        let deciding = self.part(primary.namespace(), primary.key()).await?;
+        let shard = deciding.shard.id();
+        let plan = Plan {
+            id,
+            deadline,
+            shard,
+            primary,
+        };
+        Ok(self.settle_by(plan).await)
+    }
+
+    /// Commits the transaction as `plan` says.
+    async fn settle_by(self, plan: Plan) -> Ending {
         let Self {
             coordinator,
             parts,
             by,
             ..
         } = self;
-        let parts: Vec<(ShardId, Part)> = parts.into_iter().collect();
-        let Some((primary_shard, primary_key)) = primary(&parts) else {
-            return Ending::Out(Transacted::Committed(Version::ZERO));
-        };
-        let ttl = parts.iter().map(|(_, part)| lock_ttl(part.assurance)).max();
-        let plan = coordinator.plan(primary_shard, primary_key, ttl.unwrap_or(LOCK_TTL));
         let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
             return Ending::Out(Transacted::Rejected);
         };
@@ -932,7 +957,7 @@ pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 3], Error> {
 /// to its shard, unless a part is too large to encode, or changes an edge
 /// of a vertex it removes.
 /// A call of an app wrote each part, if `by` names it.
-fn outline(parts: Vec<(ShardId, Part)>, by: Option<&Author>) -> Option<(Outline, Vec<Placed>)> {
+fn outline(parts: BTreeMap<ShardId, Part>, by: Option<&Author>) -> Option<(Outline, Vec<Placed>)> {
     let pieces: Vec<Placed> = parts
         .into_iter()
         .map(|(id, part)| {
@@ -990,30 +1015,29 @@ fn prepared(reply: Option<Reply>) -> Prepared {
 /// Byzantine fault tolerant shard takes the coordinator's word for a
 /// primary in a namespace it is let mix with. `None` when it touched no
 /// shard.
-fn primary(parts: &[(ShardId, Part)]) -> Option<(ShardId, Primary)> {
-    let trusting: Vec<&(ShardId, Part)> = parts
-        .iter()
-        .filter(|(_, part)| part.assurance == Assurance::Cft)
-        .collect();
-    if trusting.is_empty() {
-        first(&parts.iter().collect::<Vec<_>>())
+fn primary(parts: &BTreeMap<ShardId, Part>) -> Option<(ShardId, Primary)> {
+    let is_trusted = |part: &Part| part.assurance == Assurance::Cft;
+    if parts.values().any(is_trusted) {
+        first(parts.iter().filter(|(_, part)| is_trusted(part)))
     } else {
-        first(&trusting)
+        first(parts.iter())
     }
 }
 
 /// The first key that `parts` write, with its shard, or, when they write
 /// nothing, the start of the first of them.
-fn first(parts: &[&(ShardId, Part)]) -> Option<(ShardId, Primary)> {
+fn first<'parts>(
+    parts: impl Iterator<Item = (&'parts ShardId, &'parts Part)> + Clone,
+) -> Option<(ShardId, Primary)> {
     let at =
-        |(id, part): &(ShardId, Part), key: &[u8]| (*id, Primary::new(part.shard.namespace(), key));
-    let written = parts.iter().find_map(|entry| {
-        let key = entry.1.draft.first_write()?;
-        Some(at(entry, key))
+        |id: &ShardId, part: &Part, key: &[u8]| (*id, Primary::new(part.shard.namespace(), key));
+    let mut written = parts.clone().filter_map(|(id, part)| {
+        let key = part.draft.first_write()?;
+        Some(at(id, part, key))
     });
-    written.or_else(|| {
-        let entry = parts.first()?;
-        Some(at(entry, entry.1.shard.start()))
+    written.next().or_else(|| {
+        let (id, part) = { parts }.next()?;
+        Some(at(id, part, part.shard.start()))
     })
 }
 
@@ -1168,6 +1192,7 @@ mod tests {
                 | Call::Query(_)
                 | Call::Face(_)
                 | Call::Readiness(_)
+                | Call::Run(_)
                 | Call::Rehearse(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)
@@ -1650,6 +1675,7 @@ mod tests {
                 | Call::Query(_)
                 | Call::Face(_)
                 | Call::Readiness(_)
+                | Call::Run(_)
                 | Call::Rehearse(_)
                 | Call::Hold(_)
                 | Call::Chunk(_)

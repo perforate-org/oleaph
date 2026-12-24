@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use leaph_gql::Value;
+use oleaph_graph::GlobalVertexId;
 
 use super::Found;
 use super::answer::{Answered, Unplaced};
@@ -12,6 +13,7 @@ use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
 use crate::run::changed::Changes;
 use crate::run::graph::Graph;
+use crate::run::heading::heading;
 use crate::run::{Broken, Run};
 
 /// A query that may change the graph and can run.
@@ -46,6 +48,19 @@ impl Edit {
     #[must_use]
     pub fn unknown(&self) -> &[String] {
         &self.lowered.unknown
+    }
+
+    /// Whether it returns anything.
+    #[must_use]
+    pub const fn returns(&self) -> bool {
+        !self.lowered.plan.columns.is_empty()
+    }
+
+    /// The first vertex that it finds by its id, as far as that is known
+    /// without the graph: near it is a good place to run.
+    #[must_use]
+    pub fn heading(&self) -> Option<GlobalVertexId> {
+        heading(&self.lowered.plan.steps)
     }
 
     /// What it comes to after the edits of `draft`, all of whose graph is

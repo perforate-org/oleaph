@@ -452,7 +452,7 @@ impl<M: Medium> KvStateOn<M> {
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         let id = ahead.id();
-        if let Some(outcome) = self.settled(version, (id, ahead.deadline())) {
+        if let Some(outcome) = self.locks.settled(version, (id, ahead.deadline())) {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();

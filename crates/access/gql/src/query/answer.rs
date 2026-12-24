@@ -2,15 +2,17 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io;
 
 use leaph_gql::Value;
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::plan::Slot;
-use crate::row::Row;
 use crate::row::element::{Edge, Element, Owner, Walk};
+use crate::row::{Row, put_count, put_value, read_value};
 use crate::run::Broken;
 use crate::run::changed::is_new;
 use crate::run::eval::Sight;
@@ -48,6 +50,45 @@ impl Answer {
     #[must_use]
     pub fn rows(&self) -> &[Vec<Value>] {
         &self.rows
+    }
+
+    /// Appends it to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When it is too large to encode.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_count(out, self.columns.len())?;
+        for column in &self.columns {
+            put_bytes(out, column.as_bytes())?;
+        }
+        put_count(out, self.rows.len())?;
+        let mut values = self.rows.iter().flatten();
+        values.try_for_each(|value| put_value(out, value))
+    }
+
+    /// Reads what [`Self::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it is no answer.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let columns = (0..reader.read::<u32>()?).map(|_| {
+            let column = str::from_utf8(reader.bytes()?);
+            column.map(str::to_owned).map_err(|_| DecodeError::Invalid)
+        });
+        let columns: Vec<_> = columns.collect::<Result<_, _>>()?;
+        let count = reader.read::<u32>()?;
+        if columns.is_empty() && count > 0 {
+            // They take no bytes, however many are said to come.
+            return Err(DecodeError::Invalid);
+        }
+        let rows = (0..count).map(|_| {
+            let row = columns.iter().map(|_| read_value(reader));
+            row.collect()
+        });
+        let rows = rows.collect::<Result<_, _>>()?;
+        Ok(Self { columns, rows })
     }
 }
 

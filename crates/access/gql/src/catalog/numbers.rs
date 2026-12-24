@@ -47,7 +47,7 @@ impl Kind {
     /// Whether a name may go by `number`, the first of those it is given.
     fn has(self, number: u16) -> bool {
         let last = number.checked_add(self.width().saturating_sub(1));
-        number < *GIVEN.start()
+        (0..*GIVEN.start()).contains(&number)
             || number.is_multiple_of(self.width()) && last.is_some_and(|last| GIVEN.contains(&last))
     }
 }

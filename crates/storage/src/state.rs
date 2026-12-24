@@ -488,7 +488,10 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         let prepare = whole.into_prepare();
-        if let Some(outcome) = self.settled(version, (prepare.id(), prepare.deadline())) {
+        if let Some(outcome) = self
+            .locks
+            .settled(version, (prepare.id(), prepare.deadline()))
+        {
             return Ok(outcome);
         }
         // What is decided in a span about to change hands goes with it.
@@ -550,7 +553,7 @@ impl<M: Keys> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
     ) -> Result<Outcome, M::Error> {
         let id = prepare.id();
-        if let Some(outcome) = self.settled(version, (id, prepare.deadline())) {
+        if let Some(outcome) = self.locks.settled(version, (id, prepare.deadline())) {
             return Ok(outcome);
         }
         let Some(part) = prepare.listed() else {
@@ -604,20 +607,6 @@ impl<M: Keys> KvStateOn<M> {
             return Ok(Err(abort));
         }
         Ok(self.moving().passes(prepare))
-    }
-
-    /// What a prepare of transaction `id`, meant to be decided by
-    /// `deadline`, comes to at `version` whatever its part: it was decided
-    /// already, is behind the fence, or is prepared.
-    fn settled(&self, version: Version, (id, deadline): (TxnId, Deadline)) -> Option<Outcome> {
-        if let Some(outcome) = self.locks.told(id) {
-            return Some(outcome);
-        }
-        if self.locks.is_fenced(deadline) {
-            return Some(Outcome::Aborted(Abort::Fenced(id)));
-        }
-        let at = self.locks.prepared_at(id)?;
-        Some(Outcome::Prepared(Stamp::new(version, at)))
     }
 
     /// Decides `decide` at `version`: the part to carry out when it commits

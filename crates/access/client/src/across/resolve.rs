@@ -35,6 +35,22 @@ impl Lock {
         }
     }
 
+    /// The transaction's id, where it is decided, and by when.
+    pub(crate) fn into_parts(self) -> (TxnId, Primary, Deadline) {
+        (self.id, self.primary, self.deadline)
+    }
+
+    /// How the transaction that holds this lock came out, which it aborts
+    /// where nothing was decided yet, as [`Lock::resolve`] does: `None` when
+    /// its primary did not say.
+    pub(crate) async fn settle(self, shards: &impl Shards) -> Option<Decided> {
+        let (id, primary, deadline) = self.into_parts();
+        let shard = shards.locate(primary.namespace(), primary.key())?;
+        // The primary aborts on no grounds.
+        let abort = Decide::new(id, primary, deadline, Decision::Abort);
+        decide(shards, shard, abort, &[]).await
+    }
+
     /// The lock `prepared` holds.
     #[must_use]
     pub fn of(prepared: &Prepare) -> Self {
@@ -80,14 +96,12 @@ impl Lock {
             id,
             primary,
             deadline,
-        } = self;
+        } = self.clone();
         let Some(primary_shard) = shards.locate(primary.namespace(), primary.key()) else {
             return;
         };
-        // The primary aborts on no grounds, and the shard decides as the
-        // primary did.
-        let abort = Decide::new(id, primary.clone(), deadline, Decision::Abort);
-        let Some(decided) = decide(shards, primary_shard, abort, &[]).await else {
+        // The shard decides as the primary did.
+        let Some(decided) = self.settle(shards).await else {
             return;
         };
         let namespace = primary.namespace();

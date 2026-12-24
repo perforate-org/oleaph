@@ -82,6 +82,8 @@ codes! {
     Faulted = "faulted",
     /// The write may or may not have applied.
     Uncertain = "uncertain",
+    /// The query's changes are made, and what it answers was lost.
+    Unheard = "unheard",
     /// The shard refused, as it does a client that may not write.
     Refused = "refused",
     /// The shard failed, or answered what it should not.
@@ -184,6 +186,7 @@ impl From<Unanswered> for Failure {
             Unanswered::Broken(Broken::Graph(refusal)) => return refusal.into(),
             Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::Faulted,
             Unanswered::Unfit(_) => Code::Invalid,
+            Unanswered::Unheard => Code::Unheard,
             Unanswered::Broken(_) | _ => Code::Failed,
         };
         Self::new(code, &unanswered)
@@ -328,6 +331,7 @@ mod tests {
                 Unfit::Refused(Refused::Unsupported("it".to_owned())).into(),
                 Code::Invalid,
             ),
+            (Unanswered::Unheard, Code::Unheard),
             (CatalogError::Client(client()).into(), Code::Unanswered),
             (CatalogError::Unnamed(taken).into(), Code::Taken),
             (CatalogError::Unnamed(Unnamed::Full).into(), Code::Full),

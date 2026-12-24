@@ -32,7 +32,7 @@ use oleaph_storage::{
     WriteBatch,
 };
 
-pub use self::basis::{Basis, Tries, Unmade};
+pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::Sent;
 pub use self::moment::Moment;
 use self::removing::{Heard, Removing};

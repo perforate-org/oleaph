@@ -10,6 +10,7 @@
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 reshaped
 //!         | 14 parcel version span | 15 digests span
 //!         | 30 graph as-of (as `remote/as_of.rs` writes them)
+//!         | 38 run bytes(queries)
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -20,7 +21,7 @@
 //!         | 16 listed bytes | 17 successions bytes
 //!         | 18 reshaped bytes | 19 parcel option(parcel)
 //!         | 20 digests count u32 digest[32]*
-//!         | 34 graph found | 35 unsettled
+//!         | 34 graph found | 35 unsettled | 41 ran bytes(report)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -128,6 +129,7 @@ const REHEARSE: u8 = 34;
 const DELIVER: u8 = 35;
 const READINESS: u8 = 36;
 const LATEST_SLICE: u8 = 37;
+const RUN: u8 = 38;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -168,6 +170,7 @@ const FACED: u8 = 37;
 const REHEARSED: u8 = 38;
 const READIED: u8 = 39;
 const SLICE: u8 = 40;
+const RAN: u8 = 41;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -401,6 +404,12 @@ pub enum Call {
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
     /// replica answers, outside the shard's history.
     Readiness(Digest),
+    /// Runs a query that changes the shard's namespace, once, inside the
+    /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
+    /// The query, as `oleaph-query` writes it, is run outside the shard's
+    /// history, which takes no more than the transaction it comes to. A
+    /// node that runs none answers [`Reply::Failed`].
+    Run(Vec<u8>),
     /// Runs a call of an app ahead, writing nothing: a
     /// [`Reply::Rehearsed`], or a refusal of the version.
     Rehearse(Box<Rehearse>),
@@ -558,6 +567,9 @@ pub enum Reply {
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
+    /// The answer to [`Call::Run`]: what became of the query, as
+    /// `oleaph-query` writes it.
+    Ran(Vec<u8>),
     /// The answer to [`Call::Rehearse`].
     Rehearsed(Box<Rehearsed>),
     /// The answer to [`Call::Hold`]: the node holds the chunk so named.
@@ -728,6 +740,7 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Readiness(_)
+            | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
@@ -739,10 +752,15 @@ impl Call {
     /// Whether asking again, when it is not known whether the first was
     /// answered, does nothing more than asking once: see
     /// [`Command::is_repeatable`]. A committee knows an order it is given
-    /// again, and the fast path a write.
+    /// again, and the fast path a write; a query that ran would say again
+    /// what it did not do.
     #[must_use]
     pub const fn is_repeatable(&self) -> bool {
-        !matches!(self, Self::Propose(command) if !command.is_repeatable())
+        if let Self::Propose(command) = self {
+            command.is_repeatable()
+        } else {
+            !matches!(self, Self::Run(_))
+        }
     }
 
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -775,6 +793,7 @@ impl Call {
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Face(app) => put_tagged(out, FACE, app.as_str().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
+            Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
             Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
             Self::Scan { at, span } => put_span_at(out, SCAN, *at, span)?,
@@ -875,6 +894,7 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Readiness(_)
+            | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
@@ -910,6 +930,7 @@ impl Call {
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             FACE => query::read_app(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
+            RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
             CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1024,6 +1045,7 @@ impl Reply {
             | Self::Procedures(_)
             | Self::Face(_)
             | Self::Readiness(_)
+            | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
             | Self::Chunk(_)
@@ -1109,6 +1131,7 @@ impl Reply {
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Face(face) => query::put_face(&mut out, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
+            Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
             Self::Chunk(found) => {
@@ -1121,13 +1144,7 @@ impl Reply {
             Self::Successions(successions) => put_tagged(&mut out, SUCCEEDED, successions)?,
             Self::Reshaped(reshaped) => put_tagged(&mut out, RESHAPED, reshaped)?,
             Self::Parcel(parcel) => put_parcel(&mut out, parcel.as_ref())?,
-            Self::Digests(digests) => {
-                out.push(DIGESTED);
-                put_count(&mut out, digests.len())?;
-                for digest in digests {
-                    out.extend_from_slice(digest.as_bytes());
-                }
-            }
+            Self::Digests(digests) => put_digests(&mut out, digests)?,
             Self::Appended {
                 term,
                 index,
@@ -1204,6 +1221,7 @@ impl Reply {
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
             FACED => Self::Face(query::read_face(&mut reader)?),
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
+            RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
             CHUNKED => Self::Chunk(chunk::read_found(&mut reader)?),
@@ -1237,6 +1255,16 @@ fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Resu
     out.push(tag);
     out.extend_from_slice(&at.get().to_le_bytes());
     span.encode(out)
+}
+
+/// A [`Reply::Digests`].
+fn put_digests(out: &mut Vec<u8>, digests: &[ParcelDigest]) -> io::Result<()> {
+    out.push(DIGESTED);
+    put_count(out, digests.len())?;
+    for digest in digests {
+        out.extend_from_slice(digest.as_bytes());
+    }
+    Ok(())
 }
 
 /// A [`Call::LatestSlice`], after its tag.

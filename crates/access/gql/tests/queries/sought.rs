@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Value};
+use oleaph_gql::{Answer, Edit, Parsed, Value};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
 use crate::graph::{Failed, Held};
@@ -170,4 +170,36 @@ fn an_edit_finds_the_nodes_that_are_there_by_then() {
     assert!(held.edit(gone, &parameters).unwrap().0.rows().is_empty());
     assert!(held.edit(text, &parameters).unwrap().0.rows().is_empty());
     assert_eq!(held.scans(), 0);
+}
+
+#[test]
+fn an_edit_is_headed_for_the_first_node_it_knows() {
+    let (held, id) = known();
+    let bob = id("Bob");
+    let row = Value::Record(vec![("who".to_owned(), Value::Uint64(bob))]);
+    let parameters = BTreeMap::from([
+        ("bob".to_owned(), Value::Uint64(bob)),
+        ("rome".to_owned(), Value::Uint64(id("Rome"))),
+        ("rows".to_owned(), Value::List(vec![row, Value::Null])),
+    ]);
+    let headed = [
+        "MATCH (a) WHERE ELEMENT_ID(a) = $bob SET a.age = 1",
+        "MATCH (a), (b) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = $rome \
+         INSERT (a)-[:KNOWS]->(b)",
+        "FOR row IN $rows MATCH (a) WHERE ELEMENT_ID(a) = row.who SET a.age = 1",
+        "LET id = $bob MATCH (c:City) MATCH (a) WHERE ELEMENT_ID(a) = id SET a.age = 1",
+        "RETURN $bob AS id NEXT OPTIONAL MATCH (a) WHERE ELEMENT_ID(a) = id SET a.age = 1",
+        "MATCH (a) WHERE ELEMENT_ID(a) = NULL MATCH (b) WHERE ELEMENT_ID(b) = $bob DELETE b",
+    ];
+    let nowhere = [
+        "INSERT (:Person)",
+        "MATCH (a:Person) SET a.age = 1",
+        "MATCH (a) MATCH (b) WHERE ELEMENT_ID(b) = a.age SET b.age = 1",
+    ];
+    let wanted = GlobalVertexId::from_bits(bob);
+    let headed = headed.map(|text| (text, wanted));
+    for (text, heading) in headed.into_iter().chain(nowhere.map(|text| (text, None))) {
+        let edit = Edit::new(&Parsed::of(text).unwrap(), held.catalog(), &parameters).unwrap();
+        assert_eq!(edit.heading(), heading, "{text}");
+    }
 }

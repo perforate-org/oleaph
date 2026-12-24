@@ -415,6 +415,7 @@ const REFUSED: &[(&str, &str)] = &[
         "a set operation after NEXT",
     ),
     ("INSERT (:Person)", "a change"),
+    ("MERGE (:Person)", "a change"),
     (
         "START TRANSACTION READ ONLY RETURN 1 AS x",
         "a transaction of several requests",

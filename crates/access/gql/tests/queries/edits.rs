@@ -575,6 +575,20 @@ fn an_edit_names_only_what_differs() {
 }
 
 #[test]
+fn an_edit_reads_the_labels_of_a_node_only_to_write_them() {
+    for (text, fetched) in [
+        // What each of the four people kept.
+        ("MATCH (n:Person) SET n.age = 1", 4),
+        ("MATCH (n:Person) SET n:Admin", 4),
+        ("MATCH (n:Person) SET n:Admin, n.age = 1", 8),
+    ] {
+        let (mut held, _known) = people();
+        let _edited = held.edit(text, &BTreeMap::new()).unwrap();
+        assert_eq!(held.fetched(), fetched, "{text}");
+    }
+}
+
+#[test]
 fn an_edit_tells_the_names_that_nothing_goes_by() {
     let parsed = Parsed::of("MATCH (n:Ghost) SET n.x = 1").unwrap();
     let x = Named::Property("x".parse().unwrap());

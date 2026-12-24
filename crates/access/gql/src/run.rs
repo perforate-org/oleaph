@@ -14,6 +14,7 @@ pub(crate) mod fault;
 mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
+pub(crate) mod heading;
 pub(crate) mod known;
 mod walk;
 pub(crate) mod wanted;

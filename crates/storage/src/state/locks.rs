@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Change, EdgeIntents, Touched};
 
-use crate::across::{Deadline, Primary, TxnId};
+use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::hand::Passage;
 use crate::command::outcall::cause::Cause;
 use crate::command::two_phase::{Decide, Decided, Decision, PartDigest, Prepare};
@@ -293,6 +293,24 @@ impl Locks {
             another.is_some_and(|another| another.is_of(cause))
         };
         prepared.find(meets).map(Held::in_the_way)
+    }
+
+    /// What a prepare of transaction `id`, meant to be decided by
+    /// `deadline`, comes to at `version` whatever its part: it was decided
+    /// already, is behind the fence, or is prepared.
+    pub(super) fn settled(
+        &self,
+        version: Version,
+        (id, deadline): (TxnId, Deadline),
+    ) -> Option<Outcome> {
+        if let Some(outcome) = self.told(id) {
+            return Some(outcome);
+        }
+        if self.is_fenced(deadline) {
+            return Some(Outcome::Aborted(Abort::Fenced(id)));
+        }
+        let at = self.prepared_at(id)?;
+        Some(Outcome::Prepared(Stamp::new(version, at)))
     }
 
     /// What `id` came to, as an outcome, if it was decided.

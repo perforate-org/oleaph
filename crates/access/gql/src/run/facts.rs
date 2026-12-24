@@ -256,12 +256,12 @@ impl Way {
         }
     }
 
-    /// Whether it takes `edge` from `vertex`.
+    /// Whether it takes `edge` from `vertex`, or the other way does that it
+    /// goes with.
     fn takes(self, edge: Edge, vertex: GlobalVertexId) -> bool {
         match self {
             Self::Out => edge.from() == vertex,
-            Self::In => edge.to() == vertex,
-            Self::Back => edge.to() == vertex && edge.from() != vertex,
+            Self::In | Self::Back => edge.to() == vertex,
         }
     }
 

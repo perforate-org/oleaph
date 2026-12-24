@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request};
@@ -18,11 +18,9 @@ use crate::Inbox;
 use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
-use crate::hold::Holding;
+use crate::given::{Holding, Judges, Routing, Running, Searching, Unsearched, ran};
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster};
-use crate::route::Routing;
-use crate::search::{Judges, Searching, Unsearched};
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
 
@@ -177,6 +175,7 @@ impl Endpoint {
             holding: Arc::default(),
             judges: Arc::default(),
             routing: Arc::default(),
+            running: Arc::default(),
             #[cfg(feature = "bft")]
             committees: self.committees,
         };
@@ -232,6 +231,13 @@ impl Server {
         let _taken = self.serving.routing.set(routing);
     }
 
+    /// Has `running` run the queries clients send this node, for as long as
+    /// its owner keeps it. Until it does, and after the first, this node
+    /// answers that it runs none.
+    pub fn run_with(&self, running: Weak<dyn Running>) {
+        let _taken = self.serving.running.set(running);
+    }
+
     /// A way to reach the nodes that answers what is asked of `me`, the
     /// node this server serves, on its own replicas, without a round
     /// through the network: for a client running inside the node.
@@ -255,6 +261,9 @@ pub struct Near {
 impl Reach for Near {
     async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
         if node == self.me {
+            // Nothing here waits for a network, so a client that asks again
+            // and again lets others have the thread now and then.
+            tokio::task::coop::consume_budget().await;
             // Boxed: answering may reach other nodes in turn.
             Ok(Box::pin(answered(request.clone(), &self.serving)).await)
         } else {
@@ -286,6 +295,9 @@ struct Serving {
     judges: Arc<OnceLock<Arc<dyn Judges>>>,
     /// What routes questions, once set.
     routing: Arc<OnceLock<Arc<dyn Routing>>>,
+    /// What runs queries, once set. It reaches this node through what holds
+    /// this, so it is not kept from here.
+    running: Arc<OnceLock<Weak<dyn Running>>>,
     #[cfg(feature = "bft")]
     committees: Replicas,
 }
@@ -586,6 +598,13 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
                 |routing, replica| Reply::Procedures(routing.procedures(replica)),
             )
             .await
+        }
+        Request::Shard(shard, oleaph_client::Call::Run(queries)) => {
+            let Some(replica) = serving.inbox.replica(shard) else {
+                return Reply::NoReplica;
+            };
+            let running = serving.running.get().and_then(Weak::upgrade);
+            ran(&replica, running, queries).await
         }
         Request::Shard(shard, call) => match serving.inbox.replica(shard) {
             Some(replica) => {

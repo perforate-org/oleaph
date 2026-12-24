@@ -8,8 +8,10 @@
 //! a new moment.
 
 mod drawn;
+mod errand;
 mod noted;
 mod places;
+mod tries;
 
 use std::collections::BTreeMap;
 
@@ -17,13 +19,16 @@ use lara_graph::NodeLabel;
 use oleaph_gql::{Changes, Graph, RecordOf};
 use oleaph_graph::{Ask, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Abort, Settling, Unsettled};
+use oleaph_storage::group::Slot;
+use oleaph_storage::{Abort, Settling};
 use parking_lot::Mutex;
 
+pub use self::errand::{Errand, Fate, Returned};
 use self::noted::Noted;
 use self::places::{Newcomers, Numbers, Rooms};
+pub use self::tries::{Tries, Unmade};
 use super::placing::draw;
-use super::{Pauses, Snapshot, answer_to, misrouted, outrun, pauses};
+use super::{Snapshot, answer_to, misrouted, outrun};
 use crate::across::{Across, Coordinator, Ending, Transacted};
 use crate::shards::{Error, Shards};
 
@@ -40,68 +45,6 @@ pub struct Basis<'shards, S> {
     noted: Mutex<Noted>,
 }
 
-/// Why changes were not made.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[expect(clippy::exhaustive_enums, reason = "it may be made yet, or not")]
-pub enum Unmade {
-    /// Other work came first. The query may run again, at a new moment.
-    #[error(transparent)]
-    Outrun(Error),
-    /// Running it again would not help, or may make the changes twice.
-    #[error(transparent)]
-    Failed(Error),
-}
-
-/// Another moment may do where a shard forgot what it held at one.
-impl From<Error> for Unmade {
-    fn from(error: Error) -> Self {
-        if matches!(error, Error::Unsettled(Unsettled::Forgotten)) {
-            Self::Outrun(error)
-        } else {
-            Self::Failed(error)
-        }
-    }
-}
-
-/// How often one query was tried: whether, when and how it is again.
-#[derive(Debug)]
-pub struct Tries {
-    pauses: Pauses,
-    settling: Settling,
-}
-
-impl Default for Tries {
-    fn default() -> Self {
-        Self {
-            pauses: pauses(),
-            settling: Settling::default(),
-        }
-    }
-}
-
-impl Tries {
-    /// Waits for as long as to run the query again, which was `unmade`.
-    ///
-    /// # Errors
-    ///
-    /// Why it was, when it is not to run again.
-    pub async fn again(&mut self, shards: &impl Shards, unmade: Unmade) -> Result<(), Error> {
-        let error = match unmade {
-            Unmade::Outrun(error) => error,
-            Unmade::Failed(error) => return Err(error),
-        };
-        if matches!(error, Error::Misrouted(_)) {
-            // The query may be the first to hear that its keys moved.
-            let _shards = shards.refresh().await;
-        }
-        let pause = self.pauses.next().ok_or(error)?;
-        // Others may add to the same partitions all the time.
-        self.settling = Settling::Around;
-        shards.pause(pause).await;
-        Ok(())
-    }
-}
-
 impl<'shards, S: Shards> Basis<'shards, S> {
     /// The graph of `namespace` on `shards` as it is now.
     #[must_use]
@@ -112,6 +55,12 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             graph: Snapshot::now(shards, namespace),
             noted: Mutex::default(),
         }
+    }
+
+    /// The namespace whose graph it is.
+    #[must_use]
+    pub const fn namespace(&self) -> NamespaceId {
+        self.namespace
     }
 
     /// Makes `changes`, which a query came to over this graph, in one
@@ -134,12 +83,33 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         if changes.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let numbers = self.place(changes, tries.settling).await?;
-        let across = self.across(changes, &numbers).await;
-        // The shards may have split since the query read them.
-        let across =
-            across.map_err(|error| misrouted(error).map_or_else(Unmade::from, Unmade::Outrun))?;
-        settle(across).await?;
+        let numbers = self
+            .place(changes, (draw(self.shards), tries.settling()))
+            .await?;
+        let across = self.across(changes, &numbers).await.map_err(unsent)?;
+        settled(across.settle().await)?;
+        Ok(numbers)
+    }
+
+    /// Makes `changes` as [`Basis::commit`] does, in the one transaction that
+    /// `errand` may.
+    ///
+    /// # Errors
+    ///
+    /// As [`Basis::commit`].
+    pub async fn commit_as(
+        &self,
+        changes: &Changes,
+        errand: &Errand,
+    ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Unmade> {
+        if changes.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let numbers = self
+            .place(changes, (errand.home(), errand.settling()))
+            .await?;
+        let across = self.across(changes, &numbers).await.map_err(unsent)?;
+        settled(across.settle_as(errand.lock()).await.map_err(unsent)?)?;
         Ok(numbers)
     }
 
@@ -178,10 +148,14 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         Ok(across)
     }
 
-    /// The numbers that the vertices `changes` adds are to get.
-    async fn place(&self, changes: &Changes, settling: Settling) -> Result<Numbers, Error> {
+    /// The numbers that the vertices `changes` adds are to get. Those
+    /// without neighbors go to `drawn`.
+    async fn place(
+        &self,
+        changes: &Changes,
+        (drawn, settling): (Slot, Settling),
+    ) -> Result<Numbers, Error> {
         let newcomers = Newcomers::of(changes);
-        let drawn = draw(self.shards);
         let mut rooms = Rooms::default();
         loop {
             let sites = (self.shards, self.namespace);
@@ -198,9 +172,15 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     }
 }
 
-/// Commits `across`, which holds what a query changes and read.
-async fn settle<S: Shards>(across: Across<'_, S>) -> Result<(), Unmade> {
-    match across.settle().await {
+/// What a query is to make of `error`, before which no part of its
+/// transaction was sent: the shards may have split since it read them.
+fn unsent(error: Error) -> Unmade {
+    misrouted(error).map_or_else(Unmade::from, Unmade::Outrun)
+}
+
+/// What a query is to make of how its transaction ended.
+fn settled(ending: Ending) -> Result<(), Unmade> {
+    match ending {
         Ending::Out(Transacted::Committed(_)) => Ok(()),
         Ending::Out(Transacted::Aborted) => Err(Unmade::Outrun(Error::Contended)),
         Ending::Out(Transacted::Rejected) => {

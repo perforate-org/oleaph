@@ -3124,6 +3124,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-meta",
  "oleaph-raft",
  "oleaph-sdk",
  "oleaph-shard",

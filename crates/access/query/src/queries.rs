@@ -1,19 +1,31 @@
 //! Asking a namespace a query.
 
 use std::collections::BTreeMap;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use oleaph_client::{Basis, Moment, Shards, Tries, Unmade};
+use futures_util::future::{Either, select};
+use oleaph_client::Error::{self, Contended, Uncertain};
+use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Parsed, Query, Refused, Unfit, Value,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Parsed, Query, Refused, Unfit, Unplaced, Value,
 };
+use oleaph_graph::GlobalVertexId;
+use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
 
-use crate::catalogs::{Catalogs, Error};
+use crate::catalogs::{self, Catalogs};
+use crate::sent::{self, Asked, Report};
 
 /// How often a query is begun again, at a new moment, when a shard no
 /// longer knows the one it was asked for.
 const TRIES: usize = 3;
+
+/// How long a node runs queries that were sent to it, before it changes
+/// anything: the rest of what a client waits for an answer, three seconds,
+/// is for that. Queries that take longer run where they were asked.
+const PATIENCE: Duration = Duration::from_secs(2);
 
 /// The catalogs that queries have read, for the next ones.
 ///
@@ -46,7 +58,7 @@ pub struct Queries<'shards, S> {
 }
 
 /// Why a query could not be carried out, the client's errors among it.
-pub type Broken = oleaph_gql::Broken<oleaph_client::Error>;
+pub type Broken = oleaph_gql::Broken<Error>;
 
 /// Why a query has no answer.
 #[derive(Debug, thiserror::Error)]
@@ -57,10 +69,14 @@ pub enum Unanswered {
     Unfit(#[from] Unfit),
     /// The names of the namespace could not be read.
     #[error(transparent)]
-    Catalog(#[from] Error),
+    Catalog(#[from] catalogs::Error),
     /// It came to nothing as it ran.
     #[error(transparent)]
     Broken(#[from] Broken),
+    /// All that it changes is changed, once, and what it returned was lost
+    /// on the way here.
+    #[error("the changes are made, and the answer was lost")]
+    Unheard,
 }
 
 impl<'shards, S: Shards> Queries<'shards, S> {
@@ -90,8 +106,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ///
     /// [`Unanswered`]. Nothing is read of a query that is invalid or
     /// refused but the names in it. After
-    /// [`Error::Uncertain`](oleaph_client::Error::Uncertain) alone, its
-    /// changes may have been made.
+    /// [`Error::Uncertain`](oleaph_client::Error::Uncertain) its changes
+    /// may have been made, and after [`Unanswered::Unheard`] they were.
     pub async fn gql(
         &self,
         namespace: NamespaceId,
@@ -157,7 +173,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
         for _ in 1..TRIES {
             match self.run(namespace, &query, &catalog).await {
-                Err(Unanswered::Broken(Broken::Unread(oleaph_client::Error::Unsettled(_)))) => {}
+                Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))) => {}
                 answered => return answered,
             }
         }
@@ -185,33 +201,146 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
     }
 
-    /// The answers of `namespace` to `parsed`, which may change its graph,
+    /// The answers of `namespace` to `asked`, which may change its graph,
     /// one after another.
     async fn edit(
         &self,
         namespace: NamespaceId,
-        parsed: &[Asked<'_>],
+        asked: &[Asked<'_>],
     ) -> Result<Vec<Answer>, Unanswered> {
-        let mut catalog = self.known.get(namespace);
-        let mut edits = edits(parsed, &catalog);
-        if let Err(Unfit::Refused(Refused::Unlearned(names))) = &edits {
-            catalog = Arc::new(Catalogs::new(self.shards).learn(namespace, names).await?);
-            self.known.keep(namespace, &catalog);
-            edits = self::edits(parsed, &catalog);
-        } else if edits.as_ref().is_ok_and(|edits| has_unknown(edits)) {
-            catalog = self.catalog(namespace).await?;
-            edits = self::edits(parsed, &catalog);
-        }
-        let edits = edits?;
+        let (edits, catalog) = self.edits(namespace, asked).await?;
+        // A committee's members take no node's word for what a query read.
+        let mut is_sent = self.shards.assurance(namespace) == Some(Assurance::Cft);
         let mut tries = Tries::default();
         loop {
-            let done = self.carry_out(namespace, (&edits, &catalog), &tries);
-            let unmade = match done.await? {
+            let elsewhere = if is_sent {
+                self.send(namespace, (asked, &edits), &tries).await?
+            } else {
+                None
+            };
+            let done = if let Some(done) = elsewhere {
+                done
+            } else {
+                is_sent = false;
+                self.carry_out(namespace, (&edits, &catalog), &tries)
+                    .await?
+            };
+            let unmade = match done {
                 Ok(answers) => return Ok(answers),
                 Err(unmade) => unmade,
             };
             let again = tries.again(self.shards, unmade).await;
             again.map_err(Broken::Unread)?;
+        }
+    }
+
+    /// `asked` by the names of `namespace`, and the names. It learns those
+    /// that they write.
+    async fn edits(
+        &self,
+        namespace: NamespaceId,
+        asked: &[Asked<'_>],
+    ) -> Result<(Vec<Edit>, Arc<Catalog>), Unanswered> {
+        let mut catalog = self.known.get(namespace);
+        let mut edits = edits(asked, &catalog);
+        if let Err(Unfit::Refused(Refused::Unlearned(names))) = &edits {
+            catalog = Arc::new(Catalogs::new(self.shards).learn(namespace, names).await?);
+            self.known.keep(namespace, &catalog);
+            edits = self::edits(asked, &catalog);
+        } else if edits.as_ref().is_ok_and(|edits| has_unknown(edits)) {
+            catalog = self.catalog(namespace).await?;
+            edits = self::edits(asked, &catalog);
+        }
+        Ok((edits?, catalog))
+    }
+
+    /// Has a leader's node run `asked`, which are `edits`, and make their
+    /// changes: their answers, or why the changes were not made. `None` when
+    /// they are to run here instead, as nothing was changed.
+    async fn send(
+        &self,
+        namespace: NamespaceId,
+        (asked, edits): (&[Asked<'_>], &[Edit]),
+        tries: &Tries,
+    ) -> Result<Option<Done>, Unanswered> {
+        let home = edits.iter().find_map(Edit::heading);
+        let home = home.map(GlobalVertexId::vgp);
+        let errand = Errand::new(self.shards, namespace, home, tries);
+        let Ok(encoded) = sent::encode(&errand, asked) else {
+            return Ok(None);
+        };
+        let report = match errand.send(self.shards, encoded).await {
+            // What does not decode may be of any run.
+            Returned::Ran(report) => Report::decode(&report).unwrap_or(Report::Unknown),
+            Returned::Declined => Report::Declined,
+            Returned::Nothing => Report::Unknown,
+        };
+        match report {
+            Report::Done(answers) if answers.len() == edits.len() => Ok(Some(Ok(answers))),
+            Report::Outrun => Ok(Some(Err(Unmade::Outrun(Contended)))),
+            Report::Declined => Ok(None),
+            Report::Done(_) | Report::Unknown => match errand.settle(self.shards).await {
+                Some(Fate::Unmade) => Ok(None),
+                Some(Fate::Made) if edits.iter().any(Edit::returns) => Err(Unanswered::Unheard),
+                Some(Fate::Made) => Ok(Some(Ok(vec![Answer::default(); edits.len()]))),
+                None => Err(Broken::Unread(Uncertain).into()),
+            },
+        }
+    }
+
+    /// Runs `queries`, which a client elsewhere sent as their bytes, once,
+    /// and makes their changes: what is to be told of them, as bytes. It is
+    /// for a node to run near the shards that it leads.
+    ///
+    /// Once it is begun, it is to come to its end: nobody waits for the
+    /// shards it changes meanwhile.
+    pub async fn run_sent(&self, queries: &[u8]) -> Vec<u8> {
+        let report = self.report(queries).await.unwrap_or(Report::Declined);
+        // What is too large to tell may be asked for.
+        report
+            .encode()
+            .unwrap_or_else(|_| Report::Unknown.encode().unwrap_or_default())
+    }
+
+    /// What becomes of `queries`; `None` when they cannot run here.
+    async fn report(&self, queries: &[u8]) -> Option<Report> {
+        let (errand, texts) = sent::decode(queries).ok()?;
+        let asked = texts
+            .iter()
+            .map(|(text, parameters)| Ok((Parsed::of(text)?, parameters)));
+        let asked: Vec<_> = asked.collect::<Result<_, Unfit>>().ok()?;
+        let namespace = errand.namespace();
+        let basis = Basis::now(self.shards, namespace);
+        let found = async {
+            if self.shards.assurance(namespace).is_none() {
+                // Nobody here had to know it yet.
+                let _shards = self.shards.refresh().await;
+            }
+            let (edits, catalog) = self.edits(namespace, &asked).await?;
+            self.found(&basis, (&edits, &catalog)).await
+        };
+        // Whoever sent them does not wait for longer.
+        let late = self.shards.pause(PATIENCE);
+        let Either::Left((found, _)) = select(pin!(found), pin!(late)).await else {
+            return None;
+        };
+        let unmade = match found.ok()? {
+            Ok((answers, changes)) => match basis.commit_as(&changes, &errand).await {
+                Ok(placed) => return Some(Report::Done(self::placed(answers, &placed))),
+                Err(unmade) => unmade,
+            },
+            Err(unmade) => unmade,
+        };
+        match unmade {
+            Unmade::Outrun(error) => {
+                if matches!(error, Error::Misrouted(_)) {
+                    // Keys moved, as this node may be the last to hear.
+                    let _shards = self.shards.refresh().await;
+                }
+                Some(Report::Outrun)
+            }
+            Unmade::Failed(Uncertain) => Some(Report::Unknown),
+            Unmade::Failed(_) => None,
         }
     }
 
@@ -221,12 +350,28 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     async fn carry_out(
         &self,
         namespace: NamespaceId,
-        (edits, catalog): (&[Edit], &Arc<Catalog>),
+        edits: (&[Edit], &Arc<Catalog>),
         tries: &Tries,
-    ) -> Result<Result<Vec<Answer>, Unmade>, Unanswered> {
+    ) -> Result<Done, Unanswered> {
         let basis = Basis::now(self.shards, namespace);
+        let (answers, changes) = match self.found(&basis, edits).await? {
+            Ok(found) => found,
+            Err(unmade) => return Ok(Err(unmade)),
+        };
+        let placed = basis.commit(&changes, tries).await;
+        Ok(placed.map(|placed| self::placed(answers, &placed)))
+    }
+
+    /// Runs `edits` over `basis`: their answers by the names in `catalog` or
+    /// a newer one, but for the ids of new vertices, and what they change,
+    /// which is not changed yet.
+    async fn found(
+        &self,
+        basis: &Basis<'_, S>,
+        (edits, catalog): (&[Edit], &Arc<Catalog>),
+    ) -> Result<Result<(Vec<Unplaced>, Changes), Unmade>, Unanswered> {
         let mut catalog = Arc::clone(catalog);
-        let mut draft = Draft::of(&basis);
+        let mut draft = Draft::of(basis);
         let mut changes = Changes::default();
         let mut answers = Vec::new();
         for edit in edits {
@@ -239,7 +384,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             // wrong with that any more once it has.
             let mut answered = edited.answer(&catalog).await?;
             if matches!(answered, Answered::Numbered(_)) {
-                catalog = self.catalog(namespace).await?;
+                catalog = self.catalog(basis.namespace()).await?;
                 answered = edited.answer(&catalog).await?;
             }
             let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
@@ -247,24 +392,29 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             changes = edited.changes();
             draft = edited.into_draft();
         }
-        let placed = match basis.commit(&changes, tries).await {
-            Ok(placed) => placed,
-            Err(unmade) => return Ok(Err(unmade)),
-        };
-        let answers = answers.into_iter().map(|answer| answer.placed(&placed));
-        Ok(Ok(answers.collect()))
+        Ok(Ok((answers, changes)))
     }
 
     /// The catalog of `namespace` as it is now.
-    async fn catalog(&self, namespace: NamespaceId) -> Result<Arc<Catalog>, Error> {
+    async fn catalog(&self, namespace: NamespaceId) -> Result<Arc<Catalog>, catalogs::Error> {
         let catalog = Arc::new(Catalogs::new(self.shards).read(namespace).await?);
         self.known.keep(namespace, &catalog);
         Ok(catalog)
     }
 }
 
-/// A query and its parameters.
-type Asked<'a> = (Parsed, &'a BTreeMap<String, Value>);
+/// What edits that ran once came to: their answers, or why nothing is
+/// changed.
+type Done = Result<Vec<Answer>, Unmade>;
+
+/// `answers` with the new vertices where they are `placed`.
+fn placed(
+    answers: Vec<Unplaced>,
+    placed: &BTreeMap<GlobalVertexId, GlobalVertexId>,
+) -> Vec<Answer> {
+    let answers = answers.into_iter();
+    answers.map(|answer| answer.placed(placed)).collect()
+}
 
 /// Each of `asked` by the names in `catalog`; [`Refused::Unlearned`] says
 /// every name that one of them writes and the catalog lacks.

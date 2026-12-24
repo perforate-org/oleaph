@@ -186,6 +186,11 @@ impl Held {
         records.filter(|record| !nodes.contains(record)).count()
     }
 
+    /// The names that the graph goes by.
+    pub(crate) const fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
     /// The nodes, in the order they were given.
     pub(crate) fn nodes(&self) -> &[GlobalVertexId] {
         &self.nodes
