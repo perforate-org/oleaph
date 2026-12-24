@@ -23,6 +23,7 @@ use super::{Client, ROUTE_TRIES, Time};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, Reach, Reply, Request};
+use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
 fn peer(id: u8) -> Peer {
@@ -1782,4 +1783,31 @@ fn a_client_whose_writes_do_not_settle_hands_them_on_only_as_its_budget_lets_it(
     }
     let applied = agreed(&client, write());
     assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
+}
+
+#[test]
+fn a_call_waits_until_its_shard_is_told_of_what_it_reads() {
+    let left = halves()[0].id();
+    let client = client(Nodes::new(&[], registry(&halves())), &[1]);
+    let changed = std::sync::Arc::new(Changed::keys([b"a".to_vec()]));
+    let owed = client.untold().unwrap().owe(left, &changed).unwrap();
+    let read = |shard, key: &[u8]| Box::pin(client.call(shard, Call::Latest(vec![key.to_vec()])));
+    let mut waiting = read(left, b"a");
+    assert!(waiting.as_mut().now_or_never().is_none(), "it waits");
+    assert!(read(left, b"b").now_or_never().is_some(), "another key");
+    assert!(
+        read(halves()[1].id(), b"a").now_or_never().is_some(),
+        "another shard"
+    );
+    drop(owed);
+    assert!(waiting.now_or_never().is_some(), "told");
+}
+
+#[test]
+fn a_client_runs_apart_what_its_runtime_does() {
+    let client = client(Nodes::new(&[], registry(&halves())), &[1]);
+    assert!(
+        client.untold().unwrap().apart(Box::pin(async {})).is_err(),
+        "this one, nothing"
+    );
 }

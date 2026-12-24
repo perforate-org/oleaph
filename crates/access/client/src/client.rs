@@ -31,6 +31,8 @@ use parking_lot::Mutex;
 #[cfg(feature = "bft")]
 use self::absent::Absent;
 #[cfg(feature = "bft")]
+use self::agree::Tally;
+#[cfg(feature = "bft")]
 use self::anchor::{Anchor, Following};
 #[cfg(feature = "bft")]
 use self::batch::{Batching, Joined, Turn, yielded};
@@ -42,12 +44,11 @@ use self::carry::{Carries, Lands};
 use self::hand::{Hearing, Write};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
-use crate::agree::Tally;
-#[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
+use crate::shards::untold::{Task, Untold};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, watch};
@@ -62,6 +63,8 @@ use oleaph_storage::MessageId;
 
 #[cfg(feature = "bft")]
 mod absent;
+#[cfg(feature = "bft")]
+mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
 #[cfg(feature = "bft")]
@@ -124,6 +127,15 @@ pub trait Time: Sync {
     where
         F: Future + Send,
         F::Output: Send;
+
+    /// Runs `task` apart from the caller, who does not wait for it.
+    ///
+    /// # Errors
+    ///
+    /// The task, when the runtime does not run it: the caller is to.
+    fn apart(task: Task) -> Result<(), Task> {
+        Err(task)
+    }
 }
 
 /// A client of a cluster, reached through `R` on the runtime `T`.
@@ -144,6 +156,8 @@ pub struct Client<R, T> {
     /// The writes on the fast path this client gave up on, by number, that
     /// no write of it that applied since named.
     given_up: Mutex<BTreeSet<u64>>,
+    /// The shards it has yet to tell of transactions it committed.
+    untold: Untold,
     /// Who this client writes to Byzantine fault tolerant shards as, if
     /// it signs its writes.
     #[cfg(feature = "bft")]
@@ -375,6 +389,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             fasts: AtomicU64::new(0),
             judged: AtomicU64::new(0),
             given_up: Mutex::new(BTreeSet::new()),
+            untold: Untold::new(T::apart),
             #[cfg(feature = "bft")]
             signer: None,
             #[cfg(feature = "bft")]
@@ -1670,7 +1685,13 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     /// is the reply its committee agrees on, and a write to one is told
     /// once it settled or expired. One whose committee nothing but a region
     /// meta tells of is not asked.
+    ///
+    /// One that reads or writes what a transaction of this client changed
+    /// waits until the shard is told that it committed.
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        self.untold
+            .told(|on, changed| on == shard && changed.meets_any(&call))
+            .await;
         let reply = self.call_keepers(shard, call).await?;
         #[cfg(feature = "bft")]
         self.provers.lock().wrote(shard, &reply);
@@ -1692,6 +1713,10 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     async fn pause(&self, length: Duration) {
         self.time.pause(length).await;
+    }
+
+    fn untold(&self) -> Option<&Untold> {
+        Some(&self.untold)
     }
 
     fn next_txn(&self) -> TxnId {

@@ -62,6 +62,7 @@ pub(crate) use self::land::Lands;
 use self::land::{Drafted, Frozen, Importer, Target, freeze, took};
 #[cfg(doc)]
 use super::Client;
+use crate::across::telling::caught_up;
 use crate::remote::{Call, Progress, Reply};
 use crate::shards::Shards;
 use crate::signed::Signer;
@@ -287,6 +288,8 @@ async fn carry_piece(
         return Err(Uncarried::Unmovable(carriage.from));
     }
     let targets = targets(client, carriage)?;
+    // The version read tells of all this client committed there.
+    caught_up(client, |on, _| on == source.id()).await;
     let Some(Reply::Begun { at: read_at, .. }) = client.call(source.id(), Call::Begin).await else {
         return Err(Uncarried::Unanswered);
     };

@@ -11,6 +11,7 @@ use oleaph_storage::{
 
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
 use crate::remote::{Call, Rehearsal, Rehearse, Rehearsed, Reply};
+use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
 /// Runs `call`, of an app of `namespace`, in a transaction of its own
@@ -27,7 +28,7 @@ pub(crate) async fn run<S: Shards>(
     (call, settling): (&oleaph_storage::Call, Settling),
     kept: impl FnOnce() -> Result<Kept, Error>,
 ) -> Result<Result<(Interpreted, Ending), Abort>, Error> {
-    let mut txn = coordinator.begin(namespace);
+    let mut txn = coordinator.begin_for(namespace, call).await;
     if coordinator.shards.assurance(namespace) == Some(Assurance::Cft) {
         // Each shard finds whether the app may do what it did in the graph.
         let kept = kept()?.reaching(Some(Access::Write));
@@ -51,7 +52,7 @@ pub(crate) async fn run<S: Shards>(
         Ok(rehearsal) => rehearsal,
         Err(abort) => return Ok(Err(abort)),
     };
-    let written = rehearsal.written().first().cloned();
+    let written = rehearsal.written().to_vec();
     let (digest, reply, read) = rehearsal.into_parts();
     let ran = (digest, now);
     let ending = claim(
@@ -119,7 +120,7 @@ async fn claim<S: Shards>(
     touched: Vec<Touched>,
     call: (NamespaceId, oleaph_storage::Call),
     ran: (Digest, Deadline),
-    (read, written): (Scout, Option<Vec<u8>>),
+    (read, written): (Scout, Vec<Vec<u8>>),
 ) -> Ending {
     let namespace = call.0;
     let shards: Vec<(Spans, Version)> = touched
@@ -128,12 +129,13 @@ async fn claim<S: Shards>(
         .collect();
     let decided = touched.iter().find(|(_, part)| {
         let holds = |key: &Vec<u8>| part.shard.keys().contains(key);
-        written.as_ref().is_none_or(holds)
+        written.first().is_none_or(holds)
     });
     let Some((primary_shard, first)) = decided else {
         return Ending::Out(Transacted::Committed(Version::ZERO));
     };
-    let key = written.unwrap_or_else(|| first.shard.start().to_vec());
+    let key = written.first().cloned();
+    let key = key.unwrap_or_else(|| first.shard.start().to_vec());
     let ttl = lock_ttl(first.assurance);
     let plan = coordinator.plan(*primary_shard, Primary::new(namespace, key), ttl);
     let Some(claim) = Claim::new(call, ran, read, shards) else {
@@ -149,9 +151,13 @@ async fn claim<S: Shards>(
             Some((id, command.into_command()))
         })
         .collect::<Option<Vec<Outgoing>>>();
+    let changed = Changed::keys(written);
     match (prepares, leads) {
-        (Some(prepares), Some(leads)) => coordinator.carry_out_after(plan, leads, prepares).await,
-        (Some(prepares), None) => coordinator.carry_out(plan, prepares).await,
+        (Some(prepares), Some(leads)) => {
+            let prepares = (leads, prepares);
+            coordinator.carry_out_after(plan, prepares, changed).await
+        }
+        (Some(prepares), None) => coordinator.carry_out(plan, prepares, changed).await,
         (None, _) => Ending::Out(Transacted::Rejected),
     }
 }

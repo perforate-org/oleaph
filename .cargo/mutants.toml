@@ -327,6 +327,8 @@ exclude_re = [
     "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
     # So does a trail that says it dropped a height and still holds it.
     "replace Trail::drop_first -> bool with true",
+    # Nobody holds an `Infallible` to call these on.
+    "impl Shards for Infallible",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

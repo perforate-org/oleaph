@@ -33,6 +33,7 @@ use oleaph_meta::{After, Deletes, Flushing, Mark, Note, Pick};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Abort, End, KeyValue, Lifetime, Parcel, Span, Version};
 
+use crate::across::telling::caught_up;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
@@ -254,6 +255,8 @@ impl<'a> Source<'a> {
         let shard = shards
             .locate(namespace, key)
             .ok_or(Unflushed::Unmapped(namespace))?;
+        // The version read tells of all this client committed here.
+        caught_up(shards, |on, _| on == shard).await;
         let reading = match shards.call(shard, Call::Begin).await {
             Some(Reply::Begun { shard, at }) => match shard
                 .keys()

@@ -6,9 +6,12 @@
 //! then tells the primary, the shard of the first key written, how the
 //! transaction came out: that decision is final. The other shards are
 //! told after it, all at once: however many shards it touches, a
-//! transaction takes three rounds of calls. A transaction whose coordinator gave up half way leaves
-//! its locks behind; whoever runs into them past their deadline resolves
-//! them ([`resolve`](crate::resolve())).
+//! transaction takes three rounds of calls. The caller is answered before
+//! the third, where a client can go on with it on its own ([`telling`]): what
+//! the client does next waits for it only where it touches the same keys.
+//! Others find the part a shard holds prepared, and ask its primary. A transaction whose coordinator
+//! gave up half way leaves its locks behind; whoever runs into them past
+//! their deadline resolves them ([`resolve`](crate::resolve())).
 //!
 //! A transaction may span namespaces. Namespaces alike in assurance mix
 //! freely; a crash fault tolerant one and a Byzantine fault tolerant one
@@ -28,12 +31,13 @@ pub(crate) mod collect;
 pub(crate) mod glance;
 mod handover;
 pub(crate) mod resolve;
+pub(crate) mod telling;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use futures_util::future::{join_all, try_join_all};
+use futures_util::future::{join, join_all, try_join_all};
 use oleaph_graph::{EdgeIntent, EdgeIntents, Finding, GraphRead, Removal, Vgp};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -47,7 +51,9 @@ use oleaph_storage::{
 use self::ahead::too_many;
 use self::glance::glance;
 use self::resolve::{clear, decide, decision, grounded, proving};
+use self::telling::{Telling, caught_up};
 use crate::remote::{Call, Progress, Reply, bounds};
+use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
 /// How long a coordinator means to take over a transaction across shards,
@@ -143,6 +149,21 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             mixes: BTreeSet::new(),
             parts: BTreeMap::new(),
             by: None,
+            waits: Waits::ForAll,
+        }
+    }
+
+    /// As [`Coordinator::begin`], for a transaction that is `call` alone, once
+    /// the shards are told of what this client changed that `call` may touch.
+    async fn begin_for(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Across<'shards, S> {
+        caught_up(self.shards, |_, changed| changed.meets_call(call)).await;
+        Across {
+            waits: Waits::ForNone,
+            ..self.begin(namespace)
         }
     }
 
@@ -205,14 +226,19 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
 
     /// Commits `plan` in two phases: sends each of `prepares`, then decides
     /// it at the primary, and tells the other shards.
-    async fn carry_out(self, plan: Plan, prepares: Vec<Outgoing>) -> Ending {
+    async fn carry_out(self, plan: Plan, prepares: Vec<Outgoing>, changed: Changed) -> Ending {
         let answers = self.prepare_all(prepares).await;
-        self.conclude(plan, answers).await
+        self.conclude(plan, answers, changed).await
     }
 
     /// As [`Coordinator::carry_out`], but has the shard `first` prepare
     /// before the others, which are shown that it did.
-    async fn carry_out_after(self, plan: Plan, first: ShardId, prepares: Vec<Outgoing>) -> Ending {
+    async fn carry_out_after(
+        self,
+        plan: Plan,
+        (first, prepares): (ShardId, Vec<Outgoing>),
+        changed: Changed,
+    ) -> Ending {
         let (leads, follow): (Vec<_>, Vec<_>) = prepares
             .into_iter()
             .partition(|(shard, ..)| *shard == first);
@@ -226,7 +252,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             });
             answers.extend(join_all(shown).await);
         }
-        self.conclude(plan, answers).await
+        self.conclude(plan, answers, changed).await
     }
 
     /// What each of `prepares`, sent at once, came to.
@@ -240,10 +266,16 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     }
 
     /// Decides `plan`, whose shards answered `answers` to its prepares, at
-    /// the primary, and tells the other shards. A lock that was in the way
-    /// is cleared if it can be, for a later transaction to pass: only once
-    /// this one holds none that another may wait for.
-    async fn conclude(self, plan: Plan, answers: Vec<(ShardId, Prepared)>) -> Ending {
+    /// the primary, and tells the other shards: of one that committed and
+    /// `changed` keys, behind this answer if the client can
+    /// ([`Telling::tell_behind`]). A lock that was in the way is cleared
+    /// meanwhile, if it can be, for a later transaction to pass.
+    async fn conclude(
+        self,
+        plan: Plan,
+        answers: Vec<(ShardId, Prepared)>,
+        changed: Changed,
+    ) -> Ending {
         let assurance = self.shards.assurance(plan.primary.namespace());
         let (id, primary_key, deadline) = plan.txn();
         let others: Vec<ShardId> = answers
@@ -256,30 +288,47 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             .into_iter()
             .find_map(|(shard, prepared)| Some((shard, prepared.reason()?)));
         let proposal = Decide::new(id, primary_key.clone(), deadline, proposed);
-        // The primary aborts on no grounds.
-        let shown = match proposed {
-            Decision::Abort => &[],
-            Decision::Commit(_) | Decision::Committed(_) | _ => proving(assurance, &others),
+        let clearing = async {
+            if let Some((shard, abort)) = &refusal {
+                // Boxed: few are refused, and each would hold room for it.
+                Box::pin(clear(self.shards, *shard, abort)).await;
+            }
         };
-        let Some(decided) = decide(self.shards, plan.shard, proposal, shown).await else {
-            return Ending::Out(Transacted::Unknown);
+        let deciding = async {
+            // The primary aborts on no grounds.
+            let shown = match proposed {
+                Decision::Abort => &[],
+                Decision::Commit(_) | Decision::Committed(_) | _ => proving(assurance, &others),
+            };
+            let decided = decide(self.shards, plan.shard, proposal, shown).await;
+            let decided = (plan.shard, decided?);
+            let txn = (id, primary_key, deadline);
+            Some(self.end(decided, txn, (others, changed)).await)
         };
-        let outcome = Decide::new(id, primary_key, deadline, decision(decided));
-        let primary_shard = [plan.shard];
-        let primary = proving(assurance, &primary_shard);
-        let _told: Vec<Option<Decided>> = join_all(others.into_iter().map(|shard| {
-            let outcome = outcome.clone();
-            async move { decide(self.shards, shard, outcome, primary).await }
-        }))
-        .await;
-        if let Decided::Committed(at) = decided {
-            return Ending::Out(Transacted::Committed(at.version()));
+        let (ended, ()) = join(deciding, clearing).await;
+        match (ended, refusal) {
+            (Some(Transacted::Aborted), Some((_, abort))) => Ending::Refused(abort),
+            (Some(ended), _) => Ending::Out(ended),
+            (None, _) => Ending::Out(Transacted::Unknown),
         }
-        let Some((shard, abort)) = refusal else {
-            return Ending::Out(Transacted::Aborted);
-        };
-        clear(self.shards, shard, &abort).await;
-        Ending::Refused(abort)
+    }
+
+    /// Tells the `others`, which may hold a part of the transaction `txn`
+    /// names, how its primary decided: how it came out.
+    async fn end(
+        self,
+        (primary, decided): (ShardId, Decided),
+        (id, key, deadline): (TxnId, Primary, Deadline),
+        (others, changed): (Vec<ShardId>, Changed),
+    ) -> Transacted {
+        let outcome = Decide::new(id, key, deadline, decision(decided));
+        let telling = Telling::new((primary, outcome), others, changed);
+        if let Decided::Committed(at) = decided {
+            telling.tell_behind(self.shards).await;
+            return Transacted::Committed(at.version());
+        }
+        telling.tell(self.shards).await;
+        Transacted::Aborted
     }
 }
 
@@ -312,6 +361,17 @@ pub struct Across<'shards, S> {
     /// Whose call ran ahead in it, if one did. Boxed, as the transaction
     /// lives in futures that grow with it.
     by: Option<Box<Author>>,
+    waits: Waits,
+}
+
+/// What a transaction waits for before it reads a shard: for the shard to
+/// be told of transactions this client committed before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waits {
+    /// All of them there: it does not know yet what it reads.
+    ForAll,
+    /// None: it waited for those that matter as it began.
+    ForNone,
 }
 
 /// The app, at the version of its digest, whose call ran ahead in a
@@ -790,15 +850,17 @@ impl<S: Shards> Across<'_, S> {
         let Some((outline, pieces)) = outline(parts, by.as_deref()) else {
             return Ending::Out(Transacted::Rejected);
         };
+        let mut changed = Changed::default();
         let prepares = pieces
             .into_iter()
             .map(|(shard, piece)| {
                 let (id, primary, deadline) = plan.txn();
+                changed.add(&piece);
                 let prepare = Prepare::new(id, primary, deadline, outline.clone(), piece);
                 (shard, Command::Prepare(prepare))
             })
             .collect();
-        coordinator.carry_out(plan, prepares).await
+        coordinator.carry_out(plan, prepares, changed).await
     }
 
     /// Starts the part of `shard`, which was read at `read_at`, unless the
@@ -835,6 +897,9 @@ impl<S: Shards> Across<'_, S> {
         let part = match self.parts.entry(shard) {
             Entry::Occupied(part) => part.into_mut(),
             Entry::Vacant(vacant) => {
+                if self.waits == Waits::ForAll {
+                    caught_up(shards, |on, _| on == shard).await;
+                }
                 let (held, read_at) = match shards.call(shard, Call::Begin).await {
                     Some(Reply::Begun { shard, at }) => (shard, at),
                     Some(other) => return Err(Error::of(other)),
