@@ -1340,6 +1340,24 @@ fn requests_have_a_fixed_encoding() {
 }
 
 #[test]
+fn how_far_a_walk_was_taken_reads_back() {
+    let label = lara_graph::EdgeLabel::new(2);
+    let steps = [crate::Step::new(label, lara_graph::Direction::Outgoing); 3];
+    let end = vec![vertex(7, 1), vertex(9, 2)];
+    let walked = crate::Walked::new(2, Ok(end.clone()));
+    let sent = Reply::AsOf(vec![Sight::Walked(walked)]).encode().unwrap();
+    let Ok(Reply::AsOf(sights)) = Reply::decode(&sent) else {
+        panic!("not read back: {sent:?}");
+    };
+    let [Sight::Walked(told)] = &*sights else {
+        panic!("not a walk: {sights:?}");
+    };
+    let (reached, left) = told.clone().into_reached(&steps).unwrap();
+    assert_eq!(reached, Ok(end), "where it came to");
+    assert_eq!(left.len(), 1, "the hops left");
+}
+
+#[test]
 fn only_a_read_or_a_status_is_certified() {
     let certified = |call: Call| Request::Shard(ShardId::new(3), Call::Certified(Box::new(call)));
     let scan = Call::Scan {
