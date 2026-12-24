@@ -4,39 +4,37 @@
  * The kinds of failure: `Code` in `driver/src/failure.rs` says what each means,
  * and lists the same.
  *
- * After `"uncertain"` the write may have applied: read before writing it
- * again. After `"unanswered"` nothing was written. After `"unheard"` a
+ * After `"unknown-result"` the write may have applied: read before writing it
+ * again. After `"unavailable"` nothing was written. After `"result-lost"` a
  * query's changes are made, and only its answer was lost: never run it again.
  */
-export type Code =
-  | "invalid"
+export type ErrorCode =
+  | "invalid-argument"
   | "closed"
   | "io"
-  | "unanswered"
-  | "no-namespace"
-  | "unanchored"
-  | "taken"
+  | "unavailable"
+  | "namespace-not-found"
+  | "missing-charter"
+  | "already-exists"
   | "not-an-integer"
-  | "overflow"
-  | "out-of-bounds"
-  | "outdated"
-  | "contended"
-  | "scattered"
-  | "no-node"
-  | "mistyped"
-  | "full"
-  | "unsettled"
-  | "faulted"
-  | "uncertain"
-  | "unheard"
-  | "refused"
-  | "failed";
+  | "out-of-range"
+  | "conflict"
+  | "cross-shard"
+  | "node-not-found"
+  | "type-mismatch"
+  | "limit-exceeded"
+  | "snapshot-expired"
+  | "query-failed"
+  | "unknown-result"
+  | "result-lost"
+  | "rejected"
+  | "internal";
 
-/** A call that failed: `code` says how. */
+/** A call that failed: `code` says how, and `message` why. */
 export class OleaphError extends Error {
-  readonly code: Code;
+  readonly code: ErrorCode;
 
-  constructor(code: Code, message: string, options?: ErrorOptions) {
+  constructor(code: ErrorCode, message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "OleaphError";
     this.code = code;
@@ -48,7 +46,7 @@ export class OleaphError extends Error {
  * `Error` whose `code` is ours.
  */
 function ours(error: unknown): OleaphError {
-  const { code, message } = error as { code: Code; message: string };
+  const { code, message } = error as { code: ErrorCode; message: string };
   return new OleaphError(code, message, { cause: error });
 }
 

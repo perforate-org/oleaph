@@ -1,4 +1,4 @@
-"""Values of a query's answer, read as the types a program says they are."""
+"""Values of a query's result, read as the types a program says they are."""
 
 import keyword
 from collections.abc import Callable, Mapping
@@ -16,15 +16,15 @@ from typing import (
     get_type_hints,
 )
 
-from . import chrono
-from .errors import Mistyped
+from . import temporal
+from .errors import TypeMismatchError
 
 type Read[T] = Callable[[Any], T]
-"""Gives a value the type it is expected to have, or fails as ``Mistyped``."""
+"""Gives a value the type it is expected to have, or fails as ``TypeMismatchError``."""
 
 _PLAIN = (bool, bytes, str, list, dict, Decimal, NoneType)
-_CHRONO = (*get_args(chrono.Chrono.__value__),)
-_PYTHON_CHRONO = (*get_args(chrono.PythonChrono.__value__),)
+_TEMPORAL = (*get_args(temporal.Temporal.__value__),)
+_PYTHON_TEMPORAL = (*get_args(temporal.PythonTemporal.__value__),)
 
 
 def row_reader[R](row: type[R]) -> Read[R]:
@@ -48,18 +48,18 @@ def _reader(kind: Any) -> Read[Any]:
         return generic(*get_args(kind))
     if kind in _NUMBERS:
         return _NUMBERS[kind]
-    if kind in _PYTHON_CHRONO:
-        return _python_chrono(kind)
-    if kind in _PLAIN or kind in _CHRONO:
+    if kind in _PYTHON_TEMPORAL:
+        return _python_temporal(kind)
+    if kind in _PLAIN or kind in _TEMPORAL:
         return _instance(kind)
     if isinstance(kind, type) and is_dataclass(kind):
         return _record(kind)
     raise TypeError(f"no value of a query is a {kind!r}")
 
 
-def _mistyped(value: Any, expected: str) -> Mistyped:
+def _mistyped(value: Any, expected: str) -> TypeMismatchError:
     """Says what ``value`` is, not ``value`` itself: it may be long or secret."""
-    return Mistyped(f"a {type(value).__name__} is not {expected}")
+    return TypeMismatchError(f"a {type(value).__name__} is not {expected}")
 
 
 def _instance(kind: type[Any]) -> Read[Any]:
@@ -84,20 +84,22 @@ def _float(value: Any) -> float:
     try:
         near = float(_integer(value))
     except OverflowError as error:
-        raise Mistyped("an int is too large for a float") from error
+        raise TypeMismatchError("an int is too large for a float") from error
     if near != value:
-        raise Mistyped("an int is too large for a float")
+        raise TypeMismatchError("an int is too large for a float")
     return near
 
 
-def _python_chrono(kind: type[Any]) -> Read[Any]:
+def _python_temporal(kind: type[Any]) -> Read[Any]:
     def read(value: Any) -> Any:
-        if not isinstance(value, _CHRONO):
+        if not isinstance(value, _TEMPORAL):
             raise _mistyped(value, f"a {kind.__name__}")
         try:
             found = value.to_python()
         except (ValueError, OverflowError) as error:
-            raise Mistyped(f"{value} is no {kind.__name__}: {error}") from error
+            raise TypeMismatchError(
+                f"{value} is no {kind.__name__}: {error}"
+            ) from error
         # A datetime is a date to `isinstance`.
         if type(found) is not kind:
             raise _mistyped(value, f"a {kind.__name__}")
@@ -126,9 +128,9 @@ def _union(*kinds: Any) -> Read[Any]:
         for one in each:
             try:
                 return one(value)
-            except Mistyped as error:
+            except TypeMismatchError as error:
                 failures.append(str(error))
-        raise Mistyped(", and ".join(failures))
+        raise TypeMismatchError(", and ".join(failures))
 
     return read
 
@@ -167,8 +169,8 @@ def _said(name: str) -> str:
 
 def _field(record: Mapping[str, Any], name: str, read: Read[Any]) -> Any:
     if name not in record:
-        raise Mistyped(f"there is no {name}")
+        raise TypeMismatchError(f"there is no {name}")
     try:
         return read(record[name])
-    except Mistyped as error:
-        raise Mistyped(f"{name}: {error}") from error
+    except TypeMismatchError as error:
+        raise TypeMismatchError(f"{name}: {error}") from error

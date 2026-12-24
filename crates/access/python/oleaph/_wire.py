@@ -12,7 +12,7 @@ from typing import Any
 
 from ._fixed import Fixed, Kind
 from ._frame import BYTE, UNSIGNED, Reader
-from .errors import Failed, Mistyped
+from .errors import InternalError, TypeMismatchError
 from .nodes import NodeId
 
 _TYPE = Struct("<BB")
@@ -80,7 +80,7 @@ def maybe[V](read: Reader, type: Fixed[V], spelling: Spelling) -> V | None:
     kind, width = read.all(_TYPE)
     # Raw bytes are what any value of the width is read as.
     if width != type.width or (type.kind is not Kind.RAW and kind != type.kind.value):
-        raise Mistyped("its values there are of another type")
+        raise TypeMismatchError("its values there are of another type")
     decode = type.decode if spelling is Spelling.EDGE else type.decode_sorted
     return decode(read.raw(width))
 
@@ -88,7 +88,7 @@ def maybe[V](read: Reader, type: Fixed[V], spelling: Spelling) -> V | None:
 def present[V](value: V | None) -> V:
     """What an edge carries: something, as its label says."""
     if value is None:
-        raise Mistyped("its edges carry nothing")
+        raise TypeMismatchError("its edges carry nothing")
     return value
 
 
@@ -96,7 +96,7 @@ def expect(read: Reader, tag: Reading | Did) -> Reader:
     """Reads past ``tag``, which says that the answer is to what was asked."""
     said = read.one(BYTE)
     if said != tag:
-        raise Failed(f"answered as {said}, not {tag!r}")
+        raise InternalError(f"answered as {said}, not {tag!r}")
     return read
 
 

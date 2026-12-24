@@ -5,16 +5,16 @@
 
 import { OleaphError } from "../error.ts";
 import { type Reader, Writer } from "../frame.ts";
-import { Chrono } from "./chrono.ts";
+import { TemporalValue } from "./temporal.ts";
 import { Decimal } from "./decimal.ts";
 
 /**
- * A value in the answer to a query, by its type in GQL: an integer of up to
+ * A value in the result of a query, by its type in GQL: an integer of up to
  * 32 bits and a float are a number, a wider integer a bigint, so that none
  * is rounded and what a column holds does not hang on how large it is; a
  * list is an array, and a record an object.
  */
-export type Queried =
+export type QueryValue =
   | null
   | boolean
   | number
@@ -22,16 +22,16 @@ export type Queried =
   | string
   | Uint8Array
   | Decimal
-  | Chrono
-  | readonly Queried[]
-  | { readonly [field: string]: Queried };
+  | TemporalValue
+  | readonly QueryValue[]
+  | { readonly [field: string]: QueryValue };
 
 /**
  * A value to give a query as a parameter. A number is an integer if it is
  * integral and a float otherwise, a bigint an integer of up to 256 bits, a
  * `Date` a datetime, and an object a record of its fields.
  */
-export type Parameter =
+export type QueryParameter =
   | null
   | boolean
   | number
@@ -40,9 +40,9 @@ export type Parameter =
   | Uint8Array
   | Date
   | Decimal
-  | Chrono
-  | readonly Parameter[]
-  | { readonly [field: string]: Parameter };
+  | TemporalValue
+  | readonly QueryParameter[]
+  | { readonly [field: string]: QueryParameter };
 
 /** The tag each type lies as. */
 const Tag = {
@@ -89,7 +89,7 @@ const WIDE = [
 ] as const;
 
 /** Lays out `value`, after its tag. */
-export function putParameter(out: Writer, value: Parameter): Writer {
+export function putParameter(out: Writer, value: QueryParameter): Writer {
   switch (typeof value) {
     case "boolean":
       return out.byte(Tag.bool).byte(value ? 1 : 0);
@@ -108,15 +108,15 @@ export function putParameter(out: Writer, value: Parameter): Writer {
   }
 }
 
-function putObject(out: Writer, value: Extract<Parameter, object>): Writer {
+function putObject(out: Writer, value: Extract<QueryParameter, object>): Writer {
   if (value instanceof Uint8Array) {
     return out.byte(Tag.bytes).bytes(value);
   }
   if (value instanceof Date) {
-    return putChrono(out, Chrono.from(value));
+    return putTemporal(out, TemporalValue.from(value));
   }
-  if (value instanceof Chrono) {
-    return putChrono(out, value);
+  if (value instanceof TemporalValue) {
+    return putTemporal(out, value);
   }
   if (value instanceof Decimal) {
     return putDecimal(out, value);
@@ -128,10 +128,10 @@ function putObject(out: Writer, value: Extract<Parameter, object>): Writer {
 }
 
 /** Tells a list by its type as well: `Array.isArray` knows no readonly one. */
-const isList = (value: object): value is readonly Parameter[] => Array.isArray(value);
+const isList = (value: object): value is readonly QueryParameter[] => Array.isArray(value);
 
 /** Lays out a record of the fields of `value`. */
-export function putRecord(out: Writer, value: { readonly [field: string]: Parameter }): Writer {
+export function putRecord(out: Writer, value: { readonly [field: string]: QueryParameter }): Writer {
   const fields = Object.entries(value);
   return fields.reduce(
     (record, [name, field]) => putParameter(record.text(name), field),
@@ -171,7 +171,7 @@ function readDecimal(read: Reader): Decimal {
   return new Decimal(flags >= NEGATIVE ? -magnitude : magnitude, scale);
 }
 
-function putChrono(out: Writer, { parts }: Chrono): Writer {
+function putTemporal(out: Writer, { parts }: TemporalValue): Writer {
   switch (parts.kind) {
     case "date":
       return out.byte(Tag.date).unsigned(parts.days);
@@ -194,7 +194,7 @@ function putChrono(out: Writer, { parts }: Chrono): Writer {
 }
 
 /** The value `read` is at. */
-export function readValue(read: Reader): Queried {
+export function readValue(read: Reader): QueryValue {
   const tag = read.byte();
   switch (tag) {
     case Tag.null:
@@ -244,11 +244,11 @@ export function readValue(read: Reader): Queried {
         Array.from({ length: read.unsigned() }, () => [read.text(), readValue(read)]),
       );
     default:
-      return new Chrono(chronoParts(read, tag));
+      return new TemporalValue(temporalParts(read, tag));
   }
 }
 
-function chronoParts(read: Reader, tag: number): Chrono["parts"] {
+function temporalParts(read: Reader, tag: number): TemporalValue["parts"] {
   switch (tag) {
     case Tag.date:
       return { kind: "date", days: read.small(4) };
@@ -269,6 +269,6 @@ function chronoParts(read: Reader, tag: number): Chrono["parts"] {
     case Tag.duration:
       return { kind: "duration", months: read.small(4), nanos: read.signed() };
     default:
-      throw new OleaphError("failed", `a value of a type unknown here, ${tag}`);
+      throw new OleaphError("internal", `a value of a type unknown here, ${tag}`);
   }
 }

@@ -45,27 +45,29 @@ fn promise<T: Send + 'static, V: ToNapiValue>(
     )
 }
 
-/// Joins a cluster as the client whose secret is in `dir`, asking `peers`,
-/// each `<id>=<addr>,<key>`, first, and believing the charters in the
-/// files `charters`. `take` is handed the answers of its calls.
+/// Joins a cluster, whose calls hand their answers to `take`.
+///
+/// It is joined as the client whose secret is in `key_dir`, asking `peers`,
+/// each `<id>=<addr>,<key>`, first, and believing the charters in the files
+/// `charters`.
 #[napi]
 pub fn connect<'env>(
     env: &'env Env,
-    dir: String,
+    key_dir: String,
     peers: Vec<String>,
     charters: Vec<String>,
     take: Function<'env, Buffer, ()>,
 ) -> napi::Result<PromiseRaw<'env, Cluster>> {
     let answers = Answers::to(&take)?;
     let charters = charters.into_iter().map(PathBuf::from).collect();
-    let work = oleaph_driver::Cluster::join(dir.into(), peers, charters);
+    let work = oleaph_driver::Cluster::join(key_dir.into(), peers, charters);
     promise(env, work, |joined| Cluster { joined, answers })
 }
 
-/// The public key a node lets the client whose secret is in `dir` in by.
+/// The public key a node lets the client whose secret is in `key_dir` in by.
 #[napi]
-pub fn client_key(env: Env, dir: String) -> napi::Result<String> {
-    oleaph_driver::client_key(dir.as_ref()).map_err(|failure| thrown(&failure, env))
+pub fn client_key(env: Env, key_dir: String) -> napi::Result<String> {
+    oleaph_driver::client_key(key_dir.as_ref()).map_err(|failure| thrown(&failure, env))
 }
 
 /// A cluster joined.
@@ -118,8 +120,8 @@ impl Namespace {
 
     /// The values the keys of the frame `keys` hold, as a frame.
     #[napi]
-    pub fn get_all(&self, id: u32, keys: &[u8]) {
-        self.answers.answer(id, self.here.get_all(keys));
+    pub fn get_many(&self, id: u32, keys: &[u8]) {
+        self.answers.answer(id, self.here.get_many(keys));
     }
 
     /// The entries from `start` on, before `end` if there is one.
@@ -135,17 +137,11 @@ impl Namespace {
         self.answers.answer(id, self.here.page(start, end));
     }
 
-    /// Applies the puts and removes of the frame `writes`, all or none.
+    /// Applies the writes of the frame `writes`, all or none: what its adds
+    /// came to, as a frame.
     #[napi]
     pub fn write(&self, id: u32, writes: &[u8]) {
         self.answers.answer(id, self.here.write(writes));
-    }
-
-    /// Applies the writes of the frame `writes` on their one shard, if
-    /// their conditions hold.
-    #[napi]
-    pub fn run(&self, id: u32, writes: &[u8]) {
-        self.answers.answer(id, self.here.run(writes));
     }
 
     /// What the graph read of the frame `read` finds.
@@ -241,10 +237,10 @@ impl Look {
             .transpose()
     }
 
-    /// Applies the writes of the frame `writes` as [`Namespace::run`]
-    /// does, if the key was not written since.
+    /// Applies the writes of the frame `writes` if the key was
+    /// not written since.
     #[napi]
-    pub fn run(&self, id: u32, writes: &[u8]) {
-        self.answers.answer(id, self.seen.run(writes));
+    pub fn write(&self, id: u32, writes: &[u8]) {
+        self.answers.answer(id, self.seen.write(writes));
     }
 }

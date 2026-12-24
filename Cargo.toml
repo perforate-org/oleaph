@@ -158,6 +158,8 @@ criterion = "0.8"
 tempfile = "3.20"
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.7"
+# The Wycheproof test vectors: signatures and keys made to break verifiers.
+wycheproof = { version = "0.7", default-features = false, features = ["ecdsa", "eddsa", "mldsa_sign", "mldsa_verify"] }
 serde = "1"
 serde_json = "1"
 futures-channel = "0.3"
@@ -286,6 +288,14 @@ filetype_is_file = "deny"
 create_dir = "deny"
 large_include_file = "deny"
 impl_trait_in_params = "allow"           # `impl Into<PathBuf>` keeps call sites simple
+
+# A node: optimized across crates, it takes about 6% less CPU for a write,
+# and its binary is a quarter smaller. That takes several minutes longer to
+# build, so CI's tests of release builds and the clients' packages go
+# without (`CARGO_PROFILE_RELEASE_*` in their jobs).
+[profile.release]
+lto = "thin"
+codegen-units = 1
 
 [profile.bench]
 debug = true

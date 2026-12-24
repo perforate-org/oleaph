@@ -76,8 +76,9 @@ const MEMORIES_PER_COMPONENT: u32 = 2;
 const TABLES_PER_COMPONENT: u32 = 4;
 
 impl Default for Limits {
-    /// 16 MiB of memory, 64 calls at once.
+    /// 32 MiB of memory, 64 calls at once. An Express app starts with 16 or
+    /// 17 MiB in use, and its engine takes more a megabyte at a time.
     fn default() -> Self {
-        Self::new(16 << 20, NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN))
+        Self::new(32 << 20, NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN))
     }
 }

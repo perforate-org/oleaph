@@ -10,7 +10,7 @@ from struct import Struct
 from typing import override
 
 from ._integer import Width
-from .malformed import Malformed
+from .errors import DecodeError
 
 
 class Kind(Enum):
@@ -120,7 +120,7 @@ class _Bool(Fixed[bool]):
     @override
     def decode(self, data: bytes) -> bool:
         if data > b"\x01":
-            raise Malformed("neither true nor false")
+            raise DecodeError("neither true nor false")
         return data == b"\x01"
 
 
