@@ -1,5 +1,5 @@
-//! The bytes that cross between JavaScript and Rust. `ts/frame.ts` is the
-//! other side of each function here.
+//! The bytes that cross between a language and Rust. `napi/ts/frame.ts` and
+//! `python/oleaph/_frame.py` are the other side of each function here.
 
 use std::io;
 
@@ -24,9 +24,9 @@ const HELD: u8 = 1;
 const FAILED: u8 = 2;
 
 /// What a call is answered: the bytes it asked for, if there are any.
-pub(crate) type Answer = Result<Option<Vec<u8>>, Failure>;
+pub type Answer = Result<Option<Vec<u8>>, Failure>;
 
-/// One write JavaScript asks for.
+/// One write asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Act {
     Put { key: Raw, value: Vec<u8> },
@@ -131,9 +131,12 @@ fn put_held(out: &mut Vec<u8>, held: Option<&[u8]>) -> io::Result<()> {
     put_bytes(out, bytes)
 }
 
-/// Lays out what the call `id` is answered: its number, then the bytes it
-/// asked for, or nothing, or the code and the message of its failure.
-pub(crate) fn put_answer(out: &mut Vec<u8>, id: u32, answer: Answer) {
+/// Lays out what the call `id` is answered.
+///
+/// It is for a language that takes one buffer more cheaply than an object for
+/// each call: the call's number, then the bytes it asked for, or nothing, or
+/// the code and the message of its failure.
+pub fn put_answer(out: &mut Vec<u8>, id: u32, answer: Answer) {
     let start = out.len();
     out.extend(id.to_le_bytes());
     let laid = match answer {
@@ -223,7 +226,7 @@ mod tests {
 
     const HERE: NamespaceId = NamespaceId::DEFAULT;
 
-    /// A write, and the bytes `ts/batch.ts` lays it out as.
+    /// A write, and the bytes `napi/ts/batch.ts` lays it out as.
     type Laid = (Act, Vec<u8>);
 
     /// The bytes of a write: its tag, its key, then `rest`.
@@ -374,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn answers_lie_as_javascript_reads_them() {
+    fn answers_lie_as_the_languages_read_them() {
         let held = [None, Some(Vec::new()), Some(vec![8])];
         let laid = [0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 8];
         assert_eq!(values(&held).unwrap(), laid, "nothing held, and what is");

@@ -1,7 +1,7 @@
 /** What goes wrong between a client and its cluster. */
 
 /**
- * The kinds of failure: `Code` in `src/failure.rs` says what each means,
+ * The kinds of failure: `Code` in `driver/src/failure.rs` says what each means,
  * and lists the same.
  *
  * After `"uncertain"` the write may have applied: read before writing it

@@ -8,11 +8,12 @@
 //! only the chunks no catalog names that are older than its moment, never
 //! removes one a put is holding.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName};
@@ -35,6 +36,8 @@ pub struct Depot {
     /// while a sweep looks at a chunk and removes it, so that neither
     /// comes between the other's look and what it does.
     looking: Mutex<()>,
+    /// The chunks held lately, once someone asked for them.
+    fresh: Mutex<Option<BTreeSet<(NamespaceId, ChunkName)>>>,
 }
 
 impl Depot {
@@ -50,6 +53,7 @@ impl Depot {
             dir,
             writes: AtomicU64::new(0),
             looking: Mutex::new(()),
+            fresh: Mutex::new(None),
         })
     }
 
@@ -61,6 +65,29 @@ impl Depot {
     ///
     /// When it could not write it.
     pub fn hold(&self, namespace: NamespaceId, chunk: &Chunk) -> io::Result<()> {
+        self.keep(namespace, chunk)?;
+        let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(fresh) = fresh.as_mut() {
+            let _new = fresh.insert((namespace, chunk.name()));
+        }
+        drop(fresh);
+        Ok(())
+    }
+
+    /// The chunks held since this was asked last: none the first time, as
+    /// it notes them from then on.
+    pub fn fresh(&self) -> BTreeSet<(NamespaceId, ChunkName)> {
+        let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
+        fresh.replace(BTreeSet::new()).unwrap_or_default()
+    }
+
+    /// Has [`Depot::fresh`] give `chunks` once more.
+    pub fn renew(&self, chunks: BTreeSet<(NamespaceId, ChunkName)>) {
+        let mut fresh = self.fresh.lock().unwrap_or_else(PoisonError::into_inner);
+        fresh.get_or_insert_default().extend(chunks);
+    }
+
+    fn keep(&self, namespace: NamespaceId, chunk: &Chunk) -> io::Result<()> {
         let name = chunk.name();
         let path = self.path(namespace, name);
         {
@@ -136,6 +163,35 @@ impl Depot {
         }
         namespaces.sort_unstable();
         Ok(namespaces)
+    }
+
+    /// The names of the chunks of `namespace` it keeps.
+    ///
+    /// # Errors
+    ///
+    /// When it could not read a directory.
+    pub fn names(&self, namespace: NamespaceId) -> io::Result<Vec<ChunkName>> {
+        let mut names = Vec::new();
+        let firsts = match fs::read_dir(self.dir.join(namespace.get().to_string())) {
+            Ok(firsts) => firsts,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(names),
+            Err(error) => return Err(error),
+        };
+        for first in firsts {
+            let first = first?.path();
+            if !first.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(first)? {
+                let file = file?.file_name();
+                names.extend(
+                    file.to_str()
+                        .and_then(|name| name.parse::<ChunkName>().ok()),
+                );
+            }
+        }
+        names.sort_unstable();
+        Ok(names)
     }
 
     /// Removes the chunks of `namespace` that `marks` does not name and
@@ -249,6 +305,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::time::{Duration, SystemTime};
 
@@ -260,6 +317,29 @@ mod tests {
 
     fn chunk(bytes: &[u8]) -> Chunk {
         Chunk::new(bytes.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_depot_tells_which_chunks_were_held_lately() {
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Depot::open(dir.path()).unwrap();
+        let (notes, mail) = (NamespaceId::new(7), NamespaceId::new(8));
+        let (one, other) = (chunk(b"one"), chunk(b"other"));
+        depot.hold(notes, &one).unwrap();
+        assert_eq!(depot.fresh(), BTreeSet::new(), "from now on");
+        depot.hold(notes, &one).unwrap();
+        depot.hold(mail, &other).unwrap();
+        let fresh = BTreeSet::from([(notes, one.name()), (mail, other.name())]);
+        assert_eq!(depot.fresh(), fresh, "held again counts");
+        assert_eq!(depot.fresh(), BTreeSet::new(), "told once");
+        depot.renew(fresh.clone());
+        assert_eq!(depot.fresh(), fresh);
+        depot.hold(notes, &other).unwrap();
+        fs::write(dir.path().join("7").join("stray"), "").unwrap();
+        let mut names = [one.name(), other.name()];
+        names.sort_unstable();
+        assert_eq!(depot.names(notes).unwrap(), names);
+        assert_eq!(depot.names(NamespaceId::new(9)).unwrap(), []);
     }
 
     #[test]

@@ -28,7 +28,10 @@ async fn main() -> ExitCode {
                 .map(Some)
                 .map_err(|error| error.to_string())
         }
-        Ok(Invocation::Archive(dir)) => oleaph_node::restore::covered(&dir)
+        Ok(Invocation::Archive(place)) => place
+            .open()
+            .map_err(Into::into)
+            .and_then(oleaph_node::restore::covered)
             .map(Some)
             .map_err(|error| error.to_string()),
         Ok(Invocation::Run(settings)) => oleaph_node::run(*settings)

@@ -1,6 +1,6 @@
 /**
  * The bytes that cross to the native side and back: the other side of
- * `src/frame.rs`. One buffer goes over for a call and one comes back,
+ * `driver/src/frame.rs`. One buffer goes over for a call and one comes back,
  * whatever it reads or writes.
  */
 

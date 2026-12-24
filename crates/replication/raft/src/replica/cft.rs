@@ -242,9 +242,35 @@ impl<C: Config> Replica<C> {
     /// hold it, and [`Error::Discarded`] when it lost its lead before it
     /// learned whether it commits.
     pub(crate) async fn replicate(&self, command: Command) -> Result<(Index, Applied)> {
+        self.replicate_after(command, None).await
+    }
+
+    /// Replicates `command` as [`Replicated::propose`] does, which followed
+    /// from something at `seen` on another shard's clock: this shard's then
+    /// shows no sooner a moment, as far as clocks may differ
+    /// ([`Deadline::following`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Replicated::propose`].
+    pub async fn propose_after(
+        &self,
+        command: Command,
+        seen: Option<Deadline>,
+    ) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
+        data(self.replicate_after(command, seen).await?.1)
+    }
+
+    /// As [`Replica::replicate`], after `seen`, as
+    /// [`Replica::propose_after`] says.
+    async fn replicate_after(
+        &self,
+        command: Command,
+        seen: Option<Deadline>,
+    ) -> Result<(Index, Applied)> {
         let effect = Effect::of(&command);
         let touched = Touched::of(command.reach());
-        let order = Order::Command(self.proposal(command)?);
+        let order = Order::Command(self.proposal_after(command, seen)?);
         let ordered = self.order(&order, effect).await?;
         self.waiters.wrote(&touched);
         Ok(ordered)
@@ -297,10 +323,19 @@ impl<C: Config> Replica<C> {
         Ok(index.get())
     }
 
-    /// `command` as a proposal stamped now, counted as a write in its
-    /// load: its encoded bytes, and the keys it reaches.
+    /// `command` as a proposal stamped now, or to follow what led to it if
+    /// it tells, counted as a write in its load: its encoded bytes, and the
+    /// keys it reaches.
     fn proposal(&self, command: Command) -> Result<Proposal> {
-        let proposal = Proposal::new(command, C::now())?;
+        self.proposal_after(command, None)
+    }
+
+    /// As [`Replica::proposal`], also to follow `seen`.
+    fn proposal_after(&self, command: Command, seen: Option<Deadline>) -> Result<Proposal> {
+        let now = C::now();
+        let seen = seen.max(command.follows());
+        let moment = seen.map_or(now, |seen| now.following(seen));
+        let proposal = Proposal::new(command, moment)?;
         if let Body::Command(_, encoded) = proposal.body() {
             self.load.wrote(
                 self.counting.elapsed(),

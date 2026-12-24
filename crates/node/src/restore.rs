@@ -8,15 +8,21 @@
 //! An archive that lacks a shard which existed at the moment is refused: a
 //! part of the keys would be gone without a word.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
+use std::ops::Bound;
 use std::path::Path;
 use std::str::FromStr;
+use std::time::UNIX_EPOCH;
 
+use oleaph_client::{Chunk, ChunkName};
 use oleaph_meta::{Assurance, NamespaceName, Placement, Registry, Unread};
-use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, NodeId, Peer, Verdict};
+use oleaph_objects::{Catalog, Depot, Failed, Found, Marking, Put, Refused, Store, When};
+use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, Held, NodeId, Peer, Verdict};
 use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_storage::{KvState, Sure as _};
 
 /// Why no cluster was founded from a backup or an archive.
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +37,9 @@ pub enum Unrestored {
     /// The records of the old cluster do not decode.
     #[error("the old cluster's meta shard: {0}")]
     Registry(String),
+    /// The records of a namespace's objects do not decode.
+    #[error("the objects of {0}: {1}")]
+    Catalog(NamespaceId, Refused),
     /// A record cannot be encoded.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -64,34 +73,102 @@ pub fn backup(from: &Path, dir: &Path, node: NodeId, peer: Peer) -> Result<(), U
 }
 
 /// Plants every shard of the archive in `from` as it was at `at`, as
-/// [`backup`] plants a backup.
+/// [`backup`] plants a backup, and the chunks of the objects they name: how
+/// many of those the archive lacks.
 ///
 /// # Errors
 ///
 /// When the archive does not give the moment back whole, or it cannot be
 /// planted.
-pub fn rewound(
-    from: &Path,
+pub async fn rewound(
+    from: &Archive,
     at: Moment,
     dir: &Path,
     node: NodeId,
     peer: Peer,
-) -> Result<(), Unrestored> {
+) -> Result<usize, Unrestored> {
     if Backup::is_planted(dir)? {
-        return Ok(());
+        return Ok(0);
     }
-    let backup = Archive::new(from.to_owned()).rewind(at.0)?;
-    Ok(reconciled(backup, node)?.plant(dir, node, peer)?)
+    let backup = reconciled(from.rewind(at.0)?, node)?;
+    // Before the shards that name them: a restore cut short begins again.
+    let lost = bodies(&backup, &Held::of(from.clone()), dir).await?;
+    backup.plant(dir, node, peer)?;
+    Ok(lost)
 }
 
-/// The moments the archive in `dir` gives back, in words, and those its
+/// Puts the chunks of objects that the shards of `backup` name, and `held`
+/// has, where a node in `dir` keeps them: how many `held` lacks.
+async fn bodies(backup: &Backup, held: &Held, dir: &Path) -> Result<usize, Unrestored> {
+    let mut shards = BTreeMap::<NamespaceId, Vec<&KvState>>::new();
+    for state in backup.shards() {
+        let namespace = state.shard().namespace();
+        shards.entry(namespace).or_default().push(state.kv());
+    }
+    let depot = Depot::open(dir.join("chunks"))?;
+    let mut lost = 0_usize;
+    for (namespace, states) in shards {
+        let catalog = Catalog::new(Still(states));
+        let marks = Marking::of(&catalog).mark(UNIX_EPOCH).await;
+        let marks = marks.map_err(|error| Unrestored::Catalog(namespace, error))?;
+        for name in marks.iter() {
+            match held.get(namespace, name.as_bytes())?.and_then(Chunk::new) {
+                Some(chunk) => depot.hold(namespace, &chunk)?,
+                None => lost = lost.saturating_add(1),
+            }
+        }
+    }
+    Ok(lost)
+}
+
+/// The keys of the shards of a namespace, which nothing changes.
+#[derive(Debug)]
+struct Still<'a>(Vec<&'a KvState>);
+
+impl Store for Still<'_> {
+    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
+        let held = self.0.iter().map(|shard| shard.get(key).sure());
+        Ok(held.flatten().next().map(Cow::into_owned))
+    }
+
+    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
+        let mut found = Found::new();
+        for shard in &self.0 {
+            let entries = shard.range(Bound::Included(start), Bound::Excluded(end));
+            found.extend(entries.take(most).map(|entry| {
+                let (key, value) = entry.sure();
+                (key.into_owned(), value.into_owned())
+            }));
+        }
+        found.sort_unstable();
+        found.truncate(most);
+        Ok(found)
+    }
+
+    async fn put(&self, _key: Vec<u8>, _value: Vec<u8>, _when: When) -> Result<Put, Failed> {
+        Err(Failed::new("nothing changes it"))
+    }
+
+    async fn delete(&self, _key: Vec<u8>) -> Result<(), Failed> {
+        Err(Failed::new("nothing changes it"))
+    }
+
+    async fn hold(&self, _key: &[u8], _chunk: &Chunk) -> Result<(), Failed> {
+        Err(Failed::new("nothing changes it"))
+    }
+
+    async fn chunk(&self, _key: &[u8], _name: ChunkName) -> Result<Option<Chunk>, Failed> {
+        Ok(None)
+    }
+}
+
+/// The moments `archive` gives back, in words, and those its
 /// checks found it does not, a line each.
 ///
 /// # Errors
 ///
 /// When it cannot be read.
-pub fn covered(dir: &Path) -> Result<String, Unrestored> {
-    let archive = Archive::new(dir.to_owned());
+pub fn covered(archive: Archive) -> Result<String, Unrestored> {
     let founding = [ShardId::META, ShardId::FIRST].map(|shard| archive.since(shard));
     let [Some(meta), Some(first)] = founding.map(Result::ok).map(Option::flatten) else {
         return Ok("nothing yet".to_owned());
@@ -322,14 +399,15 @@ impl fmt::Display for Moment {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::Path;
 
+    use oleaph_client::Chunk;
     use oleaph_consensus::NodeId;
-    use oleaph_raft::{Backup, Check, Deadline, Verdict};
+    use oleaph_objects::{Store as _, When};
+    use oleaph_raft::{Archive, Backup, Check, Deadline, Verdict};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{Command, KvState, Memory, Sure as _, Version, WriteBatch};
 
-    use super::{Moment, Unrestored, reconciled, registry};
+    use super::{Moment, Still, Unrestored, reconciled, registry};
 
     fn read(text: &str) -> Option<u64> {
         text.parse().ok().map(|Moment(at)| at.millis())
@@ -414,6 +492,24 @@ mod tests {
         [(left, 7), (right, 7)]
     }
 
+    #[tokio::test]
+    async fn the_keys_restored_are_read_and_not_changed() {
+        let [(left, _), (mut right, _)] = halves();
+        let last = WriteBatch::new().put("z", "2");
+        let _applied = right.apply(Version::new(9), Command::Kv(last));
+        let still = Still(vec![right.kv(), left.kv()]);
+        assert_eq!(still.get(b"a").await.unwrap(), Some(b"1".to_vec()));
+        assert_eq!(still.get(b"z").await.unwrap(), Some(b"2".to_vec()));
+        assert_eq!(still.get(b"b").await.unwrap(), None);
+
+        let chunk = Chunk::new(b"body".to_vec()).unwrap();
+        assert_eq!(still.chunk(b"a", chunk.name()).await.unwrap(), None);
+        assert!(still.hold(b"a", &chunk).await.is_err());
+        assert!(still.delete(b"a".to_vec()).await.is_err());
+        let put = still.put(b"b".to_vec(), Vec::new(), When::Always);
+        assert!(put.await.is_err());
+    }
+
     /// The meta shard, which recorded nothing.
     fn meta() -> (ShardState, u64) {
         let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
@@ -455,6 +551,9 @@ mod tests {
             reconciled(Backup::new([right]), NodeId::new(4)),
             Err(Unrestored::Partial(None))
         ));
-        assert_eq!(super::covered(Path::new("nowhere")).unwrap(), "nothing yet");
+        assert_eq!(
+            super::covered(Archive::new("nowhere".into())).unwrap(),
+            "nothing yet"
+        );
     }
 }

@@ -516,7 +516,7 @@ impl<M: Keys> ShardStateOn<M> {
                     && !drafted.is_empty()
                 {
                     drafted.vgps().for_each(touched);
-                    self.adopt(*at, *drafted);
+                    self.adopt(at.version(), *drafted);
                 }
                 outcome
             }

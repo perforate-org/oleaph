@@ -72,7 +72,7 @@ fn an_app_runs_the_version_installed_as_it_applies() {
     assert_eq!(
         apply(&mut state, 3, of_shop()),
         Outcome::Called {
-            at: Version::new(3),
+            at: Stamp::new(Version::new(3), Deadline::new(0)),
             reply: Interpreted::Replied(echoed)
         }
     );
@@ -558,13 +558,17 @@ fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() 
         )
         .unwrap_or_else(|never| match never {})
     };
+    let replied = |version, moment| Outcome::Called {
+        at: Stamp::new(Version::new(version), Deadline::new(moment)),
+        reply: Interpreted::Replied(Vec::new()),
+    };
     let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(100));
     let first = of_shop().delivering(delivery(1));
-    assert_eq!(at(&mut state, 2, 10, first.clone()), called(2, ""));
+    assert_eq!(at(&mut state, 2, 10, first.clone()), replied(2, 10));
     let _new = install(&mut state, 3, version("set n w"));
     assert_eq!(
         at(&mut state, 4, 20, first.clone()),
-        called(2, ""),
+        replied(2, 20),
         "taken before: the first reply, and nothing runs"
     );
     assert_eq!(
@@ -573,12 +577,12 @@ fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() 
     );
     assert_eq!(
         at(&mut state, 5, 30, of_shop().delivering(delivery(2))),
-        called(5, ""),
+        replied(5, 30),
         "another message runs"
     );
     assert_eq!(
         at(&mut state, 6, 101, first.clone()),
-        called(2, ""),
+        replied(2, 101),
         "past its moment, taken before: the first reply still"
     );
     assert_eq!(

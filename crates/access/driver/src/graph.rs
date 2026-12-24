@@ -1,7 +1,7 @@
 //! The graph's half of the bytes that cross: a read, a change and what
 //! either came to lie as they travel between a client and a shard
-//! (`oleaph_graph`), so JavaScript knows one form of each.
-//! `ts/graph/wire.ts` is the other side.
+//! (`oleaph_graph`), so a language knows one form of each.
+//! `napi/ts/graph/wire.ts` and `python/oleaph/_wire.py` are the other side.
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
