@@ -1,10 +1,8 @@
 //! A namespace's graph, read and changed under the names `lara-graph`
 //! gives the same operations on one graph.
 
-use std::collections::BTreeSet;
-
 use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value};
-use oleaph_client::{Direct, Shards, Step};
+use oleaph_client::{Common, Direct, Shards, Step};
 use oleaph_data::NodeId;
 use oleaph_graph::{
     Answer, AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected,
@@ -661,18 +659,15 @@ impl<S: Shards> Snapshot<'_, S> {
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> Result<Vec<NodeId>, Error> {
-        let found = self.neighbors_each(&[a, b], label, direction).await?;
-        let mut sets = found.into_iter().map(BTreeSet::from_iter);
-        let (of_a, of_b): (BTreeSet<_>, BTreeSet<_>) = (
-            sets.next().unwrap_or_default(),
-            sets.next().unwrap_or_default(),
-        );
-        Ok(of_a.intersection(&of_b).copied().collect())
+        let step = Step::new(plain(label), direction);
+        let common = Common::new([vertex(a), vertex(b)], step);
+        Ok(nodes(self.reads.common(common).await??))
     }
 
     /// The nodes that `steps` lead to from `starts`, hop by hop, each
-    /// once, in ascending order. Each hop asks every shard that holds
-    /// some of the nodes reached at once.
+    /// once, in ascending order. A shard that holds every node reached
+    /// takes the hops from there on itself; otherwise each hop asks every
+    /// shard that holds some of them at once.
     ///
     /// # Errors
     ///
