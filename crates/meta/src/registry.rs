@@ -854,20 +854,24 @@ mod tests {
             Err(Unread::Record(DecodeError::Invalid)),
             "a namespace there is not"
         );
-        let mut twice = wire(&[("ledger", 3)]);
-        // Everything after the namespaces: the mixes, and nothing else.
-        let at = twice.len().saturating_sub(48);
-        twice.truncate(at);
-        twice.extend_from_slice(&2_u32.to_le_bytes());
-        for _ in 0..2 {
-            mix.encode(&mut twice);
+        let mixed_wire = |pairs: &[Mix]| {
+            let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
+            let at = listed.len().saturating_sub(52);
+            listed.truncate(at);
+            listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
+            for pair in pairs {
+                pair.encode(&mut listed);
+            }
+            listed.extend_from_slice(&[0; 48]);
+            let mut rest = Reader::new(&listed);
+            let decoded = Registry::decode(&mut rest)?;
+            rest.finish().map(|()| decoded)
+        };
+        let later = Mix::new(NamespaceId::new(4), NamespaceId::DEFAULT).unwrap();
+        assert!(mixed_wire(&[mix, later]).is_ok(), "in order");
+        for (pairs, why) in [([later, mix], "out of order"), ([mix, mix], "twice")] {
+            assert_eq!(mixed_wire(&pairs), Err(DecodeError::Invalid), "{why}");
         }
-        twice.extend_from_slice(&[0; 44]);
-        assert_eq!(
-            Registry::decode(&mut Reader::new(&twice)),
-            Err(DecodeError::Invalid),
-            "a pair twice"
-        );
     }
 
     #[test]

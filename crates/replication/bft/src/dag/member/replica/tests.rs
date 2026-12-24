@@ -767,6 +767,20 @@ fn a_timer_that_runs_for_a_round_runs_on_while_the_replica_waits_for_it() {
 }
 
 #[test]
+fn whoever_waits_for_the_ledger_to_move_hears_once_it_did_and_not_before() {
+    let cluster = Cluster::new();
+    let mut moved = Box::pin(cluster.replica(1).moves());
+    let mut heard = || {
+        let mut context = Context::from_waker(noop_waker_ref());
+        moved.as_mut().poll(&mut context)
+    };
+    cluster.replica(1).inner.lock().tell_moves();
+    assert!(heard().is_pending(), "nothing moved");
+    cluster.run(1, put(1, "a", b"1"));
+    assert!(matches!(heard(), Poll::Ready(Ok(()))));
+}
+
+#[test]
 fn a_replica_that_cannot_write_down_what_it_did_stops() {
     let cluster = Cluster::new();
     cluster.run(1, put(1, "a", b"1"));

@@ -72,6 +72,7 @@ fn a_new_log_starts_after_the_given_position() {
     assert_eq!(wal.next_lsn(), Lsn::new(1), "first record is 1");
     let range = wal.append_batch([b"a", b"b"]).unwrap().unwrap();
     assert_eq!((range.first().get(), range.last().get()), (1, 2), "batch");
+    assert_eq!(wal.syncs().count(), 1, "one sync, timed");
     assert_eq!(
         wal.append_batch(Vec::<Vec<u8>>::new()).unwrap(),
         None,

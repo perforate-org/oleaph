@@ -1039,7 +1039,10 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
         match handle.change(voters, BTreeSet::new()).settle() {
             Some(Outcome::Committed(_)) => break (leader, handle),
             Some(
-                Outcome::Lost | Outcome::Refused(_) | Outcome::Declined(ChangeError::Unsettled),
+                Outcome::Lost
+                | Outcome::Unknown
+                | Outcome::Refused(_)
+                | Outcome::Declined(ChangeError::Unsettled),
             ) => assert!(attempts.next().is_some(), "the joint entry commits"),
             other => panic!("the joint entry commits, not {other:?}"),
         }
@@ -1099,6 +1102,35 @@ fn proposals_of_a_replica_left_out_end_unknown() {
         "its outcome is unknown"
     );
     assert!(driver.waiting.is_empty(), "and it waits no more");
+}
+
+#[test]
+fn a_change_ends_unknown_once_who_proposed_it_follows_and_is_to_leave() {
+    let both = Members::new([1, 2].map(node).into(), BTreeSet::new());
+    let to = |stays: u64| both.towards([node(stays)].into(), BTreeSet::new());
+    for (stays, told) in [(2, Some(Outcome::Unknown)), (1, None)] {
+        // n1 led a change to n2 or to itself alone, and starts again as a
+        // follower. n2 may lead by now, and have left the change.
+        let changes = [both.clone(), to(stays)];
+        let entries = changes.map(|members| Entry::new(Term::ZERO, Payload::Change(members)));
+        let mut driver = bare(Core::recover(
+            Config::new(node(1), Patience::new(1000, 2000), 5, 1),
+            crate::core::Hard::default(),
+            crate::log::Base::default(),
+            entries.to_vec(),
+        ));
+        let (answer, ticket) = channel(&asleep());
+        let _earlier = driver.waiting.insert(Index::new(2), (Term::ZERO, answer));
+        driver.step(Event::Tick(Time::from_millis(1))).unwrap();
+        assert_eq!(ticket.try_take(), told, "n{stays} stays");
+    }
+}
+
+#[test]
+fn a_driver_applies_through_the_commit_and_no_further() {
+    let mut driver = bare_driver();
+    driver.apply(Index::new(1));
+    assert_eq!(driver.applied, Index::new(1));
 }
 
 #[test]

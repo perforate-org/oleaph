@@ -633,7 +633,6 @@ impl<C: Config> Replica<C> {
                 last_log: None,
                 applied: None,
                 snapshot: None,
-                purged: None,
             };
         };
         let role = match core.standing() {
@@ -650,7 +649,6 @@ impl<C: Config> Replica<C> {
             last_log: Some(core.last().index().get()),
             applied: Some(core.applied().get()),
             snapshot: snapshotted,
-            purged: snapshotted,
         }
     }
 

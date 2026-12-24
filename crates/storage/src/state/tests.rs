@@ -1116,13 +1116,15 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
     let part = Part::new(NamespaceId::DEFAULT, writes_c);
     let primary = Primary::new(NamespaceId::DEFAULT, "c");
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(100), part).unwrap();
+    assert!(state.is_new(&prepare), "not seen yet");
     assert_eq!(
         state
-            .apply(Version::new(3), Command::Prepare(prepare))
+            .apply(Version::new(3), Command::Prepare(prepare.clone()))
             .sure(),
         Outcome::Prepared(Stamp::new(Version::new(3), Deadline::new(0))),
         "prepared"
     );
+    assert!(!state.is_new(&prepare), "held");
     for (version, script) in [
         (4, Script::new().get("c")),
         (5, Script::new().append("c", "!").add("c", 1)),
