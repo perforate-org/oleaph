@@ -26,7 +26,8 @@ use super::swept::{Entries, Sweeping};
 use super::{Direct, answer_to, misrouted};
 use crate::across::partition_start;
 use crate::remote::{AsOf, Call, Common, Look, MOST_LATEST, Reached, Reply, Sight, Walk};
-use crate::shards::{Error, Pauses, Shards, pauses};
+use crate::shards::pauses::{Pauses, pauses};
+use crate::shards::{Error, Shards};
 
 /// The graph of a namespace as of one moment, whichever shards hold it.
 #[derive(Debug)]
@@ -226,10 +227,11 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ) -> Result<Result<Vec<GlobalVertexId>, Refusal>, Error> {
         let mut pauses = pauses();
         loop {
-            let [shard, beside] = common.of().map(|vertex| self.partition(vertex.vgp()));
+            let reads = common.reads();
+            let [shard, beside] = reads.map(|read| self.partition(read.read().vgp()));
             let shard = shard?;
             if shard != beside? {
-                let found = self.read(&common.reads()).await?;
+                let found = self.read(&reads).await?;
                 let found: Result<Vec<_>, _> = found.into_iter().collect();
                 return match found.map(<[_; 2]>::try_from) {
                     Ok(Ok([one, other])) => Ok(Ok(Common::among(one, other))),
@@ -467,11 +469,14 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         });
         let held = held.collect::<Result<_, _>>()?;
         sweeping.note(swept.into_iter()).ok_or_else(unfit)?;
-        while !sweeping.is_done() {
-            let more = self.look(sweeping.looks()).await?;
+        loop {
+            let more = sweeping.looks();
+            if more.is_empty() {
+                return Ok(sweeping.finish(held));
+            }
+            let more = self.look(more).await?;
             sweeping.note(more.into_iter()).ok_or_else(unfit)?;
         }
-        Ok(sweeping.finish(held))
     }
 
     /// What each of `looks` finds, in their order.
@@ -558,7 +563,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             Look::Vertex(read) => self.partition(read.vgp()),
             Look::Vertices(roster) => self.partition(*roster.partitions().start()),
             Look::Value(key) | Look::Start(key) => self.direct.locate(self.namespace, key),
-            Look::Sweep(sweep) => self.direct.locate(self.namespace, sweep.start()),
+            Look::Sweep(window) => self.direct.locate(self.namespace, window.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) => Err(unfit()),
         }
     }

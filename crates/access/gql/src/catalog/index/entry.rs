@@ -582,6 +582,19 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_has_all_of_a_text_of_253_bytes_and_as_much_of_any_longer_one() {
+        let (indexes, _) = indexed(Sharing::Many);
+        let lengths = [252, 253, 254, 4000].map(|length| {
+            let text = Value::Text("x".repeat(length));
+            entry(&indexes, vertex(1), &text).0.len()
+        });
+        let [short, whole, cut, longer] = lengths;
+        assert_eq!(whole, short + 1);
+        assert_eq!(cut, whole + 32, "a hash is added");
+        assert_eq!(longer, cut);
+    }
+
+    #[test]
     fn long_texts_are_told_apart_only_where_they_differ_early() {
         let (indexes, id) = indexed(Sharing::Many);
         let is_in = |op, than: &str, kept: &str| {
@@ -710,10 +723,11 @@ mod tests {
             let of = (Carriers::EdgesAt(end, label), PROPERTY);
             let (indexes, id) = Indexes::default().with(&name, of, Sharing::Many).unwrap();
             let index = indexes.get(id).unwrap();
+            let building = indexes.building(id).unwrap().unwrap();
             let entry = |between, number, has: Option<i64>| {
                 let kept = has.map(|has| record(&Value::Int64(has)));
                 let kept = kept.unwrap_or_default();
-                let place = indexes.place(id, Seen::Edge(label, &kept)).unwrap();
+                let place = building.place(Seen::Edge(label, &kept)).unwrap();
                 let place = place.unwrap();
                 assert_eq!(place.sharing(), Sharing::Many);
                 let edge = edge(between, number);

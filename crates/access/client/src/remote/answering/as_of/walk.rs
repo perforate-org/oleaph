@@ -15,10 +15,11 @@ pub(super) fn common<M: Keys>(
     part: &Part<'_, M>,
     common: &Common,
 ) -> Result<Reached, Blind<M::Error>> {
-    if !part.holds_each(&common.of()) {
+    let reads = common.reads();
+    if !reads.iter().all(|read| part.holds(read.read().vgp())) {
         return Err(Blind::Elsewhere);
     }
-    let [one, other] = common.reads().map(|read| neighbors(part, read));
+    let [one, other] = reads.map(|read| neighbors(part, read));
     Ok(match (one?, other?) {
         (Ok(one), Ok(other)) => Ok(Common::among(one, other)),
         (Err(refusal), _) | (_, Err(refusal)) => Err(refusal),

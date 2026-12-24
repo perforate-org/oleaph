@@ -1,61 +1,80 @@
-/**
- * A namespace's graph, read and changed under the names `oleaph-sdk` and
- * `lara-graph` give the same operations.
- */
+/** A namespace's graph, read and changed by the names queries use. */
 
-import type { NodeId } from "@oleaph/data";
+import type { Edge, EdgeOptions, NewNode, Node, NodeId, QueryParameter, QueryResult } from "@oleaph/data";
+import { type Ask, asks } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
 import type { Calls } from "./calls.ts";
 import { returned } from "./error.ts";
-import { type Reader, Writer } from "./frame.ts";
-import { type AnyEdgeLabel, type EdgeLabel, NodeLabel, type Property, type Step } from "./graph/label.ts";
-import {
-  carried,
-  neighborsFound,
-  propertyFound,
-  putAlong,
-  putProperty,
-  Reads,
-} from "./graph/reads.ts";
-import {
-  Change,
-  counted,
-  did,
-  Did,
-  type Direction,
-  expect,
-  maybe,
-  putStep,
-  putType,
-  putValue,
-} from "./graph/wire.ts";
 
-/** The kinds of label a name may be of, as `driver/src/query.rs` reads them. */
-const Labels = { nodes: 0, edges: 1 } as const;
+/** Values by the names of properties. */
+type Properties = Readonly<Record<string, QueryParameter>>;
 
-/** What a node added starts with. */
-export type NodeStart = {
-  /** Its labels, in any order, repeats counted once. */
-  labels?: readonly NodeLabel[];
+/** What can be read of a graph, as it is now and as it was alike. */
+export abstract class GraphReads {
+  /** @internal */
+  protected abstract ask<T>(ask: Ask<T>): Promise<T>;
+
+  /** The node `id`, or `undefined` if there is none. */
+  async getNode(id: NodeId): Promise<Node | undefined> {
+    const [node] = await this.getNodes([id]);
+    return node;
+  }
+
+  /** The nodes `ids`, in their order: `undefined` for each that is not there. */
+  getNodes(ids: readonly NodeId[]): Promise<Array<Node | undefined>> {
+    return this.ask(asks.getNodes(ids));
+  }
+
+  /** Whether there is an edge of `label` from `from` to `to`. */
+  hasEdge(from: NodeId, to: NodeId, label: string): Promise<boolean> {
+    return this.ask(asks.hasEdge(from, to, label));
+  }
+
   /**
-   * The nodes its edges will lead to or from. No edge is added: the node
-   * goes on the shard that holds the most of them, where edges between them
-   * are the cheapest, since an edge between two shards takes a transaction.
+   * The nodes at the other end of `id`'s edges, once for each edge, in no set
+   * order: of all that leave it, or of those that `options` say.
+   *
+   * ```ts
+   * await graph.neighbors(alice, { label: "FOLLOWS" }); // whom she follows
+   * await graph.neighbors(alice, { label: "FOLLOWS", direction: "in" }); // who follow her
+   * ```
    */
-  near?: readonly NodeId[];
-};
+  neighbors(id: NodeId, options: EdgeOptions = {}): Promise<NodeId[]> {
+    return this.ask(asks.neighbors(id, options));
+  }
+
+  /** The edges {@link GraphReads.neighbors} takes, with their properties. */
+  edges(id: NodeId, options: EdgeOptions = {}): Promise<Edge[]> {
+    return this.ask(asks.edges(id, options));
+  }
+
+  /** How many edges {@link GraphReads.neighbors} takes. */
+  degree(id: NodeId, options: EdgeOptions = {}): Promise<number> {
+    return this.ask(asks.degree(id, options));
+  }
+
+  /**
+   * The nodes that `steps`, one after another, lead to from `starts`, each
+   * once, in no set order. The shards pass the walk on among themselves, and
+   * only where it ends crosses to JavaScript.
+   */
+  traverse(starts: readonly NodeId[], steps: readonly EdgeOptions[]): Promise<NodeId[]> {
+    return this.ask(asks.traverse(starts, steps));
+  }
+}
 
 /**
- * The graph of a namespace: nodes and labeled, directed edges between them,
- * on however many shards.
+ * The graph of a namespace: nodes with labels and properties, and directed
+ * edges between them, each with a label and properties, on however many
+ * shards.
  *
- * Each method asks the shards that hold the nodes, in one round trip unless
- * it says otherwise. One that reads a node reads it as its shard applied it
- * last; {@link Graph.snapshot} reads many as of one moment. A node that is
- * not there fails the call as `"node-not-found"`.
+ * It is the graph that {@link Namespace.gql} queries, by the same names, and
+ * each method is one small query: it sees the graph as of one moment, and
+ * makes all of its change or none. Reads find nothing at a node that is not
+ * there, and changes to it fail as `"node-not-found"`.
  */
-export class Graph extends Reads {
+export class Graph extends GraphReads {
   readonly #native: native.Namespace;
   readonly #calls: Calls;
 
@@ -66,105 +85,57 @@ export class Graph extends Reads {
     this.#calls = calls;
   }
 
-  protected override find(asked: Writer): Promise<Reader> {
-    return this.#calls.read((id) => this.#native.readGraph(id, asked.frame));
-  }
-
-  /** What the one change `asked` lays out did. */
-  #change(asked: Writer): Promise<Reader> {
-    return this.#calls.read((id) => this.#native.changeGraph(id, asked.frame));
-  }
-
-  /** Adds a node. */
-  async addNode({ labels = [], near = [] }: NodeStart = {}): Promise<NodeId> {
-    const { frame } = counted(labels, (out, label) => out.short(label.id), near);
-    const added = await this.#calls.read((id) => this.#native.addNode(id, frame));
-    return expect(added, Did.added).node();
+  /** @internal */
+  protected override async ask<T>({ frame, read }: Ask<T>): Promise<T> {
+    return read(await this.#calls.read((id) => this.#native.query(id, frame)));
   }
 
   /**
-   * Removes `node` with its labels, its properties and every edge at it.
+   * Adds a node:
    *
-   * It goes at once, wherever its edges lead: one round trip when one shard
-   * holds all of their nodes, one transaction across the shards otherwise.
-   * Only a node of more than 16,384 edges loses some first, in transactions
-   * of their own: if this fails part way the rest stay, for another call to
-   * remove. A node once removed never comes back, nor does its id. What a
-   * `Map` keeps under it is not the graph's, and stays.
+   * ```ts
+   * const alice = await graph.addNode({ labels: ["Person"], properties: { name: "Alice" } });
+   * ```
    */
-  async removeNode(node: NodeId): Promise<void> {
-    expect(await this.#change(new Writer().byte(Change.removeNode).node(node)), Did.removed);
+  addNode(node: NewNode = {}): Promise<NodeId> {
+    return this.ask(asks.addNode(node));
   }
 
   /**
-   * Adds an edge from `a` to `b`, alongside any there is already: one round
-   * trip when one shard holds both, one transaction across the two
-   * otherwise.
+   * Removes the node `id` and every edge at it, returning whether there was
+   * one. Its id is never used again. What a map keeps under it is not the
+   * graph's, and stays.
    */
-  async addEdge(a: NodeId, b: NodeId, label: EdgeLabel): Promise<void> {
-    expect(await this.#change(putEdge("addEdge", a, b, label)), Did.linked);
+  removeNode(id: NodeId): Promise<boolean> {
+    return this.ask(asks.removeNode(id));
   }
 
   /**
-   * Adds an edge from `a` to `b` that carries `value`, as
-   * {@link Graph.addEdge} adds one that carries none.
-   *
-   * The edges of a label all carry values of one type, or all none: fails as
-   * `"type-mismatch"` when there are others.
+   * Gives the node `id` each of `properties`, in place of any value it had:
+   * `null` takes the property away. Its other properties stay.
    */
-  async addEdgeWithValue<V>(a: NodeId, b: NodeId, label: EdgeLabel<V>, value: V): Promise<void> {
-    const edge = putEdge("addEdgeWithValue", a, b, label);
-    const asked = putValue(edge, carried(label), value, "edge");
-    expect(await this.#change(asked), Did.linked);
+  setProperties(id: NodeId, properties: Properties): Promise<void> {
+    return this.ask(asks.setProperties(id, properties));
   }
 
-  /**
-   * Removes one edge from `a` to `b`, returning whether there was one, as
-   * {@link Graph.addEdge} adds one. Of several, it removes one that carries
-   * the least value, by its bytes.
-   */
-  async removeEdge(a: NodeId, b: NodeId, label: AnyEdgeLabel): Promise<boolean> {
-    return did(await this.#change(putEdge("removeEdge", a, b, label)), Did.unlinked);
+  /** Gives the node `id` those of `labels` that it does not have. */
+  addLabels(id: NodeId, labels: readonly string[]): Promise<void> {
+    return this.ask(asks.addLabels(id, labels));
   }
 
-  /**
-   * Gives `node` `value` under `property`, in place of any it had. The
-   * values of a property are all of one type: fails as `"type-mismatch"` when
-   * there are others.
-   */
-  async setProperty<V>(node: NodeId, property: Property<V>, value: V): Promise<void> {
-    const at = putOwn("setProperty", node, property);
-    expect(await this.#change(putValue(at, property.value, value, "node")), Did.valued);
+  /** Takes those of `labels` that the node `id` has away from it. */
+  removeLabels(id: NodeId, labels: readonly string[]): Promise<void> {
+    return this.ask(asks.removeLabels(id, labels));
   }
 
-  /** Takes away what `node` has under `property`, returning what it was. */
-  async removeProperty<V>(node: NodeId, property: Property<V>): Promise<V | undefined> {
-    const at = putOwn("removeProperty", node, property);
-    const was = expect(await this.#change(putType(at, property.value)), Did.valued);
-    return maybe(was, property.value, "node");
+  /** Adds an edge from `from` to `to`, beside any there are already. */
+  addEdge(from: NodeId, to: NodeId, label: string, properties: Properties = {}): Promise<void> {
+    return this.ask(asks.addEdge(from, to, label, properties));
   }
 
-  /** Gives `node` `label`, returning whether it is new to it. */
-  async addNodeLabel(node: NodeId, label: NodeLabel): Promise<boolean> {
-    return did(await this.#change(putOwn("addNodeLabel", node, label)), Did.labeled);
-  }
-
-  /** Takes `label` away from `node`, returning whether it had it. */
-  async removeNodeLabel(node: NodeId, label: NodeLabel): Promise<boolean> {
-    return did(await this.#change(putOwn("removeNodeLabel", node, label)), Did.unlabeled);
-  }
-
-  /**
-   * Calls `label` what queries (`Namespace.gql`) are to know it by: one
-   * round trip when it is called so already, two otherwise. A name is for
-   * good: fails as `"already-exists"` when the label has another, or another label
-   * has the name. A label below 32,768 may have one; the others are for
-   * the names that queries themselves add.
-   */
-  async nameLabel(label: NodeLabel | EdgeLabel<unknown>, name: string): Promise<void> {
-    const kind = label instanceof NodeLabel ? Labels.nodes : Labels.edges;
-    const { frame } = new Writer().byte(kind).short(label.id).text(name);
-    await this.#calls.answer((id) => this.#native.nameLabel(id, frame));
+  /** Removes every edge of `label` from `from` to `to`, returning how many there were. */
+  removeEdges(from: NodeId, to: NodeId, label: string): Promise<number> {
+    return this.ask(asks.removeEdges(from, to, label));
   }
 
   /**
@@ -184,12 +155,12 @@ export class Graph extends Reads {
 /**
  * A namespace's graph as of one moment, whichever shards hold it.
  *
- * Its reads agree with each other: an edge added or removed meanwhile is
- * seen by all of them or by none. A shard remembers its graph a while back
- * only, so take one, read, and drop it: later reads fail as `"snapshot-expired"`,
- * and a new snapshot may do.
+ * Its reads agree with each other: a change made meanwhile is seen by all of
+ * them or by none. A shard remembers its graph a while back only, so take
+ * one, read, and drop it: later reads fail as `"snapshot-expired"`, and a new
+ * snapshot may do.
  */
-export class Snapshot extends Reads {
+export class Snapshot extends GraphReads {
   readonly #native: native.Snapshot;
   readonly #calls: Calls;
 
@@ -200,82 +171,21 @@ export class Snapshot extends Reads {
     this.#calls = calls;
   }
 
-  protected override find(asked: Writer): Promise<Reader> {
-    return this.#calls.read((id) => this.#native.read(id, asked.frame));
+  /** @internal */
+  protected override async ask<T>({ frame, read }: Ask<T>): Promise<T> {
+    return read(await this.#calls.read((id) => this.#native.query(id, frame)));
   }
 
   /**
-   * What `neighborsDirected` finds of each of `nodes`, in their order: every
-   * shard that holds some is asked at once.
+   * What the graph as it was answers `query`, as {@link Namespace.gql} does. One
+   * that changes the graph fails as `"invalid-argument"`.
    */
-  async neighborsEach(
-    nodes: readonly NodeId[],
-    label: AnyEdgeLabel,
-    direction: Direction,
-  ): Promise<NodeId[][]> {
-    const asked = nodes.reduce(
-      (out, node) => putAlong(out, "neighbors", node, label, direction),
-      new Writer(),
-    );
-    const found = await this.find(asked);
-    return nodes.map(() => neighborsFound(found));
+  gql(query: string, parameters: Properties = {}): Promise<QueryResult> {
+    return this.ask(asks.gql(query, parameters));
   }
 
-  /**
-   * What `property` finds of each of `nodes`, in their order: every shard
-   * that holds some is asked at once.
-   */
-  async propertyEach<V>(
-    nodes: readonly NodeId[],
-    property: Property<V>,
-  ): Promise<Array<V | undefined>> {
-    const asked = nodes.reduce((out, node) => putProperty(out, node, property), new Writer());
-    const found = await this.find(asked);
-    return nodes.map(() => propertyFound(found, property));
+  /** The same in SQL, as {@link Namespace.sql} has it. */
+  sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
+    return this.ask(asks.sql(query, parameters));
   }
-
-  /**
-   * The nodes that both `a` and `b` have edges of `label` to in `direction`,
-   * each once, in ascending order.
-   */
-  async commonNeighbors(
-    a: NodeId,
-    b: NodeId,
-    label: AnyEdgeLabel,
-    direction: Direction,
-  ): Promise<NodeId[]> {
-    const [ofA, ofB] = await this.neighborsEach([a, b], label, direction);
-    const those = new Set(ofB);
-    return [...new Set(ofA)].filter((node) => those.has(node)).sort((one, two) => one - two);
-  }
-
-  /**
-   * The nodes that `steps` lead to from `starts`, hop by hop, each once, in
-   * ascending order. Each hop asks every shard that holds some of the nodes
-   * reached at once, and only the last crosses to JavaScript.
-   */
-  async follow(starts: readonly NodeId[], steps: readonly Step[]): Promise<NodeId[]> {
-    const hop = (out: Writer, step: Step) => putStep(out, step.label.id, step.direction);
-    const { frame } = counted(steps, hop, starts);
-    return neighborsFound(await this.#calls.read((id) => this.#native.follow(id, frame)));
-  }
-}
-
-/** Lays out a change to the edges of `label` from `a` to `b`. */
-function putEdge(
-  change: "addEdge" | "addEdgeWithValue" | "removeEdge",
-  a: NodeId,
-  b: NodeId,
-  label: AnyEdgeLabel,
-): Writer {
-  return new Writer().byte(Change[change]).node(a).short(label.id).node(b);
-}
-
-/** Lays out a change to what `node` has of its own, a label or a property. */
-function putOwn(
-  change: "setProperty" | "removeProperty" | "addNodeLabel" | "removeNodeLabel",
-  node: NodeId,
-  { id }: { readonly id: number },
-): Writer {
-  return new Writer().byte(Change[change]).node(node).short(id);
 }

@@ -7,9 +7,26 @@ use std::collections::BTreeSet;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 
-use crate::agree::Tally;
+use super::agree::Tally;
 use crate::remote::{Call, Reply};
 use crate::signed::settled;
+
+/// How many members more than the first a write that did not settle has
+/// been handed to once the client hands it on in the `round`-th round of
+/// asking after it, if it does then: in rounds 2, 4, 8 and so on.
+///
+/// The first is some two seconds in, as a member that stands still for a
+/// while leaves the blocks it made too old to commit, and the writes in
+/// them settle only by way of another. Each after waits twice as long as
+/// the one before: members slow for their load are not helped by more of
+/// it.
+pub(super) fn handed_on(round: u128) -> Option<usize> {
+    round
+        .is_power_of_two()
+        .then(|| round.ilog2())
+        .filter(|more| *more > 0)
+        .and_then(|more| usize::try_from(more).ok())
+}
 
 /// A write a client hands in: the shard it goes to, the call that hands
 /// it in, the call that asks what became of each of its ingresses, and

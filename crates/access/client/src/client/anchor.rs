@@ -9,28 +9,71 @@
 //! the committee before it, so a member can withhold successions but not
 //! forge one. What a region meta says of the shard, no committee signed:
 //! the client takes neither members, keys nor addresses from it.
+//!
+//! The members may withhold that their epoch ended, and the keys of a
+//! committee that ended come into other hands with time. So a client
+//! takes the word of `f + 1` members for the shard's state only while a
+//! quorum of them said lately that they sit in the epoch still
+//! ([`CHECKED_FOR`]): none of the honest says so once the epoch ended
+//! (`specs/tenure/tenure.qnt`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
 
-use oleaph_bft::{Succession, Vouchers};
+use futures_util::StreamExt as _;
+use futures_util::lock::Mutex as Turns;
+use futures_util::stream::FuturesUnordered;
+use oleaph_bft::{Onward, Presence, Succession, Time, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::global::Standing;
 use oleaph_shard::ShardId;
+use parking_lot::Mutex;
 
-use crate::proved;
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Request};
+use crate::proved::FRESHNESS;
+use crate::remote::{Call, Reply, Request};
+use crate::signed::STATUS_PAUSE;
+
+/// How long a client takes the word of `f + 1` members of a committee for
+/// the shard's state, once a quorum said that it sits still. What is
+/// assumed of a thief is that it does not come by the keys of `f + 1`
+/// members within as long of their leaving the epoch.
+const CHECKED_FOR: Duration = Duration::from_secs(600);
 
 /// Where a shard stands, as far as a client followed its epochs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Anchor {
     shard: ShardId,
     standing: Standing,
+    /// When a quorum of the committee last said that it sits in the epoch.
+    checked: Option<Time>,
 }
 
 impl Anchor {
-    /// `shard`, which stands as `standing` says.
+    /// `shard`, which stands as `standing` says, as far as anyone told.
     pub(super) const fn new(shard: ShardId, standing: Standing) -> Self {
-        Self { shard, standing }
+        Self {
+            shard,
+            standing,
+            checked: None,
+        }
+    }
+
+    /// The same, if a quorum of its committee said that it sits in the
+    /// epoch no longer than [`CHECKED_FOR`] before `now`.
+    pub(super) fn checked(self, now: Time) -> Option<Self> {
+        let until = self.checked?.after(CHECKED_FOR);
+        (until >= now).then_some(self)
+    }
+
+    /// This, or, where `known` is of the same epoch of the same shard, with
+    /// what a quorum said of that the later.
+    pub(super) fn knowing(mut self, known: &Self) -> Self {
+        if self.vouchers() == known.vouchers() {
+            self.checked = self.checked.max(known.checked);
+        }
+        self
     }
 
     /// The shard.
@@ -63,10 +106,10 @@ impl Anchor {
         self.standing.epoch() > other.standing.epoch()
     }
 
-    /// How many members of the committee are enough that one of them is
-    /// honest: `f + 1`.
+    /// How many members of the committee it takes to say that it sits
+    /// still: a quorum, as that many end its epoch.
     const fn enough(&self) -> usize {
-        self.vouchers().committee().tolerance().one_honest()
+        self.vouchers().committee().quorum()
     }
 
     /// The first member of the committee that `asked` does not hold.
@@ -85,47 +128,101 @@ impl Anchor {
     }
 
     /// The same, after `successions`, if each follows from the committee
-    /// before it; and whether there may be more after them.
-    fn after(&self, successions: &[Succession]) -> Option<(Self, bool)> {
+    /// before it.
+    fn after(&self, successions: &[Succession]) -> Option<Self> {
         let (epoch, vouchers) =
             Succession::chain(self.vouchers(), self.standing.epoch(), successions).ok()?;
-        let peers = successions.last().map_or_else(
-            || self.standing.peers().clone(),
-            |last| last.peers().collect(),
-        );
-        let followed = Self::new(self.shard, Standing::new(epoch, vouchers, peers));
-        Some((followed, successions.len() >= MAX_SUCCESSIONS))
+        let Some(last) = successions.last() else {
+            return Some(self.clone());
+        };
+        let standing = Standing::new(epoch, vouchers, last.peers().collect());
+        Some(Self::new(self.shard, standing))
+    }
+
+    /// Whether `member` of its committee said by `word`, lately at `now`,
+    /// that it sits in the epoch.
+    fn seats(&self, member: NodeId, word: &Presence, now: Time) -> bool {
+        word.is_within(FRESHNESS, now) && word.verify(member, self.vouchers()).is_ok()
     }
 }
 
-/// Following a shard through the successions its members give: from one
-/// member after another, each new committee's once the one before handed
-/// on, until more than `f` members of the newest committee told of
-/// nothing newer, so that one of them is honest. A member that does not
+/// Following a shard through the successions its members give, each new
+/// committee's once the one before handed on, until a quorum of the newest
+/// committee said that it sits in its epoch. A member that does not
 /// answer, or whose successions do not follow, is passed over.
 #[derive(Debug)]
 pub(super) struct Following {
     anchor: Anchor,
+    /// When it began: what a member says of its epoch counts from then on
+    /// only.
+    now: Time,
     /// The members asked since the last new epoch.
     asked: BTreeSet<NodeId>,
-    /// How many of them told of nothing newer.
-    told: usize,
+    /// Those of them that said they sit in it.
+    seated: BTreeSet<NodeId>,
+}
+
+/// Where an answer led a [`Following`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Led {
+    /// Nowhere new: the answers to come count.
+    Nowhere,
+    /// To a later epoch: the answers to come are about one that ended.
+    On,
 }
 
 impl Following {
-    /// Following on from `anchor`.
-    pub(super) const fn from(anchor: Anchor) -> Self {
+    /// Following on from `anchor` at `now`.
+    pub(super) const fn from(anchor: Anchor, now: Time) -> Self {
         Self {
             anchor,
+            now,
             asked: BTreeSet::new(),
-            told: 0,
+            seated: BTreeSet::new(),
         }
     }
 
-    /// The member to ask next, where it listens, and what to ask it; or
-    /// none once enough told of nothing newer, or every member was asked.
-    pub(super) fn next(&mut self) -> Option<(NodeId, Peer, Request)> {
-        if self.told >= self.anchor.enough() {
+    /// Follows on until a quorum of the newest committee said that it sits
+    /// in its epoch, or no member is left to ask: `ask` asks a member, and
+    /// `time` tells how long to wait for one. Where it led.
+    pub(super) async fn through<T: super::Time, A>(
+        mut self,
+        time: &T,
+        ask: impl Fn((NodeId, Peer, Request)) -> A,
+    ) -> Anchor
+    where
+        A: Future<Output = (NodeId, Option<Reply>)> + Send,
+    {
+        let mut asked = FuturesUnordered::new();
+        // Those asked that may answer soon: one that went away would keep
+        // the caller waiting, so others are asked beside it.
+        let mut awaited: usize = 0;
+        while !self.is_settled() {
+            while let Some(member) = self.next(awaited) {
+                asked.push(ask(member));
+                awaited = awaited.saturating_add(1);
+            }
+            let Some(heard) = time.within(STATUS_PAUSE, asked.next()).await else {
+                awaited = 0;
+                continue;
+            };
+            let Some((id, reply)) = heard else {
+                break;
+            };
+            awaited = awaited.saturating_sub(1);
+            if self.take(id, reply) == Led::On {
+                asked = FuturesUnordered::new();
+                awaited = 0;
+            }
+        }
+        self.into_anchor()
+    }
+
+    /// The member to ask next, where it listens, and what to ask it, while
+    /// `waiting` were asked and may answer soon; or none if they are
+    /// enough once they answer, or every member was asked.
+    fn next(&mut self, waiting: usize) -> Option<(NodeId, Peer, Request)> {
+        if self.seated.len().saturating_add(waiting) >= self.anchor.enough() {
             return None;
         }
         let id = self.anchor.unasked(&self.asked)?;
@@ -133,29 +230,57 @@ impl Following {
         Some((id, self.anchor.peer(id)?.clone(), self.anchor.successions()))
     }
 
-    /// Takes the `reply` of `id`, the member asked last, if it answered.
-    pub(super) fn take(&mut self, id: NodeId, reply: Option<Reply>) {
+    /// Takes the `reply` of `id`, a member asked, if it answered.
+    fn take(&mut self, id: NodeId, reply: Option<Reply>) -> Led {
         let Some(Reply::Successions(bytes)) = reply else {
-            return;
+            return Led::Nowhere;
         };
-        let Some((followed, more)) =
-            proved::successions(&bytes).and_then(|successions| self.anchor.after(&successions))
-        else {
-            return;
+        let Ok(onward) = Onward::decode(&bytes) else {
+            return Led::Nowhere;
         };
-        if !followed.past(&self.anchor) {
-            self.told = self.told.saturating_add(1);
-            return;
+        let Some(followed) = self.anchor.after(onward.successions()) else {
+            return Led::Nowhere;
+        };
+        let led = if followed.past(&self.anchor) {
+            *self = Self::from(followed, self.now);
+            Led::On
+        } else {
+            Led::Nowhere
+        };
+        let word = onward.presence();
+        if word.is_some_and(|word| self.anchor.seats(id, word, self.now)) {
+            let _asked = self.asked.insert(id);
+            let _seated = self.seated.insert(id);
         }
-        (self.anchor, self.told) = (followed, 0);
-        if more {
-            let _again = self.asked.remove(&id);
-        }
+        led
+    }
+
+    /// Whether a quorum of the newest committee said that it sits in its
+    /// epoch: there is nothing more to ask.
+    fn is_settled(&self) -> bool {
+        self.seated.len() >= self.anchor.enough()
     }
 
     /// Where it led.
-    pub(super) fn into_anchor(self) -> Anchor {
-        self.anchor
+    fn into_anchor(self) -> Anchor {
+        let settled = self.is_settled();
+        let mut anchor = self.anchor;
+        if settled {
+            anchor.checked = Some(self.now);
+        }
+        anchor
+    }
+}
+
+/// Whose turn it is to check that a shard's committee sits still: the calls
+/// that need it wait for the one that asks.
+#[derive(Debug, Default)]
+pub(super) struct Checks(Mutex<BTreeMap<ShardId, Arc<Turns<()>>>>);
+
+impl Checks {
+    /// The turn to check `shard`'s committee.
+    pub(super) fn of(&self, shard: ShardId) -> Arc<Turns<()>> {
+        Arc::clone(self.0.lock().entry(shard).or_default())
     }
 }
 
@@ -168,17 +293,14 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
-    use oleaph_bft::dag::{
-        Applied, Attested, Block, BlockHeader, Certificate as HeaderCertificate, Claims, Origin,
-        Payload, Round,
-    };
+
     use oleaph_bft::{
-        Change, ChangeCertificate, Committee, Consented, Division, Domain, Endorsement, Epoch,
-        Height, Reshaping, Signatures, Succession, Vouchers,
+        Change, Committee, Consented, Division, Domain, Epoch, Onward, Presence, Reshaping,
+        Signatures, Succession, Vouchers,
     };
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
-    use oleaph_crypto::merkle::Digest;
+
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_meta::global::{Finding, Found, Region, Standing, Step};
     use oleaph_meta::{Assurance, Namespace, NamespaceName, Registry};
@@ -186,9 +308,10 @@ mod tests {
     use oleaph_storage::{Deadline, Version};
     use parking_lot::Mutex;
 
-    use super::{Anchor, Following};
+    use super::{Anchor, CHECKED_FOR, Checks, Following, Led};
     use crate::client::tests::placed;
-    use crate::remote::{Call, MAX_SUCCESSIONS, Reach, Reply, Request, put_count};
+    use crate::proved::FRESHNESS;
+    use crate::remote::{Call, Reach, Reply, Request};
     use crate::{Client, Shards as _, Time};
 
     /// The global meta shard of the tests.
@@ -218,37 +341,22 @@ mod tests {
         Change::new(Epoch::new(epoch), Committee::new(keys).unwrap(), peers).unwrap()
     }
 
-    /// How `to` succeeds the epoch before, which `signers` decide in
-    /// `domain`: its members show they went on to it.
+    /// How `to` succeeds the epoch before, which `signers` closed with it
+    /// in `domain`.
     fn succession(domain: Domain, to: Change, signers: &[u64]) -> Succession {
-        let endorsements: Vec<_> = signers
-            .iter()
-            .map(|node| Endorsement::sign(&key(*node), domain, NodeId::new(*node), &to))
-            .collect();
-        let certificate = ChangeCertificate::new(to, endorsements);
-        let next = domain.next(&certificate);
-        let applied = Applied::new(Height::new(1), Digest::new([6; 32]));
-        let none = BTreeSet::new();
-        let entered: Vec<Block> = certificate
-            .committee()
-            .members()
-            .map(|member| {
-                let origin = Origin::new(
-                    member,
-                    certificate.epoch(),
-                    Round::FIRST,
-                    oleaph_bft::Time::ZERO,
-                );
-                let said = Attested::new(applied, applied);
-                let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
-                Block::sign(&key(member.get()), next, header, none.clone())
-            })
-            .collect();
-        Succession::new(certificate, next, HeaderCertificate::of(applied, &entered))
+        let keys: Vec<_> = signers.iter().map(|node| key(*node)).collect();
+        let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
+        Succession::sign(to, domain, signers)
     }
 
+    /// A shard of nodes 11 to 14, and the one that split off it.
+    const SPLIT: ShardId = ShardId::new(90);
+    const RIGHT: ShardId = ShardId::new(91);
+
     /// The members of the global meta shard: each answers from one
-    /// registry, without proofs, and tells the successions it knows.
+    /// registry, without proofs, tells the successions it knows, and says
+    /// that it sits in the newest epoch any of them tells of. Those of
+    /// [`SPLIT`] and [`RIGHT`] say that they sit in the first.
     #[derive(Debug, Default)]
     struct Members {
         registry: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -256,9 +364,13 @@ mod tests {
         /// What each tells of the splits its committee endorsed.
         reshaped: BTreeMap<NodeId, Vec<u8>>,
         down: BTreeSet<NodeId>,
+        /// Those that say nothing of the epoch they sit in.
+        coy: BTreeSet<NodeId>,
         /// What a region meta answers when asked where the shards are.
         map: Option<Registry>,
         asked: Mutex<Vec<NodeId>>,
+        /// The shard of each message brought to one of them.
+        delivered: Mutex<Vec<ShardId>>,
     }
 
     impl Reach for Members {
@@ -272,6 +384,13 @@ mod tests {
                     registry: registry.clone(),
                     peers: BTreeMap::new(),
                 });
+            }
+            if let Request::Shard(shard, Call::Deliver(..)) = request {
+                self.delivered.lock().push(*shard);
+            }
+            if let Request::Shard(shard @ (SPLIT | RIGHT), Call::Successions(_)) = request {
+                let domain = Vouchers::first(*shard, &change(0, &[11, 12, 13, 14])).domain();
+                return Ok(sits(node.get(), domain, NOW));
             }
             let Request::Shard(GLOBAL, call) = request else {
                 return Ok(Reply::NoReplica);
@@ -297,6 +416,7 @@ mod tests {
                 | Call::AsOf(_)
                 | Call::Moving(_)
                 | Call::Fate(_)
+                | Call::Locked(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
@@ -328,22 +448,31 @@ mod tests {
     impl Members {
         /// What `node` tells of the successions after `epoch`.
         fn successions(&self, node: NodeId, epoch: u64) -> io::Result<Reply> {
-            let known: Vec<_> = self
-                .successions
-                .get(&node)
-                .into_iter()
-                .flatten()
-                .filter(|succession| succession.epoch().get() > epoch)
-                .take(MAX_SUCCESSIONS)
-                .collect();
-            let mut bytes = Vec::new();
-            put_count(&mut bytes, known.len())?;
-            for succession in known {
-                succession.encode(&mut bytes)?;
-            }
-            Ok(Reply::Successions(bytes))
+            let known = self.successions.get(&node).into_iter().flatten();
+            let known = known.filter(|succession| succession.epoch().get() > epoch);
+            let says = !self.coy.contains(&node);
+            let word = says.then(|| Presence::sign(&key(node.get()), self.newest(), NOW));
+            let onward = Onward::new(known.cloned().collect(), word);
+            Ok(Reply::Successions(onward.encode()?))
+        }
+
+        /// The domain of the newest epoch any member tells of.
+        fn newest(&self) -> Domain {
+            let first = charter();
+            let told = self.successions.values();
+            let led = told
+                .filter_map(|chain| Succession::chain(first.vouchers(), Epoch::FIRST, chain).ok());
+            let newest = led.max_by_key(|(epoch, _)| *epoch);
+            newest.map_or_else(
+                || first.vouchers().domain(),
+                |(_, vouchers)| vouchers.domain(),
+            )
         }
     }
+
+    /// When the members say where they sit, by their clocks and the
+    /// client's.
+    const NOW: oleaph_bft::Time = oleaph_bft::Time::new(10_000);
 
     /// A clock that never waits.
     #[derive(Debug)]
@@ -429,7 +558,7 @@ mod tests {
         let global = client.anchor(GLOBAL).unwrap();
         assert_eq!(
             (global.standing().epoch(), global.vouchers().clone()),
-            (Epoch::new(1), next.vouchers()),
+            (Epoch::new(1), next.follow(&first, Epoch::FIRST).unwrap()),
             "the committee a forger, one down and an honest member led to"
         );
         assert!(
@@ -589,13 +718,13 @@ mod tests {
         assert_eq!(standing.epoch(), Epoch::new(1), "followed on");
         assert_eq!(
             standing.vouchers(),
-            &next.vouchers(),
+            &next.follow(charter().vouchers(), Epoch::FIRST).unwrap(),
             "to the new committee"
         );
 
         // A later client starts where that one got to, though no member
         // of the first committee is left to tell of the second.
-        let mut gone = told(Vec::new());
+        let mut gone = told(vec![next]);
         assert!(gone.down.insert(NodeId::new(4)), "all four");
         let later = start(gone, standing.clone());
         assert_eq!(read_k(&later), Some(Reply::Value(value)), "read");
@@ -623,17 +752,120 @@ mod tests {
         assert_eq!(epoch, Some(Epoch::new(1)), "to the newest told");
     }
 
-    #[test]
-    fn no_member_is_asked_once_one_honest_one_told_of_nothing_newer() {
-        let mut following = Following::from(Anchor::new(GLOBAL, charter()));
-        let nothing = || Some(Reply::Successions(0_u32.to_le_bytes().to_vec()));
-        for id in [1, 2] {
-            let member = NodeId::new(id);
-            let asked = following.next().map(|(asked, ..)| asked);
-            assert_eq!(asked, Some(member), "one of f + 1");
-            following.take(member, nothing());
+    /// What `node` answers that knows of nothing newer than `domain`, and
+    /// says at `time` that it sits there.
+    fn sits(node: u64, domain: Domain, time: oleaph_bft::Time) -> Reply {
+        let word = Presence::sign(&key(node), domain, time);
+        let onward = Onward::new(Vec::new(), Some(word));
+        Reply::Successions(onward.encode().unwrap())
+    }
+
+    /// Following the charter's committee, of which three were asked at once.
+    fn asking() -> Following {
+        let mut following = Following::from(Anchor::new(GLOBAL, charter()), NOW);
+        for (waiting, id) in [1, 2, 3].into_iter().enumerate() {
+            let asked = following.next(waiting).map(|(asked, ..)| asked);
+            assert_eq!(asked, Some(NodeId::new(id)), "a quorum at once");
         }
-        assert_eq!(following.next(), None, "enough");
+        assert_eq!(following.next(3), None, "and no more");
+        following
+    }
+
+    #[test]
+    fn a_committee_is_checked_once_a_quorum_says_it_sits() {
+        let domain = charter().vouchers().domain();
+        let mut following = asking();
+        for id in [1, 2, 3] {
+            let word = sits(id, domain, NOW);
+            assert_eq!(following.take(NodeId::new(id), Some(word)), Led::Nowhere);
+        }
+        assert_eq!(following.next(0), None, "enough");
+        let anchor = following.into_anchor();
+        let last = NOW.after(CHECKED_FOR);
+        assert!(anchor.clone().checked(last).is_some(), "for a while");
+        let over = last.after(Duration::from_nanos(1));
+        assert_eq!(anchor.checked(over), None, "and no longer");
+    }
+
+    #[test]
+    fn a_word_that_does_not_count_leaves_a_committee_unchecked() {
+        let domain = charter().vouchers().domain();
+        let long_ago = Following::from(Anchor::new(GLOBAL, charter()), NOW.after(FRESHNESS * 2));
+        let words = [
+            (
+                "of another epoch",
+                asking(),
+                Some(sits(3, Domain::new([8; 32]), NOW)),
+            ),
+            ("of another member", asking(), Some(sits(4, domain, NOW))),
+            ("of none", asking(), Some(Reply::Successions(vec![0; 4]))),
+            ("lost", asking(), None),
+            ("said long ago", long_ago, Some(sits(3, domain, NOW))),
+        ];
+        for (what, mut following, third) in words {
+            for id in [1, 2] {
+                let _led = following.take(NodeId::new(id), Some(sits(id, domain, NOW)));
+            }
+            let _led = following.take(NodeId::new(3), third);
+            assert_eq!(following.into_anchor().checked(NOW), None, "{what}");
+        }
+    }
+
+    #[test]
+    fn what_was_said_of_an_epoch_does_not_count_for_the_next() {
+        let domain = charter().vouchers().domain();
+        let next = succession(domain, change(1, &[1, 2, 3, 4]), &[1, 2, 3]);
+        let later = next.follow(charter().vouchers(), Epoch::FIRST).unwrap();
+        let mut following = asking();
+        for id in [1, 2] {
+            let _led = following.take(NodeId::new(id), Some(sits(id, domain, NOW)));
+        }
+        let word = Presence::sign(&key(3), later.domain(), NOW);
+        let onward = Onward::new(vec![next], Some(word)).encode().unwrap();
+        let led = following.take(NodeId::new(3), Some(Reply::Successions(onward)));
+        assert_eq!(led, Led::On);
+        // The third sits in the new epoch; the first is asked again.
+        let asked: Vec<_> = (1..4)
+            .map_while(|waiting| following.next(waiting))
+            .map(|(asked, ..)| asked.get())
+            .collect();
+        assert_eq!(asked, [1], "one more waits with the two that do");
+        assert_eq!(following.into_anchor().checked(NOW), None);
+    }
+
+    #[test]
+    fn a_shard_known_anew_stays_checked_only_in_the_same_epoch() {
+        let domain = charter().vouchers().domain();
+        let mut following = asking();
+        for id in [1, 2, 3] {
+            let _led = following.take(NodeId::new(id), Some(sits(id, domain, NOW)));
+        }
+        let checked = following.into_anchor();
+        let anew = Anchor::new(GLOBAL, charter());
+        assert_eq!(anew.clone().checked(NOW), None, "nobody said so");
+        assert_eq!(anew.clone().knowing(&checked), checked, "known before");
+        assert_eq!(checked.clone().knowing(&anew), checked, "nor forgotten");
+        let next = succession(domain, change(1, &[1, 2, 3, 4]), &[1, 2, 3]);
+        let on = anew.after(&[next]).unwrap();
+        assert_eq!(on.clone().knowing(&checked), on, "another epoch");
+    }
+
+    #[test]
+    fn a_client_does_not_take_the_word_of_f_plus_one_for_a_committee_no_quorum_sits_in() {
+        // Two members of a committee whose epoch ended answer alike, with
+        // keys a thief came by, and a third is gone.
+        let told = |coy: &[u64], down: &[u64]| Members {
+            registry: BTreeMap::from([(b"k".to_vec(), b"v".to_vec())]),
+            coy: coy.iter().copied().map(NodeId::new).collect(),
+            down: down.iter().copied().map(NodeId::new).collect(),
+            ..Members::default()
+        };
+        let thieves = client(told(&[3], &[4]));
+        assert_eq!(read_k(&thieves), None, "two say they sit");
+        assert_eq!(thieves.find(&name("logs")).now_or_never(), Some(None));
+        let quorum = client(told(&[], &[4]));
+        let value = Some(b"v".to_vec());
+        assert_eq!(read_k(&quorum), Some(Reply::Value(value)), "three do");
     }
 
     /// A registry in which the name `text` leads, read after read, to
@@ -704,7 +936,7 @@ mod tests {
     /// A client that found the namespace `ledger`, 5, on shard 90, which
     /// split off shard 91 since.
     fn split_since() -> Client<Members, Now> {
-        let (shard, right) = (ShardId::new(90), ShardId::new(91));
+        let (shard, right) = (SPLIT, RIGHT);
         let standing = |id: ShardId| {
             Standing::new(
                 Epoch::FIRST,
@@ -764,9 +996,35 @@ mod tests {
     }
 
     #[test]
+    fn a_message_for_keys_that_moved_goes_to_the_shard_that_holds_them_now() {
+        let delivers = |client: &Client<Members, Now>, home: &[u8]| {
+            let to = (NamespaceId::new(5), home);
+            let id = oleaph_storage::MessageId::new([1; 20]);
+            let came = client.deliver(to, id, vec![9]).now_or_never();
+            assert_eq!(came, Some(None), "these members prove nothing");
+            std::mem::take(&mut *client.reach.delivered.lock())
+        };
+        let (shard, right) = (SPLIT, RIGHT);
+        let client = split_since();
+        let once = |held| {
+            delivers(&client, b"z")
+                .iter()
+                .filter(|to| **to == held)
+                .count()
+        };
+        let both = delivers(&split_since(), b"z");
+        assert!(both.contains(&shard) && both.contains(&right), "{both:?}");
+        assert_eq!(both.first(), Some(&shard), "where they were");
+        let stays = delivers(&split_since(), b"a");
+        assert!(stays.iter().all(|to| *to == shard), "the left: {stays:?}");
+        assert!(once(right) > 0, "found on the way");
+        assert_eq!(once(shard), 0, "not asked where they were any more");
+    }
+
+    #[test]
     fn a_client_finds_a_bft_namespace_again_once_a_shard_of_it_split() {
         let split_client = split_since();
-        let (shard, right) = (ShardId::new(90), ShardId::new(91));
+        let (shard, right) = (SPLIT, RIGHT);
         let ledger = NamespaceId::new(5);
         let held = Shard::whole(ledger, shard);
         assert_eq!(split_client.locate(ledger, b"z"), Some(shard), "before");
@@ -839,11 +1097,11 @@ mod tests {
 
     #[test]
     fn a_member_that_knows_more_than_one_reply_holds_is_asked_again() {
-        let mut domain = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4])).domain();
+        let mut deciding = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4]));
         let mut chain = Vec::new();
         for epoch in 1..=65 {
-            let next = succession(domain, change(epoch, &[1, 2, 3, 4]), &[1, 2, 3]);
-            domain = next.domain();
+            let next = succession(deciding.domain(), change(epoch, &[1, 2, 3, 4]), &[1, 2, 3]);
+            deciding = next.follow(&deciding, Epoch::new(epoch - 1)).unwrap();
             chain.push(next);
         }
         let members = Members {
@@ -864,5 +1122,18 @@ mod tests {
     fn a_client_that_finds_in_no_global_meta_shard_finds_nothing() {
         let client = Client::new(Members::default(), Now, BTreeMap::new(), 7);
         assert_eq!(client.find(&name("logs")).now_or_never().unwrap(), None);
+    }
+
+    #[test]
+    fn the_calls_that_need_a_shards_committee_checked_take_turns() {
+        let checks = Checks::default();
+        let turns = checks.of(ShardId::new(1));
+        let turn = turns.lock().now_or_never();
+        assert!(turn.is_some(), "the first asks");
+        let waits = |shard| checks.of(shard).lock().now_or_never().is_none();
+        assert!(waits(ShardId::new(1)), "another waits for it");
+        assert!(!waits(ShardId::new(2)), "but not for another shard's");
+        drop(turn);
+        assert!(!waits(ShardId::new(1)), "until it is done");
     }
 }

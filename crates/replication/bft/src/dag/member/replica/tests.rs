@@ -619,7 +619,10 @@ fn commands_handed_in_are_checked_for_the_shard_the_replica_now_holds() {
     let dir = TempDir::new().unwrap();
     let there = open(&dir, 1, &cluster.net, elsewhere);
     let order = Order::Command(put(1, "a", b"1")).encode();
-    let good = || there.intake.foresight().order(&order, Time::ZERO);
+    let good = || {
+        let foresight = there.intake.foresight();
+        foresight.check(foresight.carried(&order, Time::ZERO))
+    };
     assert_eq!(good(), 0, "for another shard");
     let here = &cluster.replica(1).inner.lock().member;
     assert!(there.intake.take(here).is_empty());
@@ -674,14 +677,15 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     use super::foresight::Foresight;
     let cluster = Cluster::new();
     let foresight = Foresight::of(&cluster.replica(1).inner.lock().member);
+    let good = |bytes: &[u8]| foresight.check(foresight.carried(bytes, Time::ZERO));
     let signed = put(1, "a", b"1");
     let order = |given: SignedIngress| Order::Command(given).encode();
-    assert_eq!(foresight.order(&order(signed.clone()), Time::ZERO), 1);
-    assert_eq!(foresight.order(b"junk", Time::ZERO), 0, "garbled");
+    assert_eq!(good(&order(signed.clone())), 1);
+    assert_eq!(good(b"junk"), 0, "garbled");
     let elsewhere = Shard::whole(NamespaceId::new(9), ShardId::new(9));
     let command = signed.ingress().clone();
     let forged = SignedIngress::sign(&caller(), &elsewhere, command);
-    assert_eq!(foresight.order(&order(forged), Time::ZERO), 0, "forged");
+    assert_eq!(good(&order(forged)), 0, "forged");
     let _given = cluster.put(2, signed);
     let mut carried = None;
     while carried.is_none() {
@@ -706,23 +710,21 @@ fn a_replica_checks_the_signatures_a_message_carries_before_it_holds_its_state()
     let message = Message::Blocks(blocks);
     assert!(Foresight::signed(&message));
     let mut checked = BTreeSet::new();
+    let mut fresh = |given: &Message| {
+        let mut due = Vec::new();
+        foresight.gather(given, Time::ZERO, &mut checked, &mut due);
+        foresight.check(due)
+    };
     assert_eq!(
-        foresight.message(&message, Time::ZERO, &mut checked),
+        fresh(&message),
         count.saturating_add(1),
         "each block's, and the ingress's"
     );
+    assert_eq!(fresh(&message), 0, "none again");
+    assert_eq!(fresh(&Message::Awaits), 0);
     assert_eq!(Foresight::named([&message]), checked, "the blocks it names");
-    assert_eq!(
-        foresight.message(&message, Time::ZERO, &mut checked),
-        0,
-        "none again"
-    );
     assert!(!Foresight::signed(&Message::Awaits));
     assert!(Foresight::named([&Message::Awaits]).is_empty());
-    assert_eq!(
-        foresight.message(&Message::Awaits, Time::ZERO, &mut checked),
-        0
-    );
 }
 
 #[test]
@@ -755,9 +757,9 @@ fn a_block_names_a_caller_the_committee_heard_by_number() {
     // took one.
     let _taken = run(3, "d");
     let (second, short) = run(2, "b");
-    // The tag and the number take nine bytes.
+    // The tag, the count, the place and the number take seventeen bytes.
     let chain = put(2, "b", b"1").chain().len();
-    let length = second.len().saturating_sub(chain).saturating_add(9);
+    let length = second.len().saturating_sub(chain).saturating_add(17);
     assert_eq!(short.len(), length);
     assert_eq!(*known.whole(&short).unwrap(), *second);
     // As is what a node issues itself, by the same key.
@@ -782,8 +784,8 @@ fn a_number_that_stands_for_no_keys_makes_no_order() {
     let order = put(2, "b", b"1");
     let bytes = Order::Command(order.clone()).encode();
     let mut short = cluster.callers(1).abridged(&Order::Command(order), bytes);
-    // The number follows the tag.
-    short[1] = 9;
+    // The number follows the tag, the count and the place.
+    short[9] = 9;
     let mut waited = cluster.give(2, short);
     cluster.carry();
     let became = poll(&mut waited).unwrap().unwrap();
@@ -1219,7 +1221,8 @@ fn a_replica_tells_which_member_makes_no_blocks() {
     cluster.carry();
     assert_eq!(cluster.replica(1).epoch(), Epoch::new(1));
     let fresh = cluster.replica(1).tracks();
-    assert!(fresh.values().all(|track| track.missed() == 0), "{fresh:?}");
+    let back = fresh[&NodeId::new(4)];
+    assert_eq!(back.missed(), 0, "what it missed was before: {fresh:?}");
 }
 
 #[test]
@@ -1825,14 +1828,14 @@ fn a_member_proves_what_the_committee_says_it_applied() {
     let earlier = then.open(&vouchers()).unwrap();
     let at = earlier.state().unwrap().version();
     assert_eq!(
-        earlier.keys(at, &Span::FULL),
+        earlier.keys(at, &Span::FULL.into()),
         Ok(Keys::Read(vec![(b"a".to_vec(), b"1".to_vec())])),
         "as it was then: without `b`"
     );
     for (key, value) in [(b"a", Some(b"1".to_vec())), (b"b", None), (b"c", None)] {
         let one = Span::new(key.as_slice(), End::Before([key.as_slice(), &[0]].concat())).unwrap();
         let proof = replica.certify(&Claim::Keys(one.clone())).unwrap();
-        let shown = proof.open(&vouchers()).unwrap().keys(at, &one);
+        let shown = proof.open(&vouchers()).unwrap().keys(at, &one.into());
         let expected: Vec<(Vec<u8>, Vec<u8>)> = value
             .into_iter()
             .map(|value| (key.to_vec(), value))

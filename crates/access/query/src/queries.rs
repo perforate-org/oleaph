@@ -6,7 +6,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, join, select};
 use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
@@ -267,7 +267,43 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parsed: &Parsed,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let (mut query, mut catalog) = self.query(namespace, parsed, parameters).await?;
+        let asked = (parsed, parameters);
+        let known = self.known.get(namespace);
+        let Ok(query) = Query::new(parsed, &known, parameters) else {
+            // It may be right by what was declared since.
+            let newer = self.catalog(namespace).await?;
+            let query = Query::new(parsed, &newer, parameters)?;
+            return self.look_by(namespace, asked, (query, newer)).await;
+        };
+        if query.unknown().is_empty() {
+            return self.look_by(namespace, asked, (query, known)).await;
+        }
+        // It may be the field of a record or a name that nothing has, and
+        // then the answer stands.
+        let unknown = query.unknown().to_vec();
+        let (answer, newer) = join(
+            self.look_by(namespace, asked, (query, Arc::clone(&known))),
+            self.catalog(namespace),
+        )
+        .await;
+        let newer = newer?;
+        let again = Query::new(parsed, &newer, parameters)?;
+        let is_declared_anew = parsed.text().is_sql() && newer.mark() > known.mark();
+        if again.unknown() == unknown && !is_declared_anew {
+            answer
+        } else {
+            self.look_by(namespace, asked, (again, newer)).await
+        }
+    }
+
+    /// The answer of `namespace`, as it is now, to `parsed` with `parameters`:
+    /// it is `query` by the names in `catalog`.
+    async fn look_by(
+        &self,
+        namespace: NamespaceId,
+        (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
+        (mut query, mut catalog): (Query, Arc<Catalog>),
+    ) -> Result<Answer, Unanswered> {
         let now = || (namespace, Moment::now(self.shards, namespace));
         for _ in 1..TRIES {
             let answered = self.run(now(), &query, &catalog).await;

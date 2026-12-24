@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use oleaph_cft::{Entry, Fast, Index, Payload};
 use oleaph_codec::DecodeError;
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command, Deadline, KvState, Memory, Sure as _, Version};
+use oleaph_storage::{Command, Deadline, Memory, Sure as _, Version};
 
 use crate::backup::Backup;
 use crate::error::SnapshotDamage;
@@ -159,7 +159,7 @@ impl Rewind {
     /// `founded`.
     pub fn found(&mut self, shard: Shard, founded: Index) {
         let id = shard.id();
-        let state = ShardState::new(shard, KvState::default());
+        let state = crate::keys::founded(shard);
         let track = Track::new(state, (founded, Gates::new(), Pledge::new()));
         drop(self.tracks.insert(id, track));
     }

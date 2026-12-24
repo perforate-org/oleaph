@@ -17,10 +17,10 @@ from typing import (
 )
 
 from . import temporal
-from .errors import TypeMismatchError
+from .errors import DecodeError
 
 type Read[T] = Callable[[Any], T]
-"""Gives a value the type it is expected to have, or fails as ``TypeMismatchError``."""
+"""Gives a value the type it is expected to have, or fails as ``DecodeError``."""
 
 _PLAIN = (bool, bytes, str, list, dict, Decimal, NoneType)
 _TEMPORAL = (*get_args(temporal.Temporal.__value__),)
@@ -57,9 +57,9 @@ def _reader(kind: Any) -> Read[Any]:
     raise TypeError(f"no value of a query is a {kind!r}")
 
 
-def _mistyped(value: Any, expected: str) -> TypeMismatchError:
+def _mistyped(value: Any, expected: str) -> DecodeError:
     """Says what ``value`` is, not ``value`` itself: it may be long or secret."""
-    return TypeMismatchError(f"a {type(value).__name__} is not {expected}")
+    return DecodeError(f"a {type(value).__name__} is not {expected}")
 
 
 def _instance(kind: type[Any]) -> Read[Any]:
@@ -71,7 +71,7 @@ def _instance(kind: type[Any]) -> Read[Any]:
     return read
 
 
-def _integer(value: Any) -> int:
+def integer(value: Any) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         raise _mistyped(value, "an int")
     return value
@@ -82,11 +82,11 @@ def _float(value: Any) -> float:
     if isinstance(value, float | Decimal):
         return float(value)
     try:
-        near = float(_integer(value))
+        near = float(integer(value))
     except OverflowError as error:
-        raise TypeMismatchError("an int is too large for a float") from error
+        raise DecodeError("an int is too large for a float") from error
     if near != value:
-        raise TypeMismatchError("an int is too large for a float")
+        raise DecodeError("an int is too large for a float")
     return near
 
 
@@ -97,9 +97,7 @@ def _python_temporal(kind: type[Any]) -> Read[Any]:
         try:
             found = value.to_python()
         except (ValueError, OverflowError) as error:
-            raise TypeMismatchError(
-                f"{value} is no {kind.__name__}: {error}"
-            ) from error
+            raise DecodeError(f"{value} is no {kind.__name__}: {error}") from error
         # A datetime is a date to `isinstance`.
         if type(found) is not kind:
             raise _mistyped(value, f"a {kind.__name__}")
@@ -128,9 +126,9 @@ def _union(*kinds: Any) -> Read[Any]:
         for one in each:
             try:
                 return one(value)
-            except TypeMismatchError as error:
+            except DecodeError as error:
                 failures.append(str(error))
-        raise TypeMismatchError(", and ".join(failures))
+        raise DecodeError(", and ".join(failures))
 
     return read
 
@@ -142,7 +140,7 @@ _GENERIC: dict[Any, Callable[..., Read[Any]]] = {
     UnionType: _union,
 }
 
-_NUMBERS: dict[Any, Read[Any]] = {int: _integer, float: _float}
+_NUMBERS: dict[Any, Read[Any]] = {int: integer, float: _float}
 
 
 def _record(kind: type[Any]) -> Read[Any]:
@@ -169,8 +167,8 @@ def _said(name: str) -> str:
 
 def _field(record: Mapping[str, Any], name: str, read: Read[Any]) -> Any:
     if name not in record:
-        raise TypeMismatchError(f"there is no {name}")
+        raise DecodeError(f"there is no {name}")
     try:
         return read(record[name])
-    except TypeMismatchError as error:
-        raise TypeMismatchError(f"{name}: {error}") from error
+    except DecodeError as error:
+        raise DecodeError(f"{name}: {error}") from error

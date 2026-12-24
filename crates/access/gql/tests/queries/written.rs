@@ -363,6 +363,16 @@ const VALUES: &[(&str, &str)] = &[
     ("(RECORD {a: 1, b: 2}).c", "NULL"),
     ("floor(2.5)", "2"),
     ("ceil(2.5)", "3"),
+    (
+        "CAST('2020-01-02' AS DATE) < CAST('2020-01-03' AS DATE)",
+        "true",
+    ),
+    ("CAST(CAST('2020-01-02' AS DATE) AS STRING)", "2020-01-02"),
+    (
+        "CAST(CAST('2020-03-01' AS DATE) \
+          + (CAST('2020-02-29' AS DATE) - CAST('2020-02-28' AS DATE)) AS STRING)",
+        "2020-03-02",
+    ),
     ("sqrt(CAST(9 AS FLOAT64))", "3"),
     ("exp(CAST(0 AS FLOAT64))", "1"),
     ("ln(CAST(1 AS FLOAT64))", "0"),

@@ -226,7 +226,7 @@ pub(super) fn range(mut words: Words, given: Option<(By, Order)>) -> Result<Comm
     let key = words.next()?;
     let start = words.next()?;
     let stop = words.next()?;
-    let (by, order) = given.unwrap_or((By::Rank, Order::Rising));
+    let (by, order) = given.unwrap_or((By::Rank, Order::Ascending));
     let mut ranged = Ranged {
         by,
         order,
@@ -243,7 +243,7 @@ pub(super) fn range(mut words: Words, given: Option<(By, Order)>) -> Result<Comm
         } else if is(&word, "byscore") && given.is_none() {
             ranged.by = By::Score;
         } else if is(&word, "rev") && given.is_none() {
-            ranged.order = Order::Falling;
+            ranged.order = Order::Descending;
         } else {
             return Err(Refusal::Syntax);
         }
@@ -272,8 +272,8 @@ fn window(start: &[u8], stop: &[u8], ranged: &Ranged) -> Result<Ask, Refusal> {
             // In falling order, the start is the highest score.
             let (from, to) = (bound(start)?, bound(stop)?);
             let (low, high) = match order {
-                Order::Falling => (to, from),
-                Order::Rising | _ => (from, to),
+                Order::Descending => (to, from),
+                Order::Ascending => (from, to),
             };
             let (first, last) = limited(limit);
             Ok(Ask::Window {

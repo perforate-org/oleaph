@@ -4,52 +4,71 @@ use std::ops::Bound;
 use std::sync::Arc;
 use std::vec;
 
-use oleaph_codec::Way;
+use oleaph_codec::{Cursor, Order};
 
 use crate::FieldError;
 use crate::field::{Field, Leaf};
 
 /// The leaves of some fields that lie side by side, in the order of their
-/// keys or the other way round, each a key with what it holds: it reads one
-/// plot at a time.
+/// keys or back, each a key with what it holds: it reads one plot at a time.
 #[derive(Debug)]
 pub struct Leaves {
     fields: Arc<[Arc<Field>]>,
-    way: Way,
-    /// The field to read next.
-    field: Option<usize>,
-    /// Which of its plots; `None` when all are read.
-    plot: Option<usize>,
-    /// Where the keys to give begin.
-    start: Bound<Vec<u8>>,
+    order: Order,
+    /// The walk's place among the fields.
+    place: Cursor,
+    /// The field it is in, and its place among that one's plots.
+    within: Option<(usize, Cursor)>,
+    /// The first key to give.
+    first: Bound<Vec<u8>>,
     /// Those left of the plot read last.
     read: vec::IntoIter<Leaf>,
 }
 
 impl Leaves {
-    /// Those of `fields` from `start` on, `way` round.
-    pub(crate) fn new(fields: Arc<[Arc<Field>]>, way: Way, start: Bound<&[u8]>) -> Self {
-        let foremost = way.first(fields.len());
-        let (field, plot) = match start {
-            Bound::Unbounded => (foremost, None),
-            Bound::Included(from) | Bound::Excluded(from) => {
-                let field = which(&fields, from);
-                let plot = field.and_then(|field| fields.get(field)?.plot(from));
-                (field, plot)
-            }
+    /// Those of `fields` from `first` on, in `order`.
+    pub(crate) fn new(fields: Arc<[Arc<Field>]>, order: Order, first: Bound<&[u8]>) -> Self {
+        let from = match first {
+            Bound::Unbounded => None,
+            Bound::Included(from) | Bound::Excluded(from) => Some(from),
         };
-        // Nothing lies before the first of them, and all of it lies after.
-        let field = field.or_else(|| foremost.filter(|_| way == Way::Up));
-        let is_whole = way == Way::Up || matches!(start, Bound::Unbounded);
-        let whole = || way.first(fields.get(field?)?.count());
-        let plot = plot.or_else(|| whole().filter(|_| is_whole));
+        let within = from.and_then(|from| {
+            let at = which(&fields, from)?;
+            let plot = fields.get(at)?.plot(from);
+            // Up to the plot of the key, itself still to read.
+            let before = match order {
+                Order::Ascending => plot.unwrap_or_default(),
+                Order::Descending => plot.map_or(0, |plot| plot.saturating_add(1)),
+            };
+            Some((at, Cursor::at(order, before)))
+        });
+        let place = match (within, from) {
+            (Some((at, _)), _) => Cursor::past(order, at),
+            // The key lies before them all.
+            (None, Some(_)) => Cursor::at(order, 0),
+            (None, None) => Cursor::start(order, fields.len()),
+        };
         Self {
             fields,
-            way,
-            field,
-            plot,
-            start: start.map(<[u8]>::to_vec),
+            order,
+            place,
+            within,
+            first: first.map(<[u8]>::to_vec),
             read: Vec::new().into_iter(),
+        }
+    }
+
+    /// The next plot to read, and the field it is of.
+    fn plot(&mut self) -> Option<(&Field, usize)> {
+        loop {
+            if let Some((at, plots)) = &mut self.within
+                && let Some(plot) = plots.next(self.fields.get(*at)?.count())
+            {
+                return Some((self.fields.get(*at)?, plot));
+            }
+            let at = self.place.next(self.fields.len())?;
+            let plots = self.fields.get(at)?.count();
+            self.within = Some((at, Cursor::start(self.order, plots)));
         }
     }
 }
@@ -67,26 +86,17 @@ impl Iterator for Leaves {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let start = self.start.as_ref().map(Vec::as_slice);
-            // What comes before is past there for who comes the other way.
-            let back = self.way.back();
-            let is_given = |(key, _): &Leaf| !back.is_past(key, start);
-            let leaf = match self.way {
-                Way::Up => self.read.find(is_given),
-                Way::Down => self.read.rfind(is_given),
+            let (order, first) = (self.order, self.first.as_ref().map(Vec::as_slice));
+            let reached = |(key, _): &Leaf| !order.is_ahead(key, first);
+            let leaf = match order {
+                Order::Ascending => self.read.find(reached),
+                Order::Descending => self.read.rfind(reached),
             };
             if let Some(leaf) = leaf {
                 return Some(Ok(leaf));
             }
-            let field = self.field?;
-            let Some(plot) = self.plot else {
-                self.field = self.way.after(field);
-                self.plot = self.way.first(self.fields.get(self.field?)?.count());
-                continue;
-            };
-            let of = self.fields.get(field)?;
-            self.plot = self.way.after(plot).filter(|plot| *plot < of.count());
-            match of.leaves(plot) {
+            let (field, plot) = self.plot()?;
+            match field.leaves(plot) {
                 Ok(leaves) => self.read = leaves.into_iter(),
                 Err(error) => return Some(Err(error)),
             }

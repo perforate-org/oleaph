@@ -5,9 +5,9 @@ use std::ops::Bound;
 
 use super::{Fork, Place, Sealed};
 use crate::merkle::Leaves;
-use crate::merkle::arena::{Arena, At};
+use crate::merkle::arena::{Arena, At, Nodes as _};
 use crate::merkle::bits::{Side, side};
-use crate::merkle::bunch::{Bunch, cut_down, furthest};
+use crate::merkle::bunch::{cut_down, furthest};
 use crate::merkle::plot::{Bed, Plot};
 use crate::merkle::stand::Stand;
 use crate::merkle::twig::Twig;
@@ -97,37 +97,6 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
             }
         }
         Ok(Witness::new(items))
-    }
-
-    /// The keys it holds from `start` on to before `end`, if there is one,
-    /// and for each plot there its smallest key alone.
-    pub(super) fn names(&self, start: &[u8], end: Option<&[u8]>) -> Vec<Vec<u8>> {
-        let is_within = |key: &[u8]| key >= start && end.is_none_or(|end| key < end);
-        let mut names = Vec::new();
-        let mut pending: Vec<_> = self.sealed.root.into_iter().collect();
-        while let Some(place) = pending.pop() {
-            // One before or after them all holds none of them.
-            let ends = self.ends(place);
-            let ends = ends.filter(|(_, last)| *last >= start);
-            if ends.is_none_or(|(first, _)| end.is_some_and(|end| first >= end)) {
-                continue;
-            }
-            match place {
-                Place::Fork(at) => pending.extend(
-                    self.fork(at)
-                        .into_iter()
-                        .flat_map(|fork| [fork.right.node.place(), fork.left.node.place()]),
-                ),
-                Place::Bed(at) => {
-                    let bed = self.beds.get(at);
-                    let bunch = bed.and_then(Bed::bunch).into_iter().flat_map(Bunch::names);
-                    let plot = bed.and_then(Bed::plot).map(|plot| plot.stand().first());
-                    let held = bunch.chain(plot).filter(|key| is_within(key));
-                    names.extend(held.map(<[u8]>::to_vec));
-                }
-            }
-        }
-        names
     }
 
     /// The smallest and the largest key that starts with `prefix`.

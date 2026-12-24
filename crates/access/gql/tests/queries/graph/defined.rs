@@ -89,11 +89,15 @@ fn index(held: &mut Held, rows: Rows, column: &Column) -> Result<(), Failed> {
     let called = held.catalog.constraint(rows, property)?;
     let by = (rows.carriers(), property);
     let (catalog, id) = held.catalog.index(&called, by, Sharing::One)?;
+    let Some(building) = catalog.building(id)? else {
+        held.catalog = catalog;
+        return Ok(());
+    };
     let changes = match rows.carriers() {
-        Carriers::Nodes(_) => now(fill(&*held, (&catalog, id), &held.nodes))?,
+        Carriers::Nodes(_) => now(fill(&*held, building, &held.nodes))?,
         carriers @ (Carriers::Edges(_) | Carriers::EdgesAt(..)) => {
             let edges = now(numbered_edges(&*held, carriers, &held.nodes))?;
-            now(fill_edges(&*held, (&catalog, id), &edges))?
+            now(fill_edges(&*held, building, &edges))?
         }
     };
     make_true(held, &changes);

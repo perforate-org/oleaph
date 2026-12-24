@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call, Ended, Reply, Shards, Transacted, Witnesses, answer, resolve, resolve_expired,
+    Call, Ended, Reply, Shards, Task, Transacted, Untold, Witnesses, answer, resolve,
+    resolve_expired,
 };
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_consensus::{FastId, GivenUp};
@@ -168,6 +169,8 @@ pub struct Cluster {
     given_up: Mutex<BTreeSet<u64>>,
     /// The id of the last transaction across shards it coordinated.
     txns: Mutex<u128>,
+    /// The shards it has yet to tell of transactions it committed.
+    untold: Untold,
 }
 
 /// The most steps [`Cluster::restrata`] takes with one replica at a call.
@@ -219,6 +222,7 @@ impl Cluster {
             fast_writes: Mutex::new(0),
             given_up: Mutex::new(BTreeSet::new()),
             txns: Mutex::new(0),
+            untold: Untold::new(apart),
         };
         for id in cluster.ids() {
             cluster.restart(id)?;
@@ -1446,6 +1450,17 @@ fn addr(id: NodeId) -> SocketAddr {
     SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)
 }
 
+/// Runs `task` on the simulated runtime, for a client that does not wait
+/// for it.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a runtime that does not run it gives it back"
+)]
+fn apart(task: Task) -> Result<(), Task> {
+    drop(SimRuntime::spawn(task));
+    Ok(())
+}
+
 /// The client reaches each shard's leader directly, answering its calls
 /// as a node would.
 impl Shards for Cluster {
@@ -1482,6 +1497,10 @@ impl Shards for Cluster {
 
     fn now(&self) -> Deadline {
         now()
+    }
+
+    fn untold(&self) -> Option<&Untold> {
+        Some(&self.untold)
     }
 
     /// On the simulated clock, as a client on a wall clock waits.

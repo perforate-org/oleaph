@@ -11,7 +11,6 @@ mod indexing;
 mod known;
 mod queries;
 mod sent;
-mod statement;
 mod tabling;
 mod transaction;
 mod unanswered;
@@ -21,10 +20,9 @@ pub use known::Known;
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
-    Answer, BadName, Catalog, Fault, Name, Named, NotStored, Refused, Text, USER, Undeclared,
-    Unfit, Unindexed, Unnamed, Value, Why, numbered,
+    Answer, BadName, Catalog, Fault, Hop, Misread, Missing, Name, Named, NotStored, Refused,
+    Statement, Text, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, numbered,
 };
 pub use queries::Queries;
-pub use statement::{Hop, Statement, Way};
 pub use transaction::{Saved, Transaction};
 pub use unanswered::{Broken, Unanswered};

@@ -12,6 +12,7 @@ pub(crate) mod given;
 pub(crate) mod lower;
 mod narrow;
 pub(crate) mod ranked;
+pub(crate) mod returned;
 mod seek;
 mod start;
 

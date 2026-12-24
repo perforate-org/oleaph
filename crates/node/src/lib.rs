@@ -19,7 +19,7 @@ pub mod metrics;
 pub mod namespace;
 pub mod restore;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::io;
@@ -45,11 +45,11 @@ use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Lineage};
 use crate::charter::{Committees, Kin, Seat};
-use crate::chores::committees::{convey, endorse, follow, record};
+use crate::chores::committees::{convey, endorse, errand, follow, record};
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
-use oleaph_charter::Charter;
+use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
 use oleaph_join::secret;
 
@@ -369,6 +369,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         mut lineage,
         mut born,
         mut unrecorded,
+        shared,
         anchors,
         chunks,
         said: restored,
@@ -388,13 +389,14 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut follows = tokio::time::interval(follow::EVERY);
     let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
     let mut replaces = tokio::time::interval(endorse::EVERY);
+    let mut errands = tokio::time::interval(errand::EVERY);
     let mut reaps = tokio::time::interval(reap::EVERY);
-    let mut sending = outcall::Sending::new(
+    let sending = outcall::Sending::new(
         oleaph_http::Sender::new(outcall::PATIENCE)?,
         // A message or an answer may be handled across shards.
-        transacting(&store, &quic, &anchors)?,
+        within(&settings, &store, &server, &anchors)?,
     );
-    let waking = outcall::wake::Waking::default();
+    let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
     let mut archives = tokio::time::interval(archive::LOOKS);
     let mut archiving = settings
         .archive()
@@ -435,11 +437,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 awaited.ran(Chore::Keep, &mut out).await?;
                 continue;
             }
-            () = sending.look(&store) => {
-                let committees = replicas.all();
-                sending.share(&committees);
-                waking.look(&committees);
+            () = sends.ended(), if awaited.is_for(Chore::Send) => {
+                // The one that ends first may have begun before it was
+                // asked for, the next began after it.
                 awaited.ran(Chore::Send, &mut out).await?;
+                awaited.began(Chore::Send);
                 continue;
             }
             _ = reaps.tick() => {
@@ -502,8 +504,13 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = replaces.tick() => {
-                endorse_all(&store, &replicas, &quic).await;
+                endorse_all(&store, &replicas, &quic, &shared).await;
                 awaited.ran(Chore::Endorse, &mut out).await?;
+                continue;
+            }
+            _ = errands.tick(), if !shared.is_empty() => {
+                carry_all(&store, &replicas, &quic, &shared).await;
+                awaited.ran(Chore::Errand, &mut out).await?;
                 continue;
             }
             _ = indexings.tick() => {
@@ -536,14 +543,22 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .await
         {
             Reply::Show(text) => say(&mut out, &text).await?,
+            // No charter is of a shard to bring anything: no round comes.
+            Reply::After(Chore::Errand) if shared.is_empty() => {
+                say(&mut out, "ok: nothing to errand").await?;
+            }
             // Charters left to record are all recorded: no round comes.
             Reply::After(Chore::Record) if unrecorded.is_empty() => {
                 say(&mut out, "ok: nothing to record").await?;
             }
-            Reply::After(chore) => awaited = Awaited::Next(chore),
+            Reply::After(chore) => {
+                sends.skip();
+                awaited = Awaited::Next(chore);
+            }
             Reply::Quit => break,
         }
     }
+    drop(sends);
     store.shutdown()?;
     Ok(())
 }
@@ -566,6 +581,11 @@ enum Awaited {
 }
 
 impl Awaited {
+    /// Whether the console waits for a round of `chore`.
+    fn is_for(self, chore: Chore) -> bool {
+        self == Self::Next(chore) || self == Self::Begun(chore)
+    }
+
     /// Notes that a round of `chore` began: one the console awaits the
     /// end of, if it awaits the next.
     fn began(&mut self, chore: Chore) {
@@ -580,7 +600,9 @@ impl Awaited {
     async fn ran(&mut self, chore: Chore, out: &mut tokio::io::Stdout) -> io::Result<()> {
         let ended = match *self {
             Self::Begun(begun) => begun == chore,
-            Self::Next(next) => next == chore && !matches!(chore, Chore::Index | Chore::Archive),
+            Self::Next(next) => {
+                next == chore && !matches!(chore, Chore::Index | Chore::Archive | Chore::Send)
+            }
             Self::Nothing => false,
         };
         if ended {
@@ -767,12 +789,36 @@ fn inside(
         .cloned()
         .chain([(settings.id(), me)])
         .collect();
-    Ok(anchors.give(oleaph_client::Client::new(
-        server.near(settings.id()),
+    nearby(settings.id(), entry, server, anchors)
+}
+
+/// A client like [`inside`]'s, entering at the nodes `store` knows of.
+fn within(
+    settings: &Settings,
+    store: &Store,
+    serving: &Serving,
+    anchors: &Anchors,
+) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
+    let entry = store.inbox().memberships().nodes();
+    nearby(settings.id(), entry, &serving.server, anchors)
+}
+
+/// A client that reaches the cluster from inside node `me`, through
+/// `server`, asks that node before others, enters at the nodes `entry`, and
+/// starts from `anchors`.
+fn nearby(
+    me: NodeId,
+    entry: BTreeMap<NodeId, Peer>,
+    server: &Server,
+    anchors: &Anchors,
+) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
+    let client = oleaph_client::Client::new(
+        server.near(me),
         oleaph_net::Wall::default(),
         entry,
         oleaph_join::origin()?,
-    )))
+    );
+    Ok(anchors.give(client.beside(me)))
 }
 
 /// Starts answering HTTP requests that call apps from inside the node,
@@ -853,19 +899,64 @@ async fn follow_all(
 /// Has each BFT shard's committee endorse what it should: members to
 /// replace, splits, and the changes, splits and handovers its registry
 /// records.
-async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
+async fn endorse_all(
+    store: &Store,
+    replicas: &Replicas,
+    quic: &Quic,
+    shared: &BTreeMap<ShardId, Keeps>,
+) {
     let committees = replicas.all();
+    let divided = divisible(committees.keys(), shared);
     for shard in committees.keys() {
         // A member left unreplaced is looked at on the next round.
         drop(endorse::replace(store, &committees, quic, *shard).await);
         // A shard left too large is looked at on the next round.
-        drop(endorse::divide(store, &committees, quic, *shard).await);
+        if divided.contains(shard) {
+            drop(endorse::divide(store, &committees, quic, *shard).await);
+        }
         // A registry records the changes it misses on the next round.
         drop(record::record(store, &committees, quic, *shard).await);
         // And the splits and handovers its shards' committees endorsed.
         drop(record::reshape(store, &committees, quic, *shard).await);
         convey::keep_up(&committees, *shard).await;
     }
+}
+
+/// Those of `shards` that split once they are too large. One among `shared`
+/// never does: what it keeps is not for its keys' order to divide.
+fn divisible<'shards>(
+    shards: impl Iterator<Item = &'shards ShardId>,
+    shared: &BTreeMap<ShardId, Keeps>,
+) -> BTreeSet<ShardId> {
+    shards
+        .filter(|shard| !shared.contains_key(shard))
+        .copied()
+        .collect()
+}
+
+/// Has each of `shared`, the shards many namespaces share and their
+/// directories, take what the others prove for it.
+async fn carry_all(
+    store: &Store,
+    replicas: &Replicas,
+    quic: &Quic,
+    shared: &BTreeMap<ShardId, Keeps>,
+) {
+    let committees = replicas.all();
+    for (shard, keeps) in shared {
+        // An errand not brought is brought on a later round.
+        drop(errand::carry((store, quic), &committees, (*shard, keeps)).await);
+    }
+}
+
+/// The shards of `charters` that many namespaces share, and those that keep
+/// their directories.
+fn shared(charters: &[Charter]) -> BTreeMap<ShardId, Keeps> {
+    charters
+        .iter()
+        .filter(|charter| matches!(charter.keeps(), Keeps::Shared(_) | Keeps::Directory(_)))
+        .map(|charter| (charter.shard(), charter.keeps().clone()))
+        .collect()
 }
 
 /// Tells on stderr why a replica of a shard a split made did not start,
@@ -917,6 +1008,8 @@ struct Opened {
     /// The namespaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
+    /// Those of its shards many namespaces share, and their directories.
+    shared: BTreeMap<ShardId, Keeps>,
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
     chunks: Arc<client::Chunks>,
@@ -946,9 +1039,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     ));
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
-    let mut chartered = Vec::new();
-    let mut kept = Vec::new();
-    let mut said = Vec::new();
+    let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
         let started = bft(path, settings, member.secret(), quic.clone(), &tidings).await?;
@@ -1012,6 +1103,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         lineage,
         born,
         unrecorded: chartered,
+        shared: shared(&kept),
         anchors,
         chunks,
         said,
@@ -1176,4 +1268,39 @@ fn starting(
         store.inbox().memberships().nodes(),
         origin,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use oleaph_charter::Keeps;
+    use oleaph_shard::ShardId;
+
+    use super::{Awaited, Chore, divisible};
+
+    #[test]
+    fn a_shard_splits_unless_namespaces_share_it_or_it_lists_them() {
+        let [ledger, directory, east] = [40, 90, 91].map(ShardId::new);
+        let shared = BTreeMap::from([
+            (directory, Keeps::Directory(BTreeSet::new())),
+            (east, Keeps::Shared(directory)),
+        ]);
+        let divided = divisible([ledger, directory, east].iter(), &shared);
+        assert_eq!(divided, BTreeSet::from([ledger]));
+    }
+
+    #[test]
+    fn the_console_waits_for_the_chore_it_asked_for_alone() {
+        let mut awaited = Awaited::Next(Chore::Send);
+        assert!(awaited.is_for(Chore::Send));
+        assert!(!awaited.is_for(Chore::Index));
+        awaited.began(Chore::Index);
+        assert_eq!(awaited, Awaited::Next(Chore::Send), "another's round");
+        awaited.began(Chore::Send);
+        assert_eq!(awaited, Awaited::Begun(Chore::Send));
+        assert!(awaited.is_for(Chore::Send));
+        assert!(!awaited.is_for(Chore::Index));
+        assert!(!Awaited::Nothing.is_for(Chore::Send));
+    }
 }

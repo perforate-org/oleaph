@@ -16,7 +16,7 @@ use super::said;
 /// let query = Text::gql("MATCH (p:Person) RETURN p.name");
 /// assert_ne!(query, Text::sql(query.as_str()));
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Text {
     language: Language,
     text: String,
@@ -24,7 +24,7 @@ pub struct Text {
 
 /// A language that queries are in. All of them ask the same graph and may
 /// ask the same of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Language {
     /// ISO GQL, with what Cypher adds to it.
     Gql,

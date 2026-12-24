@@ -191,16 +191,25 @@ pub(super) async fn read(
     (replica, registry): (&BftReplica, ShardId),
     spans: &[Span],
 ) -> Option<Entries> {
+    let proven = prove(committees, client, (replica, registry), spans).await;
+    proven.map(|(_proofs, entries)| entries)
+}
+
+/// As [`read`], with the proofs, for the shard of `replica` to act on.
+pub(super) async fn prove(
+    committees: &Committees,
+    client: &Client<Quic, Wall>,
+    (replica, registry): (&BftReplica, ShardId),
+    spans: &[Span],
+) -> Option<(Listed, Entries)> {
     let terms = replica.terms();
     let vouchers = terms.believes(registry)?;
     let open = |listed: &Listed| listed.entries(registry, vouchers, spans).ok();
-    if let Some(entries) = committees
+    let own = committees
         .get(&registry)
-        .and_then(|source| source.listed(spans))
-        .as_ref()
-        .and_then(open)
-    {
-        return Some(entries);
+        .and_then(|source| source.listed(spans));
+    if let Some(proven) = own.and_then(|listed| open(&listed).map(|entries| (listed, entries))) {
+        return Some(proven);
     }
     let members = vouchers.committee().members();
     let listed = client
@@ -208,5 +217,6 @@ pub(super) async fn read(
             open(listed).is_some()
         })
         .await?;
-    open(&listed)
+    let entries = open(&listed)?;
+    Some((listed, entries))
 }

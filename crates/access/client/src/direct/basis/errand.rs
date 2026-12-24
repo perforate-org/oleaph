@@ -9,6 +9,7 @@ use oleaph_storage::{Deadline, Decided, Lock, Primary, Settling, TxnId};
 use super::tries::Tries;
 use crate::across::LOCK_TTL;
 use crate::across::resolve::end;
+use crate::across::telling::caught_up;
 use crate::direct::placing::draw;
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
@@ -74,7 +75,7 @@ impl Errand {
             id: shards.next_txn(),
             namespace,
             home: home.unwrap_or_else(|| draw(shards)),
-            deadline: shards.within(LOCK_TTL),
+            deadline: shards.now().after(LOCK_TTL),
             settling: tries.settling(),
         }
     }
@@ -102,8 +103,10 @@ impl Errand {
     }
 
     /// Sends it, as `asked` puts it and its query, to the leader of the
-    /// shard it is near.
+    /// shard it is near, once every shard is told of what this client
+    /// changed there: nobody knows yet what the query touches.
     pub async fn send(&self, shards: &impl Shards, asked: Vec<u8>) -> Returned {
+        caught_up(shards, |_, _| true).await;
         let Some(shard) = shards.locate(self.namespace, &self.home.start()) else {
             return Returned::Declined;
         };

@@ -170,7 +170,7 @@ fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> 
 }
 
 /// The vertex whose `ELEMENT_ID` equals `id`, if there can be one.
-pub(super) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
+pub(crate) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
     // As the id of any vertex would be: this is a fault where that is one.
     if scalar::eval_compare_expr(Value::Uint64(0), CmpOp::Eq, id.clone())? == Value::Null {
         return Ok(None);

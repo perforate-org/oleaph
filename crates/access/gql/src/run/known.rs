@@ -2,12 +2,19 @@
 
 use std::collections::BTreeSet;
 
+use lara_graph::NodeLabel;
+use leaph_gql::Value;
+use oleaph_graph::GlobalVertexId;
+
 use super::Broken;
 use super::eval::Sight;
-use super::facts::{Facts, Read};
+use super::facts::{Facts, Read, Want};
 use super::fault::Fault;
 use super::graph::Graph;
 use crate::catalog::mark::Mark;
+use crate::plan::expr::Expr;
+use crate::row::Row;
+use crate::row::element::Owner;
 
 /// The graph as of the moment of a query, and what the query has read of it
 /// and changed.
@@ -48,6 +55,16 @@ impl<'run, G: Graph> Known<'run, G> {
         self.facts.meet(mark);
     }
 
+    /// Knows the `labels` of vertices and the `records` that a part of the
+    /// graph told.
+    pub(crate) fn hear(
+        &mut self,
+        labels: impl IntoIterator<Item = (GlobalVertexId, Vec<NodeLabel>)>,
+        records: impl IntoIterator<Item = (Owner, Option<Vec<u8>>)>,
+    ) -> Result<(), Broken<G::Error>> {
+        self.facts.learn(Read::told(labels, records))
+    }
+
     /// Where to read, and what is known already.
     pub(super) const fn parts(&self) -> (&'run G, &Facts) {
         (self.graph, &self.facts)
@@ -78,4 +95,20 @@ impl<'run, G: Graph> Known<'run, G> {
             self.facts.learn(Read::of(self.graph, missing).await?)?;
         }
     }
+}
+
+/// All that `work` looks at of a graph of which nothing is known.
+pub(crate) fn looks<T>(work: impl FnOnce(&Sight<'_>) -> T) -> BTreeSet<Want> {
+    let nothing = Facts::default();
+    let sight = Sight::new(&nothing);
+    let _of_nothing = work(&sight);
+    sight.into_missing()
+}
+
+/// What `expr` is for `row`, unless the graph says it.
+pub(crate) fn told(expr: &Expr, row: &Row) -> Option<Value> {
+    let facts = Facts::default();
+    let sight = Sight::new(&facts);
+    let value = sight.eval(expr, row).ok()?;
+    sight.into_missing().is_empty().then_some(value)
 }

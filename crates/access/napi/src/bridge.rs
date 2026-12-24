@@ -124,17 +124,17 @@ impl Namespace {
         self.answers.answer(id, self.here.get_many(keys));
     }
 
-    /// The entries from `start` on, before `end` if there is one.
+    /// The entries the window of the frame `asked` asks for.
     #[napi]
-    pub fn range(&self, id: u32, start: &[u8], end: Option<&[u8]>) {
-        self.answers.answer(id, self.here.range(start, end));
+    pub fn range(&self, id: u32, asked: &[u8]) {
+        self.answers.answer(id, self.here.range(asked));
     }
 
-    /// The first of the entries [`Namespace::range`] reads, and where the
-    /// next page starts.
+    /// The first of the entries [`Namespace::range`] reads, and the frame to
+    /// ask for the next page with.
     #[napi]
-    pub fn page(&self, id: u32, start: &[u8], end: Option<&[u8]>) {
-        self.answers.answer(id, self.here.page(start, end));
+    pub fn page(&self, id: u32, asked: &[u8]) {
+        self.answers.answer(id, self.here.page(asked));
     }
 
     /// Applies the writes of the frame `writes`, all or none: what its adds
@@ -144,34 +144,10 @@ impl Namespace {
         self.answers.answer(id, self.here.write(writes));
     }
 
-    /// What the graph read of the frame `read` finds.
-    #[napi]
-    pub fn read_graph(&self, id: u32, read: &[u8]) {
-        self.answers.answer(id, self.here.read_graph(read));
-    }
-
-    /// What the graph change of the frame `change` did.
-    #[napi]
-    pub fn change_graph(&self, id: u32, change: &[u8]) {
-        self.answers.answer(id, self.here.change_graph(change));
-    }
-
-    /// Adds the node the frame `node` asks for.
-    #[napi]
-    pub fn add_node(&self, id: u32, node: &[u8]) {
-        self.answers.answer(id, self.here.add_node(node));
-    }
-
-    /// What the query of the frame `asked` answers.
+    /// What the statement of the frame `asked` comes to.
     #[napi]
     pub fn query(&self, id: u32, asked: &[u8]) {
         self.answers.answer(id, self.here.query(asked));
-    }
-
-    /// Calls the label of the frame `named` what it says.
-    #[napi]
-    pub fn name_label(&self, id: u32, named: &[u8]) {
-        self.answers.answer(id, self.here.name_label(named));
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -205,16 +181,10 @@ pub struct Snapshot {
 
 #[napi]
 impl Snapshot {
-    /// What each graph read of the frame `reads` finds, in their order.
+    /// What the statement of the frame `asked` finds.
     #[napi]
-    pub fn read(&self, id: u32, reads: &[u8]) {
-        self.answers.answer(id, self.then.read(reads));
-    }
-
-    /// The nodes the walk of the frame `walk` comes to.
-    #[napi]
-    pub fn follow(&self, id: u32, walk: &[u8]) {
-        self.answers.answer(id, self.then.follow(walk));
+    pub fn query(&self, id: u32, asked: &[u8]) {
+        self.answers.answer(id, self.then.query(asked));
     }
 }
 

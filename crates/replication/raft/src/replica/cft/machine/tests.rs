@@ -4,12 +4,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use oleaph_cft::{Image as _, Index, Machine as _, Members, Position, Stage as _, Term};
+use oleaph_cft::{
+    Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position, Stage as _, Term,
+};
 use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{Abort, Command, Deadline, End, Outcome, Span, Spans, WriteBatch};
 
 use super::herald::testing::{Heard, install, say};
-use super::{Ground, Held, Heralds, Nursery, ShardMachine};
+use super::{Ground, Held, Heralds, Nursery, ShardImage, ShardMachine};
 use crate::layout::{Layout, Seed};
 use crate::proposal::Proposal;
 use crate::replica::cft::order::Order;
@@ -300,6 +302,44 @@ fn an_image_is_durable_once_taken() {
     }
 }
 
+/// Every chunk of `image`, in order.
+fn chunks(image: &ShardImage) -> Vec<Vec<u8>> {
+    (0..image.count())
+        .map(|index| image.chunk(index).unwrap().unwrap())
+        .collect()
+}
+
+#[test]
+fn an_image_still_reads_once_a_newer_one_took_its_file() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 3);
+    let at = machine.applied();
+    let older = machine.image(at).unwrap();
+    let before = chunks(&older);
+    assert!(before.len() > 1, "its meta and its state's chunks");
+    let at = Index::new(at.get() + 1);
+    assert!(machine.apply(at, &put(b"later")).is_ok());
+    let newer = machine.image(at).unwrap();
+    assert_eq!(chunks(&older), before, "a follower may still fetch it");
+    assert_ne!(chunks(&newer), before);
+}
+
+#[test]
+fn an_image_taken_late_does_not_replace_a_newer_one() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 3);
+    let at = machine.applied();
+    let late = machine.hold(at).unwrap();
+    let at = Index::new(at.get() + 1);
+    assert!(machine.apply(at, &put(b"later")).is_ok());
+    let _newer = machine.image(at).unwrap();
+    assert!(matches!(late.take().unwrap(), Imaged::Overtaken));
+    let dir = replica.layout.home(SHARD).snapshot();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no draft left");
+    let stored = SnapshotDir::open(&dir).unwrap().load().unwrap().unwrap();
+    assert_eq!(stored.decode::<Held>().unwrap().0.applied, at);
+}
+
 #[test]
 fn an_image_is_only_of_where_the_machine_is() {
     let replica = Replica::new(Keys::InMemory);
@@ -365,8 +405,6 @@ fn held_reads_back_as_written() {
     for held in [unfounded, founded] {
         let mut out = Vec::new();
         crate::snapshot::codec::Meta::put(&held, &mut out);
-        let bytes = SnapshotBytes::of_chunks(&held, &[]).unwrap();
-        assert_eq!(bytes.chunks::<Held>().unwrap().0, held);
         let mut reader = oleaph_codec::Reader::new(&out);
         assert_eq!(
             <Held as crate::snapshot::codec::Meta>::read(&mut reader).unwrap(),
@@ -397,10 +435,7 @@ fn a_replica_that_holds_nothing_opens_as_its_whole_shard_empty() {
     assert_eq!(machine.applied(), Index::ZERO);
     assert_eq!(
         keys(&machine),
-        ShardState::new(
-            Shard::whole(NamespaceId::DEFAULT, SHARD),
-            oleaph_storage::KvState::default()
-        )
+        crate::keys::founded(Shard::whole(NamespaceId::DEFAULT, SHARD))
     );
 }
 

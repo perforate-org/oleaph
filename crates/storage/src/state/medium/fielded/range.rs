@@ -6,13 +6,13 @@ use std::iter::{Flatten, Peekable};
 use std::ops::Bound;
 use std::option::IntoIter;
 
-use oleaph_codec::Way;
+use oleaph_codec::Order;
 use oleaph_field::Leaves;
 
 use super::label::key_of;
 use crate::state::medium::cow::Range;
 use crate::state::medium::paged::decode;
-use crate::state::medium::{History, PagedError, Record, is_ordered};
+use crate::state::medium::{History, PagedError, Record};
 use crate::state::{Version, Versions};
 
 /// The keys of [`Fielded`](super::Fielded) between two bounds.
@@ -20,25 +20,26 @@ use crate::state::{Version, Versions};
 pub struct FieldedRange<'a>(Option<Both<'a>>);
 
 impl<'a> FieldedRange<'a> {
-    /// The keys `read` between `start` and `end`, `way` round: those
-    /// changed, and the leaves of fields from where it begins if there are
-    /// fields, none of their versions newer than `newest`. None for an
-    /// empty or reversed range.
+    /// No keys.
+    pub(super) const fn empty() -> Self {
+        Self(None)
+    }
+
+    /// The keys changed and the leaves of fields, if there are fields, up to
+    /// `last` in `order`, which both come in, none of their versions newer
+    /// than `newest`. None changed is past `last`.
     pub(super) fn new(
-        way: Way,
-        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        order: Order,
+        last: Bound<&[u8]>,
         newest: Version,
-        read: impl FnOnce() -> (Range<'a, Versions>, Option<Leaves>),
+        (changed, gathered): (Range<'a, Versions>, Option<Leaves>),
     ) -> Self {
-        Self(is_ordered(start, end).then(|| {
-            let (changed, gathered) = read();
-            Both {
-                way,
-                changed: changed.peekable(),
-                gathered: gathered.into_iter().flatten().peekable(),
-                end: way.ends(start, end).1.map(<[u8]>::to_vec),
-                newest,
-            }
+        Self(Some(Both {
+            order,
+            changed: changed.peekable(),
+            gathered: gathered.into_iter().flatten().peekable(),
+            last: last.map(<[u8]>::to_vec),
+            newest,
         }))
     }
 }
@@ -59,32 +60,36 @@ impl<'a> Iterator for FieldedRange<'a> {
 /// what it changed to.
 #[derive(Debug)]
 struct Both<'a> {
-    way: Way,
+    order: Order,
     changed: Peekable<Range<'a, Versions>>,
     gathered: Peekable<Flatten<IntoIter<Leaves>>>,
-    end: Bound<Vec<u8>>,
+    last: Bound<Vec<u8>>,
     newest: Version,
 }
 
 impl<'a> Both<'a> {
     /// Which comes next: one changed if less, one in fields if greater, or
     /// both at once. `None` once neither does.
-    fn order(&mut self) -> Option<Ordering> {
+    fn compare(&mut self) -> Option<Ordering> {
         match (self.changed.peek(), self.gathered.peek()) {
             (None, None) => None,
             (Some(_), None) => Some(Ordering::Less),
             (None, Some(_)) | (Some(_), Some(Err(_))) => Some(Ordering::Greater),
             (Some((key, _)), Some(Ok((label, _)))) => {
-                Some(self.way.order((*key).cmp(key_of(label)?)))
+                let which = (*key).cmp(key_of(label)?);
+                Some(match self.order {
+                    Order::Ascending => which,
+                    Order::Descending => which.reverse(),
+                })
             }
         }
     }
 
     fn next(&mut self) -> Result<Option<Record<'a>>, PagedError> {
-        while let Some(order) = self.order() {
-            if order.is_ge()
+        while let Some(which) = self.compare() {
+            if which.is_ge()
                 && let Some((label, content)) = self.gathered.next().transpose()?
-                && order.is_gt()
+                && which.is_gt()
             {
                 return self.record(&label, &content);
             }
@@ -98,10 +103,10 @@ impl<'a> Both<'a> {
     }
 
     /// The key of the leaf `label` that holds `content`, unless it is past
-    /// the end: then none is left, as none changed is past it.
+    /// the last: then none is left, as none changed is past it.
     fn record(&self, label: &[u8], content: &[u8]) -> Result<Option<Record<'a>>, PagedError> {
-        let end = self.end.as_ref().map(Vec::as_slice);
-        let inside = |key: &&[u8]| !self.way.is_past(key, end);
+        let last = self.last.as_ref().map(Vec::as_slice);
+        let inside = |key: &&[u8]| !self.order.is_past(key, last);
         let Some(key) = key_of(label).filter(inside) else {
             return Ok(None);
         };

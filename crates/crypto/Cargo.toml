@@ -26,6 +26,7 @@ blake3.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 oleaph-codec.workspace = true
+oleaph-hands.workspace = true
 k256.workspace = true
 libcrux-ml-dsa.workspace = true
 ml-dsa.workspace = true
@@ -45,12 +46,14 @@ zeroize.workspace = true
 # signatures and encodings.
 aws-lc-rs.workspace = true
 criterion.workspace = true
+libcrux-ml-dsa-published.workspace = true
 # Their PKCS #8 and SPKI parsers check the encodings this crate writes.
 k256 = { workspace = true, features = ["pkcs8"] }
 ml-dsa = { workspace = true, features = ["pkcs8"] }
 p256 = { workspace = true, features = ["pkcs8"] }
 pkcs8 = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
+shake.workspace = true
 wycheproof.workspace = true
 
 [[bench]]

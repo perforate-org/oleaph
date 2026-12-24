@@ -2,11 +2,13 @@
 
 pub(crate) mod defining;
 pub(crate) mod indexing;
+mod kept;
 mod said;
 mod tables;
 pub(crate) mod text;
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use leaph_gql::ast::{
     ResultStatement, Statement, StatementBlock, TransactionAccessMode, TransactionActivity,
@@ -18,6 +20,7 @@ use leaph_sql::{Effect, Shape, SqlError, Verb};
 
 use self::defining::Defining;
 use self::indexing::IndexChange;
+use self::kept::Kept;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
@@ -48,9 +51,16 @@ pub enum Unfit {
     Defining(Defining),
 }
 
+/// The queries that were asked last. A panic leaves it whole.
+static KEPT: RwLock<Kept<Parsed>> = RwLock::new(Kept::new());
+
 /// A query that parsed, whose names may mean anything yet.
+#[derive(Debug, Clone)]
+pub struct Parsed(Arc<Read>);
+
+/// A text and what it comes to.
 #[derive(Debug)]
-pub struct Parsed {
+struct Read {
     text: Text,
     body: Body,
 }
@@ -72,12 +82,21 @@ impl Parsed {
     ///
     /// [`Unfit`].
     pub fn of(text: Text) -> Result<Self, Unfit> {
-        let body = match text.language() {
-            Language::Gql => Body::gql(text.as_str())?,
-            Language::Sql => Body::sql(text.as_str())?,
-            Language::Counted => Body::sql(text.as_str())?.by_row(),
+        let old = {
+            let kept = KEPT.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(young) = kept.young(&text) {
+                return Ok(young);
+            }
+            kept.old(&text)
         };
-        Ok(Self { text, body })
+        let parsed = match old {
+            Some(parsed) => parsed,
+            None => Self(Arc::new(Read::of(text)?)),
+        };
+        KEPT.write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keep(parsed.text(), parsed.clone());
+        Ok(parsed)
     }
 
     /// The query that `text`, which is GQL, is.
@@ -101,15 +120,15 @@ impl Parsed {
 
     /// The text.
     #[must_use]
-    pub const fn text(&self) -> &Text {
-        &self.text
+    pub fn text(&self) -> &Text {
+        &self.0.text
     }
 
     /// Whether it changes the graph, so that it is an [`Edit`](crate::Edit)
     /// and no [`Query`](crate::Query).
     #[must_use]
     pub fn is_edit(&self) -> bool {
-        match &self.body {
+        match &self.0.body {
             Body::Planned(plan, _) => plan.has_dml(),
             Body::Sql(sql) => sql.effect() == Effect::Writes,
         }
@@ -118,7 +137,7 @@ impl Parsed {
     /// What kind of statement it is, in SQL.
     #[must_use]
     pub fn verb(&self) -> Option<Verb> {
-        match &self.body {
+        match &self.0.body {
             Body::Planned(..) => None,
             Body::Sql(sql) => Some(sql.verb()),
         }
@@ -128,7 +147,7 @@ impl Parsed {
     /// If so, it is to be given [`NOW`](crate::NOW).
     #[must_use]
     pub fn may_ask_the_time(&self) -> bool {
-        self.is_edit() || said::asks_the_time(self.text.as_str())
+        self.is_edit() || said::asks_the_time(self.0.text.as_str())
     }
 
     /// What it takes and gives, by what `catalog` declares: nothing is known
@@ -138,7 +157,7 @@ impl Parsed {
     ///
     /// [`Unfit`], for SQL that means nothing over the tables there are.
     pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
-        match &self.body {
+        match &self.0.body {
             Body::Planned(..) => Ok(Shape::default()),
             Body::Sql(sql) => Ok(tables::shape(sql, catalog)?),
         }
@@ -146,10 +165,10 @@ impl Parsed {
 
     /// How it ends.
     pub(crate) fn ending(&self) -> Ending {
-        match &self.body {
+        match &self.0.body {
             Body::Planned(_, ending) => *ending,
             Body::Sql(sql) if sql.returns() => Ending::Result,
-            Body::Sql(_) if self.text.language() == Language::Counted => Ending::Counted,
+            Body::Sql(_) if self.0.text.language() == Language::Counted => Ending::Counted,
             Body::Sql(_) => Ending::Silent,
         }
     }
@@ -162,7 +181,7 @@ impl Parsed {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Lowered, Unfit> {
-        Ok(match &self.body {
+        Ok(match &self.0.body {
             Body::Planned(plan, _) => lower::lower(plan, purpose, catalog, parameters)?,
             Body::Sql(sql) => {
                 let (plan, names) = tables::plan(sql, catalog)?;
@@ -174,6 +193,18 @@ impl Parsed {
                 lowered
             }
         })
+    }
+}
+
+impl Read {
+    /// What `text` comes to.
+    fn of(text: Text) -> Result<Self, Unfit> {
+        let body = match text.language() {
+            Language::Gql => Body::gql(text.as_str())?,
+            Language::Sql => Body::sql(text.as_str())?,
+            Language::Counted => Body::sql(text.as_str())?.by_row(),
+        };
+        Ok(Self { text, body })
     }
 }
 

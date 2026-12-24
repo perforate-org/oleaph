@@ -6,9 +6,11 @@
 //! `specs/tenants/tenants.qnt` models them.
 
 pub use self::errand::Errand;
+pub use self::meter::{Meter, Quota, Usage};
 pub use self::tenant::Tenant;
 
 mod errand;
+mod meter;
 mod tenant;
 
 use std::collections::BTreeSet;
@@ -25,10 +27,12 @@ use crate::wire::{put_count, put_principal, read_count, read_principal};
 
 /// What a shard keeps of one of the namespaces that share it.
 ///
-/// It encodes as the count of its writers, `u32`, then each, in order.
+/// It encodes as the count of its writers, `u32`, then each, in order, then
+/// its [`Usage`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tenancy {
     writers: BTreeSet<Principal>,
+    usage: Usage,
 }
 
 impl Tenancy {
@@ -37,12 +41,24 @@ impl Tenancy {
     pub fn new(writers: impl IntoIterator<Item = Principal>) -> Self {
         Self {
             writers: writers.into_iter().collect(),
+            usage: Usage::default(),
         }
     }
 
     /// Who may write to it, in order.
     pub fn writers(&self) -> impl Iterator<Item = Principal> + '_ {
         self.writers.iter().copied()
+    }
+
+    /// What it used of the shard.
+    #[must_use]
+    pub const fn usage(&self) -> Usage {
+        self.usage
+    }
+
+    /// The same, once it used `usage`.
+    fn having_used(self, usage: Usage) -> Self {
+        Self { usage, ..self }
     }
 
     /// What `kv` keeps of `tenant`; `None` when it is not on the shard.
@@ -68,7 +84,8 @@ impl Tenancy {
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_count(out, self.writers.len())?;
         self.writers()
-            .try_for_each(|writer| put_principal(out, writer))
+            .try_for_each(|writer| put_principal(out, writer))?;
+        self.usage.encode(out)
     }
 
     /// Reads what [`Tenancy::encode`] wrote off the front of `reader`.
@@ -86,7 +103,8 @@ impl Tenancy {
             }
             let _new = writers.insert(writer);
         }
-        Ok(Self { writers })
+        let usage = Usage::decode(reader)?;
+        Ok(Self { writers, usage })
     }
 }
 

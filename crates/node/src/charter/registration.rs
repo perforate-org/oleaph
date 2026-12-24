@@ -16,7 +16,7 @@
 //! feed <importer> <namespace id> <start>..[<end>]
 //! unfeed <importer> <namespace id>
 //! entry <id> <addr> <transport key>
-//! epoch <n>
+//! epoch 0
 //! member <id> <addr> <transport key> <consensus key> <operator>
 //! endorsement <id> <signature>
 //! vouch <id> <signature>
@@ -41,15 +41,15 @@
 //!   keys they are recorded with, one of each operator.
 //! - **A shard**, `shard <id>` with the `member` lines of its committee,
 //!   as its [charter](oleaph_charter) or a [proposal](crate::charter::proposal)
-//!   names them. Without an `epoch` line, or with `epoch 0`, it charters
-//!   the shard in the registry: a quorum of the shard's first committee
+//!   names them, in its first epoch, which an `epoch 0` line may say. It
+//!   charters the shard in the registry: a quorum of the shard's first committee
 //!   endorses it in the shard's domain, and a quorum of the registry's
 //!   committee vouches for it in the registry's. A charter with a
 //!   `namespace <id> <name>` line, as the shard's own charter has, keeps
 //!   that Byzantine fault tolerant namespace, so that clients find it by
-//!   its name. With `epoch <n>` after
-//!   the first, it records the committee change the proposal of that
-//!   epoch made, with the proposal's `endorsement` lines.
+//!   its name. The members of the registry record the committees after the
+//!   first by themselves, on the word of the shard's members that an epoch
+//!   ended ([`record`](crate::chores::committees::record)).
 //! - **A namespace**, `namespace <id> <name> <operator>`: the operator
 //!   claims the crash fault tolerant namespace as its own with a
 //!   `signature`. The registry hands out each id and name once, to a
@@ -104,10 +104,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_bft::{
-    Change, ChangeCertificate, Domain, Endorsement, Epoch, Feed, Grant, Rejection, Signatures,
-    Unfit,
-};
+use oleaph_bft::{Change, Domain, Epoch, Feed, Grant, Rejection, Signatures, Unfit};
 use oleaph_consensus::Peer;
 use oleaph_crypto::{DualKey, DualSignature, Principal, Signature};
 use oleaph_meta::global::{
@@ -140,8 +137,6 @@ enum Entry {
         charter: Charter,
         vouches: BTreeMap<NodeId, Signature>,
     },
-    /// A shard's committee change.
-    Change { shard: ShardId, change: Change },
     /// An operator, which the registry's committee admits.
     Operator {
         key: DualKey,
@@ -224,6 +219,10 @@ pub enum RegistrationError {
     /// `vouch` lines on what the registry's committee need not vouch for.
     #[error("only a charter, an operator or requirements take `vouch` lines")]
     Vouched,
+    /// An `epoch` line after the first: the registry learns how an epoch
+    /// ended from the shard's members, not from a file.
+    #[error("a registration charters a shard in `epoch 0`, not in {0}")]
+    Later(Epoch),
     /// A `leave` or `feed` line without a `shard` line, with `member` or
     /// `epoch` lines, or with each other; a `feed` with a `signature`; a
     /// `namespace <id> <name>` line on anything but a charter; or an
@@ -456,9 +455,9 @@ impl Draft {
     }
 }
 
-/// What the lines record of `shard`'s committee, the `seats` in `epoch`:
-/// a charter, which the registry's committee `vouches` for, keeping the
-/// namespace it `keeps`, if any; or a change.
+/// The charter the lines record of `shard`, decided by the `seats` from
+/// its first epoch on, which `epoch` may say: the registry's committee
+/// `vouches` for it, and it keeps the namespace it `keeps`, if any.
 fn committee_entry(
     shard: ShardId,
     epoch: Option<Epoch>,
@@ -468,18 +467,15 @@ fn committee_entry(
 ) -> Result<Entry, RegistrationError> {
     let (committee, peers) = seats.finish()?;
     // The seats name every member's peer, and no one else's.
-    let change = Change::new(epoch.unwrap_or(Epoch::FIRST), committee, peers)
-        .ok_or(RegistrationError::Committee(Unfit::Empty))?;
-    match (Charter::new(shard, change.clone()), keeps) {
-        (Some(charter), Some(namespace)) => Ok(Entry::Charter {
-            charter: charter.keeping(namespace),
-            vouches,
-        }),
-        (Some(charter), None) => Ok(Entry::Charter { charter, vouches }),
-        (None, Some(_)) => Err(RegistrationError::Stray),
-        (None, None) if vouches.is_empty() => Ok(Entry::Change { shard, change }),
-        (None, None) => Err(RegistrationError::Vouched),
-    }
+    let epoch = epoch.unwrap_or(Epoch::FIRST);
+    let first =
+        Change::new(epoch, committee, peers).ok_or(RegistrationError::Committee(Unfit::Empty))?;
+    let charter = Charter::new(shard, first).ok_or(RegistrationError::Later(epoch))?;
+    let charter = match keeps {
+        Some(namespace) => charter.keeping(namespace),
+        None => charter,
+    };
+    Ok(Entry::Charter { charter, vouches })
 }
 
 /// The namespace `id` and the operator `operator` of a line.
@@ -532,7 +528,6 @@ impl Registration {
     pub const fn shard(&self) -> Option<ShardId> {
         match &self.entry {
             Entry::Charter { charter, .. } => Some(charter.shard()),
-            Entry::Change { shard, .. } => Some(*shard),
             Entry::Leave { leave, .. } => Some(leave.shard()),
             Entry::Feed { feeding, .. } => Some(feeding.shard()),
             Entry::Operator { .. }
@@ -558,11 +553,6 @@ impl Registration {
                 replica
                     .countersign(|domain| charter.statement(domain))
                     .map(|(signer, signature)| endorsement(signer, &signature)),
-            ),
-            Entry::Change { change, .. } => Some(
-                replica
-                    .endorse(change)
-                    .map(|endorsed| endorsement(endorsed.signer(), endorsed.signature())),
             ),
             Entry::Leave { leave, .. } => Some(
                 replica
@@ -602,8 +592,7 @@ impl Registration {
             Entry::Requirements { requirements, .. } => {
                 replica.countersign(|domain| requirements.statement(domain))
             }
-            Entry::Change { .. }
-            | Entry::Node { .. }
+            Entry::Node { .. }
             | Entry::Claim { .. }
             | Entry::Leave { .. }
             | Entry::Feed { .. }
@@ -635,7 +624,7 @@ impl Registration {
                 }
                 Grant::Withdrawn | _ => None,
             },
-            Entry::Charter { .. } | Entry::Change { .. } | Entry::Requirements { .. } => None,
+            Entry::Charter { .. } | Entry::Requirements { .. } => None,
         }
     }
 
@@ -654,15 +643,6 @@ impl Registration {
                 Signatures::new(vouches),
                 Signatures::new(endorsements),
             )),
-            Entry::Change { shard, change } => Mutation::Change {
-                shard,
-                certificate: ChangeCertificate::new(
-                    change,
-                    endorsements
-                        .into_iter()
-                        .map(|(signer, signature)| Endorsement::new(signer, signature)),
-                ),
-            },
             Entry::Operator {
                 key,
                 vouches,
@@ -879,28 +859,16 @@ mod tests {
     }
 
     #[test]
-    fn a_registration_with_a_later_epoch_records_a_change() {
+    fn a_registration_records_no_later_epoch() {
         let text = format!(
             "registry 90\nshard 40\nepoch 2\n{}\n{}\n",
             member(1, "alice"),
             signed("endorsement", 1)
         );
-        let Mutation::Change { shard, certificate } =
-            Registration::parse(&text).unwrap().mutation().unwrap()
-        else {
-            panic!("a change")
-        };
-        assert_eq!(shard, ShardId::new(40), "its shard");
-        assert_eq!(certificate.epoch(), Epoch::new(2), "its epoch");
+        // The committee's consent does not show that it made the change.
         assert_eq!(
-            Registration::parse(&format!("{text}{}\n", signed("vouch", 1))),
-            Err(RegistrationError::Vouched),
-            "no vouches"
-        );
-        assert_eq!(
-            Registration::parse(&format!("{text}namespace 7 ledger\n")),
-            Err(RegistrationError::Stray),
-            "a namespace is kept from the charter on"
+            Registration::parse(&text),
+            Err(RegistrationError::Later(Epoch::new(2)))
         );
     }
 

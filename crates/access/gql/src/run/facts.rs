@@ -8,7 +8,7 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
 use oleaph_graph::{
     EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels,
-    Refusal,
+    Refusal, Vgp,
 };
 
 use super::Broken;
@@ -35,6 +35,18 @@ pub(crate) enum Want {
     Labels(GlobalVertexId),
     /// Its properties, or those of an edge.
     Record(Owner),
+}
+
+impl Want {
+    /// The partition that has it.
+    pub(crate) const fn vgp(self) -> Vgp {
+        match self {
+            Self::Vertex(vertex) | Self::Labels(vertex) | Self::Record(Owner::Node(vertex)) => {
+                vertex.vgp()
+            }
+            Self::Record(Owner::Edge(edge)) => edge.from().vgp(),
+        }
+    }
 }
 
 /// What is known of the graph: of the vertices what was read or written, and
@@ -116,11 +128,27 @@ impl Read {
             records: owners.into_iter().zip(held).collect(),
         })
     }
+
+    /// What was read elsewhere: the `labels` of vertices that are there, and
+    /// what the graph keeps for `records`.
+    pub(super) fn told(
+        labels: impl IntoIterator<Item = (GlobalVertexId, Vec<NodeLabel>)>,
+        records: impl IntoIterator<Item = (Owner, Option<Vec<u8>>)>,
+    ) -> Self {
+        let labels = labels.into_iter();
+        Self {
+            labels: labels
+                .map(|(vertex, labels)| (vertex, Ok(labels)))
+                .collect(),
+            doubted: BTreeSet::new(),
+            records: records.into_iter().collect(),
+        }
+    }
 }
 
 /// Where the graph keeps the properties of `owner`; `None` for an edge that
 /// has none there.
-fn place(owner: Owner) -> Option<RecordOf> {
+pub(crate) fn place(owner: Owner) -> Option<RecordOf> {
     match owner {
         Owner::Node(vertex) => Some(RecordOf::vertex(vertex)),
         Owner::Edge(edge) => Some(RecordOf::edge(edge.from(), edge.number()?)),

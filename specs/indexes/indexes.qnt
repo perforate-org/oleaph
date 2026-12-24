@@ -285,7 +285,8 @@ module indexes {
   val safety = and { asIfEveryVertexWereRead, noneIsLeftBehind, oneEach, noneIsAhead }
 
   // ------------------------------------------------------------------
-  // Witnesses: states worth reaching, as invariants that do not hold.
+  // Witnesses: states worth reaching, as invariants that do not hold. A
+  // scenario reaches the second, which random runs seldom come to.
   // ------------------------------------------------------------------
 
   /// An index that tells of something is read.
@@ -387,6 +388,7 @@ module many {
     .then(mark("A", 0)).then(mark("A", 1))
     .expect(not(trusts("B", 0)) and not(trusts("B", 1)))
     .then(advance("A", Gone))
+    .expect(not(isMissed))
     .then(mark("A", 0)).then(mark("A", 1))
     .then(clear)
     .expect(safety and entries == Set())

@@ -7,9 +7,10 @@ use oleaph_gql::{Page, Stretch};
 use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, Vgp};
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::group::{holds_partition, holds_partitions};
-use oleaph_storage::{Deadline, End, KeyValue, Keys, Span, Unsettled, Version};
+use oleaph_storage::{Deadline, End, KeyValue, Keys, Limit, Span, Unsettled, Version, Window};
 
-use crate::remote::{Sweep, Swept, bounds};
+use super::sweep::sweep;
+use crate::remote::Swept;
 
 /// Why a shard cannot tell what it held.
 #[derive(Debug, thiserror::Error)]
@@ -98,22 +99,20 @@ impl<'s, M: Keys> Part<'s, M> {
         let Some(span) = Span::new(start.clone(), End::Before(end.clone())) else {
             return Ok(Vec::new());
         };
-        let most = usize::try_from(page.most).unwrap_or(usize::MAX);
+        let window = Window::new(span, page.order, Limit::entries(page.most.into()));
         let view = self.state.as_of(self.moment)?;
-        let (first, last) = bounds(&span);
-        let entries = view.walk(page.way, first, last).take(most);
-        let entries = entries.map(|entry| {
+        let entries = view.window(&window).map(|entry| {
             let (key, value) = entry.map_err(Unread::Medium)?;
             Ok((key.into_owned(), value.into_owned()))
         });
         entries.collect()
     }
 
-    /// What `sweep` comes to; `None` when the shard does not hold what it
+    /// What `window` comes to; `None` when the shard does not hold what it
     /// begins with.
-    pub(super) fn sweep(&self, sweep: &Sweep) -> Result<Option<Swept>, Unread<M::Error>> {
+    pub(super) fn sweep(&self, window: &Window) -> Result<Option<Swept>, Unread<M::Error>> {
         let view = self.state.as_of(self.moment)?;
-        let swept = sweep.among(self.state.shard().keys(), &view);
+        let swept = sweep(window, self.state.shard().keys(), &view);
         swept.map_err(Unread::Medium)
     }
 }

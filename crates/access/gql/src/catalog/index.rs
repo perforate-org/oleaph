@@ -301,6 +301,32 @@ pub enum Unindexed {
     Full,
 }
 
+/// An index that is being built: only then is it given the entries of what
+/// was there before it.
+#[derive(Debug, Clone, Copy)]
+pub struct Building<'c> {
+    id: IndexId,
+    index: &'c Index,
+    mark: Mark,
+}
+
+impl Building<'_> {
+    /// Where the index has what is `seen`; `None` where it does not.
+    pub(crate) fn place(self, seen: Seen<'_>) -> Result<Option<Place>, Unordered> {
+        let index = self.index;
+        let place = index.record_of(seen).map(|record| {
+            let kept = record.get(index.property);
+            Place::of(self.id, index.layout(), kept)
+        });
+        Ok(place.transpose()?.flatten())
+    }
+
+    /// The mark of a partition that is changed by the index's catalog.
+    pub(crate) const fn mark(self) -> Mark {
+        self.mark
+    }
+}
+
 /// The indexes of a graph, those on their way in and out among them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Indexes {
@@ -405,16 +431,15 @@ impl Indexes {
         Ok(upkeep)
     }
 
-    /// Where index `id` has what is `seen`; `None` where it does not.
-    pub(crate) fn place(&self, id: IndexId, seen: Seen<'_>) -> Result<Option<Place>, Unordered> {
-        let Some(index) = self.held.get(&id) else {
-            return Ok(None);
-        };
-        let place = index.record_of(seen).map(|record| {
-            let kept = record.get(index.property);
-            Place::of(id, index.layout(), kept)
-        });
-        Ok(place.transpose()?.flatten())
+    /// Index `id` as it is being built; `None` when it is whole.
+    pub(crate) fn building(&self, id: IndexId) -> Result<Option<Building<'_>>, Unindexed> {
+        let index = self.get(id).ok_or(Unindexed::Missing(id))?;
+        let mark = self.mark();
+        match index.phase {
+            Phase::Building => Ok(Some(Building { id, index, mark })),
+            Phase::Ready => Ok(None),
+            Phase::Leaving | Phase::Gone => Err(Unindexed::Untimely(index.name.clone())),
+        }
     }
 
     /// These and an index `name` of what `of` says by a property, which is to
@@ -619,13 +644,14 @@ mod tests {
         let value = Value::Int64(5).to_binary_bytes().unwrap();
         let record = Record::of([(OF.1, value)]).unwrap();
         let seen = Seen::Node(&[LABEL], &record);
-        let place = building.place(id, seen).unwrap().unwrap();
+        let place = |node| building.building(id).unwrap().unwrap().place(node);
+        let there = place(seen).unwrap().unwrap();
         let upkeep = |by: &Indexes| by.upkeep(None, Some(seen)).unwrap();
-        assert_eq!(upkeep(&building).gained, [place]);
+        assert_eq!(upkeep(&building).gained, [there]);
         assert!(upkeep(&gone).is_empty());
-        let elsewhere = building.place(id, Seen::Node(&[], &record));
+        let elsewhere = place(Seen::Node(&[], &record));
         assert_eq!(elsewhere.unwrap(), None, "without the label");
-        assert_eq!(last.place(id, seen).unwrap(), None);
+        assert_eq!(last.building(id).unwrap_err(), Unindexed::Missing(id));
     }
 
     #[test]
@@ -636,7 +662,15 @@ mod tests {
             .unwrap();
         let value = Value::Int64(5).to_binary_bytes().unwrap();
         let record = Record::of([(OF.1, value)]).unwrap();
-        let has = |seen| edges.place(id, seen).unwrap().is_some();
+        let has = |seen| {
+            edges
+                .building(id)
+                .unwrap()
+                .unwrap()
+                .place(seen)
+                .unwrap()
+                .is_some()
+        };
         assert!(has(Seen::Edge(label, &record)));
         assert!(!has(Seen::Edge(EdgeLabel::new(0x8002), &record)));
         assert!(!has(Seen::Node(&[LABEL], &record)));
@@ -645,7 +679,11 @@ mod tests {
         assert!(!edges.are_of_edges(EdgeLabel::new(0x8002)));
         let (vertices, [building, ..]) = life();
         assert_eq!(
-            building.place(vertices, Seen::Edge(label, &record)),
+            building
+                .building(vertices)
+                .unwrap()
+                .unwrap()
+                .place(Seen::Edge(label, &record)),
             Ok(None)
         );
         assert_eq!(decoded(&encoded(&edges)), Ok(edges.clone()));

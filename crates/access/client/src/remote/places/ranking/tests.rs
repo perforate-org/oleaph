@@ -58,7 +58,7 @@ fn modelled(members: &BTreeMap<Vec<u8>, Score>, ask: &Ask) -> Ranked {
                 .into_iter()
                 .filter(|(_, score)| within(*score, *low, *high))
                 .collect();
-            if *order == Order::Falling {
+            if *order == Order::Descending {
                 chosen.reverse();
             }
             let n = i128::try_from(chosen.len()).unwrap();
@@ -146,7 +146,7 @@ fn ask() -> impl Strategy<Value = Ask> {
             bound(),
             place(),
             place(),
-            prop_oneof![Just(Order::Rising), Just(Order::Falling)]
+            prop_oneof![Just(Order::Ascending), Just(Order::Descending)]
         )
             .prop_map(|(low, high, first, last, order)| Ask::Window {
                 low,

@@ -28,7 +28,9 @@ mod run;
 mod spread;
 
 pub use catalog::index::entry::{Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep};
-pub use catalog::index::{Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
+pub use catalog::index::{
+    Building, Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed,
+};
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::table::rules::{Breach, Why};
@@ -47,6 +49,7 @@ pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::edit::{Draft, Edit, Edited, Written};
 #[cfg(feature = "json")]
 pub use query::json;
+pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::change::adapt::{Part, adapt, ends_from};
@@ -55,4 +58,5 @@ pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift,
 pub use run::fault::Fault;
 pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
-pub use spread::fragment::{Apart, Carried, Fragment, Going, Stage};
+pub use spread::apart::Apart;
+pub use spread::fragment::{Carried, Fragment, Going, Stage};

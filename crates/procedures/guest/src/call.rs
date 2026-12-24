@@ -10,10 +10,11 @@ use crate::caller::Caller;
 use crate::error::{Error, Failed, Refusal};
 use crate::graph::{Graph, GraphMut};
 use crate::outcall::{Message, Request, Timer};
-use crate::place::Placed;
+use crate::place::{Answered, Placed};
 use crate::said::Said;
 
-/// The entries a range of a map reads: its keys and values, in key order.
+/// The entries a range of a map reads: its keys and values, in the order
+/// they were read in.
 type Entries<M> = Vec<(<M as Placed>::Key, <M as Placed>::Value)>;
 
 /// A call of a procedure: its name, the prefixes it declares, and its
@@ -149,14 +150,31 @@ impl Query<'_> {
         let Some(range) = map.__map().range(bounds) else {
             return Ok(Vec::new());
         };
-        let entries = map
-            .__place()
-            .entries(range.start(), range.end(), limit)
-            .map_err(Refusal::from)?;
-        entries
-            .into_iter()
-            .map(|(key, value)| Ok((map.__map().read_key(&key)?, M::Value::from_bytes(value)?)))
-            .collect()
+        read(
+            map,
+            map.__place().entries(range.start(), range.end(), limit),
+        )
+    }
+
+    /// The last `limit` entries of `map` in `bounds`, the last one first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::range`].
+    pub fn range_back<M: Placed>(
+        &self,
+        map: &M,
+        bounds: &impl RangeBounds<M::Key>,
+        limit: u32,
+    ) -> Result<Entries<M>, Error> {
+        let Some(range) = map.__map().range(bounds) else {
+            return Ok(Vec::new());
+        };
+        read(
+            map,
+            map.__place()
+                .entries_back(range.start(), range.end(), limit),
+        )
     }
 
     /// The namespace's graph, to read: with what the call changed before.
@@ -302,6 +320,18 @@ impl Update<'_> {
             .map_err(|_read_only| Refusal::ReadOnly)?;
         Ok(())
     }
+}
+
+/// What the host `answered` of the entries of `map`, typed.
+fn read<M: Placed>(
+    map: &M,
+    answered: Answered<Vec<(Vec<u8>, Vec<u8>)>>,
+) -> Result<Entries<M>, Error> {
+    let entries = answered.map_err(Refusal::from)?;
+    entries
+        .into_iter()
+        .map(|(key, value)| Ok((map.__map().read_key(&key)?, M::Value::from_bytes(value)?)))
+        .collect()
 }
 
 #[cfg(test)]

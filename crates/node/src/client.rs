@@ -5,6 +5,7 @@
 //! or serves one namespace to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
+mod faces;
 mod sql;
 pub mod worker;
 
@@ -17,8 +18,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use oleaph_bft::Posted;
-use oleaph_client::{Across, Client, Controller, Coordinator, Direct, Shards as _, Transacted};
+use oleaph_client::{
+    Across, Client, Controller, Coordinator, Direct, Shards as _, Time as _, Transacted,
+};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_http::Channels;
 use oleaph_join::resolve;
@@ -39,6 +43,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use self::faces::{Faces, Named};
 use crate::NodeError;
 use crate::args::{Gateway, Installing, Joining, Numbered, Op, Session};
 
@@ -231,6 +236,7 @@ impl Web {
             tokio::select! {
                 () = broadcasting.serve(listener, apps) => {}
                 () = look(&looks.client, |_| {}) => {}
+                () = looks.keep_faces() => {}
                 () = broadcasting.believing(&looks.client) => {}
             }
         });
@@ -271,6 +277,7 @@ impl Buckets {
         keyring: Keyring,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
+        let client = Arc::new(client);
         let gate = Arc::new(Keyholder { client, keyring });
         let looks = Arc::clone(&gate);
         let task = tokio::spawn(async move {
@@ -389,12 +396,12 @@ impl oleaph_net::Holding for Chunks {
 /// The namespaces a node's client reaches, opened by the access keys of
 /// a keyring.
 struct Keyholder {
-    client: Client<Near, Wall>,
+    client: Arc<Client<Near, Wall>>,
     keyring: Keyring,
 }
 
 impl Gate for Keyholder {
-    type Store<'gate> = Keys<'gate, Client<Near, Wall>>;
+    type Store<'gate> = Keys<'gate, Arc<Client<Near, Wall>>>;
 
     async fn access(&self, id: &str) -> Option<Access> {
         let keyed = self.keyring.get(id)?;
@@ -439,7 +446,7 @@ impl Serving {
 
 /// The apps a node's client reaches, by the names of their namespaces.
 struct Apps {
-    client: Client<Near, Wall>,
+    client: Arc<Client<Near, Wall>>,
     /// How it serves those who ask.
     serving: Serving,
     /// The catalogs its queries have read.
@@ -447,6 +454,8 @@ struct Apps {
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
     faces: Mutex<BTreeMap<Digest, Face>>,
+    /// How the apps meet the web whose digests the registry does not tell.
+    told: Faces,
 }
 
 /// Runs the queries that clients send this node, near the shards it leads.
@@ -481,10 +490,31 @@ impl Apps {
     /// The apps `client` reaches, served as `serving` says.
     fn new(client: Client<Near, Wall>, serving: Serving) -> Self {
         Self {
-            client,
+            client: Arc::new(client),
             serving,
             known: Arc::default(),
             faces: Mutex::new(BTreeMap::new()),
+            told: Faces::default(),
+        }
+    }
+
+    /// The face of `app`, which its shards tell of.
+    async fn ask_face(&self, app: Named) -> Option<Face> {
+        let now = Wall::default().now();
+        let face = Direct::new(&self.client).face(app.0, &app.1).await.ok()?;
+        self.told.tell(app, face, now);
+        Some(face)
+    }
+
+    /// Asks the shards of the apps requests come for how they meet the web
+    /// again, every [`LOOK_EVERY`], for good.
+    async fn keep_faces(&self) {
+        let mut every = tokio::time::interval(LOOK_EVERY);
+        loop {
+            let _at = every.tick().await;
+            let wanted = self.told.wanted(Wall::default().now()).into_iter();
+            // What was told of one whose shards do not answer lapses.
+            let _faces = join_all(wanted.map(|app| self.ask_face(app))).await;
         }
     }
 }
@@ -512,7 +542,7 @@ async fn named(client: &Client<Near, Wall>, name: &str) -> Option<NamespaceId> {
 }
 
 impl oleaph_http::Apps for Apps {
-    type Objects<'apps> = Keys<'apps, Client<Near, Wall>>;
+    type Objects<'apps> = Keys<'apps, Arc<Client<Near, Wall>>>;
 
     fn trust(&self) -> &oleaph_crypto::Trust {
         &self.serving.trust
@@ -534,10 +564,11 @@ impl oleaph_http::Apps for Apps {
         let Some((digest, fuel)) = self.client.installed(namespace, app) else {
             // The registry tells of the apps of crash fault tolerant
             // namespaces: the shards of others tell of theirs.
-            return Direct::new(&self.client)
-                .face(namespace, app)
-                .await
-                .unwrap_or(Face::Procedures);
+            let app = (namespace, app.clone());
+            if let Some(face) = self.told.get(&app, Wall::default().now()) {
+                return face;
+            }
+            return self.ask_face(app).await.unwrap_or(Face::Procedures);
         };
         let known = self
             .faces

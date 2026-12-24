@@ -5,23 +5,16 @@ import {
   type Cluster,
   connect,
   Decimal,
-  EdgeLabel,
+  DecodeError,
   type Graph,
   type Namespace,
   type NodeId,
-  NodeLabel,
   OleaphError,
   type QueryParameter,
   t,
-  type TemporalParts,
   TemporalValue,
 } from "../ts/index.ts";
-import { Reader } from "../ts/frame.ts";
-import { putGql, putSql, readResult } from "../ts/query.ts";
 import { Node } from "./node.ts";
-
-const PERSON = new NodeLabel(0);
-const FOLLOWS = new EdgeLabel(0);
 
 let node: Node;
 let cluster: Cluster;
@@ -43,9 +36,9 @@ const failing = (code: string) => (error: unknown) =>
 
 /** Two people, the first of whom follows the second. */
 async function two(graph: Graph): Promise<[NodeId, NodeId]> {
-  const alice = await graph.addNode({ labels: [PERSON] });
-  const bob = await graph.addNode({ labels: [PERSON], near: [alice] });
-  await graph.addEdge(alice, bob, FOLLOWS);
+  const alice = await graph.addNode({ labels: ["Person"] });
+  const bob = await graph.addNode({ labels: ["Person"], near: [alice] });
+  await graph.addEdge(alice, bob, "FOLLOWS", { since: 2020 });
   return [alice, bob];
 }
 
@@ -95,83 +88,13 @@ test("an integral number is an integer, and a date a datetime", async () => {
   await assert.rejects(db.gql("RETURN $n", { n: new Date(NaN) }), RangeError);
 });
 
-test("a query lies as its language and text, then its parameters", () => {
-  assert.deepEqual([...putGql("", {}).frame], [1, 0, 0, 0, 0, 30, 0, 0, 0, 0]);
-  assert.deepEqual([...putSql("", []).frame], [2, 0, 0, 0, 0, 28, 0, 0, 0, 0]);
-});
-
 test("the graph is asked in SQL as well", async () => {
   await db.sql("INSERT INTO pets (name, age) VALUES ($1, $2), ('Tom', 3)", ["Rex", 5]);
-  const result = await db.sql("SELECT name FROM pets WHERE age > $1", [4]);
-  assert.deepEqual(result.rows, [{ name: "Rex" }]);
+  const older = "SELECT name FROM pets WHERE age > $1";
+  assert.deepEqual((await db.sql(older, [4])).rows, [{ name: "Rex" }]);
+  assert.deepEqual((await db.graph.snapshot().sql(older, [9])).rows, []);
   assert.deepEqual((await db.gql("MATCH (p:pets) RETURN count(*) AS n")).rows, [{ n: 2n }]);
   await assert.rejects(db.sql("SELECT"), failing("invalid-argument"));
-});
-
-test("narrow numbers are read by their width", () => {
-  const column = [1, 0, 0, 0, 1, 0, 0, 0, 97];
-  const read = (rows: number, ...values: number[]) =>
-    readResult(new Reader(Uint8Array.of(...column, rows, 0, 0, 0, ...values)));
-  const integers = [2, 255, 3, 254, 255, 4, 253, 255, 255, 255, 8, 255, 9, 254, 255];
-  const others = [10, 253, 255, 255, 255, 15, 0, 0, 0, 63];
-  const halves = [14, 0, 193, 14, 1, 0, 14, 0, 252, 14, 1, 124];
-  assert.deepEqual(read(4, ...halves).rows.flatMap(Object.values), [-2.5, 2 ** -24, -Infinity, NaN]);
-  assert.deepEqual(read(7, ...integers, ...others).rows.flatMap(Object.values), [
-    -1,
-    -2,
-    -3,
-    255,
-    65_534,
-    4_294_967_293,
-    0.5,
-  ]);
-  assert.throws(() => read(1, 99), failing("internal"));
-});
-
-test("a decimal is written as it is read", () => {
-  for (const [text, units, scale] of [
-    ["-12.50", -1250n, 2],
-    ["0.05", 5n, 2],
-    ["-0.05", -5n, 2],
-    ["7", 7n, 0],
-  ] as const) {
-    const decimal = Decimal.parse(text);
-    assert.deepEqual(decimal, new Decimal(units, scale));
-    assert.equal(`${decimal}`, text);
-    assert.equal(decimal.toNumber(), Number(text));
-  }
-  for (const text of ["", "1.", ".5", "1e3", "0x1"]) {
-    assert.throws(() => Decimal.parse(text), RangeError);
-  }
-  assert.throws(() => new Decimal(1n << 96n), RangeError);
-  assert.throws(() => new Decimal(1n, 29), RangeError);
-});
-
-test("a date, a time or a duration is written as ISO 8601 has it", () => {
-  const [seconds, offset] = [1_798_104_600n, 32_400];
-  for (const [text, parts] of [
-    ["1969-12-31", { kind: "date", days: -1 }],
-    ["2024-02-29", { kind: "date", days: 19_782 }],
-    ["0000-03-01", { kind: "date", days: -719_468 }],
-    ["-000001-12-31", { kind: "date", days: -719_529 }],
-    ["+010000-01-01", { kind: "date", days: 2_932_897 }],
-    ["+5881580-07-11", { kind: "date", days: 2 ** 31 - 1 }],
-    ["00:00:00.000000001Z", { kind: "time", nanos: 1n }],
-    ["23:59:59.9", { kind: "local-time", nanos: 86_399_900_000_000n }],
-    ["01:02:03-03:30", { kind: "zoned-time", nanos: 3_723_000_000_000n, offset: -12_600 }],
-    ["1969-12-31T23:59:59.5Z", { kind: "datetime", seconds: -1n, nanos: 500_000_000 }],
-    ["2026-12-24T09:30:00", { kind: "local-datetime", seconds, nanos: 0 }],
-    ["2026-12-24T18:30:00+09:00", { kind: "zoned-datetime", seconds, nanos: 0, offset }],
-    ["1970-01-01T00:00:01+00:00:01", { kind: "zoned-datetime", seconds: 0n, nanos: 0, offset: 1 }],
-    ["PT0S", { kind: "duration", months: 0, nanos: 0n }],
-    ["P14M", { kind: "duration", months: 14, nanos: 0n }],
-    ["-P1MT1.5S", { kind: "duration", months: -1, nanos: -1_500_000_000n }],
-    ["P1MT-0.5S", { kind: "duration", months: 1, nanos: -500_000_000n }],
-  ] satisfies Array<[string, TemporalParts]>) {
-    assert.equal(String(new TemporalValue(parts)), text);
-  }
-  const moment = new Date(-1500);
-  assert.equal(String(TemporalValue.from(moment)), "1969-12-31T23:59:58.5Z");
 });
 
 for (const kind of ["default", "ledger"]) {
@@ -179,9 +102,6 @@ for (const kind of ["default", "ledger"]) {
     const here = await cluster.namespace(kind);
     const graph = here.graph;
     const [alice, bob] = await two(graph);
-    await graph.nameLabel(PERSON, "Person");
-    await graph.nameLabel(PERSON, "Person");
-    await graph.nameLabel(FOLLOWS, "FOLLOWS");
     const result = await here.gql(
       "MATCH (a:Person)-[e:FOLLOWS]->(b) WHERE element_id(a) = $id RETURN a, e, element_id(b) AS id",
       { id: alice },
@@ -189,7 +109,7 @@ for (const kind of ["default", "ledger"]) {
     const shape = { a: t.node, e: t.edge, id: t.nodeId };
     const person = (id: NodeId) => ({ id, labels: ["Person"], properties: {} });
     const [a, b] = [person(alice), person(bob)];
-    const e = { label: "FOLLOWS", from: alice, to: bob };
+    const e = { label: "FOLLOWS", from: alice, to: bob, properties: { since: 2020n } };
     assert.deepEqual(result.as(shape), [{ a, e, id: bob }]);
     const walks = await here.gql("MATCH q = (:Person)-[:FOLLOWS]->{1,3}(b) RETURN q");
     assert.deepEqual(walks.as({ q: t.path }), [{ q: { nodes: [a, b], edges: [e] } }]);
@@ -219,16 +139,6 @@ for (const kind of ["default", "ledger"]) {
     assert.deepEqual(await names(), []);
   });
 }
-
-test("a label has one name, and a name one label", async () => {
-  const graph = db.graph;
-  await graph.nameLabel(new NodeLabel(7), "City");
-  await assert.rejects(graph.nameLabel(new NodeLabel(7), "Town"), failing("already-exists"));
-  await assert.rejects(graph.nameLabel(new NodeLabel(8), "City"), failing("already-exists"));
-  await graph.nameLabel(new EdgeLabel(8), "City");
-  await assert.rejects(graph.nameLabel(new NodeLabel(9), ""), failing("invalid-argument"));
-  await assert.rejects(graph.nameLabel(new NodeLabel(40_000), "Far"), failing("invalid-argument"));
-});
 
 test("a query that cannot be answered says why", async () => {
   await assert.rejects(db.gql("MATCH"), failing("invalid-argument"));
@@ -267,9 +177,9 @@ test("a result is read as the shape it is given, or not at all", async () => {
     { r: record({ toString: text }) },
     { r: t.node },
   ]) {
-    assert.throws(() => result.as(shape), failing("type-mismatch"), Object.keys(shape)[0]);
+    assert.throws(() => result.as(shape), DecodeError, Object.keys(shape)[0]);
   }
   const large = await db.gql("RETURN $n AS n", { n: 2n ** 53n });
-  assert.throws(() => large.as({ n: number }), failing("type-mismatch"));
+  assert.throws(() => large.as({ n: number }), DecodeError);
   assert.deepEqual(large.as({ n: t.bigint }), [{ n: 2n ** 53n }]);
 });

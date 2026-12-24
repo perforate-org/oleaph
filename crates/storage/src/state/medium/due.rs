@@ -141,6 +141,38 @@ impl Due {
         Reached::Keys(keys)
     }
 
+    /// Takes the keys that `forgetting` reaches, for lanes to visit, if there
+    /// are at least `few`, which may repeat.
+    pub(in crate::state) fn take(&mut self, forgetting: Forgetting, few: usize) -> Vec<Vec<u8>> {
+        let Self::Known(due) = self else {
+            return Vec::new();
+        };
+        let reached = due.range(..=forgetting.lax()).map(|(_, keys)| keys.len());
+        if reached.sum::<usize>() < few {
+            return Vec::new();
+        }
+        match self.reached(forgetting.lax()) {
+            Reached::Keys(keys) => keys,
+            Reached::Unknown => Vec::new(),
+        }
+    }
+
+    /// Lists `key`, which [was taken](Self::take), to be visited behind the
+    /// same horizon.
+    pub(in crate::state) fn put(&mut self, key: Vec<u8>, forgetting: Forgetting) {
+        self.add(key, Some(forgetting.lax()));
+    }
+
+    /// Lists the keys of `other` too.
+    pub(in crate::state) fn join(&mut self, other: Self) {
+        let (Self::Known(due), Self::Known(other)) = (self, other) else {
+            return;
+        };
+        for (at, mut keys) in other {
+            due.entry(at).or_default().append(&mut keys);
+        }
+    }
+
     /// Moves the keys at or after `at` into a list of their own, which it
     /// hands back.
     pub(in crate::state) fn split_off(&mut self, at: &[u8]) -> Self {
@@ -177,12 +209,15 @@ pub(in crate::state) struct Forgetting {
 }
 
 impl Forgetting {
-    /// Forgetting behind `horizon`, for a state that keeps `kept` versions.
-    pub(in crate::state) const fn new(horizon: Version, kept: NonZeroU64) -> Self {
+    /// Forgetting behind `horizon`, for a state that keeps `kept` versions,
+    /// and none behind `floor`, which it waits for no longer: that many
+    /// more bytes would stay.
+    pub(in crate::state) fn new(horizon: Version, kept: NonZeroU64, floor: Version) -> Self {
         let slack = kept.get() >> 3;
+        let lax = Version::new(horizon.get().saturating_sub(slack));
         Self {
             horizon,
-            lax: Version::new(horizon.get().saturating_sub(slack)),
+            lax: lax.max(floor),
         }
     }
 
@@ -272,22 +307,37 @@ mod tests {
     }
 
     #[test]
+    fn no_fewer_than_enough_keys_are_taken() {
+        let kept = NonZeroU64::new(4096).unwrap();
+        let forgetting = Forgetting::new(Version::new(10_000), kept, Version::ZERO);
+        let mut due = Due::none();
+        due.add(b"a".to_vec(), Some(Version::new(3)));
+        due.add(b"b".to_vec(), Some(Version::new(5)));
+        due.add(b"later".to_vec(), Some(Version::new(10_000)));
+        assert!(due.take(forgetting, 3).is_empty(), "too few");
+        assert_eq!(due.take(forgetting, 2), [b"a", b"b"]);
+        assert!(due.take(forgetting, 1).is_empty(), "taken");
+    }
+
+    #[test]
     fn a_key_is_visited_an_eighth_of_the_retention_late() {
         let kept = NonZeroU64::new(4096).unwrap();
-        let forgetting = Forgetting::new(Version::new(10_000), kept);
+        let forgetting = Forgetting::new(Version::new(10_000), kept, Version::new(9));
         assert_eq!(forgetting.horizon(), Version::new(10_000));
         assert_eq!(forgetting.lax(), Version::new(9488));
         assert!(forgetting.reaches(Some(Version::new(9488))));
         assert!(!forgetting.reaches(Some(Version::new(9489))));
         assert!(!forgetting.reaches(None));
-        let few = Forgetting::new(Version::new(3), NonZeroU64::new(7).unwrap());
+        let few = Forgetting::new(Version::new(3), NonZeroU64::new(7).unwrap(), Version::ZERO);
         assert_eq!(
             few.lax(),
             Version::new(3),
             "a short retention waits not at all"
         );
-        let early = Forgetting::new(Version::new(100), kept);
+        let early = Forgetting::new(Version::new(100), kept, Version::ZERO);
         assert_eq!(early.lax(), Version::ZERO, "not behind the first version");
+        let full = Forgetting::new(Version::new(10_000), kept, Version::new(9999));
+        assert_eq!(full.lax(), Version::new(9999), "not past the floor");
     }
 
     #[test]

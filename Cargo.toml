@@ -9,9 +9,9 @@ members = [
     "crates/consensus",
     "crates/crypto",
     "crates/disk/*",
+    "crates/host/*",
     "crates/procedures/*",
     "crates/meta",
-    "crates/metrics",
     "crates/net",
     "crates/node",
     "crates/replication/*",
@@ -20,9 +20,9 @@ members = [
     "crates/storage",
     "specs/itf",
 ]
-# The JS SDK of Oleaph Apps is an npm package, not a crate, and `doors` holds
-# crates, which are named above.
-exclude = ["crates/access/doors", "crates/procedures/js"]
+# The JS SDK of Oleaph Apps is an npm package, not a crate, `doors` holds
+# crates, which are named above, and `vendor` holds others' crates.
+exclude = ["crates/access/doors", "crates/procedures/js", "vendor"]
 
 [workspace.package]
 version = "0.0.1"
@@ -38,7 +38,8 @@ categories = ["database-implementations"]
 oleaph-crypto = { path = "crates/crypto" }
 oleaph-wal = { path = "crates/disk/wal" }
 oleaph-codec = { path = "crates/codec" }
-oleaph-metrics = { path = "crates/metrics" }
+oleaph-metrics = { path = "crates/host/metrics" }
+oleaph-seal = { path = "crates/disk/seal" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
 oleaph-consensus = { path = "crates/consensus" }
@@ -69,6 +70,7 @@ oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
+oleaph-hands = { path = "crates/host/hands" }
 oleaph-graph = { path = "crates/disk/graph" }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-field = { path = "crates/disk/field" }
@@ -98,7 +100,7 @@ leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "4d0
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
 leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "4d00fe4a6e5b7d61f5f35f4453585b5a63758cb9", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
-lara-graph = { git = "https://github.com/perforate-org/lara", rev = "7a1a0fed18f2a86abdabaad2cc865b0f1c11e3da", default-features = false, features = ["std"] }
+lara-graph = { git = "https://github.com/perforate-org/lara", rev = "d0975405f18c6ef49a0fccad200a14b5d6d96f28", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
 # Lenticel runs resident programs, such as a Discord bot, and keeps what they
 # need to go on after a crash in a store: `oleaph-lenticel` is that store.
@@ -115,15 +117,23 @@ ed25519-dalek = "3.0.0"
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 # ML-DSA (FIPS 204), the post-quantum signature algorithm.
 ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "zeroize"] }
-# ML-DSA again, several times faster at signing: `oleaph-crypto` signs with it
-# and checks with `ml-dsa`.
-libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["std", "mldsa65", "mldsa87"] }
+# ML-DSA again, several times faster: `oleaph-crypto` signs and checks with it.
+# A copy of the published crate with a small patch: see vendor/README.md.
+libcrux-ml-dsa = { path = "vendor/libcrux-ml-dsa", default-features = false, features = ["std", "mldsa65", "mldsa87"] }
+# The crate as published, which tests check the copy against. It also keeps the
+# crate's advisories in sight of osv-scanner, which knows it by its version.
+libcrux-ml-dsa-published = { package = "libcrux-ml-dsa", version = "=0.0.13", default-features = false, features = ["std", "mldsa65", "mldsa87"] }
+# The hash of FIPS 204, for the tests' own reading of the standard.
+shake = "0.1.0"
 # SLH-DSA (FIPS 205), the hash-based fallback signature algorithm.
 slh-dsa = "0.2.0"
 # PKCS #8 and SPKI parsers, which tests check this crate's encodings with.
 pkcs8 = "0.11"
 # The system's randomness.
 getrandom = "0.4.3"
+# X-Wing, X25519 and ML-KEM-768 together: what `oleaph-seal` seals copies of
+# an archive's keys with. `hazmat` lets it bring its own randomness.
+x-wing = { version = "0.1.1", features = ["hazmat", "zeroize"] }
 # Zeroes secrets on drop.
 zeroize = "1.8"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }

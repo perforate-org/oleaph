@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::path::Path;
 
-use oleaph_codec::{DecodeError, Reader, Way};
+use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
@@ -147,12 +147,11 @@ impl Keys for Paged {
 
     fn walk<'a>(
         &'a self,
-        way: Way,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> PagedRange<'a> {
-        PagedRange::new(start, end, newest, || self.tree.walk(way, start, end))
+        PagedRange::new(start, end, newest, || self.tree.walk(order, start, end))
     }
 
     fn count(&self) -> u64 {
@@ -206,12 +205,11 @@ impl Keys for PagedCheckpoint {
 
     fn walk<'a>(
         &'a self,
-        way: Way,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> PagedRange<'a> {
-        PagedRange::new(start, end, newest, || self.tree.walk(way, start, end))
+        PagedRange::new(start, end, newest, || self.tree.walk(order, start, end))
     }
 
     fn count(&self) -> u64 {
