@@ -132,7 +132,9 @@ mod tests {
 
     /// The indices a walk of `len` things comes to from `cursor`.
     fn walked(mut cursor: Cursor, len: usize) -> Vec<usize> {
-        std::iter::from_fn(|| cursor.next(len)).collect()
+        // One more than there are, so that a walk that never ends is seen as one.
+        let steps = std::iter::from_fn(|| cursor.next(len));
+        steps.take(len.saturating_add(1)).collect()
     }
 
     #[test]

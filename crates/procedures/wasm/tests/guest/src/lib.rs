@@ -203,8 +203,8 @@ impl Procedures for Guest {
             // Reads a key under no prefix it declares.
             "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
             // Moves users/1 to users/2, outside the app's space, counts
-            // users/n up by 2, and answers what it moved and every value
-            // under users/.
+            // users/n up by 2, and answers what it moved, every value under
+            // users/, and the last of them.
             "share" => {
                 let (users, tallies) = (raw(), counters());
                 let (shared, tallied) = (Shared::of(&users), Shared::of(&tallies));
@@ -215,7 +215,9 @@ impl Procedures for Guest {
                     let moved = update.remove(&shared, &Raw::new("users/1"))?.unwrap_or_default();
                     update.add(&tallied, &Raw::new("users/n"), 2)?;
                     let listed = update.range(&shared, &(Raw::new("users/")..Raw::new("users0")), 8)?;
-                    Ok(moved.into_iter().chain(listed.into_iter().flat_map(|(_, value)| value)).collect())
+                    let last = update.range_back(&shared, &(Raw::new("users/")..Raw::new("users0")), 1)?;
+                    let found = listed.into_iter().chain(last).flat_map(|(_, value)| value);
+                    Ok(moved.into_iter().chain(found).collect())
                 })())
             }
             // Makes the bucket the first argument names.
