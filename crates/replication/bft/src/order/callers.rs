@@ -21,7 +21,7 @@
 //! as long as it may apply, wherever it comes to lie, the chain is there.
 //! A number is never given twice.
 //!
-//! An abridged order encodes as tag 13, the number, `u64`, the tag of the
+//! An abridged order encodes as tag 14, the number, `u64`, the tag of the
 //! order, a command's or a batch's, and what follows the chain in it.
 
 use std::borrow::Cow;
@@ -37,7 +37,7 @@ use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
 /// The tag of an abridged order.
-const ABRIDGED: u8 = 13;
+const ABRIDGED: u8 = 14;
 
 /// How many bytes of chains are kept at most: 4 MiB.
 const ROOM: usize = 4_194_304;

@@ -19,6 +19,7 @@
 //! or those of the subtrees it is made of, whatever parts the one that
 //! hands it over cut it into. It takes only what its own states lack.
 
+use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -302,6 +303,12 @@ pub enum Part {
 pub struct ChunkHash([u8; 32]);
 
 impl ChunkHash {
+    /// The hash `hash`.
+    #[must_use]
+    pub const fn new(hash: [u8; 32]) -> Self {
+        Self(hash)
+    }
+
     /// The hash of `chunk`.
     #[must_use]
     pub fn of(chunk: &[u8]) -> Self {
@@ -317,6 +324,13 @@ impl ChunkHash {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+}
+
+/// Shows the hash in hex.
+impl fmt::Display for ChunkHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
     }
 }
 

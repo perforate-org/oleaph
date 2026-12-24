@@ -41,6 +41,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::args::{Numbered, Redis, Settings, Start};
+use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Lineage};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{convey, endorse, follow, record};
@@ -71,6 +72,9 @@ pub enum NodeError {
     /// wrong.
     #[error(transparent)]
     Charter(#[from] oleaph_charter::Error),
+    /// A BFT shard cannot start from the state its charter names.
+    #[error(transparent)]
+    Unfounded(#[from] Unfounded),
     /// A node that waits to be added names no peer to trust, holds no
     /// shard yet and keeps no BFT shard: no leader could ever add it.
     #[error("a node that joins needs --peer, --found or --restore")]
@@ -85,6 +89,9 @@ pub enum NodeError {
     /// The cluster could not be founded from what another left.
     #[error(transparent)]
     Unrestored(#[from] restore::Unrestored),
+    /// A BFT shard could not be taken back to a moment.
+    #[error(transparent)]
+    Unwound(#[from] charter::rewind::Unwound),
     /// The archive could not be read.
     #[error(transparent)]
     Archive(#[from] oleaph_raft::Broken),
@@ -428,7 +435,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = archives.tick(), if archiving.is_some() => {
                 let looked = match &mut archiving {
-                    Some(archiving) => archiving.next(&store).await,
+                    Some(archiving) => archiving.next(&store, &replicas.all()).await,
                     None => archive::Looked::Busy,
                 };
                 if let archive::Looked::Began(said) = looked {
@@ -1006,7 +1013,10 @@ fn bft(
     let shard = parsed.shard();
     let dir = settings.dir().join("bft").join(shard.get().to_string());
     let chartered = parsed.chartered();
+    let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
+    let founding = founding::state_of(&parsed, path, settings.id())?;
     let seat = Seat::new(parsed, settings.id(), secret).map_err(charter)?;
+    let seat = seat.from(founding).trailing(trail);
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
     Ok((shard, replica, kin, chartered))
 }
