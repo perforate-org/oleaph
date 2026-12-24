@@ -67,12 +67,8 @@ impl Sweeping {
         }
     }
 
-    /// Whether all is read.
-    pub(super) const fn is_done(&self) -> bool {
-        self.unread.is_empty()
-    }
-
-    /// What reads the next part of each that is not read.
+    /// What reads the next part of each that is not read: nothing, once all
+    /// is.
     pub(super) fn looks(&self) -> Vec<Look> {
         let beside = self.unread.len();
         let spans = self.unread.iter().map(|(_, span)| span.clone());
