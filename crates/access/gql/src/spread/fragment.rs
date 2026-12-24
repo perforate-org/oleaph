@@ -186,7 +186,7 @@ pub enum Stage {
 }
 
 /// Of how many rows that go on elsewhere it is told what they show.
-const FEW: usize = 1 << 8;
+const FEW: usize = 256;
 
 /// Rows on their way through the steps of a plan, one after another.
 #[derive(Debug)]
@@ -535,7 +535,7 @@ impl Going {
             self.indexes = marked(graph, partition).await?;
         }
         let stage = self.way.go(graph, &self.steps, most).await?;
-        if stage == Stage::Over && self.details.is_none() {
+        if stage == Stage::Over {
             self.way.choose(&self.steps);
             let returned = self.way.returned(&self.steps, &self.returned);
             self.details = Some(Details::of(graph, returned.into_iter()).await?);
@@ -710,9 +710,10 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_graph::Vgp;
 
-    use super::{Carried, Placed, Standing, advance};
+    use super::{Carried, Placed, Standing, Unmoved, Way, advance};
     use crate::catalog::mark::Mark;
-    use crate::plan::Slot;
+    use crate::plan::expr::Expr;
+    use crate::plan::{Repeats, Slot, Step};
     use crate::row::Row;
     use crate::spread::Nowhere;
 
@@ -753,6 +754,17 @@ mod tests {
         let told = Carried::decode(&carried(mixed).encode().unwrap());
         let together = vec![done(2), done(2), wanting.clone(), done(1), wanting];
         assert_eq!(told, Ok(carried(together)));
+    }
+
+    #[test]
+    fn only_rows_that_are_of_use_stay() {
+        let columns = vec![(Slot::FIRST, Expr::Bound(Slot::FIRST))];
+        let steps = [Step::Project(columns, Repeats::Dropped)];
+        let row = |held| Placed::new(0, placed(held).row);
+        let mut way = Way::new(Vec::new(), Unmoved::Sent);
+        way.done = vec![row(1), row(1), row(2), row(1)];
+        way.choose(&steps);
+        assert_eq!(way.done, [row(1), row(2)]);
     }
 
     #[test]

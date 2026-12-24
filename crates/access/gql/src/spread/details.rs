@@ -60,7 +60,7 @@ impl Details {
         for wants in parts.into_values() {
             match told.add(graph, wants).await {
                 // What does not fit has no more to tell.
-                Ok(bytes) if bytes > MOST_BYTES => break,
+                Ok(bytes) if MOST_BYTES.checked_sub(bytes).is_none() => break,
                 Ok(_) | Err(Apart::Elsewhere(_) | Apart::Everywhere) => {}
                 Err(Apart::Unread(error)) => return Err(error),
             }

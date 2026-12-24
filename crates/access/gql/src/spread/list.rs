@@ -89,3 +89,29 @@ fn returned(way: &[(u32, u32)], steps: &mut [Step], after: BTreeSet<Slot>) -> BT
     let list = lists.find(|(_, number)| number == nth);
     list.map_or_else(BTreeSet::new, |(list, _)| returned(way, list, after))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::returned;
+    use crate::plan::expr::Expr;
+    use crate::plan::{Leading, Repeats, Slot, Step};
+
+    #[test]
+    fn what_takes_the_next_rows_is_followed_by_what_becomes_of_them() {
+        let (here, there) = (Slot::FIRST, Slot::FIRST.next());
+        let moved = Step::Project(vec![(there, Expr::Bound(here))], Repeats::Kept);
+        let leading = Leading {
+            more: Vec::new(),
+            rest: there.next(),
+            steps: vec![moved],
+            by: Vec::new(),
+            most: 1,
+        };
+        let mut steps = [Step::Leading(Box::new(leading))];
+        let mut after = |nth| returned(&[(0, nth)], &mut steps, BTreeSet::from([there]));
+        assert_eq!(after(0), BTreeSet::from([here]));
+        assert_eq!(after(1), BTreeSet::from([there]));
+    }
+}
