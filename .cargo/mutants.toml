@@ -291,6 +291,19 @@ exclude_re = [
     # A round of the archive that goes on past what had applied as it began
     # sends only sooner what the next would.
     "replace < with <= in Round<'_>::shard",
+    # A record that ends before the moment asked for ends so from whichever
+    # of its states it is played: trying the ones before only takes longer.
+    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::rewind",
+    # A round that is told of more heights to record when there are none asks
+    # for them forever: a timeout, not a failure.
+    "delete ! in Line::record",
+    "replace > with >= in Line::keep",
+    "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
+    # So does a trail that says it dropped a height and still holds it.
+    "replace Trail::drop_first -> bool with true",
+    # A page that ends at the height a replay starts from holds none after
+    # it, and the replay passes over those it has.
+    "replace > with >= in Chronicle::play",
     # The thread that answers a worker's program ends as the sender in its
     # handle drops; joining it only waits for that.
     "replace <impl Drop for Serving>::drop with ",
@@ -298,6 +311,18 @@ exclude_re = [
     # call alone first, and learns that no shard does: the call comes to the
     # same, a write later. The client's own tests count what it sends.
     "replace <impl Shards for Cluster>::located -> Option<Shard> with None",
+    # A rewind to a moment past the record's end that tries every older state
+    # as well comes to the same answer, later.
+    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::rewind",
+    # Heights up to the one a state is at change nothing played on it.
+    "replace > with >= in Chronicle::play",
+    # A record that asks its replica for the same heights again never ends:
+    # a timeout, not a failure.
+    "delete ! in Line::record",
+    "replace > with >= in Line::keep",
+    "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
+    # So does a trail that says it dropped a height and still holds it.
+    "replace Trail::drop_first -> bool with true",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

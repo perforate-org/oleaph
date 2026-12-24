@@ -12,6 +12,7 @@
 //! ic-root-key <mainnet or DER in hex>
 //! pace <milliseconds>
 //! keys files
+//! restored <hash>
 //! ```
 //!
 //! A charter with a `registry` line charters the global meta shard: the
@@ -64,6 +65,15 @@
 //! it keeps all of them in memory. Each member may choose its own, and
 //! change it as it starts again. The shards its splits make keep it.
 //!
+//! A charter with a `restored` line starts the shard from another's state at
+//! a moment, which the file `<hash>.restored` beside the charter holds, as
+//! `oleaph rewind` writes it from what a member of that shard archived.
+//! Each member that starts the shard needs the file, and makes its own if it
+//! would believe no other: whoever rewinds to the same moment gets the
+//! same hash. The shard has an id of its own, and terms, writers and
+//! controllers as the charter says; what the other decided since stays
+//! where it is.
+//!
 //! Keys are as `oleaph key` prints them. An operator is one word, and no
 //! operator runs two members: a committee tolerates a third of its
 //! members failing only when they fail apart.
@@ -87,11 +97,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Change, Committee, Epoch, KeysIn, Pace, Setting, Slack, Terms, Unfit, Vouchers, Writers,
+    Change, ChunkHash, Committee, Epoch, KeysIn, Pace, Setting, Slack, Terms, Unfit, Vouchers,
+    Writers,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
-use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey};
+use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_shard::{NamespaceId, ShardId};
@@ -125,6 +136,8 @@ pub struct Charter {
     trust: Trust,
     pace: Pace,
     keys_in: KeysIn,
+    /// The name of the state it starts from, if that is another's.
+    restored: Option<ChunkHash>,
 }
 
 /// What is wrong with a charter.
@@ -204,6 +217,9 @@ pub enum Problem {
     /// A second `keys` line.
     #[error("a charter says once where the keys are kept")]
     SecondKeys,
+    /// A second `restored` line.
+    #[error("a charter starts from one state")]
+    SecondState,
     /// A second `callers` line.
     #[error("a charter says once which callers it trusts")]
     SecondCallers,
@@ -251,8 +267,8 @@ impl std::fmt::Display for Form {
                 "`shard <id>`, `registry`, `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
-                 `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>` or \
-                 `keys files`"
+                 `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>`, \
+                 `keys files` or `restored <hash>`"
             }
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
@@ -376,6 +392,7 @@ struct Draft {
     callers: Option<Callers>,
     pace: Option<Pace>,
     keys_in: Option<KeysIn>,
+    restored: Option<ChunkHash>,
 }
 
 impl Draft {
@@ -435,6 +452,14 @@ impl Draft {
                 Some(_) => Err(Problem::SecondKeys),
                 None => Ok(()),
             },
+            ["restored", hash] => {
+                let hash = from_hex(hash).and_then(|hash| hash.try_into().ok());
+                let hash = hash.map(ChunkHash::new).ok_or(Problem::Unreadable)?;
+                match self.restored.replace(hash) {
+                    Some(_) => Err(Problem::SecondState),
+                    None => Ok(()),
+                }
+            }
             _ => Err(Problem::Unknown(Form::Charter)),
         }
     }
@@ -467,6 +492,7 @@ impl Draft {
             trust,
             pace: self.pace.unwrap_or_default(),
             keys_in: self.keys_in.unwrap_or_default(),
+            restored: self.restored,
         })
     }
 }
@@ -562,6 +588,12 @@ impl Charter {
             })
     }
 
+    /// The hash of the state the shard starts from, when that is another's.
+    #[must_use]
+    pub const fn restored(&self) -> Option<ChunkHash> {
+        self.restored
+    }
+
     /// What callers' chains are checked with.
     #[must_use]
     pub const fn trust(&self) -> &Trust {
@@ -612,7 +644,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::time::Duration;
 
-    use oleaph_bft::{Setting, Terms, Writers};
+    use oleaph_bft::{ChunkHash, Setting, Terms, Writers};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::ic::RootKey;
     use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust};
@@ -760,6 +792,30 @@ mod tests {
                 problem: Problem::SecondKeys,
             }),
             "once"
+        );
+    }
+
+    #[test]
+    fn a_charter_may_start_from_another_shard_s_state() {
+        let hash = ChunkHash::of(b"state");
+        let new = format!("shard 41\n{}", member(1, "a"));
+        assert_eq!(Charter::parse(&new).unwrap().restored(), None);
+        let again = format!("{new}\nrestored {hash}");
+        assert_eq!(Charter::parse(&again).unwrap().restored(), Some(hash));
+        let twice = format!("shard 41\nrestored {hash}\nrestored {hash}");
+        assert_eq!(
+            Charter::parse(&twice),
+            Err(CharterError::Line {
+                line: 3,
+                problem: Problem::SecondState,
+            })
+        );
+        assert_eq!(
+            Charter::parse("restored 12"),
+            Err(CharterError::Line {
+                line: 1,
+                problem: Problem::Unreadable,
+            })
         );
     }
 
