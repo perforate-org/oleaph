@@ -32,35 +32,40 @@ open_pull_requests() {
       }' | jq '[.[].data.repository.pullRequests.nodes[]]'
 }
 
+# Comments on the conflicts among the pull requests on standard input that are
+# not told yet. Only a comment of this script's own counts as told.
+tell() {
+  jq -r '
+    .[]
+    | (if .mergeable == "CONFLICTING" then
+         ["base", "`\(.baseRefName)`"]
+       elif .mergeQueueEntry.state == "UNMERGEABLE" then
+         ["queue", "one ahead of it in the merge queue"]
+       else empty end) as [$kind, $with]
+    | "<!-- conflict: \(.headRefOid) \($kind) -->" as $marker
+    | select(any(.comments.nodes[];
+        .author.login == "github-actions" and (.body | contains($marker))) | not)
+    | [.number, $marker, $with] | @tsv
+  ' | while IFS=$'\t' read -r number marker with; do
+    echo "#$number conflicts with $with"
+    gh api --silent "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="$marker
+**Merge conflict**: this pull request conflicts with $with. GitHub starts no CI for it and does not merge it until its branch takes in what it conflicts with."
+  done
+}
+
 for ((attempt = 1; ; attempt++)); do
   pulls="$(open_pull_requests)"
-  unknown="$(jq -c '[.[] | select(.mergeable == "UNKNOWN") | .number]' <<< "$pulls")"
-  if [ "$unknown" = "[]" ] || ((attempt == ATTEMPTS)); then
+  tell <<< "$pulls"
+  # One in the merge queue can stay unknown until it leaves the queue. Its
+  # entry says whether it merges, and a later run sees it once it has left.
+  unknown="$(jq -c '[.[]
+    | select(.mergeable == "UNKNOWN" and .mergeQueueEntry == null)
+    | .number]' <<< "$pulls")"
+  if [ "$unknown" = "[]" ]; then
     break
+  elif ((attempt == ATTEMPTS)); then
+    echo "::error::GitHub did not say whether these merge: $unknown"
+    exit 1
   fi
   sleep "$PAUSE_SECONDS"
 done
-
-# One line for each conflict not told yet: number, marker and what it
-# conflicts with. Only a comment of this script's own counts as told.
-jq -r '
-  .[]
-  | (if .mergeable == "CONFLICTING" then
-       ["base", "`\(.baseRefName)`"]
-     elif .mergeQueueEntry.state == "UNMERGEABLE" then
-       ["queue", "one ahead of it in the merge queue"]
-     else empty end) as [$kind, $with]
-  | "<!-- conflict: \(.headRefOid) \($kind) -->" as $marker
-  | select(any(.comments.nodes[];
-      .author.login == "github-actions" and (.body | contains($marker))) | not)
-  | [.number, $marker, $with] | @tsv
-' <<< "$pulls" | while IFS=$'\t' read -r number marker with; do
-  echo "#$number conflicts with $with"
-  gh api --silent "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="$marker
-**Merge conflict**: this pull request conflicts with $with. GitHub starts no CI for it and does not merge it until its branch takes in what it conflicts with."
-done
-
-if [ "$unknown" != "[]" ]; then
-  echo "::error::GitHub did not say whether these merge: $unknown"
-  exit 1
-fi
