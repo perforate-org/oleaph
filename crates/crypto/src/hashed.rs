@@ -9,8 +9,10 @@
 //! the size. SHA-2 rather than SHAKE, which is about four times slower
 //! here.
 
-use slh_dsa::signature::{Keypair as _, Signer as _, Verifier as _};
+use slh_dsa::signature::{Keypair as _, Verifier as _};
 use slh_dsa::{Sha2_128f, Sha2_128s};
+
+use crate::attempt::Attempt;
 
 /// An SLH-DSA parameter set this crate signs with.
 pub(crate) trait Hashed: slh_dsa::ParameterSet {
@@ -78,9 +80,14 @@ impl<P: Hashed> HashedSecret<P> {
         zeroize::Zeroizing::new(self.0.to_vec())
     }
 
-    /// The deterministic `slh_sign` of `message`, with an empty context.
-    pub(crate) fn sign(&self, message: &[u8]) -> Box<[u8]> {
-        self.0.sign(message).to_vec().into_boxed_slice()
+    /// `slh_sign` of `message`, with an empty context and `attempt`'s
+    /// randomness.
+    pub(crate) fn sign(&self, attempt: &Attempt, message: &[u8]) -> Option<Box<[u8]>> {
+        let noise = attempt.noise().and_then(|noise| noise.first_chunk::<N>());
+        self.0
+            .try_sign_with_context(message, &[], noise.map(<[u8; N]>::as_slice))
+            .ok()
+            .map(|signature| signature.to_vec().into_boxed_slice())
     }
 }
 
@@ -179,7 +186,13 @@ mod tests {
         let public = secret.verifying_key();
         let signature = secret.sign(b"message");
         assert_eq!(signature.as_bytes().len(), len, "{algorithm} length");
-        assert_eq!(secret.sign(b"message"), signature, "deterministic");
+        assert_ne!(secret.sign(b"message"), signature, "never twice alike");
+        let repeatable = secret.clone().repeatable();
+        assert_eq!(
+            repeatable.sign(b"message"),
+            repeatable.sign(b"message"),
+            "unless told to"
+        );
         assert!(public.verify(b"message", &signature), "own");
         assert!(!public.verify(b"other", &signature), "another message");
         let other = SigningKey::from_seed(algorithm, [2; 32]);
@@ -202,7 +215,7 @@ mod tests {
         let theirs = slh_dsa::signature::Signer::sign(&read, b"message");
         assert_eq!(
             theirs.to_vec(),
-            signature.as_bytes(),
+            repeatable.sign(b"message").as_bytes(),
             "the crate's own bytes"
         );
     }
