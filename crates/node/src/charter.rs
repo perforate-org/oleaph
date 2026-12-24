@@ -27,6 +27,7 @@ pub mod chronicle;
 pub mod founding;
 pub mod lineage;
 pub mod proposal;
+pub mod registration;
 pub mod rewind;
 
 /// This node's replicas of BFT shards, by shard.
