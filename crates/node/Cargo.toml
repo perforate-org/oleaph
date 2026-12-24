@@ -36,6 +36,7 @@ oleaph-raft.workspace = true
 oleaph-resp.workspace = true
 oleaph-http.workspace = true
 oleaph-objects.workspace = true
+oleaph-postgres.workspace = true
 oleaph-mcp.workspace = true
 oleaph-index.workspace = true
 oleaph-infer.workspace = true

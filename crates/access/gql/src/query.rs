@@ -13,8 +13,8 @@ use self::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::lower::{Lowered, Purpose};
-use crate::plan::{Plan, Slot};
+use crate::plan::Plan;
+use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::row::Row;
 use crate::run::changed::Changes;
 use crate::run::fault::Fault;
@@ -75,11 +75,7 @@ impl Query {
                 vec![Row::default()],
             )
             .await?;
-        Ok(Found {
-            run,
-            columns: &plan.columns,
-            rows,
-        })
+        Ok(Found { run, plan, rows })
     }
 
     /// What it finds in `graph`, all of which is read from here.
@@ -99,7 +95,7 @@ impl Query {
 #[derive(Debug)]
 pub struct Found<'q, 'run, G> {
     run: Run<'run, G>,
-    columns: &'q [(String, Slot)],
+    plan: &'q Plan,
     rows: Vec<Row>,
 }
 
@@ -111,11 +107,7 @@ impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
         mut run: Run<'run, G>,
     ) -> Result<Self, Broken<G::Error>> {
         let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
-        Ok(Self {
-            run,
-            columns: &plan.columns,
-            rows,
-        })
+        Ok(Self { run, plan, rows })
     }
 
     /// The mark that the graph had for whoever queries it, if any was read:
@@ -147,13 +139,12 @@ impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
         &mut self,
         catalog: &Catalog,
     ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
-        // Rows of no columns are nothing to return.
-        let rows = if self.columns.is_empty() {
-            &[]
-        } else {
-            self.rows.as_slice()
-        };
-        answer::answer(self.run.known(), self.columns, rows, catalog).await
+        let (rows, columns) = (self.rows.as_slice(), self.plan.columns.as_slice());
+        match self.plan.ending {
+            Ending::Result => answer::answer(self.run.known(), columns, rows, catalog).await,
+            Ending::Counted => Ok(Answered::Named(Unplaced::counting(rows.len()))),
+            Ending::Silent => Ok(Answered::Named(Unplaced::counting(0))),
+        }
     }
 
     /// It as an answer, the graph shown by the names in `catalog`.

@@ -8,6 +8,7 @@
 
 mod catalogs;
 mod indexing;
+mod known;
 mod queries;
 mod sent;
 mod statement;
@@ -16,13 +17,14 @@ mod transaction;
 mod unanswered;
 
 pub use catalogs::{Catalogs, Error};
+pub use known::Known;
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
     Answer, BadName, Catalog, Fault, Name, Named, NotStored, Refused, Text, Undeclared, Unfit,
     Unindexed, Unnamed, Value, Why, numbered,
 };
-pub use queries::{Known, Queries};
+pub use queries::Queries;
 pub use statement::{Hop, Statement, Way};
 pub use transaction::{SoFar, Transaction};
 pub use unanswered::{Broken, Unanswered};

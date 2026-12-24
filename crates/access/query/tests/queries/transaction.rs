@@ -119,11 +119,11 @@ fn a_transaction_is_begun_anew_when_what_it_read_changed() {
         let ages = "MATCH (n:Person) RETURN n.age AS age";
         assert_eq!(ask(&cluster, ages).await, number(2));
 
-        let mut transaction = Queries::new(&cluster).begin(HERE);
-        assert_eq!(rows(&mut transaction, ages, &[]).await.unwrap(), number(2));
+        let mut reading = Queries::new(&cluster).begin(HERE);
+        assert_eq!(rows(&mut reading, ages, &[]).await.unwrap(), number(2));
         change(&cluster, older).await;
-        assert_eq!(rows(&mut transaction, ages, &[]).await.unwrap(), number(2));
-        transaction.commit().await.unwrap();
+        assert_eq!(rows(&mut reading, ages, &[]).await.unwrap(), number(2));
+        reading.commit().await.unwrap();
     });
 }
 
@@ -135,7 +135,7 @@ fn a_transaction_goes_back_after_a_query_that_failed() {
         let insert = "INSERT (:Person)";
         let _none = rows(&mut transaction, insert, &[]).await.unwrap();
         let so_far = transaction.so_far().unwrap();
-        let _none = rows(&mut transaction, insert, &[]).await.unwrap();
+        drop(rows(&mut transaction, insert, &[]).await.unwrap());
         let index = "CREATE INDEX i FOR (n:Person) ON (n.name)";
         let alone = rows(&mut transaction, index, &[]).await;
         assert!(matches!(alone, Err(Unanswered::Alone)), "{alone:?}");
@@ -149,10 +149,10 @@ fn a_transaction_goes_back_after_a_query_that_failed() {
         assert_eq!(ask(&cluster, COUNT).await, number(1));
 
         let mut failed = Queries::new(&cluster).begin(HERE);
-        let _none = rows(&mut failed, insert, &[]).await.unwrap();
+        drop(rows(&mut failed, insert, &[]).await.unwrap());
         assert!(rows(&mut failed, "MATCH", &[]).await.is_err());
-        let undone = failed.commit().await;
-        assert!(matches!(undone, Err(Unanswered::Undone)), "{undone:?}");
+        let refused = failed.commit().await;
+        assert!(matches!(refused, Err(Unanswered::Undone)), "{refused:?}");
         assert_eq!(ask(&cluster, COUNT).await, number(1));
     });
 }

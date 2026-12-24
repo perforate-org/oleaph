@@ -55,6 +55,29 @@ const ANSWERS: &[(&str, &str)] = &[
     ),
     ("MATCH (n:Person) WHERE n.age > $least RETURN n.name", "Cyd"),
     (
+        "MATCH (n:Person) WHERE any(x IN ['Bob', 'Cyd'] WHERE n.name = x) RETURN n.name",
+        "Bob; Cyd",
+    ),
+    (
+        "RETURN any(x IN [1, 2] WHERE x = 2) AS a, any(x IN [1, 2] WHERE x = 3) AS b, \
+         any(x IN [1, NULL] WHERE x = 1) AS c, any(x IN [NULL, 1] WHERE x = 2) AS d, \
+         any(x IN [] WHERE x = 1) AS e, any(x IN NULL WHERE x = 1) AS f",
+        "true, false, true, -, false, -",
+    ),
+    (
+        "RETURN all(x IN [1, 2] WHERE x > 0) AS a, all(x IN [1, 2] WHERE x > 1) AS b, \
+         all(x IN [1, NULL] WHERE x > 0) AS c, all(x IN [NULL, 1] WHERE x > 1) AS d, \
+         all(x IN [] WHERE x > 0) AS e",
+        "true, false, -, false, true",
+    ),
+    (
+        "RETURN none(x IN [1, 2] WHERE x > 2) AS a, none(x IN [1, 2] WHERE x > 1) AS b, \
+         none(x IN [1, NULL] WHERE x > 1) AS c, single(x IN [1, 2] WHERE x > 1) AS d, \
+         single(x IN [1, 2] WHERE x > 0) AS e, single(x IN [1, 2] WHERE x > 2) AS f, \
+         single(x IN [2, NULL] WHERE x > 1) AS g, single(x IN [2, NULL, 3] WHERE x > 1) AS h",
+        "true, false, -, true, false, false, -, false",
+    ),
+    (
         "MATCH (n) WHERE n IS LABELED City RETURN n.name",
         "Oslo; Rome",
     ),
@@ -403,7 +426,8 @@ const ORDERED: &[(&str, &str)] = &[
 
 /// Queries that fail over the values they find, and why.
 const FAILING: &[(&str, &str)] = &[
-    ("FOR x IN 3 RETURN x", "FOR wants a list"),
+    ("FOR x IN 3 RETURN x", "only a list has entries"),
+    ("RETURN any(x IN 3 WHERE x = 3)", "only a list has entries"),
     (
         "MATCH (a:Admin) LET x = a.age RETURN x.name",
         "only a node or a record has properties",

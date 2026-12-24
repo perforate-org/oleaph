@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>]
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
@@ -106,6 +106,10 @@
 //! for each, answers queries over a namespace's graph at
 //! `/<namespace>/_gql` and `/<namespace>/_sql` too, whoever asks: a
 //! query can read all of it, and change nothing.
+//!
+//! `--postgres` answers the clients of `PostgreSQL`, from inside the node,
+//! in SQL over the graphs of namespaces, each a database by its name: see
+//! [`oleaph_postgres`]. Whoever connects may read and write all of them.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the
@@ -472,6 +476,7 @@ pub struct Settings {
     metrics: Option<SocketAddr>,
     redis: Option<Redis>,
     http: Option<Http>,
+    postgres: Option<SocketAddr>,
     s3: Option<S3>,
     embedder: Option<ModelFile>,
     judge: Option<Launch>,
@@ -649,6 +654,12 @@ impl Settings {
         self.http.as_ref()
     }
 
+    /// Where it answers the clients of `PostgreSQL`, if it does.
+    #[must_use]
+    pub const fn postgres(&self) -> Option<SocketAddr> {
+        self.postgres
+    }
+
     /// Where it answers S3 requests, and with which keys, if it does.
     #[must_use]
     pub const fn s3(&self) -> Option<&S3> {
@@ -789,6 +800,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut metrics = None;
     let mut redis = None;
     let mut http = http::Asked::default();
+    let mut postgres = None;
     let (mut s3, mut s3_keys) = (None, None);
     let mut embedder = None;
     let (mut judge, mut judge_server) = (None, None);
@@ -832,6 +844,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--http-callers" => http.callers(&value("--http-callers")?)?,
             "--http-apps" => http.apps(&value("--http-apps")?)?,
             "--http-gql" => http.gql(&value("--http-gql")?)?,
+            "--postgres" => postgres = Some(read("--postgres", &value("--postgres")?, addr)?),
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
             "--s3-keys" => s3_keys = Some(PathBuf::from(value("--s3-keys")?)),
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
@@ -863,6 +876,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         metrics,
         redis: databases(redis, numbered)?,
         http: http.settled()?,
+        postgres,
         s3: S3::of(s3, s3_keys)?,
         embedder,
         judge: judged(judge, judge_server)?,

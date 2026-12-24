@@ -87,6 +87,8 @@ pub(crate) enum Ending {
     Result,
     /// With anything else, so it returns nothing.
     Silent,
+    /// With as many rows as are to be counted, and returns nothing.
+    Counted,
 }
 
 /// The steps of `plan`, for `purpose`, its names read in `catalog` and its parameters in
@@ -112,7 +114,7 @@ pub(crate) fn lower(
         return Err(Refused::unsupported("a change within a query"));
     }
     let columns = match purpose {
-        Purpose::Change(Ending::Silent) => Vec::new(),
+        Purpose::Change(Ending::Silent | Ending::Counted) => Vec::new(),
         Purpose::Read | Purpose::Change(Ending::Result) => scope.visible(),
     };
     let (known, unknown) = lower.terms.into_names();
@@ -124,6 +126,10 @@ pub(crate) fn lower(
                 Purpose::Change(_) => steps,
             },
             columns,
+            ending: match purpose {
+                Purpose::Read => Ending::Result,
+                Purpose::Change(ending) => ending,
+            },
         },
         known,
         unknown,

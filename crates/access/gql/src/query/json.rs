@@ -70,7 +70,8 @@ impl Request {
 }
 
 /// The value that `json` stands for.
-fn read(json: &Json) -> Value {
+#[must_use]
+pub fn read(json: &Json) -> Value {
     match json {
         Json::Null => Value::Null,
         Json::Bool(is) => Value::Bool(*is),
@@ -106,7 +107,8 @@ pub fn answer(answer: &Answer) -> Json {
     clippy::wildcard_enum_match_arm,
     reason = "what JSON has no form for is written as its text"
 )]
-fn written(value: &Value) -> Json {
+#[must_use]
+pub fn written(value: &Value) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(is) => Json::Bool(*is),

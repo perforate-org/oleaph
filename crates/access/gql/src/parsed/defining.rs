@@ -5,7 +5,7 @@ use leaph_sql::schema::{
     Column as Written, ColumnDefault, Mode, Nullability, OnDelete, OnExisting, OnMissing,
     SchemaChange, Shape, Storage, Table as Declared, Uniqueness,
 };
-use leaph_sql::{Lowered, SqlError};
+use leaph_sql::{Lowered, SqlError, Verb};
 
 use super::indexing::Otherwise;
 use super::tables::Named as Schema;
@@ -55,6 +55,12 @@ impl Defining {
     /// `sql`, if it declares anything.
     pub(super) const fn new(sql: Box<leaph_sql::Parsed>) -> Self {
         Self(sql)
+    }
+
+    /// What kind of statement it is.
+    #[must_use]
+    pub fn verb(&self) -> Verb {
+        self.0.verb()
     }
 
     /// What it declares, where the names there are be those in `catalog`.

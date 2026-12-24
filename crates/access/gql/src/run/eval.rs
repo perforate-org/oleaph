@@ -177,6 +177,20 @@ impl<'f> Sight<'f> {
                 let [value, body] = &**parts;
                 self.eval(body, &row.with(*slot, self.eval(value, row)?))
             }
+            Expr::Each(quantifier, slot, parts) => {
+                let [list, holds] = &**parts;
+                let list = self.eval(list, row)?;
+                if list == Value::Null {
+                    return Ok(list);
+                }
+                let Value::List(entries) = list else {
+                    return Err(Fault::NotAList);
+                };
+                let each = entries
+                    .into_iter()
+                    .map(|entry| self.holds(holds, &row.with(*slot, entry)));
+                function::so_many(*quantifier, each)
+            }
         }
     }
 

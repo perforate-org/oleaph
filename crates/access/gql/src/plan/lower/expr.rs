@@ -290,6 +290,18 @@ impl<'q> Terms<'q> {
                     .map(|(name, value)| Ok((name.clone(), self.expr(value, scope)?)));
                 return Ok(Expr::Record(fields.collect::<Result<_, Refused>>()?));
             }
+            ExprKind::ListPredicate {
+                quantifier,
+                variable,
+                list,
+                predicate,
+            } => {
+                let list = self.expr(list, scope)?;
+                let mut within = scope.within();
+                let slot = within.bind(variable);
+                let holds = self.expr(predicate, &mut within)?;
+                return Ok(Expr::Each(*quantifier, slot, Box::new([list, holds])));
+            }
             ExprKind::LetIn { bindings, expr: of } => return self.let_in(bindings, of, scope),
             ExprKind::Aggregate { .. } => return self.aggregate(expr, scope),
             ExprKind::IsNotNull(of) => return Ok(not(self.apply(F::IsNull, vec![of], scope)?)),

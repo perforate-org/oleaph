@@ -147,9 +147,16 @@ mod tests {
     }
 
     #[test]
-    fn rows_of_nothing_are_no_answer() {
-        let empty = [1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];
-        assert_eq!(Report::decode(&empty), Err(DecodeError::Invalid));
-        assert!(decode(&empty).is_err());
+    fn how_many_rows_changed_comes_without_them() {
+        let counted = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
+        let Ok(Report::Done(answers)) = Report::decode(&counted) else {
+            panic!("it is a report");
+        };
+        let [answer] = answers.as_slice() else {
+            panic!("of one answer");
+        };
+        assert!(answer.rows().is_empty(), "nothing is held for them");
+        assert_eq!(answer.count(), 0xFFFF_FFFF);
+        assert!(decode(&counted).is_err());
     }
 }

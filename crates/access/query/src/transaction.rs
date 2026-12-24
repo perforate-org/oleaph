@@ -77,8 +77,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let mut draft = match so_far.0 {
             // The entries that it keeps and the tables it is held against are
             // those of its first query.
-            Some(edits) if edits.catalog.mark() != catalog.mark() => return Err(anew()),
-            Some(edits) => Draft::resumed(&self.basis, edits.written),
+            Some(before) if before.catalog.mark() != catalog.mark() => return Err(anew()),
+            Some(before) => Draft::resumed(&self.basis, before.written),
             None => Draft::of(&self.basis, &catalog),
         };
         let mut answer = None;

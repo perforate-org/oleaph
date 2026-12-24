@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{Either, select};
+use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
-    Parsed, Query, Refused, Text, Unfit, Unplaced, Value, numbered,
+    Parsed, Query, Refused, Shape, Text, Unfit, Unplaced, Value, numbered,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
@@ -19,6 +20,7 @@ use oleaph_storage::Deadline;
 
 use crate::catalogs::{self, Catalogs};
 use crate::indexing::Indexing;
+use crate::known::Known;
 use crate::sent::{self, Asked, Report};
 use crate::tabling::Tabling;
 use crate::transaction::Transaction;
@@ -32,29 +34,6 @@ const TRIES: usize = 3;
 /// anything: the rest of what a client waits for an answer, three seconds,
 /// is for that. Queries that take longer run where they were asked.
 const PATIENCE: Duration = Duration::from_secs(2);
-
-/// The catalogs that queries have read, for the next ones.
-///
-/// A name never changes its number, so one that is known is right for good,
-/// and a query reads a catalog again only for a name that is not in it.
-#[derive(Debug, Default)]
-pub struct Known(Mutex<BTreeMap<NamespaceId, Arc<Catalog>>>);
-
-impl Known {
-    /// The names known of `namespace`, which are none at first.
-    fn get(&self, namespace: NamespaceId) -> Arc<Catalog> {
-        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        known.get(&namespace).map(Arc::clone).unwrap_or_default()
-    }
-
-    fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
-        let _older = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(namespace, Arc::clone(catalog));
-    }
-}
 
 /// The queries of the namespaces on some shards.
 #[derive(Debug)]
@@ -219,6 +198,30 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
         let graph = Moment::at(self.shards, namespace, moment);
         self.run((namespace, graph), &query, &catalog).await
+    }
+
+    /// What `parsed`, in SQL, takes and gives, by what `namespace` declares
+    /// now, as far as that says: a type of which it says nothing is unknown.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`], for one that means nothing over the tables there
+    /// are.
+    pub async fn shape(
+        &self,
+        namespace: NamespaceId,
+        parsed: &Parsed,
+    ) -> Result<Shape, Unanswered> {
+        let shape = parsed.shape(&self.known.get(namespace));
+        // What was declared since may tell more. It is looked at once for
+        // each statement: what is not declared is so for good, mostly.
+        let is_whole = shape.as_ref().is_ok_and(is_whole);
+        if is_whole || (shape.is_ok() && self.known.is_shaped(namespace, parsed.text())) {
+            return Ok(shape?);
+        }
+        let newest = self.catalog(namespace).await?;
+        self.known.shaped(namespace, parsed.text());
+        Ok(parsed.shape(&newest)?)
     }
 
     /// Makes `changes` to the indexes of `namespace`, one after another.
@@ -391,7 +394,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             Report::Declined => Ok(None),
             Report::Done(_) | Report::Unknown => match errand.settle(self.shards).await {
                 Some(Fate::Unmade) => Ok(None),
-                Some(Fate::Made) if edits.iter().any(Edit::returns) => Err(Unanswered::Unheard),
+                Some(Fate::Made) if edits.iter().any(Edit::tells) => Err(Unanswered::Unheard),
                 Some(Fate::Made) => Ok(Some(Ok(vec![Answer::default(); edits.len()]))),
                 None => Err(Broken::Unread(Uncertain).into()),
             },
@@ -603,6 +606,13 @@ fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
     }
 }
 
+/// Whether every type in `shape` is known.
+fn is_whole(shape: &Shape) -> bool {
+    let columns = shape.columns.iter().map(|(_, ty)| ty);
+    let mut types = shape.parameters.values().chain(columns);
+    types.all(|ty| *ty != Type::Unknown)
+}
+
 /// The names that `unfit` says are to be learned.
 const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
     if let Unfit::Refused(Refused::Unlearned(names)) = unfit {
@@ -615,24 +625,4 @@ const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
 /// Whether one of `edits` looks for a name that its catalog lacks.
 fn has_unknown(edits: &[Edit]) -> bool {
     edits.iter().any(|edit| !edit.unknown().is_empty())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use oleaph_gql::{Catalog, Named};
-    use oleaph_shard::NamespaceId;
-
-    use super::Known;
-
-    #[test]
-    fn a_catalog_is_known_once_it_was_read() {
-        let known = Known::default();
-        assert_eq!(*known.get(NamespaceId::DEFAULT), Catalog::default());
-        let label = Named::NodeLabel("Person".parse().unwrap());
-        let read = Arc::new(Catalog::default().learn(&[label]).unwrap());
-        known.keep(NamespaceId::DEFAULT, &read);
-        assert_eq!(known.get(NamespaceId::DEFAULT), read);
-    }
 }

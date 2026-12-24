@@ -5,10 +5,10 @@
 //! declare one: a label is a table once anything carries it. One that is
 //! declared has the columns that it says.
 
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
-use leaph_sql::{Lowered, SqlError};
+use leaph_sql::{Lowered, Shape, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
@@ -27,6 +27,11 @@ pub(super) fn plan(
     };
     let plan = build_statement_plan_with_schema(&statement, None, tables)?;
     Ok((plan, columns))
+}
+
+/// What `sql` takes and gives over the tables that `catalog` names.
+pub(super) fn shape(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Shape, SqlError> {
+    sql.shape(&Named(catalog))
 }
 
 /// The tables that a catalog names, with the columns that it declares.
@@ -99,6 +104,14 @@ impl PropertySchema for Named<'_> {
         ends.map(|(from, to)| (name(*from), name(*to))).collect()
     }
 
+    /// An id leaves the upper 16 of its 64 bits, so that a signed integer has
+    /// room for it, which is all that SQL has.
+    fn element_id_type(&self) -> ValueType {
+        ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        }
+    }
+
     fn node_key(&self, label: &str) -> Option<String> {
         let table = self.0.table(self.nodes(label)?)?;
         let key = table.key().filter(|_| table.is_settled())?;
@@ -124,10 +137,10 @@ mod tests {
         let knows = "CREATE EDGE TABLE knows (FROM person TO person, since DATE)";
         let both = declare(&person, knows);
         let named = Named::new(&both);
-        let person = || "person".to_owned();
-        assert_eq!(PropertySchema::node_labels(&named), [person()]);
+        let label = || "person".to_owned();
+        assert_eq!(PropertySchema::node_labels(&named), [label()]);
         assert_eq!(PropertySchema::edge_labels(&named), ["knows"]);
-        let columns = named.node_property_types(&[person()]);
+        let columns = named.node_property_types(&[label()]);
         let columns: Vec<_> = columns.iter().map(|(name, ..)| name.as_str()).collect();
         assert_eq!(columns, ["id", "name"]);
         let since = ("since".to_owned(), ValueType::Date, false);
@@ -135,7 +148,7 @@ mod tests {
         assert_eq!(named.edge_property_types("person"), []);
         assert_eq!(named.edge_is_undirected("knows"), Some(false));
         assert_eq!(named.edge_is_undirected("likes"), None);
-        let ends = (vec![person()], vec![person()]);
+        let ends = (vec![label()], vec![label()]);
         assert_eq!(named.edge_endpoint_types("knows"), [ends]);
         assert_eq!(named.node_key("person").as_deref(), Some("id"));
         assert_eq!(named.node_key("knows"), None);

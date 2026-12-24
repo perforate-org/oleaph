@@ -11,7 +11,7 @@ use super::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::lower::{Lowered, Purpose};
+use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::run::changed::Changes;
 use crate::run::facts::Facts;
 use crate::run::fault::Fault;
@@ -53,10 +53,14 @@ impl Edit {
         &self.lowered.unknown
     }
 
-    /// Whether it returns anything.
+    /// Whether its answer tells anything: what it returns, or how many rows
+    /// it changed.
     #[must_use]
-    pub const fn returns(&self) -> bool {
-        !self.lowered.plan.columns.is_empty()
+    pub const fn tells(&self) -> bool {
+        match self.lowered.plan.ending {
+            Ending::Result | Ending::Counted => true,
+            Ending::Silent => false,
+        }
     }
 
     /// The first vertex that it finds by its id, as far as that is known

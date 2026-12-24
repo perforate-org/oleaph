@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 futures-util.workspace = true
 lara-graph.workspace = true
+leaph-gql.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-data.workspace = true

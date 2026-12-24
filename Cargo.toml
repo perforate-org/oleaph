@@ -51,6 +51,7 @@ oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/access/resp" }
+oleaph-postgres = { path = "crates/access/postgres" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-driver = { path = "crates/access/driver" }
 oleaph-charter = { path = "crates/access/charter" }
@@ -88,11 +89,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "d6ed
 # GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "9ca7a0615aad5a3d303deed4eab81e3e970a06d4", default-features = false, features = ["cypher", "format"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "9ca7a0615aad5a3d303deed4eab81e3e970a06d4", default-features = false, features = ["cypher"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "9ca7a0615aad5a3d303deed4eab81e3e970a06d4", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "f0ab522297d78e98d21f3f8f63148b1f33f84fde", default-features = false, features = ["cypher", "format"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "f0ab522297d78e98d21f3f8f63148b1f33f84fde", default-features = false, features = ["cypher"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "f0ab522297d78e98d21f3f8f63148b1f33f84fde", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "9ca7a0615aad5a3d303deed4eab81e3e970a06d4", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "f0ab522297d78e98d21f3f8f63148b1f33f84fde", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "7a1a0fed18f2a86abdabaad2cc865b0f1c11e3da", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }

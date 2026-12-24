@@ -213,6 +213,10 @@ async fn announce(
         out.write_all(format!("calling apps over HTTP at http://{}\n", web.addr()).as_bytes())
             .await?;
     }
+    if let Some(sql) = &serving.postgres {
+        out.write_all(format!("answering SQL at postgres://{}/default\n", sql.addr()).as_bytes())
+            .await?;
+    }
     if let Some(buckets) = &serving.s3 {
         out.write_all(format!("answering S3 requests at http://{}\n", buckets.addr()).as_bytes())
             .await?;
@@ -594,6 +598,7 @@ struct Serving {
     server: Server,
     redis: Option<client::Inside>,
     http: Option<client::Web>,
+    postgres: Option<client::Sql>,
     s3: Option<client::Buckets>,
     /// Sweeps the chunks it keeps that no catalog names.
     #[expect(dead_code, reason = "held for its drop, which stops the sweeps")]
@@ -792,6 +797,21 @@ async fn http(
     )?))
 }
 
+/// Starts answering the clients of `PostgreSQL` from inside the node, if
+/// `settings` ask for it.
+async fn postgres(
+    settings: &Settings,
+    (me, anchors): (Peer, &Anchors),
+    server: &Server,
+) -> Result<Option<client::Sql>, NodeError> {
+    let Some(addr) = settings.postgres() else {
+        return Ok(None);
+    };
+    let listener = TcpListener::bind(addr).await?;
+    let client = inside(settings, me, server, anchors)?;
+    Ok(Some(client::Sql::start(listener, client)?))
+}
+
 /// Starts answering S3 requests from inside the node, signed by the keys
 /// of the file `settings` name, if they ask for it.
 async fn s3(
@@ -972,6 +992,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
     let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
+    let postgres = postgres(settings, (me.clone(), &anchors), &server).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
     begin(settings, &store, me)?;
     Ok(Opened {
@@ -981,6 +1002,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
             server,
             redis,
             http,
+            postgres,
             s3,
             tidying,
             aiming,

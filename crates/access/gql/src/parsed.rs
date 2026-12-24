@@ -13,7 +13,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, SqlError};
+use leaph_sql::{Effect, Shape, SqlError, Verb};
 
 use self::defining::Defining;
 use self::indexing::IndexChange;
@@ -74,6 +74,7 @@ impl Parsed {
         let body = match text.language() {
             Language::Gql => Body::gql(text.as_str())?,
             Language::Sql => Body::sql(text.as_str())?,
+            Language::Counted => Body::sql(text.as_str())?.by_row(),
         };
         Ok(Self { text, body })
     }
@@ -113,12 +114,35 @@ impl Parsed {
         }
     }
 
+    /// What kind of statement it is, in SQL.
+    #[must_use]
+    pub fn verb(&self) -> Option<Verb> {
+        match &self.body {
+            Body::Planned(..) => None,
+            Body::Sql(sql) => Some(sql.verb()),
+        }
+    }
+
+    /// What it takes and gives, by what `catalog` declares: nothing is known
+    /// of a query in GQL.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`], for SQL that means nothing over the tables there are.
+    pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
+        match &self.body {
+            Body::Planned(..) => Ok(Shape::default()),
+            Body::Sql(sql) => Ok(tables::shape(sql, catalog)?),
+        }
+    }
+
     /// How it ends.
     pub(crate) fn ending(&self) -> Ending {
         match &self.body {
             Body::Planned(_, ending) => *ending,
-            Body::Sql(_) if self.is_edit() => Ending::Silent,
-            Body::Sql(_) => Ending::Result,
+            Body::Sql(sql) if sql.returns() => Ending::Result,
+            Body::Sql(_) if self.text.language() == Language::Counted => Ending::Counted,
+            Body::Sql(_) => Ending::Silent,
         }
     }
 
@@ -145,6 +169,14 @@ impl Parsed {
 }
 
 impl Body {
+    /// It, where a change in SQL ends in a row for each that it changed.
+    fn by_row(self) -> Self {
+        match self {
+            Self::Sql(sql) => Self::Sql(Box::new(sql.by_row())),
+            body @ Self::Planned(..) => body,
+        }
+    }
+
     /// `text`, which is SQL.
     fn sql(text: &str) -> Result<Self, Unfit> {
         let parsed = leaph_sql::Parsed::of(text)?;

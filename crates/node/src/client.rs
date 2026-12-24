@@ -5,7 +5,10 @@
 //! or serves one namespace to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
+mod sql;
 pub mod worker;
+
+pub use sql::Sql;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

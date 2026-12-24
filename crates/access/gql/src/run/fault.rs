@@ -35,7 +35,7 @@ pub enum Fault {
     #[error("only a node or an edge has labels")]
     NoLabels,
     /// Entries of what is no list.
-    #[error("FOR wants a list")]
+    #[error("only a list has entries")]
     NotAList,
     /// A number of rows that is none.
     #[error("LIMIT and OFFSET want a number of rows")]

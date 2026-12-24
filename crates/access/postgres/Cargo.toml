@@ -1,0 +1,37 @@
+[package]
+name = "oleaph-postgres"
+description = "OleaphDB's PostgreSQL-compatible entry point: version 3 of the protocol, and SQL over a namespace for the clients that speak it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+leaph-gql.workspace = true
+leaph-gql-eval.workspace = true
+leaph-gql-planner.workspace = true
+getrandom.workspace = true
+leaph-sql.workspace = true
+oleaph-client.workspace = true
+oleaph-gql = { workspace = true, features = ["json"] }
+oleaph-query = { workspace = true, features = ["json"] }
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+futures-util.workspace = true
+oleaph-raft.workspace = true
+oleaph-sim.workspace = true
+openraft-rt-sim.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

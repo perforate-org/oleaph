@@ -30,13 +30,35 @@ use crate::run::known::Known;
 pub struct Answer {
     columns: Vec<String>,
     rows: Vec<Vec<Value>>,
+    count: usize,
 }
 
 impl Answer {
     /// `rows` of as many values as there are `columns`, the names of them.
     #[must_use]
     pub const fn new(columns: Vec<String>, rows: Vec<Vec<Value>>) -> Self {
-        Self { columns, rows }
+        Self {
+            count: rows.len(),
+            columns,
+            rows,
+        }
+    }
+
+    /// The answer of what changed `count` rows and returns nothing.
+    const fn counting(count: usize) -> Self {
+        Self {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            count,
+        }
+    }
+
+    /// How many rows it has, or of the table that a change was made to where
+    /// that returns nothing and was [asked](crate::Text::counted) to count
+    /// them.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
     }
 
     /// What its columns are called. Two may be called the same.
@@ -61,7 +83,7 @@ impl Answer {
         for column in &self.columns {
             put_bytes(out, column.as_bytes())?;
         }
-        put_count(out, self.rows.len())?;
+        put_count(out, self.count)?;
         let mut values = self.rows.iter().flatten();
         values.try_for_each(|value| put_value(out, value))
     }
@@ -78,16 +100,17 @@ impl Answer {
         });
         let columns: Vec<_> = columns.collect::<Result<_, _>>()?;
         let count = reader.read::<u32>()?;
-        if columns.is_empty() && count > 0 {
+        if columns.is_empty() {
             // They take no bytes, however many are said to come.
-            return Err(DecodeError::Invalid);
+            let count = usize::try_from(count).map_err(|_| DecodeError::Invalid)?;
+            return Ok(Self::counting(count));
         }
         let rows = (0..count).map(|_| {
             let row = columns.iter().map(|_| read_value(reader));
             row.collect()
         });
         let rows = rows.collect::<Result<_, _>>()?;
-        Ok(Self { columns, rows })
+        Ok(Self::new(columns, rows))
     }
 }
 
@@ -97,6 +120,11 @@ impl Answer {
 pub struct Unplaced(Answer);
 
 impl Unplaced {
+    /// That of a change of `count` rows, which returns nothing.
+    pub(crate) const fn counting(count: usize) -> Self {
+        Self(Answer::counting(count))
+    }
+
     /// It, where the query added nothing.
     pub(crate) fn whole(self) -> Answer {
         self.0
@@ -125,10 +153,12 @@ impl Unplaced {
 /// Whether `value` has the id of a new vertex: that is all that it has left
 /// of the graph.
 fn is_awaiting(value: &Value) -> bool {
-    match value {
-        Value::List(entries) => entries.iter().any(is_awaiting),
-        Value::Record(fields) => fields.iter().any(|(_, field)| is_awaiting(field)),
-        value => Element::of(value).is_some(),
+    if let Value::List(entries) = value {
+        entries.iter().any(is_awaiting)
+    } else if let Value::Record(fields) = value {
+        fields.iter().any(|(_, field)| is_awaiting(field))
+    } else {
+        Element::of(value).is_some()
     }
 }
 
@@ -278,10 +308,7 @@ pub(crate) async fn answer<G: Graph>(
         })
         .await?;
     let columns = columns.iter().map(|(name, _)| name.clone()).collect();
-    let answer = Unplaced(Answer {
-        columns,
-        rows: shown,
-    });
+    let answer = Unplaced(Answer::new(columns, shown));
     Ok(if is_strange {
         Answered::Numbered(answer)
     } else {
@@ -292,7 +319,7 @@ pub(crate) async fn answer<G: Graph>(
 #[cfg(test)]
 mod tests {
     use leaph_gql::Value;
-    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_codec::Reader;
 
     use super::Answer;
 
@@ -300,7 +327,9 @@ mod tests {
     fn an_answer_comes_back_as_it_was() {
         let columns = vec!["a".to_owned(), "b".to_owned()];
         let rows = vec![vec![Value::Uint64(1), Value::Null]; 3];
-        for answer in [Answer::new(columns, rows), Answer::default()] {
+        let whole = Answer::new(columns, rows);
+        assert_eq!(whole.count(), 3);
+        for answer in [whole, Answer::default(), Answer::counting(7)] {
             let mut bytes = Vec::new();
             answer.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);
@@ -309,12 +338,10 @@ mod tests {
         }
     }
 
-    /// Few rows, for one that reads them anyway: as many as four bytes count
-    /// would fill the memory.
     #[test]
-    fn rows_without_columns_are_no_answer() {
+    fn rows_without_columns_are_only_counted() {
         let bytes = [0, 0, 0, 0, 2, 0, 0, 0];
-        let read = Answer::decode(&mut Reader::new(&bytes));
-        assert_eq!(read, Err(DecodeError::Invalid));
+        let read = Answer::decode(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!((read.count(), read.rows().len()), (2, 0));
     }
 }

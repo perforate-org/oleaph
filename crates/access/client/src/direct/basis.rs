@@ -208,10 +208,8 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             let sites = (self.shards, self.namespace);
             let unknown = match newcomers.place(sites, (drawn, settling), &placed)? {
                 Ok(all) => {
-                    if all.is_broken(changes.added.iter().map(|added| added.vertex)) {
-                        let why = "a vertex whose id was told is gone again before another";
-                        return Err(Error::Failed(why.to_owned()));
-                    }
+                    let added = changes.added.iter().map(|added| added.vertex);
+                    let all = all.unbroken(added)?;
                     let numbers = all.numbers().clone();
                     *self.placed.lock() = all;
                     return Ok(numbers);

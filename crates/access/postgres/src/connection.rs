@@ -1,0 +1,388 @@
+//! What one client asks and is answered.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use leaph_sql::Session;
+use oleaph_client::Shards;
+use oleaph_query::{Known, Queries};
+use oleaph_shard::NamespaceId;
+
+use crate::block::{Block, Company};
+use crate::cancel::Entry;
+use crate::frame::{Formats, Kept, Message};
+use crate::portal::{Outcome, Portal};
+use crate::prepared::{Prepared, Statement};
+use crate::refusal::{Refusal, State};
+use crate::reply::{Replies, Standing};
+use crate::settings::{Heard, Settings};
+
+/// A connection of a client to a namespace.
+#[derive(Debug)]
+pub(crate) struct Connection<'a, S> {
+    block: Block<'a, S>,
+    settings: Settings,
+    statements: BTreeMap<String, Arc<Prepared>>,
+    portals: BTreeMap<String, Portal>,
+    heeds: Heeds,
+    entry: Entry,
+}
+
+/// What a connection does with the next message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heeds {
+    /// It does as it says.
+    All,
+    /// One before it failed: it leaves it, up to where the client begins
+    /// anew.
+    Sync,
+}
+
+/// Whether a connection goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum After {
+    Open,
+    Close,
+}
+
+impl<'a, S: Shards> Connection<'a, S> {
+    /// One to `namespace` on `shards`, of whose catalogs some are `known`,
+    /// stopped by `entry`, and what its client is told at first of it.
+    pub(crate) fn new(
+        (shards, known): (&'a S, Arc<Known>),
+        namespace: NamespaceId,
+        entry: Entry,
+    ) -> Self {
+        let queries = Queries::knowing(shards, known);
+        Self {
+            block: Block::new(shards, queries, namespace),
+            settings: Settings::default(),
+            statements: BTreeMap::new(),
+            portals: BTreeMap::new(),
+            heeds: Heeds::All,
+            entry,
+        }
+    }
+
+    /// Takes what the client asked to be `set` as it connected, and tells
+    /// `replies` all that a client is told then.
+    pub(crate) fn welcome(&mut self, set: Vec<(String, String)>, replies: &mut Replies) {
+        replies.welcome();
+        let mut notes = Vec::new();
+        for (name, value) in set {
+            match self.settings.set(&name, Some(value)) {
+                Ok(Heard::Idle(note)) => notes.push(note),
+                Ok(Heard::Quiet | Heard::Changed(..)) => {}
+                Err(refusal) => notes.push(refusal.into_warning()),
+            }
+        }
+        for (name, value) in self.settings.told() {
+            replies.setting(name, value);
+        }
+        for note in &notes {
+            replies.noted(note);
+        }
+        replies.key(self.entry.key());
+        replies.ready(self.block.standing());
+    }
+
+    /// Does as `messages` say, one after another, and tells `replies` what
+    /// comes of it.
+    pub(crate) async fn heed(&mut self, messages: Vec<Message>, replies: &mut Replies) -> After {
+        for group in groups(messages) {
+            if self.group(group, replies).await == After::Close {
+                return After::Close;
+            }
+        }
+        After::Open
+    }
+
+    /// Does as the messages of `group` say, which belong together.
+    async fn group(&mut self, group: Vec<Message>, replies: &mut Replies) -> After {
+        let runs = group.iter();
+        let runs = runs.filter(|one| matches!(one, Message::Execute { .. }));
+        // Where the client did not say yet that this is all, more may come
+        // that belongs to it.
+        let company = match group.last() {
+            Some(Message::Sync) if runs.count() <= 1 => Company::Alone,
+            _ => Company::Others,
+        };
+        for message in group {
+            if self.one(message, company, replies).await == After::Close {
+                return After::Close;
+            }
+        }
+        After::Open
+    }
+
+    /// Does as `message` says, which comes in `company`.
+    async fn one(&mut self, message: Message, company: Company, replies: &mut Replies) -> After {
+        match (self.heeds, message) {
+            (_, Message::Terminate) => return After::Close,
+            (_, Message::Sync) => {
+                self.heeds = Heeds::All;
+                self.settle(replies).await;
+            }
+            (Heeds::Sync, _) | (Heeds::All, Message::Flush) => {}
+            (Heeds::All, Message::Query(text)) => {
+                if let Err(refusal) = self.simple(&text, replies).await {
+                    self.refuse(&refusal, replies);
+                }
+                self.settle(replies).await;
+            }
+            (Heeds::All, message) => {
+                if let Err(refusal) = self.extended(message, company, replies).await {
+                    self.refuse(&refusal, replies);
+                    self.heeds = Heeds::Sync;
+                }
+            }
+        }
+        After::Open
+    }
+
+    /// The client waits: what came together is done.
+    async fn settle(&mut self, replies: &mut Replies) {
+        if let Err(refusal) = self.block.settle().await {
+            replies.refused(&refusal);
+        }
+        self.end();
+        replies.ready(self.block.standing());
+    }
+
+    /// Forgets the portals of a transaction that is over.
+    fn end(&mut self) {
+        if self.block.standing() == Standing::Idle {
+            self.portals.clear();
+        }
+    }
+
+    fn refuse(&mut self, refusal: &Refusal, replies: &mut Replies) {
+        self.block.fail();
+        replies.refused(refusal);
+    }
+
+    /// Runs every statement of `text`, one after another.
+    async fn simple(&mut self, text: &str, replies: &mut Replies) -> Result<(), Refusal> {
+        let statements = leaph_sql::split(text)?;
+        if statements.is_empty() {
+            replies.empty();
+        }
+        let company = if statements.len() > 1 {
+            Company::Others
+        } else {
+            Company::Alone
+        };
+        for statement in statements {
+            let prepared = Prepared::of(self.block.queries(), statement, &[]).await?;
+            let values = prepared.read(&[], &Formats::TEXT)?;
+            let mut portal = Portal::new(Arc::new(prepared), values, Formats::TEXT);
+            self.run(&mut portal, company, replies).await?;
+            let _rows = portal.announce(replies);
+            portal.send(0, replies)?;
+        }
+        Ok(())
+    }
+
+    /// Does as `message` says of what the connection keeps.
+    async fn extended(
+        &mut self,
+        message: Message,
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        match message {
+            Message::Parse { name, text, kinds } => {
+                if !name.is_empty() && self.statements.contains_key(&name) {
+                    let said = format!("prepared statement \"{name}\" already exists");
+                    return Err(Refusal::new(State::DuplicateStatement, said));
+                }
+                let prepared = Prepared::of(self.block.queries(), &text, &kinds).await?;
+                let _was = self.statements.insert(name, Arc::new(prepared));
+                replies.parsed();
+            }
+            Message::Bind {
+                portal,
+                statement,
+                values,
+                formats,
+                results,
+            } => {
+                let prepared = Arc::clone(self.statement(&statement)?);
+                let values = prepared.read(&values, &formats)?;
+                let bound = Portal::new(prepared, values, results);
+                let _was = self.portals.insert(portal, bound);
+                replies.bound();
+            }
+            Message::Describe(Kept::Statement(name)) => {
+                self.statement(&name)?.describe(replies);
+            }
+            Message::Describe(Kept::Portal(name)) => {
+                let mut portal = self.take(&name)?;
+                if portal.prepared().is_vague() {
+                    // What it finds says of which types its columns are.
+                    self.run(&mut portal, company, replies).await?;
+                }
+                portal.describe(replies);
+                let _none = self.portals.insert(name, portal);
+            }
+            Message::Execute {
+                portal: name,
+                limit,
+            } => {
+                let mut portal = self.take(&name)?;
+                self.run(&mut portal, company, replies).await?;
+                let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+                portal.send(limit, replies)?;
+                let _none = self.portals.insert(name, portal);
+            }
+            Message::Close(kept) => {
+                match kept {
+                    Kept::Statement(name) => drop(self.statements.remove(&name)),
+                    Kept::Portal(name) => drop(self.portals.remove(&name)),
+                }
+                replies.closed();
+            }
+            Message::Other(tag) => {
+                let said = format!("message {:?} is not expected here", char::from(tag));
+                return Err(Refusal::new(State::Protocol, said));
+            }
+            Message::Query(_) | Message::Flush | Message::Sync | Message::Terminate => {}
+        }
+        Ok(())
+    }
+
+    /// The statement kept as `name`.
+    fn statement(&self, name: &str) -> Result<&Arc<Prepared>, Refusal> {
+        self.statements.get(name).ok_or_else(|| {
+            let said = format!("prepared statement \"{name}\" does not exist");
+            Refusal::new(State::NoStatement, said)
+        })
+    }
+
+    /// The portal kept as `name`, which one that fails is no longer.
+    fn take(&mut self, name: &str) -> Result<Portal, Refusal> {
+        self.portals.remove(name).ok_or_else(|| {
+            let said = format!("portal \"{name}\" does not exist");
+            Refusal::new(State::NoPortal, said)
+        })
+    }
+
+    /// Runs `portal`, unless it ran.
+    async fn run(
+        &mut self,
+        portal: &mut Portal,
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        if portal.is_run() {
+            return Ok(());
+        }
+        let outcome = match portal.prepared().statement() {
+            Statement::Nothing => return Ok(()),
+            Statement::Session(session) => self.session(session, replies).await?,
+            Statement::Data(verb, text) => {
+                let asked = (*verb, text);
+                let with = (company, &self.entry);
+                let answer = self.block.ask(asked, portal.parameters(), with).await?;
+                Outcome::new(*verb, answer)
+            }
+        };
+        portal.ran(outcome);
+        Ok(())
+    }
+
+    /// Does as `session` says of the connection.
+    async fn session(
+        &mut self,
+        session: &Session,
+        replies: &mut Replies,
+    ) -> Result<Outcome, Refusal> {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "the rest is about a transaction"
+        )]
+        let said = match session {
+            Session::Transactions(access) => {
+                self.block.check()?;
+                self.settings.set_access(*access);
+                "SET"
+            }
+            Session::Set { name, value } => {
+                self.set(name, value.clone(), replies)?;
+                "SET"
+            }
+            Session::Reset(Some(name)) => {
+                self.set(name, None, replies)?;
+                "RESET"
+            }
+            Session::Reset(None) => {
+                self.block.check()?;
+                self.settings.reset();
+                "RESET"
+            }
+            Session::Show(name) => {
+                self.block.check()?;
+                return Ok(Outcome::setting(name, self.settings.get(name)?));
+            }
+            Session::Discard => {
+                self.block.check()?;
+                self.settings.reset();
+                self.statements.clear();
+                self.portals.clear();
+                "DISCARD ALL"
+            }
+            Session::Deallocate(None) => {
+                self.block.check()?;
+                self.statements.clear();
+                "DEALLOCATE ALL"
+            }
+            Session::Deallocate(Some(name)) => {
+                self.block.check()?;
+                let _known = self.statement(name)?;
+                let _was = self.statements.remove(name);
+                "DEALLOCATE"
+            }
+            session => {
+                let access = |asked| self.settings.access(asked);
+                let (said, note) = self.block.control(session, access).await?;
+                if let Some(note) = note {
+                    replies.noted(&note);
+                }
+                said
+            }
+        };
+        Ok(Outcome::said(said))
+    }
+
+    /// Sets `name` to `value`, and tells `replies` what there is to say of
+    /// that.
+    fn set(
+        &mut self,
+        name: &str,
+        value: Option<String>,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        self.block.check()?;
+        match self.settings.set(name, value)? {
+            Heard::Quiet => {}
+            Heard::Changed(name, value) => replies.setting(name, &value),
+            Heard::Idle(note) => replies.noted(&note),
+        }
+        Ok(())
+    }
+}
+
+/// `messages` in groups that belong together, up to where the client waits.
+fn groups(messages: Vec<Message>) -> Vec<Vec<Message>> {
+    let mut groups = vec![Vec::new()];
+    for message in messages {
+        let is_end = message.is_end();
+        if let Some(group) = groups.last_mut() {
+            group.push(message);
+        }
+        if is_end {
+            groups.push(Vec::new());
+        }
+    }
+    groups
+}

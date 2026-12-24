@@ -38,19 +38,32 @@ impl Placed {
         &mut self.rooms
     }
 
-    /// Whether a number is left out before one of `added`, all that are to be
-    /// added, in its partition, which gives them in order.
-    pub(super) fn is_broken(&self, added: impl Iterator<Item = GlobalVertexId>) -> bool {
-        let added: BTreeSet<_> = added.filter_map(|vertex| self.numbers.get(&vertex).copied())
+    /// It, unless a number is left out before one of `added`, all that are to
+    /// be added, in its partition, which gives them in order.
+    ///
+    /// # Errors
+    ///
+    /// When one is.
+    pub(super) fn unbroken(
+        self,
+        added: impl Iterator<Item = GlobalVertexId>,
+    ) -> Result<Self, Error> {
+        let added: BTreeSet<_> = added
+            .filter_map(|vertex| self.numbers.get(&vertex).copied())
             .collect();
         let mut left_out = self
             .numbers
             .values()
             .filter(|number| !added.contains(number));
-        left_out.any(|number| {
+        let is_broken = left_out.any(|number| {
             let mut later = added.range(*number..);
             later.next().is_some_and(|next| next.vgp() == number.vgp())
-        })
+        });
+        if is_broken {
+            let why = "a vertex whose id was told is gone again before another";
+            return Err(Error::Failed(why.to_owned()));
+        }
+        Ok(self)
     }
 
     /// The numbers.
@@ -248,10 +261,10 @@ mod tests {
             ..Placed::default()
         };
         let [one, two, three] = new;
-        assert!(!placed.is_broken(new.into_iter()));
-        assert!(!placed.is_broken([one, three].into_iter()));
-        assert!(!placed.is_broken([one].into_iter()));
-        assert!(placed.is_broken([two, three].into_iter()));
+        assert!(placed.clone().unbroken(new.into_iter()).is_ok());
+        assert!(placed.clone().unbroken([one, three].into_iter()).is_ok());
+        assert!(placed.clone().unbroken(std::iter::once(one)).is_ok());
+        assert!(placed.unbroken([two, three].into_iter()).is_err());
     }
 
     #[test]

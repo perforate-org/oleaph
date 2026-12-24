@@ -19,6 +19,7 @@ use leaph_gql::ast::{CmpOp, SetOp};
 
 use self::change::{Change, Merge};
 use self::expr::{Expr, Fold, Labels, Order};
+use self::lower::Ending;
 use crate::catalog::index::readable::Readable;
 
 /// The place of a variable in the rows of one query. No two variables of
@@ -49,6 +50,8 @@ pub(crate) struct Plan {
     pub steps: Vec<Step>,
     /// What its rows come out as: each column's name and place.
     pub columns: Vec<(String, Slot)>,
+    /// What its rows are for.
+    pub ending: Ending,
 }
 
 /// Which vertices a scan lists.
