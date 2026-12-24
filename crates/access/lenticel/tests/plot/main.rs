@@ -50,6 +50,8 @@ struct OneShard {
     now: AtomicU64,
     /// How many calls it answered.
     asked: AtomicU64,
+    /// How many keys it told of, by their places.
+    told: AtomicU64,
 }
 
 impl OneShard {
@@ -59,6 +61,7 @@ impl OneShard {
             // Before any deadline of the random calls.
             now: AtomicU64::new(1),
             asked: AtomicU64::new(0),
+            told: AtomicU64::new(0),
         }
     }
 
@@ -132,6 +135,14 @@ impl Shards for OneShard {
                     (key.into_owned(), value.into_owned())
                 });
                 Some(Reply::Entries(entries.collect()))
+            }
+            Call::LatestSlice(span, slicing) => {
+                let state = &self.state.lock().0;
+                let slice = slicing.read(&span, &mut state.latest_by(now)).unwrap();
+                let keys = slice.clone().into_keys().len();
+                let keys = u64::try_from(keys).unwrap();
+                let _told = self.told.fetch_add(keys, Ordering::Relaxed);
+                Some(Reply::Slice(slice))
             }
             Call::Begin => {
                 let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST);

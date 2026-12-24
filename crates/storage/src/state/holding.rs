@@ -18,8 +18,9 @@ use crate::command::call::{Call, Kept};
 use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
+use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
-use crate::command::outcall::message::Delivery;
+use crate::command::outcall::cause::Cause;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::txn::WriteBatch;
@@ -28,6 +29,20 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, Spans};
 use crate::version::Version;
+
+/// Where the keys of `holding` between `start` and `end` go on after the
+/// first `skip`, if they do.
+fn after<H: Holding>(
+    holding: &mut H,
+    start: Bound<&[u8]>,
+    end: Bound<&[u8]>,
+    skip: u64,
+) -> Result<Option<Bound<Vec<u8>>>, H::Error> {
+    if skip == 0 {
+        return Ok(Some(start.map(<[u8]>::to_vec)));
+    }
+    Ok(holding.nth_between(start, end, skip)?.map(Bound::Included))
+}
 
 /// The newest version's keys, with what each holds: alive or not.
 impl<M: Keys> Holding for &KvStateOn<M> {
@@ -42,14 +57,7 @@ impl<M: Keys> Holding for &KvStateOn<M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, M::Error> {
-        let mut keys = Vec::new();
-        for record in self.histories(start, end) {
-            let (key, history) = record?;
-            if history.at(self.version).is_some() {
-                keys.push(key.into_owned());
-            }
-        }
-        Ok(keys)
+        self.some_between(start, end, 0, u64::MAX)
     }
 
     fn nth_between(
@@ -68,6 +76,27 @@ impl<M: Keys> Holding for &KvStateOn<M> {
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         self.keys.holding(start, end, self.version)
     }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        let Some(from) = after(self, start, end, skip)? else {
+            return Ok(Vec::new());
+        };
+        self.histories(from.as_ref().map(Vec::as_slice), end)
+            .filter(|record| {
+                record
+                    .as_ref()
+                    .map_or(true, |(_, history)| history.at(self.version).is_some())
+            })
+            .take(usize::try_from(take).unwrap_or(usize::MAX))
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
+    }
 }
 
 /// The keys as of the view's version, with what each held: alive or not
@@ -84,9 +113,7 @@ impl<M: Keys> Holding for View<'_, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, M::Error> {
-        self.stored_range(start, end)
-            .map(|record| record.map(|(key, _)| key.into_owned()))
-            .collect()
+        self.some_between(start, end, 0, u64::MAX)
     }
 
     fn nth_between(
@@ -100,6 +127,22 @@ impl<M: Keys> Holding for View<'_, M> {
 
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         self.count_stored(start, end)
+    }
+
+    fn some_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        let Some(from) = after(self, start, end, skip)? else {
+            return Ok(Vec::new());
+        };
+        self.stored_range(from.as_ref().map(Vec::as_slice), end)
+            .take(usize::try_from(take).unwrap_or(usize::MAX))
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
     }
 }
 
@@ -186,19 +229,24 @@ impl<M> KvStateOn<M> {
         self.procedures.destinations()
     }
 
-    /// Whether a call may take the message of `delivery` now: `None` when it
-    /// may, or the version and reply of the call that took it before.
+    /// Whether a call that `cause` brought may run now: `None` when it may,
+    /// or the version and reply of the call that took the same message
+    /// before.
     ///
     /// # Errors
     ///
     /// As [`Received::admit`](crate::command::kept::received::Received::admit)
-    /// says, and [`Abort::Held`] while a part prepared here takes it.
-    pub(super) fn untaken(
-        &mut self,
-        delivery: Delivery,
-    ) -> Result<Option<(Version, Interpreted)>, Abort> {
-        let taken = self.procedures.admit(delivery, self.clock.now())?;
-        self.locks.takes(delivery.id()).map_or(Ok(taken), Err)
+    /// says of a message, and
+    /// [`Procedures::awaiting`](crate::command::kept::Procedures::awaiting)
+    /// of an answer; and [`Abort::Held`] while a part prepared here is of a
+    /// call the same brought.
+    pub(super) fn unmet(&mut self, cause: Cause) -> Result<Option<(Version, Interpreted)>, Abort> {
+        let now = self.clock.now();
+        let taken = match cause {
+            Cause::Message(delivery) => self.procedures.admit(delivery, now)?,
+            Cause::Answer(id) => self.procedures.awaiting(id, now).map(|_sent| None)?,
+        };
+        self.locks.meets(cause).map_or(Ok(taken), Err)
     }
 
     /// What a call that delivers the message `command` does came to, if the
@@ -281,7 +329,7 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        match call.delivery().map_or(Ok(None), |of| self.untaken(of)) {
+        match call.cause().map_or(Ok(None), |cause| self.unmet(cause)) {
             Ok(None) => {}
             Ok(Some((at, reply))) => {
                 let at = Stamp::new(at, self.clock.now());
@@ -314,6 +362,11 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(abort) = stopped {
             return Ok(Outcome::Aborted(abort));
         }
+        // What it asks for is awaited where its handler runs.
+        let by_app = call.app_name();
+        if !by_app.is_none_or(|app| stays(app, &asked, graph.keys())) {
+            return Ok(Outcome::Aborted(Abort::Ungraphed));
+        }
         // A call that failed changes nothing.
         let touched = match reply {
             Interpreted::Replied(_) => graph.touched(),
@@ -329,7 +382,7 @@ impl<M: Medium> KvStateOn<M> {
             Ok(published) => published,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        if let Some(app) = call.app_name() {
+        if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
         // What it asked for is named by its version, which no later call's
@@ -337,7 +390,7 @@ impl<M: Medium> KvStateOn<M> {
         if asks || !writes.is_empty() || !touched.is_read_only() {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
-        if let Some(app) = call.app_name() {
+        if let Some(app) = by_app {
             for message in &published {
                 noted(Noted::Published(app, message));
             }
@@ -349,7 +402,9 @@ impl<M: Medium> KvStateOn<M> {
     }
 
     /// Hands `outcalled` to the procedure that awaits it, at `version`. A
-    /// procedure that meets a prepared transaction's keys awaits it still.
+    /// procedure that meets a prepared transaction's keys awaits it still. One
+    /// that may touch what the shard does not hold runs across shards or not
+    /// at all, so here it is dropped.
     pub(super) fn answer(
         &mut self,
         version: Version,
@@ -357,18 +412,24 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        let sent = match self.procedures.answered(outcalled.id(), self.clock.now()) {
-            Ok(sent) => sent,
+        let id = outcalled.id();
+        let sent = match self.procedures.awaiting(id, self.clock.now()) {
+            Ok(sent) => sent.clone(),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let outcome = self.call(
-            version,
-            &Call::answering(outcalled, sent.clone()),
-            graph,
-            noted,
-        )?;
-        if let Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. }) = outcome {
-            self.procedures.unanswered(outcalled.id(), sent);
+        let call = Call::answering(outcalled, sent);
+        let outcome = if graph.keys().is_none_or(|held| call.fits(held)) {
+            self.call(version, &call, graph, noted)?
+        } else {
+            let met = self.unmet(Cause::Answer(id)).err();
+            Outcome::Aborted(met.unwrap_or(Abort::Ungraphed))
+        };
+        // One that cannot run, now or later, is not awaited for ever.
+        if !matches!(
+            outcome,
+            Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })
+        ) {
+            self.procedures.forget(id);
         }
         Ok(outcome)
     }

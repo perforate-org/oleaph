@@ -5,7 +5,7 @@ use oleaph_codec::Reader;
 use oleaph_storage::{Command, KvState, Members, Retention, Version, WriteBatch};
 use proptest::prelude::*;
 
-use super::{Indexed, Indexing};
+use super::{Body as _, Indexed, Indexing};
 use crate::remote::Place;
 
 /// The keys a list of `values` is kept in, as scripts write them: each
@@ -171,4 +171,13 @@ fn a_window_reads_no_more_than_a_reply_holds() {
     };
     assert_eq!(found.len(), 1 << 16);
     assert_eq!(found.first(), values.get(1));
+}
+
+#[test]
+fn names_the_keys_it_reads_one_by_one() {
+    let list = Members::new("a");
+    let head = list.head().to_vec();
+    let indexing = Indexing::new(list, Place::Ahead(0), Place::Behind(0));
+    let indexing = indexing.refusing([b"r".to_vec()]);
+    assert_eq!(indexing.named(), [head, b"r".to_vec()]);
 }

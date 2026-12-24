@@ -13,8 +13,8 @@ import pytest
 from oleaph import Malformed, Map, fixed, keys, values
 
 CRATES = Path(__file__).parents[3]
-LAYOUT = json.loads((CRATES / "access/data/tests/layout.json").read_text())
-FIXED = json.loads((CRATES / "disk/graph/tests/layout.json").read_text())
+LAYOUT = json.loads((CRATES / "access/data/tests/layout.json").read_text("utf-8"))
+FIXED = json.loads((CRATES / "disk/graph/tests/layout.json").read_text("utf-8"))
 
 
 def typed(entry: dict[str, Any]) -> tuple[keys.KeyPart[Any], Any]:

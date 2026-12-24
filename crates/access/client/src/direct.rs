@@ -41,7 +41,7 @@ use crate::across::resolve::resolve_expired;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
-    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, is_told,
+    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -581,6 +581,42 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 // again gives no other answer.
                 return Err(error);
             }
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// What `slicing` finds in `span` of `namespace`, as of the newest version the
+    /// leader of the shard that holds the span applied, in one round.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`] unless the shard is crash fault tolerant, and as
+    /// [`Direct::range`].
+    pub async fn slice(
+        self,
+        namespace: NamespaceId,
+        span: &Span,
+        slicing: &Slicing,
+    ) -> Result<Slice, Error> {
+        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+            return Err(Error::Failed(
+                "one member cannot vouch for a slice".to_owned(),
+            ));
+        }
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, span.start())?;
+            let reply = self
+                .call(shard, Call::LatestSlice(span.clone(), slicing.clone()))
+                .await?;
+            let error = if let Reply::Slice(slice) = reply {
+                return Ok(slice);
+            } else {
+                misrouted(Error::of(reply))?
+            };
             let Some(pause) = pauses.next() else {
                 return Err(error);
             };
@@ -1819,7 +1855,8 @@ fn overlaps(call: &oleaph_storage::Call, home: &[u8], held: &Shard) -> bool {
 }
 
 /// Whether `abort` says that `call` reached for a part of the graph on
-/// another shard than the one that ran it, and may run across them.
+/// another shard than the one that ran it, or asked for what another is to
+/// handle, and may run across them.
 fn strays(call: &oleaph_storage::Call, abort: &Abort) -> bool {
     *abort == Abort::Ungraphed && call.app_name().is_some()
 }

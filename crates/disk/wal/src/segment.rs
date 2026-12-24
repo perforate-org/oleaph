@@ -14,9 +14,9 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
+use crate::at::At as _;
 use crate::bytes;
 use crate::disk::{self, Appender, sync_dir};
 use crate::error::{Corruption, Error, Result};

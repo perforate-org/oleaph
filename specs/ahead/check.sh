@@ -14,7 +14,7 @@ if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
-  for main in c2 r2; do
+  for main in c2 r2 a2; do
     step "scenarios of $main"
     quint test "${backend[@]}" --main "$main" "$spec"
   done
@@ -32,15 +32,20 @@ if runs mutants; then
     "a home that asks for what an aborted call would|s/asked' = if \(commits and s == Home\)/asked' = if (s == Home)/"
     "a home that asks for nothing|s/asked.setBy\(c, n => n \+ 1\)/asked/"
     "a home that notes no request it took|s/taken.put\(Asks.get\(c\), held.claim.a\)/taken/"
+    "a home that prepares any answer|s/if \(s == Home\) isOwed\(c\) else/if (s == Home) true else/"
+    "a home that runs any answer|s/    isOwed\(c\),\n//"
+    "a shard that takes the word that the home prepared|s/else isHeard\(c, claim\)/else true/"
+    "a shard shown that the home prepared another claim|s/    h.standing.locked,\n    h.standing.claim == claim,\n/    h.standing.locked,\n/"
   )
-  check_mutants "$spec" c2 r2
+  check_mutants "$spec" c2 r2 a2
 fi
 
 if runs simulate; then
-  simulate "$spec" c2 r2
+  simulate "$spec" c2 r2 a2
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in "c2 noneCommitted" "c2 noneSplit" "r2 noneTaken" "c2 noneAsked"; do
+  for witness in "c2 noneCommitted" "c2 noneSplit" "r2 noneTaken" "c2 noneAsked" \
+    "a2 noneAnswered"; do
     read -r main witness <<< "$witness"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
@@ -52,7 +57,7 @@ if runs simulate; then
 fi
 
 if runs verify; then
-  for main in c2 r2; do
+  for main in c2 r2 a2; do
     step "model checking of $main: safety in every run of $depth steps"
     quint verify --main "$main" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
   done

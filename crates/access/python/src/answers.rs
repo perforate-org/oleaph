@@ -4,15 +4,12 @@
 //! the thread that ends a call settled its future, it would wait for the
 //! interpreter's lock, and take it from the event loop, once for each call.
 //! So it only puts the answer where the loop's own thread finds it, and
-//! rings a bell, a socket the loop reads as it does any other, when there
-//! was none before it: the loop then settles all that are ready at once.
+//! rings a bell when there was none before it: the loop then settles all that
+//! are ready at once.
 
 use std::fmt;
 use std::future::Future;
-use std::io::{self, Read as _, Write as _};
-use std::net::Shutdown;
-use std::os::fd::AsRawFd as _;
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::sync::{Arc, OnceLock};
 
 use oleaph_driver::Failure;
@@ -22,6 +19,8 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::{IntoPyObjectExt as _, intern};
 use tokio::runtime::{Builder, Runtime};
+
+use crate::bell::Bell;
 
 /// The threads calls are done on, for as long as the program runs.
 fn runtime() -> io::Result<&'static Runtime> {
@@ -70,26 +69,23 @@ impl Ended {
 struct Shared {
     event_loop: Py<PyAny>,
     ended: Mutex<Vec<Ended>>,
-    /// What the event loop reads the bell for: each call under way, and the
+    /// What the event loop listens for: each call under way, and the
     /// cluster while it is joined, since telling the loop anew for each call
-    /// would cost as much as the call. It reads no more once there is none,
+    /// would cost as much as the call. It listens no more once there is none,
     /// so that a program that left the cluster leaves nothing open.
     holds: Mutex<usize>,
-    /// The end that is rung, and the end the event loop reads.
-    bell: UnixStream,
-    heard: UnixStream,
+    bell: Bell,
 }
 
 impl Shared {
     /// Puts a call that ended where the event loop finds it.
-    fn put(&self, call: Ended) {
+    fn put(self: &Arc<Self>, call: Ended) {
         let mut ended = self.ended.lock();
         let first = ended.is_empty();
         ended.push(call);
         drop(ended);
         if first {
-            // Full, it is rung already.
-            let _rung = (&self.bell).write(&[1]);
+            self.bell.ring(&self.event_loop, || Take(Arc::clone(self)));
         }
     }
 
@@ -100,9 +96,7 @@ impl Shared {
         let was = std::mem::replace(&mut *holds, left);
         drop(holds);
         if was > 0 && left == 0 {
-            let event_loop = self.event_loop.bind(py);
-            let heard = self.heard.as_raw_fd();
-            let _read = event_loop.call_method1(intern!(py, "remove_reader"), (heard,))?;
+            self.bell.ignore(self.event_loop.bind(py))?;
         }
         Ok(())
     }
@@ -116,7 +110,7 @@ struct Take(Arc<Shared>);
 impl Take {
     fn __call__(&self, py: Python<'_>) -> PyResult<()> {
         // First, so that a call that ends after rings again.
-        let _heard = (&self.0.heard).read(&mut [0; 64]);
+        self.0.bell.hush();
         let ended = std::mem::take(&mut *self.0.ended.lock());
         let count = ended.len();
         let settled = ended.into_iter().map(|call| call.settle(py));
@@ -146,30 +140,23 @@ impl Answers {
     ///
     /// When no socket opens.
     pub(crate) fn on(event_loop: Py<PyAny>) -> io::Result<Self> {
-        let (bell, heard) = UnixStream::pair()?;
-        bell.set_nonblocking(true)?;
-        heard.set_nonblocking(true)?;
-        bell.shutdown(Shutdown::Read)?;
         Ok(Self(Arc::new(Shared {
             event_loop,
             ended: Mutex::default(),
             holds: Mutex::default(),
-            bell,
-            heard,
+            bell: Bell::new()?,
         })))
     }
 
-    /// Has the event loop read the bell until a [`Answers::release`] more.
+    /// Has the event loop listen to the bell until a [`Answers::release`] more.
     pub(crate) fn hold(&self, py: Python<'_>) -> PyResult<()> {
         let mut holds = self.0.holds.lock();
         let was = *holds;
         *holds = was.saturating_add(1);
         drop(holds);
         if was == 0 {
-            let event_loop = self.0.event_loop.bind(py);
             let take = Take(Arc::clone(&self.0));
-            let heard = self.0.heard.as_raw_fd();
-            let _none = event_loop.call_method1(intern!(py, "add_reader"), (heard, take))?;
+            self.0.bell.listen(self.0.event_loop.bind(py), take)?;
         }
         Ok(())
     }

@@ -31,9 +31,9 @@ use oleaph_resp::{Connection, Keyspace as _, Namespaced, Protocol, Server};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
 use oleaph_storage::{
-    AppName, Body, Call, Calling, Command, Interpret, Interpreted, Language, Library, Message,
-    Outcall, OutcallId, Outcalled, Outcome as StorageOutcome, Recipient, Script, Unread,
-    WriteBatch, group, interpret_with,
+    AppName, Body, Call, Calling, Interpret, Interpreted, Language, Library, Message, Outcall,
+    OutcallId, Outcalled, Outcome as StorageOutcome, Recipient, Script, Sent, Unread, WriteBatch,
+    group, interpret_with,
 };
 use openraft_rt_sim::SimRuntime;
 
@@ -351,6 +351,10 @@ const TAKER: &str = "b";
 /// How many messages a run sends at most.
 const MESSAGES: u64 = 12;
 
+/// Where the sender counts the replies it heard: on both of its shards, in
+/// the runs that split it at `later`.
+const HEARD: [&[u8]; 2] = [b"heard/", b"told/"];
+
 /// A stand-in for the apps' Wasm: `send` sends the taker a message
 /// naming its argument, `take` counts the messages of each name it took,
 /// and `heard` counts the replies to each its sender heard.
@@ -379,13 +383,15 @@ impl Interpret for Messaging {
         let counted = match procedure {
             b"send" => {
                 let message = Message::new(app(TAKER), b"take", Vec::new(), vec![name.clone()]);
-                session.call_out(
-                    Outcall::to(Recipient::App(message), b"heard").with_context(name.clone()),
-                );
+                let heard = Outcall::to(Recipient::App(message), b"heard");
+                let heard = heard.with_prefixes(vec![Vec::new()]);
+                session.call_out(heard.with_context(name.clone()));
                 Ok(())
             }
             b"take" => Self::count(session, in_space(TAKER, b"taken/", name)),
-            b"heard" => Self::count(session, in_space(SENDER, b"heard/", name)),
+            b"heard" => HEARD
+                .into_iter()
+                .try_for_each(|at| Self::count(session, in_space(SENDER, at, name))),
             _ => return Interpreted::Failed(b"unknown".to_vec()),
         };
         match counted {
@@ -415,14 +421,14 @@ fn counted(holdings: &Holdings, key: &[u8]) -> i64 {
 
 /// The messages `shard`'s leader awaits answers to, as its node's chore
 /// would deliver them.
-async fn awaited(cluster: &Cluster, shard: ShardId) -> Vec<(OutcallId, Message)> {
+async fn awaited(cluster: &Cluster, shard: ShardId) -> Vec<(OutcallId, Sent, Message)> {
     let now = cluster.now();
     cluster
         .read_in(shard, |state| {
             state
                 .outbox()
                 .filter_map(|(id, sent)| match sent.outcall().sending(now)? {
-                    Recipient::App(message) => Some((id, message)),
+                    Recipient::App(message) => Some((id, sent.clone(), message)),
                     Recipient::Web(_) | Recipient::Later(_) | _ => None,
                 })
                 .collect()
@@ -443,7 +449,7 @@ enum Answers {
 /// Delivers what `shard` awaits, each message once or twice, and answers
 /// the sender with what came back, unless `answers` lose it.
 async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answers) {
-    for (id, message) in awaited(cluster, shard).await {
+    for (id, sent, message) in awaited(cluster, shard).await {
         let call = Call::delivered(&message).expect("stamped");
         for _ in 0..=rng.below(2) {
             let Ok(reply) = Direct::new(cluster)
@@ -457,8 +463,10 @@ async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answ
                 continue;
             }
             let outcalled = Outcalled::replied(id, Ok(reply));
-            let _answered = cluster
-                .propose_in(shard, Command::Outcalled(outcalled))
+            let handler = Call::answering(&outcalled, sent.clone());
+            // One that came to nothing runs again on a later round.
+            let _ran = Direct::new(cluster)
+                .run_call(NamespaceId::DEFAULT, &handler)
                 .await;
         }
     }
@@ -540,7 +548,11 @@ fn send_messages(seed: u64) -> u64 {
         let mut heard = 0;
         for name in (0..sent).map(|name| name.to_string().into_bytes()) {
             let taken = counted(first, &in_space(TAKER, b"taken/", &name));
-            let answered = counted(first, &in_space(SENDER, b"heard/", &name));
+            let [answered, too] = HEARD.map(|key| counted(first, &in_space(SENDER, key, &name)));
+            assert_eq!(
+                answered, too,
+                "seed {seed}: heard on both shards, or on none"
+            );
             assert!(taken <= 1, "seed {seed}: taken at most once");
             assert_eq!(answered, taken, "seed {seed}: heard once what was taken");
             heard += u64::try_from(answered).unwrap();

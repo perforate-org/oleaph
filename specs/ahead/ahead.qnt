@@ -29,6 +29,17 @@
 ///   part of a call whose request it took, or that another part prepared
 ///   there takes. It may also take a request alone, by a call that runs on
 ///   it only.
+/// - A call may hand an app the answer to an outcall, or tell it that a timer
+///   fired, instead of delivering a request (`Cause`). Its home is the shard
+///   that awaits the answer, and awaits it no longer as its part commits. So
+///   a request stands for an answer too: one taken is awaited no longer, and
+///   `takeAlone` is a home that runs the handler itself, or drops an answer
+///   whose handler can never run (`KvState::answer`).
+/// - A signed request is proof of itself, and an answer is none: only the
+///   members of the home know which they agreed on (`Owed`). So the home
+///   prepares its part of no other (`Handlers::owes`), and another shard
+///   prepares its own only once shown that the home did, for the same claim
+///   (`grounds::heard`): an answer someone made up locks nothing anywhere.
 /// - What else a call leaves besides its writes, its outcalls and what it
 ///   publishes (`Leaving`), goes with its part on some shard: here a call
 ///   asks for one thing, which the home keeps as its part commits
@@ -48,6 +59,11 @@ module ahead {
   const Calls: Set[str]
   /// The request each call delivers.
   const Asks: str -> str
+  /// The calls that hand an app an answer, instead of a request.
+  const Answers: Set[str]
+  /// Those whose answer is the one the home agreed on; the others' was made
+  /// up.
+  const Owed: Set[str]
   /// The most a count gets to.
   const Most: int
 
@@ -114,7 +130,8 @@ module ahead {
   var forged: Set[str]
   /// All that was ever added.
   var added: int
-  /// The requests the home took, each with the reply it keeps (`Received`).
+  /// The requests the home took, each with the reply it keeps (`Received`),
+  /// and the answers it awaits no longer.
   var taken: str -> int
   /// How many times the home was left what each call asks for.
   var asked: str -> int
@@ -133,6 +150,19 @@ module ahead {
     not(Calls.exists(o => Asks.get(o) == Asks.get(c) and standings.get((o, Home)).locked)),
   }
 
+  /// Whether the home may run `c`: what it brings is signed, or the answer
+  /// the home agreed on.
+  def isOwed(c: str): bool = not(Answers.contains(c)) or Owed.contains(c)
+
+  /// `grounds::heard`: whether a shard other than the home may prepare its
+  /// part of `c` for `claim`, on what some proof shows.
+  def isHeard(c: str, claim: Claim): bool = not(Answers.contains(c)) or shown.exists(h => and {
+    h.call == c,
+    h.shard == Home,
+    h.standing.locked,
+    h.standing.claim == claim,
+  })
+
   // ------------------------------------------------------------------
   // Actions
   // ------------------------------------------------------------------
@@ -150,12 +180,14 @@ module ahead {
     val whole = claim.every
     val bears = claimed(claim, s) == counts.get(s)
     val untaken = s != Home or isUntaken(c)
+    val brought = if (s == Home) isOwed(c) else isHeard(c, claim)
     all {
       standings.get((c, s)) == Unknown,
       whole,
       bears,
       s == Home or not(isLocked(s)),
       untaken,
+      brought,
       stands(c, s, { locked: true, claim: claim, decided: Undecided }),
       counts' = counts,
       serial' = serial,
@@ -227,6 +259,7 @@ module ahead {
   /// The home takes the request of `c` by a call that runs on it alone.
   action takeAlone(c: str): bool = all {
     isUntaken(c),
+    isOwed(c),
     taken' = taken.put(Asks.get(c), Alone),
     runs' = runs.union(Set({ request: Asks.get(c), reply: Alone })),
     asked' = asked,
@@ -355,8 +388,15 @@ module ahead {
     else committed and asked.get(c) == 1
   })
 
+  /// An answer someone made up is prepared nowhere, and the one the home
+  /// agreed on only for the claim it prepared.
+  val unmoved: bool = Answers.forall(c => Shards.forall(s => {
+    val claim = standings.get((c, s)).claim
+    claim == Nothing or (Owed.contains(c) and isHeard(c, claim))
+  }))
+
   val safety: bool = and {
-    genuine, conserved, whole, atomic, once, answered, asksOnce,
+    genuine, conserved, whole, atomic, once, answered, asksOnce, unmoved,
   }
 
   // Witnesses: a simulation finds a state where each is false.
@@ -368,11 +408,15 @@ module ahead {
   }))
   val noneTaken: bool = not(taken.keys().exists(r => taken.get(r) != Alone))
   val noneAsked: bool = not(Calls.exists(c => asked.get(c) > 0))
+  val noneAnswered: bool = not(Answers.exists(c => standings.get((c, Other)).decided == Commit))
 }
 
 /// Two calls at a time, of two requests.
 module c2 {
-  import ahead(Calls = Set("c", "d"), Asks = Map("c" -> "q", "d" -> "r"), Most = 3).*
+  import ahead(
+    Calls = Set("c", "d"), Asks = Map("c" -> "q", "d" -> "r"),
+    Answers = Set(), Owed = Set(), Most = 3
+  ).*
 
   pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true }
 
@@ -441,7 +485,10 @@ module c2 {
 
 /// Two calls that deliver the same request.
 module r2 {
-  import ahead(Calls = Set("c", "d"), Asks = Map("c" -> "r", "d" -> "r"), Most = 3).*
+  import ahead(
+    Calls = Set("c", "d"), Asks = Map("c" -> "r", "d" -> "r"),
+    Answers = Set(), Owed = Set(), Most = 3
+  ).*
 
   pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true }
 
@@ -491,5 +538,44 @@ module r2 {
       .then(prepare("c", "A", reads(1, 1)))
       .then(prepare("c", "B", reads(1, 1)))
       .then(decide("c", "A", Commit))
+      .fail()
+}
+
+/// Two calls that hand an app the answer to the same outcall: `c` the one the
+/// home agreed on, and `d` one that someone made up.
+module a2 {
+  import ahead(
+    Calls = Set("c", "d"), Asks = Map("c" -> "r", "d" -> "r"),
+    Answers = Set("c", "d"), Owed = Set("c"), Most = 3
+  ).*
+
+  pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true }
+
+  /// The home prepares first, and the others once shown that it did.
+  run anAnswerIsHandedOnAcrossShardsTest =
+    init
+      .then(prepare("c", "H", reads(1, 1)))
+      .then(prepare("c", "A", reads(1, 1)))
+      .then(prepare("c", "B", reads(1, 1)))
+      .then(all { assert(safety), decide("c", "A", Commit) })
+      .then(decide("c", "B", Commit))
+      .then(decide("c", "H", Commit))
+      .then(all {
+        assert(safety and counts == Map("A" -> 0, "B" -> 2, "H" -> 0)),
+        prepare("c", "H", reads(0, 2)).fail(),
+      })
+
+  /// An answer someone made up is not run, across shards or alone.
+  run aHomePreparesNoAnswerMadeUpTest = init.then(prepare("d", "H", reads(1, 1))).fail()
+  run aHomeRunsNoAnswerMadeUpTest = init.then(takeAlone("d")).fail()
+
+  /// No shard takes the coordinator's word that the home prepared.
+  run aShardPreparesNoAnswerUnheardTest = init.then(prepare("c", "A", reads(1, 1))).fail()
+
+  /// Nor that it did so for this claim.
+  run aShardPreparesNoOtherClaimThanTheHomeTest =
+    init
+      .then(prepare("c", "H", reads(1, 1)))
+      .then(prepare("c", "A", reads(1, 0)))
       .fail()
 }

@@ -49,11 +49,11 @@ pub use oleaph_graph::Step;
 pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Common, Hit,
-    Indexed, Indexing, JUDGE_PATIENCE, Judging, Look, MOST_CHUNK, MOST_HITS, MOST_JUDGED,
+    Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Look, MOST_CHUNK, MOST_HITS, MOST_JUDGED,
     MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Order, Place, Placed,
     Procedure, Progress, Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed,
-    Reply, Request, Routed, Search, Sight, Sorted, Standing, Status, UnknownQuality, Walk, Walked,
-    answer,
+    Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status,
+    UnknownQuality, Walk, Walked, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -86,7 +86,9 @@ mod fixture {
     /// arguments name lead to, and replies it; `reach` replies what those lead to
     /// that the vertex its argument names leads to; `later` sets a timer for each
     /// of its arguments, whose handler declares the prefix it is, and replies
-    /// `ok`; and `say` publishes, and replies `ok`.
+    /// `ok`; `both` sets one
+    /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
+    /// declares, and replies `ok`; and `say` publishes, and replies `ok`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -131,6 +133,19 @@ mod fixture {
                         .iter()
                         .map(on)
                         .for_each(|at| session.call_out(at));
+                }
+                Some(b"both") => {
+                    let timer = Outcall::to(Recipient::Later(Deadline::new(0)), b"rang");
+                    session.call_out(timer.with_prefixes(call.args().to_vec()));
+                }
+                Some(b"rang") => {
+                    let space = call.space().unwrap_or_default();
+                    let keys = call
+                        .keys()
+                        .iter()
+                        .map(|key| [&space, key.as_slice()].concat());
+                    session
+                        .write(keys.fold(WriteBatch::new(), |batch, key| batch.put(key, "rang")));
                 }
                 Some(b"node") => return node(call, session),
                 Some(b"there") => return there(call, session),

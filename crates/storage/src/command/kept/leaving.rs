@@ -1,10 +1,10 @@
 //! What a call of an app across shards leaves on them besides its writes
-//! and what it changes in the graph: that it took a message, what it
-//! publishes, and its outcalls.
+//! and what it changes in the graph: that it ran, if it is to run once,
+//! what it publishes, and its outcalls.
 //!
 //! A call on one shard leaves all of it there as it applies. One across
 //! shards leaves each on the shard that looks for it later, as the part of
-//! the call there commits ([`Part::leaving`]): that it took a message, and
+//! the call there commits ([`Part::leaving`]): that it ran, and
 //! what it publishes, where its own first key is; and an outcall where the
 //! first key of the handler that takes the answer is, since the shard whose
 //! outbox holds it runs that handler.
@@ -14,8 +14,9 @@
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::call::Call;
+use crate::command::install::AppName;
 use crate::command::outcall::Sent;
-use crate::command::outcall::message::{Delivery, Took};
+use crate::command::outcall::cause::{Cause, Once};
 use crate::command::script::asked::{Asked, Published};
 use crate::error::{Error, Result};
 use crate::outcome::Interpreted;
@@ -33,10 +34,10 @@ type Homed = (Vec<u8>, Sent);
 /// writes, once it commits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leaving {
-    /// The first key of the call, whose shard keeps `took` and tells
+    /// The first key of the call, whose shard keeps `ran` and tells
     /// `published`: empty when there is neither.
     home: Vec<u8>,
-    took: Option<Took>,
+    ran: Option<Once>,
     published: Vec<Published>,
     /// Its outcalls, each kept by the shard of its handler's first key.
     sent: Vec<Sent>,
@@ -56,7 +57,7 @@ impl Leaving {
             .map(|outcall| Sent::new(app.clone(), outcall));
         let mut left = Self {
             home: Vec::new(),
-            took: call.taking(reply),
+            ran: call.once(reply),
             published,
             sent: sent.collect(),
         };
@@ -73,7 +74,7 @@ impl Leaving {
 
     /// Whether it leaves anything where the call's first key is.
     const fn stays_home(&self) -> bool {
-        self.took.is_some() || !self.published.is_empty()
+        self.ran.is_some() || !self.published.is_empty()
     }
 
     /// A key of each shard it leaves something on: each takes part in the
@@ -108,22 +109,22 @@ impl Leaving {
         self.homes().any(|home| span.contains(&home))
     }
 
-    /// The delivery of the message the call took, if it is left here.
-    pub(crate) fn delivers(&self) -> Option<Delivery> {
-        self.took.as_ref().map(Took::delivery)
+    /// What brought the call, if that it ran is left here.
+    pub(crate) fn cause(&self) -> Option<Cause> {
+        self.ran.as_ref().map(Once::cause)
     }
 
-    /// The message the call took, what it publishes, and its outcalls, each
-    /// with its handler's first key.
-    pub(super) fn into_parts(self) -> (Option<Took>, Vec<Published>, Vec<Homed>) {
+    /// That the call ran, what it publishes, and its outcalls, each with its
+    /// handler's first key.
+    pub(super) fn into_parts(self) -> (Option<Once>, Vec<Published>, Vec<Homed>) {
         let sent = self.sent.into_iter();
         let sent = sent.map(|sent| (handled_at(&sent), sent));
-        (self.took, self.published, sent.collect())
+        (self.ran, self.published, sent.collect())
     }
 
-    /// Appends `0` for nothing, or `1 | home | took | count u32 |
+    /// Appends `0` for nothing, or `1 | home | ran | count u32 |
     /// published* | count u32 | sent*`, the home length prefixed and the
-    /// others as [`Took::put`], [`Published::encode`] and [`Sent::encode`]
+    /// others as [`Once::put`], [`Published::encode`] and [`Sent::encode`]
     /// write them.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         if self.is_empty() {
@@ -132,7 +133,7 @@ impl Leaving {
         }
         out.push(SOMETHING);
         put_bytes(out, &self.home).map_err(Error::too_large)?;
-        Took::put(self.took.as_ref(), out)?;
+        Once::put(self.ran.as_ref(), out)?;
         put_count(out, self.published.len())?;
         for published in &self.published {
             published.encode(out)?;
@@ -149,7 +150,7 @@ impl Leaving {
             other => return Err(DecodeError::Tag(other)),
         }
         let home = reader.bytes()?.to_vec();
-        let took = Took::read(reader)?;
+        let ran = Once::read(reader)?;
         let texts = reader.read::<u32>()?;
         let published = (0..texts).map(|_| Published::decode(reader));
         let published = published.collect::<Result<_, _>>()?;
@@ -157,7 +158,7 @@ impl Leaving {
         let sent = (0..sends).map(|_| Sent::decode(reader));
         Ok(Self {
             home,
-            took,
+            ran,
             published,
             sent: sent.collect::<Result<_, _>>()?,
         })
@@ -167,6 +168,16 @@ impl Leaving {
 /// The first key of the handler that takes the answer to `sent`.
 fn handled_at(sent: &Sent) -> Vec<u8> {
     Call::handling(sent).home()
+}
+
+/// Whether a call of `app` that asked for `asked` leaves each outcall on the
+/// shard that holds `keys`, its handler's first among them, if it runs on
+/// one: a call that does not runs again
+/// across shards, to leave it on the one that does.
+pub(crate) fn stays(app: &AppName, asked: &Asked, keys: Option<&Spans>) -> bool {
+    let holds = |key: Vec<u8>| keys.is_none_or(|keys| keys.contains(&key));
+    let mut sent = asked.outcalls().iter();
+    sent.all(|outcall| holds(handled_at(&Sent::new(app.clone(), outcall.clone()))))
 }
 
 /// Appends `count u32`.

@@ -503,8 +503,8 @@ impl<M: Keys> KvStateOn<M> {
         let Some(part) = prepare.listed() else {
             return Ok(Outcome::Aborted(Abort::Unlisted(id)));
         };
-        if let Some(delivery) = prepare.part().delivers() {
-            match self.untaken(delivery) {
+        if let Some(cause) = prepare.part().cause() {
+            match self.unmet(cause) {
                 Ok(None) => {}
                 Ok(Some(_)) => return Ok(Outcome::Aborted(Abort::Delivered)),
                 Err(abort) => return Ok(Outcome::Aborted(abort)),

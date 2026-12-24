@@ -51,6 +51,12 @@ fn a_script_reads_a_view_as_the_keys_of_its_version() {
             assert_eq!(nth.as_ref(), Some(key), "at {at}, {index}");
         }
         assert_eq!(view.nth_between(all.0, all.1, count).sure(), None);
+        for skip in 0..=count {
+            let some = view.some_between(all.0, all.1, skip, 2).sure();
+            let skip = usize::try_from(skip).unwrap();
+            let expected: Vec<_> = keys.iter().skip(skip).take(2).cloned().collect();
+            assert_eq!(some, expected, "at {at}, after {skip}");
+        }
     }
 }
 

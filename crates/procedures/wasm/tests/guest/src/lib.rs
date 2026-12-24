@@ -350,13 +350,17 @@ impl Procedures for Guest {
                 let mut update = call.update();
                 replied(update.schedule(timer).map(|()| b"set".to_vec()))
             }
-            // Takes a timer's firing: writes its context to the prefix's
+            // Takes a timer's firing: writes its context to each prefix's
             // key.
             "rang" => {
                 let fired = Fired::of(call.args())?;
                 let said = [fired.context, b" rang"].concat();
+                let prefixes = call.prefixes().to_vec();
                 let mut update = call.update();
-                replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
+                let put = prefixes
+                    .into_iter()
+                    .try_for_each(|prefix| update.put(&raw(), &Raw::new(prefix), &said).map(|_| ()));
+                replied(put.map(|()| said.clone()))
             }
             // Takes an answer: writes the status and the body, or why there
             // was none, to the prefix's key.

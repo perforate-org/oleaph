@@ -882,6 +882,16 @@ fn http_get(addr: &str, path: &str) -> String {
     response
 }
 
+/// Where `console`, just started with `--metrics`, says it serves them.
+fn metrics_at(console: &Console) -> String {
+    let announced = console.read(1);
+    announced
+        .strip_prefix("metrics at http://")
+        .and_then(|rest| rest.strip_suffix("/metrics"))
+        .unwrap_or_else(|| panic!("an address: {announced}"))
+        .to_owned()
+}
+
 #[test]
 fn a_node_serves_its_metrics() {
     let dir = tempfile::tempdir().unwrap();
@@ -897,12 +907,7 @@ fn a_node_serves_its_metrics() {
         ],
         dir.path(),
     );
-    let announced = console.read(1);
-    let addr = announced
-        .strip_prefix("metrics at http://")
-        .and_then(|rest| rest.strip_suffix("/metrics"))
-        .unwrap_or_else(|| panic!("an address: {announced}"))
-        .to_owned();
+    let addr = metrics_at(&console);
     drop(ask_for(&mut console, "put apple red", 1, "ok at"));
     drop(ask_for(
         &mut console,
@@ -939,6 +944,10 @@ fn a_node_serves_its_metrics() {
         .find_map(|line| line.strip_prefix("oleaph_commit_seconds_count{shard=\"1\"} "))
         .and_then(|count| count.parse::<u64>().ok());
     assert!(commits.is_some_and(|count| count > 0), "commits: {page}");
+    assert!(
+        !page.contains("oleaph_archive"),
+        "it has no archive: {page}"
+    );
     assert!(
         http_get(&addr, "/").starts_with("HTTP/1.1 404 Not Found\r\n"),
         "elsewhere"

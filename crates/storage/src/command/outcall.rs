@@ -17,6 +17,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+pub(crate) mod cause;
 pub(crate) mod connection;
 pub(crate) mod inbound;
 pub(crate) mod message;
@@ -762,7 +763,8 @@ pub struct Sent {
 
 impl Sent {
     /// `outcall`, which `app` asked for.
-    pub(crate) const fn new(app: AppName, outcall: Outcall) -> Self {
+    #[must_use]
+    pub const fn new(app: AppName, outcall: Outcall) -> Self {
         Self { app, outcall }
     }
 

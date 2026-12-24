@@ -36,8 +36,8 @@ use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress}
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
-    LIFETIME, Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms, Turn,
-    Unlisted, given, moment as clocked, statement,
+    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms,
+    Turn, Unlisted, given, moment as clocked, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -543,6 +543,14 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn letters(&self) -> Vec<Letter> {
         self.inner.lock().member.letters()
+    }
+
+    /// The handlers of the shard's apps whose keys lie on several shards,
+    /// for this member to run there, and when. The shard takes no other
+    /// call that hands an app an answer.
+    #[must_use]
+    pub fn handlers(&self) -> Vec<Handler> {
+        self.inner.lock().member.handlers()
     }
 
     /// The proof on which the shard of its keys takes the message sent as
