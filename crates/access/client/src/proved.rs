@@ -95,6 +95,7 @@ pub(crate) fn answer(
         | Call::LatestSlice(..)
         | Call::AsOf(_)
         | Call::Moving(_)
+        | Call::Fate(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use oleaph_graph::Touched;
 
 use super::medium::is_ordered;
+use super::standing::{Fate, Lock, Sought};
 use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
@@ -149,6 +150,41 @@ impl<M: Keys> Holding for View<'_, M> {
 }
 
 impl<M> KvStateOn<M> {
+    /// The locks of the parts prepared here that a read of the
+    /// newest values of `sought` is to know of: one whose transaction
+    /// committed already, which this shard has not been told, makes the
+    /// read too old (`specs/glance`).
+    pub fn beside(&self, sought: Sought<'_>) -> impl Iterator<Item = Lock> {
+        let pending = self.locks.pending();
+        pending
+            .filter(move |prepare| sought.changes_with(prepare))
+            .map(Lock::of)
+    }
+
+    /// What became of the transaction that holds `lock` on another shard,
+    /// and is decided here.
+    ///
+    /// # Errors
+    ///
+    /// With what is in the way, when the decision may be on its way to
+    /// another shard, with the span of the primary key.
+    pub fn fate(&self, lock: &Lock) -> Result<Fate, Abort> {
+        if let Some(decided) = self.locks.decided(lock.id()) {
+            return Ok(Fate::Decided(decided));
+        }
+        if self.locks.is_prepared(lock.id()) {
+            return Ok(Fate::Open);
+        }
+        if let Some(abort) = self.locks.gives(lock.primary().key()) {
+            return Err(abort);
+        }
+        Ok(if self.locks.is_forgotten(lock.deadline()) {
+            Fate::Forgotten
+        } else {
+            Fate::Open
+        })
+    }
+
     /// What `call` runs with here: the body of the Wasm component it
     /// runs if a call that ran here carried it or an app installed it,
     /// and for a call of an app, the version installed.

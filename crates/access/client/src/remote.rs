@@ -51,8 +51,8 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, AppName, Command, Digest, End, Face, KeyValue, MAX_PARTS, MessageId, Outcome, Parcel,
-    ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
+    Abort, AppName, Command, Digest, End, Face, Fate, KeyValue, Lock, MAX_PARTS, MessageId,
+    Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, WriteBatch,
 };
 
 mod answering;
@@ -67,8 +67,6 @@ mod route;
 mod search;
 
 pub use self::answering::answer;
-#[cfg(feature = "bft")]
-pub(crate) use self::answering::as_of::answer as answer_as_of;
 use self::answering::query;
 pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
@@ -130,6 +128,7 @@ const DELIVER: u8 = 35;
 const READINESS: u8 = 36;
 const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
+const FATE: u8 = 39;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -171,6 +170,8 @@ const REHEARSED: u8 = 38;
 const READIED: u8 = 39;
 const SLICE: u8 = 40;
 const RAN: u8 = 41;
+const BESIDE: u8 = 42;
+const FATED: u8 = 43;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -287,6 +288,12 @@ pub enum Call {
     /// What the replica has of a span on its way from one crash fault
     /// tolerant shard to another: a [`Reply::Moved`].
     Moving(Moving),
+    /// What became of the transaction across shards that holds a lock on
+    /// another shard, which this shard is the primary of: a
+    /// [`Reply::Fate`]. It changes nothing. A crash fault tolerant shard's
+    /// leader answers it; one of a committee proves as much
+    /// ([`Call::Txn`]).
+    Fate(Lock),
     /// What [`Call::Latest`] reads of `keys`, once one of them holds a
     /// value, or once `within` passed: a [`Reply::Values`]. The leader
     /// keeps the caller waiting outside the shard's history, so a new
@@ -528,6 +535,13 @@ pub enum Reply {
     /// not any more. A transaction in the way is a [`Reply::Refused`]
     /// for [`Abort::Held`] instead.
     Unsettled(Unsettled),
+    /// What a read of the newest values found on a crash fault tolerant
+    /// shard, with the locks of the transactions prepared there that change
+    /// it: it is what the shard holds unless one of them committed before
+    /// it was read, which their primaries tell.
+    Beside(Box<Self>, Vec<Lock>),
+    /// The answer to [`Call::Fate`].
+    Fate(Fate),
     /// The answer to [`Call::Moving`].
     Moved(Box<Moved>),
     /// What [`Call::Propose`] did, an abort among them.
@@ -720,6 +734,7 @@ impl Call {
             Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
+            | Self::Fate(_)
             | Self::Begin
             | Self::Propose(_)
             | Self::Submit(_)
@@ -786,6 +801,7 @@ impl Call {
             Self::LatestGraph(read) => put_read(out, read),
             Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
+            Self::Fate(lock) => put_lock(out, lock)?,
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
@@ -818,13 +834,7 @@ impl Call {
                 out.extend_from_slice(id.bytes());
                 put_bytes(out, proof)?;
             }
-            Self::Grounded(command, proofs) => {
-                out.push(GROUNDED);
-                let encoded = command.clone().encode().map_err(io::Error::other)?;
-                put_bytes(out, encoded.payload())?;
-                put_count(out, proofs.len())?;
-                proofs.iter().try_for_each(|proof| put_bytes(out, proof))?;
-            }
+            Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
             Self::Listed(spans) => {
                 out.push(LIST);
                 put_count(out, spans.len())?;
@@ -878,6 +888,7 @@ impl Call {
             | Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
+            | Self::Fate(_)
             | Self::Await { .. }
             | Self::Propose(_)
             | Self::Submit(_)
@@ -923,6 +934,7 @@ impl Call {
             LATEST_GRAPH => Ok(Self::LatestGraph(GraphRead::decode(reader)?)),
             AS_OF => Ok(Self::AsOf(AsOf::decode(reader)?)),
             MOVING => Ok(Self::Moving(Moving::decode(reader)?)),
+            FATE => Ok(Self::Fate(Lock::decode(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
             ROUTE => Ok(Self::Route(route::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
@@ -958,18 +970,7 @@ impl Call {
                 let id = MessageId::new(reader.read()?);
                 Ok(Self::Deliver(id, reader.bytes()?.to_vec()))
             }
-            GROUNDED => {
-                let command = Command::decode(reader.bytes()?)?;
-                let count = reader.read::<u32>()?;
-                if usize::try_from(count).map_or(true, |count| count > MAX_PARTS) {
-                    return Err(DecodeError::Invalid);
-                }
-                let mut proofs = Vec::new();
-                for _ in 0..count {
-                    proofs.push(reader.bytes()?.to_vec());
-                }
-                Ok(Self::Grounded(Box::new(command), proofs))
-            }
+            GROUNDED => read_grounded(reader),
             LIST => read_listed(reader),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
@@ -1030,6 +1031,8 @@ impl Reply {
             | Self::Graph(_)
             | Self::AsOf(_)
             | Self::Moved(_)
+            | Self::Beside(..)
+            | Self::Fate(_)
             | Self::Unsettled(_)
             | Self::Parcel(_)
             | Self::Digests(_)
@@ -1056,6 +1059,29 @@ impl Reply {
             | Self::Reshaped(_)
             | Self::Appended { .. }
             | Self::Witnessed(_) => None,
+        }
+    }
+
+    /// What it found, whatever else is prepared beside it: the reply
+    /// itself, unless it is a [`Reply::Beside`].
+    #[must_use]
+    pub fn found(&self) -> &Self {
+        if let Self::Beside(found, _) = self {
+            found
+        } else {
+            self
+        }
+    }
+
+    /// [`Reply::found`]: what a Byzantine fault tolerant shard's member
+    /// answers, whose reads may be a little behind for all but the client
+    /// that wrote.
+    #[cfg(feature = "bft")]
+    pub(crate) fn into_found(self) -> Self {
+        if let Self::Beside(found, _) = self {
+            *found
+        } else {
+            self
         }
     }
 
@@ -1107,6 +1133,8 @@ impl Reply {
             }
             Self::AsOf(found) => as_of::put_found(&mut out, found)?,
             Self::Moved(moved) => moved.encode(&mut out)?,
+            Self::Beside(found, locks) => put_beside(&mut out, found, locks)?,
+            Self::Fate(fate) => put_fate(&mut out, *fate),
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
             Self::Discarded(leader) => put_node(&mut out, DISCARDED, *leader),
@@ -1195,6 +1223,8 @@ impl Reply {
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
             THEN => Self::AsOf(as_of::read_found(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
+            BESIDE => read_beside(&mut reader)?,
+            FATED => Self::Fate(Fate::decode(&mut reader)?),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
             DISCARDED => Self::Discarded(read_node(&mut reader)?),
@@ -1249,7 +1279,48 @@ impl Reply {
     }
 }
 
-/// Appends [`Reply::Statuses`] with `statuses`.
+/// Appends [`Call::Fate`] of `lock`.
+fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
+    out.push(FATE);
+    lock.encode(out)
+}
+
+/// Appends [`Call::Grounded`] of `command` and `proofs`.
+fn put_grounded(out: &mut Vec<u8>, command: &Command, proofs: &[Vec<u8>]) -> io::Result<()> {
+    out.push(GROUNDED);
+    let encoded = command.clone().encode().map_err(io::Error::other)?;
+    put_bytes(out, encoded.payload())?;
+    put_count(out, proofs.len())?;
+    proofs.iter().try_for_each(|proof| put_bytes(out, proof))
+}
+
+/// Appends [`Reply::Fate`] of `fate`.
+fn put_fate(out: &mut Vec<u8>, fate: Fate) {
+    out.push(FATED);
+    fate.encode(out);
+}
+
+/// Appends [`Reply::Beside`] with `found` and `locks`.
+fn put_beside(out: &mut Vec<u8>, found: &Reply, locks: &[Lock]) -> io::Result<()> {
+    put_tagged(out, BESIDE, &found.encode()?)?;
+    put_count(out, locks.len())?;
+    locks.iter().try_for_each(|lock| lock.encode(out))
+}
+
+/// Reads what [`put_beside`] wrote past its tag. What was found is never
+/// another such reply, so that no bytes nest without end.
+fn read_beside(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
+    let found = reader.bytes()?;
+    if found.first() == Some(&BESIDE) {
+        return Err(DecodeError::Invalid);
+    }
+    let found = Reply::decode(found)?;
+    let locks = (0..reader.read::<u32>()?)
+        .map(|_| Lock::decode(reader))
+        .collect::<Result<_, _>>()?;
+    Ok(Reply::Beside(Box::new(found), locks))
+}
+
 /// The call tagged `tag` that names `span` at the version `at`.
 fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Result<()> {
     out.push(tag);
@@ -1265,6 +1336,18 @@ fn put_digests(out: &mut Vec<u8>, digests: &[ParcelDigest]) -> io::Result<()> {
         out.extend_from_slice(digest.as_bytes());
     }
     Ok(())
+}
+
+/// A [`Call::Grounded`], after its tag.
+fn read_grounded(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let command = Command::decode(reader.bytes()?)?;
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MAX_PARTS) {
+        return Err(DecodeError::Invalid);
+    }
+    let proofs = (0..count).map(|_| Ok(reader.bytes()?.to_vec()));
+    let proofs = proofs.collect::<Result<_, DecodeError>>()?;
+    Ok(Call::Grounded(Box::new(command), proofs))
 }
 
 /// A [`Call::LatestSlice`], after its tag.
@@ -1334,6 +1417,7 @@ fn millis(length: Duration) -> u64 {
     u64::try_from(length.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Appends [`Reply::Statuses`] with `statuses`.
 fn put_statuses(out: &mut Vec<u8>, statuses: &[Status]) -> io::Result<()> {
     out.push(STATUSES);
     put_count(out, statuses.len())?;

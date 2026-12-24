@@ -7,7 +7,8 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 | 仕様 | 対象 |
 | --- | --- |
-| `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
+| `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/access/client` の調整役と `resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
+| `glance/glance.qnt` | トランザクションを使わないふつうの読みが、シャード横断トランザクションと並んで最新の値を読むこと(`crates/access/client` の `across/glance.rs`・`resolve.rs`、`crates/storage` の `KvState::beside`・`KvState::fate`): プライマリで確定し、まだ知らされていないシャードの古い値を返さない。CFT シャードのリーダーは、読むキーに書く準備済みの部分のロックを値に添えて返し、読み手はそのプライマリに結果を尋ねる。確定していればシャードに知らせて読み直す |
 | `snapshot/snapshot.qnt` | 過去のある時刻の状態を、ロックも後の確認もなしに複数のシャードから読むこと(`crates/storage` の `KvState::as_of`・`KvState::closed` と `Clock`、コミットの時刻を決める `KvState::decide`)と、ある時刻への復元(`Rewind`) |
 | `edges/edges.qnt` | シャードをまたぐ辺の追加と削除、辺ごとの頂点の削除(`crates/disk/graph` の `EdgeIntent`・`Removal`、`crates/shard` の `Sketch::takes`・`ShardStateOn::carry_out`、`crates/access/client` の `Across::change_edge_in`・`remove_vertex_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ。アプリの呼び出しがシャードをまたいで読んだグラフ(`Apart`・`Sightings`)は、準備のときに同じ値かを確かめ、決定まで変えさせない。頂点のラベルとプロパティの変更(`OwnChange`)も、前の値を読んだものとして同じ規則で待つ |
 | `numbers/numbers.qnt` | アプリの呼び出しがシャードをまたいで足す頂点の番号(`crates/disk/graph` の `Apart::make`・`Partitions::numbers`・`partitions/reserved.rs`、`crates/shard` の `Sketch::takes`・`ShardStateOn::carry_out`): 呼び出しは走ったときに番号を知らされ、区画は準備のときにその番号がまだ次の番号なら頂点でないノードを置いて取っておき、コミットで頂点にし、中止なら消す。取っておいた番号は代理頂点にも他の頂点にも渡らない |
@@ -187,6 +188,40 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 `crates/checks/sim` の決定論的シミュレーションでは、その筋を障害として明示的に入れるまで
 500 シードでも見つからなかった(`crates/checks/sim/tests/isolation/main.rs` の `Stranded`)。
 
+## `glance/glance.qnt`
+
+### glance: モデル
+
+- トランザクションは全部のキー(シャードごとに 1 つ)に書く。準備・確定・知らせは `txn/txn.qnt` の
+  規則に従うものとし、ロックの期限と根拠はモデルにない。値は書いたトランザクションの名前。
+- 調整役は、プライマリで確定した時点で利用者に返事をする。ほかのシャードへの知らせは、その後の
+  いつでもよい(`crates/access/client` の今の調整役は知らせてから返事をするので、モデルの方が広い)。
+- 尋ねる読み手(`Asking`、CFT)は、値と一緒に、そのキーに書く準備済みの部分を見る。それぞれの
+  プライマリに結果を尋ね、確定か「忘れた」が 1 つでもあれば読み直す。どれも確定していなければ、
+  最初に見た値を返す。
+- 待つ読み手(`Waiting`、BFT)は、自分の利用者が返事を受けたトランザクションがシャードに
+  知らされるまで読まない。
+- プライマリは、どのシャードにも準備した部分が残っていないトランザクションの決定を忘れてよい。
+
+### glance: 保証すること(`safety`、不変条件)
+
+- 尋ねる読み手は、読み始める前に誰かが知らされた値(トランザクションの返事、または尋ねる読み手の
+  返事)より古い値を返さない。ふつうの読みとトランザクションを合わせて線形化可能になる。
+- 待つ読み手は、自分の利用者が返事を受けた値より古い値を返さない。
+
+### glance: 感度分析
+
+`check.sh` の変異体 5 件は、すべて `g2` のシナリオが捕まえる。リーダーが準備済みの部分を伝えない、
+尋ねる前に返す、確定していても古い値を採る、忘れたものを未確定とみなす、知らせる前に読む、の 5 件。
+
+### glance: 保証しないこと
+
+- **活性**: 読みがいつか終わることは検査していない。実装は 96 回で諦め、`Error::Contended` を返す。
+- **複数のキーをまとめて読むこと**: モデルの読みは 1 つのキーだけ。シャードをまたいで複数のキーを
+  読む `Direct` の読みは、シャードごとには最新でも、全体としては 1 つの時点の値ではない。
+- **有限の範囲だけ**: 実装との照合(トレースの再生)はない。代わりに `oleaph-sim` の
+  `isolation` の `glance.rs` が、故障のあるクラスタで同じことを確かめる。
+
 ## `snapshot/snapshot.qnt`
 
 `txn` が「二相コミットは全体として直列」を検査するのに対し、ここではコミットの時刻と、
@@ -202,6 +237,8 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 - `closed` は、もう何もコミットされえない最後の時刻: 時計より前で、まだ決まっていない部分の
   準備の時刻を超えない。読み手は任意の時刻を選び、`closed` がそこに届いたシャードから、
   その時刻までにコミットされたものを読む。ロックは待たず、後から失敗もしない。
+  BFT シャードには先に約束して答えるリーダーがいないので、読みを受けたメンバーが高さを作り続けて
+  時計を進め、`closed` が届くまで待ってから答える(`Replica::pledge`)。
 - ある時刻に復元したクラスタ(`crates/replication/raft` の `Rewind`)は、シャードごとに、時計がその
   時刻を越える直前までに適用したものを持つ。準備したまま残った部分は、どれかのシャードがそれまでに
   コミットを知っていればコミットする。

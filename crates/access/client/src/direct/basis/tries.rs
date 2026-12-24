@@ -2,8 +2,7 @@
 
 use oleaph_storage::{Settling, Unsettled};
 
-use crate::direct::{Pauses, pauses};
-use crate::shards::{Error, Shards};
+use crate::shards::{Error, Pauses, Shards, pauses};
 
 /// Why changes were not made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

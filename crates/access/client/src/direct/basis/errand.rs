@@ -4,11 +4,11 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Vgp;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::group::Slot;
-use oleaph_storage::{Deadline, Decided, Primary, Settling, TxnId};
+use oleaph_storage::{Deadline, Decided, Lock, Primary, Settling, TxnId};
 
 use super::tries::Tries;
 use crate::across::LOCK_TTL;
-use crate::across::resolve::Lock;
+use crate::across::resolve::end;
 use crate::direct::placing::draw;
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
@@ -119,7 +119,7 @@ impl Errand {
     /// when that cannot be learned now.
     pub async fn settle(&self, shards: &impl Shards) -> Option<Fate> {
         for _ in 0..ASKS {
-            match self.lock().settle(shards).await {
+            match end(shards, &self.lock()).await {
                 Some(Decided::Committed(_)) => return Some(Fate::Made),
                 Some(Decided::Aborted) => return Some(Fate::Unmade),
                 Some(_) | None => {}
