@@ -276,7 +276,7 @@ impl Chronicle {
     ) -> Result<Option<T>, Broken> {
         let (vault, folder) = (self.archive.vault(), self.folder(kind));
         let place = || vault.place(&folder, name);
-        let framed = vault.get(&folder, name)?;
+        let framed = self.archive.get(&folder, name)?;
         let Some(framed) = framed else {
             return Ok(None);
         };
@@ -287,7 +287,7 @@ impl Chronicle {
         });
         read.map(Some).map_err(|error| Broken::Damaged {
             path: place(),
-            error,
+            error: io::Error::new(io::ErrorKind::InvalidData, error),
         })
     }
 

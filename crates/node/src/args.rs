@@ -2,9 +2,13 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
-//! oleaph archive <archive> [--archive-keys <file>]
-//! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
+//! oleaph seal <file>
+//! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
+//! oleaph recover <archive> --recovery <file>... --to <file> [--archive-keys <file>]
+//! oleaph reseal <archive> --archive-seal <file> [--archive-keys <file>]
+//! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
@@ -148,6 +152,22 @@
 //! `oleaph archive` shows which moments an archive gives back: at least
 //! those of the last seven days, or as many as `--archive-days` says.
 //!
+//! `--archive-seal` names a file of keys that every file of the archive is
+//! sealed with before it is sent ([`oleaph_seal`]): whoever keeps the
+//! archive can then neither read it nor change it unseen, and whoever loses
+//! the keys has lost it. An archive is sealed from its first file on, or
+//! not at all. `oleaph seal` makes such a file, or adds a new key to it.
+//! The first key seals and each opens, so a new one takes over once every
+//! node has it and it is moved to the front; `oleaph reseal` then seals
+//! with it what the others had sealed.
+//!
+//! `oleaph recovery` makes a key to keep offline, whole or, with `--split
+//! 2/3`, in three files of which any two will do. It adds that key's closing
+//! half to the file of `--archive-seal`, whose nodes then leave copies of
+//! the sealing keys in the archive that the recovery key alone opens:
+//! `oleaph recover` writes them to a new such file. The recovery key stays
+//! the same as the sealing keys change.
+//!
 //! A member of a BFT shard's committee archives what the committee decided
 //! too, for itself: no other member need archive, or be believed.
 //! `oleaph rewind` checks such an archive against the shard's `--charter`,
@@ -174,7 +194,8 @@ use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
-use crate::args::archival::{Archival, Place, Told};
+use crate::args::archival::recovery::{Making, Recovering};
+use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Installation;
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
@@ -211,6 +232,14 @@ pub enum Invocation {
     OperatorSign(PathBuf, Vec<u8>),
     /// Show the moments the archive at a place gives back.
     Archive(Place),
+    /// Add a new key to the file of those that seal an archive.
+    Seal(PathBuf),
+    /// Make a recovery key for the keys that seal an archive.
+    Recovery(Making),
+    /// Bring back the keys that seal an archive.
+    Recover(Recovering),
+    /// Seal the archive at a place with the first of its keys alone.
+    Reseal(Place),
     /// Write a BFT shard's state at a moment, from what a member archived,
     /// for a new charter to start from.
     Rewind(Rewinding),
@@ -763,21 +792,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
-        Some("archive") => {
-            let place = args.next().ok_or(UsageError::Missing("archive"))?;
-            let keys = match args.next() {
-                Some(option) if option == "--archive-keys" => {
-                    let keys = args.next();
-                    Some(keys.ok_or(UsageError::Missing("--archive-keys"))?)
-                }
-                Some(extra) => return Err(UsageError::Option(extra)),
-                None => None,
-            };
-            let place = Place::of("archive", place, keys.as_deref().map(Path::new))?;
-            args.next().map_or(Ok(Invocation::Archive(place)), |extra| {
-                Err(UsageError::Option(extra))
-            })
+        Some("archive") => alone("archive", args).map(Invocation::Archive),
+        Some("seal") => {
+            let path = args.next().ok_or(UsageError::Missing("seal"))?;
+            let invocation = Invocation::Seal(path.into());
+            args.next()
+                .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
+        Some("recovery") => Making::parse(args).map(Invocation::Recovery),
+        Some("recover") => Recovering::parse(args).map(Invocation::Recover),
+        Some("reseal") => match alone("reseal", args)? {
+            place @ Place::Sealed(..) => Ok(Invocation::Reseal(place)),
+            Place::Directory(_) | Place::Bucket(..) => {
+                Err(UsageError::Without("reseal", "--archive-seal"))
+            }
+        },
         Some("rewind") => rewind(args).map(Invocation::Rewind),
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("client") => client(args).map(Invocation::Client),
@@ -852,7 +881,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
             "--archive" => archive.at(value("--archive")?),
-            "--archive-keys" => archive.opened_by(value("--archive-keys")?.into()),
+            "--archive-keys" | "--archive-seal" => archive.opening().note(&arg, value)?,
             "--archive-days" => {
                 let option = "--archive-days";
                 archive.keeping(read(option, &value(option)?, |text| text.parse().ok())?);
@@ -863,7 +892,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             _ => return Err(UsageError::Option(arg)),
         }
     }
-    let start = started(start, moment, archive.keys())?;
+    let start = started(start, moment, archive.opening())?;
     Ok(Settings {
         id: id.ok_or(UsageError::Missing("--id"))?,
         dir: dir.ok_or(UsageError::Missing("--dir"))?,
@@ -895,14 +924,28 @@ fn databases(redis: Option<Redis>, numbered: Numbered) -> Result<Option<Redis>, 
     }
 }
 
+/// The archive that `command` is about, and nothing else.
+fn alone(
+    command: &'static str,
+    mut args: impl Iterator<Item = String>,
+) -> Result<Place, UsageError> {
+    let place = args.next().ok_or(UsageError::Missing(command))?;
+    let mut opening = Opening::default();
+    while let Some(option) = args.next() {
+        opening.note(&option, |of| args.next().ok_or(UsageError::Missing(of)))?;
+    }
+    Place::of(command, place, &opening)
+}
+
 /// What `oleaph rewind` is to do.
 fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageError> {
     let mut from = Vec::new();
-    let (mut keys, mut charter, mut at, mut to) = (None, None, None, None);
+    let mut opening = Opening::default();
+    let (mut charter, mut at, mut to) = (None, None, None);
     while let Some(option) = args.next() {
         let mut value = |of| args.next().ok_or(UsageError::Missing(of));
         match option.as_str() {
-            "--archive-keys" => keys = Some(value("--archive-keys")?),
+            "--archive-keys" | "--archive-seal" => opening.note(&option, value)?,
             "--charter" => charter = Some(value("--charter")?.into()),
             "--at" => at = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
             "--to" => to = Some(value("--to")?.into()),
@@ -913,7 +956,7 @@ fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageErro
     if from.is_empty() {
         return Err(UsageError::Missing("archive"));
     }
-    let place = |name| Place::of("archive", name, keys.as_deref().map(Path::new));
+    let place = |name| Place::of("archive", name, &opening);
     Ok(Rewinding {
         from: from.into_iter().map(place).collect::<Result<_, _>>()?,
         charter: charter.ok_or(UsageError::Missing("--charter"))?,
@@ -931,13 +974,16 @@ const fn rewound(start: &Start) -> Option<&Place> {
 }
 
 /// How a node comes into its cluster as `start` says, as of `moment`,
-/// which only a restored one takes, from an archive that the access key in
-/// `keys` may open.
-fn started(start: Start, moment: Option<Moment>, keys: Option<&Path>) -> Result<Start, UsageError> {
+/// which only a restored one takes, from an archive that the files of
+/// `opening` open.
+fn started(start: Start, moment: Option<Moment>, opening: &Opening) -> Result<Start, UsageError> {
     match (start, moment) {
         (Start::Restore(from), Some(moment)) => {
             let from = from.to_string_lossy().into_owned();
-            Ok(Start::Rewind(Place::of("--restore", from, keys)?, moment))
+            Ok(Start::Rewind(
+                Place::of("--restore", from, opening)?,
+                moment,
+            ))
         }
         (_, Some(_)) => Err(UsageError::Without("--at", "--restore")),
         (start, None) => Ok(start),

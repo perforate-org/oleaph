@@ -7,7 +7,7 @@ use oleaph_storage::{
     Incoming, RequestHead, SignedRequest,
 };
 
-use super::{Unasked, Unproven, proven, unescaped, vouched};
+use super::{Unasked, Unproven, is_signed, proven, unescaped, vouched};
 
 /// The moment the tests' requests are taken in.
 const NOW: Deadline = Deadline::new(1_800_000_000_000);
@@ -85,6 +85,24 @@ fn a_signed_request_proves_the_call_it_asks_for() {
     )
     .unwrap();
     assert_eq!(told(&bare, Face::Procedures), Ok(()), "no body");
+}
+
+#[test]
+fn a_call_s_signature_is_checked_whatever_namespace_it_is_for() {
+    let signed_at = |call: &Call, now| is_signed(call, now, &TRUST);
+    let call = buying();
+    assert!(signed_at(&call, NOW));
+    assert!(!signed_at(&call, Deadline::new(1_800_000_060_001)), "late");
+    let post = posting("node", "/games/site/new").unwrap();
+    assert!(signed_at(&post, NOW), "a handler's");
+    let request = call.proof().unwrap().clone();
+    let args = vec![b"7".to_vec(), b"[]".to_vec()];
+    let other = Call::app(app("shop"), b"buy".to_vec(), Vec::new(), args);
+    assert!(
+        !signed_at(&other.clone().proven(request), NOW),
+        "another body"
+    );
+    assert!(!signed_at(&other, NOW), "no one's");
 }
 
 #[test]

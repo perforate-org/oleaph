@@ -1340,6 +1340,25 @@ fn a_member_trusts_no_change_its_committee_did_not_make() {
     assert!(done.unwrap().sends().is_empty());
 }
 
+#[test]
+fn a_member_that_learns_its_epoch_ended_asks_the_next_committee_too() {
+    let mut table = Table::new();
+    let whom = |table: &Table| -> Vec<(NodeId, Message)> {
+        let said = table.members[0].says();
+        let asked = |said: &(NodeId, Message)| matches!(said.1, Message::Sits(_));
+        said.into_iter().filter(asked).collect()
+    };
+    let sits = |epoch, others: &[u64]| -> Vec<(NodeId, Message)> {
+        let others = others.iter().map(|other| NodeId::new(*other));
+        others.map(|other| (other, Message::Sits(epoch))).collect()
+    };
+    assert_eq!(whom(&table), sits(Epoch::FIRST, &[2, 3, 4]));
+    // The first, the second and the third stay, and the fifth is new.
+    let made = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3, 5])));
+    table.tell(0, Told::Heard(NodeId::new(2), made));
+    assert_eq!(whom(&table), sits(Epoch::new(1), &[2, 3, 4, 5]));
+}
+
 /// Checks that the fifth node of `table` sits in the next epoch,
 /// where the fourth does not, and that the commands it is given
 /// run.

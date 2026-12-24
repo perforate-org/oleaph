@@ -279,6 +279,14 @@ impl Draft {
     }
 }
 
+/// The most zeros one write puts ahead of itself.
+const AHEAD: u64 = 256 << 10;
+
+/// The longest write that puts zeros ahead of itself. Growing a file costs
+/// each sync a write of its metadata, about as long as writing this much
+/// more data takes: a longer write would lose by writing its blocks twice.
+const SHORT: usize = 32 << 10;
+
 /// A file a store appends to, such as a log segment. It writes at its
 /// own position rather than at the end of the file, so that it can write
 /// over a file used before (see `Segment::recycle`): overwriting blocks a
@@ -291,7 +299,7 @@ pub(crate) struct Appender {
     /// Where the next write goes: the end of what it wrote.
     at: u64,
     /// Up to where the file holds what it held before it was opened to be
-    /// written over; nothing past where it was opened otherwise.
+    /// written over, or zeros written ahead.
     stale: u64,
 }
 
@@ -351,22 +359,37 @@ impl Appender {
         Ok(())
     }
 
-    /// Writes all of `bytes` after what it wrote, and where the file held
-    /// something past them before, `mark` right after them in the same
-    /// write, so that a reader knows where they end. The next write goes
-    /// over the mark. They are durable once synced; `bytes` is left as it
-    /// was.
+    /// Writes all of `bytes` after what it wrote, and `mark` right after
+    /// them in the same write, so that a reader knows where they end,
+    /// whatever the file holds past them. The next write goes over the
+    /// mark. They are durable once synced; `bytes` is left as it was.
+    ///
+    /// Where the file ends there, zeros follow the mark, so that most short
+    /// writes go over blocks the file has, as they do in one used before.
     pub(crate) fn write_marked(&mut self, bytes: &mut Vec<u8>, mark: &[u8]) -> io::Result<()> {
         let end = self.after(bytes)?;
         let kept = bytes.len();
-        if end < self.stale {
-            bytes.extend_from_slice(mark);
-        }
+        let ahead = self.ahead(bytes, end);
+        bytes.extend_from_slice(mark);
+        bytes.resize(bytes.len().saturating_add(ahead), 0);
         let written = self.file.write_all_at(bytes, self.at);
+        let whole = self.after(bytes);
         bytes.truncate(kept);
         written?;
+        self.stale = self.stale.max(whole?);
         self.at = end;
         Ok(())
+    }
+
+    /// How many zeros to write past `bytes`, which end at `end`, and their
+    /// mark: none while the file goes on past them, nor after more than
+    /// [`SHORT`] bytes; else as many as the file has bytes, up to
+    /// [`AHEAD`], so that a short file stays short.
+    fn ahead(&self, bytes: &[u8], end: u64) -> usize {
+        if end < self.stale || bytes.len() > SHORT {
+            return 0;
+        }
+        usize::try_from(end.min(AHEAD)).unwrap_or(0)
     }
 
     /// Where writing `bytes` would end.
@@ -428,29 +451,45 @@ fn parent(path: &Path) -> &Path {
 
 #[cfg(test)]
 mod tests {
-    use super::Appender;
+    use super::{AHEAD, Appender, SHORT};
 
     #[test]
-    fn a_file_written_over_gets_the_mark_only_where_old_bytes_follow() {
+    fn every_write_ends_with_the_mark_and_goes_over_what_the_file_has() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         std::fs::write(&path, [7; 8]).unwrap();
         let mut file = Appender::overwrite(&path).unwrap();
         let mut bytes = vec![1, 2];
-        file.write_marked(&mut bytes, &[0, 0]).unwrap();
+        file.write_marked(&mut bytes, &[9, 9]).unwrap();
         assert_eq!(bytes, [1, 2], "left as it was");
         assert_eq!(
             std::fs::read(&path).unwrap(),
-            [1, 2, 0, 0, 7, 7, 7, 7],
-            "marked"
+            [1, 2, 9, 9, 7, 7, 7, 7],
+            "over what it held"
         );
-        file.write_marked(&mut vec![3; 6], &[0, 0]).unwrap();
+        file.write_marked(&mut vec![3; 6], &[9, 9]).unwrap();
         assert_eq!(
             std::fs::read(&path).unwrap(),
-            [1, 2, 3, 3, 3, 3, 3, 3],
-            "nothing old past them, no mark"
+            [1, 2, 3, 3, 3, 3, 3, 3, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0],
+            "as many zeros ahead as it had bytes"
         );
-        file.write_marked(&mut vec![4], &[0]).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap().len(), 9, "grown, unmarked");
+        file.write_marked(&mut vec![4; 9], &[9]).unwrap();
+        let whole = std::fs::read(&path).unwrap();
+        assert_eq!(whole.len(), 18, "over the zeros");
+        assert_eq!(whole.get(16..), Some(&[4, 9][..]));
+    }
+
+    #[test]
+    fn a_long_file_gets_a_bounded_run_of_zeros_and_none_after_a_long_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let mut file = Appender::create_new(&path).unwrap();
+        for _ in 0..9 {
+            file.write_marked(&mut vec![1; SHORT + 1], &[9]).unwrap();
+        }
+        let long = file.len().unwrap();
+        assert_eq!(long, file.at + 1, "the mark alone");
+        file.write_marked(&mut vec![1; SHORT], &[9]).unwrap();
+        assert_eq!(file.len().unwrap(), file.at + 1 + AHEAD);
     }
 }

@@ -262,7 +262,7 @@ mod tests {
     use oleaph_storage::{Deadline, Version};
     use parking_lot::Mutex;
 
-    use super::{Anchor, CHECKED_FOR, Following, Led};
+    use super::{Anchor, CHECKED_FOR, Checks, Following, Led};
     use crate::client::tests::placed;
     use crate::proved::FRESHNESS;
     use crate::remote::onward::Onward;
@@ -1044,5 +1044,18 @@ mod tests {
     fn a_client_that_finds_in_no_global_meta_shard_finds_nothing() {
         let client = Client::new(Members::default(), Now, BTreeMap::new(), 7);
         assert_eq!(client.find(&name("logs")).now_or_never().unwrap(), None);
+    }
+
+    #[test]
+    fn the_calls_that_need_a_shards_committee_checked_take_turns() {
+        let checks = Checks::default();
+        let turns = checks.of(ShardId::new(1));
+        let turn = turns.lock().now_or_never();
+        assert!(turn.is_some(), "the first asks");
+        let waits = |shard| checks.of(shard).lock().now_or_never().is_none();
+        assert!(waits(ShardId::new(1)), "another waits for it");
+        assert!(!waits(ShardId::new(2)), "but not for another shard's");
+        drop(turn);
+        assert!(!waits(ShardId::new(1)), "until it is done");
     }
 }

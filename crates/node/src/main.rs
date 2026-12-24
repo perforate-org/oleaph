@@ -37,6 +37,20 @@ async fn main() -> ExitCode {
             .and_then(oleaph_node::restore::covered)
             .map(Some)
             .map_err(|error| error.to_string()),
+        Ok(Invocation::Seal(path)) => args::archival::key::add(&path)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::Recovery(making)) => {
+            making.make().map(Some).map_err(|error| error.to_string())
+        }
+        Ok(Invocation::Recover(recovering)) => recovering
+            .recover()
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::Reseal(place)) => place
+            .reseal()
+            .map(|resealed| Some(resealed.to_string()))
+            .map_err(|error| error.to_string()),
         Ok(Invocation::Rewind(rewinding)) => oleaph_node::charter::rewind::rewind(&rewinding)
             .await
             .map(Some)

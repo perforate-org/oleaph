@@ -248,7 +248,13 @@ fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
     let archive = format!("http://{store}/notes/db");
     let key = buckets.path().join("archive.key");
     std::fs::write(&key, format!("{KEY} {SECRET}\n")).unwrap();
-    let opened_by = ["--archive-keys", key.to_str().unwrap()];
+    let seal = sealing(buckets.path());
+    let opened_by = [
+        "--archive-keys",
+        key.to_str().unwrap(),
+        "--archive-seal",
+        &seal,
+    ];
     let sending = [&["--archive", &archive], &opened_by[..]].concat();
     let (mut first, addr) = keeping(old.path(), &sending);
     drop(ask_for(&mut first, "put apple red", 1, "ok at"));
@@ -291,6 +297,13 @@ fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
     assert!(kept.quit().is_empty(), "nothing more");
 }
 
+/// A file in `dir` of a key that seals an archive.
+fn sealing(dir: &Path) -> String {
+    let seal = dir.join("archive.seal");
+    std::fs::write(&seal, "5e".repeat(32)).unwrap();
+    seal.to_str().unwrap().to_owned()
+}
+
 /// The node that keeps its keys in `dir`, seated by `charter`, started with
 /// `args` too, and where it answers the S3 requests of `namespace`.
 fn seated(
@@ -318,10 +331,16 @@ fn a_bft_namespace_starts_again_with_its_large_objects() {
         tempfile::tempdir().unwrap(),
     );
     let archive = states.path().join("archive");
-    let archive = archive.to_str().unwrap();
+    let seal = sealing(states.path());
+    let archive = [archive.to_str().unwrap(), "--archive-seal", &seal];
     let ledger = states.path().join("ledger");
     let ledger = chartered(old.path(), &ledger, "shard 40\nnamespace 7 ledger\n");
-    let (mut first, addr) = seated(old.path(), &ledger, "ledger", &["--archive", archive]);
+    let (mut first, addr) = seated(
+        old.path(),
+        &ledger,
+        "ledger",
+        &[&["--archive"], &archive[..]].concat(),
+    );
     // Its body lies in chunks beside the shard.
     let long = "typst ".repeat(4000);
     let mut put = String::new();
@@ -334,14 +353,14 @@ fn a_bft_namespace_starts_again_with_its_large_objects() {
             "{path}: {put}"
         );
     }
-    let before = past(&mut first, archive, "");
-    let then = past(&mut first, archive, &before);
+    let before = past(&mut first, &archive, "");
+    let then = past(&mut first, &archive, &before);
     let removed = s3(&addr, ("DELETE", "/notes/long.typ"), SECRET, "");
     assert!(removed.starts_with("HTTP/1.1 204 "), "{removed}");
-    let _until = past(&mut first, archive, &then);
+    let _until = past(&mut first, &archive, &then);
     assert!(first.quit().is_empty(), "nothing more");
 
-    let restored = rewound(archive, &ledger.1, &then, states.path());
+    let restored = rewound(&archive, &ledger.1, &then, states.path());
     assert!(!restored.contains("lacks"), "{restored}");
     let lines = format!("shard 41\nnamespace 8 again\n{restored}");
     let again = chartered(new.path(), &states.path().join("again"), &lines);

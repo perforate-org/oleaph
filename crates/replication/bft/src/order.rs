@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
+use oleaph_storage::{Call, Command};
 
 use crate::committee::{Change, ChangeCertificate, Endorsement, NextKey, Reshaping};
 use crate::view::Time;
@@ -104,6 +105,26 @@ const CARRY: u8 = 12;
 const TICK: u8 = 13;
 
 impl Order {
+    /// The calls it carries that a signed request came with, in order: not
+    /// those with grounds, whose requests are checked as they apply.
+    pub(crate) fn requests(&self) -> Vec<Call> {
+        match self {
+            Self::Command(signed) => signed.request().into_iter().collect(),
+            Self::Batch(batch) => batch.requests(),
+            Self::Grounded(..)
+            | Self::Import(..)
+            | Self::Change(_)
+            | Self::Amend(_)
+            | Self::List(_)
+            | Self::Endorse(..)
+            | Self::Reshape(..)
+            | Self::Answer(..)
+            | Self::Carry(_)
+            | Self::Tick
+            | Self::Next(_) => Vec::new(),
+        }
+    }
+
     /// Its bytes, as a block holds them.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -331,6 +352,19 @@ pub struct Ingress {
 }
 
 impl Ingress {
+    /// The call that is its command, if a signed request came with it.
+    fn request(&self) -> Option<Call> {
+        let command = Command::decode(self.command()).ok()?;
+        let call = if let Command::Call(call) = command {
+            call
+        } else if let Command::Ahead(ahead) = command {
+            ahead.call().clone()
+        } else {
+            return None;
+        };
+        call.proof().is_some().then_some(call)
+    }
+
     /// `command` from `sender`, which may apply in no block whose time is
     /// past `expiry`.
     #[must_use]
@@ -519,6 +553,11 @@ impl SignedIngress {
         self.ingress.expiry()
     }
 
+    /// The call it carries, if a signed request came with it.
+    fn request(&self) -> Option<Call> {
+        self.ingress.request()
+    }
+
     /// The ingress, whether or not it is signed.
     #[must_use]
     pub const fn ingress(&self) -> &Ingress {
@@ -665,6 +704,13 @@ impl SignedBatch {
         time: Time,
         trust: &Trust,
     ) -> Result<Vec<Ingress>, Forgery> {
+        self.verify(shard, time, trust)?;
+        Ok(self.ingresses)
+    }
+
+    /// Checks that the ingresses speak for their sender, as
+    /// [`SignedBatch::verified`] does.
+    pub(crate) fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<(), Forgery> {
         // Every ingress is the chain's sender's: the batch was made so,
         // or read so.
         let session = self
@@ -674,7 +720,7 @@ impl SignedBatch {
         if !session.verify(&batch_signed(shard, &self.ingresses), &self.signature) {
             return Err(Forgery::Signature);
         }
-        Ok(self.ingresses)
+        Ok(())
     }
 
     /// The chain of keys it came with, as it encodes.
@@ -685,6 +731,11 @@ impl SignedBatch {
     /// When the last of its ingresses expires.
     fn expiry(&self) -> Option<Time> {
         self.ingresses.iter().map(Ingress::expiry).max()
+    }
+
+    /// The calls it carries that a signed request came with, in order.
+    fn requests(&self) -> Vec<Call> {
+        self.ingresses.iter().filter_map(Ingress::request).collect()
     }
 
     /// The ingresses, whether or not they are signed.

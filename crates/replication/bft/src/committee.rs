@@ -1776,8 +1776,8 @@ mod tests {
         // The second posts the first's key: it does not hold it.
         let mut taken = NextKey::sign(&key(2), DOMAIN, NodeId::new(2), (tenure, &next));
         taken.held = posted.held;
-        let forged = Err(Rejection::Forged(NodeId::new(2)));
-        assert_eq!(taken.verify(&four, DOMAIN), forged, "another member's");
+        let refused = Err(Rejection::Forged(NodeId::new(2)));
+        assert_eq!(taken.verify(&four, DOMAIN), refused, "another member's");
     }
 
     #[test]

@@ -23,7 +23,8 @@ pub trait Vault: fmt::Debug + Send + Sync {
     /// there.
     fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()>;
 
-    /// The bytes of `name` in `folder`, if it is there.
+    /// The bytes of `name` in `folder`, if it is there: an error of the
+    /// kind [`io::ErrorKind::InvalidData`] when they are not those put.
     fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>>;
 
     /// Whether `name` is in `folder`.
