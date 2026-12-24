@@ -175,7 +175,7 @@ impl Lifted {
         columns: &[(String, Slot)],
     ) -> Step {
         let mut wanted = BTreeSet::new();
-        mentions(step, &mut wanted);
+        wants(step, &mut wanted);
         let mut is_over = false;
         for later in ahead.iter_mut() {
             // New rows, or others beside these.
@@ -183,7 +183,7 @@ impl Lifted {
             for expr in later.exprs() {
                 self.reuse(expr);
             }
-            mentions(later, &mut wanted);
+            wants(later, &mut wanted);
             if is_over {
                 break;
             }
@@ -243,8 +243,20 @@ fn properties(expr: &mut Expr, vertices: &BTreeSet<Slot>, read: &mut Vec<(Slot, 
     }
 }
 
+/// Adds each place that `step` reads of the rows before it to `places`. It
+/// may add some that it fills, but none of the rows that it makes anew.
+fn wants(step: &mut Step, places: &mut BTreeSet<Slot>) {
+    if matches!(step, Step::Fold { .. } | Step::Project(..)) {
+        for expr in step.exprs() {
+            reads(expr, places);
+        }
+    } else {
+        mentions(step, places);
+    }
+}
+
 /// Adds each place that `step` reads or fills to `places`.
-fn mentions(step: &mut Step, places: &mut BTreeSet<Slot>) {
+pub(super) fn mentions(step: &mut Step, places: &mut BTreeSet<Slot>) {
     places.extend(step.places());
     for expr in step.exprs() {
         reads(expr, places);
@@ -255,7 +267,7 @@ fn mentions(step: &mut Step, places: &mut BTreeSet<Slot>) {
 }
 
 /// Adds each place that `expr` reads or fills to `places`.
-fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
+pub(super) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
     if let Expr::Bound(slot) | Expr::Let(slot, _) = expr {
         let _is_new = places.insert(*slot);
     }

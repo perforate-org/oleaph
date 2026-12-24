@@ -11,7 +11,7 @@ mod facts;
 pub(crate) mod fault;
 mod function;
 pub(crate) mod graph;
-mod group;
+pub(crate) mod group;
 mod walk;
 pub(crate) mod wanted;
 
@@ -29,7 +29,7 @@ use crate::plan::{Branch, Listed, Repeats, Slot, Step};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::graph::Graph;
-use crate::run::group::Groups;
+use crate::run::group::{Alike, Groups};
 
 /// The most rows a query may have at once.
 const MOST_ROWS: usize = 1 << 20;
@@ -57,9 +57,6 @@ pub enum Broken<E> {
     #[error("what was read of the graph was lost")]
     Lost,
 }
-
-/// The most rows that one step folds, those alike one by one.
-const MOST_COUNTED: u64 = 1 << 26;
 
 /// `rows`, or what is to become them, unless they are too many.
 pub(crate) fn within_bounds<T, E>(rows: Vec<T>) -> Result<Vec<T>, Broken<E>> {
@@ -101,11 +98,6 @@ impl<G: Graph> Within<G> for Here {
     ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
         run.steps(steps, began)
     }
-}
-
-/// Whether one step may fold rows that each stand for so many `times`.
-fn is_countable(times: impl Iterator<Item = u64>) -> bool {
-    times.fold(0, u64::saturating_add) <= MOST_COUNTED
 }
 
 /// One query as it runs: the graph as of its moment, and what it has read
@@ -191,12 +183,13 @@ impl<'run, G: Graph> Run<'run, G> {
                 self.each(within, steps, rows, beside).await
             }
             Step::Fold { by, folds, times } => {
-                if !is_countable(rows.iter().map(|row| group::times(*times, row))) {
+                if !is_within_bounds(group::held(folds, *times, &rows)?) {
                     return Err(Broken::TooMany);
                 }
                 self.settle(|sight| group::fold(sight, by, folds, *times, &rows))
                     .await
             }
+            Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
             Step::Sort(keys) => self.sort(keys, rows).await,
             Step::Slice { skip, most } => {
@@ -437,7 +430,7 @@ fn is_trail(row: &Row, slots: &[Slot]) -> bool {
 mod tests {
     use std::convert::Infallible;
 
-    use super::{Broken, MOST_COUNTED, MOST_ROWS, is_countable, within_bounds};
+    use super::{Broken, MOST_ROWS, within_bounds};
 
     #[test]
     fn a_query_holds_so_many_rows_and_no_more() {
@@ -445,12 +438,5 @@ mod tests {
         rows.push(());
         let bounded = within_bounds::<_, Infallible>(rows);
         assert!(matches!(bounded, Err(Broken::TooMany)));
-    }
-
-    #[test]
-    fn so_many_rows_are_folded_and_no_more() {
-        assert!(is_countable([MOST_COUNTED - 1, 1].into_iter()));
-        assert!(!is_countable([MOST_COUNTED, 1].into_iter()));
-        assert!(!is_countable([1, u64::MAX, 1].into_iter()));
     }
 }

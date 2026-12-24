@@ -29,6 +29,7 @@ use crate::parsed::Unfit;
 use crate::plan::Step;
 use crate::row::{Row, put_count};
 use crate::run::graph::Graph;
+use crate::run::group::Alike;
 use crate::run::wanted::Wanted;
 use crate::run::{Broken, Run, is_within_bounds};
 use crate::spread::asked::Asked;
@@ -72,6 +73,18 @@ impl Placed {
     fn next<'s>(&self, steps: &'s [Step]) -> Option<&'s Step> {
         let next = steps.get(usize::try_from(self.step).ok()?)?;
         next.is_by_row().then_some(next)
+    }
+
+    /// It at the step before, if that makes rows alike one: they may have
+    /// come from several places.
+    fn among(self, steps: &[Step]) -> Self {
+        let before = self.step.checked_sub(1);
+        let place = before.and_then(|step| usize::try_from(step).ok());
+        let is_alike = |at| matches!(steps.get(at), Some(Step::Alike { .. }));
+        match before {
+            Some(step) if place.is_some_and(is_alike) => Self::new(step, self.row),
+            _ => self,
+        }
     }
 
     /// Which rows are wanted where it is, before the next of `steps`.
@@ -171,6 +184,9 @@ struct Way {
     unmoved: Unmoved,
     /// Those that wait for the other rows, all at one step.
     done: Vec<Placed>,
+    /// Those that wait for others that may be alike, by the step that makes
+    /// them one.
+    alike: BTreeMap<u32, Alike>,
     came: Vec<(Standing, Placed)>,
     /// The next row is the last. What becomes of one goes on before the
     /// rows after it, so few are held at once.
@@ -181,9 +197,13 @@ struct Way {
 
 impl Way {
     /// How many rows there are.
-    const fn held(&self) -> usize {
+    fn held(&self) -> usize {
         let waiting = self.done.len().saturating_add(self.came.len());
-        waiting.saturating_add(self.ahead.len())
+        let waiting = waiting.saturating_add(self.ahead.len());
+        self.alike
+            .values()
+            .map(Alike::len)
+            .fold(waiting, usize::saturating_add)
     }
 
     fn new(mut rows: Vec<Placed>, unmoved: Unmoved) -> Self {
@@ -191,6 +211,7 @@ impl Way {
         Self {
             unmoved,
             done: Vec::new(),
+            alike: BTreeMap::new(),
             came: Vec::new(),
             unseen: rows.len(),
             ahead: rows,
@@ -210,7 +231,7 @@ impl Way {
             let Some(rest) = most.checked_sub(1) else {
                 return Ok(Stage::Paused);
             };
-            let Some(placed) = self.ahead.pop() else {
+            let Some(placed) = self.next() else {
                 return Ok(Stage::Over);
             };
             let is_new = self.ahead.len() < self.unseen;
@@ -220,6 +241,13 @@ impl Way {
                 continue;
             };
             most = rest;
+            if let Step::Alike { of, times } = step {
+                let alike = self.alike.entry(placed.step);
+                alike
+                    .or_insert_with(|| Alike::new(of, *times))
+                    .add(&placed.row);
+                continue;
+            }
             let is_torn = is_new && self.unmoved == Unmoved::Torn;
             let torn = is_torn.then_some(Standing::Whole);
             match run
@@ -239,6 +267,19 @@ impl Way {
             }
         }
         Ok(Stage::Over)
+    }
+
+    /// The row to go on with. Those that wait for others alike go on once
+    /// no more can come: when none is ahead, and none waits so before them.
+    fn next(&mut self) -> Option<Placed> {
+        if self.ahead.is_empty()
+            && let Some((step, alike)) = self.alike.pop_first()
+        {
+            let rows = alike.into_rows().into_iter().rev();
+            let next = step.saturating_add(1);
+            self.ahead.extend(rows.map(|row| Placed::new(next, row)));
+        }
+        self.ahead.pop()
     }
 
     /// Has `placed` wait for the other rows: for none on their way, if it
@@ -262,7 +303,11 @@ impl Way {
         let done = wanted.of(done).into_iter();
         let done = done.map(|row| (Standing::Done, Placed::new(step, row)));
         let mut came: Vec<_> = done.chain(self.came).collect();
-        let left = self.ahead.into_iter().rev();
+        let alike = self.alike.into_iter().flat_map(|(at, alike)| {
+            let rows = alike.into_rows().into_iter();
+            rows.map(move |row| Placed::new(at.saturating_add(1), row))
+        });
+        let left = self.ahead.into_iter().rev().chain(alike);
         came.extend(left.map(|placed| (Standing::Left, placed)));
         Carried(came)
     }
@@ -278,6 +323,7 @@ where
     E: Error + Send,
     G: Graph<Error = Apart<E>>,
 {
+    let rows = rows.into_iter().map(|placed| placed.among(steps)).collect();
     let mut way = Way::new(rows, Unmoved::Sent);
     let _over = way.go(graph, steps, usize::MAX).await?;
     Ok(way.finish(steps))

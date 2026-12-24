@@ -215,7 +215,7 @@ fn a_shard_hands_rows_back_once_it_did_enough() {
     halves.pass();
     let found = halves.value(
         "MATCH (a:N)-[:R]->(b)-[:R]->(c)-[:R]->(d) \
-         WHERE a.x = 1 RETURN count(*) AS all",
+         WHERE a.x = 1 RETURN count(ELEMENT_ID(b) = ELEMENT_ID(d)) AS all",
     );
     assert_eq!(found, Value::Int64(2 * 200 * 200));
     let trips = halves.trips.lock().len();

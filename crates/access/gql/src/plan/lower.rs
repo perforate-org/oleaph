@@ -23,6 +23,7 @@ use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
+use crate::plan::narrow::narrow;
 use crate::plan::{
     Along, Branch, Hop, Landing, Listed, Plan, Reach, Repeats, Step, Taken, Unmatched, Walks,
 };
@@ -81,7 +82,7 @@ pub(crate) fn lower(
     let (known, unknown) = lower.terms.into_names();
     Ok(Lowered {
         plan: Plan {
-            steps: early(steps, &columns),
+            steps: narrow(early(steps, &columns)),
             columns,
         },
         known,

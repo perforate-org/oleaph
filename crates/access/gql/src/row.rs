@@ -30,9 +30,9 @@ impl Row {
         self.0.get(slot.get()).unwrap_or(&Value::Null)
     }
 
-    /// What it holds, place by place.
-    pub(crate) fn into_values(self) -> Vec<Value> {
-        self.0
+    /// How many places it has: any other holds nothing.
+    pub(crate) const fn places(&self) -> usize {
+        self.0.len()
     }
 
     /// Puts `value` in `slot`.
@@ -50,15 +50,6 @@ impl Row {
     pub(crate) fn with(&self, slot: Slot, value: Value) -> Self {
         let mut row = self.clone();
         row.put(slot, value);
-        row
-    }
-
-    /// The row and what `other` holds in `slots`.
-    pub(crate) fn filled(&self, slots: &[Slot], other: &Self) -> Self {
-        let mut row = self.clone();
-        for slot in slots {
-            row.put(*slot, other.get(*slot).clone());
-        }
         row
     }
 

@@ -71,7 +71,7 @@ impl<'s> Wanted<'s> {
             Self::All => rows,
             Self::Any(most) => rows.into_iter().take(most).collect(),
             Self::First(most, keys) => first(most, keys, rows),
-            Self::Counted(times) => counted(times, rows),
+            Self::Counted(times) => counted(times, &rows),
             Self::Unlike(columns) => {
                 let slots: Option<Vec<_>> = columns.iter().map(|(_, value)| held(value)).collect();
                 match slots {

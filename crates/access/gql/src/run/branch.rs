@@ -24,8 +24,17 @@ pub(super) fn beside(row: Row, found: &[Row], fills: &[Slot], unmatched: Unmatch
         vec![row]
     } else {
         let found = found.iter();
-        found.map(|other| row.filled(fills, other)).collect()
+        found.map(|other| filled(&row, fills, other)).collect()
     }
+}
+
+/// `row` and what `other` holds in `fills`.
+fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
+    let mut row = row.clone();
+    for slot in fills {
+        row.put(*slot, other.get(*slot).clone());
+    }
+    row
 }
 
 /// What a branch found for rows, marked with the places of these.
@@ -75,7 +84,7 @@ impl Marked {
         let mut out = Vec::new();
         for row in &self.rows {
             let beside = others.get(&self.origin(row)).into_iter().flatten();
-            out.extend(beside.map(|other| row.filled(fills, other)));
+            out.extend(beside.map(|other| filled(row, fills, other)));
             out = within_bounds(out)?;
         }
         Ok(out)

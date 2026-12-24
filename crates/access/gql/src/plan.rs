@@ -7,6 +7,7 @@
 mod early;
 pub(crate) mod expr;
 pub(crate) mod lower;
+mod narrow;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::SetOp;
@@ -231,6 +232,15 @@ pub(crate) enum Step {
         /// Where a row that stands for several alike has how many.
         times: Slot,
     },
+    /// Rows of what these places hold alone. Those alike that come together
+    /// may go on as one.
+    Alike {
+        /// The places.
+        of: Vec<Slot>,
+        /// Where a row that stands for several has how many; `None` when
+        /// nobody asks.
+        times: Option<Slot>,
+    },
     /// Rows of these alone.
     Project(Vec<(Slot, Expr)>, Repeats),
     /// The rows in order.
@@ -254,9 +264,9 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    /// Whether it treats each row apart from the others, so that rows of
-    /// several origins may go through it together. The rows of one stay in
-    /// their order, if they go through one after another.
+    /// Whether each row may go through it apart from the others, and rows of
+    /// several origins together. The rows of one stay in their order, if
+    /// they go through one after another.
     pub(crate) const fn is_by_row(&self) -> bool {
         match self {
             Self::Scan(..)
@@ -268,6 +278,7 @@ impl Step {
             | Self::Optional(_)
             | Self::Pair { .. }
             | Self::Each { .. }
+            | Self::Alike { .. }
             | Self::Project(_, Repeats::Kept) => true,
             Self::Fold { .. }
             | Self::Project(_, Repeats::Dropped)
@@ -304,6 +315,7 @@ impl Step {
             | Self::Optional(_)
             | Self::Pair { .. }
             | Self::Each { .. }
+            | Self::Alike { .. }
             | Self::Combine { .. } => Vec::new(),
         }
     }
@@ -322,6 +334,7 @@ impl Step {
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
             | Self::Fold { .. }
+            | Self::Alike { .. }
             | Self::Project(..)
             | Self::Sort(_)
             | Self::Slice { .. } => Vec::new(),
@@ -358,6 +371,7 @@ impl Step {
                 let folds = folds.iter().map(|(slot, _)| *slot);
                 folds.chain([*times]).collect()
             }
+            Self::Alike { of, times } => of.iter().copied().chain(*times).collect(),
             Self::Project(columns, _) => columns.iter().map(|(slot, _)| *slot).collect(),
             Self::Combine { columns, .. } => columns
                 .iter()

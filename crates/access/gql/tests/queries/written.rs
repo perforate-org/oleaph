@@ -212,6 +212,10 @@ const ANSWERS: &[(&str, &str)] = &[
         "Oslo, 1; Rome, 2",
     ),
     (
+        "MATCH (a)-[:LIVES]->(c) RETURN c.name, count(*) AS homes",
+        "Oslo, 1; Rome, 2",
+    ),
+    (
         "MATCH (a)-[:LIVES]->(c) RETURN c.name AS city, collect_list(a.age) AS ages GROUP BY c.name",
         "Oslo, [40]; Rome, [31 25]",
     ),
@@ -618,6 +622,9 @@ fn what_many_rows_are_put_together_of_is_read_where_it_is() {
         "MATCH (a:Person) MATCH (a)-[:KNOWS]->(b) RETURN a.name, b.name",
         "MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN a.name, c.name",
         "MATCH (a:Person) RETURN a.name AS name UNION MATCH (a)-[:KNOWS]->(b) RETURN b.name AS name",
+        "MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c)-[:KNOWS]->(d) RETURN d.name, count(*) AS n, sum(c.age) AS sum GROUP BY d.name",
+        "MATCH (a)-[:KNOWS]->(b) RETURN b NEXT MATCH (b)-[:KNOWS]->(c) RETURN count(*) AS n",
+        "MATCH (a)-[:KNOWS]->(b) OPTIONAL MATCH (b)-[:KNOWS]->(c) RETURN DISTINCT c.name",
         "MATCH (a)-[:KNOWS]->(b) RETURN a.name || b.name AS both NEXT RETURN count(DISTINCT both) AS n",
     ] {
         let (held, _known) = people();
@@ -634,6 +641,44 @@ fn what_many_rows_are_put_together_of_is_read_where_it_is() {
         });
         assert_eq!(answer, whole, "{text}");
         assert_eq!(held.fetched(), 0, "{text}");
+    }
+}
+
+#[test]
+fn paths_that_meet_go_on_as_one() {
+    const WIDE: usize = 6;
+    const LONG: usize = 13;
+    let names = [Named::NodeLabel(name("N")), Named::EdgeLabel(name("R"))];
+    let node = Node {
+        labels: vec!["N"],
+        properties: BTreeMap::new(),
+    };
+    // Each node of a layer leads to each of the next, on both shards.
+    let links = (1..LONG).flat_map(|layer| {
+        let next = layer * WIDE;
+        let pairs =
+            (next - WIDE..next).flat_map(move |from| (next..next + WIDE).map(move |to| (from, to)));
+        pairs.map(|(from, to)| Link {
+            from,
+            label: "R",
+            to,
+        })
+    });
+    let links: Vec<_> = links.collect();
+    for (hops, paths) in [(2, 11 * 6_i64.pow(3)), (9, 4 * 6_i64.pow(10))] {
+        let path = "-[:R]->()".repeat(hops);
+        let held = Held::new(&names, &vec![node.clone(); LONG * WIDE], &links);
+        let text = format!("MATCH (:N){path} RETURN count(*) AS n");
+        let answer = held.spread(&text, &BTreeMap::new());
+        assert_eq!(answer.unwrap().rows(), [[Value::Int64(paths)]]);
+        assert!(held.trips() < links.len() * hops, "{}", held.trips());
+        // A list would hold them all.
+        let list = format!("MATCH (:N){path} RETURN collect_list(1) AS list");
+        assert_eq!(held.spread(&list, &BTreeMap::new()).is_ok(), hops == 2);
+        let path = path.trim_end_matches("()");
+        let distinct = format!("MATCH (:N){path}(b) RETURN DISTINCT ELEMENT_ID(b) AS b");
+        let ends = held.spread(&distinct, &BTreeMap::new()).unwrap();
+        assert_eq!(ends.rows().len(), (LONG - hops) * WIDE);
     }
 }
 
