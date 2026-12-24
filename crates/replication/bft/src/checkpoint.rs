@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn a_succession_covers_one_whose_every_closing_it_has() {
-        let of = |signers: &[u64]| succession_in(DOMAIN, 1, signers);
+        let of = |signers: &[u64]| closed_in(DOMAIN, 1, &[1, 2, 3, 4], signers);
         let three = of(&[1, 2, 3]);
         assert!(three.covers(&three), "itself");
         assert!(three.covers(&of(&[1, 3])), "one with fewer");
