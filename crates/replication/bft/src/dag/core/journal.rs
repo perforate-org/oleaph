@@ -24,7 +24,12 @@
 //!
 //! # Record format
 //!
-//! Each record is a `oleaph_codec` frame, magic `ODJL`, version 1:
+//! Each record is a `oleaph_codec` frame, magic `ODJL`, version 1. It
+//! holds a tag, and what the tag says as one LZ4 block after its length,
+//! `u32`. The commands of a block name the same keys again and again, and
+//! many of its batches carry the same client's key: it takes about two
+//! thirds of the bytes a message takes. Each record is packed alone, for
+//! [`Journal::block`] reads one without those before it.
 //!
 //! ```text
 //! 1 block:  a block as messages encode it
@@ -44,7 +49,8 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use oleaph_codec::{DecodeError, Format};
+use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
+use oleaph_codec::{DecodeError, Format, Reader};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use super::{Config, Core, Handover, Step};
@@ -136,8 +142,9 @@ impl Kept {
 
     /// Notes the record `bytes`, at `at`.
     fn note(&mut self, at: Lsn, bytes: &[u8]) -> Result<(), DecodeError> {
-        let mut reader = FORMAT.read(bytes)?;
-        match reader.read::<u8>()? {
+        let (tag, held) = unpack(bytes)?;
+        let mut reader = Reader::new(&held);
+        match tag {
             BLOCK => self.blocks.push(at, Block::decode(&mut reader)?),
             PARCEL => {
                 let parcel = Parcel::new(reader.rest().to_vec());
@@ -361,22 +368,32 @@ impl Journal {
 
 /// The block that the record `bytes` holds.
 fn block(bytes: &[u8]) -> Result<Block, DecodeError> {
-    let mut reader = FORMAT.read(bytes)?;
-    match reader.read::<u8>()? {
-        BLOCK => {}
-        other => return Err(DecodeError::Tag(other)),
+    let (tag, held) = unpack(bytes)?;
+    if tag != BLOCK {
+        return Err(DecodeError::Tag(tag));
     }
+    let mut reader = Reader::new(&held);
     let block = Block::decode(&mut reader)?;
     reader.finish()?;
     Ok(block)
 }
 
-/// The record of `tag` with what `body` writes.
+/// The record of `tag` with what `body` writes, packed.
 fn record(tag: u8, body: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let mut held = Vec::new();
+    body(&mut held)?;
     FORMAT.write(Vec::new(), |out| {
         out.write_all(&[tag])?;
-        body(out)
+        out.write_all(&compress_prepend_size(&held))
     })
+}
+
+/// The tag of the record `bytes`, and what was packed under it.
+fn unpack(bytes: &[u8]) -> Result<(u8, Vec<u8>), DecodeError> {
+    let mut reader = FORMAT.read(bytes)?;
+    let tag = reader.read()?;
+    let held = decompress_size_prepended(reader.rest()).map_err(|_| DecodeError::Invalid)?;
+    Ok((tag, held))
 }
 
 #[cfg(test)]

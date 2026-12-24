@@ -99,6 +99,8 @@ lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "ee4d10dee
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
 blake3 = "1.8.7"
+# LZ4 in safe Rust: what a BFT member writes down is packed with it.
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 ed25519-dalek = "3.0.0"
 # AWS-LC, which rustls uses: tests check ML-DSA against it.
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
