@@ -62,7 +62,7 @@ mod spread;
 mod waiting;
 mod witnesses;
 
-pub use self::closing::Closing;
+pub use self::closing::{Closing, Onward, Presence};
 pub use self::handover::Handover;
 pub use self::journal::{Journal, Kept};
 pub use self::propose::Proposer;
@@ -209,6 +209,14 @@ impl Config {
             cadence: Cadence::STRICT,
             led: Scores::default(),
         }
+    }
+
+    /// Its word, at `now`, that it sits in its epoch, if the committee
+    /// holds it.
+    #[must_use]
+    pub fn present(&self, now: Time) -> Option<Presence> {
+        let _own = self.vouchers.committee().key(self.node)?;
+        Some(Presence::sign(&self.key, self.vouchers.domain(), now))
     }
 
     /// The same member, which keeps every block it took in.

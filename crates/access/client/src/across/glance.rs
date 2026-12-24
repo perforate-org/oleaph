@@ -15,7 +15,8 @@ use oleaph_storage::{Decided, Fate, Lock};
 
 use super::resolve::settle;
 use crate::remote::{Call, Reply};
-use crate::shards::{Error, Shards, pauses};
+use crate::shards::pauses::pauses;
+use crate::shards::{Error, Shards};
 
 /// The reply of `shard`'s leader to `call`, once no transaction that
 /// committed before is missing from what it read, if it is a read of the

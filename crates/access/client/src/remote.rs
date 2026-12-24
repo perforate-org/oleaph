@@ -214,11 +214,6 @@ pub(crate) const MOST_SWEPT: u64 = 1 << 18;
 /// parcels of a span lists the first.
 const MAX_DIGESTS: usize = 1024;
 
-/// The most successions one [`Reply::Successions`] holds: a client that
-/// gets as many asks again, from the last.
-#[cfg(feature = "bft")]
-pub(crate) const MAX_SUCCESSIONS: usize = 64;
-
 const SETTLED_APPLIED: u8 = 0;
 const SETTLED_MISROUTED: u8 = 1;
 const UNAPPLIED: u8 = 2;
@@ -618,8 +613,9 @@ pub enum Reply {
     Uncertified,
     /// The answer to [`Call::Listed`]: the proofs, as a listing's bytes.
     Listed(Vec<u8>),
-    /// The answer to [`Call::Successions`]: their count, `u32`, then each
-    /// succession's bytes.
+    /// The answer to [`Call::Successions`]: their count, `u32`, each
+    /// succession's bytes, then, unless there are more, the member's
+    /// signed word that it sits in the epoch they lead to, if it does.
     Successions(Vec<u8>),
     /// The answer to [`Call::Reshaped`]: how many there are, `u32`, then
     /// each split or handover and the signatures.

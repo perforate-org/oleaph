@@ -147,42 +147,61 @@ impl Asker {
 }
 
 impl Commands {
-    /// What `command`, which `asker` signed, does to `kv` at `now`,
+    /// What `command` asks, as far as it says so itself.
+    pub(crate) fn wanted(&self, command: Vec<u8>) -> Wanted {
+        match self {
+            Self::KeyValue => Encoded::decode(command).map_or(Wanted::Garbled, |encoded| {
+                Wanted::Own(encoded.into_command())
+            }),
+            Self::Ruled(rules) => Wanted::Ruled(Arc::clone(rules), command),
+        }
+    }
+}
+
+/// What a sender's command asks of the shard.
+pub(crate) enum Wanted {
+    /// This command of the key-value model.
+    Own(Command),
+    /// What these rules read these bytes as.
+    Ruled(Arc<dyn Rules>, Vec<u8>),
+    /// Nothing: it is not a command.
+    Garbled,
+}
+
+impl Wanted {
+    /// What it does to `kv` at `now`, signed by `asker`,
     /// where only what `passing` lets moves keys between shards, and
     /// `credence` tells whose word on a call's caller to take. The `proofs`
     /// that came with it are for the shard's rules, if it has any.
     pub(crate) fn read(
-        &self,
+        self,
         (kv, passing, credence): (&FieldedState, Option<Passing<'_>>, Credence<'_>),
         (asker, now): (Asker, Deadline),
-        (command, proofs): (Vec<u8>, &Proofs<'_>),
+        proofs: &Proofs<'_>,
     ) -> Result<Command, Unread> {
-        match self {
-            Self::KeyValue => Encoded::decode(command)
-                .map_err(|_| Unread::Garbled)
-                .and_then(|encoded| {
-                    let wanted = encoded.into_command();
-                    let vouched = |call: &Call| credence.vouches(kv, call, now);
-                    match (wanted, asker) {
-                        (Command::Install(install), Asker::Controller(_)) => {
-                            calls::install(install)
-                        }
-                        (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),
-                        (Command::Ahead(ahead), _) => {
-                            let apart = |call: &Call| credence.vouches_apart(kv, call, now);
-                            calls::ahead(ahead, asker.principal(), apart)
-                        }
-                        (other @ (Command::Kv(_) | _), _) => ordinary(other, passing, now),
-                    }
-                    .map_err(Unread::Disallowed)
-                }),
-            Self::Ruled(rules) => if proofs.is_empty() {
-                rules.read(kv, asker.principal(), &command)
-            } else {
-                rules.shown(kv, proofs, &command)
+        let wanted = match self {
+            Self::Garbled => return Err(Unread::Garbled),
+            Self::Ruled(rules, command) => {
+                let read = if proofs.is_empty() {
+                    rules.read(kv, asker.principal(), &command)
+                } else {
+                    rules.shown(kv, proofs, &command)
+                };
+                return read.map_err(Unread::from);
             }
-            .map_err(Unread::from),
+            Self::Own(wanted) => wanted,
+        };
+        let vouched = |call: &Call| credence.vouches(kv, call, now);
+        match (wanted, asker) {
+            (Command::Install(install), Asker::Controller(_)) => calls::install(install),
+            (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),
+            (Command::Ahead(ahead), _) => {
+                let apart = |call: &Call| credence.vouches_apart(kv, call, now);
+                calls::ahead(ahead, asker.principal(), apart)
+            }
+            (other @ (Command::Kv(_) | _), _) => ordinary(other, passing, now),
         }
+        .map_err(Unread::Disallowed)
     }
 }
 
@@ -275,18 +294,12 @@ mod tests {
     fn refused_on(terms: &Terms, command: &Command, now: u64) -> String {
         let bytes = command.clone().encode().unwrap().payload().to_vec();
         let signed = (Asker::of(sender(), terms), Deadline::new(now));
-        match Commands::KeyValue.read(
-            (
-                &FieldedState::default(),
-                None,
-                Credence::new(&Trust::keys_only(), None),
-            ),
-            signed,
-            (
-                bytes,
-                &Proofs::new((ShardId::new(1), terms), &Grounds::default()),
-            ),
-        ) {
+        let kv = FieldedState::default();
+        let trust = Trust::keys_only();
+        let seen = (&kv, None, Credence::new(&trust, None));
+        let grounds = Grounds::default();
+        let proofs = Proofs::new((ShardId::new(1), terms), &grounds);
+        match Commands::KeyValue.wanted(bytes).read(seen, signed, &proofs) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");
                 String::new()

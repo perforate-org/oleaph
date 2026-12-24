@@ -12,14 +12,15 @@ use std::time::Duration;
 use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{
     Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
-    Order, Settled, SignedBatch, SignedIngress, Time,
+    Onward, Order, Settled, SignedBatch, SignedIngress, Time,
 };
+use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, Deadline, Span, Unsettled};
+use oleaph_storage::{Abort, Command, Deadline, KvStateOn, Span, Unreadable, Unsettled, Version};
 
 use crate::proved;
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
+use crate::remote::{Call, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -28,6 +29,11 @@ pub(crate) const STATUS_PAUSE: Duration = Duration::from_millis(250);
 /// How long a member keeps a client that watches for what became of a
 /// write waiting, at most: shorter than the client waits for an answer.
 pub(crate) const WATCH: Duration = Duration::from_millis(750);
+
+/// How long a member lets the version a query reads come, at most: another
+/// member told the client of it, and this one applies it soon after, unless
+/// it is behind.
+const SOON: Duration = Duration::from_millis(250);
 
 /// How many times a client asks what became of a write before it gives
 /// up: until the write's ingress expired on every member's clock, when an
@@ -273,6 +279,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
         Call::Query(query) => match query.vouched(|asked| replica.vouches(asked)) {
+            Ok(()) if reached(replica, query.at()).await.is_err() => Reply::NoReplica,
             Ok(()) => answer(replica, Call::Query(query)).await,
             Err(why) => Reply::Failed(why.to_string()),
         },
@@ -326,18 +333,10 @@ async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u
 }
 
 /// How each epoch after `epoch` succeeded the one before, as `replica`
-/// knows: the first [`MAX_SUCCESSIONS`] of them.
+/// knows, and its word that it sits in the last of them.
 fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
-    let mut bytes = Vec::new();
-    let mut known = replica.successions(epoch);
-    known.truncate(MAX_SUCCESSIONS);
-    let written = put_count(&mut bytes, known.len()).and_then(|()| {
-        known
-            .iter()
-            .try_for_each(|succession| succession.encode(&mut bytes))
-    });
-    match written {
-        Ok(()) => Reply::Successions(bytes),
+    match Onward::new(replica.successions(epoch), replica.presence()).encode() {
+        Ok(bytes) => Reply::Successions(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }
 }
@@ -422,6 +421,23 @@ async fn once<H: Host>(
     }
 }
 
+/// Waits until `replica` applied version `at`.
+///
+/// # Errors
+///
+/// Once the replica stopped.
+async fn reached<H: Host>(replica: &Replica<H>, at: Version) -> oleaph_consensus::Result<()> {
+    loop {
+        // The wait begins before the look, so that it misses no move.
+        let moved = replica.moves();
+        let newest = replica.read(|state| KvStateOn::version(state.kv())).await?;
+        if newest >= at {
+            return Ok(());
+        }
+        moved.await?;
+    }
+}
+
 /// How long at most a member keeps the caller of `call` waiting for its
 /// answer, with what it answers once that is over: `None` for a call it
 /// answers as things stand.
@@ -436,6 +452,15 @@ pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
         // Alike of every member, wherever its own clock is.
         let closed = Deadline::new(0);
         return Some((WATCH, Reply::Unsettled(Unsettled::Open { closed })));
+    }
+    if let Call::Query(query) = call {
+        // The members apply a height one soon after another.
+        let newest = Version::ZERO;
+        let ahead = Unreadable::Ahead {
+            at: query.at(),
+            newest,
+        };
+        return Some((SOON, Reply::Refused(Abort::Unreadable(ahead))));
     }
     let asked = if let Call::Certified(asked) = call {
         asked

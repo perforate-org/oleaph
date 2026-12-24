@@ -30,12 +30,13 @@ use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, V
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
+pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
     AnyMedium, AnyRange, Budget, Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering,
-    Gathers, History, Housing, Keeping, Keys, Layering, Medium, Memory, MemoryRange, Mend, Merged,
-    Merging, Paged, PagedCheckpoint, PagedError, PagedRange, Record, Restrata, Shelf, Shelved,
-    Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Written,
+    Gathers, History, Housing, Keeping, Keys, Lanes, Layering, Medium, Memory, MemoryRange, Mend,
+    Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange, Record, Restrata, Shelf,
+    Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
@@ -49,6 +50,7 @@ pub use self::window::{Limit, Window};
 mod chunks;
 mod clock;
 mod holding;
+mod lanes;
 mod locks;
 mod medium;
 mod parcel;
