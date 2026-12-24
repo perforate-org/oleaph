@@ -1,20 +1,11 @@
 //! The types that `PostgreSQL`'s clients know values by.
 //!
 //! A client is told a type of each parameter and of each column, by its
-//! number in `PostgreSQL`, and writes and reads values as that type has them:
-//! as [`text`] or in [`binary`].
-
-mod binary;
-mod numeric;
-mod text;
+//! number in `PostgreSQL`, and writes and reads values as that type has them.
 
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::Type;
-use oleaph_gql::{Value, json, store};
-
-use crate::frame::Format;
-use crate::refusal::{Refusal, State};
-use crate::reply::Filled;
+use oleaph_gql::Value;
 
 /// A type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +71,7 @@ impl Scalar {
     }
 
     /// The type of the language that is closest to it.
-    fn declared(self) -> ValueType {
+    pub(crate) fn declared(self) -> ValueType {
         let keyword = Keyword::new("");
         match self {
             Self::Bool => ValueType::Bool { keyword },
@@ -255,78 +246,6 @@ impl Kind {
         let kinds = values.map(Scalar::of_value);
         Self::One(kinds.reduce(Scalar::with).unwrap_or(Scalar::Text))
     }
-
-    /// The value that a client wrote as `bytes`, for a parameter that is
-    /// used as `wanted`.
-    ///
-    /// # Errors
-    ///
-    /// When it is none of the type.
-    pub(crate) fn read(
-        self,
-        format: Format,
-        bytes: &[u8],
-        wanted: Option<Self>,
-    ) -> Result<Value, Refusal> {
-        let value = match format {
-            Format::Text => str::from_utf8(bytes)
-                .ok()
-                .and_then(|spelt| text::read(self, spelt)),
-            Format::Binary => binary::read(self, bytes),
-        };
-        let value = value.ok_or_else(|| {
-            let said = format!("invalid input for the type {}", self.oid());
-            Refusal::new(State::Unreadable, said)
-        })?;
-        // Many clients write a text for whatever the type is.
-        Ok(match wanted {
-            Some(Self::One(wanted)) if self != Self::One(wanted) => {
-                store(value.clone(), &wanted.declared()).unwrap_or(value)
-            }
-            _ => value,
-        })
-    }
-
-    /// Appends `value` as a client reads it.
-    ///
-    /// # Errors
-    ///
-    /// When it is of another type, and written in binary.
-    pub(crate) fn write(
-        self,
-        format: Format,
-        value: &Value,
-        out: &mut Vec<u8>,
-    ) -> Result<Filled, Refusal> {
-        if *value == Value::Null {
-            return Ok(Filled::Null);
-        }
-        let is_written = match format {
-            // A column of no type that is known is told of as text, whatever
-            // is in it.
-            Format::Binary if self != Self::TEXT => binary::write(self, value, out),
-            Format::Text | Format::Binary => {
-                out.extend_from_slice(text::write(self, value).as_bytes());
-                Some(())
-            }
-        };
-        is_written.map(|()| Filled::Value).ok_or_else(|| {
-            let said = format!("a value is not of the type {} of its column", self.oid());
-            Refusal::new(State::Mistyped, said)
-        })
-    }
-}
-
-/// `value` as JSON.
-fn to_json(value: &Value) -> String {
-    json::written(value).to_string()
-}
-
-/// The value that `spelt` is as JSON.
-fn from_json(spelt: &str) -> Option<Value> {
-    serde_json::from_str(spelt)
-        .ok()
-        .map(|json| json::read(&json))
 }
 
 #[cfg(test)]

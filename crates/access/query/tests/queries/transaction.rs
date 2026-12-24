@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_client::Error::Contended;
-use oleaph_query::{Broken, Queries, Text, Transaction, Unanswered, Value};
+use oleaph_query::{Broken, Queries, Saved, Text, Transaction, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
@@ -37,8 +37,8 @@ fn a_query_sees_what_those_before_it_changed_and_nobody_else_does() {
     SimRuntime::with_seed(61).block_on(async {
         let cluster = cluster(61).await;
         change(&cluster, "INSERT (:Person {name: 'Ann'})").await;
-        let mut kept = Queries::new(&cluster).begin(HERE);
-        let mut dropped = Queries::new(&cluster).begin(HERE);
+        let mut kept = Transaction::new(&Queries::new(&cluster), HERE);
+        let mut dropped = Transaction::new(&Queries::new(&cluster), HERE);
         for transaction in [&mut kept, &mut dropped] {
             let insert = "INSERT (:Person {name: 'Bob'})";
             assert!(rows(transaction, insert, &[]).await.unwrap().is_empty());
@@ -59,7 +59,7 @@ fn a_query_sees_what_those_before_it_changed_and_nobody_else_does() {
 fn a_new_vertex_is_known_by_its_id_from_the_start() {
     SimRuntime::with_seed(62).block_on(async {
         let cluster = cluster(62).await;
-        let mut transaction = Queries::new(&cluster).begin(HERE);
+        let mut transaction = Transaction::new(&Queries::new(&cluster), HERE);
         let insert = "INSERT (n:Person {name: 'Ann'}) RETURN ELEMENT_ID(n) AS id";
         let ann = rows(&mut transaction, insert, &[]).await.unwrap();
         let id = ann[0][0].clone();
@@ -94,7 +94,7 @@ fn a_new_vertex_is_known_by_its_id_from_the_start() {
 fn a_vertex_whose_id_was_told_may_go_again() {
     SimRuntime::with_seed(63).block_on(async {
         let cluster = cluster(63).await;
-        let mut transaction = Queries::new(&cluster).begin(HERE);
+        let mut transaction = Transaction::new(&Queries::new(&cluster), HERE);
         let insert = "INSERT (n:Person) RETURN ELEMENT_ID(n) AS id";
         let _id = rows(&mut transaction, insert, &[]).await.unwrap();
         let delete = "MATCH (n:Person) DELETE n";
@@ -110,7 +110,7 @@ fn a_transaction_is_begun_anew_when_what_it_read_changed() {
         let cluster = cluster(64).await;
         change(&cluster, "INSERT (:Person {age: 1})").await;
         let older = "MATCH (n:Person) SET n.age = n.age + 1";
-        let mut transaction = Queries::new(&cluster).begin(HERE);
+        let mut transaction = Transaction::new(&Queries::new(&cluster), HERE);
         let _none = rows(&mut transaction, older, &[]).await.unwrap();
         change(&cluster, older).await;
         let late = transaction.commit().await;
@@ -119,7 +119,7 @@ fn a_transaction_is_begun_anew_when_what_it_read_changed() {
         let ages = "MATCH (n:Person) RETURN n.age AS age";
         assert_eq!(ask(&cluster, ages).await, number(2));
 
-        let mut reading = Queries::new(&cluster).begin(HERE);
+        let mut reading = Transaction::new(&Queries::new(&cluster), HERE);
         assert_eq!(rows(&mut reading, ages, &[]).await.unwrap(), number(2));
         change(&cluster, older).await;
         assert_eq!(rows(&mut reading, ages, &[]).await.unwrap(), number(2));
@@ -131,24 +131,40 @@ fn a_transaction_is_begun_anew_when_what_it_read_changed() {
 fn a_transaction_goes_back_after_a_query_that_failed() {
     SimRuntime::with_seed(65).block_on(async {
         let cluster = cluster(65).await;
-        let mut transaction = Queries::new(&cluster).begin(HERE);
+        let mut transaction = Transaction::new(&Queries::new(&cluster), HERE);
         let insert = "INSERT (:Person)";
         let _none = rows(&mut transaction, insert, &[]).await.unwrap();
-        let so_far = transaction.so_far().unwrap();
+        let saved = transaction.save();
         drop(rows(&mut transaction, insert, &[]).await.unwrap());
         let index = "CREATE INDEX i FOR (n:Person) ON (n.name)";
         let alone = rows(&mut transaction, index, &[]).await;
         assert!(matches!(alone, Err(Unanswered::Alone)), "{alone:?}");
-        assert!(transaction.so_far().is_none());
-        let undone = rows(&mut transaction, COUNT, &[]).await;
-        assert!(matches!(undone, Err(Unanswered::Undone)), "{undone:?}");
-        transaction.back(so_far);
-        let count = rows(&mut transaction, COUNT, &[]).await.unwrap();
-        assert_eq!(count, number(1));
+        let broken = transaction.save();
+        for _ in 0..2 {
+            let undone = rows(&mut transaction, COUNT, &[]).await;
+            assert!(matches!(undone, Err(Unanswered::Undone)), "{undone:?}");
+            transaction.back(broken);
+        }
+        transaction.back(saved);
+        assert_eq!(rows(&mut transaction, COUNT, &[]).await.unwrap(), number(1));
+        transaction.back(Saved::default());
+        assert_eq!(rows(&mut transaction, COUNT, &[]).await.unwrap(), number(0));
+        drop(rows(&mut transaction, insert, &[]).await.unwrap());
+        let one = transaction.save();
+        drop(rows(&mut transaction, insert, &[]).await.unwrap());
+        let two = transaction.save();
+        // Its place is that of the next, and the later one is gone with it.
+        transaction.release(two);
+        assert_eq!(transaction.save(), two);
+        transaction.release(one);
+        assert_eq!(transaction.save(), one);
+        assert_eq!(rows(&mut transaction, COUNT, &[]).await.unwrap(), number(2));
+        transaction.back(Saved::default());
+        drop(rows(&mut transaction, insert, &[]).await.unwrap());
         transaction.commit().await.unwrap();
         assert_eq!(ask(&cluster, COUNT).await, number(1));
 
-        let mut failed = Queries::new(&cluster).begin(HERE);
+        let mut failed = Transaction::new(&Queries::new(&cluster), HERE);
         drop(rows(&mut failed, insert, &[]).await.unwrap());
         assert!(rows(&mut failed, "MATCH", &[]).await.is_err());
         let refused = failed.commit().await;
@@ -161,7 +177,10 @@ fn a_transaction_goes_back_after_a_query_that_failed() {
 fn a_transaction_that_was_asked_nothing_changes_nothing() {
     SimRuntime::with_seed(66).block_on(async {
         let cluster = cluster(66).await;
-        Queries::new(&cluster).begin(HERE).commit().await.unwrap();
+        Transaction::new(&Queries::new(&cluster), HERE)
+            .commit()
+            .await
+            .unwrap();
         assert!(ask(&cluster, "MATCH (n) RETURN n").await.is_empty());
     });
 }

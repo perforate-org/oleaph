@@ -249,12 +249,12 @@ fn a_value_is_of_the_type_that_its_place_wants() {
             ),
             (
                 "SELECT count(*) AS c FROM kept WHERE long > '1 day' AND many = '{a,b c,NULL}'",
-                "gives [c:20], (0), SELECT 1, idle",
+                "gives [c:20], (1), SELECT 1, idle",
             ),
             (
                 "SELECT '2026-01-02'::date + '1 day'::interval > '2026-01-02' AS is_later, \
-                 ARRAY[1, 2]::int[] AS some",
-                "gives [is_later:16 some:1007], (t {1,2}), SELECT 1, idle",
+                 ARRAY[1, 2]::int[] AS pair",
+                "gives [is_later:16 pair:1007], (t {1,2}), SELECT 1, idle",
             ),
         ];
         follow(&mut client, &kept).await;

@@ -87,7 +87,7 @@ async fn answer<D: Databases>(
     let (minor, startup) = loop {
         match line.first().await? {
             None => return Ok(()),
-            Some(Ok(First::Encrypt)) => line.stream.write_all(b"N").await?,
+            Some(Ok(First::Encrypt)) => line.stay_plain().await?,
             Some(Ok(First::Cancel(key))) => {
                 running.stop(key);
                 return Ok(());
@@ -146,6 +146,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Line<T> {
             arrived: Vec::new(),
             taken: 0,
         }
+    }
+
+    /// Says that nothing here is encrypted, and the client goes on as it is
+    /// or leaves.
+    async fn stay_plain(&mut self) -> io::Result<()> {
+        self.stream.write_all(b"N").await
     }
 
     /// Sends `replies`.

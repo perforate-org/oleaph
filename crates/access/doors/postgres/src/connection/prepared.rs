@@ -1,5 +1,7 @@
 //! Statements that a connection keeps, and what they take and give.
 
+use std::collections::BTreeMap;
+
 use leaph_sql::{Session, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Unfit};
@@ -10,10 +12,11 @@ use crate::frame::{Format, Formats};
 use crate::kind::Kind;
 use crate::refusal::{Refusal, State};
 use crate::reply::{Column, Replies};
+use crate::value;
 
 /// A statement, before it has the values of its parameters.
 #[derive(Debug)]
-pub(crate) struct Prepared {
+pub(super) struct Prepared {
     statement: Statement,
     parameters: Vec<Parameter>,
     columns: Vec<(String, Option<Kind>)>,
@@ -21,13 +24,23 @@ pub(crate) struct Prepared {
 
 /// What a statement is.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Statement {
+enum Statement {
     /// There is none in the text.
     Nothing,
     /// It is about the connection.
     Session(Session),
     /// It asks for data, changes data or declares it.
     Data(Verb, Text),
+}
+
+/// What a statement asks for, with the values of its parameters by their
+/// names.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Asked<'a> {
+    /// Something of the connection.
+    Session(&'a Session),
+    /// To do this with the data, as the text says.
+    Data(Verb, &'a Text, &'a BTreeMap<String, Value>),
 }
 
 /// What a parameter is written as, and what it is used as, if that is known.
@@ -45,7 +58,7 @@ impl Prepared {
     /// # Errors
     ///
     /// When there are more, or it means nothing.
-    pub(crate) async fn of<S: Shards>(
+    pub(super) async fn of<S: Shards>(
         (queries, namespace): (&Queries<'_, S>, NamespaceId),
         text: &str,
         told: &[u32],
@@ -117,20 +130,27 @@ impl Prepared {
         }
     }
 
-    /// The statement.
-    pub(crate) const fn statement(&self) -> &Statement {
-        &self.statement
+    /// What it asks for with `parameters`, if there is a statement at all.
+    pub(super) const fn asked<'a>(
+        &'a self,
+        parameters: &'a BTreeMap<String, Value>,
+    ) -> Option<Asked<'a>> {
+        match &self.statement {
+            Statement::Nothing => None,
+            Statement::Session(session) => Some(Asked::Session(session)),
+            Statement::Data(verb, text) => Some(Asked::Data(*verb, text, parameters)),
+        }
     }
 
     /// Its columns. One whose type cannot be told before it runs is of text:
     /// a table that is not declared may keep anything.
-    pub(crate) fn columns(&self) -> Vec<Column> {
+    pub(super) fn columns(&self) -> Vec<Column> {
         self.columns_of(|_| Kind::TEXT)
     }
 
     /// Its columns, where `kind` says the type of the one at a place that
     /// cannot be told otherwise.
-    pub(crate) fn columns_of(&self, kind: impl Fn(usize) -> Kind) -> Vec<Column> {
+    pub(super) fn columns_of(&self, kind: impl Fn(usize) -> Kind) -> Vec<Column> {
         let columns = self.columns.iter().enumerate();
         let columns = columns.map(|(place, (name, known))| Column {
             name: name.clone(),
@@ -141,13 +161,13 @@ impl Prepared {
 
     /// Whether it has to run before the types of its columns can be told,
     /// and may do so whether or not its rows are asked for then.
-    pub(crate) fn is_vague(&self) -> bool {
+    pub(super) fn is_vague(&self) -> bool {
         let is_query = matches!(self.statement, Statement::Data(Verb::Select, _));
         is_query && self.columns.iter().any(|(_, kind)| kind.is_none())
     }
 
     /// Tells `replies` what it takes and gives.
-    pub(crate) fn describe(&self, replies: &mut Replies) {
+    pub(super) fn describe(&self, replies: &mut Replies) {
         let parameters: Vec<_> = self.parameters.iter().map(|one| one.told).collect();
         replies.parameters(&parameters);
         let columns = self.columns();
@@ -163,7 +183,7 @@ impl Prepared {
     /// # Errors
     ///
     /// When there are too few or too many, or one is none of its type.
-    pub(crate) fn read(
+    pub(super) fn read(
         &self,
         written: &[Option<Vec<u8>>],
         formats: &Formats,
@@ -177,7 +197,7 @@ impl Prepared {
         let values = each.map(|(place, (bytes, parameter))| {
             let read = |given: &Vec<u8>| {
                 let format = formats.at(place);
-                parameter.told.read(format, given, parameter.wanted)
+                value::read(parameter.told, format, given, parameter.wanted)
             };
             bytes.as_ref().map_or(Ok(Value::Null), read)
         });

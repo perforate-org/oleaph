@@ -3,6 +3,7 @@
 use crate::frame::{Format, Key};
 use crate::kind::Kind;
 use crate::refusal::Refusal;
+use crate::value::Filled;
 
 /// Messages to a client, one after another, as their bytes.
 #[derive(Debug, Default)]
@@ -203,13 +204,6 @@ impl Replies {
 
 /// The length of a value that is NULL.
 const NULL: [u8; 4] = u32::MAX.to_be_bytes();
-
-/// Whether a value of a row was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Filled {
-    Value,
-    Null,
-}
 
 /// Puts `length` into `bytes` at `at`.
 fn fill(bytes: &mut [u8], at: usize, length: [u8; 4]) {

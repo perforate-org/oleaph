@@ -6,7 +6,8 @@ use std::iter;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    self, AggregateFunc, ExprKind, OrderByClause, StringFoldKind, TrimSpec, WhenClause,
+    self, AggregateFunc, ExprKind, ListQuantifier, OrderByClause, StringFoldKind, TrimSpec,
+    WhenClause,
 };
 use leaph_gql::types::LabelExpr;
 use leaph_gql_planner::plan::AggregateSpec;
@@ -228,20 +229,70 @@ impl<'q> Terms<'q> {
     }
 
     /// `expr` of a row of `scope`.
+    ///
+    /// Expressions nest as deep as a statement may, so this keeps next to
+    /// nothing of its own on the stack: each kind that has more to it is
+    /// a function by itself.
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "the kinds of expression not named are refused"
     )]
     pub(super) fn expr(&mut self, expr: &ast::Expr, scope: &mut Scope) -> Result<Expr, Refused> {
-        use Function as F;
-        if let Some(test) = self.test(&expr.kind, scope)? {
-            return Ok(test);
-        }
-        if let Some((function, arguments)) = called(&expr.kind) {
-            return self.apply(function, arguments, scope);
-        }
         match &expr.kind {
             ExprKind::Paren(inner) => self.expr(inner, scope),
+            ExprKind::PropertyAccess { expr: of, property } => self.property(of, property, scope),
+            ExprKind::PropertyExists { expr: of, property } => {
+                self.property(of, property, scope).map(is_there)
+            }
+            ExprKind::IsNotNull(of) => self.expr(of, scope).map(is_there),
+            ExprKind::And(left, right) => self.pair(left, right, scope).map(Expr::And),
+            ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
+            ExprKind::Cast { expr: of, target } => {
+                let cast = |value| Expr::Cast(Box::new(value), target.clone());
+                self.expr(of, scope).map(cast)
+            }
+            ExprKind::Coalesce(of) => self.exprs(of, scope).map(Expr::Coalesce),
+            ExprKind::CaseSimple {
+                operand,
+                when_clauses,
+                else_clause,
+            } => self.simple_case(operand, (when_clauses, else_clause.as_deref()), scope),
+            ExprKind::CaseSearched {
+                when_clauses,
+                else_clause,
+            } => self.case((when_clauses, else_clause.as_deref()), |is| is, scope),
+            ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) => {
+                self.record(fields, scope)
+            }
+            ExprKind::ListPredicate {
+                quantifier,
+                variable,
+                list,
+                predicate,
+            } => self.each(*quantifier, (variable, list), predicate, scope),
+            ExprKind::LetIn { bindings, expr: of } => self.let_in(bindings, of, scope),
+            ExprKind::Aggregate { .. } => self.aggregate(expr, scope),
+            ExprKind::IsLabeled { .. }
+            | ExprKind::IsTruth { .. }
+            | ExprKind::IsSourceOf { .. }
+            | ExprKind::IsDestOf { .. }
+            | ExprKind::InList { .. }
+            | ExprKind::StringPredicate { .. }
+            | ExprKind::IsDirected { .. } => self.test(&expr.kind, scope),
+            kind => match called(kind) {
+                Some((function, arguments)) => self.apply(function, arguments, scope),
+                None => self.leaf(kind, scope),
+            },
+        }
+    }
+
+    /// `kind`, which has no expression within.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the kinds of expression not named are refused"
+    )]
+    fn leaf(&self, kind: &ExprKind, scope: &Scope) -> Result<Expr, Refused> {
+        match kind {
             ExprKind::Literal(value) => Ok(Expr::Constant(value.clone())),
             ExprKind::Parameter(name) => {
                 let name = name.trim_start_matches('$');
@@ -254,59 +305,62 @@ impl<'q> Terms<'q> {
                 let slot = scope.slot(name).map(Expr::Bound);
                 slot.ok_or_else(|| Refused::Unbound(name.clone()))
             }
-            ExprKind::PropertyAccess { expr: of, property } => self.property(of, property, scope),
-            ExprKind::PropertyExists { expr: of, property } => {
-                let value = self.property(of, property, scope)?;
-                Ok(not(Expr::Apply(F::IsNull, vec![value])))
-            }
-            ExprKind::And(left, right) => {
-                let both = [self.expr(left, scope)?, self.expr(right, scope)?];
-                Ok(Expr::And(Box::new(both)))
-            }
-            ExprKind::Or(left, right) => {
-                let either = [self.expr(left, scope)?, self.expr(right, scope)?];
-                Ok(Expr::Or(Box::new(either)))
-            }
-            ExprKind::Cast { expr: of, target } => {
-                Ok(Expr::Cast(Box::new(self.expr(of, scope)?), target.clone()))
-            }
-            ExprKind::Coalesce(of) => Ok(Expr::Coalesce(self.exprs(of, scope)?)),
-            ExprKind::CaseSimple {
-                operand,
-                when_clauses,
-                else_clause,
-            } => {
-                let operand = self.expr(operand, scope)?;
-                let is = |condition| Expr::Apply(F::Matches, vec![operand.clone(), condition]);
-                self.case(when_clauses, else_clause.as_deref(), is, scope)
-            }
-            ExprKind::CaseSearched {
-                when_clauses,
-                else_clause,
-            } => self.case(when_clauses, else_clause.as_deref(), |is| is, scope),
-            ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) => {
-                let fields = fields
-                    .iter()
-                    .map(|(name, value)| Ok((name.clone(), self.expr(value, scope)?)));
-                Ok(Expr::Record(fields.collect::<Result<_, Refused>>()?))
-            }
-            ExprKind::ListPredicate {
-                quantifier,
-                variable,
-                list,
-                predicate,
-            } => {
-                let list = self.expr(list, scope)?;
-                let mut within = scope.within();
-                let slot = within.bind(variable);
-                let holds = self.expr(predicate, &mut within)?;
-                Ok(Expr::Each(*quantifier, slot, Box::new([list, holds])))
-            }
-            ExprKind::LetIn { bindings, expr: of } => self.let_in(bindings, of, scope),
-            ExprKind::Aggregate { .. } => self.aggregate(expr, scope),
-            ExprKind::IsNotNull(of) => Ok(not(self.apply(F::IsNull, vec![of], scope)?)),
             other => Err(refused(other)),
         }
+    }
+
+    /// `left` and `right`.
+    fn pair(
+        &mut self,
+        left: &ast::Expr,
+        right: &ast::Expr,
+        scope: &mut Scope,
+    ) -> Result<Box<[Expr; 2]>, Refused> {
+        Ok(Box::new([
+            self.expr(left, scope)?,
+            self.expr(right, scope)?,
+        ]))
+    }
+
+    /// The record of `fields`.
+    fn record(
+        &mut self,
+        fields: &[(String, ast::Expr)],
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let mut record = Vec::with_capacity(fields.len());
+        for (name, value) in fields {
+            record.push((name.clone(), self.expr(value, scope)?));
+        }
+        Ok(Expr::Record(record))
+    }
+
+    /// Of how many entries of `list` it is to be true that `holds`, where
+    /// `variable` is the entry.
+    fn each(
+        &mut self,
+        quantifier: ListQuantifier,
+        (variable, list): (&str, &ast::Expr),
+        holds: &ast::Expr,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let list = self.expr(list, scope)?;
+        let mut within = scope.within();
+        let slot = within.bind(variable);
+        let holds = self.expr(holds, &mut within)?;
+        Ok(Expr::Each(quantifier, slot, Box::new([list, holds])))
+    }
+
+    /// A `CASE` whose conditions are values that `operand` may be.
+    fn simple_case(
+        &mut self,
+        operand: &ast::Expr,
+        clauses: (&[WhenClause], Option<&ast::Expr>),
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let operand = self.expr(operand, scope)?;
+        let is = |value| Expr::Apply(Function::Matches, vec![operand.clone(), value]);
+        self.case(clauses, is, scope)
     }
 
     /// `function` of `arguments`.
@@ -344,8 +398,7 @@ impl<'q> Terms<'q> {
     /// A `CASE` whose conditions `is` makes of what its clauses say.
     fn case(
         &mut self,
-        clauses: &[WhenClause],
-        otherwise: Option<&ast::Expr>,
+        (clauses, otherwise): (&[WhenClause], Option<&ast::Expr>),
         is: impl Fn(Expr) -> Expr,
         scope: &mut Scope,
     ) -> Result<Expr, Refused> {
@@ -384,7 +437,7 @@ impl<'q> Terms<'q> {
         clippy::wildcard_enum_match_arm,
         reason = "the other expressions are no such tests"
     )]
-    fn test(&mut self, kind: &ExprKind, scope: &mut Scope) -> Result<Option<Expr>, Refused> {
+    fn test(&mut self, kind: &ExprKind, scope: &mut Scope) -> Result<Expr, Refused> {
         use Function as F;
         let (is, negated) = match kind {
             ExprKind::IsLabeled {
@@ -443,9 +496,9 @@ impl<'q> Terms<'q> {
                 let is = self.apply(F::IsDirected, vec![of], scope)?;
                 (is, negated)
             }
-            _ => return Ok(None),
+            other => return Err(refused(other)),
         };
-        Ok(Some(if *negated { not(is) } else { is }))
+        Ok(if *negated { not(is) } else { is })
     }
 
     /// What the aggregate `expr` made of the group that the row stands for.
@@ -489,6 +542,11 @@ pub(crate) fn preset(preset: &ast::Expr, catalog: &Catalog) -> Result<Expr, Refu
 /// Not `expr`.
 fn not(expr: Expr) -> Expr {
     Expr::Apply(Function::Not, vec![expr])
+}
+
+/// Whether `expr` is not NULL.
+fn is_there(expr: Expr) -> Expr {
+    not(Expr::Apply(Function::IsNull, vec![expr]))
 }
 
 /// The operands of a `TRIM` of `of`.

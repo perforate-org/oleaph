@@ -6,28 +6,25 @@
 //!
 //! - `frame` reads what a client sends, and `reply` writes what it is
 //!   told.
-//! - `kind` is a type that both know values by, and writes and reads them
-//!   as text and in binary.
+//! - `kind` is a type that both know values by, and `value` writes and
+//!   reads them as text and in binary.
 //! - `connection` does what a client asks: a statement that comes by
 //!   itself in the round trips that it takes and no more, and several as
-//!   one transaction, which `block` keeps.
+//!   one transaction, which its `block` keeps.
 //! - [`serve`] takes clients over TCP.
 //!
 //! A transaction is serializable. One that others came before is refused
 //! with `40001`, as `PostgreSQL` does, and is to be tried again; a
 //! statement by itself is tried again here.
 
-mod block;
 mod cancel;
 mod connection;
 mod frame;
 mod kind;
-mod portal;
-mod prepared;
 mod refusal;
 mod reply;
 mod serve;
-mod settings;
 mod startup;
+mod value;
 
 pub use serve::{Databases, serve};

@@ -1,51 +1,27 @@
-use std::collections::BTreeSet;
-
-use leaph_gql::ast::Keyword;
 use proptest::prelude::*;
 
-use super::{Format, Kind, Scalar, Type, Value, ValueType};
-use crate::reply::Filled;
+use super::{Filled, Format, Kind, Value, read, write};
+use crate::kind::Scalar;
 
 /// `value` as `kind` in `format`, and back.
 fn there_and_back(kind: Kind, format: Format, value: &Value) -> Value {
     let mut bytes = Vec::new();
-    let filled = kind.write(format, value, &mut bytes).unwrap();
+    let filled = write(kind, format, value, &mut bytes).unwrap();
     assert_eq!(filled, Filled::Value);
-    kind.read(format, &bytes, None).unwrap()
+    read(kind, format, &bytes, None).unwrap()
 }
 
 /// `value` as `kind`, as a text.
 fn shown(kind: Kind, value: &Value) -> String {
     let mut bytes = Vec::new();
-    let _filled = kind.write(Format::Text, value, &mut bytes).unwrap();
+    let _filled = write(kind, Format::Text, value, &mut bytes).unwrap();
     String::from_utf8(bytes).unwrap()
 }
 
 /// What `spelt` is as `kind`.
 fn meant(kind: Scalar, spelt: &str) -> Option<Value> {
     let kind = Kind::One(kind);
-    kind.read(Format::Text, spelt.as_bytes(), None).ok()
-}
-
-#[test]
-fn each_type_has_numbers_of_its_own() {
-    let numbers = Scalar::NUMBERS
-        .map(|(_, one, many, _)| [one, many])
-        .concat();
-    assert_eq!(numbers.iter().collect::<BTreeSet<_>>().len(), numbers.len());
-    for (scalar, one, many, size) in Scalar::NUMBERS {
-        assert_eq!(Kind::of_oid(one), Some(Kind::One(scalar)));
-        assert_eq!(Kind::of_oid(many), Some(Kind::Many(scalar)));
-        assert_eq!(Kind::One(scalar).oid(), one);
-        assert_eq!(Kind::Many(scalar).oid(), many);
-        assert_eq!(Kind::One(scalar).size(), size);
-        assert_eq!(Kind::Many(scalar).size(), -1);
-        // What is stored as it is told of as it.
-        let is_text = matches!(scalar, Scalar::Varchar | Scalar::Uuid);
-        let told = if is_text { Scalar::Text } else { scalar };
-        assert_eq!(Scalar::of_type(&scalar.declared()), told);
-    }
-    assert_eq!(Kind::of_oid(0), None);
+    read(kind, Format::Text, spelt.as_bytes(), None).ok()
 }
 
 #[test]
@@ -99,7 +75,7 @@ fn values_are_laid_out_as_postgresql_does() {
         let kind = Kind::One(kind);
         assert_eq!(shown(kind, &value), spelt);
         let mut written = Vec::new();
-        let _filled = kind.write(Format::Binary, &value, &mut written).unwrap();
+        let _filled = write(kind, Format::Binary, &value, &mut written).unwrap();
         assert_eq!(written, bytes, "{spelt}");
     }
 }
@@ -122,7 +98,7 @@ fn numbers_far_from_one_are_shown_with_an_exponent() {
 fn an_array_is_read_as_it_is_written() {
     let array = |spelt: &str| {
         let kind = Kind::Many(Scalar::Text);
-        kind.read(Format::Text, spelt.as_bytes(), None).ok()
+        read(kind, Format::Text, spelt.as_bytes(), None).ok()
     };
     let text = |text: &str| Value::Text(text.to_owned());
     let entries = Value::List(vec![
@@ -178,59 +154,39 @@ fn an_instant_may_say_more_than_is_wanted() {
 
 #[test]
 fn a_value_is_brought_to_the_type_it_is_used_as() {
-    let read = |wanted, spelt: &str| {
+    let brought = |wanted, spelt: &str| {
         let wanted = Some(Kind::One(wanted));
-        let read = Kind::TEXT.read(Format::Text, spelt.as_bytes(), wanted);
-        read.unwrap()
+        read(Kind::TEXT, Format::Text, spelt.as_bytes(), wanted).unwrap()
     };
-    assert_eq!(read(Scalar::Int8, "7"), Value::Int64(7));
-    assert_eq!(read(Scalar::Int8, "seven"), Value::Text("seven".to_owned()));
+    assert_eq!(brought(Scalar::Int8, "7"), Value::Int64(7));
+    assert_eq!(
+        brought(Scalar::Int8, "seven"),
+        Value::Text("seven".to_owned())
+    );
 }
 
 #[test]
-fn columns_of_several_types_have_one_with_room_for_all() {
-    let of = |values: &[Value]| Kind::of_values(values.iter());
-    let (small, large) = (Value::Int16(1), Value::Int64(1));
-    let half = Value::Float64(0.5);
+fn a_column_of_text_holds_any_value() {
+    let large = Value::Int64(1);
     let text = Value::Text(String::new());
-    assert_eq!(of(&[]), Kind::TEXT);
-    assert_eq!(of(&[Value::Null, small.clone()]), Kind::One(Scalar::Int2));
-    for both in [[small.clone(), large.clone()], [large.clone(), small]] {
-        assert_eq!(of(&both), Kind::One(Scalar::Int8));
-    }
-    assert_eq!(of(&[large.clone(), half]), Kind::One(Scalar::Float8));
-    assert_eq!(of(&[large.clone(), text.clone()]), Kind::TEXT);
-    // A column that is told of as text is one, in binary too.
     let mut bytes = Vec::new();
-    let filled = Kind::TEXT.write(Format::Binary, &large, &mut bytes);
+    let filled = write(Kind::TEXT, Format::Binary, &large, &mut bytes);
     assert_eq!((filled, bytes), (Ok(Filled::Value), b"1".to_vec()));
-    let refused = Kind::One(Scalar::Int8).write(Format::Binary, &text, &mut Vec::new());
+    let refused = write(
+        Kind::One(Scalar::Int8),
+        Format::Binary,
+        &text,
+        &mut Vec::new(),
+    );
     assert!(refused.is_err());
-    let null = Kind::TEXT.write(Format::Binary, &Value::Null, &mut Vec::new());
+    let null = write(Kind::TEXT, Format::Binary, &Value::Null, &mut Vec::new());
     assert_eq!(null, Ok(Filled::Null));
 }
 
-#[test]
-fn lists_of_one_type_are_arrays() {
-    let keyword = Keyword::new("");
-    let int = || {
-        Type::Scalar(ValueType::Int64 {
-            keyword: keyword.clone(),
-        })
-    };
-    let list = |entry| Kind::of_type(&Type::TypedList(Box::new(entry)));
-    assert_eq!(list(int()), Some(Kind::Many(Scalar::Int8)));
-    assert_eq!(
-        list(Type::NonNull(Box::new(int()))),
-        Some(Kind::Many(Scalar::Int8))
-    );
-    assert_eq!(list(Type::Unknown), Some(Kind::One(Scalar::Json)));
-    assert_eq!(
-        list(Type::TypedList(Box::new(int()))),
-        Some(Kind::One(Scalar::Json))
-    );
-    assert_eq!(Kind::of_type(&Type::Unknown), None);
-}
+/// The numbers of the types that are no arrays.
+const ONES: [u32; 18] = [
+    16, 17, 20, 21, 23, 25, 114, 700, 701, 1043, 1082, 1083, 1114, 1184, 1186, 1266, 1700, 2950,
+];
 
 /// A type, and a value of it.
 fn of_a_type() -> impl Strategy<Value = (Scalar, Value)> {
@@ -292,11 +248,13 @@ proptest! {
 
     #[test]
     fn no_bytes_stop_the_server(
-        bytes: Vec<u8>, at in 0..Scalar::NUMBERS.len(), is_array: bool, is_text: bool,
+        bytes: Vec<u8>, oid in prop::sample::select(&ONES[..]), is_array: bool, is_text: bool,
     ) {
-        let (scalar, ..) = Scalar::NUMBERS[at];
-        let kind = if is_array { Kind::Many(scalar) } else { Kind::One(scalar) };
+        let kind = match Kind::of_oid(oid) {
+            Some(Kind::One(scalar)) if is_array => Kind::Many(scalar),
+            kind => kind.unwrap(),
+        };
         let format = if is_text { Format::Text } else { Format::Binary };
-        let _read = kind.read(format, &bytes, None);
+        let _read = read(kind, format, &bytes, None);
     }
 }

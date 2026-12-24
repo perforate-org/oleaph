@@ -7,7 +7,8 @@ use leaph_gql::value::temporal::{format_date, format_time};
 use leaph_sql::{interval, literal};
 use oleaph_gql::{Value, store};
 
-use super::{Kind, Scalar, from_json, to_json};
+use super::{from_json, to_json};
+use crate::kind::{Kind, Scalar};
 
 /// `value` as `kind` has it.
 ///

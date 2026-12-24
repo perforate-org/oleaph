@@ -25,11 +25,18 @@ pub struct Transaction<'shards, S> {
     tries: Tries,
     /// `None` once a query had no answer.
     so_far: Option<SoFar>,
+    /// How far it was at each [`Saved`] after the beginning.
+    saves: Vec<Option<SoFar>>,
 }
 
-/// How far a transaction got: what it may go back to.
+/// Where a transaction may go back to: its beginning, unless
+/// [`Transaction::save`] gave it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Saved(usize);
+
+/// How far a transaction got.
 #[derive(Debug, Clone, Default)]
-pub struct SoFar(Option<Edits>);
+struct SoFar(Option<Edits>);
 
 /// What the queries of a transaction read and would change.
 #[derive(Debug, Clone)]
@@ -40,13 +47,15 @@ struct Edits {
 }
 
 impl<'shards, S: Shards> Transaction<'shards, S> {
-    /// One of `namespace` as it is now.
-    pub(crate) fn new(queries: Queries<'shards, S>, namespace: NamespaceId) -> Self {
+    /// One of `namespace` as it is now, asked by `queries`.
+    #[must_use]
+    pub fn new(queries: &Queries<'shards, S>, namespace: NamespaceId) -> Self {
         Self {
             basis: queries.basis(namespace),
-            queries,
+            queries: queries.again(),
             tries: Tries::default(),
             so_far: Some(SoFar::default()),
+            saves: Vec::new(),
         }
     }
 
@@ -73,7 +82,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         };
         let asked = [(parsed, parameters)];
         let namespace = self.basis.namespace();
-        let (edits, mut catalog) = self.queries.edits(namespace, &asked).await?;
+        let (edits, mut catalog) = Box::pin(self.queries.edits(namespace, &asked)).await?;
         let mut draft = match so_far.0 {
             // The entries that it keeps and the tables it is held against are
             // those of its first query.
@@ -84,7 +93,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let mut answer = None;
         for edit in &edits {
             let step = self.queries.step(namespace, (edit, draft), &mut catalog);
-            let (unplaced, edited) = step.await??;
+            let (unplaced, edited) = Box::pin(step).await??;
             answer = Some(unplaced);
             draft = edited.into_draft();
         }
@@ -92,7 +101,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let answer = match answer {
             Some(unplaced) if unplaced.is_awaiting() => {
                 let changes = written.changes().map_err(Broken::from)?;
-                let numbers = self.basis.number(&changes, &self.tries).await;
+                let numbers = Box::pin(self.basis.number(&changes, &self.tries)).await;
                 let numbers = numbers.map_err(Broken::Unread)?;
                 written.number(numbers.clone());
                 unplaced.placed(&numbers)
@@ -104,16 +113,25 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         Ok(answer)
     }
 
-    /// How far it is; `None` once a query had no answer.
-    #[must_use]
-    pub fn so_far(&self) -> Option<SoFar> {
-        self.so_far.clone()
+    /// Where it is now, to go [back](Self::back) to.
+    pub fn save(&mut self) -> Saved {
+        self.saves.push(self.so_far.clone());
+        Saved(self.saves.len())
     }
 
-    /// Goes back to where it was at `so_far`, as if nothing had been asked
-    /// since.
-    pub fn back(&mut self, so_far: SoFar) {
-        self.so_far = Some(so_far);
+    /// Goes back to where it was at `saved`, as if nothing had been asked
+    /// since. What was saved later is gone.
+    pub fn back(&mut self, saved: Saved) {
+        self.saves.truncate(saved.0);
+        self.so_far = match saved.0.checked_sub(1) {
+            None => Some(SoFar::default()),
+            Some(place) => self.saves.get(place).cloned().flatten(),
+        };
+    }
+
+    /// Forgets `saved` and what was saved later: it never goes back there.
+    pub fn release(&mut self, saved: Saved) {
+        self.saves.truncate(saved.0.saturating_sub(1));
     }
 
     /// Makes all of its changes.
@@ -130,7 +148,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             return Ok(());
         };
         let changes = edits.written.changes().map_err(Broken::from)?;
-        let _numbers = self.basis.commit(&changes, &self.tries).await?;
+        let _numbers = Box::pin(self.basis.commit(&changes, &self.tries)).await?;
         Ok(())
     }
 }

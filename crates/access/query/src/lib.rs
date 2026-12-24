@@ -26,5 +26,5 @@ pub use oleaph_gql::{
 };
 pub use queries::Queries;
 pub use statement::{Hop, Statement, Way};
-pub use transaction::{SoFar, Transaction};
+pub use transaction::{Saved, Transaction};
 pub use unanswered::{Broken, Unanswered};

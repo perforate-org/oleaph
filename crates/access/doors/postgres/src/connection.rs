@@ -1,5 +1,10 @@
 //! What one client asks and is answered.
 
+mod block;
+mod portal;
+mod prepared;
+mod settings;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -8,14 +13,14 @@ use oleaph_client::Shards;
 use oleaph_query::{Known, Queries};
 use oleaph_shard::NamespaceId;
 
-use crate::block::{Block, Company};
+use self::block::{Block, Company};
+use self::portal::{Outcome, Portal};
+use self::prepared::{Asked, Prepared};
+use self::settings::{Heard, Settings};
 use crate::cancel::Entry;
 use crate::frame::{Formats, Kept, Message};
-use crate::portal::{Outcome, Portal};
-use crate::prepared::{Prepared, Statement};
 use crate::refusal::{Refusal, State};
 use crate::reply::{Replies, Standing};
-use crate::settings::{Heard, Settings};
 
 /// A connection of a client to a namespace.
 #[derive(Debug)]
@@ -173,7 +178,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             Company::Alone
         };
         for statement in statements {
-            let prepared = Prepared::of(self.block.queries(), statement, &[]).await?;
+            let prepared = self.block.prepare(statement, &[]).await?;
             let values = prepared.read(&[], &Formats::TEXT)?;
             let mut portal = Portal::new(Arc::new(prepared), values, Formats::TEXT);
             self.run(&mut portal, company, replies).await?;
@@ -196,7 +201,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                     let said = format!("prepared statement \"{name}\" already exists");
                     return Err(Refusal::new(State::DuplicateStatement, said));
                 }
-                let prepared = Prepared::of(self.block.queries(), &text, &kinds).await?;
+                let prepared = self.block.prepare(&text, &kinds).await?;
                 let _was = self.statements.insert(name, Arc::new(prepared));
                 replies.parsed();
             }
@@ -218,7 +223,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             Message::Describe(Kept::Portal(name)) => {
                 let mut portal = self.take(&name)?;
-                if portal.prepared().is_vague() {
+                if portal.is_vague() {
                     // What it finds says of which types its columns are.
                     self.run(&mut portal, company, replies).await?;
                 }
@@ -274,21 +279,15 @@ impl<'a, S: Shards> Connection<'a, S> {
         company: Company,
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
-        if portal.is_run() {
-            return Ok(());
-        }
-        let outcome = match portal.prepared().statement() {
-            Statement::Nothing => return Ok(()),
-            Statement::Session(session) => self.session(session, replies).await?,
-            Statement::Data(verb, text) => {
-                let asked = (*verb, text);
+        let run = async |asked: Asked<'_>| match asked {
+            Asked::Session(session) => self.session(session, replies).await,
+            Asked::Data(verb, text, parameters) => {
                 let with = (company, &self.entry);
-                let answer = self.block.ask(asked, portal.parameters(), with).await?;
-                Outcome::new(*verb, answer)
+                let answer = self.block.ask((verb, text), parameters, with).await?;
+                Ok(Outcome::new(verb, answer))
             }
         };
-        portal.ran(outcome);
-        Ok(())
+        portal.run(run).await
     }
 
     /// Does as `session` says of the connection.
@@ -304,7 +303,9 @@ impl<'a, S: Shards> Connection<'a, S> {
         let said = match session {
             Session::Transactions(access) => {
                 self.block.check()?;
-                self.settings.set_access(*access);
+                if let Some((name, value)) = Settings::of_access(*access) {
+                    self.set(name, Some(value.to_owned()), replies)?;
+                }
                 "SET"
             }
             Session::Set { name, value } => {

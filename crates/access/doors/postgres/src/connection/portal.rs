@@ -8,15 +8,16 @@ use leaph_sql::Verb;
 use oleaph_gql::{Answer, numbered};
 use oleaph_query::Value;
 
+use super::prepared::{Asked, Prepared};
 use crate::frame::Formats;
 use crate::kind::Kind;
-use crate::prepared::Prepared;
 use crate::refusal::Refusal;
 use crate::reply::{Column, Replies};
+use crate::value;
 
 /// A statement and the values of its parameters.
 #[derive(Debug)]
-pub(crate) struct Portal {
+pub(super) struct Portal {
     prepared: Arc<Prepared>,
     parameters: BTreeMap<String, Value>,
     results: Formats,
@@ -27,14 +28,14 @@ pub(crate) struct Portal {
 
 /// Whether a statement gives rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rows {
+pub(super) enum Rows {
     None,
     Some,
 }
 
 /// What a statement came to, and how much of it was sent.
 #[derive(Debug)]
-pub(crate) struct Outcome {
+pub(super) struct Outcome {
     done: Done,
     answer: Answer,
     sent: usize,
@@ -51,7 +52,7 @@ enum Done {
 
 impl Outcome {
     /// That of a statement which was to do `verb`.
-    pub(crate) const fn new(verb: Verb, answer: Answer) -> Self {
+    pub(super) const fn new(verb: Verb, answer: Answer) -> Self {
         Self {
             done: Done::Data(verb),
             answer,
@@ -60,7 +61,7 @@ impl Outcome {
     }
 
     /// That of one about the connection: `said` says what was done.
-    pub(crate) fn said(said: &'static str) -> Self {
+    pub(super) fn said(said: &'static str) -> Self {
         Self {
             done: Done::Said(said),
             answer: Answer::default(),
@@ -69,7 +70,7 @@ impl Outcome {
     }
 
     /// The setting `name`, which is `value`.
-    pub(crate) fn setting(name: &str, value: &str) -> Self {
+    pub(super) fn setting(name: &str, value: &str) -> Self {
         let row = vec![Value::Text(value.to_owned())];
         Self {
             answer: Answer::new(vec![name.to_owned()], vec![row]),
@@ -81,7 +82,7 @@ impl Outcome {
 impl Portal {
     /// `prepared` with the `values` of its parameters, whose rows are to be
     /// written in `results`.
-    pub(crate) fn new(prepared: Arc<Prepared>, values: Vec<Value>, results: Formats) -> Self {
+    pub(super) fn new(prepared: Arc<Prepared>, values: Vec<Value>, results: Formats) -> Self {
         Self {
             prepared,
             parameters: numbered(values),
@@ -91,28 +92,30 @@ impl Portal {
         }
     }
 
-    /// The statement.
-    pub(crate) fn prepared(&self) -> &Prepared {
-        &self.prepared
+    /// Whether it has to run before the types of its columns can be told.
+    pub(super) fn is_vague(&self) -> bool {
+        self.prepared.is_vague()
     }
 
-    /// The values of its parameters, by their names.
-    pub(crate) const fn parameters(&self) -> &BTreeMap<String, Value> {
-        &self.parameters
-    }
-
-    /// Whether it ran.
-    pub(crate) const fn is_run(&self) -> bool {
-        self.outcome.is_some()
-    }
-
-    /// It ran, and this is what it came to.
-    pub(crate) fn ran(&mut self, outcome: Outcome) {
-        self.outcome = Some(outcome);
+    /// Runs it by `run`, unless it ran or there is nothing to run.
+    ///
+    /// # Errors
+    ///
+    /// Those of `run`.
+    pub(super) async fn run(
+        &mut self,
+        run: impl AsyncFnOnce(Asked<'_>) -> Result<Outcome, Refusal>,
+    ) -> Result<(), Refusal> {
+        if self.outcome.is_none()
+            && let Some(asked) = self.prepared.asked(&self.parameters)
+        {
+            self.outcome = Some(run(asked).await?);
+        }
+        Ok(())
     }
 
     /// Tells `replies` what its rows are, or that there are none.
-    pub(crate) fn describe(&mut self, replies: &mut Replies) {
+    pub(super) fn describe(&mut self, replies: &mut Replies) {
         if self.announce(replies) == Rows::None {
             replies.no_columns();
         }
@@ -121,7 +124,7 @@ impl Portal {
     /// Tells `replies` what its rows are, if there are to be any. A column
     /// is of the type that is known of it, or else of that of the values
     /// which it has, once it ran.
-    pub(crate) fn announce(&mut self, replies: &mut Replies) -> Rows {
+    pub(super) fn announce(&mut self, replies: &mut Replies) -> Rows {
         let rows = self.outcome.as_ref().map(|outcome| outcome.answer.rows());
         let rows = rows.unwrap_or_default();
         let kind = |place| Kind::of_values(rows.iter().filter_map(|row| row.get(place)));
@@ -143,7 +146,7 @@ impl Portal {
     /// # Errors
     ///
     /// When a value is none of the type that its column was said to be of.
-    pub(crate) fn send(&mut self, limit: usize, replies: &mut Replies) -> Result<(), Refusal> {
+    pub(super) fn send(&mut self, limit: usize, replies: &mut Replies) -> Result<(), Refusal> {
         let Some(outcome) = &mut self.outcome else {
             replies.empty();
             return Ok(());
@@ -160,9 +163,9 @@ impl Portal {
         };
         for row in rows.iter().take(count) {
             replies.row(columns.len(), |place, out| {
-                let value = row.get(place).unwrap_or(&Value::Null);
+                let given = row.get(place).unwrap_or(&Value::Null);
                 let kind = columns.get(place).map_or(Kind::TEXT, |column| column.kind);
-                kind.write(self.results.at(place), value, out)
+                value::write(kind, self.results.at(place), given, out)
             })?;
         }
         outcome.sent = outcome.sent.saturating_add(count);

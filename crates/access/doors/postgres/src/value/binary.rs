@@ -3,7 +3,8 @@
 
 use oleaph_gql::{Value, store};
 
-use super::{Kind, Scalar, from_json, numeric, to_json};
+use super::{from_json, numeric, to_json};
+use crate::kind::{Kind, Scalar};
 
 /// The days from 1970 to 2000, where `PostgreSQL` counts from.
 const EPOCH: i32 = 10_957;

@@ -21,7 +21,7 @@ const TOLD: [(&str, &str); 11] = [
     ("standard_conforming_strings", "on"),
     ("is_superuser", "off"),
     ("in_hot_standby", "off"),
-    ("default_transaction_read_only", "off"),
+    (READ_ONLY, "off"),
 ];
 
 /// The other ones that it may ask for.
@@ -45,16 +45,14 @@ const IDLE: [&str; 6] = [
 
 /// The settings of a connection.
 #[derive(Debug, Default)]
-pub(crate) struct Settings {
+pub(super) struct Settings {
     /// Those that the client set, by their names in lower case.
     set: BTreeMap<String, String>,
-    /// What transactions that do not say may do.
-    transactions: Access,
 }
 
 /// What a client is told once it set something.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Heard {
+pub(super) enum Heard {
     /// Nothing.
     Quiet,
     /// The new value, as it is told each that it is told as it connects.
@@ -65,9 +63,9 @@ pub(crate) enum Heard {
 
 impl Settings {
     /// Those that a client is told as it connects.
-    pub(crate) fn told(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        let name = self.set.get(APPLICATION).map_or("", String::as_str);
-        TOLD.into_iter().chain([(APPLICATION, name)])
+    pub(super) fn told(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let told = TOLD.into_iter().chain([(APPLICATION, "")]);
+        told.map(|(name, first)| (name, self.set.get(name).map_or(first, String::as_str)))
     }
 
     /// The value of `name`.
@@ -75,7 +73,7 @@ impl Settings {
     /// # Errors
     ///
     /// When there is no such setting.
-    pub(crate) fn get(&self, name: &str) -> Result<&str, Refusal> {
+    pub(super) fn get(&self, name: &str) -> Result<&str, Refusal> {
         let is_called = |known: &str| known.eq_ignore_ascii_case(name);
         if let Some(value) = self.set.get(&name.to_ascii_lowercase()) {
             return Ok(value);
@@ -97,16 +95,27 @@ impl Settings {
     /// # Errors
     ///
     /// When it is always what it is.
-    pub(crate) fn set(&mut self, name: &str, value: Option<String>) -> Result<Heard, Refusal> {
+    pub(super) fn set(&mut self, name: &str, value: Option<String>) -> Result<Heard, Refusal> {
         let name = name.to_ascii_lowercase();
         let Some(value) = value else {
             let _was = self.set.remove(&name);
-            return Ok(if name == APPLICATION {
-                Heard::Changed(APPLICATION, String::new())
-            } else {
-                Heard::Quiet
+            return Ok(match name.as_str() {
+                APPLICATION => Heard::Changed(APPLICATION, String::new()),
+                READ_ONLY => Heard::Changed(READ_ONLY, OFF.to_owned()),
+                _ => Heard::Quiet,
             });
         };
+        if name == READ_ONLY {
+            let value = [ON, OFF]
+                .into_iter()
+                .find(|only| is_same(&name, &value, only));
+            let value = value.ok_or_else(|| {
+                let said = format!("{READ_ONLY} is {ON} or {OFF}");
+                Refusal::new(State::BadSetting, said)
+            })?;
+            let _was = self.set.insert(name, value.to_owned());
+            return Ok(Heard::Changed(READ_ONLY, value.to_owned()));
+        }
         let mut fixed = TOLD.iter().chain(&ASKED);
         if let Some((called, only)) = fixed.find(|(known, _)| known.eq_ignore_ascii_case(&name)) {
             if is_same(&name, &value, only) {
@@ -133,26 +142,37 @@ impl Settings {
     }
 
     /// Sets everything back to what it is at first.
-    pub(crate) fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
 
     /// What a transaction may do that says `access` of itself.
-    pub(crate) const fn access(&self, access: Access) -> Access {
-        if matches!(access, Access::Unsaid) {
-            self.transactions
+    pub(super) fn access(&self, access: Access) -> Access {
+        let is_read_only = self.set.get(READ_ONLY).is_some_and(|value| value == ON);
+        if access == Access::Unsaid && is_read_only {
+            Access::ReadOnly
         } else {
             access
         }
     }
 
-    /// The transactions from now on are to be of `access`.
-    pub(crate) const fn set_access(&mut self, access: Access) {
-        self.transactions = access;
+    /// The setting that transactions which do not say may do `access`, if
+    /// that says anything, and its value.
+    pub(super) const fn of_access(access: Access) -> Option<(&'static str, &'static str)> {
+        if matches!(access, Access::Unsaid) {
+            return None;
+        }
+        let is_read_only = matches!(access, Access::ReadOnly);
+        Some((READ_ONLY, if is_read_only { ON } else { OFF }))
     }
 }
 
 const APPLICATION: &str = "application_name";
+
+/// Whether transactions that do not say only read.
+const READ_ONLY: &str = "default_transaction_read_only";
+const ON: &str = "on";
+const OFF: &str = "off";
 
 /// Whether `value` says of `name` that it is to be `only`, in other words.
 fn is_same(name: &str, value: &str, only: &str) -> bool {
@@ -223,7 +243,6 @@ mod tests {
             ("datestyle", "ISO"),
             ("timezone", "Etc/UTC"),
             ("standard_conforming_strings", "true"),
-            ("default_transaction_read_only", "0"),
             ("transaction_isolation", "SERIALIZABLE"),
         ] {
             assert_eq!(
@@ -252,8 +271,23 @@ mod tests {
     fn a_transaction_is_as_the_connection_says_unless_it_says() {
         let mut settings = Settings::default();
         assert_eq!(settings.access(Access::Unsaid), Access::Unsaid);
-        settings.set_access(Access::ReadOnly);
+        assert_eq!(Settings::of_access(Access::Unsaid), None);
+        let (name, on) = Settings::of_access(Access::ReadOnly).unwrap();
+        let on_now = Heard::Changed("default_transaction_read_only", "on".to_owned());
+        assert_eq!(set(&mut settings, name, on), Some(on_now));
         assert_eq!(settings.access(Access::Unsaid), Access::ReadOnly);
         assert_eq!(settings.access(Access::ReadWrite), Access::ReadWrite);
+        assert!(settings.told().any(|told| told == (name, "on")));
+        let (_, off) = Settings::of_access(Access::ReadWrite).unwrap();
+        for value in [off, "0", "False"] {
+            let heard = Heard::Changed("default_transaction_read_only", "off".to_owned());
+            assert_eq!(set(&mut settings, name, value), Some(heard), "{value}");
+        }
+        assert_eq!(settings.access(Access::Unsaid), Access::Unsaid);
+        assert_eq!(set(&mut settings, name, "maybe"), None);
+        let _on = set(&mut settings, name, "yes");
+        let back = Heard::Changed("default_transaction_read_only", "off".to_owned());
+        assert_eq!(settings.set(name, None), Ok(back));
+        assert_eq!(settings.get(name), Ok("off"));
     }
 }

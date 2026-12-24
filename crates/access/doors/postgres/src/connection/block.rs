@@ -10,17 +10,18 @@ use std::collections::BTreeMap;
 use leaph_sql::{Access, Session, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::Answer;
-use oleaph_query::{Queries, SoFar, Text, Transaction, Value};
+use oleaph_query::{Queries, Saved, Text, Transaction, Value};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 
+use super::prepared::Prepared;
 use crate::cancel::Entry;
 use crate::refusal::{Refusal, State};
 use crate::reply::Standing;
 
 /// Whether a statement comes by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Company {
+pub(super) enum Company {
     /// It does.
     Alone,
     /// Others come with it, which are to be done with it or not at all.
@@ -29,7 +30,7 @@ pub(crate) enum Company {
 
 /// The transaction that a connection is in, if any.
 #[derive(Debug)]
-pub(crate) struct Block<'a, S> {
+pub(super) struct Block<'a, S> {
     shards: &'a S,
     queries: Queries<'a, S>,
     namespace: NamespaceId,
@@ -41,9 +42,8 @@ pub(crate) struct Block<'a, S> {
 struct Open<'a, S> {
     begun: Begun,
     work: Work<'a, S>,
-    /// Where it can go back to, by name, the newest last: `None` is where
-    /// it had changed nothing.
-    saves: Vec<(String, Option<SoFar>)>,
+    /// Where it can go back to, by name, the newest last.
+    saves: Vec<(String, Saved)>,
 }
 
 /// How a transaction began, and so how it ends.
@@ -71,7 +71,7 @@ enum Work<'a, S> {
 impl<'a, S: Shards> Block<'a, S> {
     /// None yet, of a connection to `namespace` on `shards`, which asks by
     /// `queries`.
-    pub(crate) const fn new(
+    pub(super) const fn new(
         shards: &'a S,
         queries: Queries<'a, S>,
         namespace: NamespaceId,
@@ -84,13 +84,17 @@ impl<'a, S: Shards> Block<'a, S> {
         }
     }
 
-    /// What statements are asked by, and of which namespace.
-    pub(crate) const fn queries(&self) -> (&Queries<'a, S>, NamespaceId) {
-        (&self.queries, self.namespace)
+    /// The one statement in `text`, as [`Prepared::of`].
+    ///
+    /// # Errors
+    ///
+    /// When there are more, or it means nothing.
+    pub(super) async fn prepare(&self, text: &str, told: &[u32]) -> Result<Prepared, Refusal> {
+        Prepared::of((&self.queries, self.namespace), text, told).await
     }
 
     /// How it is, as the client is told.
-    pub(crate) fn standing(&self) -> Standing {
+    pub(super) fn standing(&self) -> Standing {
         match self.open.as_ref().map(|open| open.begun) {
             None | Some(Begun::Unsaid) => Standing::Idle,
             Some(Begun::Said) => Standing::Within,
@@ -99,7 +103,7 @@ impl<'a, S: Shards> Block<'a, S> {
     }
 
     /// Something failed: nothing of the transaction is to be done.
-    pub(crate) fn fail(&mut self) {
+    pub(super) fn fail(&mut self) {
         if let Some(open) = &mut self.open {
             if open.begun == Begun::Unsaid {
                 self.open = None;
@@ -114,7 +118,7 @@ impl<'a, S: Shards> Block<'a, S> {
     /// # Errors
     ///
     /// Why there is none. The transaction is then to [fail](Self::fail).
-    pub(crate) async fn ask(
+    pub(super) async fn ask(
         &mut self,
         (verb, text): (Verb, &Text),
         parameters: &BTreeMap<String, Value>,
@@ -145,7 +149,7 @@ impl<'a, S: Shards> Block<'a, S> {
             open.work = if access == Access::ReadOnly {
                 Work::Reads(self.shards.now())
             } else {
-                Work::Changes(Box::new(self.queries.begin(self.namespace)))
+                Work::Changes(Box::new(Transaction::new(&self.queries, self.namespace)))
             };
         }
         match &mut open.work {
@@ -172,7 +176,7 @@ impl<'a, S: Shards> Block<'a, S> {
     /// # Errors
     ///
     /// When there is nothing to do it to, or it cannot be done.
-    pub(crate) async fn control(
+    pub(super) async fn control(
         &mut self,
         session: &Session,
         access: impl Fn(Access) -> Access,
@@ -198,20 +202,21 @@ impl<'a, S: Shards> Block<'a, S> {
             }
             Session::Savepoint(name) => {
                 let open = self.said("SAVEPOINT")?;
-                let so_far = match &open.work {
-                    Work::Changes(transaction) => transaction.so_far(),
-                    Work::Nothing(_) | Work::Reads(_) => None,
+                let saved = match &mut open.work {
+                    Work::Changes(transaction) => transaction.save(),
+                    // It is where a transaction begins.
+                    Work::Nothing(_) | Work::Reads(_) => Saved::default(),
                 };
-                open.saves.push((name.clone(), so_far));
+                open.saves.push((name.clone(), saved));
                 Ok(("SAVEPOINT", None))
             }
             Session::RollbackTo(name) => {
                 let open = self.said("ROLLBACK TO SAVEPOINT")?;
                 let place = open.place(name)?;
                 open.saves.truncate(place.saturating_add(1));
-                let so_far = open.saves.last().and_then(|(_, so_far)| so_far.clone());
+                let saved = open.saves.last().map(|(_, saved)| *saved);
                 if let Work::Changes(transaction) = &mut open.work {
-                    transaction.back(so_far.unwrap_or_default());
+                    transaction.back(saved.unwrap_or_default());
                 }
                 open.begun = Begun::Said;
                 Ok(("ROLLBACK", None))
@@ -219,7 +224,12 @@ impl<'a, S: Shards> Block<'a, S> {
             Session::Release(name) => {
                 let open = self.said("RELEASE SAVEPOINT")?;
                 let place = open.place(name)?;
-                open.saves.truncate(place);
+                let released = open.saves.split_off(place);
+                if let (Work::Changes(transaction), Some((_, saved))) =
+                    (&mut open.work, released.first())
+                {
+                    transaction.release(*saved);
+                }
                 Ok(("RELEASE", None))
             }
             _ => Err(Refusal::new(State::Unsupported, "it is not supported yet")),
@@ -232,7 +242,7 @@ impl<'a, S: Shards> Block<'a, S> {
     /// # Errors
     ///
     /// Why none of them was made.
-    pub(crate) async fn settle(&mut self) -> Result<(), Refusal> {
+    pub(super) async fn settle(&mut self) -> Result<(), Refusal> {
         let together = self.open.take_if(|open| open.begun == Begun::Unsaid);
         match together {
             Some(open) => open.commit().await,
@@ -246,7 +256,7 @@ impl<'a, S: Shards> Block<'a, S> {
     /// # Errors
     ///
     /// That one did.
-    pub(crate) fn check(&self) -> Result<(), Refusal> {
+    pub(super) fn check(&self) -> Result<(), Refusal> {
         if self.standing() != Standing::Failed {
             return Ok(());
         }

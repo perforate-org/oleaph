@@ -23,7 +23,6 @@ use crate::indexing::Indexing;
 use crate::known::Known;
 use crate::sent::{self, Asked, Report};
 use crate::tabling::Tabling;
-use crate::transaction::Transaction;
 use crate::unanswered::{Broken, Unanswered};
 
 /// How often a query is begun again, at a new moment, when a shard no
@@ -115,21 +114,22 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = match Parsed::of(text) {
-            Err(Unfit::Indexing(changes)) => return self.index(namespace, changes).await,
+            Err(Unfit::Indexing(changes)) => {
+                return Box::pin(self.index(namespace, changes)).await;
+            }
             Err(Unfit::Defining(defining)) => {
-                Tabling::new(self.shards, namespace)
-                    .change(&defining)
-                    .await?;
+                let tabling = Tabling::new(self.shards, namespace);
+                Box::pin(tabling.change(&defining)).await?;
                 let _newer = self.catalog(namespace).await?;
                 return Ok(Answer::default());
             }
             parsed => parsed?,
         };
         if parsed.is_edit() {
-            let mut answers = self.edit(namespace, &[(parsed, parameters)]).await?;
+            let mut answers = Box::pin(self.edit(namespace, &[(parsed, parameters)])).await?;
             Ok(answers.pop().unwrap_or_default())
         } else {
-            self.look(namespace, &parsed, parameters).await
+            Box::pin(self.look(namespace, &parsed, parameters)).await
         }
     }
 
@@ -150,14 +150,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             .iter()
             .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, *parameters)));
         let parsed: Vec<_> = parsed.collect::<Result<_, Unfit>>()?;
-        self.edit(namespace, &parsed).await
+        Box::pin(self.edit(namespace, &parsed)).await
     }
 
-    /// A transaction of `namespace` whose queries are asked one by one.
-    #[must_use]
-    pub fn begin(&self, namespace: NamespaceId) -> Transaction<'shards, S> {
-        let queries = Self::knowing(self.shards, Arc::clone(&self.known));
-        Transaction::new(queries, namespace)
+    /// The same, for as long as the shards.
+    pub(crate) fn again(&self) -> Self {
+        Self::knowing(self.shards, Arc::clone(&self.known))
     }
 
     /// The graph of `namespace` as it is now, for changes to be made to it.
@@ -177,7 +175,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        self.look(namespace, &Parsed::of(text)?, parameters).await
+        let parsed = Parsed::of(text)?;
+        Box::pin(self.look(namespace, &parsed, parameters)).await
     }
 
     /// As [`Self::read`], of `namespace` as it was at `moment`: each query of
@@ -197,7 +196,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let parsed = Parsed::of(text)?;
         let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
         let graph = Moment::at(self.shards, namespace, moment);
-        self.run((namespace, graph), &query, &catalog).await
+        Box::pin(self.run((namespace, graph), &query, &catalog)).await
     }
 
     /// What `parsed`, in SQL, takes and gives, by what `namespace` declares
@@ -293,13 +292,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         query: &Query,
         catalog: &Catalog,
     ) -> Result<Answer, Unanswered> {
-        let mut found = query.spread(&graph).await?;
+        let mut found = Box::pin(query.spread(&graph)).await?;
         self.heed(namespace, found.mark(), catalog).await;
-        match found.answer(catalog).await? {
+        match Box::pin(found.answer(catalog)).await? {
             Answered::Named(answer) => Ok(answer),
             Answered::Numbered(_) => {
                 let newer = self.catalog(namespace).await?;
-                match found.answer(&newer).await? {
+                match Box::pin(found.answer(&newer)).await? {
                     Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
                 }
             }
@@ -319,7 +318,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut tries = Tries::default();
         loop {
             let elsewhere = if is_sent {
-                self.send(namespace, (asked, &edits), &tries).await?
+                Box::pin(self.send(namespace, (asked, &edits), &tries)).await?
             } else {
                 None
             };
@@ -327,8 +326,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 done
             } else {
                 is_sent = false;
-                self.carry_out(namespace, (&edits, &catalog), &tries)
-                    .await?
+                Box::pin(self.carry_out(namespace, (&edits, &catalog), &tries)).await?
             };
             let unmade = match done {
                 Ok(answers) => return Ok(answers),
@@ -494,7 +492,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut answers = Vec::new();
         for edit in edits {
             let step = self.step(basis.namespace(), (edit, draft), &mut catalog);
-            let (answer, edited) = match step.await? {
+            let (answer, edited) = match Box::pin(step).await? {
                 Ok(done) => done,
                 Err(unmade) => return Ok(Err(unmade)),
             };
@@ -514,7 +512,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         (edit, draft): (&'q Edit, Draft<'run, Basis<'shards, S>>),
         catalog: &mut Arc<Catalog>,
     ) -> Result<Result<(Unplaced, Ran<'q, 'run, 'shards, S>), Unmade>, Unanswered> {
-        let mut edited = match edit.run(draft).await {
+        let mut edited = match Box::pin(edit.run(draft)).await {
             Ok(edited) => edited,
             Err(Broken::Unread(error)) => return Ok(Err(error.into())),
             Err(broken @ Broken::Fault(Fault::Breach(_))) => {
