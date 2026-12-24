@@ -36,10 +36,8 @@ use std::path::Path;
 
 use oleaph_cft::{Index, Members};
 use oleaph_codec::{DecodeError, Format};
-use oleaph_shard::{Applied, Shard, ShardId, ShardState};
-use oleaph_storage::{
-    Command, Decide, Decided, Decision, Outcome, Sure as _, TxnId, Version, WriteBatch,
-};
+use oleaph_shard::{Applied, Shard, ShardId, ShardState, settle};
+use oleaph_storage::{Command, Outcome, Sure as _, Version, WriteBatch};
 use oleaph_wal::sync_dir;
 
 use crate::config::Config;
@@ -273,54 +271,9 @@ impl Backup {
     /// remembers deciding, as that shard decided it, each decision at the
     /// version after the shard's last.
     fn settle(&mut self) {
-        let mut known = BTreeMap::<TxnId, Decision>::new();
-        for (id, decided) in self
-            .shards
-            .values()
-            .flat_map(|held| held.state.kv().decisions())
-        {
-            // Only a committed transaction commits anywhere, so a commit
-            // anywhere decides it.
-            match decided {
-                Decided::Committed(at) => {
-                    let _known = known.insert(id, Decision::Committed(at.moment()));
-                }
-                Decided::Aborted | _ => {
-                    let _seen: &mut Decision = known.entry(id).or_insert(Decision::Abort);
-                }
-            }
-        }
-        for Held { state, .. } in self.shards.values_mut() {
-            let settled: Vec<Decide> = state
-                .kv()
-                .pending()
-                .filter_map(|prepared| {
-                    let decision = known.get(&prepared.id())?;
-                    let primary = prepared.primary().clone();
-                    Some(Decide::new(
-                        prepared.id(),
-                        primary,
-                        prepared.deadline(),
-                        *decision,
-                    ))
-                })
-                .collect();
-            for decide in settled {
-                tell(state, decide);
-            }
-        }
+        let states = self.shards.values_mut().map(|held| &mut held.state);
+        settle(&mut states.collect::<Vec<_>>()).sure();
     }
-}
-
-/// Applies `decide` to `state`: a commit at its own moment, which the
-/// shard's clock, as old as its last command, may be far behind.
-fn tell(state: &mut ShardState, decide: Decide) {
-    let next = following(state);
-    let moment = match decide.decision() {
-        Decision::Committed(at) => at,
-        Decision::Commit(_) | Decision::Abort | _ => state.kv().now(),
-    };
-    let _applied = state.apply_noting(next, moment, Command::Decide(decide), |_| {});
 }
 
 /// The version after the last `state` holds.
@@ -387,7 +340,12 @@ mod tests {
 
     fn decide(state: &mut ShardState, id: u128, decision: Decision) {
         let decide = Decide::new(TxnId::new(id), primary(), Deadline::new(100), decision);
-        super::tell(state, decide);
+        let moment = match decision {
+            Decision::Committed(at) => at,
+            Decision::Commit(_) | Decision::Abort | _ => state.kv().now(),
+        };
+        let next = super::following(state);
+        let _applied = state.apply_noting(next, moment, Command::Decide(decide), |_| {});
     }
 
     #[test]

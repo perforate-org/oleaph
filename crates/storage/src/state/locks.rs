@@ -10,7 +10,7 @@ use oleaph_graph::{EdgeIntents, Touched};
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::hand::Passage;
 use crate::command::outcall::message::MessageId;
-use crate::command::two_phase::{Decided, PartDigest, Prepare};
+use crate::command::two_phase::{Decide, Decided, Decision, PartDigest, Prepare};
 use crate::command::two_phase::{Decisions, Record, split_off};
 use crate::command::txn::{KvOp, ReadSet, WriteBatch};
 use crate::group::Slot;
@@ -75,6 +75,12 @@ impl Held {
 
 const MOVING: u8 = 0;
 const STILL: u8 = 1;
+
+/// What aborts the handover `passage`.
+pub(super) fn withdrawal(passage: &Passage) -> Decide {
+    let (id, primary) = (passage.id(), passage.primary().clone());
+    Decide::new(id, primary, passage.deadline(), Decision::Abort)
+}
 
 impl Locks {
     /// No transaction at all.
@@ -200,6 +206,11 @@ impl Locks {
         }
         self.still = Some(passage);
         Ok(())
+    }
+
+    /// What aborts the handover whose span is held still, if one is.
+    pub(super) fn withdrawal(&self) -> Option<Decide> {
+        self.still.as_ref().map(withdrawal)
     }
 
     /// How every transaction decided here came out, in id order.

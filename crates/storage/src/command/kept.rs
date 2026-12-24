@@ -433,6 +433,20 @@ impl Procedures {
         }
     }
 
+    /// Takes over what `other`, of a shard whose keys came here at `at`,
+    /// keeps for the same apps: the bodies, the outcalls it awaits, in the
+    /// order they were asked for, the messages it took and the fuel burned.
+    /// The apps installed, and what they may do, stay as they are here.
+    pub(crate) fn join(&mut self, other: Self, at: Version) {
+        self.bodies.extend(other.bodies);
+        // No call ran at `at`, so no outcall here has one of these ids.
+        let sent = (0_u32..).zip(other.outbox.into_values());
+        self.outbox
+            .extend(sent.map(|(index, sent)| (OutcallId::new(at, index), sent)));
+        self.received.join(other.received);
+        self.usage.join(&other.usage);
+    }
+
     /// Whether an app awaits an answer, or remembers at `now` a message it
     /// took, by a handler whose first key is in `span`: nothing carries either to
     /// another shard.
