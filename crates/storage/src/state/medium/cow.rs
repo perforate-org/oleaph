@@ -256,10 +256,9 @@ impl<V: Pack> CowMap<V> {
         if added == Added::Key {
             self.len = self.len.saturating_add(1);
         }
-        if let Some((low, right)) = split {
+        if split.is_some() {
             let left = mem::replace(&mut self.root, empty());
-            let lows = std::iter::once(low.as_slice()).collect();
-            self.root = Arc::new(Node::Branch(Branch::new(lows, vec![left, right])));
+            self.root = Node::over(left, split);
         }
     }
 
@@ -311,6 +310,33 @@ impl<V: Pack> CowMap<V> {
         let (left, right) = Node::cut(mem::replace(&mut self.root, empty()), at);
         *self = Self::rooted(left);
         Self::rooted(right)
+    }
+
+    /// Moves its entries into maps of their own, parted before each of
+    /// `cuts`, which are in order: they [join](Self::join) again.
+    pub(super) fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        let after = cuts.iter().rev().map(|at| self.split_off(at));
+        let mut parts: Vec<_> = after.collect();
+        parts.push(mem::take(self));
+        parts.reverse();
+        parts
+    }
+
+    /// Takes the keys of `right`, all past its own: the nodes on either
+    /// side of where the two meet are filled up or merged, as after a
+    /// removal, and the others shared, not copied.
+    pub(super) fn join(&mut self, right: Self) {
+        if self.len == 0 {
+            *self = right;
+        } else {
+            let len = self.len.saturating_add(right.len);
+            let left = mem::replace(&mut self.root, empty());
+            let depths = (left.depth(), right.root.depth());
+            let (root, split) = Node::fuse(left, right.root, depths);
+            self.root = Node::over(root, split);
+            self.len = len;
+            self.lower();
+        }
     }
 
     /// The map whose root is `root`.
@@ -666,6 +692,91 @@ impl<V: Pack> Node<V> {
         }
     }
 
+    /// The branch over `left` and the node `split` off it, or `left` alone.
+    fn over(left: Arc<Self>, split: Option<Split<V>>) -> Arc<Self> {
+        let Some((low, right)) = split else {
+            return left;
+        };
+        let lows = std::iter::once(low.as_slice()).collect();
+        Arc::new(Self::Branch(Branch::new(lows, vec![left, right])))
+    }
+
+    /// How many branches are above each of its leaves.
+    fn depth(&self) -> usize {
+        let mut depth = 0_usize;
+        let mut node = self;
+        while let Self::Branch(branch) = node
+            && let Some(child) = branch.children.first()
+        {
+            depth = depth.saturating_add(1);
+            node = child;
+        }
+        depth
+    }
+
+    /// The node of the keys of `left` and those of `right`, which come after
+    /// them, neither empty, as deep as the deeper of the two, whose
+    /// [depths](Self::depth) are `depths`; and what was split off it if they
+    /// do not fit in one.
+    ///
+    /// The nodes where the two meet are made one, down to the leaves, so that
+    /// none stays as small as a [cut](Self::cut) left it.
+    fn fuse(
+        left: Arc<Self>,
+        right: Arc<Self>,
+        (before, after): (usize, usize),
+    ) -> (Arc<Self>, Option<Split<V>>) {
+        let Some(below) = before.max(after).checked_sub(1) else {
+            let mut node = Arc::unwrap_or_clone(left);
+            node.absorb(&[], Arc::unwrap_or_clone(right));
+            let split = match &mut node {
+                Self::Leaf(leaf) => leaf.split(),
+                Self::Branch(branch) => branch.split(),
+            };
+            return (Arc::new(node), split);
+        };
+        // The one less deep meets the other's child at its edge.
+        let mut row = if before > below {
+            Self::row(left)
+        } else {
+            Branch::lone(left)
+        };
+        let mut rest = if after > below {
+            Self::row(right)
+        } else {
+            Branch::lone(right)
+        };
+        let last = row.children.pop().unwrap_or_else(empty);
+        let first = if rest.children.is_empty() {
+            empty()
+        } else {
+            rest.children.remove(0)
+        };
+        let seam = row.children.len();
+        let depths = (before.min(below), after.min(below));
+        let (fused, beside) = Self::fuse(last, first, depths);
+        row.children.push(fused);
+        if let Some((low, node)) = beside {
+            row.lows.push(&low);
+            row.children.push(node);
+        }
+        // Each child left of `rest` has its low there.
+        row.lows.append(&rest.lows);
+        row.children.append(&mut rest.children);
+        row.reweigh();
+        row.mend(seam);
+        let split = row.split();
+        (Arc::new(Self::Branch(row)), split)
+    }
+
+    /// The children of `node`, or `node` as the only one.
+    fn row(node: Arc<Self>) -> Branch<V> {
+        match Arc::unwrap_or_clone(node) {
+            Self::Branch(branch) => branch,
+            leaf @ Self::Leaf(_) => Branch::lone(Arc::new(leaf)),
+        }
+    }
+
     /// Moves the entries of `node` to the end of `into`, in key order.
     fn drain(node: Arc<Self>, into: &mut Vec<(Vec<u8>, V)>) {
         match Arc::unwrap_or_clone(node) {
@@ -776,6 +887,16 @@ impl<V: Pack> Leaf<V> {
         }
     }
 
+    /// Splits off its right half if it has too many entries.
+    fn split(&mut self) -> Option<Split<V>> {
+        if self.len() <= MOST {
+            return None;
+        }
+        let right = self.split_off(self.len() >> 1);
+        let low = right.keys.get(0)?.to_vec();
+        Some((low, Arc::new(Node::Leaf(right))))
+    }
+
     /// Takes the entries of `more`, whose keys all come after its own.
     fn append(&mut self, more: Self) {
         self.keys.append(&more.keys);
@@ -822,20 +943,10 @@ impl<V: Pack + Default> Leaf<V> {
             was: Weight::ZERO,
             now,
         };
-        if self.len() <= MOST {
-            return Wrote {
-                added: Added::Key,
-                shift,
-                split: None,
-            };
-        }
-        // The right half.
-        let right = self.split_off(self.len() >> 1);
-        let low = right.keys.get(0).map(<[u8]>::to_vec);
         Wrote {
             added: Added::Key,
             shift,
-            split: low.map(|low| (low, Arc::new(Node::Leaf(right)))),
+            split: self.split(),
         }
     }
 }
@@ -857,6 +968,11 @@ impl<V: Pack> Branch<V> {
         };
         branch.reweigh();
         branch
+    }
+
+    /// A branch with one child.
+    fn lone(child: Arc<Node<V>>) -> Self {
+        Self::new(Packed::new(), vec![child])
     }
 
     /// The branch of `children`, after the keys `lows`, less the children

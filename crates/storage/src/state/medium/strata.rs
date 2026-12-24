@@ -10,11 +10,14 @@ use oleaph_codec::Order;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
+pub use self::any::{AnyMedium, AnyRange};
 use super::{
     Checkpoints, Footprint, History, Keeping, Keys, Medium, Memory, MemoryRange, Paged, PagedError,
     PagedRange, Record, Shift, Sure as _, Swept, Version, Versions, reaching_of_all,
 };
 use crate::span::{End, Span, Spans};
+
+mod any;
 
 /// Where a medium is to keep its keys, for [`Stratified::restrata`]: the
 /// spans whose keys go into pages, the rest into memory, and how many
