@@ -15,7 +15,7 @@ from typing import Any, cast
 
 from . import temporal
 from ._frame import BYTE, UNSIGNED, Reader, sized
-from .errors import InternalError
+from .errors import DecodeError
 from .temporal import PythonTemporal, Temporal
 
 type QueryValue = (
@@ -208,7 +208,7 @@ def decode_value(read: Reader) -> QueryValue:
     tag = read.one(BYTE)
     decode = _DECODE.get(tag)
     if decode is None:
-        raise InternalError(f"a value of a type unknown here, {tag}")
+        raise DecodeError(f"a value of a type unknown here, {tag}")
     return decode(read)
 
 

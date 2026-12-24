@@ -1,16 +1,15 @@
 /** A cluster joined, and typed reads and writes of its namespaces. */
 
-import type { IntegerLayout, RangeOptions, TypedMap } from "@oleaph/data";
+import type { IntegerLayout, QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
+import { putQuery, type Reader, readResult, Writer } from "@oleaph/data/wire";
 import { setTimeout as pause } from "node:timers/promises";
 
 import * as native from "../native/binding.cjs";
 import { Batch, type SumLimits } from "./batch.ts";
 import { Calls } from "./calls.ts";
 import { answered, OleaphError, returned } from "./error.ts";
-import { type Reader, Writer } from "./frame.ts";
+import type { Answer } from "./frame.ts";
 import { Graph } from "./graph.ts";
-import { putQuery, type QueryResult, readResult } from "./query.ts";
-import type { QueryParameter } from "./query/value.ts";
 import { encodeWindow } from "./window.ts";
 
 /** How to join a cluster. */
@@ -98,7 +97,7 @@ export class Namespace {
   }
 
   /** The frame that answers the call `begin` makes. */
-  #read(begin: (id: number) => void): Promise<Reader> {
+  #read(begin: (id: number) => void): Promise<Answer> {
     return this.#calls.read(begin);
   }
 

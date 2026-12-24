@@ -10,7 +10,10 @@ from typing import ClassVar
 
 
 class DecodeError(ValueError):
-    """Bytes that do not read as the key or the value a map says they are."""
+    """What does not read as the type it is said to be of.
+
+    The bytes of a key or a value of a map, or a value in the result of a query.
+    """
 
 
 class OleaphError(Exception):
@@ -96,7 +99,7 @@ class NodeNotFoundError(OleaphError):
 
 
 class TypeMismatchError(OleaphError):
-    """A property, the edges of a label or a query's answer hold another type."""
+    """A property or the edges of a label hold values of another type."""
 
     code = "type-mismatch"
 
