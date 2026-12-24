@@ -4,8 +4,11 @@
 /// share, moved to another shard or to one of its own, and erased, while
 /// its neighbours on the shard go on. Of it, the code has how a namespace's
 /// keys lie on the shard (`oleaph_storage::tenant`) and that only its
-/// writers write to it, and only to it (`oleaph_bft::Shared`); the rest is
-/// a design.
+/// writers write to it, and only to it (`oleaph_bft::Shared`), and how a
+/// shard runs the errands to open and to erase one (`oleaph_bft::Errand`),
+/// though nothing brings it any; the rest is a design. The code erases one
+/// in as many steps as its keys need, and no one writes to it after the
+/// first.
 ///
 /// A namespace is known by a number, which its keys start with on the shard
 /// that holds it. Its record is part of the shard's state and goes where

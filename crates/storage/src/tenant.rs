@@ -5,6 +5,7 @@
 //! number, 8 bytes, high first | 0x00          its record
 //! number, 8 bytes, high first | 0x01 | key    a key of its own
 //! number, 8 bytes, high first | 0x02          its fence
+//! 0x00                                        how many errands the shard ran
 //! ```
 //!
 //! The number is as long for every tenant, so the keys of one lie next to
@@ -28,6 +29,9 @@
 use std::fmt;
 
 use crate::{Command, End, Span, Spans};
+
+/// The key of how many errands the shard ran, before every tenant's.
+pub const ERRANDS_RAN: &[u8] = &[0x00];
 
 /// The bytes of a tenant's number, which its keys start with.
 const NUMBER: usize = 8;
@@ -183,6 +187,7 @@ mod tests {
         assert_eq!(SHOP.record(), [0, 0, 0, 0, 0, 0, 0, 7, 0], "record");
         assert_eq!(SHOP.key(b"k"), [0, 0, 0, 0, 0, 0, 0, 7, 1, b'k'], "key");
         assert_eq!(SHOP.fence(), [0, 0, 0, 0, 0, 0, 0, 7, 2], "fence");
+        assert!(super::ERRANDS_RAN < Tenant::new(0).record().as_slice());
         assert_eq!(SHOP.to_string(), "t7", "shown");
         assert_eq!(SHOP.get(), 7, "raw");
     }

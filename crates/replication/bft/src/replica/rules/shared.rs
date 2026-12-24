@@ -5,6 +5,10 @@
 //! the tenant's keys, so that it goes where they go.
 //! `specs/tenants/tenants.qnt` models them.
 
+pub use self::errand::Errand;
+
+mod errand;
+
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 

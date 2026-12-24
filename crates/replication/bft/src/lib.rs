@@ -66,8 +66,8 @@ pub use replica::{
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{Disallowed, Due, Handler, Letter, Posted, Rules, Turn};
+pub use replica::{Errand, Shared, Tenancy};
 pub use replica::{KeysIn, Slack};
-pub use replica::{Shared, Tenancy};
 pub use view::{Epoch, Pace, Rank, Time};
 
 /// What the tests share: four members with keys from their ids, in one
