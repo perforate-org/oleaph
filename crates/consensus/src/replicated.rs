@@ -187,19 +187,17 @@ pub trait Replicated: FastPath + Send + Sync {
     ) -> impl Future<Output = Result<R>> + Send;
 
     /// As the leader, has everything that commits from now on commit past
-    /// `moment`, and waits until this replica applied what may commit by
-    /// then: a [`Reading`] of a later [`Replicated::read`] then tells as of
-    /// it, once told so ([`Reading::pledged`]). It returns the moment it did
-    /// so for, which is an earlier one when it cannot: the clock's start for
-    /// a replica that never does.
+    /// `moment`, or as a member of a committee waits until it does, and
+    /// until this replica applied what may commit by then: a [`Reading`] of
+    /// a later [`Replicated::read`] then tells as of it, once told so
+    /// ([`Reading::pledged`]). It returns the moment it did so for, which is
+    /// an earlier one when it cannot.
     ///
     /// # Errors
     ///
     /// [`Error::NotLeader`](crate::Error::NotLeader) when this replica
     /// does not lead.
-    fn pledge(&self, _moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send {
-        async { Ok(Deadline::new(0)) }
-    }
+    fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send;
 
     /// Replicates `command` and applies it, and returns what applying it
     /// did. An abort is an [`Outcome::Aborted`], not an error: the
@@ -312,7 +310,7 @@ mod tests {
     use futures_util::FutureExt as _;
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_shard::{Reading, Shard, ShardState};
-    use oleaph_storage::{Command, KeyValue, Memory, Outcome, Version, WriteBatch};
+    use oleaph_storage::{Command, Deadline, KeyValue, Memory, Outcome, Version, WriteBatch};
 
     use super::{Duty, Members, Reads, Replicated, Route, Transaction};
     use crate::error::{Error, Result};
@@ -387,6 +385,10 @@ mod tests {
             Ok(Empty)
         }
 
+        async fn pledge(&self, moment: Deadline) -> Result<Deadline> {
+            Ok(moment.before())
+        }
+
         async fn propose(&self, _command: Command) -> Result<Outcome> {
             Ok(Outcome::Committed(Version::new(9)))
         }
@@ -438,6 +440,8 @@ mod tests {
             .now_or_never()
             .unwrap();
         assert_eq!(read.unwrap(), Version::ZERO, "read");
+        let pledged = shared.pledge(Deadline::new(4)).now_or_never().unwrap();
+        assert_eq!(pledged.unwrap(), Deadline::new(4).before(), "pledge");
         let proposed = shared
             .propose(Command::Kv(WriteBatch::new().put("k", "v")))
             .now_or_never()

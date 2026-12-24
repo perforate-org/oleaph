@@ -29,6 +29,9 @@
 ///   at, and has every command after apply past that. What it remembers is
 ///   lost with it, so the next leader takes the ceiling for it. Only one
 ///   leader answers at a time, by its lease (`specs/raft`).
+/// - A Byzantine fault tolerant shard has no such leader: its members wait
+///   for the shard's clock, which the time of each height they decide moves
+///   on (`tick`), and make heights for it while a reader waits.
 ///
 /// - A cluster restored to a moment holds, of each shard, what it applied
 ///   until its clock went past that moment, with the parts it held prepared
