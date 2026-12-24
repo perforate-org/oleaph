@@ -1395,14 +1395,11 @@ fn follow(console: &mut Console, dir: &Path) {
     amend(console, dir, 0, &peer);
     amend(console, dir, 1, "follow 90");
     // The node offers the listing on its own, now and then.
-    let followed = "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at ";
-    let terms = awaited(console, "follow", ("terms", 2), |terms| {
-        terms.starts_with(followed)
-    });
-    assert!(
-        terms.starts_with(followed) && terms.ends_with("\ns90 terms 0: proven"),
-        "whom the registry lists: {terms}"
-    );
+    // The version counts the key the node pledged, once, by itself.
+    let followed =
+        "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at 7\ns90 terms 0: proven";
+    let terms = awaited(console, "follow", ("terms", 2), |terms| terms == followed);
+    assert_eq!(terms, followed, "whom the registry lists");
     assert_eq!(
         console.ask("list 40", 1),
         "error: no member of s90 proves a version later than s40 follows",
@@ -1421,6 +1418,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
         .local_addr()
         .unwrap()
         .to_string();
+    let vote = vote_key_of(dir.path(), 40);
     let member = alone(dir.path(), 40, &listen);
     let seat = alone(dir.path(), 90, &listen);
     let (registry, ledger) = (dir.path().join("registry"), dir.path().join("ledger"));
@@ -1451,6 +1449,15 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
          0 signatures where 1 are needed",
         "unsigned"
     );
+    let other = charter.replace(&vote, &enrolment_key_of(dir.path()));
+    std::fs::write(file, other).unwrap();
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: the first committee of s40 is another, or its members vote with other keys",
+        "not the charter it runs by"
+    );
+    let _vouch = console.read(1);
+    std::fs::write(file, &charter).unwrap();
     let vouched = console.ask(&format!("vouch {file}"), 2);
     let lines: Vec<&str> = vouched.lines().collect();
     assert!(

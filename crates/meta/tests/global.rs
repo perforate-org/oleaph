@@ -1132,17 +1132,7 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         meta.applied(2)
     );
     let kv = meta.ledger.kv();
-    let entries = Standby::spans()
-        .iter()
-        .flat_map(|span| {
-            kv.iter()
-                .map(Result::unwrap)
-                .filter(|(key, _)| span.contains(key))
-                .map(|(key, value)| (key.to_vec(), value.to_vec()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let standby = Standby::new(entries);
+    let standby = proved(&meta, &Standby::spans());
     let kept_here = Standby::kept(kv).unwrap();
     assert!(kept_here.records(ShardId::new(7)).unwrap(), "chartered");
     assert!(
@@ -1341,6 +1331,16 @@ fn a_member_of_a_charter_says_itself_which_key_it_votes_with() {
     );
 }
 
+/// What a node reads of the registry's keys in `spans`, each proved.
+fn proved(meta: &Meta, spans: &[Span]) -> Standby {
+    let held = meta.ledger.kv().iter().map(Result::unwrap);
+    let read = held.filter(|(key, _)| spans.iter().any(|span| span.contains(key)));
+    Standby::new(
+        read.map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .collect(),
+    )
+}
+
 /// Whom the registry seats next under which key, if node `node` pledged
 /// one.
 fn pledged(meta: &Meta, node: u64) -> Option<VerifyingKey> {
@@ -1377,6 +1377,16 @@ fn a_node_pledges_each_key_once_and_a_seat_redeems_it() {
     ] {
         assert_eq!(meta.make(&mutation), refused(&refusal), "{refusal}");
     }
+    let awaits = |meta: &Meta, node: u64, by: u64, enrolment: u64| {
+        let pledge = Pledge::new(NodeId::new(node), key(by).verifying_key());
+        let standby = proved(meta, &Standby::pledging(&pledge));
+        let enrolment = key(enrolment).verifying_key();
+        standby.awaits(&pledge, &enrolment).unwrap()
+    };
+    assert!(!awaits(&meta, 21, 21, 21), "pledged already");
+    assert!(awaits(&meta, 21, 91, 21), "another key");
+    assert!(!awaits(&meta, 21, 91, 91), "enrolled under another");
+    assert!(!awaits(&meta, 41, 41, 41), "not recorded");
     // Node 22 pledges another before the registry learns that a committee
     // took the first.
     assert_eq!(

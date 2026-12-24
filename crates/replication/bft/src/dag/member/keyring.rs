@@ -456,6 +456,11 @@ mod tests {
         assert!(!holds(&path, 1) && holds(&path, 2), "the first is gone");
         assert_eq!(enter(&mut ring, 0, &first), None, "no way back");
         assert_eq!(enter(&mut ring, 0, &second), None, "nor with the next");
+        let fits =
+            |epoch, key: &SigningKey| ring.fits(Epoch::new(epoch), &key.verifying_key()).unwrap();
+        assert!(fits(0, &first), "past it");
+        assert!(fits(1, &second), "there");
+        assert!(!fits(1, &first), "under a key that is gone");
         drop(ring);
         assert_eq!(enter(&mut open(&path, 9), 1, &second), Some(second), "kept");
         #[cfg(unix)]
@@ -505,6 +510,10 @@ mod tests {
             spare.clone(),
         ];
         let mut born = open(&child, 9).sparing(spares);
+        let fits = |ring: &Keyring, epoch, key: &SigningKey| {
+            ring.fits(Epoch::new(epoch), &key.verifying_key()).unwrap()
+        };
+        assert!(fits(&born, 0, &heir), "it would take it over");
         assert_eq!(enter(&mut born, 0, &heir), Some(heir.clone()), "taken over");
         assert!(holds(&child, 1) && !holds(&spare, 1), "moved");
         assert!(!missing.exists(), "none made");

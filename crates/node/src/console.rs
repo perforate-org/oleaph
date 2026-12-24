@@ -1795,6 +1795,11 @@ mod tests {
             ("promote 4", Some(Command::Promote(NodeId::new(4)))),
             ("remove 2", Some(Command::Remove(NodeId::new(2)))),
             ("committees", Some(Command::Committees)),
+            (
+                "renew 40",
+                Some(Command::Renew(oleaph_shard::ShardId::new(40))),
+            ),
+            ("renew", None),
             ("endorse p", Some(Command::Endorse("p".into()))),
             ("change p", Some(Command::Change("p".into()))),
             ("endorse", None),
