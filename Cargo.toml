@@ -36,6 +36,7 @@ oleaph-crypto = { path = "crates/crypto" }
 oleaph-wal = { path = "crates/disk/wal" }
 oleaph-codec = { path = "crates/codec" }
 oleaph-metrics = { path = "crates/metrics" }
+oleaph-seal = { path = "crates/disk/seal" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
 oleaph-consensus = { path = "crates/consensus" }
@@ -118,6 +119,9 @@ slh-dsa = "0.2.0"
 pkcs8 = "0.11"
 # The system's randomness.
 getrandom = "0.4.3"
+# X-Wing, X25519 and ML-KEM-768 together: what `oleaph-seal` seals copies of
+# an archive's keys with. `hazmat` lets it bring its own randomness.
+x-wing = { version = "0.1.1", features = ["hazmat", "zeroize"] }
 # Zeroes secrets on drop.
 zeroize = "1.8"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
