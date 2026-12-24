@@ -241,7 +241,7 @@ impl Backup {
         for (id, held) in &self.shards {
             let framed = FORMAT.write(Vec::new(), |out| {
                 out.write_all(&held.applied.to_le_bytes())?;
-                put_state(out, &cut(&held.state)?)
+                put_state(out, cut(&held.state)).map(drop)
             })?;
             let mut file = fs::File::create(temp.path().join(id.get().to_string()))?;
             file.write_all(&framed)?;

@@ -27,8 +27,9 @@ use crate::error::{Error, Result, SnapshotDamage};
 use crate::keys::{empty, keys_at, paged_at, restrata, sow_pages};
 use crate::layout::Home;
 use crate::snapshot::codec::Meta;
+use crate::snapshot::codec::cut;
 use crate::snapshot::staging::Staging;
-use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
+use crate::snapshot::{Drafted, Pieces, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
 use self::feed::Feed;
@@ -213,16 +214,16 @@ struct Stored {
 }
 
 impl Stored {
-    /// Stores `bytes`, the image that holds the log up to `at`, in place
+    /// Stores `drafted`, the image that holds the log up to `at`, in place
     /// of the one it stores, unless that one is newer: an image taken
     /// outside the state's lock may come after a leader's.
-    fn store(&mut self, bytes: &SnapshotBytes, at: Index) -> Result<Imaged<()>> {
+    fn store(&mut self, drafted: Drafted, at: Index) -> io::Result<Imaged<Pieces>> {
         if self.at > at {
             return Ok(Imaged::Overtaken);
         }
-        self.dir.store(bytes)?;
+        let pieces = self.dir.put(drafted)?;
         self.at = at;
-        Ok(Imaged::At(at, ()))
+        Ok(Imaged::At(at, pieces))
     }
 
     /// Removes the stored image: the pages' checkpoint that holds the log
@@ -363,6 +364,25 @@ impl ShardMachine {
     /// it applies an entry.
     pub(crate) fn founding(&self) -> Option<Base> {
         self.0.read().held.founding.clone()
+    }
+
+    /// Stores the image of the state in `chunks`, which `held` is kept
+    /// with, a chunk at a time. Its chunks are read from its file from then
+    /// on, so none stays in memory.
+    fn store_image<C: AsRef<[u8]>>(
+        &self,
+        held: &Held,
+        chunks: impl IntoIterator<Item = io::Result<C>>,
+    ) -> io::Result<Imaged<ShardImage>> {
+        // The log this image stands in for sows the seeds of its splits
+        // again when it applies again: they must be in place first.
+        self.nursery().sown_through(held.applied)?;
+        let snapshots = Arc::clone(&self.0.read().snapshots);
+        let dir = snapshots.lock().dir.clone();
+        let drafted = dir.draft(held, chunks)?;
+        let stored = snapshots.lock().store(drafted, held.applied)?;
+        let (_, meta) = meta_of(held);
+        Ok(stored.map(|pieces| ShardImage { meta, pieces }))
     }
 }
 
@@ -653,13 +673,11 @@ impl Machine for ShardMachine {
                     .map_err(io::Error::other)?;
                 inner.held = held.clone();
                 inner.install(assembled).map_err(Error::into_io)?;
-                let bytes = SnapshotBytes::of_chunks(&held, &chunks)?;
-                let _stored = inner
-                    .snapshots
-                    .lock()
-                    .store(&bytes, at)
-                    .map_err(Error::into_io)?;
-                Ok(())
+                let mut stored = inner.snapshots.lock();
+                let drafted = stored.dir.draft(&held, chunks.iter().map(Ok))?;
+                let imaged = stored.store(drafted, at);
+                drop(stored);
+                imaged.map(drop)
             }
             Taking::Pages(staging) => {
                 let staged = staging.finish().map_err(Error::into_io)?;
@@ -690,12 +708,6 @@ struct Frozen {
     held: Held,
 }
 
-impl AsMut<ShardStateOn<AnyMedium>> for Frozen {
-    fn as_mut(&mut self) -> &mut ShardStateOn<AnyMedium> {
-        &mut self.state
-    }
-}
-
 /// What `held` says, before the chunks: an image's meta.
 fn meta_of(held: &Held) -> (Held, Vec<u8>) {
     let mut prefix = Vec::new();
@@ -708,45 +720,29 @@ impl Imaging for ShardImaging {
 
     fn take(self) -> io::Result<Imaged<ShardImage>> {
         let Self { machine, shared } = self;
-        let snapshots = Arc::clone(&machine.0.read().snapshots);
-        let cut = shared.map_or_else(
-            // A split while it cuts starts it again, after the split.
-            || ShardStateOn::cut(|| machine.0.write(), |inner: &Inner| meta_of(&inner.held)),
-            |frozen| {
-                let frozen = Mutex::new(frozen);
-                ShardStateOn::cut(|| frozen.lock(), |frozen: &Frozen| meta_of(&frozen.held))
-            },
-        );
-        let (held, taken) = cut.map_err(|error| Error::from(error).into_io())?;
-        // The log this image stands in for sows the seeds of its splits
-        // again when it applies again: they must be in place first.
-        let nursery = machine.nursery();
-        nursery.sown_through(held.applied)?;
-        let mut meta = Vec::new();
-        held.put(&mut meta);
-        let pieces = match taken {
-            Taken::Chunks(chunks) => {
-                let bytes = SnapshotBytes::of_chunks(&held, &chunks)?;
-                let stored = snapshots
-                    .lock()
-                    .store(&bytes, held.applied)
-                    .map_err(Error::into_io)?;
-                if stored == Imaged::Overtaken {
-                    return Ok(Imaged::Overtaken);
-                }
-                Pieces::encoded::<Held>(&bytes, &mut |_| ())?.1
-            }
+        if let Some(Frozen { state, held }) = shared {
+            return machine.store_image(&held, cut(&state));
+        }
+        // A split while it cuts starts it again, after the split.
+        let (held, taken) =
+            ShardStateOn::cut(|| machine.0.write(), |inner: &Inner| meta_of(&inner.held))
+                .map_err(|error| Error::from(error).into_io())?;
+        match taken {
+            Taken::Chunks(chunks) => machine.store_image(&held, chunks.into_iter().map(Ok)),
             Taken::Checkpoint(checkpoint) => {
+                machine.nursery().sown_through(held.applied)?;
                 // The pages hold it durably: a stored image is older.
+                let snapshots = Arc::clone(&machine.0.read().snapshots);
                 snapshots
                     .lock()
                     .remove(held.applied)
                     .map_err(Error::into_io)?;
-                Pieces::checkpoint(&checkpoint, &mut |_| ())?
+                let pieces = Pieces::checkpoint(&checkpoint, &mut |_| ())?;
+                let (_, meta) = meta_of(&held);
+                Ok(Imaged::At(held.applied, ShardImage { meta, pieces }))
             }
-            other => return Err(io::Error::other(format!("{other:?}"))),
-        };
-        Ok(Imaged::At(held.applied, ShardImage { meta, pieces }))
+            other => Err(io::Error::other(format!("{other:?}"))),
+        }
     }
 }
 

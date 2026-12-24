@@ -163,7 +163,9 @@ mod tests {
             batch.put(key.to_be_bytes(), [3; 1024])
         });
         let _put = state.apply(Version::new(1), Command::Kv(batch));
-        let chunks = crate::snapshot::codec::cut(&state).unwrap();
+        let chunks = crate::snapshot::codec::cut(&state)
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
         assert!(chunks.len() > 2, "several chunks");
         let mut staging = Staging::open(dir.clone(), Held::default()).unwrap();
         for chunk in &chunks {
