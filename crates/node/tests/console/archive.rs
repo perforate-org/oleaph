@@ -248,6 +248,123 @@ fn a_bft_namespace_starts_again_as_a_new_one_as_of_a_moment() {
     assert!(third.quit().is_empty(), "nothing more");
 }
 
+/// The members of a committee of four: each keeps its keys in a directory
+/// of its own, and its charter there too.
+struct Four {
+    homes: [tempfile::TempDir; 4],
+    listens: [String; 4],
+}
+
+impl Four {
+    fn new() -> Self {
+        let homes = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+        // Held until all are picked, so that no two are the same.
+        let sockets: [_; 4] =
+            std::array::from_fn(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+        let listens = sockets.map(|socket| socket.local_addr().unwrap().to_string());
+        Self { homes, listens }
+    }
+
+    /// The path of `name` in the directory of each.
+    fn each(&self, name: &str) -> [String; 4] {
+        let path = |home: &tempfile::TempDir| home.path().join(name).to_str().unwrap().to_owned();
+        self.homes.each_ref().map(path)
+    }
+
+    fn seats(&self) -> impl Iterator<Item = (usize, &Path, &String)> {
+        let seats = self.homes.iter().zip(&self.listens);
+        (1..)
+            .zip(seats)
+            .map(|(id, (home, listen))| (id, home.path(), listen))
+    }
+
+    /// Starts them all by the charter that begins with `lines`, each told
+    /// what `more` says for it, and trusting the client of `client_key`.
+    fn start(&self, lines: &str, client_key: &str, more: [Vec<&str>; 4]) -> Vec<Console> {
+        let members = self.seats().map(|(id, home, listen)| {
+            let (transport, consensus) = (key_of(home), consensus_key_of(home));
+            format!("member {id} {listen} {transport} {consensus} operator-{id}\n")
+        });
+        let charter = format!("{lines}{}", members.collect::<String>());
+        let paths = self.each("charter");
+        let seats = self.seats().zip(&paths).zip(more);
+        seats
+            .map(|(((id, home, listen), path), told)| {
+                std::fs::write(path, &charter).unwrap();
+                let id = id.to_string();
+                let run = ["--id", &id, "--listen", listen, "--client", client_key];
+                let run = [&run[..], &["--bft", path, "--found"], &told].concat();
+                Console::start(&run, home)
+            })
+            .collect()
+    }
+
+    /// What a client with the keys in `keys` gets for `args` on the
+    /// namespace `name`.
+    fn ask(&self, keys: &Path, name: &str, args: &[&str]) -> String {
+        let [charter, ..] = self.each("charter");
+        let peers = self
+            .seats()
+            .map(|(id, home, listen)| format!("{id}={listen},{}", key_of(home)));
+        let peers: Vec<_> = peers.collect();
+        let peers = peers.iter().flat_map(|peer| ["--peer", peer.as_str()]);
+        let joins = ["--dir", keys.to_str().unwrap(), "--charter", &charter];
+        let joins = joins.into_iter().chain(peers);
+        let args = ["--namespace", name]
+            .into_iter()
+            .chain(args.iter().copied());
+        let (done, shown) = client(&joins.chain(args).collect::<Vec<_>>());
+        assert!(done, "{shown}");
+        shown.lines().next().unwrap_or_default().to_owned()
+    }
+}
+
+/// Each operator goes by the record of their own member alone, and they come
+/// to the same state.
+#[test]
+fn every_member_of_a_committee_goes_back_to_the_same_state() {
+    let (old, new, keys) = (Four::new(), Four::new(), tempfile::tempdir().unwrap());
+    let client_key = key_of(keys.path());
+    let archives = old.each("archive");
+    let recording = archives
+        .each_ref()
+        .map(|archive| vec!["--archive", archive.as_str()]);
+    let lines = "shard 40\nnamespace 7 ledger\n";
+    let mut first = old.start(lines, &client_key, recording);
+    let on = |args: &[&str]| old.ask(keys.path(), "ledger", args);
+    drop(on(&["put", "apple", "red"]));
+    let before = past(&mut first[0], &archives[0], "");
+    let then = past(&mut first[0], &archives[0], &before);
+    drop(on(&["put", "apple", "brown"]));
+    // At once: a round comes as often as it does, whoever waits for it.
+    std::thread::scope(|all| {
+        for (console, archive) in first.iter_mut().zip(&archives) {
+            let _told = all.spawn(|| past(console, archive, &then));
+        }
+    });
+    for console in first {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+
+    let charters = old.each("charter");
+    let own = archives.iter().zip(&charters).zip(&new.homes);
+    let restored =
+        own.map(|((archive, charter), home)| rewound(archive, charter, &then, home.path()));
+    let restored: Vec<_> = restored.collect();
+    // Each names the folder of its own operator before the state's hash.
+    let is_same = |one: &String| one.lines().last() == restored[0].lines().last();
+    assert!(restored.iter().all(is_same), "{restored:?}");
+    let again = format!("shard 41\nnamespace 8 again\n{}", restored[0]);
+    let second = new.start(&again, &client_key, [const { Vec::new() }; 4]);
+    let anew = |args: &[&str]| new.ask(keys.path(), "again", args);
+    assert_eq!(anew(&["get", "apple"]), "apple = red", "then");
+    drop(anew(&["put", "apple", "yellow"]));
+    assert_eq!(anew(&["get", "apple"]), "apple = yellow", "it goes on");
+    for console in second {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+}
+
 /// Each of the shards that splits made is recorded too, and believed on what
 /// the one it split from says of its committee.
 #[test]
