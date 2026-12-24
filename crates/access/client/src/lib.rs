@@ -21,8 +21,6 @@
 //!   runs the same code on its replicas.
 
 mod across;
-#[cfg(feature = "bft")]
-mod agree;
 mod client;
 mod direct;
 mod flush;
@@ -57,6 +55,7 @@ pub use remote::{
     Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept,
     UnknownQuality, Walk, Walked, answer,
 };
+pub use shards::untold::{Task, Untold};
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Signer, answer_bft, patience};

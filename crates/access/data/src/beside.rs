@@ -217,7 +217,7 @@ impl<V: Value> Beside<V> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Beside, edge_index_partition, edge_index_prefix, edge_record_key};
+    use super::{Beside, edge_index_partition, edge_index_prefix, edge_record_key, index_mark_key};
     use crate::error::Malformed;
     use crate::node::NodeId;
     use crate::record::Record;
@@ -282,6 +282,12 @@ mod tests {
         );
         assert!(of_node.starts_with(&edge_index_partition(0x0102, 0x0405)));
         assert!(!of_node.starts_with(&edge_index_partition(0x0102, 0x0406)));
+    }
+
+    #[test]
+    fn what_a_partition_says_of_its_indexes_lies_in_it() {
+        let key = index_mark_key(0x0102);
+        assert_eq!(key, *b"\xFF\x01\x02\x00\x00I");
     }
 
     #[test]

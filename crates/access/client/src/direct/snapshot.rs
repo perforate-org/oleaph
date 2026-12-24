@@ -468,11 +468,14 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         });
         let held = held.collect::<Result<_, _>>()?;
         sweeping.note(swept.into_iter()).ok_or_else(unfit)?;
-        while !sweeping.is_done() {
-            let more = self.look(sweeping.looks()).await?;
+        loop {
+            let more = sweeping.looks();
+            if more.is_empty() {
+                return Ok(sweeping.finish(held));
+            }
+            let more = self.look(more).await?;
             sweeping.note(more.into_iter()).ok_or_else(unfit)?;
         }
-        Ok(sweeping.finish(held))
     }
 
     /// What each of `looks` finds, in their order.

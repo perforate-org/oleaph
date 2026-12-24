@@ -141,13 +141,9 @@ impl Sweeping {
         }
     }
 
-    /// Whether all is read.
-    pub(super) const fn is_done(&self) -> bool {
-        self.unread.is_empty()
-    }
-
     /// What reads the next part of each that is not read, all of which one
     /// shard may be asked for: each reads its share of what one answers with.
+    /// Nothing, once all is read.
     pub(super) fn looks(&self) -> Vec<Look> {
         let beside = u64::try_from(self.unread.len()).unwrap_or(u64::MAX);
         let bytes = MOST_SWEPT.checked_div(beside).unwrap_or(MOST_SWEPT).max(1);

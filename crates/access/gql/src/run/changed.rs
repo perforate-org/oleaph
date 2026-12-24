@@ -75,14 +75,11 @@ impl Changes {
     }
 
     /// As [`Self::filling`], of edges.
-    pub(super) fn entering(
-        indexes: &Indexes,
-        entered: Vec<(Numbered, Place)>,
-    ) -> Result<Self, Fault> {
+    pub(super) fn entering(mark: Mark, entered: Vec<(Numbered, Place)>) -> Result<Self, Fault> {
         one_each(entered.iter().map(|(_, place)| place))?;
         Ok(Self {
             entered,
-            ..Self::marking(indexes.mark(), [])
+            ..Self::marking(mark, [])
         })
     }
 
@@ -97,14 +94,14 @@ impl Changes {
         }
     }
 
-    /// Those that give each of `gained` the entry that belongs there, by
-    /// `indexes`.
+    /// Those that give each of `gained` the entry that belongs there, by the
+    /// indexes that `mark` stands for.
     ///
     /// # Errors
     ///
     /// [`Fault::Taken`] when two have a value that only one may.
     pub(super) fn filling(
-        indexes: &Indexes,
+        mark: Mark,
         gained: impl IntoIterator<Item = (GlobalVertexId, Place)>,
     ) -> Result<Self, Fault> {
         let moved = gained.into_iter().map(|(vertex, place)| {
@@ -119,7 +116,7 @@ impl Changes {
         let partitions: BTreeSet<_> = moved.iter().map(|moved| moved.vertex.vgp()).collect();
         Ok(Self {
             moved,
-            ..Self::marking(indexes.mark(), partitions)
+            ..Self::marking(mark, partitions)
         })
     }
 }
@@ -646,19 +643,20 @@ mod tests {
         let place = |value| {
             let value = Value::Int64(value).to_binary_bytes().unwrap();
             let record = Record::of([(property, value)]).unwrap();
-            indexes
-                .place(id, Seen::Node(&[label], &record))
+            let building = indexes.building(id).unwrap().unwrap();
+            building
+                .place(Seen::Node(&[label], &record))
                 .unwrap()
                 .unwrap()
         };
         let [one, other] = vertices;
-        let filling = Changes::filling(&indexes, [(one, place(1)), (other, place(2))]);
+        let filling = Changes::filling(indexes.mark(), [(one, place(1)), (other, place(2))]);
         let filling = filling.unwrap();
         let moved = filling.moved.iter().map(|moved| moved.vertex);
         assert_eq!(moved.collect::<Vec<_>>(), vertices);
         assert_eq!(filling.mark, indexes.mark());
         assert_eq!(filling.marked, partitions);
-        let twice = Changes::filling(&indexes, [(one, place(1)), (other, place(1))]);
+        let twice = Changes::filling(indexes.mark(), [(one, place(1)), (other, place(1))]);
         assert_eq!(twice, Err(Fault::Taken));
     }
 }

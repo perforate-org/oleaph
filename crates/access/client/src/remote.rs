@@ -61,10 +61,10 @@ mod as_of;
 mod chunk;
 #[cfg(feature = "json")]
 pub mod json;
+mod locked;
 mod moving;
 mod places;
 mod procedure;
-mod route;
 mod search;
 mod swept;
 
@@ -82,8 +82,7 @@ pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
     Sorted, Standing,
 };
-pub use self::procedure::{MOST_PROCEDURES, Procedure};
-pub use self::route::{Asking, Chosen, Routed};
+pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
@@ -132,6 +131,7 @@ const READINESS: u8 = 36;
 const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
+pub(in crate::remote) const LOCKED: u8 = 40;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -175,6 +175,7 @@ const SLICE: u8 = 40;
 const RAN: u8 = 41;
 const BESIDE: u8 = 42;
 const FATED: u8 = 43;
+pub(in crate::remote) const LOCKS: u8 = 44;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -307,6 +308,10 @@ pub enum Call {
     /// leader answers it; one of a committee proves as much
     /// ([`Call::Txn`]).
     Fate(Lock),
+    /// The keys in these spans that transactions across shards prepared
+    /// here are to change: a [`Reply::Locked`]. Any replica answers it, and
+    /// proves nothing.
+    Locked(Vec<Span>),
     /// What [`Call::Latest`] reads of `keys`, once one of them holds a
     /// value, or once `within` passed: a [`Reply::Values`]. The leader
     /// keeps the caller waiting outside the shard's history, so a new
@@ -555,6 +560,8 @@ pub enum Reply {
     Beside(Box<Self>, Vec<Lock>),
     /// The answer to [`Call::Fate`].
     Fate(Fate),
+    /// The answer to [`Call::Locked`]: each key, with the lock on it.
+    Locked(Vec<(Vec<u8>, Lock)>),
     /// The answer to [`Call::Moving`].
     Moved(Box<Moved>),
     /// What [`Call::Propose`] did, an abort among them.
@@ -747,6 +754,7 @@ impl Call {
             | Self::AsOf(_)
             | Self::Moving(_)
             | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Begin
             | Self::Propose(_)
             | Self::Submit(_)
@@ -817,6 +825,7 @@ impl Call {
             Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
             Self::Fate(lock) => put_lock(out, lock)?,
+            Self::Locked(spans) => locked::put_spans(out, spans)?,
             Self::Search(search) => search.encode(out)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
@@ -908,6 +917,7 @@ impl Call {
             | Self::AsOf(_)
             | Self::Moving(_)
             | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Await { .. }
             | Self::Propose(_)
             | Self::Submit(_)
@@ -954,8 +964,9 @@ impl Call {
             AS_OF => Ok(Self::AsOf(AsOf::decode(reader)?)),
             MOVING => Ok(Self::Moving(Moving::decode(reader)?)),
             FATE => Ok(Self::Fate(Lock::decode(reader)?)),
+            LOCKED => Ok(Self::Locked(locked::read_spans(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
-            ROUTE => Ok(Self::Route(route::read_route(reader)?)),
+            ROUTE => Ok(Self::Route(procedure::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
@@ -1052,6 +1063,7 @@ impl Reply {
             | Self::Moved(_)
             | Self::Beside(..)
             | Self::Fate(_)
+            | Self::Locked(_)
             | Self::Unsettled(_)
             | Self::Parcel(_)
             | Self::Digests(_)
@@ -1154,6 +1166,7 @@ impl Reply {
             Self::Moved(moved) => moved.encode(&mut out)?,
             Self::Beside(found, locks) => put_beside(&mut out, found, locks)?,
             Self::Fate(fate) => put_fate(&mut out, *fate),
+            Self::Locked(keys) => locked::put_locked(&mut out, keys)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
             Self::Discarded(leader) => put_node(&mut out, DISCARDED, *leader),
@@ -1238,6 +1251,7 @@ impl Reply {
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
             BESIDE => read_beside(&mut reader)?,
             FATED => Self::Fate(Fate::decode(&mut reader)?),
+            LOCKS => Self::Locked(locked::read_locked(&mut reader)?),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
             DISCARDED => Self::Discarded(read_node(&mut reader)?),

@@ -163,3 +163,60 @@ fn led(mut hop: Hop, to: Option<(Slot, Expr)>) -> impl Iterator<Item = Step> {
     }
     known.into_iter().chain([Step::Hop(hop)])
 }
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use leaph_gql::ast::CmpOp;
+    use oleaph_data::PropertyId;
+
+    use super::seek;
+    use crate::catalog::index::{Phase, Sharing};
+    use crate::catalog::{Catalog, Named};
+    use crate::plan::access::labeled;
+    use crate::plan::expr::{Expr, Function, Property};
+    use crate::plan::{Listed, Slot, Step};
+
+    #[test]
+    fn the_label_that_an_index_is_of_is_not_asked_for_again() {
+        let [person, admin] = ["Person", "Admin"].map(|name| name.parse().unwrap());
+        let names = [&person, &admin].map(|name| Named::NodeLabel(Clone::clone(name)));
+        let known = Catalog::default().learn(&names).unwrap();
+        let [person, admin] = [person, admin].map(|name| known.node_label(&name).unwrap());
+        let age = PropertyId::new(1);
+        let index = "i".parse().unwrap();
+        let made = known.index(&index, (person, age), Sharing::Many);
+        let (building, id) = made.unwrap();
+        let catalog = building.advance(id, Phase::Ready).unwrap();
+        let slot = Slot::FIRST;
+        let property = Property {
+            name: "age".into(),
+            number: Some(age),
+        };
+        let has = Expr::Property(Box::new(Expr::Bound(slot)), property);
+        let five = Expr::Constant(Value::Int64(5));
+        let is_five = Expr::Apply(Function::Compare(CmpOp::Eq), vec![has, five]);
+        let steps = |listed, more: Vec<Step>| {
+            let scan = [Step::Scan(slot, Listed::With(listed))];
+            let steps = scan.into_iter().chain(more);
+            let steps = steps.chain([Step::Filter(vec![is_five.clone()])]);
+            seek(steps.collect(), &catalog)
+        };
+        let own = steps(person, Vec::new());
+        assert!(matches!(
+            own.as_slice(),
+            [Step::Lookup(..), Step::Filter(_)]
+        ));
+        // That of another label is.
+        let other = steps(admin, vec![labeled(slot, person)]);
+        assert!(matches!(
+            other.as_slice(),
+            [
+                Step::Lookup(..),
+                Step::Filter(_),
+                Step::Filter(_),
+                Step::Filter(_)
+            ]
+        ));
+    }
+}

@@ -27,8 +27,12 @@ mod row;
 mod run;
 mod spread;
 
-pub use catalog::index::entry::{Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep};
-pub use catalog::index::{Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
+pub use catalog::index::entry::{
+    Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep, all as entries,
+};
+pub use catalog::index::{
+    Building, Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed,
+};
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::{Catalog, Named, Unnamed};
