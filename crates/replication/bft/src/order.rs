@@ -486,6 +486,11 @@ impl SignedIngress {
         encoded(&self.chain)
     }
 
+    /// When it expires.
+    const fn expiry(&self) -> Time {
+        self.ingress.expiry()
+    }
+
     /// The ingress, whether or not it is signed.
     #[must_use]
     pub const fn ingress(&self) -> &Ingress {
@@ -647,6 +652,11 @@ impl SignedBatch {
     /// The chain of keys it came with, as it encodes.
     pub(crate) fn chain(&self) -> Vec<u8> {
         encoded(&self.chain)
+    }
+
+    /// When the last of its ingresses expires.
+    fn expiry(&self) -> Option<Time> {
+        self.ingresses.iter().map(Ingress::expiry).max()
     }
 
     /// The ingresses, whether or not they are signed.

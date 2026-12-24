@@ -3,10 +3,10 @@
 //!
 //! The header of each block says which ledger its author has applied:
 //! the last, and the one all pin alike, the first of each
-//! [`Attesting::WINDOW`] of the ledger's time. Every honest member that
-//! reached a height holds the same state there, so the headers of more
-//! than `f` members that say the same are a [`Certificate`]: one of
-//! them at least is honest, and the shard's state at that height has
+//! [window](crate::Attesting::WINDOW) of the ledger's time. Every honest
+//! member that reached a height holds the same state there, so the headers
+//! of more than `f` members that say the same are a [`Certificate`]: one
+//! of them at least is honest, and the shard's state at that height has
 //! that root (see [`Proof`](crate::Proof)). The certificate is as fresh
 //! as the oldest header in it, since that one may be the honest one's.
 //!
@@ -15,7 +15,6 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
@@ -59,12 +58,6 @@ impl Certificate {
     #[must_use]
     pub const fn applied(&self) -> Applied {
         self.applied
-    }
-
-    /// How many members' word it holds.
-    #[must_use]
-    pub fn weight(&self) -> usize {
-        self.vouched.len()
     }
 
     /// How fresh it is: the time of its oldest block.
@@ -143,75 +136,12 @@ impl Certificate {
 /// `applied`, as its latest or as the one all members say: no header says
 /// its author applied none.
 fn attests(header: &BlockHeader, applied: Applied) -> bool {
-    applied != Applied::NONE
-        && [header.latest_applied(), header.pinned_applied()].contains(&applied)
-}
-
-/// Whether a member pins the state a height made: says in its headers,
-/// until the next it pins, that it applied that ledger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Attesting {
-    /// It does: the first height of its window.
-    Now,
-    /// It does not: a height before in the same window was pinned.
-    Later,
-}
-
-impl Attesting {
-    /// How long a window of the ledger's time is: a committee under load
-    /// pins one height in each.
-    pub const WINDOW: Duration = Duration::from_millis(50);
-
-    /// Whether a member pins the state a height made at `time`, after
-    /// the one before it made at `prior`, zero for none: when the two fall
-    /// in different windows, or none came before.
-    #[must_use]
-    pub fn after(prior: Time, time: Time) -> Self {
-        let window = u64::try_from(Self::WINDOW.as_nanos()).unwrap_or(u64::MAX);
-        let alike = prior.get().checked_div(window) == time.get().checked_div(window);
-        if alike && prior != Time::ZERO {
-            Self::Later
-        } else {
-            Self::Now
-        }
-    }
+    let mut said = header.attested().into_iter();
+    applied != Applied::NONE && said.any(|said| said == applied)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Attesting;
-    use crate::view::Time;
-
-    #[test]
-    fn the_first_height_of_each_window_is_pinned() {
-        let ms = |ms: u64| Time::new(ms * 1_000_000);
-        assert_eq!(
-            Attesting::after(ms(1), ms(49)),
-            Attesting::Later,
-            "the same window"
-        );
-        assert_eq!(
-            Attesting::after(Time::ZERO, ms(1)),
-            Attesting::Now,
-            "the first"
-        );
-        assert_eq!(Attesting::after(ms(49), ms(50)), Attesting::Now, "the next");
-        assert_eq!(
-            Attesting::after(ms(10), ms(170)),
-            Attesting::Now,
-            "windows apart"
-        );
-        assert_eq!(
-            Attesting::after(ms(100), ms(100)),
-            Attesting::Later,
-            "the same time"
-        );
-    }
-}
-
-#[cfg(test)]
-mod headers {
     use std::collections::BTreeSet;
 
     use oleaph_codec::{DecodeError, Reader};
@@ -270,16 +200,16 @@ mod headers {
         ];
         let nine = Certificate::of(applied(9), &blocks);
         assert_eq!(nine.applied(), applied(9));
-        assert_eq!(nine.weight(), 2, "as its latest, or as the pinned one");
+        assert_eq!(nine.vouched.len(), 2, "as its latest, or as the pinned one");
         assert_eq!(nine.time(), Time::new(30), "its oldest block's");
         assert_eq!(nine.verify(&committee(), DOMAIN), Ok(()));
         assert_eq!(rewritten(&nine).as_ref(), Ok(&nine), "round trip");
 
         let ten = Certificate::of(applied(10), &blocks);
-        assert_eq!((ten.weight(), ten.time()), (2, Time::new(30)));
+        assert_eq!((ten.vouched.len(), ten.time()), (2, Time::new(30)));
         // Another root at the height is another ledger.
         let other = Applied::new(Height::new(9), Digest::new([8; 32]));
-        assert_eq!(Certificate::of(other, &blocks).weight(), 0);
+        assert_eq!(Certificate::of(other, &blocks).vouched.len(), 0);
     }
 
     #[test]
@@ -292,7 +222,7 @@ mod headers {
         );
         assert_eq!(short.time(), Time::new(50));
         let none = Certificate::of(Applied::NONE, &alone);
-        assert_eq!(none.weight(), 0, "no block says it applied no ledger");
+        assert_eq!(none.vouched.len(), 0, "no block says it applied no ledger");
         assert_eq!(none.time(), Time::ZERO);
 
         let pair = [

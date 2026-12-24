@@ -37,7 +37,7 @@ impl Witnesses {
 
     /// Notes what the block `id` of `header` says its author applied.
     pub(super) fn note(&mut self, id: BlockId, header: &BlockHeader) {
-        for applied in [header.latest_applied(), header.pinned_applied()] {
+        for applied in header.attested() {
             if applied.height() > self.certified {
                 let _first = self
                     .said

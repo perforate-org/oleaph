@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::{BATCH, COMMAND, Ingress, Order};
+use super::{BATCH, COMMAND, Order};
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
@@ -72,13 +72,8 @@ struct Caller {
 /// it was.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Callers {
-    held: Arc<Held>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Held {
-    callers: BTreeMap<Number, Caller>,
-    numbers: BTreeMap<Name, Number>,
+    known: Arc<BTreeMap<Number, Caller>>,
+    numbers: Arc<BTreeMap<Name, Number>>,
     /// The number the next one gets.
     next: Number,
     /// How many bytes the chains take.
@@ -93,22 +88,20 @@ impl Callers {
     /// Learns that the caller of `chain`, as it encodes, spoke at `now`.
     pub(crate) fn hear(&mut self, chain: &[u8], now: Time) {
         let name = *blake3::hash(chain).as_bytes();
-        if let Some(number) = self.held.numbers.get(&name).copied() {
-            let known = self.held.callers.get(&number);
+        if let Some(number) = self.numbers.get(&name).copied() {
+            let known = self.known.get(&number);
             if known.is_some_and(|caller| caller.heard.after(LAG) < now)
-                && let Some(caller) = Arc::make_mut(&mut self.held).callers.get_mut(&number)
+                && let Some(caller) = Arc::make_mut(&mut self.known).get_mut(&number)
             {
                 caller.heard = now;
             }
             return;
         }
-        let gone = self.held.leaving(chain.len(), now);
-        if let Some(gone) = gone {
-            let held = Arc::make_mut(&mut self.held);
+        if let Some(gone) = self.leaving(chain.len(), now) {
             for number in gone {
-                held.forget(number);
+                self.forget(number);
             }
-            held.add(name, chain.into(), now);
+            self.add(name, chain.into(), now);
         }
     }
 
@@ -117,10 +110,9 @@ impl Callers {
     /// know it by that for as long as the order may apply.
     pub(crate) fn abridged(&self, order: &Order, bytes: Vec<u8>) -> Vec<u8> {
         let speaker = if let Order::Command(signed) = order {
-            Some((signed.chain(), signed.ingress().expiry()))
+            Some((signed.chain(), signed.expiry()))
         } else if let Order::Batch(batch) = order {
-            let expiries = batch.ingresses().iter().map(Ingress::expiry);
-            expiries.max().map(|expiry| (batch.chain(), expiry))
+            batch.expiry().map(|expiry| (batch.chain(), expiry))
         } else {
             None
         };
@@ -135,8 +127,8 @@ impl Callers {
     fn abridge(&self, order: &[u8], chain: &[u8], expiry: Time) -> Option<Vec<u8>> {
         let (&tag, body) = order.split_first()?;
         let rest = body.strip_prefix(chain)?;
-        let number = self.held.numbers.get(blake3::hash(chain).as_bytes())?;
-        let caller = self.held.callers.get(number)?;
+        let number = self.numbers.get(blake3::hash(chain).as_bytes())?;
+        let caller = self.known.get(number)?;
         (caller.heard.after(IDLE) >= expiry)
             .then(|| [&[ABRIDGED], &number.0.to_le_bytes()[..], &[tag], rest].concat())
     }
@@ -153,7 +145,7 @@ impl Callers {
         };
         let (number, body) = body.split_first_chunk().ok_or(Unknown)?;
         let (tag, rest) = body.split_first().ok_or(Unknown)?;
-        let caller = self.held.callers.get(&Number(u64::from_le_bytes(*number)));
+        let caller = self.known.get(&Number(u64::from_le_bytes(*number)));
         let caller = caller.ok_or(Unknown)?;
         match *tag {
             COMMAND | BATCH => Ok(Cow::Owned([&[*tag], &*caller.chain, rest].concat())),
@@ -170,10 +162,10 @@ impl Callers {
     ///
     /// When `out` fails.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<Vec<Vec<u8>>> {
-        out.write_all(&self.held.next.0.to_le_bytes())?;
-        put_count(&mut &mut *out, self.held.callers.len())?;
+        out.write_all(&self.next.0.to_le_bytes())?;
+        put_count(&mut &mut *out, self.known.len())?;
         let mut chunks: Vec<Vec<u8>> = Vec::new();
-        for (number, caller) in &self.held.callers {
+        for (number, caller) in &*self.known {
             out.write_all(&number.0.to_le_bytes())?;
             out.write_all(&caller.heard.get().to_le_bytes())?;
             match chunks.last_mut() {
@@ -198,30 +190,26 @@ impl Callers {
         chunks: &mut impl Iterator<Item = &'a [u8]>,
     ) -> Result<Self, DecodeError> {
         let next = Number(reader.read()?);
-        let mut held = Held::default();
+        let mut read = Self::default();
         let mut chunk = Reader::new(&[]);
         for _ in 0..read_count(reader)? {
             let number = Number(reader.read()?);
             let heard = Time::new(reader.read()?);
-            if number < held.next || number >= next {
+            if number < read.next || number >= next {
                 return Err(DecodeError::Invalid);
             }
             if chunk.remaining() == 0 {
                 chunk = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
             }
             let chain: Arc<[u8]> = chunk.bytes()?.into();
-            held.next = number;
-            held.add(*blake3::hash(&chain).as_bytes(), chain, heard);
+            read.next = number;
+            read.add(*blake3::hash(&chain).as_bytes(), chain, heard);
         }
         chunk.finish()?;
-        held.next = next;
-        Ok(Self {
-            held: Arc::new(held),
-        })
+        read.next = next;
+        Ok(read)
     }
-}
 
-impl Held {
     /// Those that are to go, at `now`, for a chain of `len` bytes to have
     /// room, the longest unheard first: `None` when it would have none.
     fn leaving(&self, len: usize, now: Time) -> Option<Vec<Number>> {
@@ -230,7 +218,7 @@ impl Held {
         if over == 0 {
             return Some(Vec::new());
         }
-        let idle = self.callers.iter();
+        let idle = self.known.iter();
         let mut idle: Vec<(Time, Number, usize)> = idle
             .filter(|(_, caller)| caller.heard.after(IDLE) < now)
             .map(|(number, caller)| (caller.heard, *number, caller.chain.len()))
@@ -248,8 +236,9 @@ impl Held {
     }
 
     fn forget(&mut self, number: Number) {
-        if let Some(caller) = self.callers.remove(&number) {
-            let _number = self.numbers.remove(blake3::hash(&caller.chain).as_bytes());
+        if let Some(caller) = Arc::make_mut(&mut self.known).remove(&number) {
+            let _number =
+                Arc::make_mut(&mut self.numbers).remove(blake3::hash(&caller.chain).as_bytes());
             self.taken = self.taken.saturating_sub(caller.chain.len());
         }
     }
@@ -263,8 +252,8 @@ impl Held {
             return;
         };
         self.taken = self.taken.saturating_add(chain.len());
-        let _none = self.numbers.insert(name, self.next);
-        let _new = self.callers.insert(self.next, Caller { chain, heard });
+        let _none = Arc::make_mut(&mut self.numbers).insert(name, self.next);
+        let _new = Arc::make_mut(&mut self.known).insert(self.next, Caller { chain, heard });
         self.next = Number(next);
     }
 }

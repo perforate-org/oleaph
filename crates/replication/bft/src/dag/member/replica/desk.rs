@@ -18,9 +18,9 @@ use oleaph_crypto::SigningKey;
 use oleaph_shard::Shard;
 use parking_lot::Mutex;
 
+use super::foresight::Foresight;
 use super::intake::{Charge, Handed, Waiter};
 use crate::dag::Given;
-use crate::order::callers::Callers;
 use crate::order::{Ingress, Order, SignedBatch, SignedIngress};
 use crate::replica::Settled;
 
@@ -50,10 +50,15 @@ impl Desk {
         }
     }
 
-    /// Takes all that wait and signs them for `shard` by `key`, whose
-    /// principal is their sender, as few times as it can: what to give the
-    /// member, which knows `callers` by number.
-    pub(super) fn sign(&self, key: &SigningKey, shard: &Shard, callers: &Callers) -> Vec<Handed> {
+    /// Takes all that wait and signs them by `key`, whose principal is
+    /// their sender, as few times as it can: what to give the member that
+    /// `foresight` is of, whose shard is `shard`.
+    pub(super) fn sign(
+        &self,
+        key: &SigningKey,
+        shard: &Shard,
+        foresight: &Foresight,
+    ) -> Vec<Handed> {
         let mut drafts = take(&mut *self.drafts.lock());
         let mut handed = Vec::new();
         while let Some(first) = drafts.pop_front() {
@@ -61,7 +66,7 @@ impl Desk {
             let count = SignedBatch::share(lengths.map(|draft| draft.ingress.command().len()));
             let others = drafts.drain(..count.saturating_sub(1));
             let signed = signed(key, shard, first, others);
-            handed.extend(signed.and_then(|(order, waiter)| hand(&order, waiter, callers)));
+            handed.extend(signed.and_then(|(order, waiter)| hand(&order, waiter, foresight)));
         }
         handed
     }
@@ -87,11 +92,10 @@ fn signed(
     Some((Order::Batch(batch), Waiter::Each(senders)))
 }
 
-/// `order`, for the member, which knows `callers` by number, with whoever
-/// waits for it. None the desk signs is too long to travel: `None` were one
+/// `order`, for the member that `foresight` is of, with whoever waits for it. None the desk signs is too long to travel: `None` were one
 /// so.
-fn hand(order: &Order, waiter: Waiter, callers: &Callers) -> Option<Handed> {
-    let command = callers.abridged(order, order.encode());
+fn hand(order: &Order, waiter: Waiter, foresight: &Foresight) -> Option<Handed> {
+    let command = foresight.abridge(order, order.encode());
     let given = Given::new(command.clone()).ok()?;
     Some(Handed::new(command, given, waiter))
 }

@@ -130,10 +130,10 @@ fn the_longest_unheard_go_when_a_new_one_finds_no_room() {
     assert!(known(&callers, &chain(8, 1), later));
     let kept = |mark| {
         let name = *blake3::hash(&chain(mark, quarter)).as_bytes();
-        callers.held.numbers.contains_key(&name)
+        callers.numbers.contains_key(&name)
     };
     assert_eq!([0, 1, 2, 3].map(kept), [true, false, true, true]);
-    assert_eq!(callers.held.taken, 3 * quarter + 1);
+    assert_eq!(callers.taken, 3 * quarter + 1);
 }
 
 #[test]
@@ -148,9 +148,9 @@ fn as_many_go_as_a_new_one_needs_and_none_for_one_too_long() {
     callers.hear(&chain(9, ROOM + 1), later);
     assert_eq!(callers, before, "it would not fit alone");
     callers.hear(&chain(9, 2 * quarter), later);
-    assert_eq!(callers.held.callers.len(), 3);
-    assert_eq!(callers.held.taken, ROOM);
-    assert_eq!(before.held.callers.len(), 4, "a copy stays as it was");
+    assert_eq!(callers.known.len(), 3);
+    assert_eq!(callers.taken, ROOM);
+    assert_eq!(before.known.len(), 4, "a copy stays as it was");
 }
 
 #[test]
@@ -160,11 +160,14 @@ fn when_a_caller_was_heard_is_not_written_down_with_every_order() {
     callers.hear(&own, at(0));
     let first = callers.clone();
     callers.hear(&own, Time::ZERO.after(LAG));
-    assert!(Arc::ptr_eq(&callers.held, &first.held), "a minute at most");
+    assert!(
+        Arc::ptr_eq(&callers.known, &first.known),
+        "a minute at most"
+    );
     callers.hear(&own, at(61));
     assert!(known(&callers, &own, at(61).after(IDLE)));
     assert!(!known(&callers, &own, at(62).after(IDLE)));
-    assert_eq!(callers.held.callers.len(), 1);
+    assert_eq!(callers.known.len(), 1);
 }
 
 #[test]
@@ -212,8 +215,8 @@ proptest! {
             now = now.saturating_add(passed);
             callers.hear(&chain(mark, len), at(now));
             callers = there_and_back(&callers);
-            prop_assert!(callers.held.taken <= ROOM);
-            for (number, caller) in &callers.held.callers {
+            prop_assert!(callers.taken <= ROOM);
+            for (number, caller) in &*callers.known {
                 let its = caller.chain[0];
                 prop_assert_eq!(*given.entry(*number).or_insert(its), its);
             }

@@ -115,14 +115,20 @@ impl Foresight {
         usize::from(order.is_ok_and(|order| order.is_ok_and(|order| self.good(order, time))))
     }
 
+    /// `bytes`, the order `order` as it encodes, as a block is to carry it:
+    /// with a number in place of its caller's chain of keys, if every
+    /// member will know it by that.
+    pub(super) fn abridge(&self, order: &Order, bytes: Vec<u8>) -> Vec<u8> {
+        self.callers.abridged(order, bytes)
+    }
+
     /// The order of `bytes` as a block is to carry it, its signature
-    /// checked as of `time`: with a number in place of its caller's chain
-    /// of keys, if every member will know it by that.
+    /// checked as of `time`.
     pub(super) fn abridged(&self, bytes: Vec<u8>, time: Time) -> Vec<u8> {
         let Ok(order) = Order::decode(&bytes) else {
             return bytes;
         };
-        let abridged = self.callers.abridged(&order, bytes);
+        let abridged = self.abridge(&order, bytes);
         let _good = self.good(order, time);
         abridged
     }

@@ -9,8 +9,8 @@ use oleaph_storage::{Command as Write, Span, WriteBatch};
 use oleaph_wal::Options;
 use tempfile::TempDir;
 
+use super::Attesting;
 use super::{Done, Handover, Member, Ran, Scores, Told};
-use crate::attest::Attesting;
 use crate::checkpoint::Part;
 use crate::checkpoint::{Height, Interval};
 use crate::dag::Certificate;
@@ -156,8 +156,8 @@ impl Table {
         let blocks: Vec<Block> = done.sends().iter().filter_map(shown).collect();
         let own = blocks.iter().map(Block::header);
         for header in own.filter(|header| header.author() == from) {
-            assert!(self.ledgers.contains(&header.latest_applied()));
-            let pinned = header.pinned_applied();
+            assert!(self.ledgers.contains(&header.attested().latest()));
+            let pinned = header.attested().into_iter().last().unwrap();
             assert!(self.ledgers.contains(&pinned));
             self.pins[seat].push(pinned.height().get());
             self.pins[seat].dedup();
@@ -788,7 +788,7 @@ fn a_member_that_starts_with_no_height_says_it_applied_none() {
     assert_eq!(table.ledger(0).0, Height::new(1));
     for member in &table.members {
         let mut first = member.core.made(member.node(), Round::new(1));
-        let said = first.next().unwrap().1.header().latest_applied();
+        let said = first.next().unwrap().1.header().attested().latest();
         assert_eq!(said, Applied::NONE, "{}", member.node());
     }
 }

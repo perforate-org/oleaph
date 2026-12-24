@@ -1133,10 +1133,11 @@ impl Ledger {
     /// The ingress `signed` carries, if it speaks for its sender, comes in
     /// time, for the first time; or what became of it.
     fn admit(&mut self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
-        if let Err(forgery) = signed.verify(self.state.shard(), time, &self.trust) {
-            return Err(Box::new(Settled::Forged(forgery)));
-        }
-        self.heard(signed.ingress().sender(), &signed.chain());
+        let sender = match signed.verify(self.state.shard(), time, &self.trust) {
+            Ok(ingress) => ingress.sender(),
+            Err(forgery) => return Err(Box::new(Settled::Forged(forgery))),
+        };
+        self.heard(sender, &signed.chain());
         self.fresh(signed.into_ingress())
     }
 
