@@ -2775,6 +2775,7 @@ dependencies = [
 name = "oleaph-gql"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "futures-util",
  "lara-graph",
  "leaph-gql",

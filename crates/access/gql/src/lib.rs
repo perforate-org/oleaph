@@ -27,6 +27,8 @@ mod row;
 mod run;
 mod spread;
 
+pub use catalog::index::entry::{Seen, Sought, Stretch, Unordered, Upkeep, all as entries};
+pub use catalog::index::{Index, IndexId, Indexes, Mark, Phase, Sharing, Unindexed};
 pub use catalog::name::{BadName, Name};
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;

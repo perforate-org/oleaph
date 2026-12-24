@@ -72,7 +72,7 @@ impl Edge {
     }
 
     /// Its label, as queries know it.
-    pub(crate) fn label(self) -> EdgeLabel {
+    pub(crate) const fn label(self) -> EdgeLabel {
         as_named(self.label)
     }
 

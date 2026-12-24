@@ -1,5 +1,6 @@
 //! The names of a graph's labels and properties.
 
+pub(crate) mod index;
 pub(crate) mod name;
 pub(crate) mod numbers;
 
@@ -9,8 +10,9 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
+use self::index::{IndexId, Indexes, Phase, Sharing, Unindexed};
 use self::name::Name;
-use self::numbers::{Kind, Numbers};
+use self::numbers::{Kind, Numbers, is_given};
 
 /// Which number each name of a namespace's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
@@ -34,6 +36,7 @@ pub struct Catalog {
     node_labels: Numbers,
     edge_labels: Numbers,
     properties: Numbers,
+    indexes: Indexes,
 }
 
 /// A label or a property by its name, as a query writes it.
@@ -77,6 +80,7 @@ impl Default for Catalog {
             node_labels: Numbers::new(Kind::NodeLabel),
             edge_labels: Numbers::new(Kind::EdgeLabel),
             properties: Numbers::new(Kind::Property),
+            indexes: Indexes::default(),
         }
     }
 }
@@ -171,6 +175,61 @@ impl Catalog {
         })
     }
 
+    /// The indexes of the graph.
+    #[must_use]
+    pub const fn indexes(&self) -> &Indexes {
+        &self.indexes
+    }
+
+    /// The next catalog, with an index `name` of the vertices of `label` by
+    /// `property`, which is to be built, and its number.
+    ///
+    /// # Errors
+    ///
+    /// [`Unindexed::Foreign`] for a label that a program numbered,
+    /// [`Unindexed::Named`], [`Unindexed::Alike`] and [`Unindexed::Full`].
+    pub fn index(
+        &self,
+        name: &Name,
+        (label, property): (NodeLabel, PropertyId),
+        sharing: Sharing,
+    ) -> Result<(Self, IndexId), Unindexed> {
+        if !is_given(label.id()) {
+            return Err(Unindexed::Foreign(label.id()));
+        }
+        let (indexes, id) = self.indexes.with(name, (label, property), sharing)?;
+        Ok((self.indexed(indexes), id))
+    }
+
+    /// The next catalog, in which index `id` has come to `phase`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unindexed::Missing`], and [`Unindexed::Untimely`] when that is not
+    /// the next of its phases.
+    pub fn advance(&self, id: IndexId, phase: Phase) -> Result<Self, Unindexed> {
+        Ok(self.indexed(self.indexes.advanced(id, phase)?))
+    }
+
+    /// The next catalog, without index `id`, which is gone.
+    ///
+    /// # Errors
+    ///
+    /// [`Unindexed::Missing`], and [`Unindexed::Untimely`] when it is not
+    /// gone.
+    pub fn forget(&self, id: IndexId) -> Result<Self, Unindexed> {
+        Ok(self.indexed(self.indexes.without(id)?))
+    }
+
+    /// The next catalog, with `indexes`.
+    fn indexed(&self, indexes: Indexes) -> Self {
+        Self {
+            version: self.version.saturating_add(1),
+            indexes,
+            ..self.clone()
+        }
+    }
+
     /// This catalog after `change`, a version later if that says it
     /// changed something.
     fn changed(
@@ -202,10 +261,12 @@ impl Catalog {
             node_labels: self.node_labels.only(names),
             edge_labels: self.edge_labels.only(names),
             properties: self.properties.only(names),
+            indexes: self.indexes.clone(),
         }
     }
 
-    /// Its bytes: `version u64 | node labels | edge labels | properties`.
+    /// Its bytes: `version u64 | node labels | edge labels | properties |
+    /// indexes`.
     ///
     /// # Errors
     ///
@@ -215,6 +276,7 @@ impl Catalog {
         self.node_labels.encode(&mut out)?;
         self.edge_labels.encode(&mut out)?;
         self.properties.encode(&mut out)?;
+        self.indexes.encode(&mut out)?;
         Ok(out)
     }
 
@@ -230,6 +292,7 @@ impl Catalog {
             node_labels: Numbers::decode(Kind::NodeLabel, &mut reader)?,
             edge_labels: Numbers::decode(Kind::EdgeLabel, &mut reader)?,
             properties: Numbers::decode(Kind::Property, &mut reader)?,
+            indexes: Indexes::decode(&mut reader)?,
         };
         reader.finish()?;
         Ok(catalog)
@@ -244,6 +307,7 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
+    use super::index::{Phase, Sharing, Unindexed};
     use super::{Catalog, Name, Named, Unnamed};
 
     fn name(text: &str) -> Name {
@@ -394,6 +458,34 @@ mod tests {
     }
 
     #[test]
+    fn a_catalog_has_indexes_of_the_labels_it_gave() {
+        let catalog = Catalog::default()
+            .call(7, &Named::NodeLabel(name("Mine")))
+            .unwrap()
+            .learn([&Named::NodeLabel(name("Person"))])
+            .unwrap();
+        let age = PropertyId::new(1);
+        let mine = (catalog.node_label(&name("Mine")).unwrap(), age);
+        assert_eq!(
+            catalog.index(&name("i"), mine, Sharing::Many),
+            Err(Unindexed::Foreign(7))
+        );
+        let person = (catalog.node_label(&name("Person")).unwrap(), age);
+        let (mut catalog, id) = catalog.index(&name("i"), person, Sharing::Many).unwrap();
+        for phase in [Phase::Ready, Phase::Leaving, Phase::Gone] {
+            let next = catalog.advance(id, phase).unwrap();
+            assert!(next.version() > catalog.version(), "a newer one");
+            assert_eq!(next.indexes().get(id).unwrap().phase(), phase);
+            assert_eq!(Catalog::decode(&next.encode().unwrap()), Ok(next.clone()));
+            catalog = next;
+        }
+        let last = catalog.forget(id).unwrap();
+        assert!(last.version() > catalog.version(), "a newer one");
+        assert_eq!(last.indexes().get(id), None);
+        assert_eq!(last.forget(id), Err(Unindexed::Missing(id)));
+    }
+
+    #[test]
     fn other_bytes_are_no_catalog() {
         let labels = |entries: &[(u16, &str)]| {
             let mut bytes = 1_u64.to_le_bytes().to_vec();
@@ -402,7 +494,8 @@ mod tests {
                 bytes.extend_from_slice(&number.to_le_bytes());
                 oleaph_codec::put_bytes(&mut bytes, name.as_bytes()).unwrap();
             }
-            bytes.extend_from_slice(&[0; 8]);
+            // No edge labels, no properties, and no index was ever made.
+            bytes.extend_from_slice(&[0; 24]);
             Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
         };
         assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -415,7 +508,7 @@ mod tests {
         ] {
             assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
         }
-        assert_eq!(Catalog::decode(&[0; 21]), Err(DecodeError::Trailing));
-        assert_eq!(Catalog::decode(&[0; 19]), Err(DecodeError::Truncated));
+        assert_eq!(Catalog::decode(&[0; 37]), Err(DecodeError::Trailing));
+        assert_eq!(Catalog::decode(&[0; 35]), Err(DecodeError::Truncated));
     }
 }
