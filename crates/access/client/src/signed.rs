@@ -48,7 +48,7 @@ pub(crate) const STATUS_POLLS: u128 = match LIFETIME
 /// `now` on the shared clock, as a Byzantine fault tolerant shard's
 /// clocks tell it.
 pub(crate) const fn moment(now: Deadline) -> Time {
-    Time::new(now.millis().saturating_mul(1_000_000))
+    Time::new(now.micros().saturating_mul(1_000))
 }
 
 /// Who a client writes as: a key that speaks for its sender, directly or

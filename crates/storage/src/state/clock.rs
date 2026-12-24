@@ -202,7 +202,7 @@ impl Clock {
     /// | (version u64 | moment u64)*`, marks and late versions oldest
     /// first.
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.now.millis().to_le_bytes())?;
+        out.write_all(&self.now.micros().to_le_bytes())?;
         put_moments(out, self.marks.iter())?;
         put_moments(out, self.late.iter())
     }
@@ -216,11 +216,14 @@ impl Clock {
     /// grow, a moment is past the clock's or zero, a version is past
     /// `newest`, or a late version is not late.
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
-        let now = Deadline::new(reader.read()?);
+        let now = Deadline::from_micros(reader.read()?);
         let mut marks = VecDeque::new();
         let mut last: Option<(Version, Deadline)> = None;
         for _ in 0..reader.read::<u32>()? {
-            let mark = (Version::new(reader.read()?), Deadline::new(reader.read()?));
+            let mark = (
+                Version::new(reader.read()?),
+                Deadline::from_micros(reader.read()?),
+            );
             let grows = last.map_or_else(
                 || mark.1 > Deadline::new(0),
                 |last| last.0 < mark.0 && last.1 < mark.1,
@@ -233,7 +236,10 @@ impl Clock {
         }
         let mut late: Vec<Late> = Vec::new();
         for _ in 0..reader.read::<u32>()? {
-            let (version, moment) = (Version::new(reader.read()?), Deadline::new(reader.read()?));
+            let (version, moment) = (
+                Version::new(reader.read()?),
+                Deadline::from_micros(reader.read()?),
+            );
             let grows = late.last().is_none_or(|&(before, _)| before < version);
             if !grows || version > newest || moment >= now {
                 return Err(DecodeError::Invalid);
@@ -299,7 +305,7 @@ fn put_moments<'m>(
     out.write_all(&count.to_le_bytes())?;
     for &(version, moment) in moments {
         out.write_all(&version.get().to_le_bytes())?;
-        out.write_all(&moment.millis().to_le_bytes())?;
+        out.write_all(&moment.micros().to_le_bytes())?;
     }
     Ok(())
 }

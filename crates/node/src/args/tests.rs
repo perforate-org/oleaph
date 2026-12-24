@@ -254,14 +254,13 @@ fn a_run_line_parses() {
         "charters"
     );
     assert_eq!(settings.trusted(), [PathBuf::from("s50")], "trusted");
+    let heat = Heat::new(NonZeroU64::new(10).unwrap(), NonZeroU64::new(20).unwrap());
     assert_eq!(
         settings.ceilings(),
-        Ceilings::new(ceiling(4096), ceiling(8192)).heated(Heat::new(
-            NonZeroU64::new(10).unwrap(),
-            NonZeroU64::new(20).unwrap()
-        )),
+        Ceilings::new(ceiling(4096), ceiling(8192)).heated(heat),
         "ceilings"
     );
+    assert_eq!(settings.ceilings().heat(), heat, "how busy");
     assert_eq!(
         settings.metrics().map(|addr| addr.port()),
         Some(9100),

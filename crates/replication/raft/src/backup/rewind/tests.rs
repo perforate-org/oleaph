@@ -34,8 +34,8 @@ const KEYS: [&str; 4] = ["a", "b", "c", "d"];
 const DEADLINE: Deadline = Deadline::new(1_000_000);
 const FAR: u64 = 100_000;
 
-const fn moment(millis: u64) -> Deadline {
-    Deadline::new(millis)
+const fn moment(micros: u64) -> Deadline {
+    Deadline::from_micros(micros)
 }
 
 /// A shard as a replica holds it, and its log after `start`.
@@ -87,7 +87,7 @@ impl Cluster {
     fn now(&self, shard: ShardId) -> u64 {
         self.shards[&shard]
             .machine
-            .read(|state| state.kv().now().millis())
+            .read(|state| state.kv().now().micros())
     }
 
     /// Splits the first shard, unless a transaction holds it.
@@ -557,7 +557,7 @@ fn ran(steps: &[Step]) -> Cluster {
 fn closed(cluster: &Cluster) -> u64 {
     let states = cluster.shards.values();
     let closed = states.map(|live| {
-        let closed = |state: &ShardStateOn<AnyMedium>| state.kv().closed().millis();
+        let closed = |state: &ShardStateOn<AnyMedium>| state.kv().closed().micros();
         live.machine.read(closed)
     });
     closed.min().unwrap()

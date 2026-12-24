@@ -352,11 +352,14 @@ fn held_reads_back_as_written() {
     let peers = [(NodeId::new(1), peer(1)), (NodeId::new(3), peer(3))];
     let mut gates = super::Gates::default();
     let _new = gates.admit(oleaph_cft::FastId::new(2, 7));
+    let mut pledge = super::Pledge::new();
+    pledge.raise(Deadline::new(8));
     let unfounded = Held {
         applied: Index::new(9),
         peers: peers.clone().into(),
         founding: None,
         gates,
+        pledge,
     };
     let founded = Held::founding(Index::new(4), members(), peers.into());
     for held in [unfounded, founded] {
@@ -376,9 +379,9 @@ fn held_reads_back_as_written() {
 fn held_with_a_founding_mark_no_writer_writes_is_refused() {
     let mut out = Vec::new();
     crate::snapshot::codec::Meta::put(&Held::default(), &mut out);
-    // The mark comes before the gates, which are a count of none, when no
-    // base follows.
-    let mark = out.len() - 5;
+    // The mark comes before the gates, which are a count of none, and the
+    // pledge, three numbers, when no base follows.
+    let mark = out.len() - 5 - 24;
     out[mark] = 7;
     let mut reader = oleaph_codec::Reader::new(&out);
     assert_eq!(

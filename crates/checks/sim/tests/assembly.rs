@@ -26,6 +26,8 @@ const PHASE: u64 = 40;
 const PHASES: u64 = 12;
 /// How long a whole network is given to commit again.
 const CALM: u64 = 400;
+/// No committee here has more members.
+const MOST_MEMBERS: u64 = 7;
 
 fn seeds() -> Vec<u64> {
     oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap()
@@ -130,7 +132,9 @@ fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
         "seed {seed}"
     );
     let mut commands = assembly.commands();
-    let later = (1..)
+    // Counted to an end, so that a member there is not is told of as a
+    // failure and not looked past for good.
+    let later = (1..=MOST_MEMBERS)
         .map_while(|member| assembly.epoch(NodeId::new(member)))
         .max()
         .map_or(0, |epoch| usize::try_from(epoch.get()).unwrap());

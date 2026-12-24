@@ -177,6 +177,9 @@ mod tests {
         let old = note(&mut witnesses, &block(1, 1, applied(9), applied(8)));
         witnesses.forget(&BTreeSet::from([old]));
         let two = note(&mut witnesses, &block(2, 3, applied(9), applied(8)));
+        // What the others say stays, as one more is let go.
+        let three = note(&mut witnesses, &block(3, 3, applied(10), applied(10)));
+        witnesses.forget(&BTreeSet::from([three]));
         assert_eq!(witnesses.ripe(), None, "one member's word is left");
         // Its author says so again with a block its holder keeps.
         let again = note(&mut witnesses, &block(1, 4, applied(9), applied(8)));

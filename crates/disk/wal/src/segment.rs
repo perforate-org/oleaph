@@ -479,6 +479,17 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_reopens_cut_to_the_length_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let segment = Segment::in_dir(dir.path(), Lsn::new(1));
+        for len in [3, 2, 1, 0] {
+            std::fs::write(segment.path(), b"abc").unwrap();
+            drop(segment.reopen(len).unwrap());
+            assert_eq!(std::fs::metadata(segment.path()).unwrap().len(), len);
+        }
+    }
+
+    #[test]
     fn a_purged_file_goes_a_step_at_a_time() {
         let (_dir, path, mut purged) = purged(2 * STEP);
         assert_eq!(purged.shrink().unwrap(), Shrunk::Some, "one step");

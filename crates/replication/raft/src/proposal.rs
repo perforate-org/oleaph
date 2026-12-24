@@ -58,6 +58,15 @@ impl Proposal {
         Self::fitting(Body::Command(now, Command::nothing()?))
     }
 
+    /// The same, stamped with `moment` instead, if it is a command.
+    #[must_use]
+    pub(crate) fn at(self, moment: Deadline) -> Self {
+        match self.0 {
+            Body::Command(_, encoded) => Self(Body::Command(moment, encoded)),
+            split @ Body::Split(..) => Self(split),
+        }
+    }
+
     /// Encodes `split` for the log.
     ///
     /// # Errors
@@ -81,7 +90,7 @@ impl Proposal {
     /// Reads back a command's payload from the log: `moment u64 |
     /// command`.
     pub(crate) fn decode_command(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let moment = Deadline::new(reader.read()?);
+        let moment = Deadline::from_micros(reader.read()?);
         let encoded = Encoded::decode(reader.rest().to_vec())?;
         Ok(Self(Body::Command(moment, encoded)))
     }
@@ -111,7 +120,7 @@ impl Body {
     pub(crate) fn put(&self, out: &mut Vec<u8>) {
         match self {
             Self::Command(moment, encoded) => {
-                out.extend_from_slice(&moment.millis().to_le_bytes());
+                out.extend_from_slice(&moment.micros().to_le_bytes());
                 out.extend_from_slice(encoded.payload());
             }
             Self::Split(_, encoded) => out.extend_from_slice(encoded),

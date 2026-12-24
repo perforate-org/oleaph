@@ -40,7 +40,7 @@ const DEADLINE: Deadline = Deadline::new(1_000);
 const START: Deadline = Deadline::new(0);
 
 /// When a transaction prepared at the start commits at the earliest.
-const PAST: Deadline = Deadline::new(1);
+const PAST: Deadline = Deadline::from_micros(1);
 
 /// The part of the transaction `id` that reads `a` and writes `b`, with
 /// `a` as its primary key.
@@ -591,7 +591,7 @@ fn a_deadline_passes_after_its_moment() {
     assert!(!DEADLINE.has_passed(DEADLINE), "at");
     assert!(DEADLINE.has_passed(Deadline::new(1_001)), "after");
     assert_eq!(DEADLINE.millis(), 1_000, "millis");
-    assert_eq!(DEADLINE.to_string(), "1000ms", "display");
+    assert_eq!(DEADLINE.to_string(), "1000000us", "display");
 }
 
 #[test]
