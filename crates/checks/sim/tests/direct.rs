@@ -31,9 +31,9 @@ use oleaph_resp::{Connection, Keyspace as _, Namespaced, Protocol, Server};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
 use oleaph_storage::{
-    AppName, Body, Call, Calling, Command, Install, Interpret, Interpreted, Language, Library,
-    Message, Outcall, OutcallId, Outcalled, Outcome as StorageOutcome, Recipient, Script, Sent,
-    Unread, WriteBatch, group, interpret_with,
+    AppName, Body, Call, Calling, Interpret, Interpreted, Language, Library, Message, Outcall,
+    OutcallId, Outcalled, Outcome as StorageOutcome, Recipient, Script, Sent, Unread, WriteBatch,
+    group, interpret_with,
 };
 use openraft_rt_sim::SimRuntime;
 
@@ -482,13 +482,7 @@ fn send_messages(seed: u64) -> u64 {
         let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         for name in [SENDER, TAKER] {
-            let install = Install::App {
-                app: app(name),
-                body: b"messaging".to_vec(),
-            };
-            let installed = cluster
-                .propose_in(ShardId::FIRST, Command::Install(install))
-                .await;
+            let installed = cluster.install(app(name), b"messaging".to_vec()).await;
             assert!(
                 matches!(installed, Some(StorageOutcome::Committed(_))),
                 "installed {name}: {installed:?}"
@@ -573,8 +567,14 @@ fn send_messages(seed: u64) -> u64 {
 fn messages_between_shards_run_once_and_their_replies_are_heard_once() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
     let heard = each_seed(&seeds, send_messages).expect("every seed's run");
-    assert!(
-        heard.iter().sum::<u64>() > 0,
-        "messages are heard: {heard:?}"
-    );
+    // Apps on one shard and across both alike.
+    for across in [false, true] {
+        let runs = seeds.iter().zip(&heard);
+        let mut runs = runs.filter(|(seed, _)| seed.is_multiple_of(2) != across);
+        let none = runs.clone().count() == 0;
+        assert!(
+            none || runs.any(|(_, count)| *count > 0),
+            "messages are heard, across: {across}: {heard:?}"
+        );
+    }
 }
