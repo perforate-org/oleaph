@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5487ae27d932ccb58cc45d2716b2caa93d7bb4b1f630c08eef557ffed429616b # shrinks to drawing = Drawing { spots: [Spot { labels: {}, x: None }], lines: [] }, edits = [Edit { found: Maybe, least: None, clauses: [Detach(A)] }, Edit { found: Maybe, least: None, clauses: [Set(A, Null, None)] }]
+cc a3dbad249d3de81048cb4006718504084e7ba32f5796c1b2018f03ad9416437f # shrinks to drawing = Drawing { spots: [Spot { labels: {}, x: Some(0) }], lines: [] }, edits = [Edit { found: Maybe, least: None, clauses: [Delete(A), Whole(B, More(A, 0))] }]

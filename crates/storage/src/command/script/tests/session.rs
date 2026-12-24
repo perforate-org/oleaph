@@ -134,10 +134,10 @@ fn reads_see_writes_and_batches_applied_to_the_session() {
     let all = (Bound::Unbounded, Bound::Unbounded);
     let count: Result<_, Infallible> = session.count(all.0, all.1);
     assert_eq!(count, Ok(3), "a, ab and c, which a holding counts as held");
-    let nth: Result<_, Infallible> = session.nth(all.0, all.1, 1);
-    assert_eq!(nth, Ok(Some(b"ab".to_vec())));
-    let keys: Result<_, Infallible> = session.keys(all.0, all.1, 2);
+    let keys: Result<_, Infallible> = session.keys(all.0, all.1, 0, 2);
     assert_eq!(keys, Ok(vec![b"a".to_vec(), b"ab".to_vec()]));
+    let later: Result<_, Infallible> = session.keys(all.0, all.1, 1, 1);
+    assert_eq!(later, Ok(vec![b"ab".to_vec()]));
 }
 
 #[test]

@@ -46,6 +46,16 @@ impl Edge {
         }
     }
 
+    /// Its ends and its label.
+    pub(crate) const fn ends(self) -> Ends {
+        Ends::new(self.from, self.label, self.to)
+    }
+
+    /// Which of the edges alike it is.
+    pub(crate) const fn nth(self) -> u64 {
+        self.nth
+    }
+
     /// The vertex it leaves.
     pub(crate) const fn from(self) -> GlobalVertexId {
         self.from

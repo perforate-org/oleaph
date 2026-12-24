@@ -14,6 +14,7 @@ pub(crate) mod chunks;
 mod contents;
 pub(crate) mod draft;
 mod edges;
+pub(crate) mod gathered;
 pub(crate) mod ghosts;
 pub(crate) mod memory;
 pub(crate) mod past;
@@ -21,11 +22,11 @@ pub(crate) mod reads;
 pub(crate) mod removal;
 mod reserved;
 mod room;
-pub mod roster;
 pub(crate) mod stored;
 
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
+use crate::found::Finding;
 use crate::id::{Ends, GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent};
 use crate::partitions::chunks::{Arriving, Assembly};
@@ -35,8 +36,7 @@ use crate::partitions::memory::SharedMemory;
 use crate::partitions::reads::{Ghost, Unread};
 use crate::partitions::removal::{Lost, MOST_EDGES, Side, Vanished};
 use crate::partitions::room::Adding;
-use crate::partitions::roster::Roster;
-use crate::read::found::Finding;
+use crate::read::Roster;
 use crate::read::{GraphRead, Neighbors};
 use crate::refusal::Refusal;
 use crate::removal::Removal;
@@ -839,7 +839,7 @@ impl<M: Memory> Partitions<M> {
     /// Whether every read `part` tells of finds the same here still.
     #[must_use]
     pub fn bears_out(&self, part: &EdgeIntents) -> bool {
-        part.is_borne_out(|read| self.read(read))
+        part.is_borne_out(|read| self.read(read), |roster| self.list(roster, |_| true))
     }
 
     /// Checks that the edge `intent` adds has room at both its ends, in

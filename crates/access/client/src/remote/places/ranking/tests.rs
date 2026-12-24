@@ -6,7 +6,7 @@ use oleaph_codec::Reader;
 use oleaph_storage::{Command, KvState, Retention, Score, Scores, Version, WriteBatch};
 use proptest::prelude::*;
 
-use super::{Ask, Order, Place, Ranked, Ranking, Standing};
+use super::{Ask, Body as _, Order, Place, Ranked, Ranking, Standing};
 
 /// The keys a set of `members` is kept in, as scripts write them.
 fn kept(set: &Scores, members: &BTreeMap<Vec<u8>, Score>) -> BTreeMap<Vec<u8>, Vec<u8>> {
@@ -246,4 +246,21 @@ fn a_standing_counts_from_either_end() {
     assert_eq!(standing.rank(), 1);
     assert_eq!(standing.rank_falling(), 2);
     assert_eq!(standing.score(), Score::new(1.0).unwrap());
+}
+
+#[test]
+fn names_the_keys_it_reads_one_by_one() {
+    let set = Scores::new("a");
+    let ranking = |ask| Ranking::new(set.clone(), ask).refusing([b"r".to_vec()]);
+    let head = set.members().head().to_vec();
+    let member = set.scored(b"m").key().to_vec();
+    assert_eq!(
+        ranking(Ask::Rank(b"m".to_vec())).named(),
+        [head.clone(), b"r".to_vec(), member]
+    );
+    let count = Ask::Count {
+        low: Bound::Unbounded,
+        high: Bound::Unbounded,
+    };
+    assert_eq!(ranking(count).named(), [head, b"r".to_vec()]);
 }

@@ -122,7 +122,7 @@ impl Place {
     }
 
     /// Every partition it may choose, each once, ascending.
-    pub(crate) fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
+    pub fn vgps(&self) -> impl Iterator<Item = Vgp> + use<> {
         let near = self.near.keys().chain(&self.coarser).copied();
         let vgps: BTreeSet<Vgp> = near.chain([self.otherwise]).collect();
         vgps.into_iter()
@@ -135,7 +135,7 @@ impl Place {
     /// # Errors
     ///
     /// The first `bytes` gives.
-    pub(crate) fn choose<E>(&self, bytes: impl Fn(Vgp) -> Result<u64, E>) -> Result<Vgp, E> {
+    pub fn choose<E>(&self, bytes: impl Fn(Vgp) -> Result<u64, E>) -> Result<Vgp, E> {
         // In neighbors times FULL, so that it is whole.
         let worth = |neighbors: u32, taken: u64| {
             let held = i128::from(neighbors).saturating_mul(i128::from(FULL));

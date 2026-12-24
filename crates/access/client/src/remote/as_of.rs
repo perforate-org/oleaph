@@ -5,12 +5,12 @@
 //! ```text
 //! as-of     = u64(moment) count u32 look*
 //! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
-//!           | 6 walk | 7 common
+//!           | 5 u16(vgp) | 6 walk | 7 common
 //! found     = count u32 sight*
 //! walk      = count u32 step* count u32 vertex*
 //! common    = vertex vertex step
 //! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
-//!           | 6 walked
+//!           | 5 shard u64(version) | 6 walked
 //! walked    = u32(taken) finding
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
@@ -22,9 +22,11 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Ask as _, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, roster,
+    Ask as _, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
+    found,
 };
-use oleaph_storage::{Deadline, Unsettled};
+use oleaph_shard::Shard;
+use oleaph_storage::{Deadline, Unsettled, Version};
 
 use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
 
@@ -32,6 +34,7 @@ const VERTEX: u8 = 1;
 const VERTICES: u8 = 2;
 const VALUE: u8 = 3;
 const ROWS: u8 = 4;
+const START: u8 = 5;
 const WALK: u8 = 6;
 const COMMON: u8 = 7;
 
@@ -52,6 +55,9 @@ pub enum Look {
     /// The bytes are of a [`Fragment`](oleaph_gql::Fragment) whose rows all
     /// want partitions that the shard holds.
     Rows(Vec<u8>),
+    /// Of where a transaction starts that read the shard, which holds this
+    /// partition, as of the moment: a [`Sight::Start`].
+    Start(Vgp),
     /// Of how far some hops lead from vertices that the shard holds: a
     /// [`Sight::Walked`].
     Walk(Walk),
@@ -89,14 +95,14 @@ impl Walk {
         for step in &self.steps {
             step.encode(out);
         }
-        roster::encode_page(&self.starts, out).map_err(io::Error::other)
+        found::encode_page(&self.starts, out).map_err(io::Error::other)
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let steps = (0..reader.read::<u32>()?)
             .map(|_| Step::decode(reader))
             .collect::<Result<_, _>>()?;
-        let starts = roster::decode_page(reader)?;
+        let starts = found::decode_page(reader)?;
         Ok(Self { starts, steps })
     }
 }
@@ -134,13 +140,13 @@ impl Walked {
 
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.extend_from_slice(&self.taken.to_le_bytes());
-        oleaph_graph::found::encode(&self.found, out).map_err(io::Error::other)
+        found::encode(&self.found, out).map_err(io::Error::other)
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             taken: reader.read()?,
-            found: oleaph_graph::found::decode(reader)?,
+            found: found::decode(reader)?,
         })
     }
 }
@@ -209,6 +215,14 @@ pub enum Sight {
     /// Where the rows came to: the bytes of a
     /// [`Carried`](oleaph_gql::Carried).
     Rows(Vec<u8>),
+    /// The shard, and the last version of which all was read: what was
+    /// read stands if nothing past that wrote it.
+    Start {
+        /// The shard as it is now.
+        shard: Shard,
+        /// The version.
+        at: Version,
+    },
     /// How far the shard took the hops, and where to.
     Walked(Walked),
 }
@@ -232,6 +246,10 @@ impl Look {
                 out.push(ROWS);
                 put_bytes(out, fragment)?;
             }
+            Self::Start(vgp) => {
+                out.push(START);
+                out.extend_from_slice(&vgp.get().to_le_bytes());
+            }
             Self::Walk(walk) => {
                 out.push(WALK);
                 walk.encode(out)?;
@@ -250,6 +268,7 @@ impl Look {
             VERTICES => Ok(Self::Vertices(Roster::decode(reader)?)),
             VALUE => Ok(Self::Value(reader.bytes()?.to_vec())),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
+            START => Ok(Self::Start(Vgp::new(reader.read()?))),
             WALK => Ok(Self::Walk(Walk::decode(reader)?)),
             COMMON => Ok(Self::Common(Common::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
@@ -262,11 +281,11 @@ impl Sight {
         match self {
             Self::Vertex(found) => {
                 out.push(VERTEX);
-                oleaph_graph::found::encode(found, out).map_err(io::Error::other)
+                found::encode(found, out).map_err(io::Error::other)
             }
             Self::Vertices(page) => {
                 out.push(VERTICES);
-                roster::encode_page(page, out).map_err(io::Error::other)
+                found::encode_page(page, out).map_err(io::Error::other)
             }
             Self::Value(value) => {
                 out.push(VALUE);
@@ -275,6 +294,12 @@ impl Sight {
             Self::Rows(carried) => {
                 out.push(ROWS);
                 put_bytes(out, carried)
+            }
+            Self::Start { shard, at } => {
+                out.push(START);
+                shard.encode(out)?;
+                out.extend_from_slice(&at.get().to_le_bytes());
+                Ok(())
             }
             Self::Walked(walked) => {
                 out.push(WALK);
@@ -285,10 +310,14 @@ impl Sight {
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
-            VERTEX => Ok(Self::Vertex(oleaph_graph::found::decode(reader)?)),
-            VERTICES => Ok(Self::Vertices(roster::decode_page(reader)?)),
+            VERTEX => Ok(Self::Vertex(found::decode(reader)?)),
+            VERTICES => Ok(Self::Vertices(found::decode_page(reader)?)),
             VALUE => Ok(Self::Value(read_value(reader)?)),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
+            START => Ok(Self::Start {
+                shard: Shard::decode(reader)?,
+                at: Version::new(reader.read()?),
+            }),
             WALK => Ok(Self::Walked(Walked::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }

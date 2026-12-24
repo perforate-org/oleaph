@@ -11,9 +11,9 @@ use super::edges::Joined;
 use super::ghosts::View;
 use super::removal::Side;
 use super::{Error, GHOST, contents, edges, is_vertex, neighbors_in};
+use crate::found::Found;
 use crate::id::{Ends, GlobalVertexId, Vgp, number};
-use crate::partitions::roster::Roster;
-use crate::read::found::Found;
+use crate::read::Roster;
 use crate::read::{GraphRead, Neighbors};
 use crate::value::EdgeValue;
 

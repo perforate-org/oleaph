@@ -99,7 +99,14 @@ answer.into(Followed)  # [Followed(b=Node(id=bob, ...), n=1)]
 `answer.rows` holds the values as they came. `answer.into` makes each row a
 dataclass, and checks every value against the type of its field. Dates and
 times come to the nanosecond, as `oleaph.chrono` has them, and `into` gives
-`datetime`'s where a field asks for one. Queries only read so far.
+`datetime`'s where a field asks for one.
+
+Queries change the graph too, each making all of its changes or none:
+
+```python
+await db.gql("INSERT (:Person {name: $name})", name="Carol")
+await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", name="Carol")
+```
 
 - `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers
   `u8` to `u128` and `i8` to `i128`, `json` for values, and `tuple`, `node_id`

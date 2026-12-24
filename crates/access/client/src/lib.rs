@@ -42,18 +42,18 @@ pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted}
 pub use client::{Carriage, Carried, Uncarried, Unresolved};
 pub use client::{Client, Time};
 pub use direct::installs::Controller;
-pub use direct::{Direct, Moment, Next, Page, Snapshot, Watched};
+pub use direct::{Basis, Direct, Moment, Next, Page, Snapshot, Tries, Unmade, Watched};
 pub use flush::{Round, Unflushed, flush};
 pub use oleaph_graph::Step;
 #[cfg(feature = "json")]
 pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Common, Hit,
-    Indexed, Indexing, JUDGE_PATIENCE, Judging, Look, MOST_CHUNK, MOST_HITS, MOST_JUDGED,
+    Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Look, MOST_CHUNK, MOST_HITS, MOST_JUDGED,
     MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Order, Place, Placed,
     Procedure, Progress, Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed,
-    Reply, Request, Routed, Search, Sight, Sorted, Standing, Status, UnknownQuality, Walk, Walked,
-    answer,
+    Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status,
+    UnknownQuality, Walk, Walked, answer,
 };
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]

@@ -12,16 +12,8 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{Keys, Members, Score, Scores, View};
 
-/// Where a member stands in a window's order: counted from its first
-/// member, or back from its last, as Redis counts a negative index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Place {
-    /// This many after the first: 0 is the first.
-    Ahead(u64),
-    /// This many before the last: 0 is the last.
-    Behind(u64),
-}
+use super::{Body, MOST_RANKED, Place};
+use crate::remote::put_count;
 
 /// The order a window reads in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,9 +107,6 @@ impl Standing {
     }
 }
 
-/// The most members a window reads: a reply must fit in one message.
-pub const MOST_RANKED: u64 = 1 << 16;
-
 impl Ranking {
     /// `ask` of `set`.
     #[must_use]
@@ -141,6 +130,19 @@ impl Ranking {
     #[must_use]
     pub fn key(&self) -> &[u8] {
         self.set.members().head()
+    }
+
+    /// The keys it reads by name, for who reads them together ahead.
+    #[must_use]
+    pub fn named(&self) -> Vec<Vec<u8>> {
+        let member = match &self.ask {
+            Ask::Rank(name) => Some(self.set.scored(name).key().to_vec()),
+            Ask::Window { .. } | Ask::Count { .. } => None,
+        };
+        let head = std::iter::once(self.key().to_vec());
+        head.chain(self.refused.iter().cloned())
+            .chain(member)
+            .collect()
     }
 
     /// The keys it reads, from first to past the last: the set's, and those
@@ -180,12 +182,9 @@ impl Ranking {
                 let Some((from, to)) = window(within, *first, *last, *order) else {
                     return Ok(Ranked::Window(Vec::new()));
                 };
-                let Some(found) = source.nth(&start, &end, from)? else {
-                    return Ok(Ranked::Window(Vec::new()));
-                };
                 let take = to.saturating_sub(from).saturating_add(1).min(MOST_RANKED);
                 let mut members: Vec<_> = source
-                    .keys(&found, &end, take)?
+                    .keys(&start, &end, from, take)?
                     .iter()
                     .filter_map(|key| self.set.read_ranked(key))
                     .map(|(score, name)| (name.to_vec(), score))
@@ -215,8 +214,10 @@ impl Ranking {
             }
         })
     }
+}
 
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+impl Body for Ranking {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_bytes(out, self.set.members().head())?;
         put_count(out, self.refused.len())?;
         self.refused
@@ -233,8 +234,8 @@ impl Ranking {
                 out.push(ASK_WINDOW);
                 put_bound(out, *low);
                 put_bound(out, *high);
-                put_place(out, *first);
-                put_place(out, *last);
+                first.encode(out);
+                last.encode(out);
                 out.push(match order {
                     Order::Rising => RISING,
                     Order::Falling => FALLING,
@@ -253,18 +254,18 @@ impl Ranking {
         Ok(())
     }
 
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let set = Scores::new(reader.bytes()?);
         let mut refused = Vec::new();
-        for _ in 0..read_count(reader)? {
+        for _ in 0..reader.read::<u32>()? {
             refused.push(reader.bytes()?.to_vec());
         }
         let ask = match reader.read::<u8>()? {
             ASK_WINDOW => Ask::Window {
                 low: read_bound(reader)?,
                 high: read_bound(reader)?,
-                first: read_place(reader)?,
-                last: read_place(reader)?,
+                first: Place::decode(reader)?,
+                last: Place::decode(reader)?,
                 order: match reader.read::<u8>()? {
                     RISING => Order::Rising,
                     FALLING => Order::Falling,
@@ -282,8 +283,8 @@ impl Ranking {
     }
 }
 
-impl Ranked {
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+impl Body for Ranked {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Refused(key) => {
                 out.push(RANKED_REFUSED);
@@ -312,12 +313,12 @@ impl Ranked {
         Ok(())
     }
 
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             RANKED_REFUSED => Self::Refused(reader.bytes()?.to_vec()),
             RANKED_WINDOW => {
                 let mut members = Vec::new();
-                for _ in 0..read_count(reader)? {
+                for _ in 0..reader.read::<u32>()? {
                     let name = reader.bytes()?.to_vec();
                     members.push((name, read_score(reader)?));
                 }
@@ -354,21 +355,19 @@ pub trait Sorted {
     /// When it cannot be read.
     fn count(&self, start: &[u8], end: &[u8]) -> Result<u64, Self::Error>;
 
-    /// The key `index` after the first from `start` to before `end` that
-    /// holds a value.
+    /// The `take` keys after the first `skip` from `start` to before `end`
+    /// that hold a value.
     ///
     /// # Errors
     ///
     /// When it cannot be read.
-    fn nth(&self, start: &[u8], end: &[u8], index: u64) -> Result<Option<Vec<u8>>, Self::Error>;
-
-    /// The first `take` keys from `start` to before `end` that hold a
-    /// value.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot be read.
-    fn keys(&self, start: &[u8], end: &[u8], take: u64) -> Result<Vec<Vec<u8>>, Self::Error>;
+    fn keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Self::Error>;
 }
 
 /// A state as of one version: the keys in score order hold values that
@@ -386,16 +385,19 @@ impl<M: Keys> Sorted for View<'_, M> {
         self.count_stored(start, end)
     }
 
-    fn nth(&self, start: &[u8], end: &[u8], index: u64) -> Result<Option<Vec<u8>>, M::Error> {
-        let (start, end) = between(start, end);
-        let found = self.nth_stored(start, end, index)?;
-        Ok(found.map(|key| key.to_vec()))
-    }
-
-    fn keys(&self, start: &[u8], end: &[u8], take: u64) -> Result<Vec<Vec<u8>>, M::Error> {
+    fn keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
         let take = usize::try_from(take).unwrap_or(usize::MAX);
         let (start, end) = between(start, end);
-        self.range(start, end)
+        let Some(first) = self.nth_stored(start, end, skip)? else {
+            return Ok(Vec::new());
+        };
+        self.range(Bound::Included(&first), end)
             .take(take)
             .map(|entry| entry.map(|(key, _)| key.to_vec()))
             .collect()
@@ -416,18 +418,18 @@ impl Sorted for BTreeMap<Vec<u8>, Vec<u8>> {
         Ok(u64::try_from(found).unwrap_or(u64::MAX))
     }
 
-    fn nth(&self, start: &[u8], end: &[u8], index: u64) -> Result<Option<Vec<u8>>, Infallible> {
-        let index = usize::try_from(index).unwrap_or(usize::MAX);
-        Ok(self
-            .range::<[u8], _>(between(start, end))
-            .nth(index)
-            .map(|(key, _)| key.clone()))
-    }
-
-    fn keys(&self, start: &[u8], end: &[u8], take: u64) -> Result<Vec<Vec<u8>>, Infallible> {
+    fn keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        skip: u64,
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Infallible> {
         let take = usize::try_from(take).unwrap_or(usize::MAX);
+        let skip = usize::try_from(skip).unwrap_or(usize::MAX);
         Ok(self
             .range::<[u8], _>(between(start, end))
+            .skip(skip)
             .take(take)
             .map(|(key, _)| key.clone())
             .collect())
@@ -496,9 +498,6 @@ const ASK_RANK: u8 = 3;
 const RISING: u8 = 1;
 const FALLING: u8 = 2;
 
-const AHEAD: u8 = 1;
-const BEHIND: u8 = 2;
-
 const UNBOUNDED: u8 = 0;
 const INCLUDED: u8 = 1;
 const EXCLUDED: u8 = 2;
@@ -508,16 +507,6 @@ const RANKED_WINDOW: u8 = 2;
 const RANKED_COUNT: u8 = 3;
 const RANKED_UNRANKED: u8 = 4;
 const RANKED_RANK: u8 = 5;
-
-pub(super) fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
-    let count = u32::try_from(count).map_err(io::Error::other)?;
-    out.extend_from_slice(&count.to_le_bytes());
-    Ok(())
-}
-
-pub(super) fn read_count(reader: &mut Reader<'_>) -> Result<u32, DecodeError> {
-    reader.read::<u32>()
-}
 
 fn put_bound(out: &mut Vec<u8>, bound: Bound<Score>) {
     let (tag, score) = match bound {
@@ -536,23 +525,6 @@ fn read_bound(reader: &mut Reader<'_>) -> Result<Bound<Score>, DecodeError> {
         UNBOUNDED => Bound::Unbounded,
         INCLUDED => Bound::Included(read_score(reader)?),
         EXCLUDED => Bound::Excluded(read_score(reader)?),
-        other => return Err(DecodeError::Tag(other)),
-    })
-}
-
-pub(super) fn put_place(out: &mut Vec<u8>, place: Place) {
-    let (tag, at) = match place {
-        Place::Ahead(at) => (AHEAD, at),
-        Place::Behind(at) => (BEHIND, at),
-    };
-    out.push(tag);
-    out.extend_from_slice(&at.to_le_bytes());
-}
-
-pub(super) fn read_place(reader: &mut Reader<'_>) -> Result<Place, DecodeError> {
-    Ok(match reader.read::<u8>()? {
-        AHEAD => Place::Ahead(reader.read()?),
-        BEHIND => Place::Behind(reader.read()?),
         other => return Err(DecodeError::Tag(other)),
     })
 }

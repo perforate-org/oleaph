@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use leaph_gql::Value;
 
-use super::{Broken, facts, within_bounds};
+use super::facts::Facts;
+use super::{Broken, within_bounds};
 use crate::plan::{Hop, Landing, Reach, Repeats, Walks};
 use crate::row::Row;
 use crate::row::element::{Element, Walk};
@@ -20,7 +21,7 @@ struct Taking {
 
 /// A row for each place that `hop` leads each of `rows` to.
 pub(super) async fn hop<G: Graph>(
-    graph: &G,
+    (graph, facts): (&G, &Facts),
     hop: &Hop,
     rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
@@ -31,8 +32,8 @@ pub(super) async fn hop<G: Graph>(
     });
     let starts: Vec<_> = starts.collect();
     let taken = match &hop.reach {
-        Reach::One => longer(graph, hop, Repeats::Kept, &starts).await?,
-        Reach::Many(many) => walks(graph, hop, many, starts).await?,
+        Reach::One => longer((graph, facts), hop, Repeats::Kept, &starts).await?,
+        Reach::Many(many) => walks((graph, facts), hop, many, starts).await?,
     };
     let landed = taken.into_iter().filter_map(|taking| {
         let row = rows.get(taking.row)?;
@@ -43,7 +44,7 @@ pub(super) async fn hop<G: Graph>(
 
 /// The walks of `many` that go on from `starts`.
 async fn walks<G: Graph>(
-    graph: &G,
+    (graph, facts): (&G, &Facts),
     hop: &Hop,
     many: &Walks,
     starts: Vec<Taking>,
@@ -53,7 +54,7 @@ async fn walks<G: Graph>(
     let mut length = 0;
     while !ahead.is_empty() {
         let further = if many.most.is_none_or(|most| length < most) {
-            longer(graph, hop, many.edges, &ahead).await?
+            longer((graph, facts), hop, many.edges, &ahead).await?
         } else {
             Vec::new()
         };
@@ -70,13 +71,13 @@ async fn walks<G: Graph>(
 /// `walks`, each longer by every edge that `hop` takes from its end, but
 /// for those it took if they are not to come again.
 async fn longer<G: Graph>(
-    graph: &G,
+    (graph, facts): (&G, &Facts),
     hop: &Hop,
     repeats: Repeats,
     walks: &[Taking],
 ) -> Result<Vec<Taking>, Broken<G::Error>> {
     let ends: BTreeSet<_> = walks.iter().map(|taking| taking.walk.end()).collect();
-    let edges = facts::edges(graph, &ends, hop.along, &hop.taken).await?;
+    let edges = facts.edges(graph, &ends, hop.along, &hop.taken).await?;
     let mut longer = Vec::new();
     for Taking { row, walk } in walks {
         let ahead = edges.get(&walk.end()).into_iter().flatten();

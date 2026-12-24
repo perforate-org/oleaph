@@ -350,10 +350,11 @@ pub trait Apps: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
 
     /// Whether anyone who reaches the server may query `namespace`, which
-    /// shows them all of its graph.
+    /// shows them all of its graph and lets them change none of it.
     fn is_open(&self, namespace: NamespaceId) -> bool;
 
-    /// The answer of `namespace` to `query`, one in GQL.
+    /// The answer of `namespace` to `query`, one in GQL, which is refused if
+    /// it would change the graph: nobody checks who asks.
     fn gql(
         &self,
         namespace: NamespaceId,

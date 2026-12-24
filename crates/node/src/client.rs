@@ -586,7 +586,7 @@ impl oleaph_http::Apps for Apps {
         query: oleaph_query::json::Request,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Queries::knowing(&self.client, Arc::clone(&self.known))
-            .gql(namespace, query.query(), &query.parameters())
+            .read(namespace, query.query(), &query.parameters())
             .await
     }
 }

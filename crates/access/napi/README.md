@@ -81,7 +81,14 @@ answer.as({ b: types.node, n: types.number }); // [{ b: { id: bob, ... }, n: 1 }
 
 `answer.rows` holds the values as they came: an integer of 64 bits is a
 bigint, so none is rounded. `answer.as` checks each against the type it is
-given. Queries only read so far.
+given.
+
+Queries change the graph too, each making all of its changes or none:
+
+```ts
+await db.gql("INSERT (:Person {name: $name})", { name: "Carol" });
+await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", { name: "Carol" });
+```
 
 - `keyDir` keeps the client's secret key, made when there is none.
   `clientKey(keyDir)` is the public key a node lets it in by

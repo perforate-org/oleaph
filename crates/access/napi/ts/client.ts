@@ -116,11 +116,12 @@ export class Namespace {
    * answer.as({ name: types.text }); // [{ name: "Alice" }, ...]
    * ```
    *
-   * It sees the graph as of one moment, whichever shards hold it. Give what
-   * comes from outside as a parameter, never as a part of `query`. A query
-   * that is not valid or not supported fails as
-   * `"invalid-argument"`, and one that fails over the values it finds as
-   * `"query-failed"`.
+   * It sees the graph as of one moment, whichever shards hold it. One that
+   * changes the graph (`INSERT`, `SET`, `REMOVE`, `DELETE`) makes all its
+   * changes at one moment, or none. Give what comes from outside as a
+   * parameter, never as a part of `query`. A query that is not valid or not
+   * supported fails as `"invalid-argument"`, and one that fails over the
+   * values it finds as `"query-failed"`.
    */
   async gql(query: string, parameters: Readonly<Record<string, Parameter>> = {}): Promise<Answer> {
     const { frame } = putQuery(query, parameters);

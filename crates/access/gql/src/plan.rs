@@ -4,6 +4,7 @@
 //! A plan holds only steps this crate carries out, so one that exists can
 //! be run. It borrows nothing and may cross threads.
 
+pub(crate) mod change;
 mod early;
 pub(crate) mod expr;
 pub(crate) mod lower;
@@ -12,6 +13,7 @@ mod narrow;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::SetOp;
 
+use self::change::Change;
 use self::expr::{Expr, Fold, Labels, Order};
 
 /// The place of a variable in the rows of one query. No two variables of
@@ -261,6 +263,8 @@ pub(crate) enum Step {
         /// The place of each column here and there.
         columns: Vec<(Slot, Slot)>,
     },
+    /// The same rows, after a change of the graph.
+    Change(Change),
 }
 
 impl Step {
@@ -284,7 +288,8 @@ impl Step {
             | Self::Project(_, Repeats::Dropped)
             | Self::Sort(_)
             | Self::Slice { .. }
-            | Self::Combine { .. } => false,
+            | Self::Combine { .. }
+            | Self::Change(_) => false,
         }
     }
 
@@ -294,7 +299,9 @@ impl Step {
         matches!(self, Self::Project(..) | Self::Slice { .. })
     }
 
-    /// What it computes of a row, but for the steps within.
+    /// What it computes of a row, but for the steps within. A change says
+    /// nothing here or in [`Self::places`]: steps among which there is one
+    /// are carried out as they are written.
     pub(crate) fn exprs(&mut self) -> Vec<&mut Expr> {
         match self {
             Self::Filter(all) => all.iter_mut().collect(),
@@ -316,7 +323,8 @@ impl Step {
             | Self::Pair { .. }
             | Self::Each { .. }
             | Self::Alike { .. }
-            | Self::Combine { .. } => Vec::new(),
+            | Self::Combine { .. }
+            | Self::Change(_) => Vec::new(),
         }
     }
 
@@ -337,7 +345,8 @@ impl Step {
             | Self::Alike { .. }
             | Self::Project(..)
             | Self::Sort(_)
-            | Self::Slice { .. } => Vec::new(),
+            | Self::Slice { .. }
+            | Self::Change(_) => Vec::new(),
         }
     }
 
@@ -377,7 +386,7 @@ impl Step {
                 .iter()
                 .flat_map(|(here, there)| [*here, *there])
                 .collect(),
-            Self::Filter(_) | Self::Sort(_) | Self::Slice { .. } => Vec::new(),
+            Self::Filter(_) | Self::Sort(_) | Self::Slice { .. } | Self::Change(_) => Vec::new(),
         }
     }
 }

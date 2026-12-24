@@ -74,7 +74,8 @@ codes! {
     /// A shard no longer knows what it held at a snapshot's moment: a new
     /// snapshot may do.
     SnapshotExpired = "snapshot-expired",
-    /// A query failed over the values it found, or came to too many rows.
+    /// A query failed over the values it found, or came to too many rows,
+    /// or read too much to change anything.
     QueryFailed = "query-failed",
     /// The write may or may not have applied.
     UnknownResult = "unknown-result",
@@ -131,6 +132,7 @@ impl From<ClientError> for Failure {
             ClientError::Uncertain => Code::UnknownResult,
             ClientError::Scattered => Code::CrossShard,
             ClientError::Unsettled(_) => Code::SnapshotExpired,
+            ClientError::Overread => Code::QueryFailed,
             ClientError::Unjudged
             | ClientError::Recorded(_)
             | ClientError::Unmixed(_)
@@ -357,6 +359,7 @@ mod tests {
             (ClientError::Uncertain, Code::UnknownResult),
             (ClientError::Contended, Code::Conflict),
             (ClientError::Scattered, Code::CrossShard),
+            (ClientError::Overread, Code::QueryFailed),
             (
                 ClientError::Unsettled(Unsettled::Forgotten),
                 Code::SnapshotExpired,

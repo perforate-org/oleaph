@@ -162,6 +162,28 @@ for (const kind of ["default", "ledger"]) {
   });
 }
 
+for (const kind of ["default", "ledger"]) {
+  test(`${kind}: a query changes the graph, all of it or not at all`, async () => {
+    const here = await cluster.namespace(kind);
+    const text = "INSERT (r:Robot {name: $name})-[:MADE]->(:Robot {name: 'R2'}) RETURN r";
+    const made = await here.gql(text, { name: "R1" });
+    const [row] = made.as({ r: types.node });
+    assert.deepEqual([row?.r.labels, row?.r.properties], [["Robot"], { name: "R1" }]);
+    const names = async () => {
+      const found = await here.gql("MATCH (r:Robot) RETURN r.name AS name ORDER BY name");
+      return found.as({ name: types.text }).map(({ name }) => name);
+    };
+    await here.gql("MATCH (r:Robot) WHERE element_id(r) = $id SET r.name = 'R3'", {
+      id: row?.r.id ?? null,
+    });
+    assert.deepEqual(await names(), ["R2", "R3"]);
+    await assert.rejects(here.gql("MATCH (r:Robot) SET r.name = 1 / 0"), failing("query-failed"));
+    assert.deepEqual(await names(), ["R2", "R3"], "nothing changed");
+    await here.gql("MATCH (r:Robot) DETACH DELETE r");
+    assert.deepEqual(await names(), []);
+  });
+}
+
 test("a label has one name, and a name one label", async () => {
   const graph = db.graph;
   await graph.nameLabel(new NodeLabel(7), "City");
