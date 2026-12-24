@@ -93,7 +93,8 @@ impl Interpret for Shop {
                 return Interpreted::Replied(Vec::new());
             }
         };
-        session.call_out(Outcall::to(to, b"note").with_context(b"ctx".to_vec()));
+        let outcall = Outcall::to(to, b"note").with_context(b"ctx".to_vec());
+        session.call_out(outcall.with_prefixes(call.keys().to_vec()));
         Interpreted::Replied(Vec::new())
     }
 
