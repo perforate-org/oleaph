@@ -10,8 +10,8 @@ use oleaph_shard::{Applied, Reading, ShardId, Split};
 use oleaph_storage::group::{Slot, holds_partition};
 use oleaph_storage::{
     Abort, Access, Ahead, AppName, Call, Calling, Claim, Command, Deadline, Decide, Decision,
-    Delivery, Digest, Graphing as _, Interpreted, Kept, Memory, MessageId, Missing, Outcome,
-    Primary, Scout, Sure as _, TxnId, Unread, Version, run_apart,
+    Delivery, Digest, Graphing as _, Interpreted, Kept, Memory, MessageId, Missing, Outcall,
+    Outcome, Primary, Recipient, Scout, Sure as _, TxnId, Unread, Version, run_apart,
 };
 
 use super::{FOLLOWS, SPACE, Side, done, found, install, leaving, procedure};
@@ -575,4 +575,26 @@ fn a_message_taken_across_shards_is_answered_by_the_first_key_s() {
     assert!(told, "{taken:?}");
     let other = sent(&mut two, 1);
     assert!(matches!(other, Applied::Misrouted(_)), "{other:?}");
+}
+
+/// What a call asks for is awaited where the handler of its answer runs: a
+/// call on another shard asks for nothing there, and may run across them.
+#[test]
+fn a_call_asks_only_for_what_its_shard_is_to_handle() {
+    let space = b"app/notes/".to_vec();
+    let mut two = Two::split_at([space.as_slice(), b"m"].concat(), "write-graph");
+    let asking = |handled: &'static [u8]| {
+        let name = procedure(move |session| {
+            let timer = Outcall::to(Recipient::Later(EXPIRES), b"rang");
+            session.call_out(timer.with_prefixes(vec![handled.to_vec()]));
+            Ok(done())
+        });
+        Call::app(app(), name, vec![b"z".to_vec()], Vec::new())
+    };
+    let right = &mut two.sides[1];
+    let elsewhere = right.call(asking(b"a"));
+    assert_eq!(elsewhere, Outcome::Aborted(Abort::Ungraphed));
+    assert_eq!(right.state.kv().outbox().count(), 0, "nothing of it stays");
+    assert_eq!(right.call(asking(b"y")), right.replied());
+    assert_eq!(right.state.kv().outbox().count(), 1);
 }

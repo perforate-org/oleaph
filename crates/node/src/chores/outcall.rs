@@ -387,7 +387,7 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted, Unanswered};
 
-    use super::{Deadline, Flying, Turn, begins, replied, sends, shared};
+    use super::{Deadline, Flying, Handed, Turn, begins, ran_across, replied, sends, shared};
 
     #[test]
     fn a_member_sends_a_request_on_its_turn_once_at_a_time() {
@@ -399,6 +399,26 @@ mod tests {
         assert!(!starts(Turn::Later), "others go first");
         assert!(starts(Turn::Now), "not in flight before");
         assert!(!starts(Turn::Now), "in flight");
+    }
+
+    #[test]
+    fn an_answer_is_dropped_only_when_its_handler_never_runs() {
+        assert_eq!(Handed::of(&Abort::Ungraphed), Handed::Across);
+        for again in [Abort::Crowded, Abort::Early, Abort::Unawaited] {
+            assert_eq!(Handed::of(&again), Handed::Over, "{again:?}");
+        }
+        assert_eq!(Handed::of(&Abort::Uninstalled), Handed::Refused);
+        let reply = Interpreted::Replied(Vec::new());
+        assert_eq!(ran_across(&Ok(reply)), Handed::Over);
+        for (error, came) in [
+            (Error::Contended, Handed::Over),
+            (Error::Refused(Abort::Unawaited), Handed::Over),
+            (Error::Refused(Abort::Ungraphed), Handed::Refused),
+            (Error::Refused(Abort::Ungranted), Handed::Refused),
+            (Error::Failed("too large".to_owned()), Handed::Refused),
+        ] {
+            assert_eq!(ran_across(&Err(error)), came);
+        }
     }
 
     #[test]

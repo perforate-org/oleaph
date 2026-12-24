@@ -548,9 +548,9 @@ fn send_messages(seed: u64) -> u64 {
         let mut heard = 0;
         for name in (0..sent).map(|name| name.to_string().into_bytes()) {
             let taken = counted(first, &in_space(TAKER, b"taken/", &name));
-            let [answered, told] = HEARD.map(|at| counted(first, &in_space(SENDER, at, &name)));
+            let [answered, too] = HEARD.map(|key| counted(first, &in_space(SENDER, key, &name)));
             assert_eq!(
-                answered, told,
+                answered, too,
                 "seed {seed}: heard on both shards, or on none"
             );
             assert!(taken <= 1, "seed {seed}: taken at most once");
