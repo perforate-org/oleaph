@@ -19,8 +19,8 @@ use crate::state::medium::{
     Fielded, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
+use crate::state::{Limit, Window};
 use crate::version::Version;
-use crate::window::{Limit, Window};
 
 const HANDS: NonZeroUsize = NonZeroUsize::MIN;
 

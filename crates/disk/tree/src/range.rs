@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::ops::Bound;
 
-use oleaph_codec::{DecodeError, Order};
+use oleaph_codec::{Cursor, DecodeError, Order};
 use oleaph_pages::PageId;
 
 use crate::TreeError;
@@ -22,7 +22,7 @@ pub struct Range<'t> {
     order: Order,
     /// The branches above the current leaf, each with the walk's place
     /// among its children.
-    stack: Vec<(Branch, usize)>,
+    stack: Vec<(Branch, Cursor)>,
     /// The current leaf's entries not yielded yet.
     entries: VecDeque<Entry>,
     /// Where to stop.
@@ -68,18 +68,19 @@ impl<'t> Range<'t> {
         let (_, entries) = descend(self.space, key, &mut path)?;
         self.stack = path
             .into_iter()
-            .map(|(id, slot)| Ok((load_branch(self.space, id)?, self.order.after(slot))))
+            .map(|(id, slot)| {
+                let branch = load_branch(self.space, id)?;
+                Ok((branch, Cursor::past(self.order, slot)))
+            })
             .collect::<Result<_, TreeError>>()?;
         self.entries = entries.into();
         // How many of its entries lie before the first the walk comes to,
         // or up to it when it walks back.
-        let before = match (
-            find(self.space, self.entries.make_contiguous(), key)?,
-            first,
-        ) {
-            (Ok(index), Bound::Excluded(_)) => self.order.after(index),
-            (Ok(index), _) => self.order.reversed().after(index),
-            (Err(index), _) => index,
+        let found = find(self.space, self.entries.make_contiguous(), key)?;
+        let before = match (found, first, self.order) {
+            (Ok(index), Bound::Excluded(_), Order::Ascending)
+            | (Ok(index), Bound::Included(_), Order::Descending) => index.saturating_add(1),
+            (Ok(index) | Err(index), ..) => index,
         };
         let after = self.entries.split_off(before);
         if self.order == Order::Ascending {
@@ -98,11 +99,12 @@ impl<'t> Range<'t> {
                     return Ok(());
                 }
                 Node::Branch(branch) => {
-                    let first = self.order.next(self.order.start(branch.children()));
-                    let (index, child) = first
-                        .and_then(|index| Some((index, branch.child(index)?)))
+                    let mut cursor = Cursor::start(self.order, branch.children());
+                    let child = cursor
+                        .next(branch.children())
+                        .and_then(|index| branch.child(index))
                         .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
-                    self.stack.push((branch, self.order.after(index)));
+                    self.stack.push((branch, cursor));
                     id = child;
                 }
             }
@@ -120,14 +122,14 @@ impl<'t> Range<'t> {
             if entry.is_some() {
                 return Ok(entry);
             }
-            let Some((branch, cursor)) = self.stack.pop() else {
+            let Some((branch, cursor)) = self.stack.last_mut() else {
                 return Ok(None);
             };
-            let next = self.order.next(cursor);
-            if let Some((index, child)) = next.and_then(|index| Some((index, branch.child(index)?)))
-            {
-                self.stack.push((branch, self.order.after(index)));
+            let next = cursor.next(branch.children());
+            if let Some(child) = next.and_then(|index| branch.child(index)) {
                 self.outermost(child)?;
+            } else {
+                let _done = self.stack.pop();
             }
         }
     }

@@ -8,12 +8,11 @@ use oleaph_codec::Order;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
-use super::medium::Checkpoints;
-
-use super::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::strata::{Layering, Restrata, Strata, StrataRange, Stratified};
-use super::{Footprint, History, Version, Versions};
-use super::{Paged, PagedError};
+use super::{
+    Checkpoints, Footprint, History, Keeping, Keys, Medium, Memory, MemoryRange, Paged, PagedError,
+    Record, Sure as _, Swept, Version, Versions,
+};
 
 /// Keys in [`Memory`], or in pages with some spans in memory too, in
 /// [`Strata`]: whichever a shard was given, or was moved to.

@@ -9,6 +9,7 @@ use oleaph_codec::Order;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
+pub use self::any::{AnyMedium, AnyRange};
 pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
@@ -20,14 +21,17 @@ pub use self::fielded::{
 pub use self::history::History;
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
+pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
 use super::{Footprint, Version, Versions};
 
+mod any;
 mod checkpoints;
 mod cow;
 mod due;
 mod fielded;
 mod history;
 mod paged;
+mod strata;
 mod sweeping;
 
 /// A key and its versions, as a [`Medium`] reads them.

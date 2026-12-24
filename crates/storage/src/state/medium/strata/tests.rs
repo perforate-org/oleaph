@@ -13,8 +13,8 @@ use crate::state::{
     AnyMedium, Budget, Entry, Keys as _, KvState, KvStateOn, Layering, Medium, Memory, Paged,
     Restrata, Spans, Stratified as _, Sure as _, Versions,
 };
+use crate::state::{Limit, Window};
 use crate::version::{Retention, Version};
-use crate::window::{Limit, Window};
 
 /// Pages in a new store in `dir`.
 fn pages(dir: &Path) -> Paged {

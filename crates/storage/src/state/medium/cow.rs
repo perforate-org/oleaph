@@ -13,7 +13,7 @@ use std::mem;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use oleaph_codec::Order;
+use oleaph_codec::{Cursor, Order};
 
 use self::packed::Packed;
 use self::values::Values;
@@ -1011,9 +1011,9 @@ pub(super) struct Range<'a, V> {
     order: Order,
     /// The branches above the leaf it reads, each with the walk's place
     /// among its children.
-    stack: Vec<(&'a Branch<V>, usize)>,
+    stack: Vec<(&'a Branch<V>, Cursor)>,
     /// The leaf it reads, and the walk's place in it.
-    leaf: Option<(&'a Leaf<V>, usize)>,
+    leaf: Option<(&'a Leaf<V>, Cursor)>,
     /// Where it stops.
     last: Bound<Vec<u8>>,
 }
@@ -1038,15 +1038,16 @@ impl<'a, V: Pack> Range<'a, V> {
                         .keys
                         .count_while(|key| !Order::Ascending.is_past(key, first)),
                 };
-                self.leaf = Some((leaf, at));
+                self.leaf = Some((leaf, Cursor::at(self.order, at)));
                 None
             }
             Node::Branch(branch) => {
+                let len = branch.children.len();
                 let at = match first {
                     Bound::Included(first) | Bound::Excluded(first) => branch.child_for(first),
-                    Bound::Unbounded => self.order.next(self.order.start(branch.children.len()))?,
+                    Bound::Unbounded => Cursor::start(self.order, len).next(len)?,
                 };
-                self.stack.push((branch, self.order.after(at)));
+                self.stack.push((branch, Cursor::past(self.order, at)));
                 branch.children.get(at).map(|child| &**child)
             }
         }
@@ -1057,9 +1058,8 @@ impl<'a, V: Pack> Range<'a, V> {
         loop {
             let (branch, cursor) = self.stack.last_mut()?;
             let branch: &'a Branch<V> = branch;
-            let next = self.order.next(*cursor);
-            if let Some((at, child)) = next.and_then(|at| Some((at, branch.children.get(at)?))) {
-                *cursor = self.order.after(at);
+            let next = cursor.next(branch.children.len());
+            if let Some(child) = next.and_then(|at| branch.children.get(at)) {
                 return Some(child);
             }
             let _done = self.stack.pop();
@@ -1069,12 +1069,10 @@ impl<'a, V: Pack> Range<'a, V> {
     /// The next entry of the leaf it reads, if it has one left, and a
     /// step past it.
     fn step(&mut self) -> Option<(&'a [u8], Lent<'a, V>)> {
-        let (leaf, cursor) = self.leaf?;
-        let at = self.order.next(cursor)?;
-        let key = leaf.keys.get(at)?;
-        let value = leaf.values.get(at)?;
-        self.leaf = Some((leaf, self.order.after(at)));
-        Some((key, value))
+        let (leaf, cursor) = self.leaf.as_mut()?;
+        let leaf: &'a Leaf<V> = leaf;
+        let at = cursor.next(leaf.len())?;
+        Some((leaf.keys.get(at)?, leaf.values.get(at)?))
     }
 }
 

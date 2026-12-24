@@ -5,9 +5,6 @@ use std::ops::Bound;
 use crate::{DecodeError, Reader};
 
 /// Which way a walk of keys goes.
-///
-/// A walk keeps its place among things in a row, such as the children of a
-/// tree's node, as a cursor: how many of them lie before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[expect(clippy::exhaustive_enums, reason = "there is no third way")]
 pub enum Order {
@@ -22,43 +19,6 @@ const ASCENDING: u8 = 0;
 const DESCENDING: u8 = 1;
 
 impl Order {
-    /// The other way.
-    #[must_use]
-    pub const fn reversed(self) -> Self {
-        match self {
-            Self::Ascending => Self::Descending,
-            Self::Descending => Self::Ascending,
-        }
-    }
-
-    /// Where a walk of `len` things starts.
-    #[must_use]
-    pub const fn start(self, len: usize) -> usize {
-        match self {
-            Self::Ascending => 0,
-            Self::Descending => len,
-        }
-    }
-
-    /// The index of the thing a walk at `cursor` comes to next: past them
-    /// all, or `None`, when it came to its end.
-    #[must_use]
-    pub const fn next(self, cursor: usize) -> Option<usize> {
-        match self {
-            Self::Ascending => Some(cursor),
-            Self::Descending => cursor.checked_sub(1),
-        }
-    }
-
-    /// Where a walk is after the thing at `index`.
-    #[must_use]
-    pub const fn after(self, index: usize) -> usize {
-        match self {
-            Self::Ascending => index.saturating_add(1),
-            Self::Descending => index,
-        }
-    }
-
     /// The bound a walk between `start` and `end` comes to first, and the
     /// one it ends at.
     #[must_use]
@@ -84,7 +44,11 @@ impl Order {
     /// Whether a walk that starts at `bound` has not reached it at `key`.
     #[must_use]
     pub fn is_ahead(self, key: &[u8], bound: Bound<&[u8]>) -> bool {
-        self.reversed().is_past(key, bound)
+        let back = match self {
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Ascending,
+        };
+        back.is_past(key, bound)
     }
 
     /// Writes it as one byte.
@@ -110,29 +74,80 @@ impl Order {
     }
 }
 
+/// The place of a walk among things in a row, such as the children of a
+/// tree's node: between two of them, or at an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    order: Order,
+    /// How many of them lie before it.
+    before: usize,
+}
+
+impl Cursor {
+    /// The place with `before` of them before it, whichever way the walk
+    /// goes.
+    #[must_use]
+    pub const fn at(order: Order, before: usize) -> Self {
+        Self { order, before }
+    }
+
+    /// Where a walk of `len` things starts.
+    #[must_use]
+    pub const fn start(order: Order, len: usize) -> Self {
+        match order {
+            Order::Ascending => Self::at(order, 0),
+            Order::Descending => Self::at(order, len),
+        }
+    }
+
+    /// Where a walk is past the thing at `index`.
+    #[must_use]
+    pub const fn past(order: Order, index: usize) -> Self {
+        match order {
+            Order::Ascending => Self::at(order, index.saturating_add(1)),
+            Order::Descending => Self::at(order, index),
+        }
+    }
+
+    /// The index of the next of the `len` things, and a step past it:
+    /// `None` when the walk came to its end.
+    pub fn next(&mut self, len: usize) -> Option<usize> {
+        let index = match self.order {
+            Order::Ascending => Some(self.before),
+            Order::Descending => self.before.checked_sub(1),
+        };
+        let index = index.filter(|index| *index < len)?;
+        *self = Self::past(self.order, index);
+        Some(index)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Bound;
 
+    use super::Cursor;
     use super::Order::{self, Ascending, Descending};
     use crate::{DecodeError, Reader};
 
-    /// The indices a walk of `len` things comes to.
-    fn walked(order: Order, len: usize) -> Vec<usize> {
-        let mut cursor = order.start(len);
-        let mut walked = Vec::new();
-        while let Some(index) = order.next(cursor).filter(|index| *index < len) {
-            walked.push(index);
-            cursor = order.after(index);
-        }
-        walked
+    /// The indices a walk of `len` things comes to from `cursor`.
+    fn walked(mut cursor: Cursor, len: usize) -> Vec<usize> {
+        std::iter::from_fn(|| cursor.next(len)).collect()
     }
 
     #[test]
     fn a_walk_comes_to_each_thing_once() {
-        assert_eq!(walked(Ascending, 3), [0, 1, 2]);
-        assert_eq!(walked(Descending, 3), [2, 1, 0]);
-        assert!(walked(Descending, 0).is_empty());
+        assert_eq!(walked(Cursor::start(Ascending, 3), 3), [0, 1, 2]);
+        assert_eq!(walked(Cursor::start(Descending, 3), 3), [2, 1, 0]);
+        assert!(walked(Cursor::start(Descending, 0), 0).is_empty());
+    }
+
+    #[test]
+    fn a_walk_goes_on_from_a_place() {
+        assert_eq!(walked(Cursor::at(Ascending, 1), 3), [1, 2]);
+        assert_eq!(walked(Cursor::at(Descending, 1), 3), [0]);
+        assert_eq!(walked(Cursor::past(Ascending, 1), 3), [2]);
+        assert_eq!(walked(Cursor::past(Descending, 1), 3), [0]);
     }
 
     #[test]
@@ -157,8 +172,6 @@ mod tests {
             let mut bytes = Vec::new();
             order.encode(&mut bytes);
             assert_eq!(Order::decode(&mut Reader::new(&bytes)), Ok(order));
-            assert_eq!(order.reversed().reversed(), order);
-            assert_ne!(order.reversed(), order);
         }
         let other = Order::decode(&mut Reader::new(&[2]));
         assert_eq!(other, Err(DecodeError::Tag(2)));

@@ -50,7 +50,6 @@ mod outcome;
 mod span;
 mod state;
 mod version;
-mod window;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
@@ -108,11 +107,10 @@ pub use span::{End, NamespaceId, Reach, Span, Spans};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Entry, Expired,
     Export, Fielded, FieldedRange, FieldedState, Footprint, Freezing, Gathered, Gathering, Gathers,
-    Held, History, Housing, Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory,
+    Held, History, Housing, Keeping, Keys, KvState, KvStateOn, Layering, Limit, Medium, Memory,
     MemoryRange, Mend, Merged, Merging, Moving, Noted, Paged, PagedCheckpoint, PagedError,
     PagedRange, PagedState, Record, Restrata, Shelf, Shelved, Shelving, Stage, Standing,
     StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Uncut, Versions, View,
-    Written,
+    Window, Written,
 };
 pub use version::{Retention, Unreadable, Unsettled, Version};
-pub use window::{Limit, Window};

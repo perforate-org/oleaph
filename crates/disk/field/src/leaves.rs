@@ -4,7 +4,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 use std::vec;
 
-use oleaph_codec::Order;
+use oleaph_codec::{Cursor, Order};
 
 use crate::FieldError;
 use crate::field::{Field, Leaf};
@@ -15,8 +15,10 @@ use crate::field::{Field, Leaf};
 pub struct Leaves {
     fields: Arc<[Arc<Field>]>,
     order: Order,
-    /// The next plot to read: a field, and which of its plots.
-    next: Option<(usize, usize)>,
+    /// The walk's place among the fields.
+    place: Cursor,
+    /// The field it is in, and its place among that one's plots.
+    within: Option<(usize, Cursor)>,
     /// The first key to give.
     first: Bound<Vec<u8>>,
     /// Those left of the plot read last.
@@ -26,20 +28,31 @@ pub struct Leaves {
 impl Leaves {
     /// Those of `fields` from `first` on, in `order`.
     pub(crate) fn new(fields: Arc<[Arc<Field>]>, order: Order, first: Bound<&[u8]>) -> Self {
-        let next = match first {
-            Bound::Unbounded => outermost(&fields, order, order.start(fields.len())),
-            Bound::Included(from) | Bound::Excluded(from) => which(&fields, from)
-                .and_then(|field| Some((field, fields.get(field)?.plot(from)?)))
-                // It lies before them all.
-                .or_else(|| match order {
-                    Order::Ascending => outermost(&fields, order, 0),
-                    Order::Descending => None,
-                }),
+        let from = match first {
+            Bound::Unbounded => None,
+            Bound::Included(from) | Bound::Excluded(from) => Some(from),
+        };
+        let within = from.and_then(|from| {
+            let at = which(&fields, from)?;
+            let plot = fields.get(at)?.plot(from);
+            // Up to the plot of the key, itself still to read.
+            let before = match order {
+                Order::Ascending => plot.unwrap_or_default(),
+                Order::Descending => plot.map_or(0, |plot| plot.saturating_add(1)),
+            };
+            Some((at, Cursor::at(order, before)))
+        });
+        let place = match (within, from) {
+            (Some((at, _)), _) => Cursor::past(order, at),
+            // The key lies before them all.
+            (None, Some(_)) => Cursor::at(order, 0),
+            (None, None) => Cursor::start(order, fields.len()),
         };
         Self {
             fields,
             order,
-            next,
+            place,
+            within,
             first: first.map(<[u8]>::to_vec),
             read: Vec::new().into_iter(),
         }
@@ -55,28 +68,18 @@ impl Leaves {
         }
     }
 
-    /// The plot that comes after `plot` of `field`.
-    fn after(&self, (field, plot): (usize, usize)) -> Option<(usize, usize)> {
-        let plots = self.fields.get(field)?.count();
-        let beside = self.order.next(self.order.after(plot));
-        beside
-            .filter(|next| *next < plots)
-            .map(|next| (field, next))
-            .or_else(|| outermost(&self.fields, self.order, self.order.after(field)))
-    }
-}
-
-/// The first plot of `fields` that a walk in `order` comes to when it is at
-/// `cursor` among them: past those that hold nothing.
-fn outermost(fields: &[Arc<Field>], order: Order, cursor: usize) -> Option<(usize, usize)> {
-    let mut at = order.next(cursor)?;
-    loop {
-        let plots = fields.get(at)?.count();
-        let first = order.next(order.start(plots));
-        if let Some(plot) = first.filter(|plot| *plot < plots) {
-            return Some((at, plot));
+    /// The next plot to read, and the field it is of.
+    fn plot(&mut self) -> Option<(&Field, usize)> {
+        loop {
+            if let Some((at, plots)) = &mut self.within
+                && let Some(plot) = plots.next(self.fields.get(*at)?.count())
+            {
+                return Some((self.fields.get(*at)?, plot));
+            }
+            let at = self.place.next(self.fields.len())?;
+            let plots = self.fields.get(at)?.count();
+            self.within = Some((at, Cursor::start(self.order, plots)));
         }
-        at = order.next(order.after(at))?;
     }
 }
 
@@ -96,10 +99,8 @@ impl Iterator for Leaves {
             if let Some(leaf) = self.leaf() {
                 return Some(Ok(leaf));
             }
-            let (field, plot) = self.next?;
-            let of = self.fields.get(field)?;
-            self.next = self.after((field, plot));
-            match of.leaves(plot) {
+            let (field, plot) = self.plot()?;
+            match field.leaves(plot) {
                 Ok(leaves) => self.read = leaves.into_iter(),
                 Err(error) => return Some(Err(error)),
             }

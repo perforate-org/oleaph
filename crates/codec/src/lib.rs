@@ -29,7 +29,7 @@ use std::net::SocketAddr;
 
 pub use format::Format;
 pub use reader::{Readable, Reader};
-pub use walk::Order;
+pub use walk::{Cursor, Order};
 
 /// Why bytes could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
