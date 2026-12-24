@@ -7,13 +7,14 @@ use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use super::Found;
-use super::answer::Answered;
+use super::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
-use crate::run::Broken;
 use crate::run::changed::Changes;
 use crate::run::graph::Graph;
+use crate::run::heading::heading;
+use crate::run::{Broken, Run};
 
 /// A query that may change the graph and can run.
 ///
@@ -49,46 +50,83 @@ impl Edit {
         &self.lowered.unknown
     }
 
-    /// What it comes to over `graph`, all of which is read from here.
+    /// Whether it returns anything.
+    #[must_use]
+    pub const fn returns(&self) -> bool {
+        !self.lowered.plan.columns.is_empty()
+    }
+
+    /// The first vertex that it finds by its id, as far as that is known
+    /// without the graph: near it is a good place to run.
+    #[must_use]
+    pub fn heading(&self) -> Option<GlobalVertexId> {
+        heading(&self.lowered.plan.steps)
+    }
+
+    /// What it comes to after the edits of `draft`, all of whose graph is
+    /// read from here.
     ///
     /// # Errors
     ///
-    /// [`Broken`]. It changes all that it says or nothing.
+    /// [`Broken`]. The edits before it are of no use then either: all of
+    /// them are made or none.
     pub async fn run<'q, G: Graph>(
         &'q self,
-        graph: &'q G,
+        draft: Draft<'q, G>,
     ) -> Result<Edited<'q, G>, Broken<G::Error>> {
-        let found = Found::of(&self.lowered.plan, graph).await?;
+        let found = Found::of(&self.lowered.plan, draft.run).await?;
         Ok(Edited { found })
     }
 }
 
-/// What a query that ran would change, and what it found after that.
+/// A graph and what edits, one after another, would change of it: each sees
+/// what those before it did.
+#[derive(Debug)]
+pub struct Draft<'q, G> {
+    run: Run<'q, G>,
+}
+
+impl<'q, G: Graph> Draft<'q, G> {
+    /// `graph`, of which nothing is changed.
+    #[must_use]
+    pub fn of(graph: &'q G) -> Self {
+        Self {
+            run: Run::new(graph),
+        }
+    }
+}
+
+/// What an edit that ran found, and what it and those before it would change.
 #[derive(Debug)]
 pub struct Edited<'q, G> {
     found: Found<'q, G>,
 }
 
-impl<G: Graph> Edited<'_, G> {
-    /// What is to be changed.
+impl<'q, G: Graph> Edited<'q, G> {
+    /// What is to be changed by all the edits so far.
     #[must_use]
     pub fn changes(&self) -> Changes {
         self.found.changes()
     }
 
     /// What it found as an answer, the graph shown by the names in
-    /// `catalog`. Each vertex of [`Changes::added`] that it returns goes by
-    /// what `placed` has for it.
+    /// `catalog`.
     ///
     /// # Errors
     ///
-    /// [`Broken`]: with [`Fault::NoId`](crate::Fault::NoId) when `placed`
-    /// lacks a vertex.
+    /// [`Broken`].
     pub async fn answer(
         &mut self,
         catalog: &Catalog,
-        placed: &BTreeMap<GlobalVertexId, GlobalVertexId>,
-    ) -> Result<Answered, Broken<G::Error>> {
-        self.found.placed(catalog, placed).await
+    ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
+        self.found.unplaced(catalog).await
+    }
+
+    /// The graph as it leaves it, for the next edit.
+    #[must_use]
+    pub fn into_draft(self) -> Draft<'q, G> {
+        Draft {
+            run: self.found.into_run(),
+        }
     }
 }

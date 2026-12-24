@@ -28,7 +28,7 @@ use crate::change::Change;
 use crate::change::intents::EdgeIntents;
 use crate::found::Finding;
 use crate::id::{Ends, GlobalVertexId, Vgp};
-use crate::intent::{Act, EdgeIntent};
+use crate::intent::{Act, EdgeIntent, Pick};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
 use crate::partitions::ghosts::{Ghosts, View};
@@ -481,17 +481,17 @@ impl<M: Memory + Default> Partitions<M> {
         part.removals()
             .try_for_each(|removal| self.check_removal(removal))?;
         let mut beside: Vec<&EdgeIntent> = promised.into_iter().collect();
-        // How many edges like the last one looked at are taken: those alike
-        // come one after another.
-        let mut taken: Option<(Ends, usize)> = None;
+        // Those like the last one looked at: they come one after another,
+        // those that remove an edge first.
+        let mut alike: Vec<&EdgeIntent> = Vec::new();
         for edge in part.iter() {
-            let before = taken
-                .filter(|(ends, _)| *ends == edge.ends())
-                .map_or(0, |(_, taken)| taken);
-            self.check_after(edge, before)?;
+            if alike.last().is_some_and(|last| last.ends() != edge.ends()) {
+                alike.clear();
+            }
+            self.check_after(edge, &alike)?;
             self.check_room(edge, &beside)?;
             beside.push(edge);
-            taken = Some((edge.ends(), before.saturating_add(1)));
+            alike.push(edge);
         }
         self.check_owned(part)
     }
@@ -558,7 +558,7 @@ impl<M: Memory + Default> Partitions<M> {
             }
             match intent.act() {
                 Act::Link(value) => held.link(intent, value.as_ref()),
-                Act::Unlink => held.unlink(intent),
+                Act::Unlink(pick) => held.unlink(intent, pick),
             }
         })
     }
@@ -815,12 +815,12 @@ impl<M: Memory> Partitions<M> {
     /// Why it cannot: as [`Self::carry_out`] would say, or
     /// [`Error::Absent`] when there is no edge to remove.
     pub fn check(&self, intent: &EdgeIntent) -> Result<(), Error> {
-        self.check_after(intent, 0)
+        self.check_after(intent, &[])
     }
 
-    /// Checks `intent` as [`Self::check`] does, once `taken` edges like it
-    /// are gone.
-    fn check_after(&self, intent: &EdgeIntent, taken: usize) -> Result<(), Error> {
+    /// Checks `intent` as [`Self::check`] does, once those `before` it, of
+    /// the same ends and label, are carried out.
+    fn check_after(&self, intent: &EdgeIntent, before: &[&EdgeIntent]) -> Result<(), Error> {
         for vertex in intent.vertices() {
             let vgp = vertex.vgp();
             // A partition not held yet is one with no vertex.
@@ -829,7 +829,11 @@ impl<M: Memory> Partitions<M> {
                 source: lara_graph::Error::UnknownNode,
             })?;
             partition.takes(vgp, vertex, intent)?;
-            if intent.act() == Act::Unlink && partition.values(vgp, intent.ends()).len() <= taken {
+            let picks = before.iter().copied().chain([intent]);
+            let picks = picks.filter_map(EdgeIntent::pick);
+            if intent.pick().is_some()
+                && !Pick::are_met(picks, partition.values(vgp, intent.ends()))
+            {
                 return Err(Error::Absent);
             }
         }
@@ -870,7 +874,7 @@ impl<M: Memory> Partitions<M> {
                 .filter(|other| other.vgps().any(|at| at == vgp))
                 .filter_map(|other| match other.act() {
                     Act::Link(carried) => Some((other.ends(), carried)),
-                    Act::Unlink => None,
+                    Act::Unlink(_) => None,
                 });
             let unlike = |(other, carried): (Ends, Option<EdgeValue>)| {
                 other.label() == ends.label() && of(carried) != of(value)
@@ -907,17 +911,20 @@ impl<M: Memory> Partitions<M> {
         failed.map(|()| Effect::from(Applied::Linked))
     }
 
-    /// Removes one edge of `intent` at each of its ends held here: one that
-    /// carries the least value, so that both ends take the same. Both ends
+    /// Removes one edge of `intent` at each of its ends held here: the one
+    /// that `pick` says, so that both ends take the same. Both ends
     /// have the same edges: one change makes one at each, and one takes it
     /// away.
-    fn unlink(&mut self, intent: &EdgeIntent) -> Result<Effect, Error> {
+    fn unlink(&mut self, intent: &EdgeIntent, pick: Pick) -> Result<Effect, Error> {
         let mut effect = Effect::from(Applied::Unlinked(Removed::Absent));
         let ends = intent.ends();
         for vgp in intent.vgps() {
             let partition = self.partition(vgp)?;
-            let least = partition.values(vgp, ends).into_iter().next();
-            let Some(took) = least else { continue };
+            let mut carried = partition.values(vgp, ends);
+            let Some(at) = pick.among(&carried) else {
+                continue;
+            };
+            let took = carried.swap_remove(at);
             let removed = partition.unlink(vgp, ends, took.as_ref());
             effect = Effect {
                 applied: Applied::Unlinked(removed),

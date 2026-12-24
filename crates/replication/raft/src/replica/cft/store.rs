@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use oleaph_cft::{Index, Members};
+use oleaph_crypto::VerifyingKey;
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
@@ -516,6 +517,14 @@ impl<C: Config> Clone for Memberships<C> {
 }
 
 impl<C: Config> Memberships<C> {
+    /// Whether some replica's log names `id` a member, committed or not,
+    /// and its node reaches it by `key`.
+    #[must_use]
+    pub fn lists(&self, id: NodeId, key: &VerifyingKey) -> bool {
+        let replicas = self.replicas.lock();
+        replicas.values().any(|replica| replica.lists(id, key))
+    }
+
     /// Every node some replica's log names a member, committed or not,
     /// where its node knows how to reach it.
     #[must_use]

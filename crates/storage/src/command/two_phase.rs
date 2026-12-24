@@ -42,6 +42,10 @@
 //! not: the primary's log orders that abort and the coordinator's commit,
 //! so they agree.
 //!
+//! A transaction whose parts are all one, on one shard, has nobody to agree
+//! with: it commits in one command, [`Whole`](crate::Whole), whose copies
+//! are told what became of the first by the same record of decisions.
+//!
 //! A commit has a moment, the same on every shard, so that a read as of a
 //! moment sees all of a transaction or none of it
 //! ([`KvState::as_of`](crate::KvState::as_of),
@@ -80,6 +84,7 @@ use crate::command::body::Digest;
 use crate::command::install::AppName;
 use crate::command::kept::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
+use crate::command::outcall::message::Delivery;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::{holds_reached, meets};
@@ -231,6 +236,83 @@ impl Prepare {
     }
 }
 
+/// A transaction that lies on one shard whole, made of one part as one
+/// across shards is of several.
+///
+/// What two phases are for is that no shard commits before every other can.
+/// Where there is no other, the shard commits its part as it finds that it
+/// can: in one entry of its log, which nothing comes between. It checks the
+/// part as it checks one it prepares, and aborts it when it cannot commit
+/// now. Either way it records its decision as one it was told, so the
+/// command may be sent again: whichever comes later finds the transaction
+/// decided (`commitWhole` in `specs/txn/txn.qnt`).
+///
+/// Its deadline is until when it may be sent: the decision is forgotten
+/// only after that, and one behind the fence does not commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Whole(Prepare);
+
+impl Whole {
+    /// The transaction `id`, which is `part` and no more: `None` when the
+    /// part hands keys to another shard, or takes them, which is never all
+    /// there is to it.
+    ///
+    /// Its decision is kept with `primary`, a key of the shard, until
+    /// `deadline` at least.
+    ///
+    /// # Errors
+    ///
+    /// When the part is too large to encode.
+    pub fn new(
+        id: TxnId,
+        primary: Primary,
+        deadline: Deadline,
+        part: Part,
+    ) -> Result<Option<Self>> {
+        if part.hands().is_some() {
+            return Ok(None);
+        }
+        Prepare::alone(id, primary, deadline, part).map(|prepare| Some(Self(prepare)))
+    }
+
+    /// The transaction as one to prepare.
+    #[must_use]
+    pub const fn prepare(&self) -> &Prepare {
+        &self.0
+    }
+
+    pub(crate) fn into_prepare(self) -> Prepare {
+        self.0
+    }
+
+    /// Whether all of it, and the key its decision is kept with, is in
+    /// `held` of `namespace`.
+    pub(crate) fn fits(&self, namespace: NamespaceId, held: &Spans) -> bool {
+        let primary = self.0.primary();
+        let decides = primary.namespace() == namespace && held.contains(primary.key());
+        decides && self.0.fits(namespace, held)
+    }
+
+    /// Appends `id u128 | primary | deadline u64 | part`, as [`Prepare`]
+    /// encodes them: the outline is of the part alone.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.0.id().encode(out);
+        self.0.primary().encode(out).map_err(Error::too_large)?;
+        self.0.deadline().encode(out);
+        self.0.part().encode(out)
+    }
+
+    /// Reads what [`Whole::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = TxnId::decode(reader)?;
+        let primary = Primary::decode(reader)?;
+        let deadline = Deadline::decode(reader)?;
+        let part = Part::decode(reader)?;
+        let whole = Self::new(id, primary, deadline, part);
+        whole.ok().flatten().ok_or(DecodeError::Invalid)
+    }
+}
+
 /// The context of a part's digest.
 const PART: &str = "oleaph 2026-11 transaction part";
 /// The context of an outline's digest.
@@ -372,6 +454,14 @@ impl Part {
     /// What brought the call, if this part notes that it ran.
     pub(crate) fn cause(&self) -> Option<Cause> {
         self.leaves()?.cause()
+    }
+
+    /// The delivery of the message it takes, if it takes one.
+    pub(crate) fn delivers(&self) -> Option<Delivery> {
+        match self.cause()? {
+            Cause::Message(delivery) => Some(delivery),
+            Cause::Answer(_) => None,
+        }
     }
 
     fn written_by(self, author: Author) -> Self {
@@ -1249,6 +1339,151 @@ pub(crate) fn split_off<V>(
         .partition(|(_, value)| right(value));
     *map = kept;
     moved
+}
+
+#[cfg(test)]
+mod whole {
+    use super::{Collect, Contents, Handing, Part, Prepare, Way, Whole};
+    use crate::across::{Deadline, Primary, TxnId};
+    use crate::command::Command;
+    use crate::command::install::{Install, Writers};
+    use crate::draft::Draft;
+    use crate::outcome::{Abort, Outcome};
+    use crate::span::{End, NamespaceId, Span, Spans};
+    use crate::state::{KvState, Sure as _};
+    use crate::version::Version;
+
+    const SPACE: NamespaceId = NamespaceId::DEFAULT;
+    const EXPIRES: Deadline = Deadline::new(100);
+
+    /// A state, and the version it applied last.
+    #[derive(Default)]
+    struct Log(KvState, u64);
+
+    impl Log {
+        fn apply(&mut self, command: Command) -> Outcome {
+            self.1 = self.1.saturating_add(1);
+            self.0.apply(Version::new(self.1), command).sure()
+        }
+
+        fn get(&self, key: &str) -> Option<Vec<u8>> {
+            let value = self.0.get(key.as_bytes()).sure();
+            value.map(std::borrow::Cow::into_owned)
+        }
+    }
+
+    fn primary() -> Primary {
+        Primary::new(SPACE, "m")
+    }
+
+    /// Transaction `id`, which read `m` at `read_at` and writes `id` to it.
+    fn adding(id: u128, read_at: u64) -> Command {
+        let mut draft = Draft::new(Version::new(read_at));
+        draft.note_read(b"m");
+        draft.put("m", id.to_string());
+        let whole = Whole::new(TxnId::new(id), primary(), EXPIRES, draft.into_part(SPACE));
+        Command::Whole(whole.unwrap().unwrap())
+    }
+
+    fn rolled_back(id: u128) -> Outcome {
+        Outcome::Aborted(Abort::RolledBack(TxnId::new(id)))
+    }
+
+    /// A part that hands over the keys from `m` on, `way`.
+    fn handing(way: Way) -> Part {
+        let span = Span::new("m", End::Unbounded).unwrap();
+        let nothing = Draft::new(Version::ZERO).into_part(SPACE);
+        nothing.handing(Handing::new(way, span, Contents::new([0; 32])))
+    }
+
+    #[test]
+    fn a_copy_of_one_that_committed_is_told_so() {
+        let mut log = Log::default();
+        let first = log.apply(adding(1, 0));
+        assert!(
+            matches!(first, Outcome::Decided(at) if at.version() == Version::new(1)),
+            "{first:?}"
+        );
+        let other = log.apply(adding(2, 1));
+        assert!(matches!(other, Outcome::Decided(_)), "{other:?}");
+        assert_eq!(log.apply(adding(1, 0)), first);
+        assert_eq!(log.get("m"), Some(b"2".to_vec()), "written once");
+        assert!(!log.0.is_locked(), "it locks nothing");
+    }
+
+    #[test]
+    fn a_copy_of_one_that_aborted_never_commits() {
+        let mut log = Log::default();
+        let _first = log.apply(adding(1, 0));
+        let stale = log.apply(adding(2, 0));
+        let is_conflict = matches!(stale, Outcome::Aborted(Abort::Conflict { .. }));
+        assert!(is_conflict, "{stale:?}");
+        // One that read what is there now would.
+        assert_eq!(log.apply(adding(2, 2)), rolled_back(2));
+        assert_eq!(log.get("m"), Some(b"1".to_vec()));
+    }
+
+    #[test]
+    fn one_behind_the_fence_does_not_commit() {
+        let mut log = Log::default();
+        let _fenced = log.apply(Command::Collect(Collect::Fence(EXPIRES.next())));
+        let fenced = Outcome::Aborted(Abort::Fenced(TxnId::new(1)));
+        assert_eq!(log.apply(adding(1, 1)), fenced);
+        assert_eq!(log.get("m"), None);
+    }
+
+    #[test]
+    fn one_that_writes_where_only_apps_may_aborts_for_good() {
+        let mut log = Log::default();
+        let _guarded = log.apply(Command::Install(Install::Writers(Writers::Apps)));
+        let guarded = Outcome::Aborted(Abort::Guarded);
+        assert_eq!(log.apply(adding(1, 1)), guarded);
+        let _open = log.apply(Command::Install(Install::Writers(Writers::Anyone)));
+        assert_eq!(log.apply(adding(1, 3)), rolled_back(1));
+        assert_eq!(log.get("m"), None);
+    }
+
+    #[test]
+    fn nothing_is_decided_in_a_span_on_its_way_to_another_shard() {
+        let mut log = Log::default();
+        let elsewhere = Primary::new(SPACE, "a");
+        let gives = Prepare::alone(TxnId::new(9), elsewhere, EXPIRES, handing(Way::Give));
+        let prepared = log.apply(Command::Prepare(gives.unwrap()));
+        assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+        let held = log.apply(adding(1, 1));
+        let by = TxnId::new(9);
+        assert!(
+            matches!(held, Outcome::Aborted(Abort::Held { by: held, .. }) if held == by),
+            "{held:?}"
+        );
+        assert_eq!(log.0.standing(TxnId::new(1)), None);
+    }
+
+    #[test]
+    fn a_handover_is_never_all_on_one_shard() {
+        for way in [Way::Give, Way::Take] {
+            let whole = Whole::new(TxnId::new(1), primary(), EXPIRES, handing(way));
+            assert_eq!(whole.unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn it_fits_a_shard_that_holds_all_of_it_and_where_it_is_decided() {
+        let command = adding(1, 0);
+        let held = |start: &str| Spans::from(&Span::new(start, End::Unbounded).unwrap());
+        assert!(command.fits(SPACE, &held("m")));
+        assert!(!command.fits(SPACE, &held("n")));
+        assert!(!command.fits(NamespaceId::new(7), &held("m")));
+        let part = Draft::new(Version::ZERO).into_part(SPACE);
+        let reads = |primary| Whole::new(TxnId::new(1), primary, EXPIRES, part.clone());
+        let decided = |space, key: &str| {
+            let whole = reads(Primary::new(space, key)).unwrap().unwrap();
+            Command::Whole(whole).fits(SPACE, &held("m"))
+        };
+        assert!(decided(SPACE, "m"));
+        assert!(!decided(SPACE, "a"), "decided elsewhere");
+        assert!(!decided(NamespaceId::new(7), "m"), "in another namespace");
+    }
 }
 
 #[cfg(test)]

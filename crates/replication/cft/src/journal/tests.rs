@@ -10,7 +10,7 @@ use crate::members::Members;
 use crate::position::{Incarnation, Index, Position, Term};
 
 fn command(term: u64, byte: u8) -> Entry {
-    Entry::new(Term::new(term), Payload::Command(vec![byte; 3]))
+    Entry::new(Term::new(term), Payload::Command(vec![byte; 3].into()))
 }
 
 fn write(keep: u64, entries: Vec<Entry>) -> Write {
@@ -329,7 +329,7 @@ fn a_journal_cut_with_no_restart_after_is_refused() {
 #[test]
 fn entries_longer_together_than_a_record_of_the_log_are_kept() {
     let dir = tempfile::tempdir().unwrap();
-    let long = |byte: u8| Entry::new(Term::new(1), Payload::Command(vec![byte; 40 << 20]));
+    let long = |byte: u8| Entry::new(Term::new(1), Payload::Command(vec![byte; 40 << 20].into()));
     let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
     let first = write(0, vec![command(1, 1)]);
     let both = write(1, vec![long(1), long(2)]);
@@ -351,7 +351,7 @@ fn a_long_restart_lets_the_records_before_its_first_piece_go_and_no_more() {
     let dir = tempfile::tempdir().unwrap();
     let mut options = Options::default();
     options.segment_size = 64;
-    let long = Entry::new(Term::new(1), Payload::Command(vec![7; 65 << 20]));
+    let long = Entry::new(Term::new(1), Payload::Command(vec![7; 65 << 20].into()));
     let (mut journal, _) = Journal::open(dir.path(), options.clone()).unwrap();
     let first = write(0, vec![command(1, 1), command(1, 2)]);
     journal.write([Record::Write(&first)]).unwrap();

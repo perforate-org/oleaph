@@ -25,6 +25,7 @@ use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
+use crate::command::two_phase::Part;
 use crate::command::txn::WriteBatch;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
@@ -212,11 +213,10 @@ impl<M> KvStateOn<M> {
         let writes = match command {
             Command::Kv(batch) => batch,
             Command::Txn(transaction) => transaction.writes(),
-            // A part a call of an app wrote is checked as the app's, as is
-            // one the shard finds a call writes.
-            Command::Prepare(prepare) if prepare.part().writer().is_some() => return false,
-            Command::Prepare(prepare) => prepare.transaction().writes(),
-            Command::Ahead(_)
+            Command::Prepare(prepare) => return self.guards_part(prepare.part()),
+            // One that is all here is looked at as it is decided.
+            Command::Whole(_)
+            | Command::Ahead(_)
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Script(_)
@@ -228,6 +228,12 @@ impl<M> KvStateOn<M> {
             | Command::Tick => return false,
         };
         self.procedures.guards(writes)
+    }
+
+    /// Likewise, whether `part` does. One a call of an app wrote is checked
+    /// as the app's, as is one the shard finds a call writes.
+    pub(super) fn guards_part(&self, part: &Part) -> bool {
+        part.writer().is_none() && self.procedures.guards(part.transaction().writes())
     }
 
     /// The body of the Wasm component of `digest`, if a call that ran here
@@ -505,7 +511,7 @@ impl<M: Medium> KvStateOn<M> {
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         let id = ahead.id();
-        if let Some(outcome) = self.settled(version, (id, ahead.deadline())) {
+        if let Some(outcome) = self.locks.settled(version, (id, ahead.deadline())) {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();

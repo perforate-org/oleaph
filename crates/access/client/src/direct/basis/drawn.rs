@@ -4,8 +4,11 @@ use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
 use oleaph_data::{Record, Value as _};
-use oleaph_gql::{Changes, Rewritten, Shift};
-use oleaph_graph::{Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, Removal, Vgp};
+use oleaph_gql::{Changes, RecordOf, Rewritten, Shift};
+use oleaph_graph::{
+    Change, EdgeIntent, EdgeIntents, EdgeValue, Ends, GlobalVertexId, Removal, Vgp,
+};
+use oleaph_storage::TxnId;
 
 use super::places::Numbers;
 
@@ -14,9 +17,57 @@ fn numbered(vertex: GlobalVertexId, numbers: &Numbers) -> GlobalVertexId {
     numbers.get(&vertex).copied().unwrap_or(vertex)
 }
 
+/// An edge that a query adds, as the graph is to have it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Link<'c> {
+    ends: Ends,
+    /// The number it is to carry and its properties, if it has any.
+    kept: Option<(u64, &'c Record)>,
+}
+
+/// The edges that `changes` adds between vertices numbered as in `numbers`.
+/// Those with properties are numbered from one drawn by `id`, which no other
+/// transaction has.
+pub(super) fn links<'c>(changes: &'c Changes, numbers: &Numbers, id: TxnId) -> Vec<Link<'c>> {
+    let mut drawn = drawn(id);
+    let links = changes.linked.iter().map(|linked| {
+        let ends = linked.ends;
+        let [from, to] = [ends.from(), ends.to()].map(|end| numbered(end, numbers));
+        let record = (!linked.record.is_empty()).then_some(&linked.record);
+        Link {
+            ends: Ends::new(from, ends.label(), to),
+            kept: record.and_then(|record| Some((drawn.next()?, record))),
+        }
+    });
+    links.collect()
+}
+
+/// Numbers for edges, as good as random: those below 2^63 are too many for
+/// two edges of a vertex to come upon the same.
+fn drawn(id: TxnId) -> impl Iterator<Item = u64> {
+    let mut hasher = blake3::Hasher::new_derive_key("oleaph 2026-12 numbers of edges");
+    let _hasher = hasher.update(&id.get().to_le_bytes());
+    let mut drawn = hasher.finalize_xof();
+    std::iter::repeat_with(move || {
+        let mut number = [0; 8];
+        drawn.fill(&mut number);
+        u64::from_le_bytes(number) >> 1
+    })
+}
+
+/// What an edge carries that goes by `number`.
+fn carried(number: u64) -> Option<EdgeValue> {
+    EdgeValue::of(&number).ok()
+}
+
 /// What `changes` does to the graph, the vertices it adds numbered as in
-/// `numbers`; `None` when it changes a vertex that it removes.
-pub(super) fn intents(changes: &Changes, numbers: &Numbers) -> Option<EdgeIntents> {
+/// `numbers` and the edges being `links`; `None` when it changes a vertex
+/// that it removes.
+pub(super) fn intents(
+    changes: &Changes,
+    numbers: &Numbers,
+    links: &[Link<'_>],
+) -> Option<EdgeIntents> {
     let mut intents = EdgeIntents::NONE;
     for added in &changes.added {
         let vertex = numbered(added.vertex, numbers);
@@ -32,15 +83,19 @@ pub(super) fn intents(changes: &Changes, numbers: &Numbers) -> Option<EdgeIntent
     }
     let gone = changes.removed.iter().map(|vertex| (*vertex, Vec::new()));
     let mut gone: BTreeMap<GlobalVertexId, Vec<Vgp>> = gone.collect();
-    let linked = changes.linked.iter().map(|ends| {
-        let [from, to] = [ends.from(), ends.to()].map(|end| numbered(end, numbers));
-        EdgeIntent::link(Ends::new(from, ends.label(), to))
+    let linked = links.iter().map(|link| match link.kept {
+        Some((number, _)) => Some(EdgeIntent::link_with_value(link.ends, carried(number)?)),
+        None => Some(EdgeIntent::link(link.ends)),
     });
     // One of a vertex that goes is taken with the vertex.
-    let alone = changes.unlinked.iter().copied();
-    let alone = alone.filter(|ends| reach(&mut gone, *ends) == Taken::Alone);
-    let edges: EdgeIntents = linked.chain(alone.map(EdgeIntent::unlink)).collect();
-    let intents = intents.and(edges)?;
+    let alone = changes.unlinked.iter();
+    let alone = alone.filter(|edge| reach(&mut gone, edge.ends) == Taken::Alone);
+    let alone = alone.map(|edge| match edge.number {
+        Some(number) => Some(EdgeIntent::unlink_with_value(edge.ends, carried(number)?)),
+        None => Some(EdgeIntent::unlink(edge.ends)),
+    });
+    let edges: Option<EdgeIntents> = linked.chain(alone).collect();
+    let intents = intents.and(edges?)?;
     let mut removals = gone
         .into_iter()
         .map(|(vertex, reach)| Removal::new(vertex, reach));
@@ -81,31 +136,51 @@ fn relabeling(
     lost.chain(gained.map(move |&label| Change::AddNodeLabel { vertex, label }))
 }
 
-/// What the records of vertices become, the vertices that `changes` adds
-/// numbered as in `numbers`: one without properties is none.
+/// What the records of vertices and edges become, the vertices that
+/// `changes` adds numbered as in `numbers` and the edges being `links`: one
+/// without properties is none.
 pub(super) fn records(
     changes: &Changes,
     numbers: &Numbers,
-) -> Vec<(GlobalVertexId, Option<Vec<u8>>)> {
+    links: &[Link<'_>],
+) -> Vec<(RecordOf, Option<Vec<u8>>)> {
     let kept = |record: &Record| (!record.is_empty()).then(|| record.to_bytes());
     let added = changes.added.iter().filter_map(|added| {
-        let record = kept(&added.record)?;
-        Some((numbered(added.vertex, numbers), Some(record)))
+        let vertex = numbered(added.vertex, numbers);
+        Some((RecordOf::vertex(vertex), Some(kept(&added.record)?)))
     });
     let rewritten = changes.rewritten.iter().filter_map(|rewritten| {
         let shift = rewritten.record.as_ref()?;
-        Some((rewritten.vertex, kept(&shift.to)))
+        Some((RecordOf::vertex(rewritten.vertex), kept(&shift.to)))
     });
-    let removed = changes.removed.iter().map(|vertex| (*vertex, None));
-    added.chain(rewritten).chain(removed).collect()
+    let removed = changes.removed.iter();
+    let removed = removed.map(|vertex| (RecordOf::vertex(*vertex), None));
+    let linked = links.iter().filter_map(|link| {
+        let (number, record) = link.kept?;
+        Some((RecordOf::edge(link.ends.from(), number), kept(record)))
+    });
+    let revised = changes.revised.iter();
+    let revised = revised.map(|revised| (revised.place, kept(&revised.record.to)));
+    let unlinked = changes
+        .unlinked
+        .iter()
+        .filter_map(|edge| Some((RecordOf::edge(edge.ends.from(), edge.number?), None)));
+    let vertices = added.chain(rewritten).chain(removed);
+    vertices
+        .chain(linked)
+        .chain(revised)
+        .chain(unlinked)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use lara_graph::{EdgeLabel, NodeId};
     use oleaph_graph::{EdgeIntent, Ends, GlobalVertexId, Vgp};
 
-    use super::{BTreeMap, Change, NodeLabel, Shift, Taken, reach, relabeling};
+    use super::{BTreeMap, Change, NodeLabel, Shift, Taken, TxnId, drawn, reach, relabeling};
 
     fn vertex(vgp: u16) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4))
@@ -129,6 +204,16 @@ mod tests {
             label: gained,
         };
         assert_eq!(changes, [lost, gained]);
+    }
+
+    #[test]
+    fn edges_are_numbered_apart_in_the_lower_half() {
+        let numbers = |id| drawn(TxnId::new(id)).take(64);
+        let all: BTreeSet<_> = numbers(1).chain(numbers(2)).collect();
+        assert_eq!(all.len(), 128, "no two alike");
+        assert!(numbers(1).eq(numbers(1)), "by the id alone");
+        let last = all.last().unwrap();
+        assert!((1 << 62..1 << 63).contains(last), "of all the half");
     }
 
     #[test]
