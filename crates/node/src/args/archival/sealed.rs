@@ -184,8 +184,13 @@ impl Sealed {
     ///
     /// # Errors
     ///
-    /// When a file cannot be read or written, or no key opens it.
+    /// When a file cannot be read or written, or no key opens it. When
+    /// nothing is there: of an archive elsewhere, that says nothing about
+    /// which keys can go.
     pub(super) fn reseal(&self, now: SystemTime) -> io::Result<Resealed> {
+        if self.files.vault().names("")?.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no archive there"));
+        }
         self.copy()?;
         let mut resealed = Resealed::default();
         let mut folders = vec![String::new()];

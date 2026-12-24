@@ -111,7 +111,8 @@ impl Place {
     /// # Errors
     ///
     /// Those of [`Place::open`], when a file cannot be read or written, or
-    /// no key opens it, and when no key seals it at all.
+    /// no key opens it, when nothing is there, and when no key seals it at
+    /// all.
     pub fn reseal(&self) -> io::Result<Resealed> {
         match self {
             Self::Sealed(place, seal) => sealed(place, seal)?.reseal(SystemTime::now()),
@@ -258,7 +259,7 @@ fn key(folder: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
     use std::net::TcpListener;
     use std::sync::mpsc;
     use std::thread;
@@ -267,12 +268,30 @@ mod tests {
     use oleaph_objects::s3::Remote;
     use oleaph_raft::Vault as _;
 
-    use super::Shelf;
+    use super::{Place, Shelf};
 
     /// What a server of S3 says is under `log/`.
     const LISTED: &str = "<ListBucketResult><IsTruncated>false</IsTruncated>\
         <Contents><Key>db/log/b</Key><LastModified>1970-01-01T00:00:09Z</LastModified></Contents>\
         <CommonPrefixes><Prefix>db/log/a/</Prefix></CommonPrefixes></ListBucketResult>";
+
+    #[test]
+    fn an_archive_is_sealed_anew_where_one_is() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = root.path().join("keys");
+        std::fs::write(&keys, "01".repeat(32)).unwrap();
+        let dir = root.path().join("archive");
+        let bare = Place::Directory(dir.clone());
+        assert!(bare.reseal().is_err(), "no key seals it");
+        let place = Place::Sealed(Box::new(bare), keys);
+        let error = place.reseal().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
+        assert!(!dir.exists(), "nothing is left where none is");
+
+        place.open().unwrap().vault().put("log", "1", b"").unwrap();
+        let told = place.reseal().unwrap().to_string();
+        assert!(told.contains("had sealed 1\n"), "{told}");
+    }
 
     #[test]
     fn a_file_of_an_archive_is_an_object_whose_key_names_its_folder() {
