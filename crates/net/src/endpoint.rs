@@ -698,7 +698,7 @@ async fn awaited(replica: &crate::Replica, keys: Vec<Vec<u8>>, within: Duration)
         let written = replica.written(&keys);
         let reply = oleaph_client::answer(replica, oleaph_client::Call::Latest(keys.clone())).await;
         let empty =
-            matches!(&reply, Reply::Values(_, values) if values.iter().all(Option::is_none));
+            matches!(reply.found(), Reply::Values(_, values) if values.iter().all(Option::is_none));
         if !empty || tokio::time::timeout_at(until, written).await.is_err() {
             return reply;
         }
