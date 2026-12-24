@@ -193,6 +193,38 @@ fn an_edit_sees_what_it_changed_through_an_index() {
     }
 }
 
+#[test]
+fn a_merge_looks_for_each_row_in_an_index() {
+    for (text, wanted, looks) in [
+        (
+            "FOR x IN ['Ada', 'New', 'New'] MERGE (a:Person {name: x}) RETURN a.name",
+            "Ada; New; New",
+            [2, 0],
+        ),
+        (
+            "MATCH (c:Person {name: 'Cyd'}) \
+             MERGE (a:Person {name: 'Bob', age: 25})-[:KNOWS]->(c) RETURN a.name",
+            "Bob",
+            [2, 0],
+        ),
+        (
+            "FOR x IN ['Bob', 'New'] MERGE (a:Person {name: x}) \
+             ON MATCH SET a.age = 1 ON CREATE SET a.age = 2 \
+             RETURN a.name",
+            "Bob; New",
+            [2, 0],
+        ),
+    ] {
+        let mut held = indexed().ready();
+        let (answer, _) = held.edit(text, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            (names(&answer).as_str(), [held.looks(), held.scans()]),
+            (wanted, looks),
+            "{text}"
+        );
+    }
+}
+
 /// The names in the rows of `answer`, the rows in order.
 fn names(answer: &Answer) -> String {
     crate::sought::rows(answer)

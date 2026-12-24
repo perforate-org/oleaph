@@ -191,11 +191,13 @@ async fn merge_words(cluster: &Cluster, who: i64) {
     }
 }
 
-/// Some queries at once make the same nodes and edges once, and count each.
-fn merge_at_once(seed: u64) {
+/// Some queries at once make the same nodes and edges once, and count each,
+/// `beside` another query.
+fn merge_at_once(seed: u64, beside: &str) {
     SimRuntime::with_seed(seed).block_on(async {
         let cluster = cluster(seed).await;
-        let _done = join_all((0..3).map(|who| merge_words(&cluster, who))).await;
+        let merging = join_all((0..3).map(|who| merge_words(&cluster, who)));
+        let _done = join(merging, change(&cluster, beside)).await;
         let words = "MATCH (w:Word) RETURN count(*) AS all, count(DISTINCT w.n) AS words";
         assert_eq!(ask(&cluster, words).await, numbers([5, 5]), "seed {seed}");
         let next = "MATCH ()-[e:NEXT]->() RETURN count(*) AS all, sum(e.times) AS times";
@@ -205,7 +207,17 @@ fn merge_at_once(seed: u64) {
 
 #[test]
 fn what_queries_at_once_merge_is_made_once() {
-    (41..44).for_each(merge_at_once);
+    for seed in 41..44 {
+        merge_at_once(seed, "MATCH (w:Word) RETURN w");
+    }
+}
+
+#[test]
+fn what_queries_at_once_merge_is_made_once_with_a_constraint_too() {
+    for seed in 46..49 {
+        let only = "CREATE CONSTRAINT words FOR (w:Word) REQUIRE w.n IS UNIQUE";
+        merge_at_once(seed, only);
+    }
 }
 
 #[test]
