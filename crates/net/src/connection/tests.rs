@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
+use oleaph_client::{Reach as _, Request};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_raft::{Member, NodeId, Settings, Transport as _};
 
-use super::{Channel, REDIAL, resting};
+use super::{Channel, DIAL_TIMEOUT, REDIAL, resting};
 use crate::Endpoint;
 use crate::Store;
 
@@ -68,6 +69,19 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     );
     drop(server);
     store.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_request_to_a_machine_that_drops_every_packet_gives_up_soon() {
+    // Bound and never read, so that nothing comes back, not even a refusal.
+    let silent = std::net::UdpSocket::bind(LOOPBACK).unwrap();
+    let gone = Member::new(NodeId::new(1), secret(1)).peer(silent.local_addr().unwrap());
+    let client = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let quic = client.transport();
+    let asked = quic.reach(NodeId::new(1), &gone, &Request::Map);
+    let answer = tokio::time::timeout(DIAL_TIMEOUT * 2, asked).await;
+    let kind = answer.unwrap().map(drop).map_err(|error| error.kind());
+    assert_eq!(kind, Err(io::ErrorKind::NotConnected), "it was never sent");
 }
 
 #[test]

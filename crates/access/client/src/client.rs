@@ -241,6 +241,14 @@ impl Known {
         Some((*id, peer.clone()))
     }
 
+    /// Forgets that `id` answered for `shard` last, as it did not answer
+    /// now: the next call on the shard would wait for it first.
+    fn forget_leader(&mut self, shard: ShardId, id: NodeId) {
+        if self.leaders.get(&shard) == Some(&id) {
+            let _forgotten = self.leaders.remove(&shard);
+        }
+    }
+
     /// Where `id` listens, as a region meta tells, or as a member of a
     /// committee the client believes.
     fn peer(&self, id: NodeId) -> Option<&Peer> {
@@ -1533,10 +1541,13 @@ impl<R: Reach, T: Time> Client<R, T> {
         let once = matches!(request, Request::Shard(_, call) if !call.is_repeatable());
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
-            Err(error) if once && error.kind() != io::ErrorKind::NotConnected => {
-                return Ok(Reply::Discarded(None));
+            Err(error) => {
+                self.known.lock().forget_leader(shard, id);
+                if once && error.kind() != io::ErrorKind::NotConnected {
+                    return Ok(Reply::Discarded(None));
+                }
+                return Err(None);
             }
-            Err(_) => return Err(None),
         };
         if once && matches!(reply, Reply::Discarded(_)) {
             return Ok(reply);
