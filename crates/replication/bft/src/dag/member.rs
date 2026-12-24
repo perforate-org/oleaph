@@ -37,14 +37,15 @@ use oleaph_storage::{Call, Deadline, Fielded, OutcallId, Request};
 use oleaph_wal::Options;
 
 use super::past::trail::Trail;
-use super::past::{Passed, Picture, Trailed};
+use super::past::{Passed, Trailed};
+use super::picture::Picture;
 use super::sync::{Asked, Namer, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Certificate, Config, Core, Event, Given, Handover,
     Journal, Message, Reach, Reply, Round, Scores, Standing, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
-use crate::checkpoint::{Height, Milestone, Part, Succession};
+use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{ChangeCertificate, Domain, Vouchers};
 use crate::order::{IngressId, Order};
 use crate::rejection::{Fault, Rejection};
@@ -383,14 +384,12 @@ impl Member {
         Some(self.trail.as_mut()?.past(after, shown, bytes))
     }
 
-    /// The state the member kept last: when the shard kept it, and the name
-    /// of each chunk of it, if it holds a trail that goes on from there.
+    /// The state the member kept last: when the shard kept it, and what
+    /// it is made of, if it holds a trail that goes on from there.
     pub(super) fn picture(&self) -> Option<Picture> {
         let height = self.depot.written()?;
         let time = self.trail.as_ref()?.kept(height)?;
-        let manifest = self.depot.manifest(height)?;
-        let states = self.depot.states().clone();
-        Some(Picture::new((height, time), manifest, states))
+        Some(Picture::new((height, time), self.depot.whole(height)?))
     }
 
     /// The member.

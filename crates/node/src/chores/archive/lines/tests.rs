@@ -1,7 +1,8 @@
 //! Records of a shard whose committee is one member, on this machine.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::fs;
 use std::io;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use oleaph_storage::{Command, WriteBatch};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
-use super::{Lines, ticked};
+use super::{Lines, lasting, ticked};
 use crate::charter::Committees;
 use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
@@ -198,9 +199,16 @@ async fn a_state_another_shard_kept_is_none_to_start_from() {
     let _kept = other.keep(Height::ZERO).await;
     let chronicle = alone.chronicle();
     let picture = other.replica.picture().unwrap();
-    let nothing = BTreeSet::new();
-    let forged = chronicle.keep(&picture, &nothing, |hash| picture.chunk(hash));
-    let forged = forged.unwrap().unwrap();
+    let (forged, inventory) = chronicle.keep(&picture, None).unwrap().unwrap();
+    // What the archive holds is not written again.
+    let mut records = fs::read_dir(alone.dir.path().join("archive/bft")).unwrap();
+    let parts = records.next().unwrap().unwrap().path().join("part");
+    let first = parts.join(inventory.parts().next().unwrap().to_string());
+    let bytes = fs::read(&first).unwrap();
+    fs::write(&first, b"held").unwrap();
+    let _again = chronicle.keep(&picture, None).unwrap().unwrap();
+    assert_eq!(fs::read(&first).unwrap(), b"held");
+    fs::write(&first, bytes).unwrap();
     let to = alone.put(b"3".to_vec()).await;
     assert!(forged.time() <= to, "it would serve");
     let tried = chronicle.states().unwrap().pop();
@@ -208,6 +216,12 @@ async fn a_state_another_shard_kept_is_none_to_start_from() {
     let _more = alone.keep(alone.replica.height()).await;
     lines.record(&alone.committees, now).unwrap();
     assert_eq!(alone.then(&chronicle, to).unwrap().unwrap(), b"3");
+}
+
+#[test]
+fn a_larger_state_serves_for_more_heights() {
+    let mib = u64::try_from(MIB).unwrap();
+    assert_eq!([0, 4, 5].map(lasting), [mib, mib, mib + mib / 4]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -219,8 +233,8 @@ async fn a_state_is_due_once_there_is_as_much_to_play() {
     let now = clock(alone.replica.now(), Duration::ZERO);
     lines.record(&alone.committees, now).unwrap();
     let line = lines.each.get_mut(&SHARD).unwrap();
-    let chunks = line.state.as_ref().unwrap().chunks.len().max(1);
-    line.logged = u64::try_from(chunks * MIB).unwrap();
+    let parts = u64::try_from(line.state.as_ref().unwrap().inventory.parts().count()).unwrap();
+    line.logged = lasting(parts);
     assert!(!line.is_due(now), "as long to read as to play");
     line.logged += 1;
     assert!(line.is_due(now));

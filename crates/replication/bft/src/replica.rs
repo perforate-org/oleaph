@@ -16,7 +16,7 @@ pub use self::imports::{
 };
 pub use self::ledger::{KeysIn, Ledger, Settled, Slack};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
-pub(crate) use self::pieces::{FAN, Helping};
+pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::Carried;
 pub use self::rules::apps::{Letter, Posted, Turn};
 pub(crate) use self::rules::apps::{given, statement};

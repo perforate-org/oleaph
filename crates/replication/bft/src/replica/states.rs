@@ -364,7 +364,7 @@ pub(super) fn undecodable(error: DecodeError) -> io::Error {
 }
 
 /// The directory of a replica's states.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct States {
     dir: PathBuf,
 }
@@ -956,9 +956,13 @@ impl Depot {
         self.states.held(hash).ok().flatten()
     }
 
-    /// Where its states are, to read their chunks while the member goes on.
-    pub(crate) const fn states(&self) -> &States {
-        &self.states
+    /// The state kept at `height`, if that is the last it holds whole, to
+    /// read while the member goes on: its manifest, where its chunks are,
+    /// and its keys.
+    pub(crate) fn whole(&self, height: Height) -> Option<(Manifest, States, Larder)> {
+        let manifest = self.manifest(height)?;
+        let (_, larder) = self.written.as_ref()?;
+        Some((manifest, self.states.clone(), larder.clone()))
     }
 
     /// Keeps `snapshot` as the last state it holds whole, and returns it

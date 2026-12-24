@@ -31,10 +31,9 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::attest::Certificate;
-use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
+use crate::checkpoint::{Height, Milestone, Succession};
 use crate::committee::Vouchers;
 use crate::rejection::Rejection;
-use crate::replica::States;
 use crate::view::{Epoch, Time};
 use crate::wire::{put_count, read_count};
 
@@ -204,56 +203,6 @@ impl Stretch {
         let words = (0..read_count(reader)?).map(|_| Certificate::decode(reader));
         let words = words.collect::<Result<_, _>>()?;
         Ok(Self::new(passed, words))
-    }
-}
-
-/// A state a shard kept, by the names of its chunks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Picture {
-    height: Height,
-    time: Time,
-    manifest: Manifest,
-    states: States,
-}
-
-impl Picture {
-    /// The state kept at the height `height` of time `time`, whose chunks
-    /// `manifest` names and `states` holds.
-    pub(in crate::dag) const fn new(
-        (height, time): (Height, Time),
-        manifest: Manifest,
-        states: States,
-    ) -> Self {
-        Self {
-            height,
-            time,
-            manifest,
-            states,
-        }
-    }
-
-    /// The state as the committee names it.
-    #[must_use]
-    pub fn state(&self) -> Milestone {
-        Milestone::new(self.height, self.manifest.root())
-    }
-
-    /// The time of its height on the ledger's clock.
-    #[must_use]
-    pub const fn time(&self) -> Time {
-        self.time
-    }
-
-    /// The name of each of its chunks, in order.
-    #[must_use]
-    pub fn chunks(&self) -> &[ChunkHash] {
-        self.manifest.chunks()
-    }
-
-    /// The chunk `hash` of it, unless the member let go of the state since.
-    #[must_use]
-    pub fn chunk(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
-        self.states.held(hash).ok().flatten()
     }
 }
 

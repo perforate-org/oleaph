@@ -6,12 +6,12 @@
 //! members that share an archive write the same heights twice, which does
 //! no harm.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_bft::dag::{Stretch, Trailed};
-use oleaph_bft::{ChunkHash, Epoch, Height, Time};
+use oleaph_bft::dag::{Inventory, Stretch, Trailed};
+use oleaph_bft::{Epoch, Height, Time};
 use oleaph_net::BftReplica;
 use oleaph_raft::{Archive, Broken};
 use oleaph_shard::ShardId;
@@ -27,6 +27,9 @@ const PAGE: u64 = 4 << 20;
 
 /// How many bytes of heights are recorded at least before the next state.
 const FEW: u64 = 1 << 20;
+
+/// About how many bytes a part of a state holds, at most.
+const PART: u64 = 256 << 10;
 
 /// How long the last state serves at most: playing the heights after it
 /// takes longer the more there are.
@@ -64,7 +67,8 @@ struct Line {
 #[derive(Debug)]
 struct State {
     kept: Kept,
-    chunks: BTreeSet<ChunkHash>,
+    /// What it is made of.
+    inventory: Inventory,
 }
 
 impl Lines {
@@ -143,7 +147,7 @@ impl Line {
         let state = match chronicle.states()?.pop() {
             Some(kept) => Some(State {
                 kept,
-                chunks: chronicle.state(kept)?.1.into_iter().collect(),
+                inventory: chronicle.state(kept)?,
             }),
             None => None,
         };
@@ -201,9 +205,9 @@ impl Line {
     /// reading another would.
     fn is_due(&self, now: SystemTime) -> bool {
         self.state.as_ref().is_none_or(|state| {
-            let bytes = u64::try_from(state.chunks.len()).unwrap_or(u64::MAX);
+            let parts = u64::try_from(state.inventory.parts().count()).unwrap_or(u64::MAX);
             let old = Time::of(now) > state.kept.time().after(DAY);
-            old || self.logged > bytes.saturating_mul(FEW).max(FEW)
+            old || self.logged > lasting(parts)
         })
     }
 
@@ -215,21 +219,14 @@ impl Line {
         let Some(picture) = picture.filter(|new| Some(new.state().height()) > last) else {
             return Ok(false);
         };
-        let nothing = BTreeSet::new();
-        let known = self.state.as_ref().map_or(&nothing, |state| &state.chunks);
-        let kept = self
-            .chronicle
-            .keep(&picture, known, |hash| picture.chunk(hash))?;
-        let Some(kept) = kept else {
+        let known = self.state.as_ref().map(|state| &state.inventory);
+        let Some((kept, inventory)) = self.chronicle.keep(&picture, known)? else {
             // The replica kept another meanwhile: that one goes next time.
             return Ok(false);
         };
         self.height = self.height.max(kept.height());
         self.logged = 0;
-        self.state = Some(State {
-            kept,
-            chunks: picture.chunks().iter().copied().collect(),
-        });
+        self.state = Some(State { kept, inventory });
         Ok(true)
     }
 
@@ -241,6 +238,12 @@ impl Line {
         }
         Ok(())
     }
+}
+
+/// How many bytes of heights a state of `parts` parts serves for: about as
+/// many as it holds itself.
+fn lasting(parts: u64) -> u64 {
+    parts.saturating_mul(PART).max(FEW)
 }
 
 /// Has the committee of each of `resting` make a height, so that it signs

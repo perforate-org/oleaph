@@ -1,5 +1,7 @@
 //! What a member tells of its heights gives its ledger again.
 
+use std::collections::BTreeMap;
+use std::io;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
@@ -8,9 +10,10 @@ use oleaph_shard::ShardState;
 use oleaph_storage::{KvState, Retention};
 
 use super::{Table, keeping, put, unwritten};
-use crate::checkpoint::{Framed, Height, Milestone};
+use crate::checkpoint::{ChunkHash, Height};
 use crate::dag::{
-    Certificate, Lineage, Passed, Replay, Rewind, Settling, Stretch, Trailed, Unfounded,
+    Certificate, Inventory, Lineage, Passed, Picture, Replay, Rewind, Settling, Stretch, Trailed,
+    Unfounded,
 };
 use crate::fixture::{change_to, vouchers};
 use crate::order::Order;
@@ -73,29 +76,44 @@ fn a_record_gives_each_state_the_committee_signed() {
 }
 
 /// The state the member at seat 0 kept last, and the heights after it.
-fn halfway(table: &mut Table) -> (Milestone, Vec<u8>, Vec<Passed>) {
-    let (height, encoded) = table.members[0].depot.newest().unwrap().unwrap();
+fn halfway(table: &mut Table) -> (Picture, Vec<Passed>) {
+    let _stored = table.members[0].depot.newest().unwrap().unwrap();
+    let picture = table.members[0].picture().unwrap();
     let mut record = record(table, 0);
-    let state = record.iter().find(|passed| passed.height() == height);
-    let state = state.and_then(Passed::kept).unwrap();
-    record.retain(|passed| passed.height() > height);
-    (state, encoded, record)
+    let state = picture.state();
+    let mut kept = record.iter().filter_map(Passed::kept);
+    assert_eq!(kept.next_back(), Some(state), "the one the shard kept");
+    record.retain(|passed| passed.height() > state.height());
+    (picture, record)
 }
 
-/// The chunks of the framed state `encoded`.
-fn chunks(encoded: &[u8]) -> Vec<Vec<u8>> {
-    let framed = Framed::read(encoded).unwrap();
-    framed.chunks().map(<[u8]>::to_vec).collect()
+/// Has `replay` move on to `picture`.
+fn leap(replay: &mut Replay, picture: &Picture) -> io::Result<()> {
+    let (inventory, parts) = copy(picture);
+    let part = |name: &ChunkHash| Ok(parts[name].clone());
+    replay.leap(picture.state().height(), &inventory, part)
+}
+
+/// What `picture` is made of, and each part of it.
+fn copy(picture: &Picture) -> (Inventory, BTreeMap<ChunkHash, Vec<u8>>) {
+    let mut parts = BTreeMap::new();
+    let put = |name: &ChunkHash, part: &[u8]| {
+        assert_eq!(parts.insert(*name, part.to_vec()), None, "each once");
+        Ok(())
+    };
+    let inventory = picture.copy(|_| Ok(true), put).unwrap().unwrap();
+    assert_eq!(parts.len(), inventory.parts().count(), "all of them");
+    (inventory, parts)
 }
 
 #[test]
 fn a_record_plays_on_from_a_state_the_shard_kept() {
     let mut table = Table::of(keeping);
     write(&mut table, 7);
-    let (state, encoded, later) = halfway(&mut table);
+    let (picture, later) = halfway(&mut table);
     let mut replay = replay(keeping());
-    replay.leap(state, &chunks(&encoded)).unwrap();
-    assert_eq!(state.height(), Height::new(6));
+    leap(&mut replay, &picture).unwrap();
+    assert_eq!(picture.state().height(), Height::new(6));
     let loose = Err(Unfounded::Loose(6));
     let early = word(&table, Height::new(6));
     assert_eq!(replay.show(early), loose, "it names the one kept before");
@@ -105,8 +123,18 @@ fn a_record_plays_on_from_a_state_the_shard_kept() {
     replay.show(word(&table, Height::new(7))).unwrap();
 
     // A state that is not the one named is none to start from.
-    let mut other = Replay::new(keeping(), Lineage::new(vouchers()));
-    assert!(other.leap(state, &[b"garbage".to_vec()]).is_err());
+    let (inventory, parts) = copy(&picture);
+    for spoiled in inventory.parts() {
+        let part = |name: &ChunkHash| {
+            let mut part = parts[name].clone();
+            if name == spoiled {
+                *part.last_mut().unwrap() ^= 1;
+            }
+            Ok(part)
+        };
+        let mut other = Replay::new(keeping(), Lineage::new(vouchers()));
+        assert!(other.leap(Height::new(6), &inventory, part).is_err());
+    }
 }
 
 #[test]
@@ -272,7 +300,7 @@ fn a_trail_holds_the_heights_until_they_are_recorded() {
 #[test]
 fn a_member_shows_the_state_its_trail_goes_on_from() {
     let mut table = Table::of(keeping);
-    assert_eq!(table.members[0].picture(), None, "none kept yet");
+    assert!(table.members[0].picture().is_none(), "none kept yet");
     write(&mut table, 7);
     let all = past(&mut table, 0, 0, u64::MAX);
     assert_eq!(heights(&all).1, [1, 2, 3, 4, 5, 6, 7], "one for each state");
@@ -280,10 +308,17 @@ fn a_member_shows_the_state_its_trail_goes_on_from() {
     let picture = member.picture().unwrap();
     // The one at six is written, but the member does not know yet.
     assert_eq!(picture.state().height(), Height::new(4));
-    let chunks = picture.chunks().iter();
-    let chunks: Vec<Vec<u8>> = chunks.map(|hash| picture.chunk(hash).unwrap()).collect();
+    let (inventory, _) = copy(&picture);
+    let none = |_: &ChunkHash, _: &[u8]| Err(io::Error::other("nothing lacks"));
+    let again = picture.copy(|_| Ok(false), none).unwrap();
+    assert_eq!(again.as_ref(), Some(&inventory));
+    let mut bytes = Vec::new();
+    inventory.encode(&mut bytes).unwrap();
+    let mut reader = Reader::new(&bytes);
+    assert_eq!(Inventory::decode(&mut reader).as_ref(), Ok(&inventory));
+    reader.finish().unwrap();
     let mut replay = replay(keeping());
-    replay.leap(picture.state(), &chunks).unwrap();
+    leap(&mut replay, &picture).unwrap();
     assert_eq!(replay.ledger().now(), picture.time());
     let mut rewind = Rewind::new(replay, picture.time());
     rewind.play(&past(&mut table, 0, 0, u64::MAX)).unwrap();

@@ -8,8 +8,11 @@
 //!                                                   `shown`
 //! <archive>/bft/<line>/state/<time>-<height>        a state the shard kept,
 //!                                                   by the names of its
-//!                                                   chunks
-//! <archive>/bft/<line>/chunk/<hash>                 a chunk of a state
+//!                                                   parts
+//! <archive>/bft/<line>/part/<hash>                  a part of a state: all
+//!                                                   but its keys in chunks,
+//!                                                   then its keys, a
+//!                                                   subtree at a time
 //! <archive>/bft/<line>/epoch/<epoch>                how an epoch began
 //! ```
 //!
@@ -17,7 +20,7 @@
 //! shard that starts again from a moment of another is another line, though
 //! it has its id. Numbers in names are 16 hexadecimal digits, so that names
 //! sort as they do. Each file is an [`oleaph_codec::Format`], checksum last, but
-//! for chunks.
+//! for parts.
 //!
 //! Each member of a committee may keep its own, and a few may share one:
 //! they apply the same heights, and a [`Rewind`] passes over those it
@@ -29,8 +32,8 @@ use std::fmt;
 use std::io;
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::dag::{Lineage, Picture, Replay, Rewind, Stretch, Unfounded};
-use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Milestone, Succession, Time, Vouchers};
+use oleaph_bft::dag::{Inventory, Lineage, Picture, Replay, Rewind, Stretch, Unfounded};
+use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Succession, Time, Vouchers};
 use oleaph_codec::{DecodeError, Format, Reader};
 use oleaph_raft::{Archive, Broken, Trimmed};
 use oleaph_shard::ShardId;
@@ -42,7 +45,7 @@ const EPOCH: Format = Format::new(*b"OLHE", 1);
 /// The folder of the lines.
 const LINES: &str = "bft";
 
-/// How long a chunk no state names is kept: the state a node is sending
+/// How long a part no state names is kept: the state a node is sending
 /// names it once it is whole.
 const GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -270,38 +273,30 @@ impl Chronicle {
         Ok(Some((span, bytes)))
     }
 
-    /// Adds the state `picture`, whose chunks `chunk` gives, but for those
-    /// in `known`, which it holds: whether `chunk` had them all.
+    /// Adds the state `picture`, but for the parts it shares with `known`,
+    /// a state it holds, and says what it is made of: `None` when `picture`
+    /// no longer has a part.
     pub(crate) fn keep(
         &self,
         picture: &Picture,
-        known: &BTreeSet<ChunkHash>,
-        chunk: impl Fn(&ChunkHash) -> Option<Vec<u8>>,
-    ) -> Result<Option<Kept>, Broken> {
-        let (vault, folder) = (self.archive.vault(), self.folder("chunk"));
-        for hash in picture.chunks().iter().filter(|hash| !known.contains(hash)) {
-            let name = hash.to_string();
-            if vault.holds(&folder, &name)? {
-                continue;
-            }
-            match chunk(hash) {
-                Some(bytes) => vault.put(&folder, &name, &bytes)?,
-                None => return Ok(None),
-            }
-        }
+        known: Option<&Inventory>,
+    ) -> Result<Option<(Kept, Inventory)>, Broken> {
+        let (vault, folder) = (self.archive.vault(), self.folder("part"));
+        let known: BTreeSet<_> = known.into_iter().flat_map(Inventory::parts).collect();
+        let copied = picture.copy(
+            |part| Ok(!known.contains(part) && !vault.holds(&folder, &part.to_string())?),
+            |part, bytes| vault.put(&folder, &part.to_string(), bytes),
+        )?;
+        let Some(inventory) = copied else {
+            return Ok(None);
+        };
         let kept = Kept {
             time: picture.time(),
             height: picture.state().height(),
         };
-        let framed = STATE.write(Vec::new(), |out| {
-            picture.state().encode(out)?;
-            let count = u32::try_from(picture.chunks().len()).map_err(io::Error::other)?;
-            out.write_all(&count.to_le_bytes())?;
-            let mut hashes = picture.chunks().iter();
-            hashes.try_for_each(|hash| out.write_all(hash.as_bytes()))
-        })?;
+        let framed = STATE.write(Vec::new(), |out| inventory.encode(out))?;
         vault.put(&self.folder("state"), &kept.to_string(), &framed)?;
-        Ok(Some(kept))
+        Ok(Some((kept, inventory)))
     }
 
     /// Adds how an epoch began.
@@ -312,15 +307,9 @@ impl Chronicle {
         Ok(vault.put(&self.folder("epoch"), &name, &framed)?)
     }
 
-    /// The state `kept`, by the names of its chunks.
-    pub(crate) fn state(&self, kept: Kept) -> Result<(Milestone, Vec<ChunkHash>), Broken> {
-        self.file(("state", &kept.to_string()), STATE, |reader| {
-            let state = Milestone::decode(reader)?;
-            let count: u32 = reader.read()?;
-            let hashes = (0..count).map(|_| Ok(ChunkHash::new(reader.read()?)));
-            let hashes = hashes.collect::<Result<_, _>>()?;
-            Ok((state, hashes))
-        })
+    /// What the state `kept` is made of.
+    pub(crate) fn state(&self, kept: Kept) -> Result<Inventory, Broken> {
+        self.file(("state", &kept.to_string()), STATE, Inventory::decode)
     }
 
     /// The moments it gives back, if any.
@@ -368,9 +357,9 @@ impl Chronicle {
                 continue;
             }
             let mut replay = Replay::new(founding.clone(), lineage.clone());
-            let (state, hashes) = self.state(kept)?;
+            let inventory = self.state(kept)?;
             replay
-                .leap(state, &self.chunks(&hashes)?)
+                .leap(kept.height, &inventory, |part| self.part(part))
                 .map_err(Broken::Io)?;
             match self.play(replay, &pages, to) {
                 Err(Untold::Unfounded(error)) if !matches!(error, Unfounded::Short(_)) => {
@@ -399,21 +388,21 @@ impl Chronicle {
         Ok(rewind.finish()?)
     }
 
-    /// The chunks `hashes` name. Whether each is the one named, the state
-    /// they make shows.
-    fn chunks(&self, hashes: &[ChunkHash]) -> Result<Vec<Vec<u8>>, Broken> {
-        let (vault, folder) = (self.archive.vault(), self.folder("chunk"));
-        let chunks = hashes.iter().map(|hash| {
-            let name = hash.to_string();
-            let chunk = vault.get(&folder, &name)?;
-            chunk.ok_or_else(|| Broken::Missing(vault.place(&folder, &name)))
-        });
-        chunks.collect()
+    /// The part `part` of a state. Whether it is the one named, the state
+    /// it is of shows.
+    fn part(&self, part: &ChunkHash) -> io::Result<Vec<u8>> {
+        let (vault, folder) = (self.archive.vault(), self.folder("part"));
+        let name = part.to_string();
+        let held = vault.get(&folder, &name)?;
+        held.ok_or_else(|| {
+            let missing = Broken::Missing(vault.place(&folder, &name));
+            io::Error::new(io::ErrorKind::NotFound, missing)
+        })
     }
 
     /// Removes what no moment from `before` on needs, at `now`: the states
     /// before the last one that is not after `before`, the heights up to
-    /// that one, then the chunks no state left names. In that order, what
+    /// that one, then the parts no state left names. In that order, what
     /// is left gives back what it says when this stops midway.
     ///
     /// # Errors
@@ -437,9 +426,9 @@ impl Chronicle {
         }
         let mut named = BTreeSet::new();
         for kept in left {
-            named.extend(self.state(kept)?.1.iter().map(ToString::to_string));
+            named.extend(self.state(kept)?.parts().map(ToString::to_string));
         }
-        let folder = self.folder("chunk");
+        let folder = self.folder("part");
         for (name, put) in vault.dated(&folder)? {
             let old = now.duration_since(put).is_ok_and(|age| age > GRACE);
             if old && !named.contains(&name) {
@@ -462,7 +451,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use oleaph_bft::dag::{Passed, Stretch};
-    use oleaph_bft::{ChunkHash, Domain, Height, Milestone, StateRoot, Time};
+    use oleaph_bft::{ChunkHash, Domain, Height, Time};
     use oleaph_codec::Reader;
     use oleaph_raft::Archive;
     use oleaph_shard::ShardId;
@@ -487,19 +476,21 @@ mod tests {
         Chronicle::of(archive.clone(), ShardId::new(40), Domain::new([7; 32]))
     }
 
-    /// Keeps a state of one chunk, `chunk`, at `height`, its time too.
+    /// Keeps a state of one part, `chunk`, at `height`, its time too.
     fn keep(chronicle: &Chronicle, height: u64, chunk: &[u8]) -> io::Result<Kept> {
         let vault = chronicle.archive.vault();
         let hash = ChunkHash::of(chunk);
-        vault.put(&chronicle.folder("chunk"), &hash.to_string(), chunk)?;
+        vault.put(&chronicle.folder("part"), &hash.to_string(), chunk)?;
         let kept = Kept {
             time: Time::new(height),
             height: Height::new(height),
         };
         let framed = STATE.write(Vec::new(), |out| {
-            Milestone::new(kept.height, StateRoot::new([1; 32])).encode(out)?;
             out.write_all(&1_u32.to_le_bytes())?;
-            out.write_all(hash.as_bytes())
+            out.write_all(hash.as_bytes())?;
+            // The root of its keys, and no part of them.
+            out.write_all(&[1; 32])?;
+            out.write_all(&0_u32.to_le_bytes())
         })?;
         vault.put(&chronicle.folder("state"), &kept.to_string(), &framed)?;
         Ok(kept)
@@ -588,7 +579,7 @@ mod tests {
         let pages: Vec<u64> = pages.iter().map(|page| page.last().get()).collect();
         assert_eq!(pages, [25, 30]);
         // Once the files are a day old, whenever this runs.
-        let dated = chronicle.archive.vault().dated(&chronicle.folder("chunk"));
+        let dated = chronicle.archive.vault().dated(&chronicle.folder("part"));
         let put = |(name, put)| (name == ChunkHash::of(b"a").to_string()).then_some(put);
         let put = dated.unwrap().into_iter().find_map(put).unwrap();
         let day = put.checked_add(Duration::from_secs(86_400)).unwrap();
@@ -597,8 +588,10 @@ mod tests {
         let chunks = chronicle.trim(Time::new(29), later).unwrap();
         assert_eq!((chunks.bases, chunks.chunks), (0, 1), "one nobody names");
         for kept in chronicle.states().unwrap() {
-            let (_, hashes) = chronicle.state(kept).unwrap();
-            assert_eq!(chronicle.chunks(&hashes).unwrap().len(), 1, "whole");
+            let inventory = chronicle.state(kept).unwrap();
+            let parts: Vec<_> = inventory.parts().collect();
+            assert_eq!(parts.len(), 1);
+            let _whole = chronicle.part(parts[0]).unwrap();
         }
     }
 }

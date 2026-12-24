@@ -6,7 +6,8 @@ use oleaph_storage::Version;
 
 use super::{Lineage, Passed};
 use crate::attest::Certificate;
-use crate::checkpoint::{Framed, Height, Milestone};
+use crate::checkpoint::{ChunkHash, Height, Milestone};
+use crate::dag::Inventory;
 use crate::rejection::{Fault, Rejection};
 use crate::replica::Ledger;
 use crate::view::{Epoch, Time};
@@ -82,15 +83,22 @@ impl Replay {
         }
     }
 
-    /// Moves on to the state the shard kept at `state`, which `chunks` make
-    /// in order. Nothing shows yet that it did: the next certificate does.
+    /// Moves on to the state the shard kept at `height`, made of what
+    /// `inventory` names, each part of which `part` gives. Nothing shows yet
+    /// that it did: the next certificate does.
     ///
     /// # Errors
     ///
     /// When the state is no further than its own, does not decode, or is
-    /// not the one `state` names.
-    pub fn leap(&mut self, state: Milestone, chunks: &[Vec<u8>]) -> io::Result<()> {
-        drop(self.ledger.leap(state, &Framed::frame(chunks)?)?);
+    /// not the one `inventory` names, or `part` fails.
+    pub fn leap(
+        &mut self,
+        height: Height,
+        inventory: &Inventory,
+        part: impl FnMut(&ChunkHash) -> io::Result<Vec<u8>>,
+    ) -> io::Result<()> {
+        let state = inventory.state(height);
+        drop(self.ledger.leap(state, &inventory.haul(part)?)?);
         self.shown = self.ledger.kv().version();
         self.started = Some(state);
         self.epoch = None;

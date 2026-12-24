@@ -297,6 +297,7 @@ exclude_re = [
     # A round that is told of more heights to record when there are none asks
     # for them forever: a timeout, not a failure.
     "delete ! in Line::record",
+    "replace > with >= in Line::keep",
     "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
     # A page that ends at the height a replay starts from holds none after
     # it, and the replay passes over those it has.
@@ -308,6 +309,16 @@ exclude_re = [
     # call alone first, and learns that no shard does: the call comes to the
     # same, a write later. The client's own tests count what it sends.
     "replace <impl Shards for Cluster>::located -> Option<Shard> with None",
+    # A rewind to a moment past the record's end that tries every older state
+    # as well comes to the same answer, later.
+    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::rewind",
+    # Heights up to the one a state is at change nothing played on it.
+    "replace > with >= in Chronicle::play",
+    # A record that asks its replica for the same heights again never ends:
+    # a timeout, not a failure.
+    "delete ! in Line::record",
+    "replace > with >= in Line::keep",
+    "replace Line::(write|keep) -> Result<bool, Broken> with Ok\\(true\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
