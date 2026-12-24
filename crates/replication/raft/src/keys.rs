@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, ShardStateOn, Taken};
-use oleaph_storage::{AnyMedium, Budget, KvState, Layering, Paged, Restrata, Spans};
+use oleaph_storage::{AnyMedium, Budget, HistoryLimit, KvState, Layering, Paged, Restrata, Spans};
 use parking_lot::Mutex;
 
 use crate::error::{Error, Result};
@@ -41,10 +41,13 @@ pub(crate) fn restrata(
 /// The whole of `shard`, empty: the state a replica starts from when it
 /// holds none, before any entry.
 pub(crate) fn empty(shard: ShardId) -> ShardState {
-    ShardState::new(
-        Shard::whole(NamespaceId::DEFAULT, shard),
-        KvState::default(),
-    )
+    founded(Shard::whole(NamespaceId::DEFAULT, shard))
+}
+
+/// `shard` as it is founded, empty: what every replica of it, and a rewind
+/// of its log, plays its entries on.
+pub(crate) fn founded(shard: Shard) -> ShardState {
+    ShardState::new(shard, KvState::default().limited(HistoryLimit::DEFAULT))
 }
 
 /// Where the replica at `home` keeps its keys: in its pages when it keeps
