@@ -12,7 +12,7 @@ import * as outcalls from "oleaph:db/outcalls@0.1.0";
 import * as own from "oleaph:db/keys@0.1.0";
 import * as granted from "oleaph:db/shared@0.1.0";
 
-import type { Map, Bounds } from "@oleaph/data";
+import type { Bounds, TypedMap } from "@oleaph/data";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
@@ -50,22 +50,22 @@ function asking<T>(ask: () => T): T {
 
 /** Keys outside the app's space, which its namespace grants it. */
 export class Shared<K, V> {
-  readonly map: Map<K, V>;
+  readonly map: TypedMap<K, V>;
 
-  constructor(map: Map<K, V>) {
+  constructor(map: TypedMap<K, V>) {
     this.map = map;
   }
 }
 
 /** `map`, among the keys the namespace grants the app. */
-export function shared<K, V>(map: Map<K, V>): Shared<K, V> {
+export function shared<K, V>(map: TypedMap<K, V>): Shared<K, V> {
   return new Shared(map);
 }
 
 /** A map in the app's space, or one the namespace grants it. */
-export type Placed<K, V> = Map<K, V> | Shared<K, V>;
+export type Placed<K, V> = TypedMap<K, V> | Shared<K, V>;
 
-function place<K, V>(placed: Placed<K, V>): [Map<K, V>, typeof own] {
+function place<K, V>(placed: Placed<K, V>): [TypedMap<K, V>, typeof own] {
   return placed instanceof Shared ? [placed.map, granted] : [placed, own];
 }
 
@@ -89,12 +89,14 @@ export function put<K, V>(map: Placed<K, V>, key: K, value: V): V | undefined {
   return held === undefined ? undefined : typed.value.fromBytes(held);
 }
 
-/** Removes `key` of `map`: the value it held. */
-export function remove<K, V>(map: Placed<K, V>, key: K): V | undefined {
+/** Deletes `key` of `map`: the value it held. */
+function remove<K, V>(map: Placed<K, V>, key: K): V | undefined {
   const [typed, keys] = place(map);
   const held = asking(() => keys.take(typed.key(key)));
   return held === undefined ? undefined : typed.value.fromBytes(held);
 }
+
+export { remove as delete };
 
 /** Adds `by` to the counter `key` of `map`: the sum. */
 export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
@@ -106,11 +108,11 @@ export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
 /** The entries of `map` within `bounds`, in key order, at most `limit`. */
 export function range<K, V>(map: Placed<K, V>, bounds: Bounds<K>, limit: number): Array<[K, V]> {
   const [typed, keys] = place(map);
-  const range = typed.range(bounds);
-  if (range === undefined) {
+  const span = typed.span(bounds);
+  if (span === undefined) {
     return [];
   }
-  const entries = asking(() => keys.entries(range.start, range.end, limit));
+  const entries = asking(() => keys.entries(span.start, span.end, limit));
   return entries.map(([key, value]) => [typed.readKey(key), typed.value.fromBytes(value)]);
 }
 

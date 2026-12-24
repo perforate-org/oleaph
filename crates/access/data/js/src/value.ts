@@ -4,81 +4,116 @@
  * reads them.
  */
 
-import { Malformed } from "./malformed.ts";
+import { DecodeError } from "./decode-error.ts";
+import { whole } from "./integer.ts";
 
-/** A type of value: how its values lie as bytes. */
-export interface Value<T> {
+/** How values lie as bytes. */
+export interface ValueLayout<T> {
   /** The bytes of `value`. */
   toBytes(value: T): Uint8Array;
   /** The value `bytes` hold. */
   fromBytes(bytes: Uint8Array): T;
 }
 
-/** A value an `add` may count with: an integer in decimal. */
-export interface Counter<T> extends Value<T> {
-  readonly counts: true;
-}
-
 const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder("utf-8", { fatal: true });
 
-function decoded(bytes: Uint8Array, why: "utf8" | "integer" | "truth"): string {
+function decoded(bytes: Uint8Array, or: string): string {
   try {
     return fromUtf8.decode(bytes);
   } catch {
-    throw new Malformed(why);
+    throw new DecodeError(or);
   }
 }
 
 /** Bytes, as they are. */
-export const bytes: Value<Uint8Array> = {
+export const bytes: ValueLayout<Uint8Array> = {
   toBytes: (value) => value.slice(),
   fromBytes: (value) => value.slice(),
 };
 
 /** Text, as UTF-8. */
-export const text: Value<string> = {
+export const text: ValueLayout<string> = {
   toBytes: (value) => utf8.encode(value),
-  fromBytes: (value) => decoded(value, "utf8"),
+  fromBytes: (value) => decoded(value, "not UTF-8"),
 };
 
 /** A truth, as `1` or `0`. */
-export const bool: Value<boolean> = {
+export const bool: ValueLayout<boolean> = {
   toBytes: (value) => utf8.encode(value ? "1" : "0"),
   fromBytes(value) {
-    const said = decoded(value, "truth");
+    const said = decoded(value, "neither true nor false");
     if (said === "1") return true;
     if (said === "0") return false;
-    throw new Malformed("truth");
+    throw new DecodeError("neither true nor false");
   },
 };
 
-/** An integer of 64 bits in decimal, between `least` and `most`. */
-function decimal(least: bigint, most: bigint): Counter<bigint> {
-  return {
-    counts: true,
-    toBytes(value) {
-      if (value < least || value > most) {
-        throw new RangeError(`${value} does not fit in 64 bits`);
-      }
-      return utf8.encode(value.toString());
-    },
-    fromBytes(value) {
-      const said = decoded(value, "integer");
-      if (!/^-?[0-9]+$/.test(said)) {
-        throw new Malformed("integer");
-      }
-      const read = BigInt(said);
-      if (read < least || read > most || read.toString() !== said) {
-        throw new Malformed("integer");
-      }
-      return read;
-    },
-  };
+/**
+ * Integers from `min` to `max` in decimal, which a shard can add to. `narrow`
+ * is what a program knows one as.
+ */
+export class IntegerLayout<T> implements ValueLayout<T> {
+  readonly min: bigint;
+  readonly max: bigint;
+  readonly narrow: (value: bigint) => T;
+
+  constructor(width: number, signed: boolean, narrow: (value: bigint) => T) {
+    const bits = BigInt(width * 8);
+    this.min = signed ? -(1n << (bits - 1n)) : 0n;
+    this.max = this.min + (1n << bits) - 1n;
+    this.narrow = narrow;
+  }
+
+  #fits(value: bigint): boolean {
+    return this.min <= value && value <= this.max;
+  }
+
+  toBytes(value: T): Uint8Array {
+    const wide = whole(value as number | bigint);
+    if (!this.#fits(wide)) {
+      throw new RangeError(`${wide} is not from ${this.min} to ${this.max}`);
+    }
+    return utf8.encode(wide.toString());
+  }
+
+  fromBytes(bytes: Uint8Array): T {
+    const said = decoded(bytes, "not an integer");
+    const read = /^-?[0-9]+$/.test(said) ? BigInt(said) : undefined;
+    if (read === undefined || !this.#fits(read) || read.toString() !== said) {
+      throw new DecodeError("not an integer");
+    }
+    return this.narrow(read);
+  }
 }
 
-/** A signed integer of 64 bits: the value a counter holds. */
-export const i64: Counter<bigint> = decimal(-(1n << 63n), (1n << 63n) - 1n);
+const same = (value: bigint) => value;
 
-/** An unsigned integer of 64 bits. */
-export const u64: Value<bigint> = decimal(0n, (1n << 64n) - 1n);
+export const u8 = new IntegerLayout(1, false, Number);
+export const u16 = new IntegerLayout(2, false, Number);
+export const u32 = new IntegerLayout(4, false, Number);
+export const u64 = new IntegerLayout(8, false, same);
+export const u128 = new IntegerLayout(16, false, same);
+export const i8 = new IntegerLayout(1, true, Number);
+export const i16 = new IntegerLayout(2, true, Number);
+export const i32 = new IntegerLayout(4, true, Number);
+export const i64 = new IntegerLayout(8, true, same);
+export const i128 = new IntegerLayout(16, true, same);
+
+/** What JSON can say, as its text. */
+export const json: ValueLayout<unknown> = {
+  toBytes(value) {
+    const said = JSON.stringify(value) as string | undefined;
+    if (said === undefined) {
+      throw new TypeError(`JSON cannot say a value of type ${typeof value}`);
+    }
+    return utf8.encode(said);
+  },
+  fromBytes(value) {
+    try {
+      return JSON.parse(fromUtf8.decode(value));
+    } catch {
+      throw new DecodeError("not JSON");
+    }
+  },
+};

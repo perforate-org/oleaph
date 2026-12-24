@@ -4,11 +4,12 @@ Integers are decimal text, as Redis keeps them, so a counter's ``add`` reads
 them.
 """
 
+import json
 from abc import ABC, abstractmethod
 from operator import index
-from typing import override
+from typing import Any, override
 
-from .malformed import Malformed
+from .errors import DecodeError
 
 
 class Value[T](ABC):
@@ -43,7 +44,7 @@ class _Text(Value[str]):
         try:
             return data.decode()
         except UnicodeDecodeError as error:
-            raise Malformed("not UTF-8") from error
+            raise DecodeError("not UTF-8") from error
 
 
 class _Bool(Value[bool]):
@@ -54,20 +55,21 @@ class _Bool(Value[bool]):
     @override
     def decode(self, data: bytes) -> bool:
         if data not in (b"0", b"1"):
-            raise Malformed("neither true nor false")
+            raise DecodeError("neither true nor false")
         return data == b"1"
 
 
-class _Decimal(Value[int]):
-    """An integer in decimal, one of ``holds``."""
+class Integer(Value[int]):
+    """The integers of ``holds`` in decimal, which a shard can add to."""
 
     def __init__(self, holds: range) -> None:
-        self._holds = holds
+        self.holds = holds
 
     @override
     def encode(self, value: int) -> bytes:
-        if index(value) not in self._holds:
-            raise OverflowError(f"{value} does not fit in 64 bits")
+        if index(value) not in self.holds:
+            least, most = self.holds[0], self.holds[-1]
+            raise OverflowError(f"{value} is not from {least} to {most}")
         return b"%d" % value
 
     @override
@@ -75,28 +77,35 @@ class _Decimal(Value[int]):
         try:
             value = int(data)
         except ValueError as error:
-            raise Malformed("not an integer") from error
+            raise DecodeError("not an integer") from error
         # `int` takes more than one spelling, as " 1" and "+1".
-        if value not in self._holds or b"%d" % value != data:
-            raise Malformed("not an integer")
+        if value not in self.holds or b"%d" % value != data:
+            raise DecodeError("not an integer")
         return value
 
 
-class Counter(_Decimal):
-    """A value an ``add`` may count with."""
+class _Json(Value[Any]):
+    @override
+    def encode(self, value: Any) -> bytes:
+        said = json.dumps(
+            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        )
+        return said.encode()
+
+    @override
+    def decode(self, data: bytes) -> Any:
+        try:
+            return json.loads(data.decode(), parse_constant=_no_number)
+        except ValueError as error:
+            raise DecodeError("not JSON") from error
 
 
-bytes_: Value[bytes] = _Bytes()
-"""Bytes, as they are."""
+def _no_number(said: str) -> None:
+    """``NaN`` and the infinities, which only Python takes for JSON."""
+    raise ValueError(f"{said} is not JSON")
 
-text: Value[str] = _Text()
-"""Text, as UTF-8."""
 
-bool_: Value[bool] = _Bool()
-"""A truth, as ``1`` or ``0``."""
-
-i64: Counter = Counter(range(-(1 << 63), 1 << 63))
-"""A signed integer of 64 bits: the value a counter holds."""
-
-u64: Value[int] = _Decimal(range(1 << 64))
-"""An unsigned integer of 64 bits."""
+bytes_ = _Bytes()
+text = _Text()
+bool_ = _Bool()
+json_ = _Json()

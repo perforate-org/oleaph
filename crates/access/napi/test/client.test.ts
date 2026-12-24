@@ -3,22 +3,20 @@ import { after, before, test } from "node:test";
 
 import {
   Batch,
-  Change,
   type Cluster,
-  type Code,
   connect,
-  Guarded,
-  keys,
-  Map,
+  defineMap,
+  type ErrorCode,
   type Namespace,
   OleaphError,
-  values,
+  t,
+  wholeMap,
 } from "../ts/index.ts";
 import { Node } from "./node.ts";
 
-const scores = Map.named("scores", keys.tuple(keys.text, keys.u32), values.i64);
-const notes = Map.named("notes", keys.text, values.text);
-const everything = Map.whole(keys.raw, values.bytes);
+const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
+const notes = defineMap("notes", t.text, t.text);
+const everything = wholeMap(t.raw, t.bytes);
 const utf8 = new TextEncoder();
 
 let node: Node;
@@ -30,7 +28,7 @@ let ledger: Namespace;
 before(async () => {
   node = await Node.start();
   await node.ask("split m", "ok: s1");
-  cluster = await connect({ dir: node.client, peers: [node.peer], charters: [node.charter] });
+  cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
   [plain, ledger] = await Promise.all([cluster.namespace(), cluster.namespace("ledger")]);
 });
 
@@ -39,7 +37,7 @@ after(async () => {
   await node?.[Symbol.asyncDispose]();
 });
 
-const failing = (code: Code) => (error: unknown) =>
+const failing = (code: ErrorCode) => (error: unknown) =>
   error instanceof OleaphError && error.code === code;
 
 for (const kind of ["plain", "ledger"] as const) {
@@ -54,77 +52,95 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await db().get(scores, ["alice", 1]), 120n);
     assert.equal(await db().get(scores, ["carol", 1]), undefined);
     const asked: Array<[string, number]> = [["bob", 1], ["carol", 1], ["alice", 2]];
-    assert.deepEqual(await db().getAll(scores, asked), [7n, undefined, -5n]);
-    const alice = {
-      from: { key: ["alice", 0] as [string, number], inclusive: true },
-      to: { key: ["bob", 0] as [string, number], inclusive: false },
-    };
+    assert.deepEqual(await db().getMany(scores, asked), [7n, undefined, -5n]);
     const expected = [[["alice", 1], 120n], [["alice", 2], -5n]];
-    assert.deepEqual(await db().range(scores, alice), expected);
-    assert.deepEqual(await Array.fromAsync(db().entries(scores, alice)), expected);
-    await db().write(new Batch().remove(scores, ["alice", 1]));
-    assert.equal(await db().get(scores, ["alice", 1]), undefined);
+    assert.deepEqual(await db().range(scores, { prefix: ["alice"] }), expected);
+    const between = await db().range(scores, { gt: ["alice", 0], lte: ["alice", 2] });
+    assert.deepEqual(between, expected);
+    assert.deepEqual(await Array.fromAsync(db().scan(scores, { prefix: ["alice"] })), expected);
+    await db().write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2], 1n));
+    assert.deepEqual(await db().getMany(scores, [["alice", 1], ["alice", 2]]), [undefined, 1n]);
+  });
+
+  test(`${kind}: one key is written without a batch`, async () => {
+    await db().put(notes, "one", "first");
+    await db().put(notes, "one", "second");
+    assert.equal(await db().get(notes, "one"), "second");
+    await assert.rejects(db().insert(notes, "one", "third"), failing("already-exists"));
+    await db().delete(notes, "one");
+    await db().delete(notes, "one");
+    await db().insert(notes, "one", "third");
+    assert.equal(await db().get(notes, "one"), "third");
+  });
+
+  test(`${kind}: a sum stays where it is told to, and is answered`, async () => {
+    const key: [string, number] = ["dave", 1];
+    assert.equal(await db().add(scores, key, 10n), 10n);
+    assert.equal(await db().add(scores, key, -10n, { min: 0n, max: 100n }), 0n);
+    await assert.rejects(db().add(scores, key, -1n, { min: 0n }), failing("out-of-range"));
+    assert.equal(await db().add(scores, key, -1n), -1n);
+    await assert.rejects(db().add(scores, key, -(1n << 63n)), failing("out-of-range"));
+    const visits = defineMap("visits", t.text, t.u8);
+    assert.equal(await db().add(visits, "home", 255), 255);
+    await assert.rejects(db().add(visits, "home", 1), failing("out-of-range"));
+    assert.equal(await db().add(visits, "home", -5), 250);
+    await db().put(notes, "word", "no number");
+    const words = defineMap("notes", t.text, t.i64);
+    await assert.rejects(db().add(words, "word", 1n), failing("not-an-integer"));
   });
 
   test(`${kind}: a condition that does not hold writes nothing`, async () => {
-    const key: [string, number] = ["dave", 1];
-    await db().run(new Guarded().insert(scores, key, 10n));
-    const again = new Guarded().put(notes, "dave", "twice").insert(scores, key, 99n);
-    await assert.rejects(db().run(again), failing("taken"));
-    assert.equal(await db().get(notes, "dave"), undefined);
-    const within = { least: 0n, most: 100n };
-    await db().run(new Guarded().addWithin(scores, key, -10n, within));
-    const overspent = new Guarded().addWithin(scores, key, -1n, within);
-    await assert.rejects(db().run(overspent), failing("out-of-bounds"));
-    await db().run(new Guarded().add(scores, key, 3n));
-    assert.equal(await db().get(scores, key), 3n);
-    await db().write(new Batch().put(notes, "word", "no number"));
-    const words = Map.named("notes", keys.text, values.i64);
-    const counted = db().run(new Guarded().add(words, "word", 1n));
-    await assert.rejects(counted, failing("not-an-integer"));
+    const key: [string, number] = ["frank", 1];
+    await db().write(new Batch().insert(scores, key, 10n).add(scores, key, 5n));
+    assert.equal(await db().get(scores, key), 15n);
+    const again = new Batch().put(notes, "frank", "twice").insert(scores, key, 99n);
+    await assert.rejects(db().write(again), failing("already-exists"));
+    assert.equal(await db().get(notes, "frank"), undefined);
   });
 
-  test(`${kind}: changes made at once all count`, async () => {
+  test(`${kind}: updates made at once all count`, async () => {
     const key: [string, number] = ["erin", 1];
-    const raise = async () => {
-      const next = await db().change(scores, key, async (held = 0n) => {
+    const raise = () =>
+      db().update(scores, key, async (held = 0n) => {
         // Another service may be asked meanwhile.
         await new Promise((resolve) => setTimeout(resolve, 1));
-        return Change.put(held + 1n, held + 1n);
+        return held + 1n;
       });
-      return next;
-    };
     const raised = await Promise.all(Array.from({ length: 5 }, raise));
     assert.deepEqual(raised.sort(), [1n, 2n, 3n, 4n, 5n]);
-    assert.equal(await db().change(scores, key, (held) => Change.keep(held)), 5n);
-    await db().change(scores, key, () => Change.remove());
+    assert.equal(await db().update(scores, key, (held) => held), 5n);
+    assert.equal(await db().update(scores, key, () => undefined), undefined);
     assert.equal(await db().get(scores, key), undefined);
+  });
+
+  test(`${kind}: a map holds what JSON can say`, async () => {
+    const users = defineMap("users", t.u32, t.json<{ name: string; visits: number }>());
+    await db().put(users, 1, { name: "Alice", visits: 0 });
+    await db().update(users, 1, (user) => user && { ...user, visits: user.visits + 1 });
+    assert.deepEqual(await db().get(users, 1), { name: "Alice", visits: 1 });
   });
 }
 
-test("a batch and a range span the shards, a guarded batch does not", async () => {
+test("a batch and a range span the shards, one with a condition does not", async () => {
   const [low, high] = [utf8.encode("b-low"), utf8.encode("y-high")];
   await plain.write(
     new Batch().put(everything, low, utf8.encode("1")).put(everything, high, utf8.encode("2")),
   );
-  assert.deepEqual(await plain.getAll(everything, [high, low]), [
+  assert.deepEqual(await plain.getMany(everything, [high, low]), [
     utf8.encode("2"),
     utf8.encode("1"),
   ]);
-  const between = {
-    from: { key: low, inclusive: true },
-    to: { key: high, inclusive: true },
-  };
+  const between = { gte: low, lte: high };
   const read = await plain.range(everything, between);
   assert.deepEqual(read.at(0), [low, utf8.encode("1")]);
   assert.deepEqual(read.at(-1), [high, utf8.encode("2")]);
-  assert.deepEqual(await Array.fromAsync(plain.entries(everything, between)), read);
-  const apart = new Guarded().remove(everything, low).remove(everything, high);
-  await assert.rejects(plain.run(apart), failing("scattered"));
+  assert.deepEqual(await Array.fromAsync(plain.scan(everything, between)), read);
+  const apart = new Batch().delete(everything, low).insert(everything, high, low);
+  await assert.rejects(plain.write(apart), failing("cross-shard"));
 });
 
-test("entries come a page at a time, however many there are", async () => {
-  const pages = Map.named("pages", keys.u32, values.bytes);
+test("a scan comes a page at a time, however many there are", async () => {
+  const pages = defineMap("pages", t.u32, t.bytes);
   const body = new Uint8Array(100_000).fill(1);
   for (let first = 0; first < 30; first += 10) {
     const batch = new Batch();
@@ -132,7 +148,7 @@ test("entries come a page at a time, however many there are", async () => {
     await plain.write(batch);
   }
   const seen: number[] = [];
-  for await (const [at, held] of plain.entries(pages)) {
+  for await (const [at, held] of plain.scan(pages)) {
     assert.equal(held.length, body.length);
     seen.push(at);
   }
@@ -142,7 +158,7 @@ test("entries come a page at a time, however many there are", async () => {
 test("a namespace made after the client joined is found", async () => {
   await node.ask("namespace later cft", "ok");
   const later = await cluster.namespace("later");
-  await later.write(new Batch().put(notes, "first", "here"));
+  await later.put(notes, "first", "here");
   assert.equal(await later.get(notes, "first"), "here");
   assert.equal(await plain.get(notes, "first"), undefined);
 });
@@ -152,7 +168,8 @@ test("a key may be written over as soon as the call is made", async () => {
   const value = utf8.encode("kept");
   const batch = new Batch().put(everything, key, value);
   const written = plain.write(batch);
-  batch.frame.fill(0xff);
+  // The bytes it was gathered in, which are not the program's to see.
+  (batch as unknown as { frame: Uint8Array }).frame.fill(0xff);
   await written;
   const read = await plain.get(everything, utf8.encode("n-reused"));
   assert.deepEqual(read, value);
@@ -160,18 +177,18 @@ test("a key may be written over as soon as the call is made", async () => {
 });
 
 test("what cannot be reached says why", async () => {
-  await assert.rejects(cluster.namespace("nowhere"), failing("no-namespace"));
-  await assert.rejects(cluster.namespace("no name"), failing("invalid"));
-  const { client: dir, peer } = node;
-  await assert.rejects(connect({ dir, peers: ["nobody"] }), failing("invalid"));
-  await assert.rejects(connect({ dir, peers: [peer], charters: ["/none"] }), failing("invalid"));
-  const brief = await connect({ dir, peers: [peer] });
+  await assert.rejects(cluster.namespace("nowhere"), failing("namespace-not-found"));
+  await assert.rejects(cluster.namespace("no name"), failing("invalid-argument"));
+  const { client: keyDir, peer } = node;
+  await assert.rejects(connect({ keyDir, peers: ["nobody"] }), failing("invalid-argument"));
+  await assert.rejects(connect({ keyDir, peers: [peer], charters: ["/none"] }), failing("invalid-argument"));
+  const brief = await connect({ keyDir, peers: [peer] });
   // The node records the namespaces of its charters soon after it starts.
   await node.until(async () => {
     const code = await brief.namespace("ledger").catch((error: OleaphError) => error.code);
-    return code !== "no-namespace";
+    return code !== "namespace-not-found";
   });
-  await assert.rejects(brief.namespace("ledger"), failing("unanchored"));
+  await assert.rejects(brief.namespace("ledger"), failing("missing-charter"));
   const left = await brief.namespace();
   assert.deepEqual(await left.get(everything, utf8.encode("started")), utf8.encode("yes"));
   const begun = left.get(everything, utf8.encode("started"));

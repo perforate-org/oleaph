@@ -83,7 +83,7 @@ pub(crate) fn answer(answer: &Answer) -> Result<Vec<u8>, Failure> {
     count(&mut out, answer.rows().len())?;
     for value in answer.rows().iter().flatten() {
         let bytes = value.to_binary_bytes();
-        out.extend(bytes.map_err(|error| Failure::new(Code::Failed, &error))?);
+        out.extend(bytes.map_err(|error| Failure::new(Code::Internal, &error))?);
     }
     Ok(out)
 }
@@ -133,7 +133,7 @@ mod tests {
             query(b"RETURN 1", &Value::Null),
             long,
         ] {
-            assert_eq!(Query::read(&frame).unwrap_err().code(), "invalid");
+            assert_eq!(Query::read(&frame).unwrap_err().code(), "invalid-argument");
         }
     }
 
@@ -150,7 +150,7 @@ mod tests {
         let nameless = vec![0, 0, 0, 0, 0, 0, 0];
         let long = [named(0), vec![0]].concat();
         for frame in [named(2), nameless, long] {
-            assert_eq!(naming(&frame).unwrap_err().code(), "invalid");
+            assert_eq!(naming(&frame).unwrap_err().code(), "invalid-argument");
         }
     }
 

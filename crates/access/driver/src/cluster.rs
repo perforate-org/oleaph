@@ -43,7 +43,7 @@ impl Cluster {
         let peers = peers
             .iter()
             .map(|text| {
-                let wrong = || Failure::new(Code::Invalid, &format!("{text}: not a peer"));
+                let wrong = || Failure::new(Code::InvalidArgument, &format!("{text}: not a peer"));
                 peer(text).ok_or_else(wrong)
             })
             .collect::<Result<_, _>>()?;
@@ -66,7 +66,7 @@ impl Cluster {
         async move {
             let name: NamespaceName = name
                 .parse()
-                .map_err(|error| Failure::new(Code::Invalid, &error))?;
+                .map_err(|error| Failure::new(Code::InvalidArgument, &error))?;
             let id = resolve(joined?.client(), &name).await?;
             Ok(Namespace::new(link, id))
         }

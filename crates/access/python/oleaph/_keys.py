@@ -6,11 +6,11 @@ its parts do, one after another.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, overload, override
+from typing import Any, override
 
 from . import nodes
 from ._integer import Width
-from .malformed import Malformed
+from .errors import DecodeError
 from .nodes import NodeId
 
 _ZERO = b"\x00"
@@ -29,6 +29,10 @@ class Key[T](ABC):
     def decode(self, data: bytes) -> T:
         """The value ``data`` holds, all of it."""
 
+    @abstractmethod
+    def encode_start(self, start: Any) -> bytes:
+        """What the bytes of each value that starts with ``start`` start with."""
+
 
 class KeyPart[T](Key[T]):
     """A type of key that ends itself, so it may be part of a tuple."""
@@ -41,14 +45,18 @@ class KeyPart[T](Key[T]):
     def decode(self, data: bytes) -> T:
         value, end = self.read(data, 0)
         if end != len(data):
-            raise Malformed("more follows the key")
+            raise DecodeError("more follows the key")
         return value
+
+    @override
+    def encode_start(self, start: T) -> bytes:
+        return self.encode(start)
 
 
 def _take(data: bytes, at: int, size: int) -> tuple[bytes, int]:
     end = at + size
     if end > len(data):
-        raise Malformed("the key is cut short")
+        raise DecodeError("the key is cut short")
     return data[at:end], end
 
 
@@ -79,9 +87,13 @@ class _Bytes(KeyPart[bytes]):
             if mark == _END:
                 return data[at:end].replace(_ESCAPED_ZERO, _ZERO), end + 2
             if mark != _ESCAPED_ZERO:
-                raise Malformed("a zero is not escaped")
+                raise DecodeError("a zero is not escaped")
             end += 2
-        raise Malformed("the key is cut short")
+        raise DecodeError("the key is cut short")
+
+    @override
+    def encode_start(self, start: bytes) -> bytes:
+        return escaped(start)[: -len(_END)]
 
 
 class _Text(KeyPart[str]):
@@ -95,7 +107,11 @@ class _Text(KeyPart[str]):
         try:
             return taken.decode(), end
         except UnicodeDecodeError as error:
-            raise Malformed("not UTF-8") from error
+            raise DecodeError("not UTF-8") from error
+
+    @override
+    def encode_start(self, start: str) -> bytes:
+        return bytes_.encode_start(start.encode())
 
 
 class _Bool(KeyPart[bool]):
@@ -107,7 +123,7 @@ class _Bool(KeyPart[bool]):
     def read(self, data: bytes, at: int) -> tuple[bool, int]:
         taken, end = _take(data, at, 1)
         if taken > b"\x01":
-            raise Malformed("neither true nor false")
+            raise DecodeError("neither true nor false")
         return taken == b"\x01", end
 
 
@@ -124,7 +140,7 @@ class _Node(KeyPart[NodeId]):
     def read(self, data: bytes, at: int) -> tuple[NodeId, int]:
         taken, end = _take(data, at, 8)
         if not taken.startswith(b"\x00\x00"):
-            raise Malformed("not a node")
+            raise DecodeError("not a node")
         return NodeId(int.from_bytes(taken, "big")), end
 
 
@@ -145,6 +161,14 @@ class _Tuple(KeyPart[tuple[Any, ...]]):
             values.append(value)
         return (*values,), at
 
+    @override
+    def encode_start(self, start: tuple[Any, ...]) -> bytes:
+        """The first parts of a tuple, each a whole one."""
+        parts = self._parts[: len(start)]
+        return b"".join(
+            [part.encode(one) for part, one in zip(parts, start, strict=True)]
+        )
+
 
 class _Raw(Key[bytes]):
     @override
@@ -155,47 +179,28 @@ class _Raw(Key[bytes]):
     def decode(self, data: bytes) -> bytes:
         return data
 
+    @override
+    def encode_start(self, start: bytes) -> bytes:
+        return self.encode(start)
+
 
 def escaped(data: bytes) -> bytes:
     """``data`` with each zero escaped, and ended."""
     return data.replace(_ZERO, _ESCAPED_ZERO) + _END
 
 
-u8: KeyPart[int] = _Integer(Width.unsigned(1))
-u16: KeyPart[int] = _Integer(Width.unsigned(2))
-u32: KeyPart[int] = _Integer(Width.unsigned(4))
-u64: KeyPart[int] = _Integer(Width.unsigned(8))
-u128: KeyPart[int] = _Integer(Width.unsigned(16))
-i8: KeyPart[int] = _Integer(Width.signed(1))
-i16: KeyPart[int] = _Integer(Width.signed(2))
-i32: KeyPart[int] = _Integer(Width.signed(4))
-i64: KeyPart[int] = _Integer(Width.signed(8))
-i128: KeyPart[int] = _Integer(Width.signed(16))
-
-text: KeyPart[str] = _Text()
-"""Text, as UTF-8."""
-
-bytes_: KeyPart[bytes] = _Bytes()
-
-bool_: KeyPart[bool] = _Bool()
-"""A truth: false before true."""
-
-node: KeyPart[NodeId] = _Node()
-
-raw: Key[bytes] = _Raw()
-"""Bytes as they are, unescaped: a key of its own, never part of a tuple."""
+text = _Text()
+bytes_ = _Bytes()
+bool_ = _Bool()
+node_id = _Node()
+raw = _Raw()
 
 
-@overload
-def tuple_[A, B](a: KeyPart[A], b: KeyPart[B], /) -> KeyPart[tuple[A, B]]: ...
-@overload
-def tuple_[A, B, C](
-    a: KeyPart[A], b: KeyPart[B], c: KeyPart[C], /
-) -> KeyPart[tuple[A, B, C]]: ...
-@overload
-def tuple_[A, B, C, D](
-    a: KeyPart[A], b: KeyPart[B], c: KeyPart[C], d: KeyPart[D], /
-) -> KeyPart[tuple[A, B, C, D]]: ...
-def tuple_(*parts: KeyPart[Any]) -> KeyPart[Any]:
-    """The values of two to four ``parts``, one after another."""
+def integer(width: Width) -> KeyPart[int]:
+    """The integers of ``width``."""
+    return _Integer(width)
+
+
+def tuple_(parts: tuple[KeyPart[Any], ...]) -> KeyPart[Any]:
+    """The values of ``parts``, one after another."""
     return _Tuple(parts)
