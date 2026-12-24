@@ -5,7 +5,8 @@ use std::process::Command;
 
 use super::apps::{on_ledger, registered_committee_with};
 use super::{
-    Console, OLEAPH, SLOW_ROUNDS, ask_for, client, consensus_key_of, key_of, split_ledger,
+    Console, OLEAPH, SLOW_ROUNDS, ask_for, client, consensus_key_of, http_get, key_of, metrics_at,
+    split_ledger,
 };
 
 /// What `oleaph archive` shows with `args`.
@@ -25,6 +26,55 @@ pub(super) fn archived_until(shown: &str) -> &str {
         .split_once(" to ")
         .unwrap_or_else(|| panic!("a span of time: {shown}"));
     until
+}
+
+#[test]
+fn a_node_tells_how_its_archiving_goes() {
+    let (dir, archives) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let archive = archives.path().join("all");
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--metrics",
+            "127.0.0.1:0",
+            "--archive",
+            archive.to_str().unwrap(),
+            "--found",
+        ],
+        dir.path(),
+    );
+    let addr = metrics_at(&console);
+    let sample = |name: &str| {
+        let page = http_get(&addr, "/metrics");
+        let value = page.lines().find_map(|line| line.strip_prefix(name));
+        let value = value.unwrap_or_else(|| panic!("{name} in {page}"));
+        value.trim().parse::<u64>().unwrap()
+    };
+    let sent = "oleaph_archive_sent_timestamp_seconds";
+    assert!(
+        console.rounds_until("archive", |_| sample(sent) > 0),
+        "a round sends"
+    );
+    // A file where the archive's folder was: nothing can be written.
+    std::fs::rename(&archive, archives.path().join("aside")).unwrap();
+    std::fs::write(&archive, "").unwrap();
+    // It says what failed, a line each, before the round that was waited for.
+    let mut told = vec![console.ask("after archive", 1)];
+    while told
+        .last()
+        .is_some_and(|line| line.starts_with("archive: "))
+    {
+        told.push(console.read(1));
+    }
+    assert_eq!(told.pop().as_deref(), Some("ok: archive ran"));
+    assert!(!told.is_empty(), "a round fails, or a check");
+    assert!(sample("oleaph_archive_rounds_total{result=\"failed\"}") > 0);
+    let last = sample(sent);
+    assert_eq!(console.ask("after archive", 1), "ok: archive ran");
+    assert_eq!(sample(sent), last, "it stands still");
 }
 
 #[test]

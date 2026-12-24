@@ -28,6 +28,7 @@ oleaph-meta = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-join.workspace = true
+oleaph-metrics.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-lenticel.workspace = true
 oleaph-lua = { workspace = true, optional = true }

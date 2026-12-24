@@ -3033,6 +3033,7 @@ dependencies = [
  "oleaph-lua",
  "oleaph-mcp",
  "oleaph-meta",
+ "oleaph-metrics",
  "oleaph-net",
  "oleaph-objects",
  "oleaph-query",
