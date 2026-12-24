@@ -13,7 +13,7 @@
 //! one after another. A group is a subtree of a few leaves: its hash saves
 //! making those of its leaves again when none of them changed.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::io;
 use std::ops::Range;
 
@@ -408,6 +408,7 @@ impl Page {
     /// of what it holds instead, or none for one that holds nothing.
     #[must_use]
     pub fn digests(&self, changes: &[(&[u8], Option<Digest>)]) -> Leaves {
+        let changes = changes.iter().map(|(key, digest)| (*key, *digest));
         let leaves = self.merged(0..self.spots.len(), changes);
         leaves
             .map(|(key, named)| (key.to_vec(), named.digest()))
@@ -419,19 +420,20 @@ impl Page {
     /// close to a change alone.
     #[must_use]
     pub fn becomes<'p>(&'p self, changes: &[(&'p [u8], Option<Digest>)]) -> Option<Stand<'p>> {
-        let (stand, _) = self.goes_on(changes, &[], |_| true)?;
+        let changes = changes
+            .iter()
+            .map(|(key, digest)| (*key, (*digest, When::Now)));
+        let (stand, _) = self.goes_on(&changes.collect::<Vec<_>>(), &[])?;
         Some(stand)
     }
 
-    /// The same, when `known` says what groups with a change became before,
-    /// and only the changes that `is_new` says are later than that.
+    /// The same, when `known` says what groups with a change became before.
     ///
     /// It gives what to know the next time, too.
     pub(crate) fn goes_on<'p>(
         &'p self,
-        changes: &[(&'p [u8], Option<Digest>)],
+        changes: &[Change<'p>],
         known: &[Known],
-        is_new: impl Fn(&[u8]) -> bool,
     ) -> Option<(Stand<'p>, Vec<Known>)> {
         let mut parts = Vec::with_capacity(self.groups.len().saturating_add(changes.len()));
         let mut became = Vec::with_capacity(self.groups.len());
@@ -452,22 +454,28 @@ impl Page {
             let within = from.iter().take_while(|(key, _)| reach.takes(key));
             let (within, after) = from.split_at_checked(within.count())?;
             left = after;
-            parts.extend(self.merged(0..0, before).map(leaf));
+            parts.extend(self.merged(0..0, held(before)).map(leaf));
             if within.is_empty() {
                 parts.push(stand);
                 continue;
             }
-            let is_as_known = !within.iter().any(|(key, _)| is_new(key));
-            let was = known.iter().find(|(place, _)| *place == at);
-            let merged = self.merged(leaves, within);
+            let is_as_known = within.iter().all(|(_, (_, when))| *when == When::Before);
+            let was = known.iter().find(|was| is_as_known && was.group == at);
             let becomes = match was {
-                Some((_, hash)) if is_as_known => hashed(merged, *hash),
-                _ => Stand::over(merged.map(leaf)),
+                Some(was) => {
+                    let since = self.outermost(leaves, within)?;
+                    Some(Stand::known(since, was.leaves, was.hash))
+                }
+                None => Stand::over(self.merged(leaves, held(within)).map(leaf)),
             };
-            became.extend(becomes.as_ref().map(|of| (at, of.hash())));
+            became.extend(becomes.as_ref().map(|of| Known {
+                group: at,
+                leaves: of.leaves(),
+                hash: of.hash(),
+            }));
             parts.extend(becomes);
         }
-        parts.extend(self.merged(0..0, left).map(leaf));
+        parts.extend(self.merged(0..0, held(left)).map(leaf));
         Some((Stand::over(parts)?, became))
     }
 
@@ -475,21 +483,80 @@ impl Page {
     fn merged<'p>(
         &'p self,
         within: Range<usize>,
-        changes: &[(&'p [u8], Option<Digest>)],
+        changes: impl Iterator<Item = (&'p [u8], Option<Digest>)>,
     ) -> impl Iterator<Item = (&'p [u8], Named<'p>)> {
         let held = within
             .filter_map(|at| self.leaf(at))
             .map(|(key, held)| (key, Some(Named::Held(held))));
-        let changes = changes
-            .iter()
-            .map(|(key, digest)| (*key, digest.map(Named::Digest)));
+        let changes = changes.map(|(key, digest)| (key, digest.map(Named::Digest)));
         over(held, changes).filter_map(|(key, named)| Some((key, named?)))
+    }
+
+    /// The first and the last of the keys at `within` with `changes`: it
+    /// goes over none between them.
+    fn outermost<'p>(
+        &'p self,
+        within: Range<usize>,
+        changes: &[Change<'p>],
+    ) -> Option<(&'p [u8], &'p [u8])> {
+        let keys = within.filter_map(|at| Some((self.leaf(at)?.0, true)));
+        let changes = changes.iter();
+        let changes = changes.map(|(key, (digest, _))| (*key, digest.is_some()));
+        let first = over(keys.clone(), changes.clone()).find(|(_, is_held)| *is_held);
+        let back = |(key, is_held)| (Reverse(key), is_held);
+        let last = over(keys.rev().map(back), changes.rev().map(back));
+        let last = { last }.find(|(_, is_held)| *is_held);
+        Some((first?.0, last?.0.0))
     }
 }
 
-/// What a group of a page with a change became: its place among them, and
-/// the hash of its leaves since.
-pub(crate) type Known = (usize, Digest);
+/// When a key of a plot changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum When {
+    /// By the time the plot noted what its groups became.
+    Before,
+    /// After that.
+    Now,
+}
+
+/// A key that changed, with the digest of what it holds now, and when.
+pub(crate) type Change<'k> = (&'k [u8], (Option<Digest>, When));
+
+/// What `changes` say each of their keys holds.
+fn held<'k>(changes: &[Change<'k>]) -> impl Iterator<Item = (&'k [u8], Option<Digest>)> {
+    changes.iter().map(|(key, (digest, _))| (*key, *digest))
+}
+
+/// What a group of a page with a change became.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Known {
+    /// Its place among them.
+    group: usize,
+    /// How many leaves it has since, one at least.
+    leaves: usize,
+    /// The hash of those.
+    hash: Digest,
+}
+
+impl Known {
+    /// Reads what [`Known::put`] wrote.
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            group: read_len(reader)?,
+            leaves: read_len(reader)?,
+            hash: Digest::new(reader.read()?),
+        })
+    }
+
+    /// Writes its place, how many leaves it has, and their hash, for a plot
+    /// to note.
+    pub(crate) fn put(&self, note: &mut Vec<u8>) -> io::Result<()> {
+        put_len(note, self.group)?;
+        put_len(note, self.leaves)?;
+        note.extend_from_slice(self.hash.as_bytes());
+        Ok(())
+    }
+}
 
 /// What names a leaf in the hashes over it.
 #[derive(Clone, Copy)]
@@ -508,18 +575,6 @@ impl Named<'_> {
     }
 }
 
-/// The subtree of `leaves`, in the order of their keys, whose hash is `hash`.
-fn hashed<'p, T>(
-    mut leaves: impl Iterator<Item = (&'p [u8], T)>,
-    hash: Digest,
-) -> Option<Stand<'p>> {
-    let (first, _) = leaves.next()?;
-    let (last, count) = leaves.fold((first, 1_usize), |(_, count), (key, _)| {
-        (key, count.saturating_add(1))
-    });
-    Some(Stand::known((first, last), count, hash))
-}
-
 /// The subtree of one leaf.
 fn leaf<'p>((key, named): (&'p [u8], Named<'p>)) -> Stand<'p> {
     Stand::leaf(key, named.digest())
@@ -528,9 +583,9 @@ fn leaf<'p>((key, named): (&'p [u8], Named<'p>)) -> Stand<'p> {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::DecodeError;
-    use oleaph_crypto::merkle::Digest;
+    use oleaph_crypto::merkle::{Digest, Stand};
 
-    use super::{DIGEST, GROUP, Held, Leaf, Page, SHORT, encode, find, size};
+    use super::{DIGEST, GROUP, Held, Known, Leaf, Page, SHORT, When, encode, find, size};
 
     /// The page of `leaves`, with a checksum over what `damage` made of it.
     fn altered(leaves: &[Leaf<'_>], damage: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
@@ -606,15 +661,21 @@ mod tests {
     fn a_group_whose_changes_are_known_is_not_hashed_again() {
         let (page, _) = encode(&[(b"a", b"1"), (b"b", b"2")]).unwrap();
         let page = Page::decode(page, 0).unwrap();
-        let changes = [(&b"a"[..], Some(Digest::of(b"3")))];
-        let known = [(0, Digest::of(b"known"))];
-        let hash = |is_new: bool| {
-            let (stand, _) = page.goes_on(&changes, &known, |_| is_new).unwrap();
-            stand.hash()
+        let change = (&b"a"[..], Some(Digest::of(b"3")));
+        let known = Known {
+            group: 0,
+            leaves: 2,
+            hash: Digest::of(b"known"),
         };
-        assert_eq!(hash(false), known[0].1);
-        assert_eq!(hash(true), page.becomes(&changes).unwrap().hash());
-        assert_ne!(hash(true), hash(false));
+        let becomes = |when| {
+            let changes = [(change.0, (change.1, when))];
+            let (stand, _) = page.goes_on(&changes, &[known]).unwrap();
+            stand
+        };
+        let as_known = Stand::known((b"a", b"b"), 2, known.hash);
+        assert_eq!(becomes(When::Before), as_known);
+        assert_eq!(becomes(When::Now), page.becomes(&[change]).unwrap());
+        assert_ne!(becomes(When::Now), as_known);
     }
 
     #[test]
