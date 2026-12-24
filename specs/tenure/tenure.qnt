@@ -13,6 +13,8 @@
 ///   the shard's blocks, or in the registry if it does not sit in the
 ///   committee yet. The change names the key of each seat. A member that
 ///   posted none carries its key over, but at most `f` seats do.
+/// - The committee of a shard that a division makes has keys drawn for that
+///   shard: its line starts afresh, as `init` does.
 /// - A committee may consent to several changes and makes one of them. Its
 ///   consent is no evidence of which. A member that applied the change
 ///   signs nothing more in the epoch but its closing: that the epoch ended
