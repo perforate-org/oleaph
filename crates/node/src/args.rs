@@ -8,7 +8,7 @@
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
-//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>]) [--redis <addr>] -- <program> [<argument>]...
+//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -35,16 +35,16 @@
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
 //!
-//! `oleaph worker` runs a resident program, an unmodified Discord bot or
-//! Slack app in Node.js or Python, whose state a CFT namespace keeps under
+//! `oleaph worker` runs a resident program, an unmodified Discord bot,
+//! Slack app or Telegram bot in Node.js or Python, whose state a CFT namespace keeps under
 //! the name `<worker>`: see [`oleaph_lenticel`]. Run it beside every node
 //! that may run the program. One of them starts it; when that one dies, another
 //! goes on within seconds, and each message is still handled. The bot's
-//! token is in the file `--discord-token` names, or those of a Slack app that
-//! uses Socket Mode in the file `--slack-tokens` names: the app's, which
-//! starts with `xapp-`, then the bot's. The program itself never sees them.
-//! `--discord` and `--slack` name another Discord or Slack, such as a
-//! simulated one.
+//! token is in the file `--discord-token` or `--telegram-token` names, or those
+//! of a Slack app that uses Socket Mode in the file `--slack-tokens` names: the
+//! app's, which starts with `xapp-`, then the bot's. The program itself never
+//! sees them. `--discord`, `--slack` and `--telegram` name another Discord,
+//! Slack or Telegram, such as a simulated one.
 //! `--redis` keeps the program's data in the cluster too: the program finds
 //! a Redis server at `<addr>`, port 0 standing for any free one, and its URL
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,
@@ -397,7 +397,7 @@ impl Gateway {
     }
 }
 
-/// A resident program, a Discord bot or Slack app, and how it joins the
+/// A resident program, a Discord or Telegram bot or Slack app, and how it joins the
 /// cluster that keeps its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Working {
@@ -684,7 +684,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens) <file> -- <program>`"
+        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.

@@ -95,9 +95,9 @@ lara-graph = { git = "https://github.com/perforate-org/lara", rev = "7a1a0fed18f
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
 # Lenticel runs resident programs, such as a Discord bot, and keeps what they
 # need to go on after a crash in a store: `oleaph-lenticel` is that store.
-lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "c199c2032595e89c7b34d92161f58b33dbddf583" }
-lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "c199c2032595e89c7b34d92161f58b33dbddf583", features = ["serde"] }
-lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "c199c2032595e89c7b34d92161f58b33dbddf583" }
+lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "50f7ac1348b4b2055438ec15f837edd0838ec059" }
+lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "50f7ac1348b4b2055438ec15f837edd0838ec059", features = ["serde"] }
+lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "50f7ac1348b4b2055438ec15f837edd0838ec059" }
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
 blake3 = "1.8.7"

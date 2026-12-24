@@ -235,7 +235,7 @@ $K client --dir client --peer $P1 get apple get melon
 
 ### 常駐プログラムを動かす
 
-`oleaph worker` は、書き換えていない Discord bot か Slack アプリ(Node.js か Python)を動かし、その状態を CFT の
+`oleaph worker` は、書き換えていない Discord bot・Slack アプリ・Telegram bot(Node.js か Python)を動かし、その状態を CFT の
 名前空間に置く。動かしてよい機械のそれぞれで同じ名前(ここでは `support-bot`)を付けて起動して
 おくと、1 つだけが bot を動かし、ほかは待つ。動かしている機械が落ちると、数秒でほかの機械が
 続きから動かす。発言の処理は、途中で落ちても最後まで行われる。Discord では返信は二重にならない。
@@ -243,11 +243,14 @@ $K client --dir client --peer $P1 get apple get melon
 ```sh
 $K worker support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js
 $K worker support-app --dir client --peer $P1 --slack-tokens tokens.txt -- node app.js
+$K worker telegram-bot --dir client --peer $P1 --telegram-token token.txt -- python3 bot.py
 ```
 
 Slack アプリは Socket Mode を使うものに限る。`tokens.txt` には、1 行目に `xapp-`、2 行目に `xoxb-` で
-始まるトークンを書く。Slack には二重の投稿を見分ける公開された方法がないので、返信を送っている
-最中に落ちると、その返信だけは 2 回届くことがある。
+始まるトークンを書く。Telegram bot は `getUpdates` で更新を取りに行くもの(ライブラリの既定の動かし方)に
+限る。プログラムには仮のトークンを渡す。番号の部分は本物と同じにして、`123456:placeholder` のように書く。
+Slack と Telegram には二重の投稿を見分ける公開された方法がないので、返信を送っている最中に落ちると、
+その返信だけは 2 回届くことがある。
 
 `--dir` の鍵はノードに `--client` で許可しておく。トークンはプログラムには渡らない。
 `--redis 127.0.0.1:0` を付けると、プログラムのデータも名前空間に置く。プログラムは環境変数

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lenticel_core::AmbiguousPolicy;
-use lenticel_runner::{Discord, Hooks, Platform, Program, Slack, Stopped, Worker, keep};
+use lenticel_runner::{Discord, Hooks, Platform, Program, Slack, Stopped, Telegram, Worker, keep};
 use oleaph_client::Shards as _;
 use oleaph_join::resolve;
 use oleaph_lenticel::{OleaphLease, OleaphPlot};
@@ -49,8 +49,9 @@ pub async fn run(working: &Working) -> Result<(), NodeError> {
     }
     let worker = Worker::new(program.hooked(&hooks)?, connected(working.platform())?)
         // Discord knows a second message by its nonce, and its other
-        // requests change nothing the second time. Slack posts a message
-        // twice, which is better than an app that no longer answers.
+        // requests change nothing the second time. Slack and Telegram
+        // post a message twice, which is better than a program that no longer
+        // answers.
         .on_ambiguity(AmbiguousPolicy::RetrySend);
 
     let (_endpoint, client) = joining.entry().join().await?;
@@ -85,6 +86,7 @@ fn connected(named: &Named) -> std::io::Result<Platform> {
     Ok(match named {
         Named::Discord(bot) => discord(bot)?.into(),
         Named::Slack(app) => slack(app)?.into(),
+        Named::Telegram(bot) => telegram(bot)?.into(),
     })
 }
 
@@ -92,6 +94,14 @@ fn discord(named: &platform::Discord) -> std::io::Result<Discord> {
     let bot = Discord::new(std::fs::read_to_string(named.token())?.trim());
     Ok(match named.at() {
         Some((gateway, api)) => bot.at(gateway, api),
+        None => bot,
+    })
+}
+
+fn telegram(named: &platform::Telegram) -> std::io::Result<Telegram> {
+    let bot = Telegram::new(std::fs::read_to_string(named.token())?.trim());
+    Ok(match named.at() {
+        Some(url) => bot.at(url),
         None => bot,
     })
 }

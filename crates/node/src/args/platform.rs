@@ -13,6 +13,19 @@ pub enum Platform {
     Discord(Discord),
     /// Slack, as an app that uses Socket Mode.
     Slack(Slack),
+    /// Telegram, as a bot that asks for its updates.
+    Telegram(Telegram),
+}
+
+impl Platform {
+    /// The option that named it.
+    const fn option(&self) -> &'static str {
+        match self {
+            Self::Discord(_) => DISCORD_TOKEN,
+            Self::Slack(_) => SLACK_TOKENS,
+            Self::Telegram(_) => TELEGRAM_TOKEN,
+        }
+    }
 }
 
 /// A bot on Discord.
@@ -57,6 +70,27 @@ impl Slack {
     }
 }
 
+/// A bot on Telegram.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Telegram {
+    token: PathBuf,
+    at: Option<String>,
+}
+
+impl Telegram {
+    /// The file of the bot's token.
+    #[must_use]
+    pub fn token(&self) -> &Path {
+        &self.token
+    }
+
+    /// The URL of its Bot API, unless the real one.
+    #[must_use]
+    pub fn at(&self) -> Option<&str> {
+        self.at.as_deref()
+    }
+}
+
 /// The options that say the platform, as far as they were read.
 #[derive(Debug, Default)]
 pub(super) struct Given {
@@ -64,12 +98,16 @@ pub(super) struct Given {
     discord: Option<(String, String)>,
     slack_tokens: Option<PathBuf>,
     slack: Option<String>,
+    telegram_token: Option<PathBuf>,
+    telegram: Option<String>,
 }
 
 const DISCORD_TOKEN: &str = "--discord-token";
 const DISCORD: &str = "--discord";
 const SLACK_TOKENS: &str = "--slack-tokens";
 const SLACK: &str = "--slack";
+const TELEGRAM_TOKEN: &str = "--telegram-token";
+const TELEGRAM: &str = "--telegram";
 
 impl Given {
     /// Takes `arg` and its value from `args`, if it is one of these options.
@@ -90,6 +128,8 @@ impl Given {
             }
             SLACK_TOKENS => self.slack_tokens = Some(value(SLACK_TOKENS)?.into()),
             SLACK => self.slack = Some(value(SLACK)?),
+            TELEGRAM_TOKEN => self.telegram_token = Some(value(TELEGRAM_TOKEN)?.into()),
+            TELEGRAM => self.telegram = Some(value(TELEGRAM)?),
             _ => return Ok(Taken::Other),
         }
         Ok(Taken::Taken)
@@ -97,23 +137,41 @@ impl Given {
 
     /// The one platform that the options name.
     pub(super) fn platform(self) -> Result<Platform, UsageError> {
-        match (self.discord_token, self.slack_tokens) {
-            (Some(_), Some(_)) => Err(UsageError::Both(DISCORD_TOKEN, SLACK_TOKENS)),
-            (Some(_), None) if self.slack.is_some() => {
-                Err(UsageError::Without(SLACK, SLACK_TOKENS))
-            }
-            (None, Some(_)) if self.discord.is_some() => {
-                Err(UsageError::Without(DISCORD, DISCORD_TOKEN))
-            }
-            (Some(token), None) => Ok(Platform::Discord(Discord {
-                token,
-                at: self.discord,
-            })),
-            (None, Some(tokens)) => Ok(Platform::Slack(Slack {
-                tokens,
-                at: self.slack,
-            })),
-            (None, None) => Err(UsageError::Missing("--discord-token or --slack-tokens")),
+        let discord = with(
+            (DISCORD_TOKEN, self.discord_token),
+            (DISCORD, self.discord),
+            |token, at| Platform::Discord(Discord { token, at }),
+        )?;
+        let slack = with(
+            (SLACK_TOKENS, self.slack_tokens),
+            (SLACK, self.slack),
+            |tokens, at| Platform::Slack(Slack { tokens, at }),
+        )?;
+        let telegram = with(
+            (TELEGRAM_TOKEN, self.telegram_token),
+            (TELEGRAM, self.telegram),
+            |token, at| Platform::Telegram(Telegram { token, at }),
+        )?;
+        let mut named = [discord, slack, telegram].into_iter().flatten();
+        let first = named.next().ok_or(UsageError::Missing(
+            "--discord-token, --slack-tokens or --telegram-token",
+        ))?;
+        match named.next() {
+            Some(second) => Err(UsageError::Both(first.option(), second.option())),
+            None => Ok(first),
         }
+    }
+}
+
+/// The platform that the file `secret` is for, if one is given. Only then may
+/// another place of it be named, with `at`.
+fn with<T>(
+    (secret_option, secret): (&'static str, Option<PathBuf>),
+    (at_option, at): (&'static str, Option<T>),
+    platform: impl FnOnce(PathBuf, Option<T>) -> Platform,
+) -> Result<Option<Platform>, UsageError> {
+    match secret {
+        None if at.is_some() => Err(UsageError::Without(at_option, secret_option)),
+        secret => Ok(secret.map(|secret| platform(secret, at))),
     }
 }
