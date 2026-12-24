@@ -710,7 +710,11 @@ fn a_call_on_unknown_nodes_tries_every_peer() {
 fn a_leader_that_stops_answering_is_not_asked_first_again() {
     for gone in [Node::Down, Node::Loses] {
         let nodes = Nodes::new(
-            &[(1, Node::Leads), (2, Node::Follows(None)), (3, Node::Down)],
+            &[
+                (1, Node::Leads),
+                (2, Node::Follows(None)),
+                (3, Node::Follows(None)),
+            ],
             registry(&[Shard::first()]),
         );
         let client = client(nodes, &[1, 2, 3]);
