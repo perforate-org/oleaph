@@ -1,6 +1,6 @@
 /** A call of one of an app's procedures, and how a procedure fails. */
 
-import type { Value } from "@oleaph/data";
+import type { ValueType } from "@oleaph/data";
 
 /** Why a procedure failed: the caller gets `message` as the call's error. */
 export class Failed extends Error {
@@ -46,8 +46,8 @@ export class Call {
     }
   }
 
-  /** The argument at `index`, read as `kind`. */
-  value<T>(index: number, kind: Value<T>): T {
-    return kind.fromBytes(this.arg(index));
+  /** The argument at `index`, read as `type`. */
+  value<T>(index: number, type: ValueType<T>): T {
+    return type.value.fromBytes(this.arg(index));
   }
 }

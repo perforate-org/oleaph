@@ -1,7 +1,6 @@
 import pytest
 
 from oleaph import (
-    Batch,
     Direction,
     EdgeLabel,
     Graph,
@@ -12,9 +11,8 @@ from oleaph import (
     Step,
     errors,
     fixed,
-    keys,
     nodes,
-    values,
+    t,
 )
 
 from .node import Node, opened
@@ -37,7 +35,7 @@ async def people(graph: Graph, count: int) -> list[NodeId]:
 @both
 async def test_edges_lead_where_they_were_added(node: Node, name: str) -> None:
     async with opened(node, name) as db:
-        graph = db.graph()
+        graph = db.graph
         alice, bob, carol = await people(graph, 3)
         for a, b in ((alice, bob), (alice, carol), (bob, carol)):
             await graph.add_edge(a, b, FOLLOWS)
@@ -51,16 +49,16 @@ async def test_edges_lead_where_they_were_added(node: Node, name: str) -> None:
         assert not await graph.remove_edge(alice, bob, FOLLOWS)
         await graph.remove_node(carol)
         assert await graph.neighbors(bob, FOLLOWS) == []
-        with pytest.raises(errors.NoNode):
+        with pytest.raises(errors.NodeNotFoundError):
             await graph.neighbors(carol, FOLLOWS)
-        with pytest.raises(errors.NoNode):
+        with pytest.raises(errors.NodeNotFoundError):
             await graph.add_edge(alice, carol, FOLLOWS)
 
 
 @both
 async def test_nodes_and_edges_carry_typed_values(node: Node, name: str) -> None:
     async with opened(node, name) as db:
-        graph = db.graph()
+        graph = db.graph
         alice, bob = await people(graph, 2)
         assert await graph.property(alice, AGE) is None
         await graph.set_property(alice, AGE, 31)
@@ -68,9 +66,9 @@ async def test_nodes_and_edges_carry_typed_values(node: Node, name: str) -> None
         assert await graph.property(alice, AGE) == 31
         assert await graph.property(alice, BALANCE) == -5
         signed = Property(AGE.id, fixed.i32)
-        with pytest.raises(errors.Mistyped):
+        with pytest.raises(errors.TypeMismatchError):
             await graph.property(alice, signed)
-        with pytest.raises(errors.Mistyped):
+        with pytest.raises(errors.TypeMismatchError):
             await graph.set_property(alice, signed, 1)
         assert (
             await graph.property(alice, Property(AGE.id, fixed.bytes(4)))
@@ -85,17 +83,17 @@ async def test_nodes_and_edges_carry_typed_values(node: Node, name: str) -> None
         # The bytes of 0.5 are less.
         assert await graph.edge_value(alice, bob, RATED) == 0.5
         assert await graph.edge_value(bob, alice, RATED) is None
-        with pytest.raises(errors.Mistyped):
+        with pytest.raises(errors.TypeMismatchError):
             await graph.edge_value(alice, bob, EdgeLabel(RATED.id, fixed.f64))
         await graph.add_edge(alice, bob, FOLLOWS)
-        with pytest.raises(errors.Mistyped):
+        with pytest.raises(errors.TypeMismatchError):
             await graph.edges(alice, EdgeLabel(FOLLOWS.id, fixed.f64))
 
 
 @both
 async def test_nodes_have_labels(node: Node, name: str) -> None:
     async with opened(node, name) as db:
-        graph = db.graph()
+        graph = db.graph
         alice = await graph.add_node(labels=[ADMIN, PERSON])
         assert await graph.node_labels(alice) == [PERSON, ADMIN]
         assert await graph.remove_node_label(alice, ADMIN)
@@ -112,7 +110,7 @@ async def test_nodes_have_labels(node: Node, name: str) -> None:
 @both
 async def test_a_snapshot_sees_one_moment(node: Node, name: str) -> None:
     async with opened(node, name) as db:
-        graph = db.graph()
+        graph = db.graph
         a, b, c, d = await people(graph, 4)
         for one, other in ((a, b), (a, c), (b, d), (c, d)):
             await graph.add_edge(one, other, FOLLOWS)
@@ -136,22 +134,22 @@ async def test_a_snapshot_sees_one_moment(node: Node, name: str) -> None:
 
 
 async def test_what_a_program_keeps_about_a_node_is_a_map_of_them(node: Node) -> None:
-    names = Map.named("names", keys.node, values.text)
+    names = Map("names", t.node_id, t.text)
     async with opened(node) as db:
-        alice = await db.graph().add_node()
-        await db.write(Batch().put(names, alice, "Alice"))
+        alice = await db.graph.add_node()
+        await db.put(names, alice, "Alice")
         assert await db.range(names) == [(alice, "Alice")]
 
 
 async def test_a_graph_cannot_be_read_once_the_client_left(node: Node) -> None:
     async with opened(node) as db:
-        graph = db.graph()
+        graph = db.graph
         then = graph.snapshot()
-    with pytest.raises(errors.Closed):
+    with pytest.raises(errors.ClosedError):
         await graph.add_node()
-    with pytest.raises(errors.Closed):
+    with pytest.raises(errors.ClosedError):
         await then.follow([], [])
-    with pytest.raises(errors.Closed):
+    with pytest.raises(errors.ClosedError):
         graph.snapshot()
 
 

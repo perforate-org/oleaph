@@ -23,9 +23,9 @@ use parking_lot::Mutex;
 use self::noted::Noted;
 use self::places::{Newcomers, Numbers, Rooms};
 use super::placing::draw;
-use super::{Pauses, Snapshot, answer_to, misrouted, outrun, pauses};
+use super::{Snapshot, answer_to, misrouted, outrun};
 use crate::across::{Across, Coordinator, Ending, Transacted};
-use crate::shards::{Error, Shards};
+use crate::shards::{Error, Pauses, Shards, pauses};
 
 /// The graph of a namespace as of one moment, for a query to run over that
 /// may change it.

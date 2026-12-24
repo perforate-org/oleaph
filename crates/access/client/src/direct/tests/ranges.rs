@@ -5,10 +5,11 @@ use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{End, KeyValue, Span, Version};
 
-use super::super::{Direct, TRIES};
+use super::super::Direct;
 use super::{Scripted, begun, misrouted, stretch};
 use crate::remote::{Call, Reply};
 use crate::shards::Error;
+use crate::shards::TRIES;
 
 fn members() -> Span {
     Span::new("f:", End::Before(b"f;".to_vec())).unwrap()

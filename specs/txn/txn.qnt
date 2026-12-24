@@ -508,7 +508,7 @@ module txn {
     }
   }
 
-  /// `Lock::resolve`: whoever runs into `t`'s lock on `s` asks the primary,
+  /// `resolve`: whoever runs into `t`'s lock on `s` asks the primary,
   /// which aborts `t` when it has not decided it, and decides `s` the
   /// way the primary did. The lock may be on the primary itself.
   action resolve(t: str, s: str): bool = {

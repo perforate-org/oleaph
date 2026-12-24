@@ -22,12 +22,12 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use super::{Direct, MOST_PAUSE, Next, TRIES, Watched};
+use super::{Direct, Next, Watched};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Hit, Indexed, Indexing, Order, Place,
     Procedure, Quality, Ranked, Ranking, Reply, Routed, Search, Slicing,
 };
-use crate::shards::{Ended, Error, Shards, Witnesses};
+use crate::shards::{Ended, Error, MOST_PAUSE, Shards, TRIES, Witnesses};
 
 /// One shard of the default namespace, whose leader answers each call
 /// with the next reply of a script, and nothing once it runs out.
