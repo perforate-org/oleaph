@@ -469,6 +469,7 @@ fn look() -> impl Strategy<Value = Look> {
         lara_graph::EdgeLabel::new(2),
         lara_graph::Direction::Outgoing,
     );
+    let step = oleaph_graph::Step::new(label, direction);
     let roster = |carried: Option<u16>, one: u16, other: u16, most: u32| {
         let [first, last] = [one.min(other), one.max(other)].map(oleaph_graph::Vgp::new);
         let labeled = carried.map(lara_graph::NodeLabel::new);
@@ -486,6 +487,15 @@ fn look() -> impl Strategy<Value = Look> {
         )
             .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most)),
         bytes().prop_map(Look::Value),
+        bytes().prop_map(Look::Rows),
+        any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
+            vec![vertex(vgp, node)],
+            vec![step]
+        ))),
+        any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Common(crate::Common::new(
+            [vertex(vgp, node), vertex(vgp, 0)],
+            step
+        ))),
     ]
 }
 
@@ -502,6 +512,11 @@ fn sight() -> impl Strategy<Value = Sight> {
             )
         }),
         proptest::option::of(bytes()).prop_map(Sight::Value),
+        bytes().prop_map(Sight::Rows),
+        any::<(u32, u16, u32)>().prop_map(|(taken, vgp, node)| Sight::Walked(crate::Walked::new(
+            taken,
+            Ok(vec![vertex(vgp, node)])
+        ))),
     ]
 }
 
@@ -1322,6 +1337,24 @@ fn requests_have_a_fixed_encoding() {
         [6, 0],
         "no leader known"
     );
+}
+
+#[test]
+fn how_far_a_walk_was_taken_reads_back() {
+    let label = lara_graph::EdgeLabel::new(2);
+    let steps = [crate::Step::new(label, lara_graph::Direction::Outgoing); 3];
+    let end = vec![vertex(7, 1), vertex(9, 2)];
+    let walked = crate::Walked::new(2, Ok(end.clone()));
+    let sent = Reply::AsOf(vec![Sight::Walked(walked)]).encode().unwrap();
+    let Ok(Reply::AsOf(sights)) = Reply::decode(&sent) else {
+        panic!("not read back: {sent:?}");
+    };
+    let [Sight::Walked(told)] = &*sights else {
+        panic!("not a walk: {sights:?}");
+    };
+    let (reached, left) = told.clone().into_reached(&steps).unwrap();
+    assert_eq!(reached, Ok(end), "where it came to");
+    assert_eq!(left.len(), 1, "the hops left");
 }
 
 #[test]
