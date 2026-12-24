@@ -47,6 +47,10 @@ pub enum Error {
         /// Size of the payload.
         len: usize,
     },
+    /// A payload has no encoding: [`Payload::put`](crate::Payload::put)
+    /// failed.
+    #[error("WAL payload does not encode: {0}")]
+    Unencodable(#[source] std::io::Error),
     /// An earlier write or sync failed, so the file may hold a partial
     /// batch; the log takes no more writes until it is opened again.
     #[error("an earlier WAL write failed; reopen the WAL to recover")]

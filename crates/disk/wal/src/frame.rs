@@ -4,6 +4,8 @@
 //! It marks where the records end in a segment written over an old one,
 //! whose old frames lie past it.
 
+use std::io;
+
 use crate::bytes;
 use crate::checksum::crc32c;
 use crate::error::{Error, InvalidFrame, Result};
@@ -37,20 +39,58 @@ pub(crate) enum Decoded<'a> {
     Invalid(InvalidFrame),
 }
 
-/// Appends the frame for `payload` and then `seal` at `lsn` to `out`.
-pub(crate) fn encode(lsn: Lsn, payload: &[u8], seal: &[u8], out: &mut Vec<u8>) -> Result<()> {
-    let too_large = || Error::PayloadTooLarge { len: payload.len() };
-    let total = Some(payload.len())
-        .filter(|len| *len <= MAX_PAYLOAD_LEN)
-        .and_then(|len| len.checked_add(seal.len()))
-        .filter(|len| *len <= MAX_FRAME_PAYLOAD_LEN)
-        .ok_or_else(too_large)?;
-    let len = u32::try_from(total).map_err(|_| too_large())?.to_le_bytes();
+/// What a record holds, as it goes into the log: bytes, or anything that
+/// writes itself, which then needs no buffer of its own.
+pub trait Payload {
+    /// Appends the payload's bytes to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When it has no encoding.
+    fn put(&self, out: &mut Vec<u8>) -> io::Result<()>;
+}
+
+impl<T: AsRef<[u8]>> Payload for T {
+    fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(self.as_ref());
+        Ok(())
+    }
+}
+
+/// Appends the frame for `payload` at `lsn` to `out`, and with it the seal
+/// `seal` makes of the payload's bytes, if any.
+pub(crate) fn encode<S: AsRef<[u8]>>(
+    lsn: Lsn,
+    payload: &impl Payload,
+    seal: impl FnOnce(&[u8]) -> Option<S>,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let at = out.len();
+    out.extend_from_slice(&[0; HEADER_LEN]);
+    let start = out.len();
+    payload.put(out).map_err(Error::Unencodable)?;
+    let bytes = out.get(start..).unwrap_or_default();
+    let too_large = Error::PayloadTooLarge { len: bytes.len() };
+    if bytes.len() > MAX_PAYLOAD_LEN {
+        return Err(too_large);
+    }
+    if let Some(seal) = seal(bytes) {
+        out.extend_from_slice(seal.as_ref());
+    }
+    let Some((header, sealed)) = out
+        .get_mut(at..)
+        .and_then(<[u8]>::split_first_chunk_mut::<HEADER_LEN>)
+    else {
+        return Err(too_large);
+    };
+    let len = u32::try_from(sealed.len())
+        .map_err(|_| too_large)?
+        .to_le_bytes();
     let lsn = lsn.get().to_le_bytes();
-    let crc = crc32c(&[&len, &lsn, payload, seal]).to_le_bytes();
-    out.reserve(HEADER_LEN.saturating_add(total));
-    for part in [&len[..], &crc, &lsn, payload, seal] {
-        out.extend_from_slice(part);
+    let crc = crc32c(&[&len, &lsn, sealed]).to_le_bytes();
+    let fields = len.into_iter().chain(crc).chain(lsn);
+    for (byte, field) in header.iter_mut().zip(fields) {
+        *byte = field;
     }
     Ok(())
 }
@@ -106,9 +146,14 @@ mod tests {
     use crate::error::InvalidFrame;
     use crate::lsn::Lsn;
 
+    /// The seal of a record that has none.
+    const fn unsealed(_payload: &[u8]) -> Option<[u8; 0]> {
+        None
+    }
+
     fn framed(lsn: u64, payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        encode(Lsn::new(lsn), payload, &[], &mut out).unwrap();
+        encode(Lsn::new(lsn), &payload, unsealed, &mut out).unwrap();
         out
     }
 
@@ -137,7 +182,7 @@ mod tests {
     #[test]
     fn a_seal_follows_the_payload_and_may_exceed_the_payload_limit() {
         let mut out = Vec::new();
-        encode(Lsn::new(1), b"ab", b"cd", &mut out).unwrap();
+        encode(Lsn::new(1), b"ab", |_| Some(b"cd"), &mut out).unwrap();
         assert!(
             matches!(
                 decode(&out),
@@ -151,15 +196,30 @@ mod tests {
         let payload = vec![0; super::MAX_PAYLOAD_LEN];
         let seal = vec![0; crate::seal::MAX_SEAL_LEN];
         out.clear();
-        encode(Lsn::new(1), &payload, &seal, &mut out).unwrap();
+        encode(Lsn::new(1), &payload, |_| Some(&seal), &mut out).unwrap();
         assert!(
             matches!(decode(&out), Decoded::Record { .. }),
             "sealed maximum"
         );
         let too_large = vec![0; super::MAX_PAYLOAD_LEN + 1];
         assert!(
-            encode(Lsn::new(1), &too_large, &[], &mut out).is_err(),
+            encode(Lsn::new(1), &too_large, unsealed, &mut out).is_err(),
             "payload above the limit"
+        );
+    }
+
+    #[test]
+    fn a_payload_that_does_not_encode_is_refused() {
+        struct Unsaid;
+        impl super::Payload for Unsaid {
+            fn put(&self, _out: &mut Vec<u8>) -> std::io::Result<()> {
+                Err(std::io::Error::other("unsaid"))
+            }
+        }
+        let refused = encode(Lsn::new(1), &Unsaid, unsealed, &mut Vec::new());
+        assert!(
+            matches!(refused, Err(crate::Error::Unencodable(_))),
+            "{refused:?}"
         );
     }
 
@@ -280,7 +340,7 @@ mod proofs {
         let lsn = Lsn::new(kani::any());
         let mut out = Vec::new();
         assert!(
-            encode(lsn, &payload[..len], &[], &mut out).is_ok(),
+            encode(lsn, &&payload[..len], |_| None::<[u8; 0]>, &mut out).is_ok(),
             "small payload"
         );
         assert_eq!(

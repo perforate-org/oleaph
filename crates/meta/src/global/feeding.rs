@@ -16,7 +16,7 @@ use std::io::{self, Write};
 use oleaph_bft::{Domain, Feed, Grant, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 
-use super::whole;
+use crate::whole;
 use oleaph_crypto::{DualKey, DualSignature, Principal};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Span, WriteBatch};

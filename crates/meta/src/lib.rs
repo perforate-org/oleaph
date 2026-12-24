@@ -84,6 +84,8 @@ pub use moving::{
 };
 pub use namespace::durability::{BadDurability, Durability, Period};
 pub use namespace::mix::Mix;
+#[cfg(feature = "bft")]
+pub use namespace::tenants;
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
 pub use oleaph_wal::Protection;
 pub use placement::{Placement, Reported};
@@ -133,6 +135,18 @@ pub enum MetaError {
     /// The meta shard's replica could not read its keys: its disk failed.
     #[error("the meta shard's keys could not be read: {0}")]
     Medium(Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// What `decode` reads of all of `bytes`, a record.
+#[cfg(feature = "bft")]
+fn whole<T>(
+    bytes: &[u8],
+    decode: impl FnOnce(&mut oleaph_codec::Reader<'_>) -> std::result::Result<T, DecodeError>,
+) -> std::result::Result<T, DecodeError> {
+    let mut reader = oleaph_codec::Reader::new(bytes);
+    let value = decode(&mut reader)?;
+    reader.finish()?;
+    Ok(value)
 }
 
 /// Why records could not be read from a meta shard's state kept on a

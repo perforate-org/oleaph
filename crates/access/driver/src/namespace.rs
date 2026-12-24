@@ -11,7 +11,7 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 
 use crate::failure::Failure;
-use crate::frame::{self, Answer};
+use crate::frame::{self, Answer, Writes};
 use crate::graph;
 use crate::link::{Joined, Link};
 use crate::query::{self, Query};
@@ -48,7 +48,7 @@ impl Namespace {
     }
 
     /// The values the keys of the frame `keys` hold, as a frame.
-    pub fn get_all(&self, keys: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+    pub fn get_many(&self, keys: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
         let keys = frame::keys(keys);
         self.answer(move |here, joined| async move {
             let held = joined.db().get_all(&frame::whole(here), &keys?).await?;
@@ -92,22 +92,22 @@ impl Namespace {
         })
     }
 
-    /// Applies the puts and removes of the frame `writes`, all or none.
+    /// Applies the writes of the frame `writes`, all or none, and answers
+    /// what its adds came to, as a frame. When any has a condition, one
+    /// shard must hold all their keys.
     pub fn write(&self, writes: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let batch = frame::batch(self.id, writes);
+        let writes = frame::writes(self.id, writes);
         self.answer(move |_, joined| async move {
-            joined.db().write(batch?).await?;
-            Ok(None)
-        })
-    }
-
-    /// Applies the writes of the frame `writes` on their one shard, all
-    /// or, when a condition does not hold, none.
-    pub fn run(&self, writes: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
-        let guarded = frame::guarded(self.id, writes);
-        self.answer(move |_, joined| async move {
-            joined.db().run(guarded?).await?;
-            Ok(None)
+            match writes? {
+                Writes::Plain(batch) => {
+                    joined.db().write(batch).await?;
+                    Ok(None)
+                }
+                Writes::Guarded(guarded) => {
+                    let sums = joined.db().run(guarded).await?;
+                    Ok(Some(frame::sums(&sums)))
+                }
+            }
         })
     }
 
@@ -247,10 +247,10 @@ impl Look {
         self.held.as_deref()
     }
 
-    /// Applies the writes of the frame `writes` as [`Namespace::run`]
-    /// does, if the key was not written since: otherwise the call fails as
-    /// `outdated`.
-    pub fn run(&self, writes: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+    /// Applies the writes of the frame `writes` on the shard that holds the
+    /// key, if it was not written since: otherwise the call fails as
+    /// `conflict`.
+    pub fn write(&self, writes: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
         let guarded = frame::guarded(self.namespace.id, writes);
         let watched = self.watched.clone();
         self.namespace.answer(move |_, joined| async move {

@@ -5,7 +5,7 @@
  */
 
 import { type Shape, sorted, unsorted, whole } from "./integer.ts";
-import { Malformed } from "./malformed.ts";
+import { DecodeError } from "./decode-error.ts";
 
 /** What values are, whatever their width. */
 export type Kind = "raw" | "bool" | "unsigned" | "signed" | "float";
@@ -129,7 +129,7 @@ export const bool: Fixed<boolean> = alike(
   (bytes) => {
     if (bytes[0] === 0) return false;
     if (bytes[0] === 1) return true;
-    throw new Malformed("truth");
+    throw new DecodeError("neither true nor false");
   },
 );
 

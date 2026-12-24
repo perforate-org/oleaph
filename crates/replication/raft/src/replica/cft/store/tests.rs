@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 mod archive;
 mod pledge;
 
-use super::{Inbox, Replica, Store};
+use super::{Inbox, Memberships, Replica, Store};
 use crate::backup::Backup;
 use crate::config::Settings;
 use crate::error::Error;
@@ -258,11 +258,7 @@ fn a_founded_cluster_spreads_its_shards_and_takes_writes() {
             "n1 keeps the first shard in pages"
         );
         assert!(format!("{one:?}").contains("replicas"), "{one:?}");
-        let nodes = one.inbox().memberships().nodes();
-        assert_eq!(
-            nodes.keys().copied().collect::<Vec<_>>(),
-            [id(1), id(2), id(3)]
-        );
+        lists_each_by_its_own_key(&one.inbox().memberships());
         // A courier connects once to each peer it sends a shard's mail to.
         assert!(posts.connections().len() <= 12, "{:?}", posts.connections());
         for store in stores {
@@ -275,6 +271,22 @@ fn a_founded_cluster_spreads_its_shards_and_takes_writes() {
         SimRuntime::sleep(Duration::from_millis(100)).await;
         assert_eq!(Arc::strong_count(&posts.0), 1, "the couriers end");
     });
+}
+
+/// Checks that `memberships` holds nodes 1 to 3, and lists each by its own
+/// key alone.
+fn lists_each_by_its_own_key(memberships: &Memberships<Test>) {
+    let nodes = memberships.nodes();
+    assert_eq!(
+        nodes.keys().copied().collect::<Vec<_>>(),
+        [id(1), id(2), id(3)]
+    );
+    for (node, listed) in &nodes {
+        assert!(memberships.lists(*node, listed.key()), "{node} by its key");
+    }
+    let third = nodes[&id(3)].key();
+    assert!(!memberships.lists(id(2), third), "by the key of another");
+    assert!(!memberships.lists(id(4), third), "a stranger");
 }
 
 #[test]
