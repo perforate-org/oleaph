@@ -1,9 +1,8 @@
 /** The reads of a graph as it is now, and as it was, alike. */
 
 import type { NodeId } from "@oleaph/data";
+import { type Reader, Writer } from "@oleaph/data/wire";
 
-import type { Reader } from "../frame.ts";
-import { Writer } from "../frame.ts";
 import { type AnyEdgeLabel, type EdgeLabel, NodeLabel, type Property } from "./label.ts";
 import { type Direction, expect, many, maybe, mistyped, putStep, Read } from "./wire.ts";
 

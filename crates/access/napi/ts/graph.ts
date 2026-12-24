@@ -4,11 +4,11 @@
  */
 
 import type { NodeId } from "@oleaph/data";
+import { type Reader, Writer } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
 import type { Calls } from "./calls.ts";
 import { returned } from "./error.ts";
-import { type Reader, Writer } from "./frame.ts";
 import { type AnyEdgeLabel, type EdgeLabel, NodeLabel, type Property, type Step } from "./graph/label.ts";
 import {
   carried,

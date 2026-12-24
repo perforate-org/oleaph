@@ -1,6 +1,5 @@
 import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
-
-import { Writer } from "./frame.ts";
+import { Writer } from "@oleaph/data/wire";
 
 /** What says whether a span has an end. */
 const UNBOUNDED = 0;
