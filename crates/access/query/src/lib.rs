@@ -3,7 +3,8 @@
 //! `oleaph-gql` takes a query from its text to its answer over any graph.
 //! This crate asks it of a namespace, whichever shards hold it:
 //! [`Catalogs`] keeps the names of the namespace's labels and properties in
-//! the namespace itself, and [`Queries`] answers GQL as of one moment.
+//! the namespace itself, and [`Queries`] answers GQL and SQL as of one
+//! moment.
 
 mod catalogs;
 mod indexing;
@@ -16,7 +17,8 @@ pub use catalogs::{Catalogs, Error};
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
-    Answer, BadName, Catalog, Fault, Name, Named, Refused, Unfit, Unindexed, Unnamed, Value,
+    Answer, BadName, Catalog, Fault, Name, Named, Refused, Text, Unfit, Unindexed, Unnamed, Value,
+    numbered,
 };
 pub use queries::{Known, Queries};
 pub use statement::{Hop, Statement, Way};

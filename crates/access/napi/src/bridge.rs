@@ -168,8 +168,8 @@ impl Namespace {
 
     /// What the query of the frame `asked` answers.
     #[napi]
-    pub fn gql(&self, id: u32, asked: &[u8]) {
-        self.answers.answer(id, self.here.gql(asked));
+    pub fn query(&self, id: u32, asked: &[u8]) {
+        self.answers.answer(id, self.here.query(asked));
     }
 
     /// Calls the label of the frame `named` what it says.

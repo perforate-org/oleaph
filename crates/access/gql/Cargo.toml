@@ -17,6 +17,7 @@ lara-graph.workspace = true
 leaph-gql.workspace = true
 leaph-gql-eval.workspace = true
 leaph-gql-planner.workspace = true
+leaph-sql.workspace = true
 oleaph-codec.workspace = true
 oleaph-data.workspace = true
 oleaph-graph.workspace = true

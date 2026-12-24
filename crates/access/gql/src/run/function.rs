@@ -1,7 +1,7 @@
 //! Functions of values alone.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{CmpOp, Keyword, TrimSpec, TruthValue, ValueType};
+use leaph_gql::ast::{CmpOp, Keyword, StringPredicateKind, TrimSpec, TruthValue, ValueType};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
@@ -28,6 +28,8 @@ pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, 
     match function {
         Function::AllDifferent => return all_different(&arguments),
         Function::Same => return same(&arguments),
+        Function::In => return is_in(arguments),
+        Function::IsLike(kind) => return is_like(kind, arguments),
         Function::Trim(spec) => return trim(spec, &arguments),
         _ => {}
     }
@@ -230,6 +232,37 @@ fn same(values: &[Value]) -> Result<Value, Fault> {
         Err(fault) => Some(Err(fault)),
     });
     first.unwrap_or(Ok(Value::Bool(true)))
+}
+
+/// Whether the first of `values` is equal to one of the others; unknown when
+/// it is to none, and to one it is not known.
+fn is_in(values: Vec<Value>) -> Result<Value, Fault> {
+    let mut values = values.into_iter();
+    let one = values.next().ok_or(INVALID)?;
+    let mut answer = Value::Bool(false);
+    for other in values {
+        let is_equal = scalar::eval_compare_expr(one.clone(), CmpOp::Eq, other)?;
+        if is_equal == Value::Bool(true) {
+            return Ok(is_equal);
+        }
+        if is_equal != Value::Bool(false) {
+            answer = is_equal;
+        }
+    }
+    Ok(answer)
+}
+
+/// Whether the first of `values` is like the second in the way of `kind`, the
+/// third its escape character.
+fn is_like(kind: StringPredicateKind, values: Vec<Value>) -> Result<Value, Fault> {
+    let mut values = values.into_iter();
+    let (Some(text), Some(pattern)) = (values.next(), values.next()) else {
+        return Err(INVALID);
+    };
+    let escape = values.next();
+    Ok(scalar::eval_string_predicate_expr(
+        text, kind, pattern, escape,
+    )?)
 }
 
 /// The first or the last characters of `text`, `length` of them.

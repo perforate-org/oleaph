@@ -19,7 +19,7 @@ from oleaph import (
 from oleaph import Node as GraphNode
 from oleaph._frame import Reader
 from oleaph._value import Parameter
-from oleaph.query import decode_answer, encode_query
+from oleaph.query import decode_answer, encode_gql, encode_sql
 
 from .node import Node, opened
 
@@ -121,8 +121,20 @@ async def test_what_no_query_takes_is_not_sent(node: Node) -> None:
     assert answer.rows == [(Decimal("2.5"), Decimal(1000))]
 
 
-def test_a_query_lies_as_its_text_then_a_record_of_its_parameters() -> None:
-    assert encode_query("", {}) == bytes([0, 0, 0, 0, 30, 0, 0, 0, 0])
+def test_a_query_lies_as_its_language_and_text_then_its_parameters() -> None:
+    assert encode_gql("", {}) == bytes([1, 0, 0, 0, 0, 30, 0, 0, 0, 0])
+    assert encode_sql("", ()) == bytes([2, 0, 0, 0, 0, 28, 0, 0, 0, 0])
+
+
+async def test_the_graph_is_asked_in_sql_as_well(node: Node) -> None:
+    async with opened(node) as db:
+        made = "INSERT INTO pets (name, age) VALUES ($1, $2), ('Tom', 3)"
+        await db.sql(made, "Rex", 5)
+        answer = await db.sql("SELECT name FROM pets WHERE age > $1", 4)
+        assert answer.rows == [("Rex",)]
+        assert (await db.gql("MATCH (p:pets) RETURN count(*) AS n")).rows == [(2,)]
+        with pytest.raises(errors.Invalid):
+            await db.sql("SELECT")
 
 
 def test_narrow_numbers_are_read_by_their_width() -> None:

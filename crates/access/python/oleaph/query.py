@@ -1,17 +1,21 @@
 """Queries and their answers.
 
-A query goes as its text and a record of its parameters, an answer comes as its
-columns and its rows. ``driver/src/query.rs`` is the other side.
+A query goes as its text, in its language, and its parameters, an answer comes as
+its columns and its rows. ``driver/src/query.rs`` is the other side.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from ._frame import UNSIGNED, Reader, sized
 from ._shape import row_reader
-from ._value import Parameter, Queried, decode_value, encode_record
+from ._value import Parameter, Queried, decode_value, encode_record, encode_value
 from .nodes import NodeId
+
+# The languages of queries, as `Text` of `oleaph-gql` numbers them.
+_GQL = b"\x01"
+_SQL = b"\x02"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,9 +79,14 @@ class Answer:
         return [read(dict(zip(self.columns, each, strict=True))) for each in self.rows]
 
 
-def encode_query(text: str, parameters: Mapping[str, Parameter]) -> bytes:
-    """Lays out the query ``text`` with ``parameters``."""
-    return sized(text.encode()) + encode_record(parameters)
+def encode_gql(text: str, parameters: Mapping[str, Parameter]) -> bytes:
+    """Lays out the query ``text``, in GQL, with ``parameters`` by their names."""
+    return _GQL + sized(text.encode()) + encode_record(parameters)
+
+
+def encode_sql(text: str, parameters: Sequence[Parameter]) -> bytes:
+    """Lays out the query ``text``, in SQL, with ``parameters``, ``$1`` first."""
+    return _SQL + sized(text.encode()) + encode_value(parameters)
 
 
 def decode_answer(read: Reader) -> Answer:

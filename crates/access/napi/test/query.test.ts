@@ -16,7 +16,7 @@ import {
   types,
 } from "../ts/index.ts";
 import { Reader } from "../ts/frame.ts";
-import { putQuery, readAnswer } from "../ts/query.ts";
+import { putGql, putSql, readAnswer } from "../ts/query.ts";
 import { Node } from "./node.ts";
 
 const PERSON = new NodeLabel(0);
@@ -94,9 +94,17 @@ test("an integral number is an integer, and a date a datetime", async () => {
   await assert.rejects(db.gql("RETURN $n", { n: new Date(NaN) }), RangeError);
 });
 
-test("a query lies as its text, then a record of its parameters", () => {
-  const { frame } = putQuery("", {});
-  assert.deepEqual([...frame], [0, 0, 0, 0, 30, 0, 0, 0, 0]);
+test("a query lies as its language and text, then its parameters", () => {
+  assert.deepEqual([...putGql("", {}).frame], [1, 0, 0, 0, 0, 30, 0, 0, 0, 0]);
+  assert.deepEqual([...putSql("", []).frame], [2, 0, 0, 0, 0, 28, 0, 0, 0, 0]);
+});
+
+test("the graph is asked in SQL as well", async () => {
+  await db.sql("INSERT INTO pets (name, age) VALUES ($1, $2), ('Tom', 3)", ["Rex", 5]);
+  const answer = await db.sql("SELECT name FROM pets WHERE age > $1", [4]);
+  assert.deepEqual(answer.as({ name: types.text }), [{ name: "Rex" }]);
+  assert.deepEqual((await db.gql("MATCH (p:pets) RETURN count(*) AS n")).rows, [[2n]]);
+  await assert.rejects(db.sql("SELECT"), failing("invalid"));
 });
 
 test("narrow numbers are read by their width", () => {

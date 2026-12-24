@@ -1,6 +1,7 @@
 //! From the expressions of a query to those a row is asked.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
@@ -457,6 +458,25 @@ impl<'q> Terms<'q> {
                 let is = self.apply(F::IsDestination, vec![node, edge], scope)?;
                 (is, negated)
             }
+            ExprKind::InList {
+                expr: of,
+                list,
+                negated,
+            } => {
+                let all = iter::once(&**of).chain(list).collect();
+                (self.apply(F::In, all, scope)?, negated)
+            }
+            ExprKind::StringPredicate {
+                expr: of,
+                kind,
+                pattern,
+                negated,
+                escape,
+            } => {
+                let all = [&**of, pattern].into_iter().chain(escape.as_deref());
+                let is = self.apply(F::IsLike(*kind), all.collect(), scope)?;
+                (is, negated)
+            }
             ExprKind::IsDirected { expr: of, negated } => {
                 let is = self.apply(F::IsDirected, vec![of], scope)?;
                 (is, negated)
@@ -503,7 +523,7 @@ fn not(expr: Expr) -> Expr {
 
 /// The operands of a `TRIM` of `of`.
 fn trimmed<'q>(of: &'q ast::Expr, characters: Option<&'q ast::Expr>) -> Vec<&'q ast::Expr> {
-    std::iter::once(of).chain(characters).collect()
+    iter::once(of).chain(characters).collect()
 }
 
 /// The refusal of an expression of `kind`.

@@ -138,8 +138,8 @@ impl Namespace {
     }
 
     /// What the query of the frame `asked` answers.
-    pub fn gql<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.gql(asked))
+    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.query(asked))
     }
 
     /// Calls the label of the frame `named` what it says.

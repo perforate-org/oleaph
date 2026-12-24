@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use oleaph_client::Snapshot;
 use oleaph_graph::GlobalVertexId;
-use oleaph_query::{Hop, Name, Queries, Statement, Value, Way};
+use oleaph_query::{Hop, Name, Queries, Statement, Text, Value, Way};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
@@ -218,12 +218,15 @@ fn what_was_at_a_moment_stays_so() {
         assert_eq!(count(&cluster, &Statement::set(node, &age(2))).await, 1);
         let text = "MATCH (n:Person) RETURN n.age AS age";
         let given = BTreeMap::new();
-        let was = queries.read_at((HERE, then), text, &given).await.unwrap();
+        let was = queries
+            .read_at((HERE, then), Text::gql(text), &given)
+            .await
+            .unwrap();
         assert_eq!(was.rows(), [vec![Value::Int64(1)]]);
-        let is = queries.read(HERE, text, &given).await.unwrap();
+        let is = queries.read(HERE, Text::gql(text), &given).await.unwrap();
         assert_eq!(is.rows(), [vec![Value::Int64(2)]]);
         let edit = queries
-            .read_at((HERE, then), "INSERT (:Person)", &given)
+            .read_at((HERE, then), Text::gql("INSERT (:Person)"), &given)
             .await;
         assert!(edit.is_err());
     });
@@ -243,7 +246,9 @@ fn statements_are_one_transaction_that_keeps_to_the_indexes() {
 
         let all = async |statements: &[Statement]| {
             let texts = statements.iter();
-            let texts: Vec<_> = texts.map(|one| (one.text(), one.parameters())).collect();
+            let texts: Vec<_> = texts
+                .map(|one| (Text::gql(one.text()), one.parameters()))
+                .collect();
             queries.all(HERE, &texts).await
         };
         let taken = [

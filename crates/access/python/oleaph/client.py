@@ -21,7 +21,7 @@ from .batch import Batch, Guarded
 from .errors import Contended, Outdated
 from .graph import Graph
 from .maps import Bounds, Map
-from .query import Answer, decode_answer, encode_query
+from .query import Answer, decode_answer, encode_gql, encode_sql
 
 _TRIES = 96
 _FIRST_PAUSE = 0.001
@@ -127,8 +127,23 @@ class Namespace:
         query that is not valid or not supported fails as ``Invalid``, and one
         that fails over the values it finds as ``Faulted``.
         """
-        asked = encode_query(query, parameters)
-        return decode_answer(Reader(await self._inner.gql(asked)))
+        return await self._query(encode_gql(query, parameters))
+
+    async def sql(self, query: str, /, *parameters: Parameter) -> Answer:
+        """What the namespace's graph answers ``query``, in SQL.
+
+        The query's parameters ``$1``, ``$2``, … are ``parameters`` in order::
+
+            answer = await db.sql("SELECT name FROM person WHERE age > $1", 30)
+
+        Each label is a table: one of nodes has their properties as its
+        columns, and one of edges has ``id``, ``src`` and ``dst`` too. It
+        answers, changes the graph and fails as :meth:`gql` does.
+        """
+        return await self._query(encode_sql(query, parameters))
+
+    async def _query(self, asked: bytes) -> Answer:
+        return decode_answer(Reader(await self._inner.query(asked)))
 
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
         """The value ``key`` of ``map`` holds: one round trip."""

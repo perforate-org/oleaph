@@ -1,12 +1,12 @@
 /**
- * Queries and their answers: a query goes as its text and a record of its
- * parameters, an answer comes as its columns and its rows. `driver/src/query.rs` is
+ * Queries and their answers: a query goes as its text, in its language, and
+ * its parameters, an answer comes as its columns and its rows. `driver/src/query.rs` is
  * the other side.
  */
 
 import { type Reader, Writer } from "./frame.ts";
 import { row, type Row, type Shape } from "./query/types.ts";
-import { type Parameter, putRecord, type Queried, readValue } from "./query/value.ts";
+import { type Parameter, putParameter, putRecord, type Queried, readValue } from "./query/value.ts";
 
 /** What a query answers: rows of as many values as there are columns. */
 export class Answer {
@@ -32,9 +32,17 @@ export class Answer {
   }
 }
 
-/** Lays out the query `text` with `parameters`. */
-export function putQuery(text: string, parameters: { readonly [name: string]: Parameter }): Writer {
-  return putRecord(new Writer().text(text), parameters);
+/** The languages of queries, as `Text` of `oleaph-gql` numbers them. */
+const Language = { gql: 1, sql: 2 } as const;
+
+/** Lays out the query `text`, in GQL, with `parameters` by their names. */
+export function putGql(text: string, parameters: { readonly [name: string]: Parameter }): Writer {
+  return putRecord(new Writer().byte(Language.gql).text(text), parameters);
+}
+
+/** Lays out the query `text`, in SQL, with `parameters`, `$1` first. */
+export function putSql(text: string, parameters: readonly Parameter[]): Writer {
+  return putParameter(new Writer().byte(Language.sql).text(text), parameters);
 }
 
 /** The answer that `read` holds. */

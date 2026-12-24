@@ -145,12 +145,12 @@ impl Namespace {
     }
 
     /// What the query of the frame `asked` answers, as a frame.
-    pub fn gql(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+    pub fn query(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
         let asked = Query::read(asked);
         self.answer(move |here, joined| async move {
-            let asked = asked?;
+            let (text, parameters) = asked?.into_parts();
             let queries = Queries::knowing(joined.client(), joined.known());
-            let answer = queries.gql(here, asked.text(), asked.parameters()).await?;
+            let answer = queries.ask(here, text, &parameters).await?;
             Ok(Some(query::answer(&answer)?))
         })
     }

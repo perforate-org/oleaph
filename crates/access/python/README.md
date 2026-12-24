@@ -96,6 +96,14 @@ await db.gql("INSERT (:Person {name: $name})", name="Carol")
 await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", name="Carol")
 ```
 
+The same graph answers SQL, in which each label is a table. The parameters are
+`$1`, `$2` and so on:
+
+```python
+await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", "Dan", 41)
+older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
+```
+
 - `dir`, the first argument of `connect`, keeps the client's secret, made when
   there is none. `oleaph.client_key(dir)` is the public key a node lets it in
   by (`oleaph run --client <key>`).

@@ -134,6 +134,14 @@
 //! ```
 //!
 //! It answers `200 OK` with `{"columns": ["n.name"], "rows": [["Ada"], …]}`.
+//! One in SQL goes to `_sql`, over a table for each label, with an array of
+//! parameters, of which `$1` is the first:
+//!
+//! ```text
+//! POST /<namespace>/_sql
+//! {"query": "SELECT name FROM person WHERE age > $1", "parameters": [30]}
+//! ```
+//!
 //! A query only reads. It can read all of the graph, so the server answers
 //! those of a namespace only if it is told to ([`Apps::is_open`]), and
 //! `403` otherwise; `400` says that a query is not valid or not supported,
@@ -353,9 +361,9 @@ pub trait Apps: Send + Sync + 'static {
     /// shows them all of its graph and lets them change none of it.
     fn is_open(&self, namespace: NamespaceId) -> bool;
 
-    /// The answer of `namespace` to `query`, one in GQL, which is refused if
-    /// it would change the graph: nobody checks who asks.
-    fn gql(
+    /// The answer of `namespace` to `query`, which is refused if it would
+    /// change the graph: nobody checks who asks.
+    fn query(
         &self,
         namespace: NamespaceId,
         query: Query,
@@ -515,8 +523,8 @@ async fn called(apps: &impl Apps, asked: Asked, signing: Option<Signing>) -> Ans
             Some(id) => Answer::answered(apps.ask(id, question, quality).await),
             None => Answer::unnamed(&namespace),
         },
-        Asked::Gql { namespace, request } => match apps.namespace(&namespace).await {
-            Some(id) if apps.is_open(id) => Answer::queried(apps.gql(id, request).await),
+        Asked::Query { namespace, request } => match apps.namespace(&namespace).await {
+            Some(id) if apps.is_open(id) => Answer::queried(apps.query(id, request).await),
             Some(_) => Answer::closed(&namespace),
             None => Answer::unnamed(&namespace),
         },

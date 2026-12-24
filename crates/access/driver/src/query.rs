@@ -1,5 +1,6 @@
-//! The queries' half of the bytes that cross: a query comes as its text and
-//! a record of its parameters, and its answer goes as its columns and its
+//! The queries' half of the bytes that cross: a query comes as its text, in
+//! its language, and its parameters: a record of those of GQL, and a list of
+//! those of SQL. And its answer goes as its columns and its
 //! rows. A value lies as `leaph_gql` lays it out, which says what it is.
 //! `napi/ts/query/value.ts` and `python/oleaph/_value.py` are the other side.
 
@@ -8,7 +9,7 @@ use std::io;
 
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_query::{Answer, Name, Named};
+use oleaph_query::{Answer, Name, Named, Text, numbered};
 
 use crate::failure::{Code, Failure};
 
@@ -19,7 +20,7 @@ const EDGES: u8 = 1;
 /// A query asked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Query {
-    text: String,
+    text: Text,
     parameters: BTreeMap<String, Value>,
 }
 
@@ -31,22 +32,21 @@ impl Query {
     /// When it does not read.
     pub(crate) fn read(frame: &[u8]) -> Result<Self, Failure> {
         let mut reader = Reader::new(frame);
-        let text = text(&mut reader)?.to_owned();
-        let Value::Record(parameters) = Value::from_binary_bytes(reader.rest())? else {
+        let text = Text::decode(&mut reader)?;
+        let parameters = Value::from_binary_bytes(reader.rest())?;
+        let parameters = if let Value::Record(named) = parameters {
+            named.into_iter().collect()
+        } else if let Value::List(values) = parameters {
+            numbered(values)
+        } else {
             return Err(DecodeError::Invalid.into());
         };
-        let parameters = parameters.into_iter().collect();
         Ok(Self { text, parameters })
     }
 
-    /// What it asks, in GQL.
-    pub(crate) fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// Its parameters, by their names.
-    pub(crate) const fn parameters(&self) -> &BTreeMap<String, Value> {
-        &self.parameters
+    /// Its text and its parameters.
+    pub(crate) fn into_parts(self) -> (Text, BTreeMap<String, Value>) {
+        (self.text, self.parameters)
     }
 }
 
@@ -102,12 +102,13 @@ fn text<'frame>(reader: &mut Reader<'frame>) -> Result<&'frame str, Failure> {
 mod tests {
     use leaph_gql::Value;
     use oleaph_codec::put_bytes;
-    use oleaph_query::{Answer, Named};
+    use oleaph_query::{Answer, Named, Text};
 
     use super::{Query, answer, naming};
 
-    fn query(text: &[u8], parameters: &Value) -> Vec<u8> {
-        let mut frame = Vec::new();
+    /// A query whose text is `text` in the language `language`.
+    fn query(language: u8, text: &[u8], parameters: &Value) -> Vec<u8> {
+        let mut frame = vec![language];
         put_bytes(&mut frame, text).unwrap();
         frame.extend(parameters.to_binary_bytes().unwrap());
         frame
@@ -115,22 +116,33 @@ mod tests {
 
     #[test]
     fn a_query_reads_as_its_text_and_parameters() {
-        let parameters = Value::Record(vec![("a".to_owned(), Value::Int64(1))]);
-        let read = Query::read(&query(b"RETURN $a", &parameters)).unwrap();
-        assert_eq!(read.text(), "RETURN $a");
-        assert_eq!(read.parameters().get("a"), Some(&Value::Int64(1)));
-        assert_eq!(read.parameters().len(), 1);
+        let named = Value::Record(vec![("a".to_owned(), Value::Int64(1))]);
+        let numbered = Value::List(vec![Value::Int64(1)]);
+        for (frame, text, name) in [
+            (query(1, b"RETURN $a", &named), Text::gql("RETURN $a"), "a"),
+            (
+                query(2, b"SELECT $1", &numbered),
+                Text::sql("SELECT $1"),
+                "1",
+            ),
+        ] {
+            let (read, parameters) = Query::read(&frame).unwrap().into_parts();
+            assert_eq!(read, text);
+            let only: Vec<_> = parameters.into_iter().collect();
+            assert_eq!(only, [(name.to_owned(), Value::Int64(1))]);
+        }
     }
 
     #[test]
     fn what_is_no_query_is_invalid() {
         let none = Value::Record(Vec::new());
-        let mut long = query(b"RETURN 1", &none);
+        let mut long = query(1, b"RETURN 1", &none);
         long.push(0);
         for frame in [
             Vec::new(),
-            query(b"\xff", &none),
-            query(b"RETURN 1", &Value::Null),
+            query(1, b"\xff", &none),
+            query(3, b"RETURN 1", &none),
+            query(1, b"RETURN 1", &Value::Null),
             long,
         ] {
             assert_eq!(Query::read(&frame).unwrap_err().code(), "invalid");

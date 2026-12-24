@@ -10,7 +10,7 @@ import type { Change } from "./change.ts";
 import { answered, OleaphError, returned } from "./error.ts";
 import { type Reader, Writer } from "./frame.ts";
 import { Graph } from "./graph.ts";
-import { type Answer, putQuery, readAnswer } from "./query.ts";
+import { type Answer, putGql, putSql, readAnswer } from "./query.ts";
 import type { Parameter } from "./query/value.ts";
 
 /** How a client enters a cluster. */
@@ -125,8 +125,28 @@ export class Namespace {
    * finds as `"faulted"`.
    */
   async gql(query: string, parameters: Readonly<Record<string, Parameter>> = {}): Promise<Answer> {
-    const { frame } = putQuery(query, parameters);
-    return readAnswer(await this.#read((id) => this.#native.gql(id, frame)));
+    return this.#query(putGql(query, parameters));
+  }
+
+  /**
+   * What the namespace's graph answers `query`, in SQL, whose parameters
+   * `$1`, `$2`, … are `parameters` in their order:
+   *
+   * ```ts
+   * const answer = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
+   * ```
+   *
+   * Each label is a table: one of nodes has their properties as its columns,
+   * and one of edges has `id`, `src` and `dst` too. It answers, changes the
+   * graph and fails as {@link Namespace.gql} does.
+   */
+  async sql(query: string, parameters: readonly Parameter[] = []): Promise<Answer> {
+    return this.#query(putSql(query, parameters));
+  }
+
+  /** What the query that `asked` lays out answers. */
+  async #query({ frame }: Writer): Promise<Answer> {
+    return readAnswer(await this.#read((id) => this.#native.query(id, frame)));
   }
 
   /** The value `key` of `map` holds: one round trip. */

@@ -7,7 +7,7 @@ use futures_util::FutureExt as _;
 use oleaph_data::Value as _;
 use oleaph_gql::{
     Answer, Answered, Changes, Draft, Edit, Named, Numbered, Parsed, Place, RecordOf, Refused,
-    Unfit, Value,
+    Text, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask as _, Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId, Incident, Vgp,
@@ -42,12 +42,12 @@ type Placed = BTreeMap<GlobalVertexId, GlobalVertexId>;
 /// they changed. When one fails, the graph is as it was.
 pub(super) fn edit(
     held: &mut Held,
-    texts: &[&str],
+    texts: &[Text],
     parameters: &BTreeMap<String, Value>,
 ) -> Result<(Vec<Answer>, Changes), Failed> {
     let mut edits = Vec::new();
     for text in texts {
-        let parsed = Parsed::of(text)?;
+        let parsed = Parsed::of(text.clone())?;
         let edit = match Edit::new(&parsed, &held.catalog, parameters) {
             Err(Unfit::Refused(Refused::Unlearned(names))) => {
                 learn(held, &names);
