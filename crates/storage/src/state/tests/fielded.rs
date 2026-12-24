@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::path::Path;
 
-use oleaph_codec::Reader;
+use oleaph_codec::{Reader, Way};
 use oleaph_crypto::merkle::Tree;
 use oleaph_field::{Bounds, plant, replant, tend};
 use proptest::prelude::*;
@@ -166,6 +166,15 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
             memory.latest().count_stored(from, all).sure(),
             "how many hold a value from {key:?} on"
         );
+        for end in [from, Excluded(key.as_slice())] {
+            for (start, end) in [(Unbounded, end), (end, Unbounded)] {
+                let read = fielded.latest().walk(Way::Down, start, end);
+                let read: Vec<Entry<'_>> = read.take(3).map(Result::unwrap).collect();
+                let kept = memory.latest().walk(Way::Down, start, end);
+                let kept: Vec<Entry<'_>> = kept.take(3).map(Sure::sure).collect();
+                assert_eq!(read, kept, "the last of {start:?}..{end:?}");
+            }
+        }
     }
     for read in memory.horizon().get()..=memory.version().get() {
         let at = Version::new(read);
@@ -177,6 +186,12 @@ fn assert_same(fielded: &KvStateOn<Fielded>, memory: &KvState) {
             .map(Result::unwrap)
             .collect();
         assert_eq!(read, expected, "the view at {at}");
+        let back = view.walk(Way::Down, Unbounded, Unbounded);
+        let back: Vec<Entry<'_>> = back.map(Result::unwrap).collect();
+        assert!(
+            back.iter().rev().eq(&expected),
+            "back over the view at {at}"
+        );
     }
 }
 

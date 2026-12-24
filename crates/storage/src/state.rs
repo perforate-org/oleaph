@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 use std::path::Path;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, Way};
 use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
 use oleaph_tree::TreeError;
@@ -39,7 +39,7 @@ pub use self::medium::{
     PagedError, PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock, Sure, Swept,
     Written,
 };
-use self::medium::{Due, Forgetting, is_ordered};
+use self::medium::{Due, Forgetting, Recorded, is_ordered};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
@@ -852,9 +852,9 @@ impl<M: Keys> KvStateOn<M> {
         moment: Deadline,
     ) -> Result<Expired, M::Error> {
         let now = self.clock.now().max(moment);
-        let mut looked = self
-            .latest()
-            .stored_range(Bound::Included(start), Bound::Unbounded);
+        let mut looked =
+            self.latest()
+                .stored_walk(Way::Up, Bound::Included(start), Bound::Unbounded);
         let mut expired = Vec::new();
         for record in looked.by_ref().take(most) {
             let (key, stored) = record?;
@@ -1110,7 +1110,7 @@ impl<M: Keys> KvStateOn<M> {
         let ranged = reads
             .ranges()
             .iter()
-            .flat_map(|range| latest.stored_range(range.start(), range.end()));
+            .flat_map(|range| latest.stored_walk(Way::Up, range.start(), range.end()));
         for record in ranged {
             let (key, stored) = record?;
             if expires(&stored) {
@@ -1921,27 +1921,37 @@ impl<'a, M: Keys> View<'a, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
+        self.walk(Way::Up, start, end)
+    }
+
+    /// The entries that [`View::range`] reads, `way` round.
+    pub fn walk(
+        self,
+        way: Way,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
         let moment = self.seen.moment();
-        self.stored_range(start, end)
+        self.stored_walk(way, start, end)
             .filter_map(move |record| match record {
                 Ok((key, stored)) => Some(Ok((key, alive(stored, moment)?))),
                 Err(error) => Some(Err(error)),
             })
     }
 
-    /// The entries as [`View::range`] reads them, but with their values
+    /// The entries as [`View::walk`] reads them, but with their values
     /// as the state stores them, lifetime and all: alive or not.
-    fn stored_range(
+    fn stored_walk(
         self,
+        way: Way,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
-        self.state
-            .histories(start, end)
-            .filter_map(move |record| match record {
-                Ok((key, history)) => Some(Ok((key, self.shown(history)?))),
-                Err(error) => Some(Err(error)),
-            })
+        let histories = self.state.keys.walk(way, start, end, self.state.version);
+        histories.filter_map(move |record| match record {
+            Ok((key, history)) => Some(Ok((key, self.shown(history)?))),
+            Err(error) => Some(Err(error)),
+        })
     }
 
     /// How many keys between `start` and `end` hold a value at this
@@ -1956,10 +1966,8 @@ impl<'a, M: Keys> View<'a, M> {
         if self.at() == self.state.version {
             return self.state.keys.holding(start, end, self.at());
         }
-        self.stored_range(start, end)
-            .try_fold(0_u64, |count, record| {
-                record.map(|_| count.saturating_add(1))
-            })
+        let mut all = self.stored_walk(Way::Up, start, end);
+        all.try_fold(0_u64, |count, one| one.map(|_| count.saturating_add(1)))
     }
 
     /// The key at `index`, from zero, among those [`View::count_stored`]
@@ -1980,13 +1988,10 @@ impl<'a, M: Keys> View<'a, M> {
             return Ok(found.filter(|key| is_ordered(Bound::Excluded(key), end)));
         }
         let skip = usize::try_from(index).unwrap_or(usize::MAX);
-        let found = self.stored_range(start, end).nth(skip);
+        let found = self.stored_walk(Way::Up, start, end).nth(skip);
         found.map(|record| record.map(|(key, _)| key)).transpose()
     }
 }
-
-/// A key and what a write records there: its value, or none for a removal.
-type Recorded = (Vec<u8>, Option<Vec<u8>>);
 
 #[cfg(test)]
 mod tests;

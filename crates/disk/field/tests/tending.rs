@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::ops::Bound;
 use std::path::Path;
 
-use oleaph_codec as _;
+use oleaph_codec::Way;
 use oleaph_crypto::merkle::{Digest, Sealed, Tree};
 use oleaph_field::{
     Bounds, FieldError, FieldId, Fields, Merged, Written, leaves, plant, replant, tend,
@@ -382,6 +382,10 @@ fn split_fields_hold_what_each_side_does() {
     let right_model = state.model.split_off(&at);
     assert_eq!(held(&state.fields), state.model, "the keys before");
     assert_eq!(held(&right), right_model, "the keys from there on");
+    let back = |start| right.walk(Way::Down, start).map(Result::unwrap);
+    assert!(back(Bound::Unbounded).eq(right_model.clone().into_iter().rev()));
+    let before_all = back(Bound::Excluded(at.as_slice())).next();
+    assert_eq!(before_all, None, "none is before them all");
     for from in right_model.keys().step_by(5_000) {
         for (start, given) in [
             (Bound::Included(from.as_slice()), 0),
@@ -393,6 +397,10 @@ fn split_fields_hold_what_each_side_does() {
                 .next()
                 .map(|(key, content)| (key.clone(), content.clone()));
             assert_eq!(first, expected, "from there on");
+            let mut before = right_model.range(..=from.clone()).rev().skip(given);
+            let next = before.next();
+            let next = next.map(|(key, content)| (key.clone(), content.clone()));
+            assert_eq!(back(start).next(), next, "from there back");
         }
     }
     assert_eq!(state.fields.ids().next(), Some(ids[0]), "left as it was");

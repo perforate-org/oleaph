@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 use std::ops::Bound::Unbounded;
 use std::path::Path;
 
-use oleaph_codec::Reader;
+use oleaph_codec::{Reader, Way};
 use proptest::prelude::*;
 
 use super::Strata;
@@ -212,7 +212,11 @@ proptest! {
                 let (start, end) = (bound(start), bound(end));
                 let expected: Vec<Entry<'_>> = memory.view(newest).unwrap().range(start, end).map(crate::state::Sure::sure).collect();
                 let read: Vec<Entry<'_>> = moving.state.view(newest).unwrap().range(start, end).map(Result::unwrap).collect();
-                prop_assert_eq!(read, expected, "range {:?}..{:?} at {}", start, end, newest);
+                prop_assert_eq!(&read, &expected, "range {:?}..{:?} at {}", start, end, newest);
+                let back = moving.state.view(newest).unwrap().walk(Way::Down, start, end);
+                let mut back: Vec<Entry<'_>> = back.map(Result::unwrap).collect();
+                back.reverse();
+                prop_assert_eq!(back, expected, "back over {:?}..{:?} at {}", start, end, newest);
             }
         }
         // It settles, at most a step per key and span besides.

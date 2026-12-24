@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
+use oleaph_codec::Way;
 use proptest::prelude::*;
 
 use super::{CowMap, FEWEST, FILL, Keep, MOST, Pack, Parts, Weigh, Weight};
@@ -220,7 +221,13 @@ proptest! {
             } else {
                 Vec::new()
             };
-            prop_assert_eq!(read, wanted, "{:?}..{:?}", start, end);
+            prop_assert_eq!(&read, &wanted, "{:?}..{:?}", start, end);
+            let back = map.walk(Way::Down, as_ref(start), as_ref(end));
+            let mut back: Vec<_> = back.map(|(key, value)| (key.to_vec(), value.whole().into_owned())).collect();
+            back.reverse();
+            if ordered(start, end) {
+                prop_assert_eq!(back, wanted, "{:?}..{:?} back", start, end);
+            }
             prop_assert_eq!(map.weigh(as_ref(start), as_ref(end)).counted(), odd(&expected, start, end), "{:?}..{:?}", start, end);
             let ranked: Vec<&Vec<u8>> = expected
                 .range::<Vec<u8>, _>((start.clone(), Unbounded))

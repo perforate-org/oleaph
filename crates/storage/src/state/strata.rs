@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::ops::Bound;
 
+use oleaph_codec::Way;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
@@ -370,16 +371,18 @@ impl Keys for Strata {
         }
     }
 
-    fn range<'a>(
+    fn walk<'a>(
         &'a self,
+        way: Way,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
         newest: Version,
     ) -> StrataRange<'a> {
         StrataRange {
             strata: self,
+            way,
             newest,
-            pieces: pieces(&self.resident, start, end).into_iter(),
+            pieces: pieces(&self.resident, way, (start, end)).into_iter(),
             current: None,
         }
     }
@@ -577,8 +580,8 @@ fn span_of(start: Bound<&[u8]>, end: Bound<&[u8]>) -> Option<Span> {
 }
 
 /// The keys between `start` and `end`, in pieces each read from memory,
-/// in the spans of `resident`, or from pages, in key order.
-fn pieces(resident: &Spans, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<Piece> {
+/// in the spans of `resident`, or from pages, `way` round.
+fn pieces(resident: &Spans, way: Way, (start, end): (Bound<&[u8]>, Bound<&[u8]>)) -> Vec<Piece> {
     let Some(range) = span_of(start, end) else {
         return Vec::new();
     };
@@ -595,7 +598,7 @@ fn pieces(resident: &Spans, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<Piece
             from: Source::Pages,
         }))
         .collect();
-    pieces.sort_by(|one, other| one.keys.start().cmp(other.keys.start()));
+    pieces.sort_by(|one, other| way.order(one.keys.start().cmp(other.keys.start())));
     pieces
 }
 
@@ -603,6 +606,7 @@ fn pieces(resident: &Spans, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<Piece
 #[derive(Debug)]
 pub struct StrataRange<'a> {
     strata: &'a Strata,
+    way: Way,
     newest: Version,
     pieces: std::vec::IntoIter<Piece>,
     current: Option<Layer<'a>>,
@@ -635,8 +639,12 @@ impl<'a> Iterator for StrataRange<'a> {
                 End::Unbounded => Bound::Unbounded,
             };
             self.current = Some(match piece.from {
-                Source::Memory => Layer::Memory(self.strata.memory.range(start, end, self.newest)),
-                Source::Pages => Layer::Pages(self.strata.pages.range(start, end, self.newest)),
+                Source::Memory => {
+                    Layer::Memory(self.strata.memory.walk(self.way, start, end, self.newest))
+                }
+                Source::Pages => {
+                    Layer::Pages(self.strata.pages.walk(self.way, start, end, self.newest))
+                }
             });
         }
     }

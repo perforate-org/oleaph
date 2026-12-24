@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::path::Path;
 
+use oleaph_codec::Way;
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, FieldError, Fields, Written};
 
@@ -325,21 +326,26 @@ impl Keys for Fielded {
         }
     }
 
-    fn range<'a>(
+    fn walk<'a>(
         &'a self,
+        way: Way,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
         newest: Version,
     ) -> FieldedRange<'a> {
-        let first = match start {
+        let first = match way.ends(start, end).0 {
             Bound::Included(key) => Bound::Included(label(key)),
             Bound::Excluded(key) => Bound::Excluded(label(key)),
-            Bound::Unbounded => Bound::Unbounded,
+            // The leaves of others lie after those of the keys as well.
+            Bound::Unbounded => labels()
+                .end()
+                .filter(|_| way == Way::Down)
+                .map_or(Bound::Unbounded, |last| Bound::Excluded(last.to_vec())),
         };
         let first = first.as_ref().map(Vec::as_slice);
-        FieldedRange::new((start, end), newest, || {
-            let gathered = self.fields().map(|fields| fields.leaves(first));
-            (self.changed.0.range(start, end), gathered)
+        FieldedRange::new(way, (start, end), newest, || {
+            let gathered = self.fields().map(|fields| fields.walk(way, first));
+            (self.changed.0.walk(way, start, end), gathered)
         })
     }
 

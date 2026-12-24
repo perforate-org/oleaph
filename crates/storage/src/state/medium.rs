@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::Bound;
 
+use oleaph_codec::Way;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
@@ -32,6 +33,9 @@ mod sweeping;
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, History<'a>);
 
+/// A key and what a write records there: its value, or none for a removal.
+pub(super) type Recorded = (Vec<u8>, Option<Vec<u8>>);
+
 /// Where a medium keeps its keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -49,7 +53,7 @@ pub trait Keys: Sync {
     /// Why it could not read or keep a key.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Its keys between two bounds, in key order.
+    /// Its keys between two bounds, in key order or the other way round.
     type Range<'a>: Iterator<Item = Result<Record<'a>, Self::Error>>
     where
         Self: 'a;
@@ -62,14 +66,27 @@ pub trait Keys: Sync {
     /// When it cannot read them.
     fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, Self::Error>;
 
-    /// Its keys between `start` and `end`, none of their versions newer
-    /// than `newest`. An empty or reversed range yields nothing.
+    /// Its keys between `start` and `end`, `way` round, none of their
+    /// versions newer than `newest`. An empty or reversed range yields
+    /// nothing.
+    fn walk<'a>(
+        &'a self,
+        way: Way,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        newest: Version,
+    ) -> Self::Range<'a>;
+
+    /// Its keys between `start` and `end`, in key order, as
+    /// [`Keys::walk`] goes through them.
     fn range<'a>(
         &'a self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
         newest: Version,
-    ) -> Self::Range<'a>;
+    ) -> Self::Range<'a> {
+        self.walk(Way::Up, start, end, newest)
+    }
 
     /// How many keys it keeps.
     fn count(&self) -> u64;
@@ -401,10 +418,16 @@ impl Keys for Memory {
         Ok(self.0.get(key).map(History::from))
     }
 
-    fn range<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>, _: Version) -> MemoryRange<'a> {
+    fn walk<'a>(
+        &'a self,
+        way: Way,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        _: Version,
+    ) -> MemoryRange<'a> {
         MemoryRange(
             is_ordered(start, end)
-                .then(|| self.0.range(start, end))
+                .then(|| self.0.walk(way, start, end))
                 .into_iter()
                 .flatten(),
         )

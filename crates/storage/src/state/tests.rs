@@ -23,7 +23,7 @@ use crate::outcome::{Abort, Outcome, Stale};
 use crate::outcome::{Answer, Failure};
 use crate::span::NamespaceId;
 use crate::version::{Retention, Unreadable, Version};
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, Way};
 
 #[test]
 fn a_script_reads_a_view_as_the_keys_of_its_version() {
@@ -1758,7 +1758,7 @@ proptest! {
         for version in 1..=u64::try_from(batches.len()).unwrap() {
             let view = state.view(Version::new(version)).unwrap();
             let walked: Vec<Vec<u8>> = view
-                .stored_range(start, end)
+                .stored_walk(Way::Up, start, end)
                 .map(|record| record.sure().0.into_owned())
                 .collect();
             prop_assert_eq!(view.count_stored(start, end).sure(), u64::try_from(walked.len()).unwrap());
