@@ -25,7 +25,7 @@ use oleaph_meta::{
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, Span, TxnId, Version};
+use oleaph_storage::{AppName, Deadline, Digest, Fuel, Searchable, Span, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -61,6 +61,8 @@ use oleaph_bft::{Certified, Listed, Succession, Vouched};
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
 use oleaph_storage::MessageId;
+#[cfg(feature = "bft")]
+use oleaph_storage::Version;
 
 #[cfg(feature = "bft")]
 mod absent;
