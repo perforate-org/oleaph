@@ -109,7 +109,7 @@
 //!
 //! See [`crate::namespace`] for how the operator moves keys, [`crate::charter::proposal`] for how a BFT shard's committee
 //! changes, [`crate::charter::amendment`] for how its terms do, and
-//! [`crate::registration`] for how the global registry learns of both.
+//! [`crate::charter::registration`] for how the global registry learns of both.
 //!
 //! The node that leads the meta shard also collects on its own, every
 //! [`sweep::EVERY`](crate::chores::sweep::EVERY), and every node splits the shards
