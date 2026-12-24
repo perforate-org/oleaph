@@ -258,6 +258,46 @@ fn an_edit_looks_at_the_ends_of_the_edges_that_it_has_to() {
 }
 
 #[test]
+fn a_node_that_comes_into_a_table_has_its_defaults_for_what_it_lacks() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.does("CREATE TABLE guest (age SMALLINT DEFAULT 30)");
+    let row = "n.no = 1, n.name = 'Ann'";
+    for (had, set, age) in [
+        ("", format!("n:person, {row}"), Value::Int16(18)),
+        ("{age: 5}", format!("n:person, {row}"), Value::Int16(5)),
+        ("", format!("n:person, {row}, n.age = 7"), Value::Int16(7)),
+        ("", format!("n:person, {row}, n.age = NULL"), Value::Null),
+        // Nothing stays of what it had.
+        (
+            "{age: 5}",
+            "n:person, n = {no: 1, name: 'Ann'}".to_owned(),
+            Value::Int16(18),
+        ),
+        (
+            "{age: 5}",
+            "n:person, n = {no: 1, name: 'Ann', age: 7}".to_owned(),
+            Value::Int16(7),
+        ),
+        // The first of two tables says it.
+        ("", format!("n:person, n:guest, {row}"), Value::Int16(18)),
+        // What another node is given says nothing.
+        (
+            "{age: 5}",
+            format!("n:person, {row}, m = {{age: 8}}"),
+            Value::Int16(5),
+        ),
+        ("", format!("n:person, {row}, m.age = 9"), Value::Int16(18)),
+    ] {
+        asked.writes(&format!("INSERT (:new {had}), (:other)"));
+        asked.writes(&format!("MATCH (n:new), (m:other) SET {set}"));
+        let found = asked.gql("MATCH (n:new) RETURN n.age");
+        assert_eq!(found, [[age]], "{had} {set}");
+        asked.writes("MATCH (n) DELETE n");
+    }
+}
+
+#[test]
 fn a_table_has_a_column_called_id_beside_what_the_database_calls_a_row() {
     let mut asked = Asked::default();
     asked.does("CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT)");
