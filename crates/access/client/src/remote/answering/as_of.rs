@@ -13,16 +13,12 @@ use oleaph_consensus::Replicated;
 use oleaph_gql::Stage;
 use oleaph_graph::Found;
 use oleaph_shard::Reading;
-use oleaph_storage::{Command, Deadline, Keys, Unsettled};
+use oleaph_storage::{Deadline, Keys, Unsettled};
 
 use self::part::{Part, Unread};
 use self::rows::Rows;
 use self::walk::Walking;
 use crate::remote::{AsOf, Look, Reply, Sight, failed};
-
-/// The most times a leader moves its shard's clock on for one call: more
-/// than a moment, a microsecond, takes to pass.
-const MOST_TICKS: usize = 32;
 
 /// How many steps rows take and how many rows are made of them, both
 /// counted together, while the shard does nothing else: about a
@@ -139,53 +135,27 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
     }
 }
 
-/// The answer to `asked` of `replica`, which leads its shard: when only
-/// the shard's clock is short of the moment, it pledges that nothing more
-/// commits by then ([`Replicated::pledge`]) and reads again. A replica that
-/// makes no such pledge moves the clock on with a [`Command::Tick`] instead,
-/// so an idle shard is read in one call either way.
-/// A moment that is the clock's own closes once the next one begins, sooner
-/// than the caller would ask again: it ticks until then.
+/// The answer to `asked` of `replica`, which leads its shard or is of its
+/// committee: when only the shard's clock is short of the moment, it pledges
+/// that nothing more commits by then ([`Replicated::pledge`]) and reads
+/// again, so an idle shard is read in one call too.
 pub(super) async fn lead(replica: &impl Replicated, asked: &AsOf) -> Reply {
-    let mut reply = answer(replica, asked).await;
+    let reply = answer(replica, asked, Deadline::new(0)).await;
     if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
         return reply;
     }
     match replica.pledge(asked.moment()).await {
-        Ok(pledged) if pledged >= asked.moment() => {
-            return answer_by(replica, asked, pledged).await;
-        }
-        Ok(_) => {}
-        Err(error) => return failed(error),
+        Ok(pledged) => answer(replica, asked, pledged).await,
+        Err(error) => failed(error),
     }
-    for _ in 0..MOST_TICKS {
-        if let Err(error) = replica.propose(Command::Tick).await {
-            return failed(error);
-        }
-        reply = answer(replica, asked).await;
-        if !is_next(asked.moment(), &reply) {
-            break;
-        }
-    }
-    reply
 }
 
-/// Whether `reply` says that `moment` is the next to close.
-fn is_next(moment: Deadline, reply: &Reply) -> bool {
-    matches!(reply, Reply::Unsettled(Unsettled::Open { closed }) if closed.next() == moment)
-}
-
-/// The answer to `asked` of `replica` as its state stands.
+/// The answer to `asked` of `replica` as its state stands, which pledged
+/// that nothing more commits by `pledged`.
 ///
 /// What it finds is of one moment, however often others have a turn in
 /// between.
-pub(crate) async fn answer<R: Replicated>(replica: &R, asked: &AsOf) -> Reply {
-    answer_by(replica, asked, Deadline::new(0)).await
-}
-
-/// As [`answer`], of a replica that pledged that nothing more commits by
-/// `pledged`.
-async fn answer_by<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> Reply {
+async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> Reply {
     let mut sights = Sights::new(asked.looks());
     loop {
         let turn = replica.read(|state| turn(state.pledged(pledged), asked.moment(), &mut sights));

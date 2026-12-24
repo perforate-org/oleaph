@@ -40,9 +40,6 @@ pub(crate) struct Fake {
     shard: Shard,
     /// The moment its next command applies at.
     clock: Mutex<Deadline>,
-    /// How many commands apply before its clock moves on by one, if it
-    /// does.
-    moves: Mutex<Option<u64>>,
     /// How far it pledges.
     pledges: Mutex<Deadline>,
 }
@@ -94,7 +91,6 @@ impl Fake {
             route,
             shard,
             clock: Mutex::new(Deadline::new(0)),
-            moves: Mutex::new(None),
             pledges: Mutex::new(Deadline::new(0)),
         }
     }
@@ -107,11 +103,6 @@ impl Fake {
     /// Has the commands from now on apply at `millis`.
     pub(crate) fn tick(&self, millis: u64) {
         *self.clock.lock().unwrap() = Deadline::new(millis);
-    }
-
-    /// Has the clock move on by one once `commands` applied from now on.
-    fn move_on_after(&self, commands: u64) {
-        *self.moves.lock().unwrap() = Some(commands);
     }
 
     /// Applies `command` as the next version.
@@ -128,14 +119,7 @@ impl Fake {
     fn applied(&self, command: Command) -> Applied {
         let mut state = self.state.lock().unwrap();
         let next = Version::new(state.kv().version().get().checked_add(1).unwrap());
-        let mut moves = self.moves.lock().unwrap();
-        let mut clock = self.clock.lock().unwrap();
-        if *moves == Some(0) {
-            *clock = clock.next();
-        }
-        *moves = moves.and_then(|left| left.checked_sub(1));
-        let now = *clock;
-        drop((clock, moves));
+        let now = *self.clock.lock().unwrap();
         state.apply_noting(next, now, command, |_| {}).sure()
     }
 
@@ -530,7 +514,7 @@ fn add_vertex(replica: &Fake) {
 }
 
 #[test]
-fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
+fn a_leader_pledges_only_for_a_moment_its_clock_is_not_past() {
     let replica = Fake::whole(Route::Here);
     replica.tick(10);
     add_vertex(&replica);
@@ -544,28 +528,11 @@ fn a_leader_moves_an_idle_shards_clock_on_to_read_as_of_a_moment() {
         "before it was added"
     );
     assert_eq!(applied(&replica), at, "nothing written for it");
-    replica.tick(11);
+    let closed = Deadline::new(10).before();
     assert_eq!(
         ask(&replica, as_of(10, 7)),
-        Reply::AsOf(vec![Sight::Vertex(Ok(oleaph_graph::Found::Neighbors(
-            Vec::new()
-        )))]),
-        "once the clock moved past it"
-    );
-    assert!(applied(&replica) > at, "by a tick");
-    let closed = Deadline::new(11).before();
-    assert_eq!(
-        ask(&replica, as_of(11, 7)),
         Reply::Unsettled(Unsettled::Open { closed }),
-        "the moment has not passed yet"
-    );
-    let half = Fake::new(Route::Here);
-    half.tick(20);
-    assert_eq!(ask(&half, as_of(10, 7)), Reply::Misrouted(left()));
-    let follower = Fake::whole(Route::Leader(NodeId::new(2)));
-    assert_eq!(
-        ask(&follower, as_of(10, 7)),
-        Reply::NotLeader(Some(NodeId::new(2)))
+        "more may commit at it"
     );
 }
 
@@ -615,36 +582,6 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
 }
 
 #[test]
-fn a_leader_ticks_until_the_moment_the_clock_is_at_closes() {
-    let read = |moves: Option<u64>, millis| {
-        let replica = Fake::whole(Route::Here);
-        replica.tick(10);
-        add_vertex(&replica);
-        if let Some(commands) = moves {
-            replica.move_on_after(commands);
-        }
-        let before = applied(&replica);
-        let reply = ask(&replica, as_of(millis, 7));
-        (reply, applied(&replica).get() - before.get())
-    };
-    let found = Reply::AsOf(vec![Sight::Vertex(Ok(oleaph_graph::Found::Neighbors(
-        Vec::new(),
-    )))]);
-    let open = |millis| {
-        let closed = Deadline::new(millis).before();
-        Reply::Unsettled(Unsettled::Open { closed })
-    };
-    assert_eq!(read(Some(0), 10), (found.clone(), 1), "at once");
-    assert_eq!(read(Some(3), 10), (found, 4), "once the next one began");
-    assert_eq!(
-        read(Some(3), 11),
-        (open(10), 1),
-        "too far ahead to wait for"
-    );
-    assert_eq!(read(None, 10), (open(10), 32), "a clock that stands still");
-}
-
-#[test]
 fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
     let replica = Fake::whole(Route::Here);
     replica.tick(10);
@@ -664,7 +601,7 @@ fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
         Reply::Unsettled(Unsettled::Open { closed }),
         "further than it pledges"
     );
-    assert!(applied(&replica) > before, "it tried a tick");
+    assert_eq!(applied(&replica), before, "nor for that");
 }
 
 #[test]
