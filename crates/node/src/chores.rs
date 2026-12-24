@@ -35,6 +35,9 @@ pub enum Chore {
     Follow,
     /// Has each BFT committee endorse what it should.
     Endorse,
+    /// Brings the shards many namespaces share what their directory asks of
+    /// them, and it what they did.
+    Errand,
     /// Indexes what changed in the namespaces that are searchable.
     Index,
     /// Records the namespaces of the node's charters in the meta shard.
@@ -48,7 +51,7 @@ pub enum Chore {
 
 impl Chore {
     /// Every chore, as the console names them.
-    const NAMED: [(&str, Self); 11] = [
+    const NAMED: [(&str, Self); 12] = [
         ("beat", Self::Beat),
         ("keep", Self::Keep),
         ("reap", Self::Reap),
@@ -56,6 +59,7 @@ impl Chore {
         ("check", Self::Check),
         ("follow", Self::Follow),
         ("endorse", Self::Endorse),
+        ("errand", Self::Errand),
         ("index", Self::Index),
         ("record", Self::Record),
         ("send", Self::Send),
