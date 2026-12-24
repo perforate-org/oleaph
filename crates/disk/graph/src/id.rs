@@ -19,6 +19,9 @@ const UNDIRECTED: u8 = 3;
 pub struct Vgp(u16);
 
 impl Vgp {
+    /// How many partitions a namespace has.
+    pub const COUNT: u16 = 16_384;
+
     /// Partition `number`.
     #[must_use]
     pub const fn new(number: u16) -> Self {

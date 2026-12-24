@@ -1,8 +1,9 @@
 //! Functions of values alone.
 
 use leaph_gql::Value;
-use leaph_gql::ast::{CmpOp, TrimSpec, TruthValue, ValueType};
+use leaph_gql::ast::{CmpOp, Keyword, TrimSpec, TruthValue, ValueType};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
+use oleaph_graph::{GlobalVertexId, Vgp};
 
 use super::changed::is_new;
 use super::fault::Fault;
@@ -147,6 +148,23 @@ fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> 
     })
 }
 
+/// The vertex whose `ELEMENT_ID` equals `id`, if there can be one.
+pub(super) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
+    // As the id of any vertex would be: this is a fault where that is one.
+    if scalar::eval_compare_expr(Value::Uint64(0), CmpOp::Eq, id.clone())? == Value::Null {
+        return Ok(None);
+    }
+    let whole = ValueType::Uint64 {
+        keyword: Keyword::new("UINT64"),
+    };
+    let Ok(number @ Value::Uint64(bits)) = scalar::eval_cast_expr(id.clone(), &whole) else {
+        return Ok(None);
+    };
+    let is_whole = is_equal(&number, id)?;
+    let vertex = GlobalVertexId::from_bits(bits).filter(|_| is_whole);
+    Ok(vertex.filter(|vertex| vertex.vgp().get() < Vgp::COUNT))
+}
+
 /// `value` as a number of `target`, or as the text of one.
 pub(super) fn cast(value: Value, target: &ValueType) -> Result<Value, Fault> {
     if let (Value::Text(_), ValueType::String { .. }) = (&value, target) {
@@ -234,4 +252,23 @@ fn trim(spec: TrimSpec, arguments: &[Value]) -> Result<Value, Fault> {
         TrimSpec::Both => text.trim_matches(is_trimmed),
     };
     Ok(Value::Text(trimmed.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeId;
+    use leaph_gql::Value;
+    use oleaph_graph::{GlobalVertexId, Vgp};
+
+    use super::vertex;
+
+    #[test]
+    fn an_id_names_a_vertex_only_where_a_partition_may_be() {
+        let last = Vgp::COUNT - 1;
+        for (partition, is_one) in [(0, true), (last, true), (Vgp::COUNT, false)] {
+            let of = GlobalVertexId::new(Vgp::new(partition), NodeId::new(7));
+            let named = vertex(&Value::Uint64(of.to_bits())).unwrap();
+            assert_eq!(named, is_one.then_some(of), "in {partition}");
+        }
+    }
 }

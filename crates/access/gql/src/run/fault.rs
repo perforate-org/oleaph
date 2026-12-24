@@ -24,8 +24,9 @@ pub enum Fault {
     /// A property of something that has none.
     #[error("only a node or a record has properties")]
     NoProperties,
-    /// A property of an edge.
-    #[error("the properties of an edge are not supported yet")]
+    /// A property for an edge that has a label a program numbered, whose
+    /// edges carry what the program says.
+    #[error("an edge whose label a program numbered keeps no properties")]
     EdgeProperties,
     /// Labels of something that has none.
     #[error("only a node or an edge has labels")]
@@ -45,6 +46,9 @@ pub enum Fault {
     /// Two values for one property.
     #[error("a property is set to two values at once")]
     Clash,
+    /// A pattern to match or make that has a property which is NULL.
+    #[error("MERGE of a property that is NULL would match nothing")]
+    NoMatch,
     /// A label for an edge, or one off it.
     #[error("an edge keeps the label it has")]
     EdgeLabels,

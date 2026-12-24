@@ -79,6 +79,8 @@ codes! {
     QueryFailed = "query-failed",
     /// The write may or may not have applied.
     UnknownResult = "unknown-result",
+    /// The query's changes are made, and what it answers was lost.
+    ResultLost = "result-lost",
     /// The shard refused, as it does a client that may not write.
     Rejected = "rejected",
     /// The shard failed, or answered what it should not.
@@ -181,6 +183,7 @@ impl From<Unanswered> for Failure {
             Unanswered::Broken(Broken::Graph(refusal)) => return refusal.into(),
             Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::QueryFailed,
             Unanswered::Unfit(_) => Code::InvalidArgument,
+            Unanswered::Unheard => Code::ResultLost,
             Unanswered::Broken(_) | _ => Code::Internal,
         };
         Self::new(code, &unanswered)
@@ -331,6 +334,7 @@ mod tests {
                 CatalogError::Unnamed(Unnamed::Full).into(),
                 Code::LimitExceeded,
             ),
+            (Unanswered::Unheard, Code::ResultLost),
             (
                 CatalogError::Unnamed(Unnamed::Reserved(9)).into(),
                 Code::InvalidArgument,

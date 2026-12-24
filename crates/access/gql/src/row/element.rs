@@ -25,18 +25,23 @@ use leaph_gql::value::{ExtensionBinaryDecode, ExtensionValue, ValueBinaryError};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Ends, GlobalVertexId};
 
-/// An edge: its ends, its label, and which of the edges alike it is. They
-/// carry nothing yet that tells them apart, so any order of them will do.
+use crate::catalog::numbers::{as_named, with_properties};
+
+/// An edge: its ends, its label, and which of the edges alike it is. One
+/// that the graph keeps properties of carries a number that says so. Those
+/// without any carry nothing, so any order of them will do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Edge {
     from: GlobalVertexId,
     to: GlobalVertexId,
+    /// As the graph numbers it, which tells whether it has properties there.
     label: EdgeLabel,
     nth: u64,
 }
 
 impl Edge {
-    /// The `nth` of the edges `ends`, from zero.
+    /// The `nth` of the edges `ends`, from zero, or the one of them that
+    /// carries that number.
     pub(crate) const fn new(ends: Ends, nth: u64) -> Self {
         Self {
             from: ends.from(),
@@ -46,7 +51,7 @@ impl Edge {
         }
     }
 
-    /// Its ends and its label.
+    /// Its ends and its label, as the graph has them.
     pub(crate) const fn ends(self) -> Ends {
         Ends::new(self.from, self.label, self.to)
     }
@@ -66,9 +71,14 @@ impl Edge {
         self.to
     }
 
-    /// Its label.
-    pub(crate) const fn label(self) -> EdgeLabel {
-        self.label
+    /// Its label, as queries know it.
+    pub(crate) fn label(self) -> EdgeLabel {
+        as_named(self.label)
+    }
+
+    /// The number it carries, if the graph keeps properties of it.
+    pub(crate) fn number(self) -> Option<u64> {
+        (with_properties(self.label) == Some(self.label)).then_some(self.nth)
     }
 
     /// The end of it across from `vertex`: itself, for a loop.
@@ -157,6 +167,15 @@ impl Walk {
     }
 }
 
+/// A part of the graph that may have properties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Owner {
+    /// A vertex.
+    Node(GlobalVertexId),
+    /// An edge.
+    Edge(Edge),
+}
+
 /// A part of the graph, as a value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Element {
@@ -180,6 +199,15 @@ impl Element {
             held.as_any().downcast_ref()
         } else {
             None
+        }
+    }
+
+    /// The part of the graph with properties that `value` is, if it is one.
+    pub(crate) fn owner(value: &Value) -> Option<Owner> {
+        match Self::of(value)? {
+            Self::Node(vertex) => Some(Owner::Node(*vertex)),
+            Self::Edge(edge) => Some(Owner::Edge(*edge)),
+            Self::Walk(_) => None,
         }
     }
 
@@ -415,6 +443,21 @@ pub(crate) mod tests {
                 vec((".{0,3}", part), 0..3).prop_map(Value::Record),
             ]
         })
+    }
+
+    #[test]
+    fn an_edge_with_properties_has_the_label_of_those_without() {
+        let vertex = GlobalVertexId::from_bits(1).unwrap();
+        let edge = |label| Edge::new(Ends::new(vertex, EdgeLabel::new(label), vertex), 7);
+        for (label, named, number) in [
+            (3, 3, None),
+            (0x8002, 0x8002, None),
+            (0x8003, 0x8002, Some(7)),
+        ] {
+            assert_eq!(edge(label).label(), EdgeLabel::new(named));
+            assert_eq!(edge(label).number(), number);
+            assert_eq!(edge(label).ends().label(), EdgeLabel::new(label));
+        }
     }
 
     #[test]
