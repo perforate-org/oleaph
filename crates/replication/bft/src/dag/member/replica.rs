@@ -35,9 +35,9 @@ use crate::dag::{Certificate, Given, Message, Picture, Round, Standing, Trailed,
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
-    Amendment, AmendmentCertificate, Carried, Certified, Claim, Disallowed, Grounds, Handler,
-    LIFETIME, Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms, Turn,
-    Unlisted, given, statement,
+    Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
+    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Parted, Posted, Receipt, Settled, Terms,
+    Turn, Unlisted, given, moment as clocked, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -133,6 +133,8 @@ struct Inner {
     health: Health,
     /// Who waits for the ledger to move from where they saw it.
     moving: Vec<(Seen, oneshot::Sender<()>)>,
+    /// The last moment that someone waits for the shard's clock to pass.
+    awaited: Option<Deadline>,
 }
 
 /// Where a replica's ledger stands: the epoch it follows, what it
@@ -209,6 +211,14 @@ impl Inner {
             self.member.applied(),
             self.attested.as_ref().map(Certificate::applied),
         )
+    }
+
+    /// Whether its next block is to move the shard's clock on, for whoever
+    /// waits for that, as it carries nothing else that would.
+    fn lags(&mut self) -> bool {
+        let closed = self.member.closed();
+        self.awaited = self.awaited.filter(|awaited| closed < *awaited);
+        self.awaited.is_some() && !self.member.loaded()
     }
 
     /// Tells whoever waits for the ledger to move, once it moved from
@@ -291,6 +301,7 @@ impl<H: Host> Replica<H> {
             timed: None,
             health: Health::Running,
             moving: Vec::new(),
+            awaited: None,
         };
         let replica = Self {
             host,
@@ -703,6 +714,31 @@ impl<H: Host> Replica<H> {
         self.submit(&Order::Tick).await.map(drop)
     }
 
+    /// How far its ledger's clock is past, if that is past `moment` or
+    /// there is no waiting for it to be. If not, the member hurries it.
+    fn closing(&self, moment: Deadline) -> Option<Deadline> {
+        let latest = clocked(self.host.now().after(DRIFT));
+        let inner = &mut self.inner.lock();
+        let closed = inner.member.closed();
+        if closed >= moment || latest < moment || inner.check().is_err() {
+            return Some(closed);
+        }
+        inner.awaited = inner.awaited.max(Some(moment));
+        self.press(inner);
+        None
+    }
+
+    /// Gives the member a tick of the shard's clock for its next block, if
+    /// it [lags](Inner::lags).
+    fn press(&self, inner: &mut Inner) {
+        if inner.check().is_err() || !inner.lags() {
+            return;
+        }
+        if let Ok(tick) = Given::new(Order::Tick.encode()) {
+            self.step(inner, Told::Given(vec![tick]));
+        }
+    }
+
     /// The highest ledger the replica knows more than `f` members of
     /// a committee say they applied, with their word: of the committee
     /// of its epoch, or of the one before until that one certifies.
@@ -1071,6 +1107,7 @@ impl<H: Host> Replica<H> {
     fn handle(&self, inner: &mut Inner, told: Told) {
         self.step(inner, told);
         self.draw(inner);
+        self.press(inner);
     }
 
     /// Tells the member of `told`, and does what it is to.
@@ -1213,6 +1250,24 @@ impl<H: Host> Replicated for Replica<H> {
         read: impl FnOnce(Reading<'_, Fielded>) -> R + Send,
     ) -> Result<R> {
         Ok(self.inner.lock().member.read(read))
+    }
+
+    /// Waits until the ledger's clock is past `moment`: every height to come
+    /// is later than the last. Meanwhile each block the member makes has the
+    /// committee make a height, whatever else there is to decide
+    /// ([`Order::Tick`]).
+    ///
+    /// The clock follows those of the members, so a moment further ahead of
+    /// this one's than [`DRIFT`] is not waited for.
+    async fn pledge(&self, moment: Deadline) -> Result<Deadline> {
+        loop {
+            // The wait begins before the look, so that it misses no move.
+            let moved = self.moves();
+            if let Some(closed) = self.closing(moment) {
+                return Ok(closed);
+            }
+            moved.await?;
+        }
     }
 
     async fn propose(&self, command: Command) -> Result<Outcome> {

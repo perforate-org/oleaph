@@ -109,7 +109,7 @@
 //!
 //! See [`crate::namespace`] for how the operator moves keys, [`crate::charter::proposal`] for how a BFT shard's committee
 //! changes, [`crate::charter::amendment`] for how its terms do, and
-//! [`crate::registration`] for how the global registry learns of both.
+//! [`crate::charter::registration`] for how the global registry learns of both.
 //!
 //! The node that leads the meta shard also collects on its own, every
 //! [`sweep::EVERY`](crate::chores::sweep::EVERY), and every node splits the shards
@@ -145,13 +145,13 @@ use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::proposal::Proposal;
+use crate::charter::registration::Registration;
 use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
 use crate::chores::report;
 use crate::namespace::{self, Region};
-use crate::registration::Registration;
 use crate::restore::Unrestored;
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;

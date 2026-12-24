@@ -546,6 +546,9 @@ fn a_message_delivered_twice_at_once_is_taken_once() {
         let message = delivering(crate::fixture::call("put", &["app/shop/b", "app/shop/y"]));
         *pair.late.lock() = Some(message.clone());
         assert_eq!(pair.run_call(&message), Ok(replied("ok")), "{assurance:?}");
+        // Only the first knows the message: the other is shown so.
+        let shown = pair.shown.lock().contains(&ShardId::new(2));
+        assert_eq!(shown, assurance == Assurance::Bft);
         assert_eq!(pair.late.lock().take(), None, "it was delivered between");
     }
 }
