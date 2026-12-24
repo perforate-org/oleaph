@@ -86,22 +86,16 @@ impl Leaving {
     /// What of it a shard that holds `held` keeps.
     #[must_use]
     pub fn within(&self, held: &Spans) -> Self {
-        let here = if self.stays_home() && held.contains(&self.home) {
-            Self {
-                sent: Vec::new(),
-                ..self.clone()
-            }
+        let mut here = if self.stays_home() && held.contains(&self.home) {
+            self.clone()
         } else {
             Self::default()
         };
-        let sent = self.sent.iter();
-        Self {
-            sent: sent
-                .filter(|sent| held.contains(&handled_at(sent)))
-                .cloned()
-                .collect(),
-            ..here
-        }
+        let sent = self.sent.iter().cloned();
+        here.sent = sent
+            .filter(|sent| held.contains(&handled_at(sent)))
+            .collect();
+        here
     }
 
     /// Whether `held` holds every key it is left at.
