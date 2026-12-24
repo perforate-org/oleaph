@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use leaph_gql::ast::{ResultStatement, Statement, StatementBlock};
+use leaph_gql::ast::{
+    ResultStatement, Statement, StatementBlock, TransactionAccessMode, TransactionActivity,
+    TransactionEnd,
+};
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 
@@ -45,9 +48,21 @@ impl Parsed {
         if !program.session_activity.is_empty() {
             return Err(refuse("a change of the session").into());
         }
+        let mut is_read_only = false;
         let body = match program.transaction_activity {
+            Some(TransactionActivity {
+                start: Some(start),
+                body,
+                end: Some(TransactionEnd::Commit),
+                ..
+            }) => {
+                is_read_only = start
+                    .access_modes
+                    .contains(&TransactionAccessMode::ReadOnly);
+                body
+            }
             Some(activity) if activity.start.is_some() || activity.end.is_some() => {
-                return Err(refuse("a transaction of several queries").into());
+                return Err(refuse("a transaction of several requests").into());
             }
             Some(activity) => activity.body,
             None => None,
@@ -56,9 +71,13 @@ impl Parsed {
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }
+        let plan = build_block_plan(&block, None)?;
+        if is_read_only && plan.has_dml() {
+            return Err(refuse("a change in a READ ONLY transaction").into());
+        }
         Ok(Self {
             text: text.to_owned(),
-            plan: build_block_plan(&block, None)?,
+            plan,
             ending: ending(&block),
         })
     }

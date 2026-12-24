@@ -32,8 +32,8 @@ pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
 pub use parsed::{Parsed, Unfit};
 pub use plan::lower::Refused;
-pub use query::answer::{Answer, Answered};
-pub use query::edit::{Edit, Edited};
+pub use query::answer::{Answer, Answered, Unplaced};
+pub use query::edit::{Draft, Edit, Edited};
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::{Found, Query};

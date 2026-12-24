@@ -417,9 +417,9 @@ const REFUSED: &[(&str, &str)] = &[
     ("INSERT (:Person)", "a change"),
     (
         "START TRANSACTION READ ONLY RETURN 1 AS x",
-        "a transaction of several queries",
+        "a transaction of several requests",
     ),
-    ("RETURN 1 AS x COMMIT", "a transaction of several queries"),
+    ("RETURN 1 AS x COMMIT", "a transaction of several requests"),
     (
         "MATCH (a) WHERE EXISTS { MATCH (a)-[]->(b) } RETURN a",
         "a query within an expression",

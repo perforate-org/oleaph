@@ -129,7 +129,7 @@ pub(crate) fn lower(
 /// Whether a list of steps within `step` changes anything.
 fn changes_within(step: &mut Step) -> bool {
     let mut within = step.within().into_iter().flatten();
-    within.any(|inner| matches!(inner, Step::Change(_)) || changes_within(inner))
+    within.any(|inner| inner.changes() || changes_within(inner))
 }
 
 /// The way from operators to steps, of one query.
@@ -258,6 +258,18 @@ impl Lower<'_> {
             }
             PlanOp::Limit { count, offset } => {
                 steps.push(self.slice(offset.as_ref(), count.as_ref(), scope)?);
+            }
+            PlanOp::Merge {
+                matcher,
+                on_match,
+                on_create,
+            } if self.purpose != Purpose::Read => {
+                scope.close(steps);
+                let before = scope.clone();
+                let matcher = self.branch(matcher, scope)?;
+                let made = (on_create.as_slice(), before);
+                let merge = change::merge(&mut self.terms, on_match, made, scope)?;
+                steps.push(Step::Merge(matcher, Box::new(merge)));
             }
             other if other.is_dml() && self.purpose != Purpose::Read => {
                 scope.close(steps);

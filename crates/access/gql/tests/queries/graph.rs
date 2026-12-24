@@ -211,7 +211,14 @@ impl Held {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Answer, Changes), Failed> {
-        edited::edit(self, text, parameters)
+        let (mut answers, changes) = edited::edit(self, &[text], parameters)?;
+        Ok((answers.remove(0), changes))
+    }
+
+    /// Carries out the edits `texts` at once: what each answers. When one
+    /// fails, the graph is as it was.
+    pub(crate) fn edits(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
+        Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
     }
 
     /// The answer to `text`, made by two shards.

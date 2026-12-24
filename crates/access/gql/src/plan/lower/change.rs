@@ -9,9 +9,9 @@ use oleaph_data::PropertyId;
 use super::Refused;
 use super::expr::Terms;
 use super::names::Scope;
-use crate::plan::change::{Change, Leaving, Rewrite};
+use crate::plan::change::{Change, Leaving, Merge, Rewrite};
 use crate::plan::expr::Expr;
-use crate::plan::{Slot, Step};
+use crate::plan::{Landing, Slot, Step};
 
 /// Adds the step of `op`, which changes the graph, to `steps`.
 #[expect(
@@ -27,24 +27,23 @@ pub(super) fn change(
     let change = match op {
         PlanOp::InsertVertex {
             variable,
-            labels,
             properties,
+            ..
+        }
+        | PlanOp::InsertEdge {
+            variable,
+            properties,
+            ..
         } => {
-            let labels = labels.iter().map(|label| terms.new_node_label(label));
-            let labels = labels.collect::<Result<_, _>>()?;
-            // What it is given is of the row before it has the node.
+            // What it is given is of the row before it has the new one.
             let properties = assigned(terms, properties, scope)?;
-            Change::Node {
-                slot: bound(variable.as_deref(), scope),
-                labels,
-                properties,
-            }
+            let slot = match variable {
+                Some(name) => scope.bind(name),
+                None => scope.fresh(),
+            };
+            added(terms, op, (slot, properties), scope)?
         }
-        PlanOp::InsertEdge { .. } => edge(terms, op, scope)?,
-        PlanOp::SetProperties { items } => {
-            let items = items.iter().map(|item| set(terms, item, scope));
-            Change::Rewrite(items.collect::<Result<_, _>>()?)
-        }
+        PlanOp::SetProperties { items } => Change::Rewrite(sets(terms, items, scope)?),
         PlanOp::RemoveProperties { items } => {
             let items = items
                 .iter()
@@ -57,21 +56,102 @@ pub(super) fn change(
         PlanOp::DeleteVertex { variable } | PlanOp::DeleteEdge { variable } => {
             return delete(variable, Leaving::Bare, scope, steps);
         }
-        _ => return Err(Refused::unsupported("MERGE")),
+        other => return Err(super::refused(other)),
     };
     steps.push(Step::Change(change));
     Ok(())
 }
 
-/// The new edge of `op`.
-fn edge(terms: &mut Terms<'_>, op: &PlanOp, scope: &mut Scope) -> Result<Change, Refused> {
+/// What becomes of rows that were matched with a pattern: the operators of
+/// `on_create` make it, whose rows are of the scope there until they have
+/// it. `scope` has what the matcher finds.
+pub(super) fn merge(
+    terms: &mut Terms<'_>,
+    on_match: &[PlanOp],
+    (on_create, mut before): (&[PlanOp], Scope),
+    scope: &mut Scope,
+) -> Result<Merge, Refused> {
+    let mut merge = Merge {
+        ends: Vec::new(),
+        with: Vec::new(),
+        new: Vec::new(),
+        on_match: written(terms, on_match, scope)?,
+        on_create: Vec::new(),
+    };
+    let is_new = |op: &&PlanOp| !matches!(op, PlanOp::SetProperties { .. });
+    let (new, rest): (Vec<_>, Vec<_>) = on_create.iter().partition(is_new);
+    for op in new {
+        let (PlanOp::InsertVertex {
+            variable,
+            properties,
+            ..
+        }
+        | PlanOp::InsertEdge {
+            variable,
+            properties,
+            ..
+        }) = op
+        else {
+            return Err(super::refused(op));
+        };
+        // Rows are told apart by it, so it is of the row before any of the
+        // pattern is made.
+        let properties = assigned(terms, properties, &mut before)?;
+        merge
+            .with
+            .extend(properties.iter().map(|(_, value)| value.clone()));
+        let slot = match variable.as_deref().map(|name| scope.land(name)) {
+            Some(Landing::Fill(slot) | Landing::Meet(slot)) => slot,
+            None => scope.fresh(),
+        };
+        if let PlanOp::InsertEdge { src, dst, .. } = op {
+            let ends = [src, dst].map(|end| before.slot(end));
+            merge.ends.extend(ends.into_iter().flatten());
+        }
+        let change = added(terms, op, (slot, properties), scope)?;
+        merge.new.push((slot, change));
+    }
+    merge.on_create = written(terms, rest, scope)?;
+    Ok(merge)
+}
+
+/// What `ops`, each a `SET`, write.
+fn written<'o>(
+    terms: &mut Terms<'_>,
+    ops: impl IntoIterator<Item = &'o PlanOp>,
+    scope: &mut Scope,
+) -> Result<Vec<(Slot, Rewrite)>, Refused> {
+    let mut all = Vec::new();
+    for op in ops {
+        let PlanOp::SetProperties { items } = op else {
+            return Err(super::refused(op));
+        };
+        all.extend(sets(terms, items, scope)?);
+    }
+    Ok(all)
+}
+
+/// The new vertex or edge of `op`, with a place and properties.
+fn added(
+    terms: &mut Terms<'_>,
+    op: &PlanOp,
+    (slot, properties): (Slot, Vec<(PropertyId, Expr)>),
+    scope: &Scope,
+) -> Result<Change, Refused> {
+    if let PlanOp::InsertVertex { labels, .. } = op {
+        let labels = labels.iter().map(|label| terms.new_node_label(label));
+        return Ok(Change::Node {
+            slot,
+            labels: labels.collect::<Result<_, _>>()?,
+            properties,
+        });
+    }
     let PlanOp::InsertEdge {
-        variable,
         src,
         dst,
         direction,
         labels,
-        properties,
+        ..
     } = op
     else {
         return Err(super::refused(op));
@@ -91,10 +171,8 @@ fn edge(terms: &mut Terms<'_>, op: &PlanOp, scope: &mut Scope) -> Result<Change,
             return Err(Refused::unsupported("an undirected edge"));
         }
     };
-    // What it is given is of the row before it has the edge.
-    let properties = assigned(terms, properties, scope)?;
     Ok(Change::Edge {
-        slot: bound(variable.as_deref(), scope),
+        slot,
         from,
         label: terms.new_edge_label(label)?,
         to,
@@ -102,13 +180,26 @@ fn edge(terms: &mut Terms<'_>, op: &PlanOp, scope: &mut Scope) -> Result<Change,
     })
 }
 
+/// What `items` of a `SET` write.
+fn sets(
+    terms: &mut Terms<'_>,
+    items: &[SetPlanItem],
+    scope: &mut Scope,
+) -> Result<Vec<(Slot, Rewrite)>, Refused> {
+    let mut all = Vec::new();
+    for item in items {
+        all.extend(set(terms, item, scope)?);
+    }
+    Ok(all)
+}
+
 /// What `item` of a `SET` writes.
 fn set(
     terms: &mut Terms<'_>,
     item: &SetPlanItem,
     scope: &mut Scope,
-) -> Result<(Slot, Rewrite), Refused> {
-    Ok(match item {
+) -> Result<Vec<(Slot, Rewrite)>, Refused> {
+    let (variable, rewrites) = match item {
         SetPlanItem::Property {
             variable,
             property,
@@ -116,7 +207,7 @@ fn set(
         } => {
             let value = terms.expr(value, scope)?;
             let property = terms.new_property(property)?;
-            (place(variable, scope)?, Rewrite::Property(property, value))
+            (variable, vec![Rewrite::Property(property, value)])
         }
         SetPlanItem::AllProperties {
             variable,
@@ -128,21 +219,29 @@ fn set(
             else {
                 return Err(Refused::unsupported("SET of properties not written out"));
             };
-            if *write != PropertyMapWrite::Replace {
-                return Err(Refused::unsupported("SET +="));
-            }
             let fields = fields.iter().map(|(name, field)| {
                 let field = terms.expr(field, scope)?;
                 Ok((terms.new_property(name)?, field))
             });
-            let fields = fields.collect::<Result<_, Refused>>()?;
-            (place(variable, scope)?, Rewrite::Properties(fields))
+            let fields = fields.collect::<Result<Vec<_>, Refused>>()?;
+            let rewrites = match write {
+                PropertyMapWrite::Replace => vec![Rewrite::Properties(fields)],
+                PropertyMapWrite::Merge => {
+                    let fields = fields.into_iter();
+                    let property = |(property, field)| Rewrite::Property(property, field);
+                    fields.map(property).collect()
+                }
+            };
+            (variable, rewrites)
         }
         SetPlanItem::Label { variable, label } => {
             let label = terms.new_node_label(label)?;
-            (place(variable, scope)?, Rewrite::Label(label))
+            (variable, vec![Rewrite::Label(label)])
         }
-    })
+    };
+    let place = place(variable, scope)?;
+    let rewrites = rewrites.into_iter();
+    Ok(rewrites.map(|rewrite| (place, rewrite)).collect())
 }
 
 /// What `item` of a `REMOVE` takes away; nothing when nothing goes by
@@ -197,14 +296,6 @@ fn delete(
         steps.push(Step::Change(Change::Delete(vec![gone])));
     }
     Ok(())
-}
-
-/// A place for something new, which `variable` stands for if it has one.
-fn bound(variable: Option<&str>, scope: &mut Scope) -> Slot {
-    match variable {
-        Some(name) => scope.bind(name),
-        None => scope.fresh(),
-    }
 }
 
 /// The place of `variable`.

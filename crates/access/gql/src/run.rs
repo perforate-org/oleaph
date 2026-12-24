@@ -207,6 +207,11 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
             Step::Sort(keys) => self.sort(keys, rows).await,
             Step::Change(change) => change::change(&mut self.known, change, rows).await,
+            Step::Merge(pattern, merge) => {
+                let found = self.branch(within, 0, pattern, &rows).await?;
+                let (matched, unmatched) = found.apart(rows);
+                change::merge(&mut self.known, merge, matched, unmatched).await
+            }
             Step::Slice { skip, most } => {
                 let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
                 let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);

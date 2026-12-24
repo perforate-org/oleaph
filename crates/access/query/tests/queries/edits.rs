@@ -176,6 +176,74 @@ fn queries_at_once_come_out_as_one_after_another() {
     (22..25).for_each(count_up);
 }
 
+/// Makes a row of words one after another, as `who`, where they are not there
+/// yet, and counts itself at the edges between them.
+async fn merge_words(cluster: &Cluster, who: i64) {
+    for n in 0..4 {
+        let text = format!(
+            "MERGE (a:Word {{n: {n}}}) ON CREATE SET a.by = {who} \
+             MERGE (b:Word {{n: {}}}) \
+             MERGE (a)-[e:NEXT]->(b) \
+             ON CREATE SET e.times = 1 ON MATCH SET e.times = e.times + 1",
+            n + 1
+        );
+        change(cluster, &text).await;
+    }
+}
+
+/// Some queries at once make the same nodes and edges once, and count each.
+fn merge_at_once(seed: u64) {
+    SimRuntime::with_seed(seed).block_on(async {
+        let cluster = cluster(seed).await;
+        let _done = join_all((0..3).map(|who| merge_words(&cluster, who))).await;
+        let words = "MATCH (w:Word) RETURN count(*) AS all, count(DISTINCT w.n) AS words";
+        assert_eq!(ask(&cluster, words).await, numbers([5, 5]), "seed {seed}");
+        let next = "MATCH ()-[e:NEXT]->() RETURN count(*) AS all, sum(e.times) AS times";
+        assert_eq!(ask(&cluster, next).await, numbers([4, 12]), "seed {seed}");
+    });
+}
+
+#[test]
+fn what_queries_at_once_merge_is_made_once() {
+    (41..44).for_each(merge_at_once);
+}
+
+#[test]
+fn several_queries_are_one_transaction() {
+    SimRuntime::with_seed(45).block_on(async {
+        let cluster = cluster(45).await;
+        let queries = Queries::new(&cluster);
+        let nothing = BTreeMap::new();
+        let ann = BTreeMap::from([("name".to_owned(), Value::Text("Ann".to_owned()))]);
+        let asked = [
+            ("INSERT (n:Person {name: $name}) RETURN n", &ann),
+            ("MATCH (n:Person) SET n.age = 7", &nothing),
+            ("MATCH (n:Person) RETURN n.age AS age", &nothing),
+        ];
+        let answers = queries.all(HERE, &asked).await.unwrap();
+        assert_eq!(answers[2].rows(), numbers([7]));
+        assert!(answers[1].rows().is_empty());
+        let id = |rows: &[Vec<Value>]| {
+            let Value::Record(node) = &rows[0][0] else {
+                panic!("a node: {rows:?}")
+            };
+            node[0].clone()
+        };
+        let now = ask(&cluster, "MATCH (n:Person) RETURN n").await;
+        assert_eq!(id(answers[0].rows()), id(&now), "it has its place");
+
+        let failing = [
+            ("MATCH (n:Person) DELETE n", &nothing),
+            ("INSERT (:City {of: 1 / 0})", &nothing),
+        ];
+        let failed = queries.all(HERE, &failing).await;
+        assert!(matches!(failed, Err(Unanswered::Broken(_))));
+        let left = "MATCH (n) RETURN count(*) AS n";
+        assert_eq!(ask(&cluster, left).await, numbers([1]), "nothing went");
+        assert_eq!(queries.all(HERE, &[]).await.unwrap(), []);
+    });
+}
+
 /// How often each node of the ring passes units on.
 const STEPS: i64 = 8;
 

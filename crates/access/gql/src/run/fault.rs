@@ -46,6 +46,9 @@ pub enum Fault {
     /// Two values for one property.
     #[error("a property is set to two values at once")]
     Clash,
+    /// A pattern to match or make that has a property which is NULL.
+    #[error("MERGE of a property that is NULL would match nothing")]
+    NoMatch,
     /// A label for an edge, or one off it.
     #[error("an edge keeps the label it has")]
     EdgeLabels,

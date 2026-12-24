@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_client::{Basis, Moment, Shards, Tries, Unmade};
-use oleaph_gql::{Answer, Answered, Catalog, Edit, Parsed, Query, Refused, Unfit, Value};
+use oleaph_gql::{
+    Answer, Answered, Catalog, Changes, Draft, Edit, Parsed, Query, Refused, Unfit, Value,
+};
 use oleaph_shard::NamespaceId;
 
 use crate::catalogs::{Catalogs, Error};
@@ -98,10 +100,31 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         if parsed.is_edit() {
-            self.edit(namespace, &parsed, parameters).await
+            let mut answers = self.edit(namespace, &[(parsed, parameters)]).await?;
+            Ok(answers.pop().unwrap_or_default())
         } else {
             self.look(namespace, &parsed, parameters).await
         }
+    }
+
+    /// The answers of `namespace` to several GQL queries, each a text and its
+    /// parameters, as one transaction: they run one after another at one
+    /// moment, each on what those before it changed, and all of their
+    /// changes are made or none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`], for the first that has no answer.
+    pub async fn all(
+        &self,
+        namespace: NamespaceId,
+        queries: &[(&str, &BTreeMap<String, Value>)],
+    ) -> Result<Vec<Answer>, Unanswered> {
+        let parsed = queries
+            .iter()
+            .map(|(text, parameters)| Ok((Parsed::of(text)?, *parameters)));
+        let parsed: Vec<_> = parsed.collect::<Result<_, Unfit>>()?;
+        self.edit(namespace, &parsed).await
     }
 
     /// As [`Self::gql`], for whoever may read the namespace but not change
@@ -162,28 +185,29 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
     }
 
-    /// The answer of `namespace` to `parsed`, which may change its graph.
+    /// The answers of `namespace` to `parsed`, which may change its graph,
+    /// one after another.
     async fn edit(
         &self,
         namespace: NamespaceId,
-        parsed: &Parsed,
-        parameters: &BTreeMap<String, Value>,
-    ) -> Result<Answer, Unanswered> {
+        parsed: &[Asked<'_>],
+    ) -> Result<Vec<Answer>, Unanswered> {
         let mut catalog = self.known.get(namespace);
-        let mut edit = Edit::new(parsed, &catalog, parameters);
-        if let Err(Unfit::Refused(Refused::Unlearned(names))) = &edit {
+        let mut edits = edits(parsed, &catalog);
+        if let Err(Unfit::Refused(Refused::Unlearned(names))) = &edits {
             catalog = Arc::new(Catalogs::new(self.shards).learn(namespace, names).await?);
             self.known.keep(namespace, &catalog);
-            edit = Edit::new(parsed, &catalog, parameters);
-        } else if edit.as_ref().is_ok_and(|edit| !edit.unknown().is_empty()) {
+            edits = self::edits(parsed, &catalog);
+        } else if edits.as_ref().is_ok_and(|edits| has_unknown(edits)) {
             catalog = self.catalog(namespace).await?;
-            edit = Edit::new(parsed, &catalog, parameters);
+            edits = self::edits(parsed, &catalog);
         }
-        let edit = edit?;
+        let edits = edits?;
         let mut tries = Tries::default();
         loop {
-            let unmade = match self.carry_out(namespace, (&edit, &catalog), &tries).await? {
-                Ok(answer) => return Ok(answer),
+            let done = self.carry_out(namespace, (&edits, &catalog), &tries);
+            let unmade = match done.await? {
+                Ok(answers) => return Ok(answers),
                 Err(unmade) => unmade,
             };
             let again = tries.again(self.shards, unmade).await;
@@ -191,38 +215,44 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
     }
 
-    /// Runs `edit` over `namespace` as it is now and makes its changes: its
-    /// answer by the names in `catalog` or a newer one, or why they were not
-    /// made.
+    /// Runs `edits` over `namespace` as it is now and makes their changes:
+    /// their answers by the names in `catalog` or a newer one, or why the
+    /// changes were not made.
     async fn carry_out(
         &self,
         namespace: NamespaceId,
-        (edit, catalog): (&Edit, &Catalog),
+        (edits, catalog): (&[Edit], &Arc<Catalog>),
         tries: &Tries,
-    ) -> Result<Result<Answer, Unmade>, Unanswered> {
+    ) -> Result<Result<Vec<Answer>, Unmade>, Unanswered> {
         let basis = Basis::now(self.shards, namespace);
-        let mut edited = match edit.run(&basis).await {
-            Ok(edited) => edited,
-            Err(Broken::Unread(error)) => return Ok(Err(error.into())),
-            Err(broken) => return Err(broken.into()),
-        };
-        let changes = edited.changes();
-        // It answers once before anything changes, so that nothing can go
-        // wrong with its answer any more once it has.
-        let unplaced = changes.added.iter().map(|added| added.vertex);
-        let unplaced = unplaced.map(|vertex| (vertex, vertex)).collect();
-        let newer = match edited.answer(catalog, &unplaced).await? {
-            Answered::Named(_) => None,
-            Answered::Numbered(_) => Some(self.catalog(namespace).await?),
-        };
+        let mut catalog = Arc::clone(catalog);
+        let mut draft = Draft::of(&basis);
+        let mut changes = Changes::default();
+        let mut answers = Vec::new();
+        for edit in edits {
+            let mut edited = match edit.run(draft).await {
+                Ok(edited) => edited,
+                Err(Broken::Unread(error)) => return Ok(Err(error.into())),
+                Err(broken) => return Err(broken.into()),
+            };
+            // It is answered before anything changes, so that nothing can go
+            // wrong with that any more once it has.
+            let mut answered = edited.answer(&catalog).await?;
+            if matches!(answered, Answered::Numbered(_)) {
+                catalog = self.catalog(namespace).await?;
+                answered = edited.answer(&catalog).await?;
+            }
+            let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
+            answers.push(answer);
+            changes = edited.changes();
+            draft = edited.into_draft();
+        }
         let placed = match basis.commit(&changes, tries).await {
             Ok(placed) => placed,
             Err(unmade) => return Ok(Err(unmade)),
         };
-        let catalog = newer.as_deref().unwrap_or(catalog);
-        match edited.answer(catalog, &placed).await? {
-            Answered::Named(answer) | Answered::Numbered(answer) => Ok(Ok(answer)),
-        }
+        let answers = answers.into_iter().map(|answer| answer.placed(&placed));
+        Ok(Ok(answers.collect()))
     }
 
     /// The catalog of `namespace` as it is now.
@@ -231,6 +261,37 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         self.known.keep(namespace, &catalog);
         Ok(catalog)
     }
+}
+
+/// A query and its parameters.
+type Asked<'a> = (Parsed, &'a BTreeMap<String, Value>);
+
+/// Each of `asked` by the names in `catalog`; [`Refused::Unlearned`] says
+/// every name that one of them writes and the catalog lacks.
+fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
+    let mut edits = Vec::new();
+    let mut unlearned = Vec::new();
+    for (parsed, parameters) in asked {
+        match Edit::new(parsed, catalog, parameters) {
+            Ok(edit) => edits.push(edit),
+            Err(Unfit::Refused(Refused::Unlearned(names))) => {
+                let names = names.into_iter().filter(|name| !unlearned.contains(name));
+                let names: Vec<_> = names.collect();
+                unlearned.extend(names);
+            }
+            Err(unfit) => return Err(unfit),
+        }
+    }
+    if unlearned.is_empty() {
+        Ok(edits)
+    } else {
+        Err(Refused::Unlearned(unlearned).into())
+    }
+}
+
+/// Whether one of `edits` looks for a name that its catalog lacks.
+fn has_unknown(edits: &[Edit]) -> bool {
+    edits.iter().any(|edit| !edit.unknown().is_empty())
 }
 
 #[cfg(test)]

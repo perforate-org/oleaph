@@ -43,10 +43,15 @@ fn edits() -> impl Strategy<Value = Edit> {
         ]
     };
     let label = || prop::sample::select(NODE_LABELS.to_vec());
-    let edge = prop::sample::select(EDGE_LABELS.to_vec());
+    let edge = || prop::sample::select(EDGE_LABELS.to_vec());
+    let write = move || option::weighted(0.3, (at(), worth()));
     let clause = prop_oneof![
         3 => (label(), worth()).prop_map(|(label, x)| Clause::Node(label, x)),
-        3 => (at(), edge, at(), worth()).prop_map(|(from, of, to, x)| Clause::Edge(from, of, to, x)),
+        3 => (at(), edge(), at(), worth())
+            .prop_map(|(from, of, to, x)| Clause::Edge(from, of, to, x)),
+        3 => (option::of((at(), edge())), label(), worth(), write(), write())
+            .prop_map(|(from, label, x, made, met)| Clause::Merge { from, label, x, made, met }),
+        3 => (at(), edge(), at(), worth()).prop_map(|(from, of, to, x)| Clause::Tie(from, of, to, x)),
         3 => worth().prop_map(Clause::Weigh),
         3 => (at(), worth(), option::weighted(0.3, (at(), worth())))
             .prop_map(|(at, x, more)| Clause::Set(at, x, more)),

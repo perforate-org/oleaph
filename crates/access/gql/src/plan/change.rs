@@ -38,6 +38,28 @@ pub(crate) enum Change {
     Delete(Vec<(Slot, Leaving)>),
 }
 
+/// What becomes of rows that were each matched with a pattern: it is made for
+/// those that it did not match.
+///
+/// All rows are matched in the graph before the step. Of the rows without a
+/// match, those that want the same made share it, so that no two rows see
+/// what the other makes and their order does not matter ("MERGE SAME" of
+/// Green et al., "Updating Graph Databases with Cypher", VLDB 2019).
+#[derive(Debug, Clone)]
+pub(crate) struct Merge {
+    /// The vertices of the row that what is made goes between.
+    pub ends: Vec<Slot>,
+    /// What the row has it made with. None of these may be NULL: what is
+    /// made would match nothing.
+    pub with: Vec<Expr>,
+    /// Makes it: changes that add something, each with its place.
+    pub new: Vec<(Slot, Change)>,
+    /// What is written then of the rows with a match.
+    pub on_match: Vec<(Slot, Rewrite)>,
+    /// And of the others.
+    pub on_create: Vec<(Slot, Rewrite)>,
+}
+
 /// What is written of one vertex or edge.
 #[derive(Debug, Clone)]
 pub(crate) enum Rewrite {

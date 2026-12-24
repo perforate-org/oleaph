@@ -50,6 +50,18 @@ pub(crate) enum Clause {
     Set(At, Worth, Option<(At, Worth)>),
     /// `x` and nothing else.
     Whole(At, Worth),
+    /// The node that matches, or one more: of a label, whose `id` is 100, and
+    /// which an edge leads to if it says so.
+    Merge {
+        from: Option<(At, &'static str)>,
+        label: &'static str,
+        x: Worth,
+        /// The `x` of a node after it was made, and after it was matched.
+        made: Option<(At, Worth)>,
+        met: Option<(At, Worth)>,
+    },
+    /// The edge that matches, or one more; its `x` says nothing if NULL.
+    Tie(At, &'static str, At, Worth),
     Label(At, &'static str),
     Unlabel(At, &'static str),
     Detach(At),
@@ -103,6 +115,30 @@ impl Display for Clause {
                 write!(f, "SET {at}.x = {x}, {other}.x = {y}")
             }
             Self::Whole(at, x) => write!(f, "SET {at} = {{x: {x}}}"),
+            Self::Merge {
+                from,
+                label,
+                x,
+                made,
+                met,
+            } => {
+                f.write_str("MERGE ")?;
+                if let Some((from, of)) = from {
+                    write!(f, "({from})-[:{of}]->")?;
+                }
+                write!(f, "(c:{label} {{id: 100, x: {x}}})")?;
+                let writes = [made.map(|on| ("CREATE", on)), met.map(|on| ("MATCH", on))];
+                writes
+                    .into_iter()
+                    .flatten()
+                    .try_for_each(|(when, (at, to))| write!(f, " ON {when} SET {at}.x = {to}"))
+            }
+            Self::Tie(from, label, to, Worth::Null) => {
+                write!(f, "MERGE ({from})-[:{label}]->({to})")
+            }
+            Self::Tie(from, label, to, x) => {
+                write!(f, "MERGE ({from})-[:{label} {{x: {x}}}]->({to})")
+            }
             Self::Label(at, label) => write!(f, "SET {at}:{label}"),
             Self::Unlabel(at, label) => write!(f, "REMOVE {at}:{label}"),
             Self::Detach(at) => write!(f, "DETACH DELETE {at}"),
@@ -162,7 +198,18 @@ impl Clause {
         };
         match self {
             Self::Node(_, x) => (of(x).into_iter().collect(), true),
-            Self::Edge(from, _, to, x) => ([*from, *to].into_iter().chain(of(x)).collect(), false),
+            Self::Merge {
+                from, x, made, met, ..
+            } => {
+                let writes = [made, met].into_iter().flatten();
+                let named = writes.flat_map(|(at, to)| [Some(*at), of(to)]);
+                let named = named.flatten().filter(|at| *at != At::New);
+                let from = from.map(|(from, _)| from);
+                (from.into_iter().chain(of(x)).chain(named).collect(), true)
+            }
+            Self::Edge(from, _, to, x) | Self::Tie(from, _, to, x) => {
+                ([*from, *to].into_iter().chain(of(x)).collect(), false)
+            }
             Self::Weigh(x) => (of(x).into_iter().collect(), false),
             Self::Set(at, x, more) => {
                 let mut named = vec![*at];
@@ -307,6 +354,14 @@ impl Model {
                         .push(Some((from, label, to, self.worth(row, *x)?)));
                 }
             }
+            Clause::Merge {
+                from,
+                label,
+                x,
+                made,
+                met,
+            } => return self.merge((*from, label, *x), [*made, *met], &rows),
+            Clause::Tie(from, label, to, x) => return self.tie((*from, label, *to), *x, &rows),
             Clause::Weigh(x) => self.weigh(&rows, *x)?,
             Clause::Set(at, x, more) => {
                 let all: Vec<_> = std::iter::once((*at, *x)).chain(*more).collect();
@@ -366,6 +421,98 @@ impl Model {
         Ok(rows)
     }
 
+    /// Each of `rows` with each node that matches, or with one more; those
+    /// that want the same one more share it.
+    fn merge(
+        &mut self,
+        (from, label, x): (Option<(At, &'static str)>, &'static str, Worth),
+        [made, met]: [Option<(At, Worth)>; 2],
+        rows: &[Bound],
+    ) -> Result<Vec<Bound>, Fault> {
+        let mut matched = Vec::new();
+        let mut others = Vec::new();
+        for row in rows {
+            let x = self.worth(row, x)?.ok_or(Fault::NoMatch)?;
+            let fits =
+                |spot: &Spot| spot.0.contains(label) && (spot.1, spot.2) == (Some(100), Some(x));
+            let is_fit = |spot: &usize| self.spots[*spot].as_ref().is_some_and(fits);
+            let found: Vec<_> = if let Some((from, of)) = from {
+                let lines = self.lines.iter().flatten();
+                let lines = lines.filter(|line| Some(line.0) == row.at(from) && line.1 == of);
+                lines.map(|line| line.2).filter(is_fit).collect()
+            } else {
+                (0..self.spots.len()).filter(is_fit).collect()
+            };
+            if found.is_empty() {
+                others.push((*row, (from.map(|(from, _)| row.at(from)), x)));
+            }
+            matched.extend(found.into_iter().map(|spot| Bound {
+                new: Some(spot),
+                ..*row
+            }));
+        }
+        let mut shared = BTreeMap::new();
+        let mut created = Vec::new();
+        for (row, key) in others {
+            let next = self.spots.len();
+            let new = *shared.entry(key).or_insert(next);
+            created.push(Bound {
+                new: Some(new),
+                ..row
+            });
+            if new != next {
+                continue;
+            }
+            let spot = (BTreeSet::from([label]), Some(100), Some(key.1));
+            self.spots.push(Some(spot));
+            if let Some((from, of)) = from {
+                let from = self.end(row.at(from))?;
+                self.lines.push(Some((from, of, next, None)));
+            }
+        }
+        let mut all = Vec::new();
+        for (of, written) in [(&created, made), (&matched, met)] {
+            let writes = written.into_iter();
+            all.extend(writes.flat_map(|write| of.iter().map(move |row| (*row, write))));
+        }
+        let _spots = self.write_each(&all)?;
+        Ok(matched.into_iter().chain(created).collect())
+    }
+
+    /// Each of `rows` once for each edge that matches, or once with one more;
+    /// those that want the same one more share it.
+    fn tie(
+        &mut self,
+        (from, label, to): (At, &'static str, At),
+        x: Worth,
+        rows: &[Bound],
+    ) -> Result<Vec<Bound>, Fault> {
+        let is_any = matches!(x, Worth::Null);
+        let mut left = Vec::new();
+        let mut wanted = BTreeSet::new();
+        for row in rows {
+            let x = self.worth(row, x)?;
+            if x.is_none() && !is_any {
+                return Err(Fault::NoMatch);
+            }
+            let ends = [from, to].map(|at| row.at(at));
+            let lines = self.lines.iter().flatten();
+            let found = lines.filter(|line| {
+                [Some(line.0), Some(line.2)] == ends && line.1 == label && (is_any || line.3 == x)
+            });
+            let found = found.count();
+            if found == 0 {
+                let _new = wanted.insert((ends, x));
+            }
+            left.extend(vec![*row; found.max(1)]);
+        }
+        for ([start, end], worth) in wanted {
+            let (start, end) = (self.end(start)?, self.end(end)?);
+            self.lines.push(Some((start, label, end, worth)));
+        }
+        Ok(left)
+    }
+
     /// Takes away what `rows` have where `clauses` say.
     fn delete(&mut self, clauses: &[Clause], rows: &[Bound]) -> Result<(), Fault> {
         let mut gone = BTreeSet::new();
@@ -418,11 +565,16 @@ impl Model {
     /// Writes the `x` of nodes, all worked out before any is written: which
     /// nodes. What no node is to have is not worked out.
     fn write(&mut self, rows: &[Bound], all: &[(At, Worth)]) -> Result<Vec<usize>, Fault> {
-        let mut written = BTreeMap::new();
-        for (row, (at, x)) in rows
+        let each = rows
             .iter()
-            .flat_map(|row| all.iter().map(move |write| (row, write)))
-        {
+            .flat_map(|row| all.iter().map(move |write| (*row, *write)));
+        self.write_each(&each.collect::<Vec<_>>())
+    }
+
+    /// The same, each beside the row it is for.
+    fn write_each(&mut self, all: &[(Bound, (At, Worth))]) -> Result<Vec<usize>, Fault> {
+        let mut written = BTreeMap::new();
+        for (row, (at, x)) in all {
             let Some(spot) = row.at(*at) else {
                 continue;
             };

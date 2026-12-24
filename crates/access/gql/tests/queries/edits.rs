@@ -201,6 +201,83 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "{nodes: [(Ada) (Bob) (R)], edges: [KNOWS(Ada Bob) KNOWS(Bob R){n: 7}]}; \
          {nodes: [(Ada) (Cyd) (R)], edges: [KNOWS(Ada Cyd) KNOWS(Cyd R){n: 7}]}",
     ),
+    // Patterns that are matched, or made.
+    (
+        "MERGE (n:Person {name: 'Ada'}) RETURN n.age",
+        "31",
+        "MATCH (n:Person) RETURN count(*) AS n",
+        "4",
+    ),
+    (
+        "MERGE (n:Robot {name: 'R1', model: 1 + 1}) RETURN n.name, n.model",
+        "R1, 2",
+        "MATCH (n:Robot) RETURN n.name, n.model",
+        "R1, 2",
+    ),
+    (
+        "MERGE (n:Person) ON MATCH SET n.age = 1 ON CREATE SET n.age = 2 RETURN n.name, n.age",
+        "Ada, 1; Bob, 1; Cyd, 1; Dan, 1",
+        "MATCH (n:Person) WHERE n.age = 1 RETURN count(*) AS n",
+        "4",
+    ),
+    (
+        "FOR x IN ['Ada', 'Eve', 'Eve', 'Flo'] MERGE (n:Person {name: x}) \
+         ON MATCH SET n.old = true ON CREATE SET n.age = 1, n:Admin RETURN n.name, n.age, n.old",
+        "Ada, 31, true; Eve, 1, -; Eve, 1, -; Flo, 1, -",
+        "MATCH (n:Admin) RETURN n.name, n.age",
+        "Ada, 31; Eve, 1; Flo, 1",
+    ),
+    (
+        "MERGE (n:Robot {model: 1}) MERGE (m:Robot {model: 1}) SET m.seen = true RETURN n.seen",
+        "true",
+        "MATCH (n:Robot) RETURN count(*) AS n",
+        "1",
+    ),
+    (
+        "MATCH (a:Person)-[:LIVES]->(c) MERGE (c)-[e:HOLDS]->(b:Home {city: c.name}) \
+         RETURN a.name, b.city",
+        "Ada, Rome; Bob, Rome; Cyd, Oslo",
+        "MATCH (c)-[:HOLDS]->(b:Home) RETURN c.name, b.city",
+        "Oslo, Oslo; Rome, Rome",
+    ),
+    (
+        "MATCH (a:Person), (b {name: 'Cyd'}) MERGE (a)-[e:KNOWS]->(b) \
+         ON CREATE SET e.new = true, a.met = b.name RETURN a.name, e.new, a.met",
+        "Ada, -, -; Bob, -, -; Cyd, true, Cyd; Dan, true, Cyd",
+        "MATCH (a)-[e:KNOWS]->(b {name: 'Cyd'}) RETURN a.name, e.new",
+        "Ada, -; Bob, -; Cyd, true; Dan, true",
+    ),
+    (
+        "MATCH (a:Admin), (b {name: 'Bob'}) MERGE (b)<-[e:KNOWS {since: 1}]-(a) RETURN e",
+        "KNOWS(Ada Bob){since: 1}",
+        "MATCH (a:Admin)-[e:KNOWS]->(b {name: 'Bob'}) RETURN e.since",
+        "-; 1",
+    ),
+    (
+        "MERGE (:Robot {model: 1})-[:MADE]->(:Robot {model: 2})<-[:MADE]-(:Robot {model: 3}) \
+         MERGE (a:Robot {model: 1})-[:MADE]->(b) RETURN b.model",
+        "2",
+        "MATCH (a:Robot)-[:MADE]->(b:Robot) RETURN a.model, b.model",
+        "1, 2; 3, 2",
+    ),
+    (
+        "MATCH (a:Person)-[:LIVES]->(c) MERGE (a) RETURN a.name",
+        "Ada; Bob; Cyd",
+        "MATCH (n) RETURN count(*) AS n",
+        "6",
+    ),
+    (
+        "MATCH (n:Ghost) MERGE (m:Robot)",
+        "",
+        "MATCH (n:Robot) RETURN count(*) AS n",
+        "0",
+    ),
+    (
+        "MATCH (n:Admin) SET n += {age: NULL, rank: 3} RETURN n.name, n.age, n.rank",
+        "Ada, -, 3",
+        "MATCH (n:Admin) RETURN n.name, n.age, n.rank",
+        "Ada, -, 3",
+    ),
     // Without RETURN nothing is returned, whatever is last.
     (
         "MATCH (n:Admin) DETACH DELETE n FILTER 1 = 1",
@@ -289,6 +366,23 @@ const FAILING: &[(&str, &str)] = &[
         "a new node has no id before its query is over",
     ),
     (
+        "MATCH (n:Person) MERGE (m:Robot {model: n.age})",
+        "MERGE of a property that is NULL would match nothing",
+    ),
+    (
+        "MATCH (a:Admin) OPTIONAL MATCH (a)-[:GHOST]->(b) MERGE (a)-[:KNOWS]->(b)",
+        "an edge wants a node at each end",
+    ),
+    (
+        "FOR x IN [1, 2] MERGE (n:Robot {model: 1}) ON CREATE SET n.age = x",
+        "a property is set to two values at once",
+    ),
+    (
+        "FOR x IN ['Ada', 'Eve'] MATCH (a:Admin) MERGE (n:Person {name: x}) \
+         ON MATCH SET a.age = 1 ON CREATE SET a.age = 2",
+        "a property is set to two values at once",
+    ),
+    (
         "MATCH (n:Admin) SET n.friend = [n]",
         "a property cannot keep this value",
     ),
@@ -303,6 +397,18 @@ const REFUSED: &[(&str, &str)] = &[
     (
         "MATCH (a:Admin) INSERT (a)~[:KNOWS]~(a)",
         "an undirected edge",
+    ),
+    (
+        "MATCH (a:Admin) MERGE (a)~[:KNOWS]~(a)",
+        "an undirected edge",
+    ),
+    (
+        "MATCH (a:Admin) MERGE (a)-[e]->(b)",
+        "a new edge without just one label",
+    ),
+    (
+        "MATCH (a:Admin) CALL (a) { MERGE (b:Robot) RETURN b } RETURN b",
+        "a change within a query",
     ),
     (
         "MATCH (a:Admin) CALL (a) { SET a.age = 1 RETURN a.age AS age } RETURN age",
@@ -392,6 +498,67 @@ fn a_new_node_is_returned_by_the_id_it_is_given() {
     let row = &answer.rows()[0];
     let ids = [field(&row[0], "id"), field(&row[1], "to")];
     assert_eq!(ids, [Value::Uint64(given), Value::Uint64(given)]);
+}
+
+#[test]
+fn edits_at_once_each_see_those_before() {
+    let (mut held, known) = people();
+    let answers = held.edits(&[
+        "INSERT (n:Robot {model: 1}) RETURN n.model",
+        "MATCH (n:Robot) RETURN n, n.model",
+        "MATCH (n:Robot) SET n.model = 2",
+        "MATCH (n:Robot) RETURN n.model",
+        "MATCH (n:Robot) DELETE n",
+        "MATCH (n:Robot) RETURN n.model",
+    ]);
+    let answers = answers.unwrap();
+    let Value::Record(robot) = &answers[1].rows()[0][0] else {
+        panic!("a node: {answers:?}")
+    };
+    let model = ("model".to_owned(), Value::Int64(1));
+    assert_eq!(robot[2].1, Value::Record(vec![model]), "as it was then");
+    assert_eq!(robot[0].1, Value::Null, "it is nowhere now");
+    let last = answers.iter().skip(2).map(|answer| rows(answer, &known));
+    assert_eq!(last.collect::<Vec<_>>(), ["", "2", "", ""]);
+}
+
+#[test]
+fn edits_at_once_are_all_made_or_none() {
+    let (mut held, _known) = people();
+    let failed = held.edits(&[
+        "MATCH (n:Person) DETACH DELETE n",
+        "MATCH (c:City) SET c.name = c",
+    ]);
+    assert!(matches!(failed, Err(Failed::Broken(Broken::Fault(_)))));
+    let left = held.gql("MATCH (n:Person) RETURN n", &BTreeMap::new());
+    assert_eq!(left.unwrap().rows().len(), 4);
+}
+
+#[test]
+fn a_text_may_be_a_whole_transaction() {
+    let is = |text: &str| Parsed::of(text).map(|parsed| parsed.is_edit());
+    for (text, is_edit) in [
+        ("START TRANSACTION INSERT (:Robot) COMMIT", true),
+        ("START TRANSACTION READ WRITE INSERT (:Robot) COMMIT", true),
+        (
+            "START TRANSACTION READ ONLY MATCH (n) RETURN n COMMIT",
+            false,
+        ),
+    ] {
+        assert_eq!(is(text).unwrap(), is_edit, "{text}");
+    }
+    for text in [
+        "START TRANSACTION READ ONLY INSERT (:Robot) COMMIT",
+        "START TRANSACTION INSERT (:Robot) ROLLBACK",
+        "START TRANSACTION INSERT (:Robot)",
+        "COMMIT",
+    ] {
+        let refused = is(text);
+        assert!(
+            matches!(refused, Err(Unfit::Refused(_))),
+            "{text}: {refused:?}"
+        );
+    }
 }
 
 #[test]

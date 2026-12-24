@@ -13,7 +13,7 @@ mod narrow;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::SetOp;
 
-use self::change::Change;
+use self::change::{Change, Merge};
 use self::expr::{Expr, Fold, Labels, Order};
 
 /// The place of a variable in the rows of one query. No two variables of
@@ -265,6 +265,9 @@ pub(crate) enum Step {
     },
     /// The same rows, after a change of the graph.
     Change(Change),
+    /// A row for each match of a branch, or the row itself with what is made
+    /// where it has none.
+    Merge(Branch, Box<Merge>),
 }
 
 impl Step {
@@ -289,7 +292,8 @@ impl Step {
             | Self::Sort(_)
             | Self::Slice { .. }
             | Self::Combine { .. }
-            | Self::Change(_) => false,
+            | Self::Change(_)
+            | Self::Merge(..) => false,
         }
     }
 
@@ -324,8 +328,14 @@ impl Step {
             | Self::Each { .. }
             | Self::Alike { .. }
             | Self::Combine { .. }
-            | Self::Change(_) => Vec::new(),
+            | Self::Change(_)
+            | Self::Merge(..) => Vec::new(),
         }
+    }
+
+    /// Whether it may change the graph, but for the steps within it.
+    pub(crate) const fn changes(&self) -> bool {
+        matches!(self, Self::Change(_) | Self::Merge(..))
     }
 
     /// The steps within it.
@@ -335,6 +345,7 @@ impl Step {
             Self::Pair { left, right, .. } => vec![&mut left.steps, &mut right.steps],
             Self::Each { steps, .. } => vec![steps],
             Self::Combine { with, .. } => vec![with],
+            Self::Merge(matcher, _) => vec![&mut matcher.steps],
             Self::Scan(..)
             | Self::Hop(_)
             | Self::Filter(_)
@@ -386,7 +397,11 @@ impl Step {
                 .iter()
                 .flat_map(|(here, there)| [*here, *there])
                 .collect(),
-            Self::Filter(_) | Self::Sort(_) | Self::Slice { .. } | Self::Change(_) => Vec::new(),
+            Self::Filter(_)
+            | Self::Sort(_)
+            | Self::Slice { .. }
+            | Self::Change(_)
+            | Self::Merge(..) => Vec::new(),
         }
     }
 }

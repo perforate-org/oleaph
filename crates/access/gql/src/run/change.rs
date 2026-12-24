@@ -12,14 +12,15 @@ use leaph_gql::Value;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
-use super::Broken;
+use super::branch::filled;
 use super::eval::Sight;
 use super::facts::Facts;
 use super::fault::Fault;
 use super::graph::Graph;
 use super::known::Known;
+use super::{Broken, group};
 use crate::catalog::numbers::with_properties;
-use crate::plan::change::{Change, Leaving, Rewrite};
+use crate::plan::change::{Change, Leaving, Merge, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
 use crate::row::Row;
@@ -27,6 +28,9 @@ use crate::row::element::{Edge, Element, Owner};
 
 /// What properties are to be: the bytes of a value, or nothing.
 type Assigned = BTreeMap<PropertyId, Option<Vec<u8>>>;
+
+/// What is written, and the rows it is written for.
+type Written<'a> = (&'a [(Slot, Rewrite)], &'a [Row]);
 
 /// What is to be written of one vertex or edge, by all rows together.
 #[derive(Debug, Default)]
@@ -68,10 +72,7 @@ pub(super) async fn change<G: Graph>(
             properties,
         } => add_edges(known, *slot, (*from, *label, *to), properties, rows).await,
         Change::Rewrite(all) => {
-            let outcomes = known.settle(|sight| outcomes(sight, all, &rows)).await?;
-            for outcome in outcomes {
-                outcome.write(known.facts_mut());
-            }
+            rewrite(known, &[(all, &rows)]).await?;
             Ok(rows)
         }
         Change::Delete(all) => {
@@ -80,6 +81,65 @@ pub(super) async fn change<G: Graph>(
             Ok(rows)
         }
     }
+}
+
+/// What `matched`, the rows of matches of `merge`, and `unmatched`, those
+/// without one, come to after it.
+pub(super) async fn merge<G: Graph>(
+    known: &mut Known<'_, G>,
+    merge: &Merge,
+    matched: Vec<Row>,
+    unmatched: Vec<Row>,
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let keys = known
+        .settle(|sight| unmatched.iter().map(|row| key(sight, merge, row)).collect())
+        .await?;
+    let places = group::places(keys);
+    let mut firsts = Vec::new();
+    for (row, place) in unmatched.iter().zip(&places) {
+        if *place == firsts.len() {
+            firsts.push(row.clone());
+        }
+    }
+    let mut slots = Vec::new();
+    for (slot, new) in &merge.new {
+        firsts = change(known, new, firsts).await?;
+        slots.push(*slot);
+    }
+    let created = unmatched.iter().zip(places);
+    let created = created.filter_map(|(row, place)| Some(filled(row, &slots, firsts.get(place)?)));
+    let created: Vec<_> = created.collect();
+    rewrite(
+        known,
+        &[(&merge.on_match, &matched), (&merge.on_create, &created)],
+    )
+    .await?;
+    Ok(matched.into_iter().chain(created).collect())
+}
+
+/// What tells what `merge` makes for `row` from what it makes for others.
+fn key(sight: &Sight<'_>, merge: &Merge, row: &Row) -> Result<Vec<Value>, Fault> {
+    let ends = merge.ends.iter().map(|end| Ok(row.get(*end).clone()));
+    let with = merge.with.iter().map(|value| {
+        let value = sight.eval(value, row)?;
+        if value == Value::Null {
+            Err(Fault::NoMatch)
+        } else {
+            Ok(value)
+        }
+    });
+    ends.chain(with).collect()
+}
+
+/// Writes what each of `all` writes for the rows beside it, all at once.
+async fn rewrite<G: Graph>(
+    known: &mut Known<'_, G>,
+    all: &[Written<'_>],
+) -> Result<(), Broken<G::Error>> {
+    for outcome in known.settle(|sight| outcomes(sight, all)).await? {
+        outcome.write(known.facts_mut());
+    }
+    Ok(())
 }
 
 /// A new vertex in `slot` of each of `rows`, of these labels and properties.
@@ -208,16 +268,16 @@ impl Outcome {
     }
 }
 
-/// What the vertices and edges that `all` writes something of are to be, for
-/// `rows`.
-fn outcomes(
-    sight: &Sight<'_>,
-    all: &[(Slot, Rewrite)],
-    rows: &[Row],
-) -> Result<Vec<Outcome>, Fault> {
+/// What the vertices and edges that `all` writes something of, each for the
+/// rows beside it, are to be.
+fn outcomes(sight: &Sight<'_>, all: &[Written<'_>]) -> Result<Vec<Outcome>, Fault> {
     let mut written: BTreeMap<Owner, Rewriting> = BTreeMap::new();
-    for row in rows {
-        for (slot, rewrite) in all {
+
+    for (items, rows) in all {
+        for (row, (slot, rewrite)) in rows
+            .iter()
+            .flat_map(|row| items.iter().map(move |item| (row, item)))
+        {
             if let Some(owner) = target(row.get(*slot), rewrite)? {
                 let rewriting = written.entry(owner).or_default();
                 rewriting.add(sight, rewrite, row)?;

@@ -5,12 +5,14 @@ use std::sync::atomic::AtomicUsize;
 
 use futures_util::FutureExt as _;
 use oleaph_data::Value as _;
-use oleaph_gql::{Answer, Changes, Edit, Named, Parsed, RecordOf, Refused, Unfit, Value};
+use oleaph_gql::{
+    Answer, Answered, Changes, Draft, Edit, Named, Parsed, RecordOf, Refused, Unfit, Value,
+};
 use oleaph_graph::{
     Applied, Ask as _, Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId, Incident, Vgp,
 };
 
-use super::{Failed, Held, PARTITIONS, named};
+use super::{Failed, Held, PARTITIONS};
 
 impl Clone for Held {
     fn clone(&self) -> Self {
@@ -30,28 +32,42 @@ impl Clone for Held {
 /// Where the new nodes are, by what they went by before.
 type Placed = BTreeMap<GlobalVertexId, GlobalVertexId>;
 
-/// Carries out the edit `text`, and says what it answers and what it
-/// changed. When it fails, the graph is as it was.
+/// Carries out the edits `texts` at once, and says what each answers and what
+/// they changed. When one fails, the graph is as it was.
 pub(super) fn edit(
     held: &mut Held,
-    text: &str,
+    texts: &[&str],
     parameters: &BTreeMap<String, Value>,
-) -> Result<(Answer, Changes), Failed> {
-    let parsed = Parsed::of(text)?;
-    let edit = match Edit::new(&parsed, &held.catalog, parameters) {
-        Err(Unfit::Refused(Refused::Unlearned(names))) => {
-            learn(held, &names);
-            Edit::new(&parsed, &held.catalog, parameters)
-        }
-        edit => edit,
-    };
-    let edit = edit?;
-    let mut edited = now(edit.run(held))?;
-    let changes = edited.changes();
+) -> Result<(Vec<Answer>, Changes), Failed> {
+    let mut edits = Vec::new();
+    for text in texts {
+        let parsed = Parsed::of(text)?;
+        let edit = match Edit::new(&parsed, &held.catalog, parameters) {
+            Err(Unfit::Refused(Refused::Unlearned(names))) => {
+                learn(held, &names);
+                Edit::new(&parsed, &held.catalog, parameters)
+            }
+            edit => edit,
+        };
+        edits.push(edit?);
+    }
+    let mut draft = Draft::of(&*held);
+    let mut changes = Changes::default();
+    let mut answers = Vec::new();
+    for edit in &edits {
+        let mut edited = now(edit.run(draft))?;
+        answers.push(match now(edited.answer(&held.catalog))? {
+            Answered::Named(answer) => answer,
+            Answered::Numbered(_) => return Err(Failed::Nameless),
+        });
+        changes = edited.changes();
+        draft = edited.into_draft();
+    }
     let (after, placed) = changed(held, &changes);
-    let answer = named(now(edited.answer(&held.catalog, &placed))?)?;
+    let answers = answers.into_iter().map(|answer| answer.placed(&placed));
+    let answers = answers.collect();
     *held = after;
-    Ok((answer, changes))
+    Ok((answers, changes))
 }
 
 fn learn(held: &mut Held, names: &[Named]) {
