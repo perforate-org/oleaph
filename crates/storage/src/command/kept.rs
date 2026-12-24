@@ -191,7 +191,7 @@ impl Procedures {
             self.keep(digest, body);
         }
         if let Some(ran) = call.once(reply) {
-            self.note(ran, at);
+            self.note(ran, (at, now));
         }
         Ok(published)
     }
@@ -394,8 +394,9 @@ impl Procedures {
         }
     }
 
-    /// Notes that a call which is to run once did, at `at`.
-    fn note(&mut self, ran: Once, at: Version) {
+    /// Notes that a call which is to run once did, applied at `at` on the
+    /// shard's clock `now`.
+    fn note(&mut self, ran: Once, at: (Version, Deadline)) {
         match ran {
             Once::Message(took) => self.received.took(took, at),
             Once::Answer(id) => self.forget(id),
@@ -510,7 +511,7 @@ impl Procedures {
     /// Whether a call may take the message of `delivery` at `now`: see
     /// [`Received::admit`].
     pub(crate) fn admit(
-        &mut self,
+        &self,
         delivery: Delivery,
         now: Deadline,
     ) -> Result<Option<(Version, Interpreted)>, Abort> {
@@ -533,7 +534,7 @@ impl Procedures {
     ) -> Vec<Published> {
         let (ran, published, sent) = left.into_parts();
         if let Some(ran) = ran {
-            self.note(ran, at);
+            self.note(ran, (at, now));
         }
         self.send((at, now), sent);
         published

@@ -14,14 +14,14 @@
 //!
 //! A message is carried by one member first, as its shards take it on
 //! proof, whoever brings it; the others hold back the same way. So is a
-//! handler whose keys lie on several shards: they take no answer for it but
-//! the one the shard agreed on.
+//! handler whose keys lie on several shards: they take no answer or message
+//! for it but the one its shard keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::{Letter, Turn};
+use oleaph_bft::{Due, Letter, Turn};
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::Replicated as _;
 use oleaph_http::Sender;
@@ -43,11 +43,11 @@ const RARELY: Duration = Duration::from_secs(15);
 /// Since when this node holds back each request it is not the first to
 /// send.
 #[derive(Debug, Default)]
-pub(super) struct Late(BTreeMap<(ShardId, OutcallId), Deadline>);
+pub(super) struct Late(BTreeMap<(ShardId, Due), Deadline>);
 
 impl Late {
     /// Whether to send the request `asked` at `now`, on this `turn`.
-    pub(super) fn sends(&mut self, asked: (ShardId, OutcallId), turn: Turn, now: Deadline) -> bool {
+    pub(super) fn sends(&mut self, asked: (ShardId, Due), turn: Turn, now: Deadline) -> bool {
         if turn == Turn::Now {
             return true;
         }
@@ -56,7 +56,7 @@ impl Late {
     }
 
     /// Forgets the requests that are none of `awaited`.
-    pub(super) fn clear_but(&mut self, awaited: &BTreeSet<(ShardId, OutcallId)>) {
+    pub(super) fn clear_but(&mut self, awaited: &BTreeSet<(ShardId, Due)>) {
         self.0.retain(|asked, _| awaited.contains(asked));
     }
 }
@@ -94,9 +94,9 @@ pub(super) async fn carry(client: &Client<Quic, Wall>, replica: &BftReplica, let
     tokio::time::sleep(AGAIN).await;
 }
 
-/// Runs `handler`, which an app of a shard of `namespace` has take an answer,
-/// across the shards its keys lie on with `client`. One that did not run is
-/// run again on a later look, while the shard owes it the answer.
+/// Runs `handler`, which an app of a shard of `namespace` has take an answer or
+/// a message, across the shards its keys lie on with `client`. One that did not run is
+/// run again on a later look, while the shard owes it that.
 pub(super) async fn run(client: &Client<Quic, Wall>, namespace: NamespaceId, handler: &Call) {
     let _learned = client.learn().await;
     let ran = Direct::new(client).run_call(namespace, handler).await;
@@ -124,7 +124,7 @@ fn plain(response: Response) -> Response {
 mod tests {
     use std::collections::BTreeSet;
 
-    use oleaph_bft::Turn;
+    use oleaph_bft::{Due, Turn};
     use oleaph_shard::ShardId;
     use oleaph_storage::{Deadline, OutcallId, Response, Version};
 
@@ -154,7 +154,12 @@ mod tests {
     fn a_member_not_among_the_first_holds_back_a_while() {
         let mut late = Late::default();
         let start = Deadline::new(10);
-        let asked = |shard| (ShardId::new(shard), OutcallId::new(Version::new(2), 0));
+        let asked = |shard| {
+            (
+                ShardId::new(shard),
+                Due::Answer(OutcallId::new(Version::new(2), 0)),
+            )
+        };
         assert!(late.sends(asked(1), Turn::Now, start), "among the first");
         assert!(!late.sends(asked(1), Turn::Later, start));
         let held = Deadline::new(10 + HOLDS);

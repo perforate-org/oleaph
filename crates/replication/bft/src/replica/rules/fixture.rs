@@ -29,7 +29,8 @@ use crate::view::Time;
 /// request to the web, and each has `note` take the answer, which writes
 /// its last argument. `hear` burns its first argument and replies `heard`,
 /// and `post` publishes as many messages as its argument says, each its
-/// number, on the channel `room`.
+/// number, on the channel `room`. Told `far`, `hear` sets a timer instead,
+/// whose handler may touch what starts with `said`.
 struct Shop;
 
 /// The bodies the interpreter was to make ready.
@@ -87,6 +88,12 @@ impl Interpret for Shop {
                     session.publish(Published::new("room", said));
                 }
                 return Interpreted::Replied(Vec::new());
+            }
+            // What it asks for is handled among the keys that start with `said`.
+            Some(b"hear") if text == "far" => {
+                let far = Outcall::to(Recipient::Later(Deadline::new(0)), b"note");
+                session.call_out(far.with_prefixes(vec![b"said".to_vec()]));
+                return Interpreted::Replied(b"heard far".to_vec());
             }
             Some(b"hear") => {
                 session.burn(text.parse().unwrap_or(0));
