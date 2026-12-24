@@ -58,6 +58,10 @@ pub const WINDOW: Duration = Duration::from_secs(90);
 /// behind still takes it.
 pub const LIFETIME: Duration = Duration::from_secs(60);
 
+/// How far the clocks of honest members differ, at most: the time of a
+/// height lies between two of theirs.
+pub const DRIFT: Duration = Duration::from_secs(2);
+
 /// How long past the last expiry in its slot a receipt is kept, so that
 /// a client that asks a little after its ingress expired still learns
 /// what became of it.
