@@ -518,6 +518,13 @@ impl Member {
         self.vouchers.committee().key(self.core.node()).is_some()
     }
 
+    /// Whether a command it was given waits for its next block
+    /// ([`Core::loaded`]).
+    #[must_use]
+    pub fn loaded(&self) -> bool {
+        self.core.loaded()
+    }
+
     /// Whether it awaits the state of its shard, as a ledger of
     /// [`Ledger::awaiting`] does: it asks the others for the last state
     /// they hold whole, and takes in nothing else until it has one.

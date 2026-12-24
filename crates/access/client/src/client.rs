@@ -1197,7 +1197,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         };
         // The writes ready at the same moment join it first.
         yielded().await;
-        let (flight, others) = self.batching.lead(&lead, oleaph_bft::SignedBatch::MAX - 1);
+        let (flight, others) = self.batching.lead(&lead, |others| {
+            let lengths = std::iter::once(mine.len()).chain(others);
+            oleaph_bft::SignedBatch::share(lengths).saturating_sub(1)
+        });
         let commands = std::iter::once(mine)
             .chain(others.iter().map(|other| other.command().to_vec()))
             .collect();

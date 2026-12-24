@@ -22,8 +22,9 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
+use self::desk::Desk;
 use self::foresight::Foresight;
-use self::intake::{Charge, Handed, Intake};
+use self::intake::{Charge, Handed, Intake, Waiter};
 use super::Track;
 use super::{Done, Member, Told};
 use crate::checkpoint::{Height, Succession};
@@ -117,7 +118,7 @@ struct Inner {
     member: Member,
     /// The commands given here, by their bytes, with whoever waits for
     /// each to run.
-    waiting: BTreeMap<Vec<u8>, Vec<oneshot::Sender<Settled>>>,
+    waiting: BTreeMap<Vec<u8>, Vec<Waiter>>,
     /// Whoever watches for an ingress given elsewhere to settle.
     watching: Vec<Watcher>,
     /// Where it learned the members of the committees it followed
@@ -175,7 +176,7 @@ impl Inner {
         let heights = done.settled().iter();
         for ran in heights.flat_map(|(_, ran)| ran) {
             for waiter in self.waiting.remove(ran.command()).unwrap_or_default() {
-                let _gone = waiter.send(ran.settled().clone());
+                waiter.tell(ran.settled());
             }
         }
         // A state taken from the others does not say what ran on the
@@ -270,6 +271,8 @@ pub struct Replica<H> {
     pace: Pace,
     /// The commands handed in that the member is yet to be given.
     intake: Intake,
+    /// The commands the node issues that wait to be signed.
+    desk: Desk,
     inner: Mutex<Inner>,
 }
 
@@ -294,6 +297,7 @@ impl<H: Host> Replica<H> {
             host,
             pace,
             intake,
+            desk: Desk::default(),
             inner: Mutex::new(inner),
         };
         {
@@ -836,14 +840,42 @@ impl<H: Host> Replica<H> {
         receiver.await.unwrap_or(Lookup::Pending)
     }
 
-    /// Signs `command` as an ingress of this node's caller, offers it as
+    /// Signs `command` as an ingress of this node's caller, together with
+    /// others that wait for the member's next block but one, offers it as
     /// [`Replica::offer`] does, and waits for what became of it.
     ///
     /// # Errors
     ///
     /// As [`Replica::offer`].
     pub async fn issue(&self, command: Vec<u8>) -> Result<Settled> {
-        self.offer(self.sign(command)).await
+        if command.len() > SignedBatch::ROOM {
+            return self.offer(self.sign(command)).await;
+        }
+        let (sender, receiver) = oneshot::channel();
+        match self.desk.put(self.draft(command), sender) {
+            Charge::First => self.draw(&mut self.inner.lock()),
+            // They are signed with the first.
+            Charge::After => {}
+        }
+        self.hear(receiver).await
+    }
+
+    /// Signs the commands on the desk and gives them to the member, once
+    /// none it was given waits for its next block: until then they would
+    /// wait there too, and others may come to go under the same
+    /// signature. If the member takes none, whoever waits for them hears
+    /// no more.
+    fn draw(&self, inner: &mut Inner) {
+        // One that takes no command will make no block to wait for.
+        let good = inner.check().is_ok();
+        if good && inner.member.loaded() {
+            return;
+        }
+        // The first that comes to the desk from here on draws again.
+        let signed = self.desk.sign(self.host.caller(), &inner.member.shard());
+        if good && !signed.is_empty() {
+            self.give(inner, signed);
+        }
     }
 
     /// Issues `command`, a decision on a transaction across shards, with
@@ -860,12 +892,16 @@ impl<H: Host> Replica<H> {
 
     /// `command` as an ingress of this node's caller.
     fn sign(&self, command: Vec<u8>) -> SignedIngress {
-        let expiry = self.host.now().after(LIFETIME);
-        let caller = self.host.caller();
-        let sender = Principal::of(&caller.verifying_key());
-        let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command);
+        let ingress = self.draft(command);
         let shard = self.inner.lock().member.shard();
-        SignedIngress::sign(caller, &shard, ingress)
+        SignedIngress::sign(self.host.caller(), &shard, ingress)
+    }
+
+    /// `command` as an ingress of this node's caller, yet to be signed.
+    fn draft(&self, command: Vec<u8>) -> Ingress {
+        let expiry = self.host.now().after(LIFETIME);
+        let sender = Principal::of(&self.host.caller().verifying_key());
+        Ingress::new(expiry, Nonce::fresh(), sender, command)
     }
 
     /// Checks, by the replica's clock, that whoever `call` names as its
@@ -933,7 +969,13 @@ impl<H: Host> Replica<H> {
     /// Submits `command`, an order as it encodes, and waits until a
     /// height ran it.
     async fn submit_bytes(&self, command: Vec<u8>) -> Result<Settled> {
-        let receiver = self.enqueue(command)?;
+        let (sender, receiver) = oneshot::channel();
+        self.enqueue(command, Waiter::One(sender))?;
+        self.hear(receiver).await
+    }
+
+    /// Waits for what `receiver` is told once a height ran its command.
+    async fn hear(&self, receiver: oneshot::Receiver<Settled>) -> Result<Settled> {
         receiver.await.map_err(|_closed| {
             self.inner.lock().check().err().unwrap_or_else(|| {
                 Error::Failed(
@@ -944,21 +986,21 @@ impl<H: Host> Replica<H> {
         })
     }
 
-    /// Waits for `command` and gives it to the member, with those that
-    /// others give meanwhile: a step takes long, as it signs a block and
-    /// writes it down, and is the same work for one command as for many.
-    fn enqueue(&self, command: Vec<u8>) -> Result<oneshot::Receiver<Settled>> {
+    /// Gives `command`, which `waiter` waits for, to the member, with
+    /// those that others give meanwhile: a step takes long, as it signs a
+    /// block and writes it down, and is the same work for one command as
+    /// for many.
+    fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
         let given = Given::new(command.clone());
         let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
         let foresight = self.intake.foresight();
         let _good = foresight.order(&command, self.host.now());
-        let (sender, receiver) = oneshot::channel();
-        match self.intake.put(Handed::new(command, given, sender)) {
+        match self.intake.put(Handed::new(command, given, waiter)) {
             Charge::First => self.take_in(&mut self.inner.lock()),
             // Who put the first is yet to take them all in.
             Charge::After => {}
         }
-        Ok(receiver)
+        Ok(())
     }
 
     /// Gives the member every command handed in by now. Whoever waits for
@@ -968,17 +1010,30 @@ impl<H: Host> Replica<H> {
         if inner.check().is_err() {
             return;
         }
+        self.give(inner, handed);
+        self.draw(inner);
+    }
+
+    /// Gives the member the commands `handed` in.
+    fn give(&self, inner: &mut Inner, handed: Vec<Handed>) {
         let mut commands = Vec::with_capacity(handed.len());
         for each in handed {
-            let (command, given, sender) = each.into_parts();
-            inner.waiting.entry(command).or_default().push(sender);
+            let (command, given, waiter) = each.into_parts();
+            inner.waiting.entry(command).or_default().push(waiter);
             commands.push(given);
         }
-        self.handle(inner, Told::Given(commands));
+        self.step(inner, Told::Given(commands));
+    }
+
+    /// Tells the member of `told`, does what it is to, and gives it what
+    /// waits on the desk, if its next block has none to carry.
+    fn handle(&self, inner: &mut Inner, told: Told) {
+        self.step(inner, told);
+        self.draw(inner);
     }
 
     /// Tells the member of `told`, and does what it is to.
-    fn handle(&self, inner: &mut Inner, told: Told) {
+    fn step(&self, inner: &mut Inner, told: Told) {
         if inner.health == Health::Stopped {
             return;
         }
@@ -1212,6 +1267,7 @@ fn misrouted(shard: Shard) -> Error {
     }
 }
 
+mod desk;
 mod foresight;
 mod intake;
 #[cfg(test)]

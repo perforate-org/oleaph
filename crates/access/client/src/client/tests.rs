@@ -1236,6 +1236,14 @@ fn writes_that_come_together_are_signed_together() {
     let all = ready(futures_util::future::join_all(many)).unwrap();
     assert!(all.iter().all(Option::is_some), "all applied: {all:?}");
     assert_eq!(all.last(), Some(&applied(11)), "the second of two");
+    // Those that do not fit in a batch together go in more.
+    let long = || {
+        let value = vec![0; oleaph_bft::SignedBatch::ROOM];
+        Call::Propose(Command::Kv(WriteBatch::new().put("k", value)))
+    };
+    let longs = (0..3).map(|_| client.call(ledger().id(), long()));
+    let each = ready(futures_util::future::join_all(longs)).unwrap();
+    assert_eq!(each, [applied(10), applied(10), applied(10)], "each alone");
     // One alone goes as a command.
     let alone = ready(client.call(ledger().id(), write())).flatten();
     assert_eq!(alone, applied(10), "applied");
