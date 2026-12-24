@@ -13,6 +13,7 @@
 //! keep every app.
 
 pub(crate) mod charge;
+pub(crate) mod leaving;
 pub(crate) mod modules;
 mod received;
 pub(crate) mod usage;
@@ -27,6 +28,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::charge::Charge;
+use self::leaving::Leaving;
 use self::received::Received;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
@@ -35,8 +37,8 @@ use crate::command::call::{Call, Kept};
 use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
-use crate::command::outcall::message::{Delivery, Took};
-use crate::command::outcall::{Outcall, OutcallId, Sent};
+use crate::command::outcall::message::Delivery;
+use crate::command::outcall::{OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::outcome::{Abort, Interpreted};
@@ -179,7 +181,10 @@ impl Procedures {
         }
         let (outcalls, published) = asked.into_parts();
         if let Some(app) = by_app {
-            self.send((at, now), (app, &call.home()), outcalls);
+            let home = call.home();
+            let sent = outcalls.into_iter();
+            let sent = sent.map(|outcall| (home.clone(), Sent::new(app.clone(), outcall)));
+            self.send((at, now), sent);
         }
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
@@ -373,20 +378,18 @@ impl Procedures {
         }
     }
 
-    /// Keeps `outcalls`, which a call of `app` whose first key is `home`
-    /// applied at `at` on the shard's clock `now` asked for, until they
-    /// are answered, each message stamped for its delivery.
+    /// Keeps what was `sent`, the outcalls that a call applied at `at` on
+    /// the shard's clock `now` asked for, until they are answered, each
+    /// message stamped for its delivery with the key beside it: one the
+    /// shard holds.
     fn send(
         &mut self,
         (at, now): (Version, Deadline),
-        (app, home): (&AppName, &[u8]),
-        outcalls: Vec<Outcall>,
+        sent: impl IntoIterator<Item = (Vec<u8>, Sent)>,
     ) {
-        for (index, outcall) in (0_u32..).zip(outcalls) {
-            let stamped = outcall.stamped(home, (at, index), now);
-            let _new = self
-                .outbox
-                .insert(OutcallId::new(at, index), Sent::new(app.clone(), stamped));
+        for (index, (home, outcall)) in (0_u32..).zip(sent) {
+            let stamped = outcall.stamped(&home, (at, index), now);
+            let _new = self.outbox.insert(OutcallId::new(at, index), stamped);
         }
     }
 
@@ -498,10 +501,20 @@ impl Procedures {
         self.received.recall(delivery)
     }
 
-    /// Notes that a call across shards, committed at `at`, took a message,
-    /// as `took` says.
-    pub(crate) fn take(&mut self, took: Took, at: Version) {
-        self.received.took(took, at);
+    /// Keeps what a call across shards that committed at `at`, on the
+    /// shard's clock `now`, leaves here, as [`Procedures::ran`] does for one
+    /// on this shard alone. Returns the messages it publishes.
+    pub(crate) fn leave(
+        &mut self,
+        left: Leaving,
+        (at, now): (Version, Deadline),
+    ) -> Vec<Published> {
+        let (took, published, sent) = left.into_parts();
+        if let Some(took) = took {
+            self.received.took(took, at);
+        }
+        self.send((at, now), sent);
+        published
     }
 
     /// The body of `digest`, if a call that ran here carried it or this

@@ -358,8 +358,13 @@ pub(crate) fn start(encoded: &[u8]) -> Result<&[u8], DecodeError> {
     own.bytes()
 }
 
+/// `error`, as that of reading a state that does not decode.
+pub(super) fn undecodable(error: DecodeError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
 /// The directory of a replica's states.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct States {
     dir: PathBuf,
 }
@@ -949,6 +954,15 @@ impl Depot {
     /// The chunk of the name `hash`, if a state it keeps holds it.
     pub(crate) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
         self.states.held(hash).ok().flatten()
+    }
+
+    /// The state kept at `height`, if that is the last it holds whole, to
+    /// read while the member goes on: its manifest, where its chunks are,
+    /// and its keys.
+    pub(crate) fn whole(&self, height: Height) -> Option<(Manifest, States, Larder)> {
+        let manifest = self.manifest(height)?;
+        let (_, larder) = self.written.as_ref()?;
+        Some((manifest, self.states.clone(), larder.clone()))
     }
 
     /// Keeps `snapshot` as the last state it holds whole, and returns it

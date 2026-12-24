@@ -21,11 +21,29 @@ DISCORD_TOKEN_FILE=~/.config/lenticel/discord-token node trial.mjs
 | `COUNT` | messages sent | `30` |
 | `PACE` | milliseconds between two messages (Discord takes 30 a minute from a channel's webhooks) | `2100` |
 | `LIFE` | how long a worker runs the bot before the next blow, in milliseconds | `4000-10000` |
-| `MODE` | `kill` (worker and node), `stop` (SIGTERM to the worker) or `pause` (SIGSTOP until replaced) | `kill` |
-| `PORT` | the nodes listen on the three ports after it | `7100` |
+| `MODE` | `kill` (worker and node), `stop` (SIGTERM to the worker), `pause` (SIGSTOP until replaced), or, on separate machines, `cut` (from the network) or `crash` (reset of the machine) | `kill` |
+| `CUT` | what `cut` keeps the machine from: `cluster` (the other machines), `discord` or `all` | `cluster` |
+| `HOLD` | how long `cut` lasts, in milliseconds | `12000` |
+| `PORT` | the nodes listen on the three ports after it, or on it on separate machines | `7100` |
+| `HOSTS` | the addresses of three machines, separated by commas | none: all on this machine |
+| `SSH_KEY` | the key for them | what `ssh` picks |
 
 `DISCORD_API` and `DISCORD_GATEWAY` point it at a simulated Discord. The logs and the data stay in a
 temporary directory, whose path is printed.
+
+## On separate machines
+
+With `HOSTS`, each node and its worker run on a Linux machine of their own (Ubuntu 24.04, x86-64),
+reached as root over SSH from the one that runs `trial.mjs`. `machines.sh` puts Node.js, the bot and
+a Linux build of `oleaph` there. Use machines that serve nothing else: the trial kills every
+`oleaph` it finds, `cut` drops their traffic other than SSH, and `crash` resets them through
+`/proc/sysrq-trigger`. The token is kept in their memory only and removed at the end.
+
+```sh
+export HOSTS=192.0.2.1,192.0.2.2,192.0.2.3
+OLEAPH=/path/to/oleaph ./machines.sh
+MODE=crash LIFE=8000-15000 node trial.mjs
+```
 
 ## Results
 
@@ -47,8 +65,30 @@ machine that ran the bot for 12 s. The worker there goes on running, which a kil
 | --- | --- | --- | --- | --- |
 | the other nodes | 210 of 210 | all right | 9 | 5.9 s (4.6–6.5) |
 | the other nodes and Discord | 140 of 140 | all right | 6 | 5.9 s (5.4–6.5) |
-| Discord | 60 of 60 | all right | 3 | none |
+| Discord | 60 of 60 | all right | 3 | none yet, see below |
 
-In 8 of the 15 cuts from the other nodes the machine also led the shard. A worker that only loses
-Discord keeps the lease, so no other takes over, and the messages wait until it is back. Nodes on
-separate machines are not covered.
+In 8 of the 15 cuts from the other nodes the machine also led the shard.
+
+Since then a worker offers its lease when its machine no longer reaches Discord, and only a worker whose
+machine does takes it. With cuts of 20 s from Discord only:
+
+| Cut off from Discord | Handled once | Bot's own counts | Cuts | Takeover, range |
+| --- | --- | --- | --- | --- |
+| the machine that ran the bot | 80 of 80 | all right | 3 | 11.6–12.0 s |
+| all three machines | 80 of 80 | all right | 3 | none, the bot stayed |
+
+Then on separate machines at the real Discord, still on that day: three virtual machines of Hetzner
+(CPX22, one data center, 0.6–1.4 ms between them), release build, one run each.
+
+| Blow | Handled once | Bot's own counts | Strikes | Takeover, median (range) |
+| --- | --- | --- | --- | --- |
+| `kill` | 40 of 40 | all right | 11 | 6.2 s (5.7–8.1) |
+| `stop` | 30 of 30 | all right | 9 | 1.6 s (1.1–2.4) |
+| `pause` | 30 of 30 | all right | 5 | 6.9 s (5.9–7.4) |
+| `crash` | 80 of 80 | all right | 8 | 6.8 s (4.8–7.4) |
+| `cut` from the other machines | 50 of 50 | all right | 6 | 6.5 s (5.8–7.2) |
+| `cut` from all | 50 of 50 | all right | 6 | 6.0 s (4.6–6.9) |
+| `cut` from Discord, for 20 s | 60 of 60 | all right | 6 | 13.6 s (9.2–14.0) |
+
+In 21 of the 51 strikes the machine also led the shard. Not covered: machines far from each other, and
+a loss of power, which can take what the disk has not kept.

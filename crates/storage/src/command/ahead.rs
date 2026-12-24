@@ -26,8 +26,9 @@
 //! A call that delivers a message, as one that a request signed by its
 //! caller makes, runs once however often it is sent. The shard of its
 //! first key takes part whatever the call does there: its part notes the
-//! message and the reply as it commits ([`Took`]), and it prepares none
-//! that takes a message it took before.
+//! message and the reply as it commits, and it prepares none that takes a
+//! message it took before. So it is with what else a call leaves besides its
+//! writes ([`Leaving`]): each shard finds what of it is its own to keep.
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
@@ -38,7 +39,7 @@ use oleaph_graph::{
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
-use crate::command::outcall::message::Took;
+use crate::command::kept::leaving::Leaving;
 use crate::command::script::Holding;
 use crate::command::script::graphing::Graphing;
 use crate::command::script::scout::{Missing, Scout, Settling, put_len};
@@ -296,34 +297,30 @@ impl Claim {
     }
 
     /// The parts of the transaction the call makes when it wrote `writes`,
-    /// did `drawn` in the graph and took the message of `took`, one for each
-    /// shard, or `None` when it read or wrote what none of them holds, or
-    /// none holds its first key, to take the message.
+    /// did `drawn` in the graph and leaves `left`, one for each shard, or
+    /// `None` when it read or wrote what none of them holds, or none is there
+    /// to keep some of what it leaves.
     fn parts(
         &self,
         (writes, drawn): (&WriteBatch, &EdgeIntents),
-        took: Option<&Took>,
+        left: &Leaving,
     ) -> Result<Option<Vec<Part>>> {
         let Some(app) = self.call.app_name() else {
             return Ok(None);
         };
         let all = self.keys();
         let reaches = drawn.reached().all(|vgp| holds_partition(&all, vgp));
-        let takes = took.is_none_or(|took| all.contains(took.home()));
-        if !self.read.lies_in(&all) || !writes.fits(&all) || !reaches || !takes {
+        if !self.read.lies_in(&all) || !writes.fits(&all) || !reaches || !left.fits(&all) {
             return Ok(None);
         }
         let claim = self.claimed()?;
         let part = |(keys, at): &(Spans, Version)| {
             let reads = self.read.within(keys).reads();
             let transaction = Transaction::new(*at, reads, writes.within(keys));
-            let part = Part::new(self.namespace, transaction)
+            Part::new(self.namespace, transaction)
                 .changing(drawn.share(|vgp| holds_partition(keys, vgp)))
-                .claimed(app.clone(), self.digest, claim);
-            match took {
-                Some(took) if keys.contains(took.home()) => part.taking(took.clone()),
-                _ => part,
-            }
+                .claimed(app.clone(), self.digest, claim)
+                .leaving(left.within(keys))
         };
         Ok(Some(self.shards.iter().map(part).collect()))
     }
@@ -467,25 +464,21 @@ impl Ahead {
         if let Some(abort) = stopped {
             return Founded::refused(burned, abort);
         }
-        if !asked.is_empty() {
-            return Founded::refused(burned, Abort::Unanswerable);
-        }
-        let took = self.claim.call.taking(&reply);
-        let part = self.prepared((&writes, &drawn), took.as_ref());
+        let left = Leaving::of(&self.claim.call, &reply, asked);
+        let part = self.prepared((&writes, &drawn), &left);
         let part = part.ok_or(unfounded);
         Founded { burned, part }
     }
 
     /// The part of the shard it is for when the call wrote `writes`, did
-    /// `drawn` in the graph and took the message of `took`, and what the
-    /// claim says of the shard's keys, unless the claim does not hold
+    /// `drawn` in the graph and leaves `left`, and what the claim says of the shard's keys, unless the claim does not hold
     /// together.
     fn prepared(
         self,
         did: (&WriteBatch, &EdgeIntents),
-        took: Option<&Took>,
+        left: &Leaving,
     ) -> Option<(Prepare, Scout)> {
-        let parts = self.claim.parts(did, took).ok()??;
+        let parts = self.claim.parts(did, left).ok()??;
         let digests = parts.iter().map(Part::digest);
         let outline = Outline::of(digests.collect::<Result<Vec<_>>>().ok()?)?;
         let read = self.claim.read.within(self.keys()?);
@@ -550,6 +543,7 @@ mod tests {
 
     use super::*;
     use crate::command::outcall::message::{Delivery, MessageId};
+    use crate::command::script::asked::Asked;
     use crate::span::{End, Span};
 
     /// What the call names at once and lacks, it is told of at once, each
@@ -616,9 +610,9 @@ mod tests {
                 scout,
                 vec![(Spans::from(held.clone()), Version::ZERO)],
             );
-            let took = made.taking(&Interpreted::Replied(Vec::new()));
+            let left = Leaving::of(made, &Interpreted::Replied(Vec::new()), Asked::default());
             let parts = claim.unwrap();
-            let parts = parts.parts((&writes, &links.collect()), took.as_ref());
+            let parts = parts.parts((&writes, &links.collect()), &left);
             parts.unwrap().map(|parts| parts.len())
         };
         let parts = |read, written, linked| parts_of(&call, (read, written, linked));

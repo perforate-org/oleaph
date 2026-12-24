@@ -264,7 +264,7 @@ impl Primary {
 
 #[cfg(test)]
 mod tests {
-    use super::{DRIFT, Deadline, MOST_AHEAD};
+    use super::Deadline;
 
     #[test]
     fn a_leader_follows_another_shard_as_far_as_clocks_may_differ() {
@@ -273,8 +273,8 @@ mod tests {
             (0, 50),
             (50, 50),
             (51, 51),
-            (50 + MOST_AHEAD, 50 + MOST_AHEAD),
-            (51 + MOST_AHEAD, 50 + MOST_AHEAD),
+            (50 + 10_000_000, 50 + 10_000_000),
+            (51 + 10_000_000, 50 + 10_000_000),
         ] {
             assert_eq!(
                 clock.following(Deadline::from_micros(seen)).micros(),
@@ -298,10 +298,10 @@ mod tests {
     fn a_shard_believes_a_clock_a_minute_from_its_own() {
         let clock = Deadline::from_micros(100_000_000);
         for (told, near) in [
-            (100_000_000 - DRIFT, true),
-            (100_000_000 + DRIFT, true),
-            (100_000_000 - DRIFT - 1, false),
-            (100_000_000 + DRIFT + 1, false),
+            (100_000_000 - 60_000_000, true),
+            (100_000_000 + 60_000_000, true),
+            (100_000_000 - 60_000_000 - 1, false),
+            (100_000_000 + 60_000_000 + 1, false),
         ] {
             assert_eq!(Deadline::from_micros(told).is_near(clock), near, "{told}");
         }

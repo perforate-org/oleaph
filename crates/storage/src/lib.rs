@@ -65,13 +65,14 @@ pub use command::install::{
     Install, Limits, Measure, Searchable, Sizes, Writers, is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
+pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
     Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::usage::Spent;
 pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
 pub use command::outcall::inbound::Incoming;
-pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId, Took};
+pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
     Fetched, Header, Method, Outcall, OutcallId, Outcalled, Recipient, Replied, Request, Response,

@@ -1,0 +1,188 @@
+//! Playing a shard's heights again, against its committee's word.
+
+use std::io;
+
+use oleaph_storage::Version;
+
+use super::{Lineage, Passed};
+use crate::attest::Certificate;
+use crate::checkpoint::{ChunkHash, Height, Milestone};
+use crate::dag::Inventory;
+use crate::rejection::{Fault, Rejection};
+use crate::replica::Ledger;
+use crate::view::{Epoch, Time};
+
+/// Why a record does not give the state it should.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unfounded {
+    /// A height does not follow the one played last.
+    #[error("height {height} does not follow {after}")]
+    Astray {
+        /// The height.
+        height: u64,
+        /// The one played last.
+        after: u64,
+    },
+    /// Nothing shows who decided an epoch.
+    #[error("nothing shows who decided {0}")]
+    Unknown(Epoch),
+    /// A certificate is of another height than the one played last.
+    #[error("the certificate is of height {certified}, not {height}")]
+    Elsewhere {
+        /// The certificate's height.
+        certified: u64,
+        /// The one played last.
+        height: u64,
+    },
+    /// A certificate is not the committee's.
+    #[error(transparent)]
+    Forged(#[from] Rejection),
+    /// The committee signed another state at the height.
+    #[error("the committee signed another state at height {0}")]
+    Other(u64),
+    /// The record ends before the moment asked for, or nothing in it shows
+    /// that no height up to the moment is missing.
+    #[error("the record shows nothing past {0} ns")]
+    Short(u64),
+    /// So much was written since the last certificate that the state no
+    /// longer holds all of it: a change in between might not show.
+    #[error("no certificate is close enough before height {0}")]
+    Loose(u64),
+    /// The ledger that plays it failed, whatever the record holds.
+    #[error(transparent)]
+    Failed(#[from] Fault),
+}
+
+/// A ledger played again from a record of the heights it applied.
+#[derive(Debug, Clone)]
+pub struct Replay {
+    ledger: Ledger,
+    lineage: Lineage,
+    /// The version of the state a certificate last showed, or that it
+    /// started from.
+    shown: Version,
+    /// The state it moved on to, until a certificate shows that the shard
+    /// kept it: the state's name does not hold all that the state does.
+    started: Option<Milestone>,
+    /// The epoch of the last height it applied, if it applied one.
+    epoch: Option<Epoch>,
+}
+
+impl Replay {
+    /// Plays from `ledger`, which the shard's charter founds, whose epochs
+    /// are decided as `lineage` says.
+    #[must_use]
+    pub const fn new(ledger: Ledger, lineage: Lineage) -> Self {
+        Self {
+            shown: ledger.kv().version(),
+            started: None,
+            epoch: None,
+            ledger,
+            lineage,
+        }
+    }
+
+    /// Moves on to the state the shard kept at `height`, made of what
+    /// `inventory` names, each part of which `part` gives. Nothing shows yet
+    /// that it did: the next certificate does.
+    ///
+    /// # Errors
+    ///
+    /// When the state is no further than its own, does not decode, or is
+    /// not the one `inventory` names, or `part` fails.
+    pub fn leap(
+        &mut self,
+        height: Height,
+        inventory: &Inventory,
+        part: impl FnMut(&ChunkHash) -> io::Result<Vec<u8>>,
+    ) -> io::Result<()> {
+        let state = inventory.state(height);
+        drop(self.ledger.leap(state, &inventory.haul(part)?)?);
+        self.shown = self.ledger.kv().version();
+        self.started = Some(state);
+        self.epoch = None;
+        Ok(())
+    }
+
+    /// Applies `passed`, the height after the last one it applied.
+    ///
+    /// # Errors
+    ///
+    /// When it is another height, or nothing shows who decided its epoch.
+    /// The ledger is then as it was. Or when the ledger fails, which is then
+    /// of no use.
+    pub fn pass(&mut self, passed: &Passed) -> Result<(), Unfounded> {
+        let after = self.ledger.height();
+        if after.next() != Some(passed.height) {
+            return Err(Unfounded::Astray {
+                height: passed.height.get(),
+                after: after.get(),
+            });
+        }
+        let vouchers = self.lineage.of(passed.epoch)?;
+        let commands = passed.commands.iter().map(Vec::as_slice);
+        self.ledger
+            .repass(passed.time, commands, passed.kept, vouchers)?;
+        self.epoch = Some(passed.epoch);
+        Ok(())
+    }
+
+    /// Checks that the committee signed the state it reached, as
+    /// `certificate` says, and so that every height it applied was the
+    /// shard's. One of the state it moved on to is too early: it names the
+    /// one kept before.
+    ///
+    /// # Errors
+    ///
+    /// Why the certificate does not show it.
+    pub fn show(&mut self, certificate: &Certificate) -> Result<(), Unfounded> {
+        let height = self.ledger.height();
+        let certified = certificate.applied();
+        if certified.height() != height {
+            return Err(Unfounded::Elsewhere {
+                certified: certified.height().get(),
+                height: height.get(),
+            });
+        }
+        let epoch = self.epoch.ok_or_else(|| Unfounded::Loose(height.get()))?;
+        self.lineage.vouched(epoch, certificate)?;
+        self.ledger.name()?;
+        if self.ledger.attested() != certified.root() {
+            return Err(Unfounded::Other(height.get()));
+        }
+        // The state's name holds every version the state keeps, and those
+        // before it no longer; and the one state the shard kept last.
+        let kv = self.ledger.kv();
+        let whole = kv.retention().readable(kv.version(), self.shown).is_ok();
+        let kept = self.ledger.kept();
+        if !whole || self.started.is_some_and(|started| started != kept) {
+            return Err(Unfounded::Loose(height.get()));
+        }
+        self.shown = kv.version();
+        self.started = None;
+        Ok(())
+    }
+
+    /// Whether it applied a height since it started, or moved on to a state.
+    pub(super) const fn has_passed(&self) -> bool {
+        self.epoch.is_some()
+    }
+
+    /// The height it reached.
+    #[must_use]
+    pub const fn height(&self) -> Height {
+        self.ledger.height()
+    }
+
+    /// The time of that height.
+    pub(super) const fn now(&self) -> Time {
+        self.ledger.now()
+    }
+
+    /// The ledger, as far as it played.
+    #[must_use]
+    pub const fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+}

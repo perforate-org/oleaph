@@ -227,7 +227,7 @@ impl Delivery {
 /// first key of the call, whose shard remembers it, and what the call
 /// replied.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Took {
+pub(crate) struct Took {
     delivery: Delivery,
     home: Vec<u8>,
     reply: Interpreted,
@@ -247,12 +247,6 @@ impl Took {
     /// How the message was delivered.
     pub(crate) const fn delivery(&self) -> Delivery {
         self.delivery
-    }
-
-    /// The first key of the call.
-    #[must_use]
-    pub fn home(&self) -> &[u8] {
-        &self.home
     }
 
     /// The first key of the call, and what it replied.

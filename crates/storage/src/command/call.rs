@@ -335,8 +335,7 @@ impl Call {
 
     /// That it took the message it delivers, if it delivers one, and
     /// replied `reply`.
-    #[must_use]
-    pub fn taking(&self, reply: &Interpreted) -> Option<Took> {
+    pub(crate) fn taking(&self, reply: &Interpreted) -> Option<Took> {
         let delivery = self.delivery()?;
         Some(Took::new(delivery, self.home(), reply.clone()))
     }

@@ -313,7 +313,7 @@ impl Outcall {
     /// It stamped, if it is a message, as the call whose first key is
     /// `home` applies at `at` on the shard's clock `now`, as its `index`th
     /// outcall: see [`Message`].
-    pub(crate) fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
+    fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
         match self.to {
             Recipient::App(message) => Self {
                 to: Recipient::App(message.stamped(home, at, now)),
@@ -764,6 +764,14 @@ impl Sent {
     /// `outcall`, which `app` asked for.
     pub(crate) const fn new(app: AppName, outcall: Outcall) -> Self {
         Self { app, outcall }
+    }
+
+    /// It stamped as [`Outcall::stamped`] does.
+    pub(crate) fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
+        Self {
+            outcall: self.outcall.stamped(home, at, now),
+            ..self
+        }
     }
 
     /// The request.

@@ -270,8 +270,8 @@ impl Locks {
     pub(super) fn takes(&self, id: MessageId) -> Option<Abort> {
         let mut prepared = self.prepared.values();
         let takes = |held: &&Held| {
-            let took = held.prepare.part().took();
-            took.is_some_and(|took| took.delivery().id() == id)
+            let delivery = held.prepare.part().delivers();
+            delivery.is_some_and(|delivery| delivery.id() == id)
         };
         prepared.find(takes).map(Held::in_the_way)
     }

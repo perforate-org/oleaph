@@ -19,8 +19,8 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::{FieldedShard, ShardId, ShardState, Split};
-use oleaph_storage::Span;
+use oleaph_shard::{FieldedShard, Shard, ShardId, ShardState, Split};
+use oleaph_storage::{Command, Decide, Decision, Prepare, Span, Version};
 
 use super::certified::{Certified, Keys, Unproved};
 use super::pieces::Piece;
@@ -30,7 +30,7 @@ use super::terms::{Granted, Peers, Terms};
 use crate::checkpoint::Framed;
 use crate::committee::Vouchers;
 use crate::order::Order;
-use crate::rejection::{Rejection, Undone};
+use crate::rejection::{Fault, Rejection, Undone};
 use crate::wire::{put_count, read_count};
 
 /// Keys of a shard and their values, in key order.
@@ -405,6 +405,51 @@ impl Parted {
         Self { apps, ..self }
     }
 
+    /// What another shard starts from when it goes on from `state`, that of a
+    /// shard as it was at a moment, with `apps` what it kept for its apps, on
+    /// terms of its own.
+    ///
+    /// The other shards of a transaction prepared here may never tell the
+    /// new one what came of it: it is aborted. So is each import into the
+    /// shard, which only staged keys. `None` when the shard held only some
+    /// keys of its namespace: the rest would be gone without a word.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read or kept.
+    pub(super) fn again(state: &FieldedShard, apps: &Apps) -> Result<Option<Self>, Fault> {
+        if !state.shard().is_whole() {
+            return Ok(None);
+        }
+        let mut state = state.clone();
+        let abort = |held: &Prepare| {
+            let (id, primary) = (held.id(), held.primary().clone());
+            Decide::new(id, primary, held.deadline(), Decision::Abort)
+        };
+        let aborts: Vec<Decide> = state.kv().pending().map(abort).collect();
+        for aborted in aborts {
+            let next = state.kv().version().get().saturating_add(1);
+            let now = state.kv().now();
+            let _applied =
+                state.apply_noting(Version::new(next), now, Command::Decide(aborted), |_| {})?;
+        }
+        Ok(Some(
+            Self::new(state, Terms::first()).with(apps.split_off()),
+        ))
+    }
+
+    /// The same, for the shard `shard`, which holds every key of its
+    /// namespace, on `terms`: `None` unless this one does too.
+    #[must_use]
+    pub fn renamed(self, shard: Shard, terms: Terms) -> Option<Self> {
+        let state = self.state.renamed(shard)?;
+        Some(Self {
+            state,
+            terms,
+            ..self
+        })
+    }
+
     /// The new shard's id.
     #[must_use]
     pub const fn shard(&self) -> ShardId {
@@ -465,8 +510,8 @@ mod tests {
 
     use oleaph_shard::{Epoch, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{
-        Command, Deadline, Draft, End, KvState, NamespaceId, Prepare, Primary, Span, TxnId,
-        Version, WriteBatch,
+        Command, Deadline, Draft, End, KvState, NamespaceId, Prepare, Primary, Span, Sure as _,
+        TxnId, Version, WriteBatch,
     };
 
     use super::{Directory, Listed, Listing, Unlisted};
@@ -1005,5 +1050,46 @@ mod tests {
             panic!("a list order")
         };
         assert_eq!(Listed::decode(&bytes), Ok(one));
+    }
+
+    #[test]
+    fn a_shard_starts_again_from_one_that_held_every_key() {
+        let mut kv = KvState::default();
+        let wrote = WriteBatch::new().put("a", "kept");
+        let _wrote = kv.apply(Version::new(1), Command::Kv(wrote)).sure();
+        let mut draft = Draft::new(kv.version());
+        draft.put("z", "undecided");
+        let prepare = Prepare::alone(
+            TxnId::new(1),
+            Primary::new(NamespaceId::DEFAULT, "z"),
+            Deadline::new(0),
+            draft.into_part(NamespaceId::DEFAULT),
+        );
+        let _held = kv
+            .apply(Version::new(2), Command::Prepare(prepare.unwrap()))
+            .sure();
+        let before = Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
+        let ledger = Ledger::new(ShardState::new(before.clone(), kv.clone())).on(believing());
+
+        let parted = ledger.again().unwrap().unwrap();
+        let mut bytes = Vec::new();
+        parted.encode(&mut bytes).unwrap();
+        assert_eq!(Parted::decode(&bytes).as_ref(), Ok(&parted), "reads back");
+        let after = Shard::whole(NamespaceId::new(3), ShardId::new(8));
+        let proving = Terms::first().with(Setting::Prove);
+        let renamed = parted.renamed(after.clone(), proving.clone()).unwrap();
+        assert_eq!(renamed.shard(), ShardId::new(8));
+        let born = Ledger::born(renamed.clone()).unwrap();
+        assert_eq!((born.shard(), born.terms()), (&after, &proving));
+        assert_eq!(born.kv().get(b"a").unwrap().as_deref(), Some(&b"kept"[..]));
+        assert_eq!(born.kv().get(b"z").unwrap(), None, "never committed");
+        assert_eq!(born.kv().pending().count(), 0, "nor held");
+        assert_eq!(ledger.kv().pending().count(), 1, "the old one goes on");
+
+        let split = Split::new("m", ShardId::new(9), before.epoch());
+        let left = before.split(&split).unwrap().left().clone();
+        assert_eq!(renamed.renamed(left.clone(), Terms::first()), None);
+        let part = Ledger::new(ShardState::new(left, kv));
+        assert_eq!(part.again().unwrap(), None, "only some of the keys");
     }
 }
