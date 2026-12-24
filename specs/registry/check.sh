@@ -13,16 +13,21 @@ if runs mutants; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a chartered shard, a changed committee, a
-  # mix, a feed, a region's word, a node's address, a split, and followers
+  # mix, a feed, a region's word, a node's address, a pledge, a split, and followers
   # of each version.
   step "scenarios of n4f1"
   quint test "${backend[@]}" --main n4f1 "$spec"
 
   mutants=(
-    "a change without today's committee|s/and meets\(r.requirements, c.members\)\n        and quorumOf\(r.committees.get\(c.shard\), signers\)/and meets(r.requirements, c.members)/"
+    "a change without today's committee|s/and arrivals\(r, c.shard, c.members\).forall\(n => r.pledge.get\(n\) > 0\)\n        and quorumOf\(r.committees.get\(c.shard\), signers\)/and arrivals(r, c.shard, c.members).forall(n => r.pledge.get(n) > 0)/"
     "an id handed out twice|s/Shards.contains\(c.shard\) and not\(r.committees.keys\(\).contains\(c.shard\)\)/Shards.contains(c.shard)/"
     "a name handed out twice|s/\n        and not\(r.names.contains\(c.name\)\)//"
-    "a charter without s0|s/and quorumOf\(r.committees.get\(0\), signers\) and quorumOf\(c.members, signers\)/and quorumOf(c.members, signers)/"
+    "a charter without s0|s/and quorumOf\(r.committees.get\(0\), signers\) and c.members.subseteq\(signers\)/and c.members.subseteq(signers)/"
+    "a charter on a quorum of its members' word|s/and c.members.subseteq\(signers\)/and quorumOf(c.members, signers)/"
+    "a newcomer that pledged no key|s/\n        and arrivals\(r, c.shard, c.members\).forall\(n => r.pledge.get\(n\) > 0\)//"
+    "a pledge that seats its node twice|s/if \(came.contains\(n\)\) 0 else r.pledge.get\(n\)/r.pledge.get(n)/"
+    "a pledge played again|s/not\(r.pledged.get\(p.node\).contains\(p.key\)\)\n        and signers/signers/"
+    "a pledge without its node|s/\n        and signers.contains\(p.node\)//"
     "a feed without its committee|s/\n        and quorumOf\(r.committees.get\(f.shard\), signers\)//"
     "a feed of another operator's namespace|s/\n        and Namespaces.get\(f.namespace\) == f.operator//"
     "a feed for s0|s/r.committees.keys\(\).contains\(f.shard\) and f.shard != 0/r.committees.keys().contains(f.shard)/"

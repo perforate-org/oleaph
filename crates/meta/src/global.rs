@@ -63,7 +63,7 @@ pub use self::anchor::{Anchor, AnchorCertificate};
 pub use self::conveying::ConveyanceCertificate;
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::division::DivisionCertificate;
-pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
+pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate, Pledge, PledgeCertificate};
 pub use self::feeding::{Feeding, FeedingCertificate};
 pub use self::finding::{Between, Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};

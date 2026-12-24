@@ -1268,6 +1268,12 @@ impl Signatures {
             .try_for_each(|(signer, signature)| committee.check(*signer, statement, signature))
     }
 
+    /// The signature `signer` claims as its own, if there is one.
+    #[must_use]
+    pub fn of(&self, signer: NodeId) -> Option<&Signature> {
+        self.0.get(&signer)
+    }
+
     /// Takes in those of `others` it has none of the signer of, and that
     /// members of `committee` made on `statement`.
     pub(crate) fn gather(&mut self, others: &Self, committee: &Committee, statement: &[u8]) {

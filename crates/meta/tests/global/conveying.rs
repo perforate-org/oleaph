@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Certified, Conveyance, Grounds, Ingress, Ledger, Nonce, Order, Rejection, Setting, Settled,
-    SignedIngress, Terms, Time,
+    Certified, Committee, Conveyance, Domain, Grounds, Ingress, Ledger, Nonce, Order, Rejection,
+    Setting, Settled, SignedIngress, Terms, Time,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
@@ -22,7 +22,7 @@ use oleaph_storage::{
     Outline, Part, Passage, Prepare, Primary, Span, Version, Way,
 };
 
-use super::fixture::{certificate, key, signed};
+use super::fixture::{attested, committee, heirs, key, signed, voted, voting};
 use super::{Meta, domain_of, ledger_to_split, listed, refused, splitting};
 
 const GIVER: ShardId = ShardId::new(7);
@@ -42,12 +42,26 @@ fn span() -> Span {
     Span::new(at(2), End::Before(at(4))).unwrap()
 }
 
+/// The committee of `shard`: the same members, under keys of their own in
+/// the taker, which a split of the giver made.
+fn decides(shard: ShardId) -> Committee {
+    match shard {
+        TAKER => heirs(&committee(&MEMBERS)),
+        _ => committee(&MEMBERS),
+    }
+}
+
+/// The split of s7, whose span is in `epoch`, at `at`.
+fn splits(epoch: oleaph_shard::Epoch, at: Vec<u8>) -> oleaph_bft::Division {
+    oleaph_bft::Division::new(GIVER, epoch, at, heirs(&committee(&MEMBERS)))
+}
+
 /// The registry, with namespace 3 in s7, before slot 8, and s10, from it
 /// on.
 fn two_shards() -> Meta {
     let (mut meta, domain) = ledger_to_split();
     let next = meta.version().checked_add(1).unwrap();
-    let division = oleaph_bft::Division::new(GIVER, oleaph_shard::Epoch::ZERO, at(8));
+    let division = splits(oleaph_shard::Epoch::ZERO, at(8));
     let by = signed(&QUORUM, &division.statement(domain));
     let split = Mutation::Split(oleaph_meta::global::DivisionCertificate::new(division, by));
     assert_eq!(meta.make(&split), meta.applied(next), "split");
@@ -70,8 +84,11 @@ fn conveyance(meta: &Meta, until: Deadline) -> Conveyance {
 
 /// `conveyance` with the consent of `givers` and `takers`.
 fn conveying(conveyance: Conveyance, givers: &[u64], takers: &[u64]) -> Mutation {
-    let [by_giver, by_taker] = [(givers, 7), (takers, 10)]
-        .map(|(by, shard)| signed(by, &conveyance.statement(domain_of(shard, &MEMBERS))));
+    let [by_giver, by_taker] = [(givers, GIVER), (takers, TAKER)].map(|(by, shard)| {
+        let committee = decides(shard);
+        let statement = conveyance.statement(Domain::of(shard, &committee));
+        voted(&committee, by, &statement)
+    });
     Mutation::Convey(ConveyanceCertificate::new(conveyance, by_giver, by_taker))
 }
 
@@ -121,8 +138,9 @@ impl Party {
     }
 
     fn vouchers(&self) -> oleaph_bft::Vouchers {
-        let domain = domain_of(self.ledger.shard().id().get(), &MEMBERS);
-        oleaph_bft::Vouchers::new(super::committee(&MEMBERS), domain)
+        let shard = self.ledger.shard().id();
+        let committee = decides(shard);
+        oleaph_bft::Vouchers::new(committee.clone(), Domain::of(shard, &committee))
     }
 
     /// Takes in what the registry lists.
@@ -163,10 +181,11 @@ impl Party {
     /// The proof of where `conveyance` stands here, by `signers`.
     fn proof_by(&self, conveyance: &Conveyance, signers: &[u64]) -> Certified {
         let applied = Said::new(self.ledger.height(), self.ledger.attested());
-        let domain = domain_of(self.ledger.shard().id().get(), &MEMBERS);
+        let vouchers = self.vouchers();
+        let signers = voting(vouchers.committee(), signers);
         Certified::new(
             self.ledger.prove_txn(conveyance.id()).unwrap(),
-            certificate(applied, signers, domain),
+            attested(applied, signers, vouchers.domain()),
         )
     }
 
@@ -286,7 +305,7 @@ fn a_conveyance_the_registry_opens_moves_keys_and_the_giver_s_proof_settles_it()
     // The giver goes on, and splits as the registry records.
     let domain = domain_of(7, &MEMBERS);
     let epoch = kept(&meta, GIVER).epoch().get();
-    let division = oleaph_bft::Division::new(GIVER, oleaph_shard::Epoch::new(epoch), at(6));
+    let division = splits(oleaph_shard::Epoch::new(epoch), at(6));
     let by = signed(&QUORUM, &division.statement(domain));
     let split = oleaph_meta::global::DivisionCertificate::new(division, by);
     record(&mut meta, &Mutation::Split(split));

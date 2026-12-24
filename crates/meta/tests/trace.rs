@@ -53,11 +53,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Setting, Settled, Terms, Time, Vouchers,
+    Change, Committee, Division, Domain, Epoch, Feed, Feeds, Height, Ledger, Setting, Settled,
+    Succession, Terms, Time, Vouchers,
 };
 use oleaph_consensus::NodeId;
-use oleaph_crypto::Principal;
 use oleaph_crypto::merkle::Digest;
+use oleaph_crypto::{Principal, SigningKey};
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_meta::global::{
     AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
@@ -68,7 +69,9 @@ use oleaph_meta::global::{
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{End, KvState, Outcome, Span, Version};
 
-use self::fixture::{Operator, certificate, change, closed, key, listed, settle, signed};
+use self::fixture::{
+    Operator, attested, change, heirs, key, keys, listed, pledging, settle, signed, voted, voting,
+};
 
 #[path = "global/fixture.rs"]
 mod fixture;
@@ -306,6 +309,10 @@ enum Proposed {
         shard: u64,
         height: u64,
     },
+    Pledge {
+        node: String,
+        key: u64,
+    },
 }
 
 impl Proposed {
@@ -353,6 +360,10 @@ impl Proposed {
             "Anchor" => Self::Anchor {
                 shard: nat(field("shard")),
                 height: nat(field("height")),
+            },
+            "Pledge" => Self::Pledge {
+                node: text(field("node")),
+                key: nat(field("key")),
             },
             other => panic!("no mutation {other}"),
         }
@@ -440,6 +451,8 @@ struct Model {
     requirements: Required,
     spans: BTreeMap<u64, Held>,
     anchors: BTreeMap<u64, u64>,
+    /// The key each node votes with where it is seated next, 0 for none.
+    pledge: Option<BTreeMap<String, u64>>,
 }
 
 impl Model {
@@ -498,6 +511,8 @@ impl Model {
             // The fixed traces recorded before the model had anchors
             // have none: no checkpoint is anchored.
             anchors: term.field("anchors").map_or_else(|_| BTreeMap::new(), nats),
+            // Nor do those recorded before nodes pledged keys say any.
+            pledge: term.field("pledge").ok().map(named_nats),
         }
     }
 }
@@ -692,6 +707,8 @@ impl Replay {
             );
             let signature = operator(machine.operator).sign(&recorded.statement(domain));
             preamble.push(Mutation::Node(NodeCertificate::new(recorded, signature)));
+            let own = key(machine.id);
+            preamble.push(pledging(machine.id, &pledged(machine.id, 1), &own, domain));
         }
         for (name, id, owner) in CLAIMED {
             let claim = Claim::new(
@@ -739,7 +756,8 @@ impl Replay {
         signers: &BTreeSet<String>,
         statement: &[u8],
     ) -> oleaph_bft::Signatures {
-        signed(&self.among(s, signers), statement)
+        let vouchers = self.vouchers(s);
+        voted(vouchers.committee(), &self.among(s, signers), statement)
     }
 
     /// The ids of the members of shard `s`'s committee among `signers`.
@@ -795,11 +813,27 @@ impl Replay {
         signers: &BTreeSet<String>,
     ) -> Mutation {
         let ids: Vec<u64> = members.iter().map(|m| machine(m).id).collect();
-        let next = change(epoch, &ids);
-        let domain = self.domain(shard);
+        let vouchers = self.vouchers(shard);
+        // A member stays under its key, which the model leaves out, and a
+        // node that comes votes with the one it pledged last.
+        let seats = ids.iter().map(|id| {
+            let member = NodeId::new(*id);
+            let pledge = Registry::pledged(self.meta.kv(), member).unwrap();
+            let pledged = pledge.map(|pledge| pledge.key().clone());
+            let key = vouchers.committee().key(member).cloned().or(pledged);
+            (
+                member,
+                key.unwrap_or_else(|| self::pledged(*id, 1).verifying_key()),
+            )
+        });
+        let seats = Committee::new(seats.collect()).unwrap();
+        let peers = change(epoch, &ids).peers().clone();
+        let next = Change::new(Epoch::new(epoch), seats, peers).unwrap();
+        let signers = voting(vouchers.committee(), &self.among(shard, signers));
+        let signers = signers.iter().map(|(member, key)| (*member, key));
         Mutation::Change {
             shard: ShardId::new(shard),
-            succession: closed(next, domain, &self.among(shard, signers)),
+            succession: Succession::sign(next, vouchers.domain(), signers),
         }
     }
 
@@ -827,8 +861,9 @@ impl Replay {
     /// `signers` in its committee say they applied.
     fn anchor(&self, s: u64, height: u64, signers: &BTreeSet<String>) -> Mutation {
         let applied = Said::new(Height::new(height), Digest::new([7; 32]));
-        let attesters = self.among(s, signers);
-        let certificate = certificate(applied, &attesters, self.domain(s));
+        let vouchers = self.vouchers(s);
+        let attesters = voting(vouchers.committee(), &self.among(s, signers));
+        let certificate = attested(applied, attesters, vouchers.domain());
         Mutation::Anchor(AnchorCertificate::new(ShardId::new(s), certificate))
     }
 
@@ -918,6 +953,7 @@ impl Replay {
                     ShardId::new(*shard),
                     oleaph_shard::Epoch::new(*epoch),
                     key_at(*at),
+                    heirs(self.vouchers(*shard).committee()),
                 );
                 let statement = division.statement(self.domain(*shard));
                 Mutation::Split(DivisionCertificate::new(
@@ -926,6 +962,13 @@ impl Replay {
                 ))
             }
             Proposed::Anchor { shard, height } => self.anchor(*shard, *height, signers),
+            Proposed::Pledge { node: name, key } => {
+                let id = machine(name).id;
+                // The key the node is enrolled under, or another's if it
+                // did not sign.
+                let signer = if signers.contains(name) { id } else { 99 };
+                pledging(id, &pledged(id, *key), &self::key(signer), meta)
+            }
         }
     }
 
@@ -1101,6 +1144,15 @@ impl Replay {
                 machine.name
             );
         }
+        for (name, key) in model.pledge.iter().flatten() {
+            let id = machine(name).id;
+            let pledge = Registry::pledged(kv, NodeId::new(id)).unwrap();
+            assert_eq!(
+                pledge.map(|pledge| pledge.key().clone()),
+                (*key > 0).then(|| pledged(id, *key).verifying_key()),
+                "{context}: the key {name} votes with next"
+            );
+        }
         let requirements = Registry::requirements(kv).unwrap();
         assert_eq!(
             (
@@ -1211,6 +1263,11 @@ impl Replay {
             before = after;
         }
     }
+}
+
+/// The `nth` key node `node` pledges, from 1.
+fn pledged(node: u64, nth: u64) -> SigningKey {
+    keys(node).nth(usize::try_from(nth - 1).unwrap()).unwrap()
 }
 
 /// The model's names of the members of the committee of `vouchers`.

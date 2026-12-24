@@ -13,17 +13,70 @@ use oleaph_bft::dag::{
 };
 use oleaph_bft::{
     Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress, Ledger, Listed, Nonce,
-    Order, Settled, Signatures, SignedIngress, Succession, Time, Vouchers,
+    Order, Settled, Signatures, SignedIngress, Time, Vouchers,
 };
 use oleaph_consensus::{NodeId, Peer};
 
 use oleaph_crypto::{Algorithm, DualKey, DualSecret, DualSignature, Principal, SigningKey};
-use oleaph_meta::global::Listings;
+use oleaph_meta::global::{Listings, Mutation, Pledge, PledgeCertificate};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 
-/// The key of `node`, seeded by its id.
+/// The key of `node`, seeded by its id: the one it is enrolled under, and
+/// the first it votes with.
 pub(crate) fn key(node: u64) -> SigningKey {
-    SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
+    keys(node).next().unwrap()
+}
+
+/// The keys `node` votes with, one after another.
+pub(crate) fn keys(node: u64) -> impl Iterator<Item = SigningKey> {
+    (0..=u8::MAX).map(move |nth| {
+        let mut seed = [u8::try_from(node).unwrap(); 32];
+        seed[0] ^= nth;
+        SigningKey::from_seed(Algorithm::MlDsa65, seed)
+    })
+}
+
+/// The members of `committee` under the keys they vote with after those:
+/// as they decide a shard split from theirs.
+pub(crate) fn heirs(committee: &Committee) -> Committee {
+    let members = committee.members().map(|member| {
+        let now = committee.key(member).unwrap();
+        let mut keys = keys(member.get()).map(|key| key.verifying_key());
+        assert!(keys.any(|key| key == *now), "a key of the member's");
+        (member, keys.next().unwrap())
+    });
+    Committee::new(members.collect()).unwrap()
+}
+
+/// The signatures of `signers`, members of `committee`, on `statement`,
+/// each with the key the committee knows it by.
+pub(crate) fn voted(committee: &Committee, signers: &[u64], statement: &[u8]) -> Signatures {
+    let signed = voting(committee, signers).into_iter();
+    Signatures::new(signed.map(|(member, key)| (member, key.sign(statement))))
+}
+
+/// The keys `committee` knows `members` of it by.
+pub(crate) fn voting(committee: &Committee, members: &[u64]) -> BTreeMap<NodeId, SigningKey> {
+    let key_of = |node: &u64| {
+        let member = NodeId::new(*node);
+        let now = committee.key(member).unwrap();
+        let key = keys(*node).find(|key| key.verifying_key() == *now);
+        (member, key.unwrap())
+    };
+    members.iter().map(key_of).collect()
+}
+
+/// The pledge of `node` to vote with `with` where it is seated next, signed
+/// by `signer` in `domain`.
+pub(crate) fn pledging(
+    node: u64,
+    with: &SigningKey,
+    signer: &SigningKey,
+    domain: Domain,
+) -> Mutation {
+    let pledge = Pledge::new(NodeId::new(node), with.verifying_key());
+    let signature = signer.sign(&pledge.statement(domain));
+    Mutation::Pledge(PledgeCertificate::new(pledge, signature))
 }
 
 /// An operator's keys, kept apart from its nodes.
@@ -115,14 +168,6 @@ pub(crate) fn change(epoch: u64, members: &[u64]) -> Change {
     Change::new(Epoch::new(epoch), committee(members), peers).unwrap()
 }
 
-/// The end of the epoch that decided in `domain` with `next`, on the word
-/// of `signers`.
-pub(crate) fn closed(next: Change, domain: Domain, signers: &[u64]) -> Succession {
-    let keys: Vec<_> = signers.iter().map(|node| key(*node)).collect();
-    let signers = signers.iter().map(|node| NodeId::new(*node)).zip(&keys);
-    Succession::sign(next, domain, signers)
-}
-
 /// The signatures of `signers` on `statement`.
 pub(crate) fn signed(signers: &[u64], statement: &[u8]) -> Signatures {
     Signatures::new(
@@ -161,14 +206,23 @@ pub(crate) fn certificate(
     attesters: &[u64],
     domain: Domain,
 ) -> HeaderCertificate {
+    attested(applied, voting(&committee(attesters), attesters), domain)
+}
+
+/// As [`certificate`], of the members `attesters` that vote with those keys.
+pub(crate) fn attested(
+    applied: Applied,
+    attesters: BTreeMap<NodeId, SigningKey>,
+    domain: Domain,
+) -> HeaderCertificate {
     let none = std::collections::BTreeSet::new();
     let blocks: Vec<Block> = attesters
-        .iter()
-        .map(|node| {
-            let origin = Origin::new(NodeId::new(*node), Epoch::FIRST, Round::FIRST, Time::new(1));
+        .into_iter()
+        .map(|(member, key)| {
+            let origin = Origin::new(member, Epoch::FIRST, Round::FIRST, Time::new(1));
             let said = Attested::new(applied, applied);
             let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
-            Block::sign(&key(*node), domain, header, none.clone())
+            Block::sign(&key, domain, header, none.clone())
         })
         .collect();
     HeaderCertificate::of(applied, &blocks)
