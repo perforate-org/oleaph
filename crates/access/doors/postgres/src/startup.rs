@@ -1,10 +1,15 @@
 //! What a client says of itself as it connects.
 
+/// The database of a client that names none.
+const DATABASE: &str = "default";
+
 /// The settings that a connection starts with.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Startup {
+    /// Who the client says that it is.
+    pub user: String,
     /// The database that it is to.
-    pub database: Option<String>,
+    pub database: String,
     /// Settings to be set, in their order.
     pub set: Vec<(String, String)>,
     /// What it asks of the protocol that there is not.
@@ -14,17 +19,22 @@ pub(crate) struct Startup {
 impl Startup {
     /// What `settings` say.
     pub(crate) fn of(settings: Vec<(String, String)>) -> Self {
-        let mut startup = Self::default();
+        let mut startup = Self {
+            user: String::new(),
+            database: DATABASE.to_owned(),
+            set: Vec::new(),
+            unknown: Vec::new(),
+        };
         for (name, value) in settings {
             if name.starts_with("_pq_.") {
                 startup.unknown.push(name);
                 continue;
             }
             match name.as_str() {
-                "database" => startup.database = Some(value),
+                "database" => startup.database = value,
                 "options" => startup.set.extend(options(&value)),
                 // Whoever reaches the port is let in, by any name.
-                "user" => {}
+                "user" => startup.user = value,
                 _ => startup.set.push((name, value)),
             }
         }
@@ -91,7 +101,8 @@ mod tests {
             pair("_pq_.speed", "1"),
         ]);
         let expected = Startup {
-            database: Some("people".to_owned()),
+            user: "ann".to_owned(),
+            database: "people".to_owned(),
             set: vec![
                 pair("application_name", "psql"),
                 pair("search_path", "a b"),
@@ -101,6 +112,6 @@ mod tests {
             unknown: vec!["_pq_.speed".to_owned()],
         };
         assert_eq!(startup, expected);
-        assert_eq!(Startup::of(Vec::new()), Startup::default());
+        assert_eq!(Startup::of(Vec::new()).database, "default");
     }
 }

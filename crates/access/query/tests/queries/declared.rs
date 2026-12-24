@@ -457,3 +457,33 @@ fn a_table_that_cannot_be_leaves_nothing_behind_while_others_write() {
         });
     }
 }
+
+#[test]
+fn a_node_that_is_there_becomes_a_row_of_another_table() {
+    over(311, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE person (no INTEGER PRIMARY KEY)")
+            .await;
+        asked
+            .does("CREATE TABLE worker (pay INTEGER NOT NULL)")
+            .await;
+        asked.does("INSERT INTO person VALUES (1)").await;
+        let ids = asked.sql("SELECT _id FROM person").await;
+        let Some([Value::Uint64(id)]) = ids.first().map(Vec::as_slice) else {
+            panic!("{ids:?}");
+        };
+        let hired = format!("INSERT INTO worker (_id, pay) VALUES ({id}, 5)");
+        asked.does(&hired).await;
+        let both = "MATCH (n:person&worker) RETURN n.no AS no, n.pay AS pay";
+        assert_eq!(asked.gql(both).await, [[Value::Int32(1), Value::Int32(5)]]);
+        for none in [
+            hired.as_str(),
+            "INSERT INTO worker (_id, pay) VALUES (5, 5)",
+            "INSERT INTO worker (_id, pay) VALUES (NULL, 5)",
+        ] {
+            asked.sql_fails(none, "no node outside the table").await;
+        }
+        asked.writes("OPTIONAL MATCH (n:nobody) SET n:worker").await;
+    });
+}

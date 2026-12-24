@@ -103,7 +103,7 @@ async fn answer<D: Databases>(
     if minor > 0 || !startup.unknown.is_empty() {
         replies.negotiate(0, &startup.unknown);
     }
-    let database = startup.database.as_deref().unwrap_or(DEFAULT);
+    let database = &startup.database;
     let Some(namespace) = databases.namespace(database).await else {
         let said = format!("database \"{database}\" does not exist: a namespace is one");
         replies.refused(&Refusal::new(State::NoDatabase, said).fatal());
@@ -111,7 +111,7 @@ async fn answer<D: Databases>(
     };
     let asked = (databases.shards(), Arc::clone(databases.known()));
     let entry = running.enter(getrandom::u64().map_err(io::Error::other)?);
-    let mut connection = Connection::new(asked, namespace, entry);
+    let mut connection = Connection::new(asked, (namespace, &startup), entry);
     connection.welcome(startup.set, &mut replies);
     line.send(&mut replies).await?;
     loop {
@@ -127,9 +127,6 @@ async fn answer<D: Databases>(
         }
     }
 }
-
-/// The namespace of a client that names none.
-const DEFAULT: &str = "default";
 
 /// The bytes between the server and a client.
 struct Line<T> {

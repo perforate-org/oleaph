@@ -16,11 +16,12 @@ use oleaph_shard::NamespaceId;
 use self::block::{Block, Company};
 use self::portal::{Outcome, Portal};
 use self::prepared::{Asked, Prepared};
-use self::settings::{Heard, Settings};
+use self::settings::{Heard, Settings, session};
 use crate::cancel::Entry;
 use crate::frame::{Formats, Kept, Message};
 use crate::refusal::{Refusal, State};
 use crate::reply::{Replies, Standing};
+use crate::startup::Startup;
 
 /// A connection of a client to a namespace.
 #[derive(Debug)]
@@ -52,15 +53,15 @@ pub(crate) enum After {
 
 impl<'a, S: Shards> Connection<'a, S> {
     /// One to `namespace` on `shards`, of whose catalogs some are `known`,
-    /// stopped by `entry`, and what its client is told at first of it.
+    /// that began as `startup` says and is stopped by `entry`.
     pub(crate) fn new(
         (shards, known): (&'a S, Arc<Known>),
-        namespace: NamespaceId,
+        (namespace, startup): (NamespaceId, &Startup),
         entry: Entry,
     ) -> Self {
         let queries = Queries::knowing(shards, known);
         Self {
-            block: Block::new(shards, queries, namespace),
+            block: Block::new((shards, namespace), queries, session(startup)),
             settings: Settings::default(),
             statements: BTreeMap::new(),
             portals: BTreeMap::new(),

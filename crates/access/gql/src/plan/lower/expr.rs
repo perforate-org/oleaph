@@ -6,10 +6,11 @@ use std::iter;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    self, AggregateFunc, ExprKind, ListQuantifier, OrderByClause, StringFoldKind, TrimSpec,
-    WhenClause,
+    self, AggregateFunc, ExprKind, Keyword, ListQuantifier, OrderByClause, StringFoldKind,
+    TrimSpec, ValueType, WhenClause,
 };
 use leaph_gql::types::LabelExpr;
+use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_planner::plan::AggregateSpec;
 use oleaph_data::PropertyId;
 
@@ -20,6 +21,7 @@ use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::Repeats;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
+use crate::plan::given::{NOW, USER};
 
 /// The parts of an aggregate, whether the planner found it or it stands
 /// in an expression.
@@ -135,12 +137,26 @@ impl<'q> Terms<'q> {
         Ok(PropertyId::new(number))
     }
 
+    /// What the parameter `name` was given.
+    fn given(&self, name: &str) -> Result<&'q Value, Refused> {
+        let given = self.parameters.get(name);
+        given.ok_or_else(|| Refused::Parameter(name.to_owned()))
+    }
+
+    /// What time it is, as a `target`.
+    fn now(&self, target: &ValueType) -> Result<Expr, Refused> {
+        let now = self.given(NOW)?;
+        let now = eval_cast_expr(now.clone(), target);
+        now.map(Expr::Constant)
+            .map_err(|_| Refused::unsupported("a time that is none"))
+    }
+
     /// The columns of the table of `rows` that have a default, with it.
     pub(super) fn presets(&self, rows: Rows) -> Result<Vec<(PropertyId, Expr)>, Refused> {
         let table = self.catalog.table(rows);
         let columns = table.into_iter().flat_map(Table::columns);
         let presets = columns.filter_map(|column| {
-            let preset = preset(column.preset()?, self.catalog);
+            let preset = preset(column.preset()?, self.catalog, self.parameters);
             Some(preset.map(|preset| (column.property(), preset)))
         });
         presets.collect()
@@ -295,16 +311,23 @@ impl<'q> Terms<'q> {
         match kind {
             ExprKind::Literal(value) => Ok(Expr::Constant(value.clone())),
             ExprKind::Parameter(name) => {
-                let name = name.trim_start_matches('$');
-                let given = self.parameters.get(name).cloned();
-                given
-                    .map(Expr::Constant)
-                    .ok_or_else(|| Refused::Parameter(name.to_owned()))
+                let given = self.given(name.trim_start_matches('$'))?;
+                Ok(Expr::Constant(given.clone()))
             }
             ExprKind::Variable(name) => {
                 let slot = scope.slot(name).map(Expr::Bound);
                 slot.ok_or_else(|| Refused::Unbound(name.clone()))
             }
+            ExprKind::SessionUser => self.given(USER).cloned().map(Expr::Constant),
+            ExprKind::CurrentTimestamp => self.given(NOW).cloned().map(Expr::Constant),
+            ExprKind::CurrentLocalTimestamp => self.now(&ValueType::Timestamp),
+            ExprKind::CurrentDate => self.now(&ValueType::Date),
+            ExprKind::CurrentTime => self.now(&ValueType::ZonedTime {
+                keyword: Keyword::new("ZONED TIME"),
+            }),
+            ExprKind::CurrentLocalTime => self.now(&ValueType::LocalTime {
+                keyword: Keyword::new("LOCAL TIME"),
+            }),
             other => Err(refused(other)),
         }
     }
@@ -532,10 +555,13 @@ impl<'q> Terms<'q> {
 }
 
 /// What `preset`, the default of a column, is for any row, by the names in
-/// `catalog`.
-pub(crate) fn preset(preset: &ast::Expr, catalog: &Catalog) -> Result<Expr, Refused> {
-    let parameters = BTreeMap::new();
-    let mut terms = Terms::new(catalog, &parameters);
+/// `catalog`. It may ask what of `parameters` is not the query's.
+pub(crate) fn preset(
+    preset: &ast::Expr,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Expr, Refused> {
+    let mut terms = Terms::new(catalog, parameters);
     terms.expr(preset, &mut Scope::default())
 }
 
@@ -567,12 +593,6 @@ fn refused(kind: &ExprKind) -> Refused {
         ExprKind::ExistsSubquery(_) | ExprKind::ExistsPattern(_) | ExprKind::ValueSubquery(_) => {
             "a query within an expression"
         }
-        ExprKind::CurrentDate
-        | ExprKind::CurrentTime
-        | ExprKind::CurrentTimestamp
-        | ExprKind::CurrentLocalTime
-        | ExprKind::CurrentLocalTimestamp => "the current time",
-        ExprKind::SessionUser => "SESSION_USER",
         _ => "this expression",
     })
 }

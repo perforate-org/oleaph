@@ -184,3 +184,42 @@ fn a_transaction_that_was_asked_nothing_changes_nothing() {
         assert!(ask(&cluster, "MATCH (n) RETURN n").await.is_empty());
     });
 }
+
+/// Whether a transaction by `queries` that adds a person is made.
+async fn adds(queries: &Queries<'_, Cluster>) -> bool {
+    let mut transaction = Transaction::new(queries, HERE);
+    let _none = rows(&mut transaction, "INSERT (:Person)", &[])
+        .await
+        .unwrap();
+    transaction.commit().await.is_ok()
+}
+
+#[test]
+fn a_transaction_goes_by_newer_tables_than_one_that_failed_by_older_ones() {
+    SimRuntime::with_seed(67).block_on(async {
+        let cluster = cluster(67).await;
+        let (queries, others) = (Queries::new(&cluster), Queries::new(&cluster));
+        let asks = async |by: &Queries<'_, Cluster>, text: &str| {
+            let none = BTreeMap::new();
+            by.ask(HERE, Text::sql(text), &none).await
+        };
+        let table = r#"CREATE TABLE "Person" (age INTEGER)"#;
+        assert!(asks(&queries, table).await.is_ok());
+        assert!(adds(&queries).await);
+
+        let column = r#"ALTER TABLE "Person" ADD COLUMN name TEXT"#;
+        assert!(asks(&others, column).await.is_ok());
+        assert!(!adds(&queries).await, "it went by the older table");
+        assert!(adds(&queries).await);
+
+        // One that is not made leaves marks as well, but its asker knows.
+        let refused = asks(&queries, r#"DROP TABLE "Person""#).await;
+        assert!(refused.is_err(), "it is not empty: {refused:?}");
+        assert!(adds(&queries).await);
+        let unique = "CREATE CONSTRAINT ages FOR (n:Person) REQUIRE n.age IS UNIQUE";
+        change(&cluster, "INSERT (:Person {age: 1}), (:Person {age: 1})").await;
+        let taken = queries.gql(HERE, unique, &BTreeMap::new()).await;
+        assert!(taken.is_err(), "two have one value: {taken:?}");
+        assert!(adds(&queries).await);
+    });
+}

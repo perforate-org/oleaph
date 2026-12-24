@@ -328,8 +328,12 @@ fn outcomes(sight: &Sight<'_>, all: &[Written<'_>]) -> Result<Vec<Outcome>, Faul
 /// The vertex or edge that `rewrite` writes something of where `value` is what it
 /// is written of; `None` for NULL, of which nothing is written.
 fn target(value: &Value, rewrite: &Rewrite) -> Result<Option<Owner>, Fault> {
-    let is_label = matches!(rewrite, Rewrite::Label(_) | Rewrite::Unlabel(_));
+    let is_label = matches!(
+        rewrite,
+        Rewrite::Label(_) | Rewrite::Enlist(_) | Rewrite::Unlabel(_)
+    );
     match (value, Element::owner(value)) {
+        (Value::Null, _) if matches!(rewrite, Rewrite::Enlist(_)) => Err(Fault::NoRow),
         (Value::Null, _) => Ok(None),
         (_, Some(Owner::Edge(_))) if is_label => Err(Fault::EdgeLabels),
         (_, Some(owner)) => Ok(Some(owner)),
@@ -352,7 +356,7 @@ impl Rewriting {
                     return Err(Fault::Clash);
                 }
             }
-            Rewrite::Label(label) => {
+            Rewrite::Label(label) | Rewrite::Enlist(label) => {
                 let _new = self.given.insert(*label);
             }
             Rewrite::Unlabel(label) => {

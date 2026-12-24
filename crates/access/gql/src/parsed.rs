@@ -2,6 +2,7 @@
 
 pub(crate) mod defining;
 pub(crate) mod indexing;
+mod said;
 mod tables;
 pub(crate) mod text;
 
@@ -123,6 +124,13 @@ impl Parsed {
         }
     }
 
+    /// Whether it may ask what time it is, also by the default of a column.
+    /// If so, it is to be given [`NOW`](crate::NOW).
+    #[must_use]
+    pub fn may_ask_the_time(&self) -> bool {
+        self.is_edit() || said::asks_the_time(self.text.as_str())
+    }
+
     /// What it takes and gives, by what `catalog` declares: nothing is known
     /// of a query in GQL.
     ///
@@ -162,6 +170,7 @@ impl Parsed {
                 for ((called, _), name) in lowered.plan.columns.iter_mut().zip(names) {
                     *called = name;
                 }
+                lowered.plan = lowered.plan.enlisting();
                 lowered
             }
         })

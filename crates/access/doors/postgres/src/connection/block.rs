@@ -5,6 +5,7 @@
 //! `COMMIT`, and where a client sends several statements without waiting
 //! for the first, they are one transaction together.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use leaph_sql::{Access, Session, Verb};
@@ -34,6 +35,8 @@ pub(super) struct Block<'a, S> {
     shards: &'a S,
     queries: Queries<'a, S>,
     namespace: NamespaceId,
+    /// What statements are told that ask about the connection.
+    session: BTreeMap<String, Value>,
     open: Option<Open<'a, S>>,
 }
 
@@ -70,16 +73,17 @@ enum Work<'a, S> {
 
 impl<'a, S: Shards> Block<'a, S> {
     /// None yet, of a connection to `namespace` on `shards`, which asks by
-    /// `queries`.
+    /// `queries`. What is asked about the connection, `session` says.
     pub(super) const fn new(
-        shards: &'a S,
+        (shards, namespace): (&'a S, NamespaceId),
         queries: Queries<'a, S>,
-        namespace: NamespaceId,
+        session: BTreeMap<String, Value>,
     ) -> Self {
         Self {
             shards,
             queries,
             namespace,
+            session,
             open: None,
         }
     }
@@ -113,6 +117,20 @@ impl<'a, S: Shards> Block<'a, S> {
         }
     }
 
+    /// `parameters`, and what `text` may ask about the connection.
+    fn told<'p>(
+        &self,
+        text: &Text,
+        parameters: &'p BTreeMap<String, Value>,
+    ) -> Cow<'p, BTreeMap<String, Value>> {
+        if !text.may_ask_the_session() {
+            return Cow::Borrowed(parameters);
+        }
+        let mut told = parameters.clone();
+        told.extend(self.session.clone());
+        Cow::Owned(told)
+    }
+
     /// The answer to `text`, which is to do `verb`.
     ///
     /// # Errors
@@ -125,6 +143,7 @@ impl<'a, S: Shards> Block<'a, S> {
         (company, entry): (Company, &Entry),
     ) -> Result<Answer, Refusal> {
         self.check()?;
+        let parameters = &*self.told(text, parameters);
         let is_said = self
             .open
             .as_ref()

@@ -6,6 +6,8 @@ use std::io;
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use super::said;
+
 /// The text of a query, and the language it is in.
 ///
 /// ```
@@ -72,6 +74,13 @@ impl Text {
             Language::Sql | Language::Counted => true,
             Language::Gql => false,
         }
+    }
+
+    /// Whether it may ask about the session, as with `version()`: if not, it
+    /// needs no [`USER`](crate::USER), nor what `leaph_sql::Setting` names.
+    #[must_use]
+    pub fn may_ask_the_session(&self) -> bool {
+        said::asks_the_session(&self.text)
     }
 
     /// It without its language.

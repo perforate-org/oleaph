@@ -8,6 +8,7 @@ mod access;
 pub(crate) mod change;
 mod early;
 pub(crate) mod expr;
+pub(crate) mod given;
 pub(crate) mod lower;
 mod narrow;
 pub(crate) mod ranked;
@@ -52,6 +53,19 @@ pub(crate) struct Plan {
     pub columns: Vec<(String, Slot)>,
     /// What its rows are for.
     pub ending: Ending,
+}
+
+impl Plan {
+    /// It, where every vertex that gets a label is to be there, as one that
+    /// becomes a row of a table is in SQL.
+    pub(crate) fn enlisting(mut self) -> Self {
+        for step in &mut self.steps {
+            if let Step::Change(change) = step {
+                change.enlist();
+            }
+        }
+        self
+    }
 }
 
 /// Which vertices a scan lists.

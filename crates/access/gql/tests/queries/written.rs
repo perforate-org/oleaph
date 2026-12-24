@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::thread;
 
-use oleaph_gql::{Answer, Answered, Broken, Catalog, Named, Parsed, Query, Refused, Unfit, Value};
+use oleaph_gql::{
+    Answer, Answered, Broken, Catalog, NOW, Named, Parsed, Query, Refused, Text, USER, Unfit, Value,
+};
 use oleaph_graph::GlobalVertexId;
 
 use crate::graph::{Failed, Held, Link, Node, name};
@@ -341,6 +343,9 @@ const VALUES: &[(&str, &str)] = &[
     ("TRIM(TRAILING 'x' FROM 'xxaxx')", "xxa"),
     ("TRIM(BOTH 'x' FROM 'xxaxx')", "a"),
     ("TRIM(BOTH NULL FROM 'xxaxx')", "NULL"),
+    ("btrim('xyaxx', 'xy')", "a"),
+    ("ltrim(' a ')", "a "),
+    ("rtrim('xxaxx', 'x')", "xxa"),
     ("left('héllo', 2)", "hé"),
     ("right('héllo', 4)", "éllo"),
     ("right('héllo', 9)", "héllo"),
@@ -478,8 +483,6 @@ const REFUSED: &[(&str, &str)] = &[
         "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->*(b) RETURN b",
         "a shortest path",
     ),
-    ("RETURN SESSION_USER AS who", "SESSION_USER"),
-    ("RETURN CURRENT_DATE AS today", "the current time"),
     ("USE elsewhere MATCH (a) RETURN a", "USE"),
     (
         "MATCH (a:Person) CALL (a) { MATCH (a)-[:LIVES]->(c) RETURN c AS a } RETURN a.name",
@@ -805,6 +808,40 @@ const AROUND: &[(&str, &str, &str)] = &[
     ("true", "(", " IN [true])"),
     ("true", "(", " IS NOT NULL)"),
 ];
+
+#[test]
+fn the_time_and_the_user_are_given() {
+    let (held, _known) = people();
+    // 2026-01-02 23:30:00.5 where it is told, two hours ahead of UTC.
+    let now = Value::ZonedDateTime(1_767_389_400, 500_000_000, 7200);
+    let ann = Value::Text("ann".to_owned());
+    let given = [(NOW.to_owned(), now), (USER.to_owned(), ann)];
+    let given = BTreeMap::from(given);
+    for (asked, said) in [
+        ("CURRENT_TIMESTAMP", "2026-01-02T23:30:00.5+02:00"),
+        ("LOCAL_TIMESTAMP", "2026-01-02T23:30:00.5"),
+        ("CURRENT_DATE", "2026-01-02"),
+        ("CURRENT_TIME", "23:30:00.5+02:00"),
+        ("LOCAL_TIME", "23:30:00.5"),
+        ("SESSION_USER", "ann"),
+    ] {
+        let answer = held
+            .gql(&format!("RETURN {asked} AS value"), &given)
+            .unwrap();
+        assert_eq!(answer.rows()[0][0].to_string(), said, "{asked}");
+    }
+    for (text, asks) in [
+        ("RETURN current_Date AS a", true),
+        ("RETURN 1 AS now", true),
+        ("RETURN 1 AS a", false),
+        ("INSERT (:Person)", true),
+    ] {
+        let parsed = Parsed::of(Text::gql(text)).unwrap();
+        assert_eq!(parsed.may_ask_the_time(), asks, "{text}");
+    }
+    assert!(Text::sql("SELECT Version()").may_ask_the_session());
+    assert!(!Text::sql("SELECT now()").may_ask_the_session());
+}
 
 /// Half of what a thread that serves queries has: the rest is for what goes
 /// before a query is asked.

@@ -221,6 +221,43 @@ fn a_statement_is_prepared_once_and_run_with_values() {
 }
 
 #[test]
+fn a_statement_may_ask_of_the_connection_and_the_time() {
+    over(17, async |server| {
+        let mut client = Client::of(server).await;
+        let said = [
+            (
+                "SELECT current_user, current_database(), current_schema() AS s",
+                "gives [current_user:25 current_database:25 s:25], (me default public), \
+                 SELECT 1, idle",
+            ),
+            (
+                "SELECT pg_catalog.version() LIKE 'PostgreSQL 16.0 (OleaphDB %' AS v",
+                "gives [v:16], (t), SELECT 1, idle",
+            ),
+            (
+                "CREATE TABLE noted (k INT PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())",
+                "CREATE TABLE, idle",
+            ),
+            ("INSERT INTO noted VALUES (1)", "INSERT 0 1, idle"),
+            ("BEGIN", "BEGIN, within"),
+            ("INSERT INTO noted VALUES (2)", "INSERT 0 1, within"),
+            ("INSERT INTO noted (k) VALUES (3)", "INSERT 0 1, within"),
+            ("COMMIT", "COMMIT, idle"),
+            (
+                "SELECT count(DISTINCT at) AS times, min(at) > now() - interval '1 h' AS late, \
+                 max(at) <= now() AS early FROM noted",
+                "gives [times:20 late:16 early:16], (2 t t), SELECT 1, idle",
+            ),
+            (
+                "ALTER TABLE noted ADD COLUMN seen timestamptz DEFAULT now()",
+                "error 0A000, idle",
+            ),
+        ];
+        follow(&mut client, &said).await;
+    });
+}
+
+#[test]
 fn a_value_is_of_the_type_that_its_place_wants() {
     over(12, async |server| {
         let mut client = Client::of(server).await;

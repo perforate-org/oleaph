@@ -125,11 +125,8 @@ impl From<&Undeclared> for State {
             Undeclared::Missing(_) => Self::UndefinedTable,
             Undeclared::ColumnExists(_) => Self::DuplicateColumn,
             Undeclared::NoColumn(_) => Self::UndefinedColumn,
-            Undeclared::Kept(_) | Undeclared::Needed(_) => Self::Depended,
+            Undeclared::Kept(_) | Undeclared::Needed(_) | Undeclared::Occupied(_) => Self::Depended,
             Undeclared::Busy(_) => Self::Busy,
-            // As `PostgreSQL` has it where rows lack a column that may not be
-            // NULL, which is why the table is to be empty.
-            Undeclared::Occupied(_) => Self::NullValue,
             _ => Self::WrongObject,
         }
     }
@@ -151,7 +148,7 @@ impl From<&Fault> for State {
                 | AggregateError::TooManyRows,
             ) => Self::OutOfRange,
             Fault::NotACount => Self::BadSetting,
-            Fault::HasEdges | Fault::NoEnd => Self::ForeignKey,
+            Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Taken => Self::Unique,
             Fault::Breach(breach) => Self::from(breach.why()),
             Fault::Clash => Self::DuplicateColumn,

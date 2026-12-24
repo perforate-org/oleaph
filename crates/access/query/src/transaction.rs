@@ -8,7 +8,7 @@ use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{Answer, Catalog, Draft, Parsed, Text, Unfit, Value, Written};
 use oleaph_shard::NamespaceId;
 
-use crate::queries::Queries;
+use crate::queries::{Queries, timed};
 use crate::unanswered::{Broken, Unanswered};
 
 /// A transaction of a namespace that is not over: each query sees what those
@@ -23,6 +23,8 @@ pub struct Transaction<'shards, S> {
     queries: Queries<'shards, S>,
     basis: Basis<'shards, S>,
     tries: Tries,
+    /// What time it began, which it is to all of its queries.
+    now: Value,
     /// `None` once a query had no answer.
     so_far: Option<SoFar>,
     /// How far it was at each [`Saved`] after the beginning.
@@ -54,6 +56,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             basis: queries.basis(namespace),
             queries: queries.again(),
             tries: Tries::default(),
+            now: queries.now(),
             so_far: Some(SoFar::default()),
             saves: Vec::new(),
         }
@@ -80,7 +83,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             Err(Unfit::Indexing(_) | Unfit::Defining(_)) => return Err(Unanswered::Alone),
             parsed => parsed?,
         };
-        let asked = [(parsed, parameters)];
+        let parameters = timed(&parsed, parameters, || self.now.clone());
+        let asked = [(parsed, &*parameters)];
         let namespace = self.basis.namespace();
         let (edits, mut catalog) = Box::pin(self.queries.edits(namespace, &asked)).await?;
         let mut draft = match so_far.0 {
@@ -148,7 +152,14 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             return Ok(());
         };
         let changes = edits.written.changes().map_err(Broken::from)?;
-        let _numbers = Box::pin(self.basis.commit(&changes, &self.tries)).await?;
+        let made = Box::pin(self.basis.commit(&changes, &self.tries)).await;
+        if made.is_err() {
+            // It may have gone by tables or indexes that are there no more,
+            // and the next one is not to.
+            let namespace = self.basis.namespace();
+            let _newer = self.queries.catalog(namespace).await;
+        }
+        let _numbers = made?;
         Ok(())
     }
 }

@@ -1,5 +1,6 @@
 //! Asking a namespace a query.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, NOW, Named,
     Parsed, Query, Refused, Shape, Text, Unfit, Unplaced, Value, numbered,
 };
 use oleaph_graph::GlobalVertexId;
@@ -119,12 +120,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             }
             Err(Unfit::Defining(defining)) => {
                 let tabling = Tabling::new(self.shards, namespace);
-                Box::pin(tabling.change(&defining)).await?;
-                let _newer = self.catalog(namespace).await?;
+                let made = Box::pin(tabling.change(&defining)).await;
+                // One that was not made may have left its marks as well.
+                let newer = self.catalog(namespace).await;
+                made?;
+                let _newer = newer?;
                 return Ok(Answer::default());
             }
             parsed => parsed?,
         };
+        let parameters = &*timed(&parsed, parameters, || self.now());
         if parsed.is_edit() {
             let mut answers = Box::pin(self.edit(namespace, &[(parsed, parameters)])).await?;
             Ok(answers.pop().unwrap_or_default())
@@ -146,11 +151,21 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         namespace: NamespaceId,
         queries: &[(Text, &BTreeMap<String, Value>)],
     ) -> Result<Vec<Answer>, Unanswered> {
-        let parsed = queries
-            .iter()
-            .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, *parameters)));
-        let parsed: Vec<_> = parsed.collect::<Result<_, Unfit>>()?;
-        Box::pin(self.edit(namespace, &parsed)).await
+        let (mut parsed, mut given) = (Vec::new(), Vec::new());
+        let now = self.now();
+        for (text, parameters) in queries {
+            let one = Parsed::of(text.clone())?;
+            given.push(timed(&one, parameters, || now.clone()));
+            parsed.push(one);
+        }
+        let asked = parsed.into_iter().zip(given.iter().map(|all| &**all));
+        let asked: Vec<_> = asked.collect();
+        Box::pin(self.edit(namespace, &asked)).await
+    }
+
+    /// What time it is.
+    pub(crate) fn now(&self) -> Value {
+        time(self.shards.now())
     }
 
     /// The same, for as long as the shards.
@@ -176,6 +191,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
+        let parameters = &*timed(&parsed, parameters, || self.now());
         Box::pin(self.look(namespace, &parsed, parameters)).await
     }
 
@@ -194,6 +210,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
+        let parameters = &*timed(&parsed, parameters, || time(moment));
         let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
         let graph = Moment::at(self.shards, namespace, moment);
         Box::pin(self.run((namespace, graph), &query, &catalog)).await
@@ -230,10 +247,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         changes: Vec<IndexChange>,
     ) -> Result<Answer, Unanswered> {
         let indexing = Indexing::new(self.shards, namespace);
+        let mut made = Ok(());
         for change in &changes {
-            indexing.change(change).await?;
+            if made.is_ok() {
+                made = indexing.change(change).await;
+            }
         }
-        let _newer = self.catalog(namespace).await?;
+        // One that was not made may have left its marks as well.
+        let newer = self.catalog(namespace).await;
+        made?;
+        let _newer = newer?;
         Ok(Answer::default())
     }
 
@@ -558,7 +581,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     }
 
     /// The catalog of `namespace` as it is now.
-    async fn catalog(&self, namespace: NamespaceId) -> Result<Arc<Catalog>, catalogs::Error> {
+    pub(crate) async fn catalog(
+        &self,
+        namespace: NamespaceId,
+    ) -> Result<Arc<Catalog>, catalogs::Error> {
         let catalog = Arc::new(Catalogs::new(self.shards).read(namespace).await?);
         self.known.keep(namespace, &catalog);
         Ok(catalog)
@@ -623,4 +649,25 @@ const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
 /// Whether one of `edits` looks for a name that its catalog lacks.
 fn has_unknown(edits: &[Edit]) -> bool {
     edits.iter().any(|edit| !edit.unknown().is_empty())
+}
+
+/// `parameters` and what time it is, which `now` says, if `parsed` may ask.
+pub(crate) fn timed<'a>(
+    parsed: &Parsed,
+    parameters: &'a BTreeMap<String, Value>,
+    now: impl FnOnce() -> Value,
+) -> Cow<'a, BTreeMap<String, Value>> {
+    if !parsed.may_ask_the_time() {
+        return Cow::Borrowed(parameters);
+    }
+    let mut timed = parameters.clone();
+    let _own = timed.insert(NOW.to_owned(), now());
+    Cow::Owned(timed)
+}
+
+/// `moment` as a query is told of it, in UTC.
+fn time(moment: Deadline) -> Value {
+    let since = Duration::from_micros(moment.micros());
+    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
 }

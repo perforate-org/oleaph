@@ -2,12 +2,31 @@
 
 use std::collections::BTreeMap;
 
-use leaph_sql::Access;
+use leaph_sql::{Access, Setting};
+use oleaph_query::{USER, Value};
 
 use crate::refusal::{Refusal, State};
+use crate::startup::Startup;
 
 /// The version of `PostgreSQL` whose clients are answered as they expect.
 const VERSION: &str = concat!("16.0 (OleaphDB ", env!("CARGO_PKG_VERSION"), ")");
+
+/// The schema that all tables are in.
+const SCHEMA: &str = "public";
+
+/// What a statement is told that asks about the connection which began as
+/// `startup` says, by the names of the parameters that it asks for.
+pub(super) fn session(startup: &Startup) -> BTreeMap<String, Value> {
+    let version = format!("PostgreSQL {VERSION}");
+    let said = [
+        (USER, startup.user.as_str()),
+        (Setting::Version.parameter(), version.as_str()),
+        (Setting::Database.parameter(), startup.database.as_str()),
+        (Setting::Schema.parameter(), SCHEMA),
+    ];
+    let said = said.map(|(name, value)| (name.to_owned(), Value::Text(value.to_owned())));
+    BTreeMap::from(said)
+}
 
 /// The settings that a client is told as it connects.
 const TOLD: [(&str, &str); 11] = [
