@@ -66,7 +66,7 @@ pub use replica::{
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{Disallowed, Due, Handler, Letter, Posted, Proofs, Rules, Turn};
-pub use replica::{Errand, Shared, Tenancy, Tenant};
+pub use replica::{Errand, Meter, Quota, Shared, Tenancy, Tenant, Usage};
 pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};
 
