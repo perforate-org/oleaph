@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(trim.chunks(&none, past).unwrap(), 1);
 
         let first = Deadline::new(3_600_000);
-        let from = apart_from(first).millis();
+        let from = apart_from(first).micros();
         let pages = [from - 1, from].map(|sent| format!("{sent:016x}-1"));
         for page in &pages {
             vault.put(LOG, page, b"").unwrap();

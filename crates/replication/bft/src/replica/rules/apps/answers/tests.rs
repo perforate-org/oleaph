@@ -5,7 +5,7 @@ use oleaph_storage::{
     Call, Command, Deadline, OutcallId, Outcalled, Response, Unanswered, Version,
 };
 
-use super::super::super::fixture::{installed, shop};
+use super::super::super::fixture::{installed, seated, shop};
 use super::{Answers, MOST, Turn, WAITS, given, requests, statement};
 use crate::committee::Endorsement;
 use crate::fixture::{DOMAIN, Tick, committee, key, tick, vouchers};
@@ -140,7 +140,7 @@ fn as_many_send_at_first_as_need_agree_and_the_rest_when_they_do_not() {
     let turns = |on: &Ledger| -> Vec<Option<Turn>> {
         (1..=4)
             .map(|node| {
-                let asked = on.requests(NodeId::new(node), &committee());
+                let asked = seated(node, |sitting| on.requests(sitting));
                 asked.first().map(|(about, _, turn)| {
                     assert_eq!(*about, id);
                     *turn
@@ -151,7 +151,7 @@ fn as_many_send_at_first_as_need_agree_and_the_rest_when_they_do_not() {
     // The request of version 2 begins with the third member.
     let (now, later) = (Some(Turn::Now), Some(Turn::Later));
     assert_eq!(turns(&ledger), [later, later, now, now]);
-    assert!(ledger.requests(NodeId::new(7), &committee()).is_empty());
+    assert!(seated(7, |sitting| ledger.requests(sitting)).is_empty());
     let _said = answered(&mut ledger, 1, (3, 3), &ok(id, "a"));
     assert_eq!(turns(&ledger), [later, later, None, now]);
     let _other = answered(&mut ledger, 1, (4, 4), &ok(id, "b"));

@@ -48,6 +48,7 @@
 //! the contents of the leaves in it, and checks against an attested root
 //! that the committee signed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::ops::Bound;
 
@@ -56,9 +57,9 @@ use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
-    Call, Command, Deadline, End, Fielded, FieldedState, History, Limit, Message, MessageId,
-    OutcallId, Outcalled, PagedError, Retention, Span, Standing, Stored, TxnId, Unreadable,
-    Version, Versions, Window,
+    Call, Command, Deadline, End, Fielded, FieldedState, History, Limit, MessageId, OutcallId,
+    Outcalled, PagedError, Retention, Sent, Span, Standing, Stored, TxnId, Unreadable, Version,
+    Versions, Window,
 };
 
 pub(crate) use self::tree::{StateTree, Touched};
@@ -71,6 +72,7 @@ use crate::rejection::Rejection;
 use crate::replica::{Lookup, Page, Receipt};
 use crate::vertex::attest::Certificate;
 use crate::view::Time;
+use crate::wire::read_count;
 
 mod tree;
 
@@ -151,8 +153,8 @@ fn taken_label(id: MessageId) -> Vec<u8> {
 }
 
 /// The content of the leaf of a message sent: the call it makes.
-fn message_content(message: &Message) -> Vec<u8> {
-    Call::delivered(message).map_or_else(Vec::new, call_content)
+fn message_content(sent: &Sent) -> Option<Vec<u8>> {
+    Call::delivered(sent).map(call_content)
 }
 
 /// `call`, which a message makes, as it encodes.
@@ -530,6 +532,8 @@ enum Shows {
         /// keys end.
         reading: Option<Reading>,
     },
+    /// Leaves of that tree by label, each with a witness of its own.
+    Each(BTreeMap<Vec<u8>, Shown>),
     /// Pages of the graph a read reads.
     Graph(Paged),
 }
@@ -540,7 +544,7 @@ impl Shows {
     const fn leaves(&self) -> Result<(&Shown, Option<&Reading>), Unproved> {
         match self {
             Self::Leaves { shown, reading } => Ok((shown, reading.as_ref())),
-            Self::Graph(_) => Err(Unproved::Content),
+            Self::Each(_) | Self::Graph(_) => Err(Unproved::Content),
         }
     }
 }
@@ -796,22 +800,41 @@ impl Proof {
     ///
     /// # Errors
     ///
-    /// [`Unproved`] when the proof is not of that state, or does not show
-    /// the message's leaf or its absence.
+    /// [`Unproved`] when the proof is not of that state.
     pub fn sent(&self, root: Digest, id: OutcallId) -> Result<Option<Call>, Unproved> {
-        self.one(root, &sent_label(id), read_sent)
+        self.each(root, &sent_label(id), read_sent)
     }
 
     /// What message `id` came to on the shard, as the state whose attested
-    /// root is `root` shows: `None` when it was not delivered there, or
-    /// that is forgotten.
+    /// root is `root` shows: `None` when the proof says nothing of it, as
+    /// when it was not delivered there, or that is forgotten.
     ///
     /// # Errors
     ///
-    /// [`Unproved`] when the proof is not of that state, or does not show
-    /// the leaf of what the message came to or its absence.
+    /// [`Unproved`] when the proof is not of that state.
     pub fn taken(&self, root: Digest, id: MessageId) -> Result<Option<Outcalled>, Unproved> {
-        self.one(root, &taken_label(id), whole(Outcalled::decode))
+        self.each(root, &taken_label(id), whole(Outcalled::decode))
+    }
+
+    /// What the leaf of `label` holds, as `decode` reads it, if the proof
+    /// shows it among others.
+    fn each<T>(
+        &self,
+        root: Digest,
+        label: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<T, DecodeError>,
+    ) -> Result<Option<T>, Unproved> {
+        let _summary = self.state(root)?;
+        let Shows::Each(shown) = &self.shows else {
+            return Err(Unproved::Content);
+        };
+        let Some(shown) = shown.get(label) else {
+            return Ok(None);
+        };
+        let range = (Bound::Included(label), Bound::Included(label));
+        let leaves = shown.leaves(self.roots.tree, range)?;
+        let (_, content) = leaves.first().ok_or(Unproved::Content)?;
+        decode(content).map(Some).map_err(|_| Unproved::Content)
     }
 
     /// What the leaf of `label` holds, as `decode` reads it, if there is
@@ -835,7 +858,9 @@ impl Proof {
     /// a proof of keys with the version the moments start from, `u64`,
     /// their witness and contents as before, and `0`, or `1` and the key
     /// it ends with, length prefixed; or `1` for pages of the graph, as
-    /// their own encoding writes them.
+    /// their own encoding writes them; or `2` for leaves shown each on its
+    /// own: their count, `u32`, and the label of each, length prefixed, in
+    /// order, with its witness and content as before.
     ///
     /// # Errors
     ///
@@ -859,6 +884,15 @@ impl Proof {
                 out.write_all(&[1])?;
                 paged.encode(out)
             }
+            Shows::Each(each) => {
+                out.write_all(&[2])?;
+                let count = u32::try_from(each.len()).map_err(io::Error::other)?;
+                out.write_all(&count.to_le_bytes())?;
+                each.iter().try_for_each(|(label, shown)| {
+                    put_bytes(out, label)?;
+                    shown.encode(out)
+                })
+            }
         }
     }
 
@@ -881,6 +915,7 @@ impl Proof {
                 Shows::Leaves { shown, reading }
             }
             1 => Shows::Graph(Paged::decode(reader)?),
+            2 => Shows::Each(read_each(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self {
@@ -891,13 +926,28 @@ impl Proof {
     }
 }
 
+/// Reads a count, `u32`, and as many labels with what is shown of each, every
+/// label greater than the one before.
+fn read_each(reader: &mut Reader<'_>) -> Result<BTreeMap<Vec<u8>, Shown>, DecodeError> {
+    let mut each = BTreeMap::new();
+    for _ in 0..read_count(reader)? {
+        let label = reader.bytes()?.to_vec();
+        let last = each.last_key_value();
+        if last.is_some_and(|(last, _)| *last >= label) {
+            return Err(DecodeError::Invalid);
+        }
+        let _none = each.insert(label, Shown::decode(reader)?);
+    }
+    Ok(each)
+}
+
 #[cfg(test)]
 impl Proof {
     /// The pages it shows of the graph.
     fn paged(&self) -> &Paged {
         match &self.shows {
             Shows::Graph(paged) => paged,
-            Shows::Leaves { .. } => panic!("no pages"),
+            Shows::Leaves { .. } | Shows::Each(_) => panic!("no pages"),
         }
     }
 
@@ -905,7 +955,7 @@ impl Proof {
     fn leaves_mut(&mut self) -> (&mut Shown, &mut Option<Reading>) {
         match &mut self.shows {
             Shows::Leaves { shown, reading } => (shown, reading),
-            Shows::Graph(_) => panic!("no leaves"),
+            Shows::Graph(_) | Shows::Each(_) => panic!("no leaves"),
         }
     }
 
@@ -932,10 +982,11 @@ pub enum Claim {
     Receipt(IngressId, Time),
     /// Where a transaction across shards stands.
     Txn(TxnId),
-    /// The message an app of the shard sent as this outcall.
-    Sent(OutcallId),
-    /// What this message, from another shard, came to.
-    Taken(MessageId),
+    /// The messages the apps of the shard sent as these outcalls: those
+    /// that await their replies.
+    Sent(BTreeSet<OutcallId>),
+    /// What these messages, from other shards, came to: those it was brought.
+    Taken(BTreeSet<MessageId>),
     /// What a read of a vertex finds in the graph, at the newest version.
     Graph(GraphRead),
 }

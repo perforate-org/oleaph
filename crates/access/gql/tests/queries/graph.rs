@@ -320,7 +320,12 @@ impl Held {
     /// fails, the graph is as it was.
     pub(crate) fn edits(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
         let texts: Vec<_> = texts.iter().copied().map(Text::gql).collect();
-        Ok(edited::edit(self, &texts, &BTreeMap::new())?.0)
+        self.edits_of(&texts)
+    }
+
+    /// As [`Self::edits`], each in its own language.
+    pub(crate) fn edits_of(&mut self, texts: &[Text]) -> Result<Vec<Answer>, Failed> {
+        Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
     }
 
     /// This graph with an index of the edges of `label`, or else of the
