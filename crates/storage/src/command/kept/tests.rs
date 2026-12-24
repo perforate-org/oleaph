@@ -11,6 +11,15 @@ use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Se
 use crate::outcome::Abort;
 use crate::version::Version;
 
+/// `outcalls`, asked for by a call of `app` whose first key is the first of
+/// all.
+fn sent_by(app: &str, outcalls: Vec<Outcall>) -> Vec<(Vec<u8>, Sent)> {
+    let app: AppName = app.parse().unwrap();
+    let sent = outcalls.into_iter();
+    sent.map(|outcall| (Vec::new(), Sent::new(app.clone(), outcall)))
+        .collect()
+}
+
 proptest! {
     #[test]
     fn procedures_round_trip(bodies in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..16), 0..4)) {
@@ -167,16 +176,17 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     };
     procedures.send(
         (Version::new(3), Deadline::new(0)),
-        (&"shop".parse::<AppName>().unwrap(), b""),
-        vec![asked(b"a"), asked(b"m")],
+        sent_by("shop", vec![asked(b"a"), asked(b"m")]),
     );
     procedures.send(
         (Version::new(4), Deadline::new(0)),
-        (&"cart".parse::<AppName>().unwrap(), b""),
-        vec![Outcall::to(
-            Recipient::Web(Request::new(Method::Get, "", 1)),
-            b"h",
-        )],
+        sent_by(
+            "cart",
+            vec![Outcall::to(
+                Recipient::Web(Request::new(Method::Get, "", 1)),
+                b"h",
+            )],
+        ),
     );
     let ids: Vec<OutcallId> = procedures.outbox().map(|(id, _)| id).collect();
     let (first, second, third) = (
@@ -210,8 +220,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     let mut one = Procedures::EMPTY;
     one.send(
         (Version::new(1), Deadline::new(0)),
-        (&"shop".parse::<AppName>().unwrap(), b""),
-        vec![asked(b"a")],
+        sent_by("shop", vec![asked(b"a")]),
     );
     let mut bytes = Vec::new();
     one.encode(&mut bytes).unwrap();
@@ -289,8 +298,10 @@ fn a_timer_stays_in_the_outbox_until_it_is_due() {
     let mut procedures = Procedures::EMPTY;
     procedures.send(
         (Version::new(2), Deadline::new(0)),
-        (&"shop".parse::<AppName>().unwrap(), b""),
-        vec![Outcall::to(Recipient::Later(Deadline::new(50)), b"rang")],
+        sent_by(
+            "shop",
+            vec![Outcall::to(Recipient::Later(Deadline::new(50)), b"rang")],
+        ),
     );
     let id = OutcallId::new(Version::new(2), 0);
     assert_eq!(

@@ -29,6 +29,10 @@
 ///   part of a call whose request it took, or that another part prepared
 ///   there takes. It may also take a request alone, by a call that runs on
 ///   it only.
+/// - What else a call leaves besides its writes, its outcalls and what it
+///   publishes (`Leaving`), goes with its part on some shard: here a call
+///   asks for one thing, which the home keeps as its part commits
+///   (`Procedures::leave`).
 /// - No coordinator can be trusted: it sends any shard any claim, and tells
 ///   any shard any decision, in any order, and may stop at any time.
 /// - Anyone may add one to a count that no call locks, by a write on its
@@ -112,6 +116,8 @@ module ahead {
   var added: int
   /// The requests the home took, each with the reply it keeps (`Received`).
   var taken: str -> int
+  /// How many times the home was left what each call asks for.
+  var asked: str -> int
   /// A ghost: every run of a request that committed.
   var runs: Set[Run]
   /// A ghost: whether a request that ran was run again.
@@ -156,6 +162,7 @@ module ahead {
       forged' = forged,
       added' = added,
       taken' = taken,
+      asked' = asked,
       runs' = runs,
       again' = again,
     }
@@ -197,6 +204,7 @@ module ahead {
       forged' = if (whole and held.claim != now) forged.union(Set(c)) else forged,
       added' = added,
       taken' = if (commits and s == Home) taken.put(Asks.get(c), held.claim.a) else taken,
+      asked' = if (commits and s == Home) asked.setBy(c, n => n + 1) else asked,
       runs' = if (whole) runs.union(Set({ request: Asks.get(c), reply: held.claim.a })) else runs,
       again' = (again or (whole and runs.exists(o => o.request == Asks.get(c)))),
     }
@@ -211,6 +219,7 @@ module ahead {
     forged' = forged,
     added' = added,
     taken' = taken,
+    asked' = asked,
     runs' = runs,
     again' = again,
   }
@@ -220,6 +229,7 @@ module ahead {
     isUntaken(c),
     taken' = taken.put(Asks.get(c), Alone),
     runs' = runs.union(Set({ request: Asks.get(c), reply: Alone })),
+    asked' = asked,
     again' = (again or runs.exists(o => o.request == Asks.get(c))),
     standings' = standings,
     shown' = shown,
@@ -240,6 +250,7 @@ module ahead {
     shown' = shown,
     forged' = forged,
     taken' = taken,
+    asked' = asked,
     runs' = runs,
     again' = again,
   }
@@ -252,6 +263,7 @@ module ahead {
     shown' = Set(),
     forged' = Set(),
     taken' = Map(),
+    asked' = Calls.mapBy(_ => 0),
     runs' = Set(),
     again' = false,
   }
@@ -335,7 +347,17 @@ module ahead {
     }),
   }
 
-  val safety: bool = genuine and conserved and whole and atomic and once and answered
+  /// What a call asks for is asked for once if the call commits, unless the
+  /// home has yet to hear of it, and never if it does not.
+  val asksOnce: bool = Calls.forall(c => {
+    val committed = standings.get((c, Primary)).decided == Commit
+    if (asked.get(c) == 0) not(committed) or standings.get((c, Home)).locked
+    else committed and asked.get(c) == 1
+  })
+
+  val safety: bool = and {
+    genuine, conserved, whole, atomic, once, answered, asksOnce,
+  }
 
   // Witnesses: a simulation finds a state where each is false.
   val noneCommitted: bool = not(Calls.exists(c => standings.get((c, Other)).decided == Commit))
@@ -345,6 +367,7 @@ module ahead {
     standings.get((c, Primary)).claim != standings.get((c, Other)).claim,
   }))
   val noneTaken: bool = not(taken.keys().exists(r => taken.get(r) != Alone))
+  val noneAsked: bool = not(Calls.exists(c => asked.get(c) > 0))
 }
 
 /// Two calls at a time, of two requests.
@@ -362,7 +385,12 @@ module c2 {
       .then(decide("c", "A", Commit))
       .then(all { assert(safety), decide("c", "B", Commit) })
       .then(all { assert(safety), decide("c", "H", Commit) })
-      .then(all { assert(counts == Map("A" -> 0, "B" -> 2, "H" -> 0)), assert(safety), add("A") })
+      .then(all {
+        assert(counts == Map("A" -> 0, "B" -> 2, "H" -> 0)),
+        assert(asked == Map("c" -> 1, "d" -> 0)),
+        assert(safety),
+        add("A"),
+      })
 
   /// A shard refuses a claim its own count does not bear out.
   run aShardRefusesALieAboutItselfTest =
@@ -452,7 +480,10 @@ module r2 {
       .then(prepare("c", "H", reads(1, 1)))
       .then(abortUnprepared("c"))
       .then(decide("c", "H", Abort))
-      .then(all { assert(safety and taken == Map()), prepare("d", "H", reads(1, 1)) })
+      .then(all {
+        assert(safety and taken == Map() and asked.get("c") == 0),
+        prepare("d", "H", reads(1, 1)),
+      })
 
   /// The primary commits nothing the home did not prepare.
   run noCallCommitsWithoutItsHomeTest =

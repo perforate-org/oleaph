@@ -5,7 +5,15 @@
 //! call applies ([`Noted::Published`](crate::Noted::Published)), and is
 //! gone unless someone passes it on.
 
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
 use crate::command::outcall::Outcall;
+use crate::error::{Error, Result};
+
+/// The tag of [`Said::Text`].
+const TEXT: u8 = 0;
+/// The tag of [`Said::Bytes`].
+const BYTES: u8 = 1;
 
 /// A message on a channel of the app that publishes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +56,35 @@ impl Published {
     pub const fn said(&self) -> &Said {
         &self.said
     }
+
+    /// Appends `channel | 0 | text` or `channel | 1 | bytes`, each length
+    /// prefixed.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        put_bytes(out, self.channel.as_bytes()).map_err(Error::too_large)?;
+        let (tag, said) = match &self.said {
+            Said::Text(text) => (TEXT, text.as_bytes()),
+            Said::Bytes(bytes) => (BYTES, &**bytes),
+        };
+        out.push(tag);
+        put_bytes(out, said).map_err(Error::too_large)
+    }
+
+    /// Reads what [`Published::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let channel = text(reader)?;
+        let said = match reader.read::<u8>()? {
+            TEXT => Said::Text(text(reader)?),
+            BYTES => Said::Bytes(reader.bytes()?.into()),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self { channel, said })
+    }
+}
+
+/// The length prefixed text next in `reader`.
+fn text(reader: &mut Reader<'_>) -> Result<Box<str>, DecodeError> {
+    let text = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+    Ok(text.into())
 }
 
 /// What a call asks for besides its writes, once they apply: outcalls,

@@ -8,7 +8,10 @@ use crate::command::ahead::{Ahead, Claim};
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
 use crate::command::install::Install;
-use crate::command::outcall::message::{Delivery, MessageId, Took};
+use crate::command::kept::leaving::Leaving;
+use crate::command::outcall::OutcallId;
+use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::scout::{Missing, Scout};
 use crate::command::two_phase::{Decide, Decision, Part, Prepare};
 use crate::command::txn::{ReadSet, Transaction, WriteBatch};
@@ -322,14 +325,7 @@ fn a_call_that_writes_on_no_shard_it_names_is_refused() {
 }
 
 #[test]
-fn a_call_across_shards_asks_for_nothing_and_strays_nowhere() {
-    let asks = "read app/shop/a\nlater";
-    let mut states = shards(asks);
-    let asking = claim(asks, read(&states, asks));
-    assert_eq!(
-        send(&mut states[0], &asking, 0),
-        Outcome::Aborted(Abort::Unanswerable)
-    );
+fn a_call_across_shards_strays_nowhere() {
     let strays = "put elsewhere 1";
     let mut others = shards(strays);
     let straying = claim(strays, read(&others, strays));
@@ -468,11 +464,11 @@ fn taking() -> Command {
     let transaction = Transaction::new(Version::new(2), ReadSet::default(), WriteBatch::new());
     let part = Part::new(NamespaceId::DEFAULT, transaction)
         .by(shop(), Digest::component(PUTS.as_bytes()))
-        .taking(
-            delivered()
-                .taking(&Interpreted::Replied(Vec::new()))
-                .unwrap(),
-        );
+        .leaving(Leaving::of(
+            &delivered(),
+            &Interpreted::Replied(Vec::new()),
+            Asked::default(),
+        ));
     let (_, primary, deadline) = txn();
     Command::Prepare(Prepare::alone(TxnId::new(8), primary, deadline, part).unwrap())
 }
@@ -552,8 +548,8 @@ fn a_call_across_shards_takes_no_message_past_its_moment() {
 fn a_part_that_takes_a_message_lies_where_its_call_begins() {
     let states = delivering();
     let [left, right] = states.each_ref().map(part);
-    assert_eq!(left.part().took().map(Took::home), Some(&b"app/shop/"[..]));
-    assert_eq!(right.part().took(), None);
+    assert!(left.part().delivers().is_some());
+    assert_eq!(right.part().delivers(), None);
     let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
     let begins = span("app/shop/", "app/shop/a");
     assert!(left.touches(&begins), "though it writes nothing there");
@@ -566,6 +562,134 @@ fn a_part_that_takes_a_message_lies_where_its_call_begins() {
         let payload = sent.clone().encode().unwrap();
         assert_eq!(Command::decode(payload.payload()), Ok(sent));
     }
+}
+
+/// What the call leaves besides its writes: a message on the room, a timer
+/// whose handler's keys are on the second shard, and a message whose reply
+/// goes to a handler on each.
+const ASKS: &str = "read app/shop/a\nsay hi\nafter y\ntell b\nsay bye\ntell z";
+
+/// The shards, with their parts of [`ASKS`] prepared.
+fn asking() -> [KvState; 2] {
+    let mut states = shards(ASKS);
+    let claim = claim(ASKS, read(&states, ASKS));
+    for (place, state) in states.iter_mut().enumerate() {
+        assert_eq!(send(state, &claim, place), prepared(), "shard {place}");
+    }
+    states
+}
+
+/// What `state` publishes as it decides its part at `version`, as
+/// `decision` says.
+fn told(state: &mut KvState, version: u64, decision: Decision) -> Vec<Published> {
+    let (id, primary, deadline) = txn();
+    let decide = Command::Decide(Decide::new(id, primary, deadline, decision));
+    let mut published = Vec::new();
+    let _decided = state.apply_noting(Version::new(version), Deadline::new(20), decide, |noted| {
+        if let Noted::Published(app, message) = noted {
+            assert_eq!(app, &shop());
+            published.push(message.clone());
+        }
+    });
+    published
+}
+
+/// The first key of the handler of each outcall `state` awaits, with its
+/// place among them and the message it sends, if it does.
+fn awaited(state: &KvState) -> Vec<(OutcallId, Vec<u8>, Option<Delivery>)> {
+    let sent = state.outbox().map(|(id, sent)| {
+        let message = sent.outcall().message();
+        let delivery = message.and_then(|message| Call::delivered(message)?.delivery());
+        (id, Call::handling(sent).home(), delivery)
+    });
+    sent.collect()
+}
+
+#[test]
+fn a_call_across_shards_asks_as_it_commits() {
+    let [mut left, mut right] = asking();
+    for state in [&left, &right] {
+        assert_eq!(awaited(state), [], "not yet");
+    }
+    let commit = Decision::Commit(Deadline::new(20));
+    let say = |text: &str| Published::new("room", Said::Text(text.into()));
+    let told_left = told(&mut left, 6, commit);
+    assert_eq!(told_left, [say("hi"), say("bye")], "in order");
+    assert_eq!(
+        told(&mut right, 6, commit),
+        [],
+        "the first key's shard alone"
+    );
+    assert_eq!(told(&mut left, 7, commit), [], "told once");
+    let id = |index| OutcallId::new(Version::new(6), index);
+    let [mine, theirs] = [&left, &right].map(awaited);
+    let [(first, near, Some(one))] = mine.as_slice() else {
+        panic!("{mine:?}");
+    };
+    assert_eq!((*first, near.as_slice()), (id(0), &b"app/shop/b"[..]));
+    let [(timer, after, None), (second, far, Some(other))] = theirs.as_slice() else {
+        panic!("{theirs:?}");
+    };
+    assert_eq!((*timer, after.as_slice()), (id(0), &b"app/shop/y"[..]));
+    assert_eq!((*second, far.as_slice()), (id(1), &b"app/shop/z"[..]));
+    assert_ne!(one.id(), other.id(), "two messages");
+}
+
+#[test]
+fn a_call_across_shards_that_aborts_asks_for_nothing() {
+    for mut state in asking() {
+        assert_eq!(told(&mut state, 6, Decision::Abort), []);
+        assert_eq!(awaited(&state), []);
+    }
+}
+
+/// A part names what it leaves: two shards that would not leave the same
+/// commit neither, and a part is written down whole.
+#[test]
+fn what_a_call_leaves_is_of_its_part() {
+    let states = asking();
+    let [left, right] = states.each_ref().map(part);
+    let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+    for (part, at) in [
+        (left, "app/shop/b"),
+        (right, "app/shop/y"),
+        (right, "app/shop/z"),
+    ] {
+        let here = span(at, &format!("{at}~"));
+        assert!(part.touches(&here), "{at}, though it writes nothing there");
+        let beside = Spans::from(span("app/shop/c", "app/shop/d"));
+        assert!(!part.fits(NamespaceId::DEFAULT, &beside));
+    }
+    assert!(!left.touches(&span("app/shop/y", "app/shop/zz")));
+    for whole in [left, right] {
+        let sent = Command::Prepare(whole.clone());
+        let payload = sent.clone().encode().unwrap();
+        assert_eq!(Command::decode(payload.payload()), Ok(sent));
+    }
+    let bare = left.part().clone().leaving(Leaving::default());
+    assert_ne!(bare.digest().ok(), left.part().digest().ok());
+}
+
+#[test]
+fn a_call_that_only_publishes_leaves_it_with_its_first_key() {
+    let said = |text| Published::new("room", Said::Bytes([text].into()));
+    let mut asked = Asked::default();
+    asked.publish(said(1));
+    let replied = Interpreted::Replied(Vec::new());
+    let left = Leaving::of(&call(), &replied, asked);
+    assert_ne!(left, Leaving::default());
+    assert_eq!(left.homes().collect::<Vec<_>>(), [b"app/shop/"]);
+    let [here, there] = spans().map(|held| left.within(&held));
+    assert_eq!(here, left);
+    assert_eq!(there, Leaving::default());
+    assert_eq!(there, Leaving::default());
+    let mut encoded = Vec::new();
+    left.encode(&mut encoded).unwrap();
+    let mut reader = oleaph_codec::Reader::new(&encoded);
+    assert_eq!(Leaving::decode(&mut reader), Ok(left));
+    let nothing = Leaving::of(&call(), &replied, Asked::default());
+    assert_eq!(nothing, Leaving::default());
+    assert_eq!(nothing.homes().count(), 0);
 }
 
 /// No shard would remember that it took the message.

@@ -211,7 +211,7 @@
 //!
 //! | Status | Why |
 //! |--------|-----|
-//! | 400 | the request is not of the form above, or the call touched a key under no prefix it declares, or it asked for an outcall or published while its keys lie on several shards |
+//! | 400 | the request is not of the form above, or the call touched a key under no prefix it declares |
 //! | 403 | only apps may write the namespace (not an app's call) |
 //! | 404 | there is no such namespace, or it has not installed the app |
 //! | 405 | another method |

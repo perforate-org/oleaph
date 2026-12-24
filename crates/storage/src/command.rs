@@ -22,7 +22,7 @@ use crate::command::call::Call;
 use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
-use crate::command::outcall::message::{Delivery, Took};
+use crate::command::outcall::message::Delivery;
 use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
@@ -193,7 +193,7 @@ impl Command {
         let delivery = match self {
             Self::Call(call) => call.delivery(),
             // It commits after it was prepared, on every shard.
-            Self::Prepare(prepare) => prepare.part().took().map(Took::delivery),
+            Self::Prepare(prepare) => prepare.part().delivers(),
             Self::Kv(_)
             | Self::Txn(_)
             | Self::Ahead(_)
