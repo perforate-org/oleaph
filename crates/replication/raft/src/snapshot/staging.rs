@@ -11,9 +11,9 @@ use oleaph_codec::DecodeError;
 use oleaph_shard::{Mark, ShardState, ShardStateOn, Taken, Unheld};
 use oleaph_storage::{AnyMedium, Paged, PagedError};
 
-use crate::codec::Meta;
 use crate::error::{Error, Result};
 use crate::snapshot::Staged;
+use crate::snapshot::codec::Meta;
 
 /// How many bytes of chunks the new pages take before they are
 /// checkpointed, so that the pages they hold in memory stay few.
@@ -163,7 +163,7 @@ mod tests {
             batch.put(key.to_be_bytes(), [3; 1024])
         });
         let _put = state.apply(Version::new(1), Command::Kv(batch));
-        let chunks = crate::codec::cut(&state).unwrap();
+        let chunks = crate::snapshot::codec::cut(&state).unwrap();
         assert!(chunks.len() > 2, "several chunks");
         let mut staging = Staging::open(dir.clone(), Held::default()).unwrap();
         for chunk in &chunks {

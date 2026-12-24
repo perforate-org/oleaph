@@ -25,10 +25,16 @@
 ///   it, with what was committed at or before it. It never waits for a
 ///   lock and never fails later.
 ///
+/// - A cluster restored to a moment holds, of each shard, what it applied
+///   until its clock went past that moment, with the parts it held prepared
+///   then settled as any shard's decision by then says (`Rewind` in
+///   `crates/replication/raft/src/backup/rewind.rs`).
+///
 /// The properties are that the order of the commits' moments is a serial
 /// order of the transactions, and that what a reader saw, on whichever
 /// shards and however far apart in time it asked them, is the state of
-/// that order at its moment, for ever after.
+/// that order at its moment, for ever after; and that so is what a cluster
+/// restored to a moment holds.
 module snapshot {
   // ------------------------------------------------------------------
   // Parameters
@@ -65,8 +71,9 @@ module snapshot {
   // Types
   // ------------------------------------------------------------------
 
-  /// A transaction's writes on a shard, as of moment `at`.
-  type Applied = { by: str, at: int }
+  /// A transaction's writes on a shard, as of moment `at`, and what the
+  /// shard's clock showed once it applied them (a ghost: its log tells).
+  type Applied = { by: str, at: int, then: int }
 
   type Shard = {
     clock: int,
@@ -172,7 +179,7 @@ module snapshot {
   pure def applying(held: Shard, t: str, at: int): Shard = {
     clock: later(held.clock, at),
     prepared: held.prepared.keys().exclude(Set(t)).mapBy(u => held.prepared.get(u)),
-    applied: held.applied.append({ by: t, at: at }),
+    applied: held.applied.append({ by: t, at: at, then: later(held.clock, at) }),
   }
 
   /// The primary commits `t`, every part of it prepared.
@@ -275,7 +282,44 @@ module snapshot {
     saw.get(rk) != Unread implies
       saw.get(rk) == ordered(rk._2, (_, c) => c.at <= readsAt.get(rk._1)))
 
-  val safety: bool = serialByMoment and snapshots
+  /// What `s` applied until its clock went past `asked`.
+  def cut(s: str, asked: int): List[Applied] =
+    shards.get(s).applied.select(a => a.then <= asked)
+
+  /// The transactions some shard decided to commit until its clock went
+  /// past `asked`.
+  def known(asked: int): Set[str] =
+    Shards.map(s => cut(s, asked).foldl(Set(), (ts, a) => ts.union(Set(a.by)))).flatten()
+
+  /// What `k` holds in a cluster restored to `asked`, where the shards know
+  /// that `committed` did: what its shard applied by then, and then the part
+  /// it held prepared, if it is one of them. Its lock let nothing else write
+  /// `k` since it prepared.
+  def restoredWith(k: str, asked: int, committed: Set[str]): str = {
+    val s = ShardOf.get(k)
+    val end = cut(s, asked).foldl({ by: Initial, every: Set() }, (last, a) => {
+      by: if (Writes.get(a.by).contains(k)) a.by else last.by,
+      every: last.every.union(Set(a.by)),
+    })
+    val settled = committed.exclude(end.every).filter(t =>
+      Writes.get(t).contains(k) and heard.get((t, s)) <= asked)
+    settled.fold(end.by, (_, t) => t)
+  }
+  def restored(k: str, asked: int): str = restoredWith(k, asked, known(asked))
+
+  /// The moments every shard's clock went past.
+  val passed: Set[int] =
+    0.to(Latest).filter(at => Shards.forall(s => shards.get(s).clock > at))
+
+  /// A cluster restored to a moment every shard's clock went past holds
+  /// the state of that order at the moment.
+  val restores: bool = passed.forall(asked => {
+    val committed = known(asked)
+    Keys.forall(k =>
+      restoredWith(k, asked, committed) == ordered(k, (_, c) => c.at <= asked))
+  })
+
+  val safety: bool = serialByMoment and snapshots and restores
 
   // Witnesses: a simulation finds a state where each is false.
 
@@ -289,6 +333,9 @@ module snapshot {
       Keys.exists(k => ShardOf.get(k) == Primary.get(by) and saw.get((rk._1, k)) == by),
     }
   }))
+  /// No restored cluster settles a part its shard was not told of yet.
+  val settledAPart: bool = not(passed.exists(asked =>
+    Keys.exists(k => restored(k, asked) != restoredWith(k, asked, Set()))))
   /// No reader sees a past state: a key written since.
   val sawThePast: bool = not(tuples(Readers, Keys).exists(rk =>
     saw.get(rk) != Unread and saw.get(rk) != value(rk._2)))
@@ -369,6 +416,24 @@ module two {
       .then(tell("T1", "B"))
       .then(commitOne("V"))
       .expect(momentOf("T1") == 4 and momentOf("V") == 4 and safety)
+
+  /// B is told of T1 past the moment asked for: a cluster restored to it
+  /// holds both its writes, or neither.
+  run aRestoredClusterSettlesAPartTest =
+    init
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(commit("T1"))
+      .then(tick("A"))
+      .then(tick("B"))
+      .then(tick("B"))
+      .then(tell("T1", "B"))
+      .expect(and {
+        momentOf("T1") == 2,
+        restored("x", 2) == "T1" and restored("y", 2) == "T1",
+        restored("x", 1) == "init" and restored("y", 1) == "init",
+        safety,
+      })
 
   /// Commands may still apply at the clock's moment, so it is not closed.
   run theClocksMomentIsOpenTest =

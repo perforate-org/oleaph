@@ -23,6 +23,7 @@ use oleaph_storage::KvState;
 use crate::NodeError;
 
 pub mod amendment;
+pub mod lineage;
 pub mod proposal;
 
 /// This node's replicas of BFT shards, by shard.

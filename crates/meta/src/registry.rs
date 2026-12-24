@@ -9,7 +9,7 @@ use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{
     AppName, Curb, Destinations, Digest, Fuel, Grants, KvStateOn, Limits, Medium, Searchable,
-    Spent, Writers,
+    Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
@@ -219,6 +219,38 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// What to write to the meta shard of a cluster restored with the
+    /// shards `planted`, for it to record them and no other, whose records
+    /// may be of a little earlier or later: where they are, and an id for
+    /// the next split that none of them has. The records of namespaces kept
+    /// otherwise than crash fault tolerant stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// When a placement is too long to encode.
+    pub fn reconcile(&self, planted: &[Placement]) -> io::Result<WriteBatch> {
+        let kept: BTreeSet<ShardId> = planted.iter().map(Placement::id).collect();
+        let crash_tolerant: BTreeSet<NamespaceId> = self
+            .namespaces()
+            .filter(|(_, namespace)| namespace.assurance() == Assurance::Cft)
+            .map(|(_, namespace)| namespace.id())
+            .collect();
+        let gone = self.placements().filter(|placement| {
+            placement.is_among(&crash_tolerant) && !kept.contains(&placement.id())
+        });
+        let mut batch = gone.fold(WriteBatch::new(), |batch, placement| {
+            batch.delete(shard_key(placement.id()))
+        });
+        for placement in planted {
+            let mut value = Vec::new();
+            placement.encode(&mut value)?;
+            batch = batch.put(shard_key(placement.id()), value);
+        }
+        let after = kept.last().map_or(0, |id| id.get().saturating_add(1));
+        let next = self.next().get().max(after);
+        Ok(batch.put(NEXT, next.to_le_bytes()))
+    }
+
     /// The registry the meta shard's state `kv` holds. The default
     /// namespace is there from the start, and so is its first shard, at
     /// its first epoch, until a report replaces it; its replicas are not
@@ -762,6 +794,32 @@ mod tests {
         let mut reader = Reader::new(&out);
         assert_eq!(Registry::decode(&mut reader), Ok(registry), "roundtrip");
         assert!(reader.finish().is_ok(), "nothing left");
+    }
+
+    #[test]
+    fn a_restored_registry_forgets_the_crash_tolerant_shards_that_are_gone() {
+        let name: NamespaceName = "ledger".parse().unwrap();
+        let ledger = NamespaceId::new(1);
+        let mut bytes = Vec::new();
+        Namespace::new(ledger, Assurance::Bft)
+            .encode(&mut bytes)
+            .unwrap();
+        let mut state = KvState::default();
+        record(&mut state, 1, namespace_key(&name), bytes);
+        let kept = Shard::whole(ledger, ShardId::new(5));
+        let gone = Shard::whole(NamespaceId::DEFAULT, ShardId::new(3));
+        for (version, shard) in [(2, &kept), (3, &gone)] {
+            let placement = encoded(&placed(shard));
+            record(&mut state, version, shard_key(shard.id()), placement);
+        }
+        let first = placed(&Shard::first());
+        let registry = Registry::read(&state).unwrap();
+        let batch = registry.reconcile(std::slice::from_ref(&first)).unwrap();
+        let _outcome = state.apply(Version::new(4), Command::Kv(batch));
+        let righted = Registry::read(&state).unwrap();
+        assert_eq!(righted.placement(ShardId::FIRST), Some(&first));
+        assert_eq!(righted.placement(kept.id()), Some(&placed(&kept)), "BFT");
+        assert_eq!(righted.placement(gone.id()), None, "not restored");
     }
 
     #[test]
