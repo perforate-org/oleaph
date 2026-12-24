@@ -1,0 +1,380 @@
+use std::time::Duration;
+
+use oleaph_crypto::{Algorithm, SigningKey};
+use oleaph_storage::{Command, Outcome, Version, WriteBatch};
+
+use super::{Client, Node, Nodes, Stopped, agreed, committee, ledger, ready, write};
+use crate::client::hand::handed_on;
+use crate::remote::{Call, Reply, Request};
+use crate::shards::Shards as _;
+
+fn signing(nodes: &[(u8, Node)]) -> Client<Nodes, Stopped> {
+    let key = SigningKey::from_seed(Algorithm::MlDsa65, [9; 32]);
+    committee(nodes).signing(crate::Signer::key(key))
+}
+
+#[test]
+fn a_signed_write_settles_once_f_plus_one_agree() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Settles(committed.clone())),
+        (2, Node::Settles(committed.clone())),
+        (3, Node::Settles(committed.clone())),
+        (4, Node::Settles(committed.clone())),
+    ]);
+    assert_eq!(
+        agreed(&client, write()),
+        Some(Reply::Applied(committed)),
+        "applied"
+    );
+    assert_eq!(
+        client.reach.calls(),
+        [1, 2, 1, 2],
+        "handed to f + 1, then watched by f + 1"
+    );
+    let asked = client.reach.asked.lock().clone();
+    let submits: Vec<&Vec<u8>> = asked
+        .iter()
+        .filter_map(|(_, request)| {
+            if let Request::Shard(_, Call::Submit(order)) = request {
+                Some(order)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(submits.len(), 1, "one hands it in");
+    let Ok(oleaph_bft::Order::Command(signed)) = oleaph_bft::Order::decode(submits[0]) else {
+        panic!("not a signed ingress");
+    };
+    let keys = oleaph_crypto::Trust::keys_only();
+    assert!(
+        signed
+            .verify(&ledger(), oleaph_bft::Time::new(0), &keys)
+            .is_ok(),
+        "signed for the shard written"
+    );
+}
+
+#[test]
+fn writes_take_turns_at_the_members_that_carry_them() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Settles(committed.clone())),
+        (2, Node::Settles(committed.clone())),
+        (3, Node::Settles(committed.clone())),
+        (4, Node::Settles(committed)),
+    ]);
+    for _ in 0..4 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    let handed: Vec<u64> = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .map(|(id, _)| id.get())
+        .collect();
+    assert_eq!(
+        handed,
+        [1, 2, 3, 4],
+        "each write goes to one member, the next in turn"
+    );
+}
+
+#[test]
+fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Down),
+        (2, Node::Settles(committed.clone())),
+        (3, Node::Settles(committed.clone())),
+        (4, Node::Settles(committed)),
+    ]);
+    let handed = |of: &Client<Nodes, Stopped>| -> Vec<u64> {
+        of.reach
+            .asked
+            .lock()
+            .iter()
+            .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+            .map(|(id, _)| id.get())
+            .collect()
+    };
+    for _ in 0..4 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    assert_eq!(handed(&client), [1, 3, 2, 3, 4], "replaced on its turn");
+    client.time.move_on(Duration::from_secs(3));
+    client.reach.asked.lock().clear();
+    for _ in 0..8 {
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    assert_eq!(
+        handed(&client),
+        [1, 3, 2, 3, 4, 2, 2, 3, 4],
+        "asked once to see whether it is back, then passed over"
+    );
+}
+
+#[test]
+fn writes_that_come_together_are_signed_together() {
+    let client = signing(&[
+        (1, Node::Applies),
+        (2, Node::Applies),
+        (3, Node::Applies),
+        (4, Node::Applies),
+    ]);
+    let writes = (0..3).map(|_| client.call(ledger().id(), write()));
+    let told = ready(futures_util::future::join_all(writes)).unwrap();
+    let applied = |at| Some(Reply::Applied(Outcome::Committed(Version::new(at))));
+    assert_eq!(
+        told,
+        [applied(10), applied(11), applied(12)],
+        "each its own"
+    );
+    let asked = client.reach.asked.lock().clone();
+    let orders: Vec<oleaph_bft::Order> = asked
+        .iter()
+        .filter_map(|(_, request)| match request {
+            Request::Shard(_, Call::Submit(order)) => oleaph_bft::Order::decode(order).ok(),
+            Request::Map | Request::Shard(..) | Request::Judge(_) => None,
+        })
+        .collect();
+    // The members watching here never learn of what another member took,
+    // so the batch goes to one more once a watch ends unsettled.
+    assert_eq!(orders.len(), 2, "one member, then the next, take one batch");
+    assert_eq!(orders[0], orders[1], "the same batch");
+    let oleaph_bft::Order::Batch(batch) = &orders[0] else {
+        panic!("a batch: {orders:?}");
+    };
+    let keys = oleaph_crypto::Trust::keys_only();
+    assert_eq!(
+        batch
+            .clone()
+            .verified(&ledger(), oleaph_bft::Time::new(0), &keys)
+            .map(|ingresses| ingresses.len()),
+        Ok(3),
+        "signed together for the shard"
+    );
+    // More than a batch holds go in two.
+    let most = oleaph_bft::SignedBatch::MAX;
+    let many = (0..most + 2).map(|_| client.call(ledger().id(), write()));
+    let all = ready(futures_util::future::join_all(many)).unwrap();
+    assert!(all.iter().all(Option::is_some), "all applied: {all:?}");
+    assert_eq!(all.last(), Some(&applied(11)), "the second of two");
+    // Those that do not fit in a batch together go in more.
+    let long = || {
+        let value = vec![0; oleaph_bft::SignedBatch::ROOM];
+        Call::Propose(Command::Kv(WriteBatch::new().put("k", value)))
+    };
+    let longs = (0..3).map(|_| client.call(ledger().id(), long()));
+    let each = ready(futures_util::future::join_all(longs)).unwrap();
+    assert_eq!(each, [applied(10), applied(10), applied(10)], "each alone");
+    // One alone goes as a command.
+    let alone = ready(client.call(ledger().id(), write())).flatten();
+    assert_eq!(alone, applied(10), "applied");
+}
+
+#[test]
+fn statuses_that_do_not_match_the_batch_are_asked_after() {
+    let client = signing(&[
+        (1, Node::Short),
+        (2, Node::Short),
+        (3, Node::Short),
+        (4, Node::Short),
+    ]);
+    let writes = (0..3).map(|_| client.call(ledger().id(), write()));
+    let told = ready(futures_util::future::join_all(writes)).unwrap();
+    let asked = Some(Reply::Applied(Outcome::Committed(Version::new(20))));
+    assert_eq!(
+        told,
+        [asked.clone(), asked.clone(), asked],
+        "each asked after"
+    );
+}
+
+#[test]
+fn a_member_cannot_lie_about_a_write() {
+    let committed = Outcome::Committed(Version::new(5));
+    let forged = Reply::Status(crate::Status::Applied(Outcome::Committed(Version::new(9))));
+    let client = signing(&[
+        (1, Node::says(forged)),
+        (2, Node::Settles(committed.clone())),
+        (3, Node::Settles(committed.clone())),
+        (4, Node::Down),
+    ]);
+    assert_eq!(
+        agreed(&client, write()),
+        Some(Reply::Applied(committed)),
+        "outvoted"
+    );
+}
+
+#[test]
+fn a_write_the_committee_refuses_is_told_as_it_is() {
+    let failed = Reply::Failed("no".to_owned());
+    let client = signing(&[
+        (1, Node::says(failed.clone())),
+        (2, Node::says(failed.clone())),
+        (3, Node::says(failed.clone())),
+        (4, Node::Down),
+    ]);
+    assert_eq!(agreed(&client, write()), Some(failed), "failed");
+}
+
+#[test]
+fn a_write_that_stays_pending_gives_up() {
+    let pending = Node::says(Reply::Status(crate::Status::Pending));
+    let client = signing(&[
+        (1, pending.clone()),
+        (2, pending.clone()),
+        (3, pending.clone()),
+        (4, pending),
+    ]);
+    assert_eq!(agreed(&client, write()), None, "never settled");
+    assert_eq!(
+        u128::from(*client.time.pauses.lock()),
+        crate::signed::STATUS_POLLS,
+        "a pause after each watch that ended at once"
+    );
+}
+
+#[test]
+fn a_write_members_are_slow_to_settle_is_handed_to_no_more_of_them() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Busy(committed.clone())),
+        (2, Node::Busy(committed.clone())),
+        (3, Node::Busy(committed.clone())),
+        (4, Node::Busy(committed.clone())),
+    ]);
+    assert_eq!(
+        agreed(&client, write()),
+        Some(Reply::Applied(committed)),
+        "watched until applied"
+    );
+    let handed = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .count();
+    assert_eq!(handed, 1, "one carries it, and no one else");
+}
+
+#[test]
+fn a_write_that_does_not_settle_goes_to_one_more_member_after_ever_longer() {
+    let client = signing(&[
+        (1, Node::Stalls),
+        (2, Node::Applies),
+        (3, Node::Applies),
+        (4, Node::Applies),
+    ]);
+    let applied = agreed(&client, write());
+    assert!(
+        matches!(applied, Some(Reply::Applied(_))),
+        "applied once two members it went to settle it: {applied:?}"
+    );
+    let handed: Vec<u64> = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .map(|(id, _)| id.get())
+        .collect();
+    assert_eq!(handed, [1, 2, 3], "one more member at a time");
+    assert_eq!(
+        *client.time.pauses.lock(),
+        4,
+        "a pause each round until the second member more"
+    );
+    let rounds: Vec<_> = (0..20)
+        .filter_map(|round| Some((round, handed_on(round)?)))
+        .collect();
+    assert_eq!(rounds, [(2, 1), (4, 2), (8, 3), (16, 4)]);
+}
+
+#[test]
+fn a_write_handed_in_unanswered_is_asked_after() {
+    let committed = Outcome::Committed(Version::new(5));
+    let client = signing(&[
+        (1, Node::Mute(committed.clone())),
+        (2, Node::Mute(committed.clone())),
+        (3, Node::Mute(committed.clone())),
+        (4, Node::Mute(committed.clone())),
+    ]);
+    assert_eq!(
+        agreed(&client, write()),
+        Some(Reply::Applied(committed)),
+        "applied"
+    );
+    assert_eq!(
+        *client.time.pauses.lock(),
+        0,
+        "watched at once, and told before any pause"
+    );
+    let watched = client.reach.asked.lock().iter().any(|(_, request)| {
+        matches!(
+            request,
+            Request::Shard(_, Call::Watch { within, .. }) if *within == crate::signed::WATCH
+        )
+    });
+    assert!(watched, "watched, not asked");
+}
+
+#[test]
+fn a_write_a_member_holds_no_replica_for_goes_to_the_next_at_once() {
+    let client = signing(&[
+        (1, Node::says(Reply::NoReplica)),
+        (2, Node::Applies),
+        (3, Node::Applies),
+        (4, Node::Applies),
+    ]);
+    let applied = agreed(&client, write());
+    assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
+    let handed: Vec<u64> = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .map(|(id, _)| id.get())
+        .collect();
+    assert_eq!(handed, [1, 3, 2], "the next at once, one more later");
+    assert_eq!(
+        *client.time.pauses.lock(),
+        2,
+        "no longer than had the first one held a replica"
+    );
+}
+
+#[test]
+fn a_client_whose_writes_do_not_settle_hands_them_on_only_as_its_budget_lets_it() {
+    let client = signing(&[
+        (1, Node::Stalls),
+        (2, Node::Applies),
+        (3, Node::Applies),
+        (4, Node::Applies),
+    ]);
+    // A client whose writes have long not settled spent its budget.
+    while client.hands.spend() {}
+    let unsettled = agreed(&client, write());
+    assert_eq!(unsettled, None, "no member more takes it: {unsettled:?}");
+    let handed = client
+        .reach
+        .asked
+        .lock()
+        .iter()
+        .filter(|(_, request)| matches!(request, Request::Shard(_, Call::Submit(_))))
+        .count();
+    assert_eq!(handed, 1, "the one it went to first");
+    // Writes that settle earn it hands again.
+    for _ in 0..10 {
+        client.hands.earn();
+    }
+    let applied = agreed(&client, write());
+    assert!(matches!(applied, Some(Reply::Applied(_))), "{applied:?}");
+}
