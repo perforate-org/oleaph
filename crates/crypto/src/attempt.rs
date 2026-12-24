@@ -45,10 +45,10 @@ impl Hedge {
 /// Which of two implementations signs, for the algorithms that have two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Maker {
-    /// The faster one.
+    /// The faster one, which also checks signatures.
     Swift,
-    /// The one that also checks signatures. It holds the key apart from
-    /// the other, so it signs well where the other's copy was damaged.
+    /// The other. It holds the key apart from the first, so it signs well
+    /// where the first's copy was damaged.
     Steady,
 }
 
