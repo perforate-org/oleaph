@@ -84,6 +84,8 @@ impl Tally {
             | Reply::Graph(_)
             | Reply::AsOf(_)
             | Reply::Moved(_)
+            | Reply::Beside(..)
+            | Reply::Fate(_)
             | Reply::Unsettled(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)

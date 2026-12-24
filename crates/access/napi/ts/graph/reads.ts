@@ -63,7 +63,7 @@ export abstract class Reads {
 
   /**
    * The nodes {@link Reads.neighborsDirected} finds, each with what its edge
-   * carries: `"mistyped"` when that is no `V`.
+   * carries: `"type-mismatch"` when that is no `V`.
    */
   async edgesDirected<V>(
     a: NodeId,
@@ -106,7 +106,7 @@ export abstract class Reads {
   }
 
   /**
-   * What `node` has under `property`, if anything: `"mistyped"` when it is no
+   * What `node` has under `property`, if anything: `"type-mismatch"` when it is no
    * `V`.
    */
   async property<V>(node: NodeId, property: Property<V>): Promise<V | undefined> {

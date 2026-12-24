@@ -1,45 +1,46 @@
 /**
- * Queries and their answers: a query goes as its text and a record of its
- * parameters, an answer comes as its columns and its rows. `driver/src/query.rs` is
- * the other side.
+ * Queries and their results: a query goes as its text and a record of its
+ * parameters, a result comes as its columns and its rows.
+ * `driver/src/query.rs` is the other side.
  */
 
 import { type Reader, Writer } from "./frame.ts";
-import { row, type Row, type Shape } from "./query/types.ts";
-import { type Parameter, putRecord, type Queried, readValue } from "./query/value.ts";
+import { row, type Row, type Shape } from "./t.ts";
+import { type QueryParameter, putRecord, type QueryValue, readValue } from "./query/value.ts";
 
-/** What a query answers: rows of as many values as there are columns. */
-export class Answer {
-  /** What the columns are called. Two may be called the same. */
+/** What a query answers: rows, each an object of its columns by their names. */
+export class QueryResult {
+  /** What the columns are called, in their order. */
   readonly columns: readonly string[];
-  readonly rows: ReadonlyArray<readonly Queried[]>;
+  readonly rows: ReadonlyArray<{ readonly [column: string]: QueryValue }>;
 
   /** @internal */
-  constructor(columns: readonly string[], rows: ReadonlyArray<readonly Queried[]>) {
+  constructor(columns: QueryResult["columns"], rows: QueryResult["rows"]) {
     this.columns = columns;
     this.rows = rows;
   }
 
   /**
-   * The rows as objects of the columns that `shape` names, each checked to
-   * be what `shape` says: `answer.as({ name: types.text, age: types.number })`.
-   * It fails as `"mistyped"` when there is no such column or a value is of
-   * another type; `types.nullable` lets one be `null`.
+   * The rows with the columns that `shape` names, each value checked to be of
+   * its type, and typed so: `result.as({ name: t.text, age: t.number })`. It
+   * fails as `"type-mismatch"` when there is no such column or a value is of
+   * another type; `t.nullable` lets one be `null`.
    */
   as<const S extends Shape>(shape: S): Array<Row<S>> {
-    const places = new Map(this.columns.map((column, at) => [column, at]));
-    return this.rows.map((values) => row(shape, (field) => values[places.get(field) ?? -1]));
+    return this.rows.map((values) => row(shape, values));
   }
 }
 
 /** Lays out the query `text` with `parameters`. */
-export function putQuery(text: string, parameters: { readonly [name: string]: Parameter }): Writer {
+export function putQuery(text: string, parameters: { readonly [name: string]: QueryParameter }): Writer {
   return putRecord(new Writer().text(text), parameters);
 }
 
-/** The answer that `read` holds. */
-export function readAnswer(read: Reader): Answer {
+/** The result that `read` holds. */
+export function readResult(read: Reader): QueryResult {
   const columns = Array.from({ length: read.unsigned() }, () => read.text());
-  const rows = Array.from({ length: read.unsigned() }, () => columns.map(() => readValue(read)));
-  return new Answer(columns, rows);
+  const rows = Array.from({ length: read.unsigned() }, () =>
+    Object.fromEntries(columns.map((column) => [column, readValue(read)])),
+  );
+  return new QueryResult(columns, rows);
 }

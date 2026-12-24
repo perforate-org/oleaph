@@ -143,10 +143,10 @@ async fn claim<S: Shards>(
     let prepares = touched
         .into_iter()
         .enumerate()
-        .map(|(place, (id, part))| {
+        .map(|(place, (id, _))| {
             let ahead = Ahead::new(plan.txn(), claim.clone(), place)?;
             let command = Command::Ahead(Box::new(ahead)).encode().ok()?;
-            Some((id, part.shard, command.into_command()))
+            Some((id, command.into_command()))
         })
         .collect::<Option<Vec<Outgoing>>>();
     match (prepares, leads) {

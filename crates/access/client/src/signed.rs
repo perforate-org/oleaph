@@ -286,6 +286,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::LatestSlice(..)
         | Call::LatestGraph(_)
         | Call::Moving(_)
+        | Call::Fate(_)
         | Call::Search(_)
         | Call::Route(_)
         | Call::Procedures
@@ -300,7 +301,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Digests(_)
         | Call::Propose(_)
         | Call::Accept { .. }
-        | Call::Witness { .. }) => answer(replica, other).await,
+        | Call::Witness { .. }) => answer(replica, other).await.into_found(),
     }
 }
 

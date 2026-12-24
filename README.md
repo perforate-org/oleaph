@@ -235,14 +235,29 @@ $K client --dir client --peer $P1 get apple get melon
 
 ### 常駐プログラムを動かす
 
-`oleaph worker` は、書き換えていない Discord bot(Node.js か Python)を動かし、その状態を CFT の
+`oleaph worker` は、書き換えていない Discord bot・Slack アプリ・Telegram bot・Twitch bot を動かし
+(Node.js か Python)、その状態を CFT の
 名前空間に置く。動かしてよい機械のそれぞれで同じ名前(ここでは `support-bot`)を付けて起動して
 おくと、1 つだけが bot を動かし、ほかは待つ。動かしている機械が落ちると、数秒でほかの機械が
-続きから動かす。発言の処理は、途中で落ちても最後まで行われ、返信は二重にならない。
+続きから動かす。発言の処理は、途中で落ちても最後まで行われる。Discord では返信は二重にならない。
 
 ```sh
 $K worker support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js
+$K worker support-app --dir client --peer $P1 --slack-tokens tokens.txt -- node app.js
+$K worker telegram-bot --dir client --peer $P1 --telegram-token token.txt -- python3 bot.py
+$K worker twitch-bot --dir client --peer $P1 --twitch-credentials credentials.txt -- node bot.js
 ```
+
+Slack アプリは Socket Mode を使うものに限る。`tokens.txt` には、1 行目に `xapp-`、2 行目に `xoxb-` で
+始まるトークンを書く。Telegram bot は `getUpdates` で更新を取りに行くもの(ライブラリの既定の動かし方)に
+限る。プログラムには仮のトークンを渡す。番号の部分は本物と同じにして、`123456:placeholder` のように書く。
+Slack と Telegram には二重の投稿を見分ける公開された方法がないので、返信を送っている最中に落ちると、
+その返信だけは 2 回届くことがある。
+
+Twitch bot は EventSub を WebSocket で受け取るもの(Twurple や TwitchIO)に限る。`credentials.txt` には、
+アプリのクライアント ID、クライアントシークレット、bot の利用者のリフレッシュトークンを 1 行に 1 つずつ書く。Twitch はイベントを
+一度しか送らないので、待っている機械も接続して聞き、動かしている機械が聞き逃したものを渡す。取りこぼさない
+ためには 2 台か 3 台で起動しておく(Twitch の接続は 1 人の利用者につき 3 本まで)。
 
 `--dir` の鍵はノードに `--client` で許可しておく。トークンはプログラムには渡らない。
 `--redis 127.0.0.1:0` を付けると、プログラムのデータも名前空間に置く。プログラムは環境変数

@@ -12,7 +12,7 @@
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
-//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] --discord-token <file> [--discord <gateway>,<api>] [--redis <addr>] -- <program> [<argument>]...
+//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -39,13 +39,18 @@
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
 //!
-//! `oleaph worker` runs a resident program, an unmodified Discord bot in
-//! Node.js or Python, whose state a CFT namespace keeps under the name
-//! `<worker>`: see [`oleaph_lenticel`]. Run it beside every node that may
-//! run the program. One of them starts it; when that one dies, another
+//! `oleaph worker` runs a resident program, an unmodified Discord bot,
+//! Slack app, Telegram or Twitch bot in Node.js or Python, whose state a CFT namespace keeps under
+//! the name `<worker>`: see [`oleaph_lenticel`]. Run it beside every node
+//! that may run the program. One of them starts it; when that one dies, another
 //! goes on within seconds, and each message is still handled. The bot's
-//! token is in the file `--discord-token` names; the program itself never
-//! sees it. `--discord` names another Discord, such as a simulated one.
+//! token is in the file `--discord-token` or `--telegram-token` names, or those
+//! of a Slack app that uses Socket Mode in the file `--slack-tokens` names: the
+//! app's, which starts with `xapp-`, then the bot's. For Twitch the file
+//! `--twitch-credentials` has the app's id, its secret and a refresh token of
+//! the bot's user. The program itself never sees them. `--discord`, `--slack`,
+//! `--telegram` and `--twitch` name another of these services, such as a
+//! simulated one.
 //! `--redis` keeps the program's data in the cluster too: the program finds
 //! a Redis server at `<addr>`, port 0 standing for any free one, and its URL
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,
@@ -190,11 +195,13 @@ use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Installation;
 use crate::args::moment::Moment;
+use crate::args::platform::Platform;
 
 pub mod archival;
 mod http;
 pub mod installation;
 pub mod moment;
+pub mod platform;
 
 pub use http::Http;
 
@@ -309,7 +316,7 @@ struct Joins {
     namespace: Option<NamespaceName>,
 }
 
-/// Whether an argument was one of [`Joins`]'s options.
+/// Whether an argument was one of the options that were asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Taken {
     Taken,
@@ -421,14 +428,13 @@ impl Gateway {
     }
 }
 
-/// A resident program, a Discord bot, and how it joins the cluster that
-/// keeps its state.
+/// A resident program, a Discord or Telegram bot or Slack app, and how it joins the
+/// cluster that keeps its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Working {
     joining: Joining,
     worker: WorkerName,
-    token: PathBuf,
-    discord: Option<Discord>,
+    platform: Platform,
     redis: Option<SocketAddr>,
     program: String,
     args: Vec<String>,
@@ -447,16 +453,10 @@ impl Working {
         &self.worker
     }
 
-    /// The file of the bot's token.
+    /// The service whose events the program handles.
     #[must_use]
-    pub fn token(&self) -> &Path {
-        &self.token
-    }
-
-    /// The Discord it talks to, unless the real one.
-    #[must_use]
-    pub const fn discord(&self) -> Option<&Discord> {
-        self.discord.as_ref()
+    pub const fn platform(&self) -> &Platform {
+        &self.platform
     }
 
     /// Where the program finds a Redis server that keeps its data in the
@@ -470,36 +470,6 @@ impl Working {
     #[must_use]
     pub fn program(&self) -> (&str, &[String]) {
         (&self.program, &self.args)
-    }
-}
-
-/// Where a Discord listens.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Discord {
-    gateway: String,
-    api: String,
-}
-
-impl Discord {
-    /// Reads `<gateway>,<api>`.
-    fn read(text: &str) -> Option<Self> {
-        let (gateway, api) = text.split_once(',')?;
-        Some(Self {
-            gateway: gateway.to_owned(),
-            api: api.to_owned(),
-        })
-    }
-
-    /// The URL of its Gateway.
-    #[must_use]
-    pub fn gateway(&self) -> &str {
-        &self.gateway
-    }
-
-    /// The URL of its HTTP API.
-    #[must_use]
-    pub fn api(&self) -> &str {
-        &self.api
     }
 }
 
@@ -745,7 +715,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... --discord-token <file> -- <program>`"
+        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -760,6 +730,9 @@ pub enum UsageError {
     /// An option without the other it goes with.
     #[error("{0} goes only with {1}")]
     Without(&'static str, &'static str),
+    /// Two options of which only one goes.
+    #[error("{0} and {1} do not go together")]
+    Both(&'static str, &'static str),
     /// A value that does not parse.
     #[error("{option}: cannot read {value:?}")]
     Value {
@@ -1110,17 +1083,16 @@ fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError>
     let name = args.next().ok_or(UsageError::Missing("worker"))?;
     let worker = read("worker", &name, |name| name.parse().ok())?;
     let mut joins = Joins::default();
-    let (mut token, mut discord, mut redis) = (None, None, None);
+    let mut given = platform::Given::default();
+    let mut redis = None;
     while let Some(arg) = args.next() {
-        if joins.take(&arg, &mut args)? == Taken::Taken {
+        if joins.take(&arg, &mut args)? == Taken::Taken
+            || given.take(&arg, &mut args)? == Taken::Taken
+        {
             continue;
         }
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
         match arg.as_str() {
-            "--discord-token" => token = Some(PathBuf::from(value("--discord-token")?)),
-            "--discord" => {
-                discord = Some(read("--discord", &value("--discord")?, Discord::read)?);
-            }
             "--redis" => {
                 let addr = value("--redis")?;
                 redis = Some(read("--redis", &addr, |addr| addr.parse().ok())?);
@@ -1132,8 +1104,7 @@ fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError>
     Ok(Working {
         joining: joins.joining()?,
         worker,
-        token: token.ok_or(UsageError::Missing("--discord-token"))?,
-        discord,
+        platform: given.platform()?,
         redis,
         program: args.next().ok_or(UsageError::Missing("--"))?,
         args: args.collect(),

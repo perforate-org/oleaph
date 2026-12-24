@@ -1,6 +1,6 @@
-"""Queries and their answers.
+"""Queries and their results.
 
-A query goes as its text and a record of its parameters, an answer comes as its
+A query goes as its text and a record of its parameters, a result comes as its
 columns and its rows. ``driver/src/query.rs`` is the other side.
 """
 
@@ -10,7 +10,7 @@ from typing import Any
 
 from ._frame import UNSIGNED, Reader, sized
 from ._shape import row_reader
-from ._value import Parameter, Queried, decode_value, encode_record
+from ._value import QueryParameter, QueryValue, decode_value, encode_record
 from .nodes import NodeId
 
 
@@ -41,16 +41,16 @@ class Path:
 
 
 @dataclass(frozen=True, slots=True)
-class Answer:
-    """What a query answers: rows of as many values as there are columns.
+class QueryResult:
+    """What a query answers: rows, each a ``dict`` of its columns by their names.
 
-    Two columns may be called the same. A node, an edge and a path are records,
+    A node, an edge and a path are records,
     which :meth:`into` reads as a :class:`Node`, an :class:`Edge` and a
     :class:`Path`.
     """
 
     columns: tuple[str, ...]
-    rows: list[tuple[Queried, ...]]
+    rows: list[dict[str, QueryValue]]
 
     def into[R](self, row: type[R]) -> list[R]:
         """The rows as ``row``, a dataclass whose fields are names of columns.
@@ -62,27 +62,27 @@ class Answer:
                 name: str
                 age: int | None
 
-            answer.into(Person)
+            result.into(Person)
 
         A field may be ``bool``, ``int``, ``float``, ``str``, ``bytes``,
-        ``Decimal``, one of ``datetime`` or of ``oleaph.chrono``, ``NodeId``,
+        ``Decimal``, one of ``datetime`` or of ``oleaph.temporal``, ``NodeId``,
         ``Node``, ``Edge``, ``Path``, a ``list`` or ``dict`` of them, another
         dataclass for a record, or a union. One named by a word of Python's own
-        ends in ``_``, as ``from_``. It fails as ``Mistyped`` when there is no
+        ends in ``_``, as ``from_``. It fails as ``TypeMismatchError`` when there is no
         such column or a value is of another type.
         """
         read = row_reader(row)
-        return [read(dict(zip(self.columns, each, strict=True))) for each in self.rows]
+        return [read(each) for each in self.rows]
 
 
-def encode_query(text: str, parameters: Mapping[str, Parameter]) -> bytes:
+def encode_query(text: str, parameters: Mapping[str, QueryParameter]) -> bytes:
     """Lays out the query ``text`` with ``parameters``."""
     return sized(text.encode()) + encode_record(parameters)
 
 
-def decode_answer(read: Reader) -> Answer:
-    """The answer that ``read`` holds."""
+def decode_result(read: Reader) -> QueryResult:
+    """The result that ``read`` holds."""
     columns = (*read.many(Reader.text),)
     count = read.one(UNSIGNED)
-    rows = [tuple([decode_value(read) for _ in columns]) for _ in range(count)]
-    return Answer(columns, rows)
+    rows = [{column: decode_value(read) for column in columns} for _ in range(count)]
+    return QueryResult(columns, rows)

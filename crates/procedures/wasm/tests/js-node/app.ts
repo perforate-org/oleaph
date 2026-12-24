@@ -5,11 +5,11 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import express from "express";
 import native from "./native.cjs";
-import { Map, db, keys, procedures, values } from "@oleaph/app";
+import { db, defineMap, procedures, t } from "@oleaph/app";
 import { warm } from "@oleaph/app/node";
 
 /** The count, under the key `count` of the app's space. */
-const counts = Map.named("counts", keys.text, values.i64);
+const counts = defineMap("counts", t.text, t.i64);
 
 const app = express();
 app.use(express.json());
