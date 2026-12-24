@@ -205,7 +205,8 @@ impl Versions {
     }
 
     /// Records `value` at `version`, the newest. A batch that writes a
-    /// key twice keeps the last write.
+    /// key twice keeps the last write. Every read before `version` sees
+    /// what it saw before.
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::indexing_slicing,
@@ -219,11 +220,30 @@ impl Versions {
             final(self).ordered(),
             final(self).entries().len() > 0,
             final(self).entries().last() == (version, value),
+            forall|at: int| at < version.raw() ==> #[trigger] final(self).visible(at) == old(self).visible(at),
     {
+        let ghost before = self.0@;
         let len = self.0.len();
         if len > 0 && self.0[len - 1].0.get() == version.get() {
             let rewritten = self.0.pop();
             lighten(&mut self.1, rewritten.as_ref());
+        }
+        let ghost after = self.0@.push((version, value));
+        proof {
+            assert forall|at: int| at < version.raw() implies #[trigger] seen(after, at) == seen(before, at)
+                && 0 <= seen(before, at) && (seen(before, at) > 0 ==> after[seen(before, at) - 1] == before[seen(before, at) - 1]) by {
+                let k = seen(before, at);
+                seen_partitions(before, at);
+                assert forall|i: int| 0 <= i < k implies #[trigger] after[i].0.raw() <= at by {
+                    assert(after[i] == before[i]);
+                }
+                assert forall|i: int| k <= i < after.len() implies #[trigger] after[i].0.raw() > at by {
+                    if i < after.len() - 1 {
+                        assert(after[i] == before[i]);
+                    }
+                }
+                seen_is_counted(after, at, k);
+            }
         }
         append(&mut self.0, (version, value), &mut self.1);
     }
@@ -232,6 +252,7 @@ impl Versions {
     /// the newest at or before it. Says whether it dropped any. Every read
     /// at `horizon` or later sees what it saw before, the version that
     /// wrote the key last stays, and a history that was not empty stays so.
+    /// Nothing more than that is kept.
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "Verus proves it cannot underflow"
@@ -244,6 +265,10 @@ impl Versions {
             forall|at: int| at >= horizon.raw() ==> #[trigger] final(self).visible(at) == old(self).visible(at),
             final(self).entries().len() == 0 <==> old(self).entries().len() == 0,
             old(self).entries().len() > 0 ==> final(self).entries().last() == old(self).entries().last(),
+            forall|i: int| 0 < i < final(self).entries().len()
+                ==> (#[trigger] final(self).entries()[i]).0.raw() > horizon.raw(),
+            forgot is Nothing <==> final(self).entries().len() == old(self).entries().len(),
+            forgot is Nothing ==> final(self).entries() == old(self).entries(),
     {
         let ghost before = self.0@;
         let kept = self.written(horizon);
@@ -264,6 +289,12 @@ impl Versions {
                     assert(after[i] == before[i + dropped]);
                 }
                 seen_is_counted(after, at, k - dropped);
+            }
+            assert forall|i: int| 0 < i < after.len() implies (#[trigger] after[i]).0.raw() > horizon.raw() by {
+                assert(after[i] == before[i + dropped]);
+            }
+            if dropped == 0 {
+                assert(after =~= before);
             }
         }
         if dropped == 0 {
@@ -298,6 +329,8 @@ impl Versions {
             self.ordered(),
         ensures
             gone ==> forall|at: int| at >= horizon.raw() ==> #[trigger] self.visible(at) matches Some((_, None)),
+            gone <==> self.entries().len() == 1 && self.entries()[0].1 is None
+                && self.entries()[0].0.raw() <= horizon.raw(),
     {
         if self.0.len() != 1 {
             return false;
