@@ -21,8 +21,8 @@ use oleaph_storage::group::{Slot, reserved};
 use oleaph_storage::{
     Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft,
     Graphing as _, Hand, Install, Interpret, Interpreted, KvState, Language, Library, Memory,
-    Noted, Outcome, Passage, Prepare, Primary, Span, Stamp, Sure as _, TxnId, Unread, Unreadable,
-    Version, WriteBatch, interpret_with,
+    Noted, Outcome, Passage, Prepare, Primary, Span, Spans, Stamp, Sure as _, TxnId, Unread,
+    Unreadable, Version, WriteBatch, interpret_with,
 };
 use proptest as _;
 use tempfile as _;
@@ -523,6 +523,9 @@ fn a_look_lists_the_vertices_there_were() {
     let listed = |at| Reading::from(&side.state).look(at).list(None);
     assert_eq!(listed(before), Ok(Some(vec![a])));
     assert_eq!(listed(side.state.kv().version()), Ok(Some(vec![a, b])));
+    let look = Reading::from(&side.state).look(before);
+    let holds = |keys: &Spans| keys.contains(b"a");
+    assert!(look.keys().is_some_and(holds), "it says whose graph it is");
 }
 
 /// Adds a vertex near `near`: where it went.

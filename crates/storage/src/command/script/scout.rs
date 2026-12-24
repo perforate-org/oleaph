@@ -732,6 +732,9 @@ mod tests {
         let apart = listing(&[(0, 8191), (8192, 9000)]);
         assert_eq!(apart.within(&left), listing(&[(0, 8191)]));
         assert_eq!(apart.within(&right), listing(&[(8192, 9000)]));
+        let page = |first, last| Roster::new(None, Vgp::new(first)..=Vgp::new(last), 9);
+        assert!(apart.has_listed(&page(0, 8191)));
+        assert!(!apart.has_listed(&page(9001, 9001)), "none listed that");
         let shards = [&left, &right];
         assert!(apart.lists_in_one(&shards));
         assert!(!apart.lists_in_one(&[&left]), "one of neither");

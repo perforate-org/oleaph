@@ -258,8 +258,8 @@ impl<'held> Bounded<'held> {
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::{EdgeLabel, NodeId};
-    use oleaph_graph::{EdgeIntent, Ends, Vgp};
+    use lara_graph::{Direction, EdgeLabel, NodeId};
+    use oleaph_graph::{EdgeIntent, Ends, Neighbors, Vgp};
 
     use super::*;
 
@@ -272,5 +272,50 @@ mod tests {
         assert_eq!(Graphless.takes(&part), Err(Abort::Ungraphed));
         let read = GraphRead::Labels(vertex(0));
         assert_eq!(Graphless.read_each(&[read]), Err(Abort::Ungraphed));
+        assert_eq!(Graphless.list(None), Err(Abort::Ungraphed));
+    }
+
+    /// A graph each of whose vertices has three edges, and what was read of
+    /// it.
+    struct Counted(Vec<GraphRead>);
+
+    impl Graphing for Counted {
+        fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
+            self.0.push(*read);
+            Ok(Ok(Found::Degree(3)))
+        }
+
+        fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+            Graphless.list(label)
+        }
+
+        fn make(&mut self, change: Change) -> Result<Answer, Abort> {
+            Graphless.make(change)
+        }
+
+        fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort> {
+            Graphless.place(near)
+        }
+
+        fn touched(&self) -> &Touched {
+            static NOTHING: Touched = Touched::NONE;
+            &NOTHING
+        }
+    }
+
+    #[test]
+    fn edges_past_the_most_are_counted_and_not_read() {
+        let vertex = GlobalVertexId::new(Vgp::new(1), NodeId::new(0));
+        let of = Neighbors::new(vertex, EdgeLabel::new(2), Direction::Outgoing);
+        let reads = [GraphRead::Edges(of), GraphRead::Edges(of)];
+        let mut graph = Counted(Vec::new());
+        assert_eq!(graph.read_within(&reads, 5), Ok(None));
+        let degree = GraphRead::Degree(of);
+        assert_eq!(graph.0, [degree, degree]);
+        graph.0.clear();
+        let found = graph.read_within(&reads, 6);
+        assert!(matches!(found, Ok(Some(_))), "{found:?}");
+        let [one, other] = reads;
+        assert_eq!(graph.0, [degree, degree, one, other]);
     }
 }
