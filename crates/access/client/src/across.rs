@@ -8,7 +8,7 @@
 //! told after it, all at once: however many shards it touches, a
 //! transaction takes three rounds of calls. A transaction whose coordinator gave up half way leaves
 //! its locks behind; whoever runs into them past their deadline resolves
-//! them ([`Lock::resolve`](crate::Lock::resolve)).
+//! them ([`resolve`](crate::resolve())).
 //!
 //! A transaction may span namespaces. Namespaces alike in assurance mix
 //! freely; a crash fault tolerant one and a Byzantine fault tolerant one
@@ -25,6 +25,7 @@
 
 pub(crate) mod ahead;
 pub(crate) mod collect;
+pub(crate) mod glance;
 mod handover;
 pub(crate) mod resolve;
 
@@ -44,7 +45,8 @@ use oleaph_storage::{
 };
 
 use self::ahead::too_many;
-use self::resolve::{decide, decision, grounded, proving, resolve_expired};
+use self::glance::glance;
+use self::resolve::{clear, decide, decision, grounded, proving};
 use crate::remote::{Call, Progress, Reply, bounds};
 use crate::shards::{Error, Shards};
 
@@ -186,23 +188,9 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     }
 
     /// Proposes `prepare`, a [`Command::Prepare`] or a [`Command::Ahead`],
-    /// on `shard`'s leader. A lock in the way whose
-    /// deadline passed is resolved, for a later transaction to pass.
-    async fn prepare(self, shard: &Shard, prepare: Command) -> Prepared {
-        let reply = self.shards.call(shard.id(), Call::Propose(prepare)).await;
-        self.answered(shard, reply).await
-    }
-
-    /// What `reply` of `shard`'s leader to a prepare says. A lock in the way
-    /// whose deadline passed is resolved.
-    async fn answered(self, shard: &Shard, reply: Option<Reply>) -> Prepared {
-        match prepared(reply) {
-            Prepared::Aborted(abort) => {
-                let _resolved: bool = resolve_expired(self.shards, shard, &abort).await;
-                Prepared::Aborted(abort)
-            }
-            answer @ (Prepared::Locked(_) | Prepared::Refused | Prepared::Unknown) => answer,
-        }
+    /// on `shard`'s leader.
+    async fn prepare(self, shard: ShardId, prepare: Command) -> Prepared {
+        prepared(self.shards.call(shard, Call::Propose(prepare)).await)
     }
 
     /// A new transaction decided at `primary`, on `shard`, which takes `ttl`.
@@ -231,10 +219,10 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         let mut answers = self.prepare_all(leads).await;
         let is_held = |(_, answer): &(ShardId, Prepared)| matches!(answer, Prepared::Locked(_));
         if answers.iter().all(is_held) {
-            let shown = follow.into_iter().map(|(shard, held, prepare)| async move {
+            let shown = follow.into_iter().map(|(shard, prepare)| async move {
                 let told = (shard, prepare, &[first][..]);
                 let reply = grounded(self.shards, told, (plan.id, Progress::Prepared)).await;
-                (shard, self.answered(&held, reply).await)
+                (shard, prepared(reply))
             });
             answers.extend(join_all(shown).await);
         }
@@ -246,15 +234,15 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         join_all(
             prepares
                 .into_iter()
-                .map(|(shard, held, prepare)| async move {
-                    (shard, self.prepare(&held, prepare).await)
-                }),
+                .map(|(shard, prepare)| async move { (shard, self.prepare(shard, prepare).await) }),
         )
         .await
     }
 
     /// Decides `plan`, whose shards answered `answers` to its prepares, at
-    /// the primary, and tells the other shards.
+    /// the primary, and tells the other shards. A lock that was in the way
+    /// is cleared if it can be, for a later transaction to pass: only once
+    /// this one holds none that another may wait for.
     async fn conclude(self, plan: Plan, answers: Vec<(ShardId, Prepared)>) -> Ending {
         let assurance = self.shards.assurance(plan.primary.namespace());
         let (id, primary_key, deadline) = plan.txn();
@@ -266,7 +254,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         let proposed = proposed(answers.iter().map(|(_, prepared)| prepared));
         let refusal = answers
             .into_iter()
-            .find_map(|(_, prepared)| prepared.reason());
+            .find_map(|(shard, prepared)| Some((shard, prepared.reason()?)));
         let proposal = Decide::new(id, primary_key.clone(), deadline, proposed);
         // The primary aborts on no grounds.
         let shown = match proposed {
@@ -284,12 +272,14 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             async move { decide(self.shards, shard, outcome, primary).await }
         }))
         .await;
-        match decided {
-            Decided::Committed(at) => Ending::Out(Transacted::Committed(at.version())),
-            Decided::Aborted | _ => {
-                refusal.map_or(Ending::Out(Transacted::Aborted), Ending::Refused)
-            }
+        if let Decided::Committed(at) = decided {
+            return Ending::Out(Transacted::Committed(at.version()));
         }
+        let Some((shard, abort)) = refusal else {
+            return Ending::Out(Transacted::Aborted);
+        };
+        clear(self.shards, shard, &abort).await;
+        Ending::Refused(abort)
     }
 }
 
@@ -657,10 +647,11 @@ impl<S: Shards> Across<'_, S> {
         }
         let shards = self.coordinator.shards;
         let asked = held.into_iter().map(|(shard, read)| async move {
-            match shards.call(shard, Call::LatestGraph(read)).await {
-                Some(Reply::Graph(finding)) => Ok((read, finding)),
-                Some(other) => Err(Error::of(other)),
-                None => Err(Error::Unanswered),
+            let reply = glance(shards, shard, Call::LatestGraph(read)).await?;
+            if let Reply::Graph(finding) = reply {
+                Ok((read, finding))
+            } else {
+                Err(Error::of(reply))
             }
         });
         try_join_all(asked).await
@@ -801,10 +792,10 @@ impl<S: Shards> Across<'_, S> {
         };
         let prepares = pieces
             .into_iter()
-            .map(|(shard, held, piece)| {
+            .map(|(shard, piece)| {
                 let (id, primary, deadline) = plan.txn();
                 let prepare = Prepare::new(id, primary, deadline, outline.clone(), piece);
-                (shard, held, Command::Prepare(prepare))
+                (shard, Command::Prepare(prepare))
             })
             .collect();
         coordinator.carry_out(plan, prepares).await
@@ -871,12 +862,11 @@ impl<S: Shards> Across<'_, S> {
     }
 }
 
-/// A part as it goes to its shard: the shard, as its leader held it when
-/// the transaction first touched it, and the part.
-type Placed = (ShardId, Shard, Piece);
+/// A part as it goes to its shard.
+type Placed = (ShardId, Piece);
 
 /// The command that prepares a part, as it goes to its shard.
-type Outgoing = (ShardId, Shard, Command);
+type Outgoing = (ShardId, Command);
 
 /// Where the keys of the slot of `vgp` begin, which tells its shard.
 pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 3], Error> {
@@ -903,12 +893,12 @@ fn outline(parts: Vec<(ShardId, Part)>, by: Option<&Author>) -> Option<(Outline,
                 Some(author) => author.sign(piece, &part.shard),
                 None => piece,
             };
-            Some((id, part.shard, piece))
+            Some((id, piece))
         })
         .collect::<Option<_>>()?;
     let digests: Vec<PartDigest> = pieces
         .iter()
-        .map(|(_, _, piece)| piece.digest().ok())
+        .map(|(_, piece)| piece.digest().ok())
         .collect::<Option<_>>()?;
     Some((Outline::of(digests)?, pieces))
 }
@@ -1119,6 +1109,7 @@ mod tests {
                 | Call::LatestGraph(_)
                 | Call::AsOf(_)
                 | Call::Moving(_)
+                | Call::Fate(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures
@@ -1469,6 +1460,7 @@ mod tests {
                 | Call::LatestGraph(_)
                 | Call::AsOf(_)
                 | Call::Moving(_)
+                | Call::Fate(_)
                 | Call::Search(_)
                 | Call::Route(_)
                 | Call::Procedures

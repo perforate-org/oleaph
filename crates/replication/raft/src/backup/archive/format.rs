@@ -289,12 +289,13 @@ impl Mark {
         }
     }
 
-    /// The archive holds a new base, taken at `taken`, of `bytes` bytes.
-    pub(super) const fn ground(&mut self, taken: Deadline, bytes: u64) {
+    /// The archive holds a new base, taken at `taken`, of `bytes` bytes, and
+    /// `since` bytes of entries after it.
+    pub(super) const fn ground(&mut self, taken: Deadline, bytes: u64, since: u64) {
         self.base = Some(Footing {
             taken,
             bytes,
-            since: 0,
+            since,
         });
     }
 
@@ -467,7 +468,7 @@ mod tests {
         assert!(mark.is_afloat(Deadline::new(0)), "nothing to play from");
         mark.reach(&section(7, vec![tick(50)]), 9);
         assert!(mark.is_afloat(Deadline::new(0)), "still");
-        mark.ground(Deadline::new(60), 2 * LEAST);
+        mark.ground(Deadline::new(60), 2 * LEAST, 0);
         assert_eq!((mark.last(), mark.term()), (Index::new(8), Term::new(3)));
         assert_eq!(mark.closed(), Deadline::new(50));
         assert!(!mark.is_afloat(Deadline::new(60)));
@@ -481,7 +482,7 @@ mod tests {
         assert!(mark.is_afloat(Deadline::new(60 + day)), "a day old");
         mark.reach(&section(9, Vec::new()), 1);
         assert!(mark.is_afloat(Deadline::new(60)), "longer than the base");
-        mark.ground(Deadline::new(60), 3);
+        mark.ground(Deadline::new(60), 3, 0);
         mark.reach(&section(9, Vec::new()), LEAST);
         assert!(!mark.is_afloat(Deadline::new(60)), "little enough to play");
         mark.skip(Index::new(20));
@@ -499,11 +500,11 @@ mod tests {
         };
         let mut near = Mark::none();
         near.reach(&section(7, vec![tick(50)]), 9);
-        near.ground(Deadline::new(60), 1);
+        near.ground(Deadline::new(60), 1, 0);
         let mut far = near;
         far.reach(&section(8, vec![tick(51)]), 9);
         let mut based = far;
-        based.ground(Deadline::new(70), 1);
+        based.ground(Deadline::new(70), 1, 0);
         for (known, heard, left) in [
             (near, far, far),
             (far, near, far),

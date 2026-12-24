@@ -118,9 +118,10 @@ mod fixture {
     /// The domain every test signs in.
     pub(crate) const DOMAIN: Domain = Domain::new([1; 32]);
 
-    /// The key of `node`, seeded by its id.
+    /// The key of `node`, seeded by its id. It signs alike each time, so that
+    /// what tests make of it twice compares equal.
     pub(crate) fn key(node: u64) -> SigningKey {
-        SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
+        SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32]).repeatable()
     }
 
     /// The word of each of `members` that it applied `ledger` by `time`:

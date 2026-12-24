@@ -13,9 +13,10 @@ use std::ops::Bound::{Excluded, Included};
 use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
-    Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, Finished, KvState,
-    NamespaceId, Noted, Outcome, Outline, Prepare, Primary, Span, Spans, Stage, Stamp, Standing,
-    Transaction, TxnId, Version, Versions, WriteBatch,
+    Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Fate,
+    Finished, Handing, KvState, Lock, NamespaceId, Noted, Outcome, Outline, Prepare, Primary,
+    Sought, Span, Spans, Stage, Stamp, Standing, Transaction, TxnId, Version, Versions, Way,
+    WriteBatch,
 };
 
 /// `key` of the default namespace, as a primary.
@@ -761,4 +762,73 @@ fn a_shard_shows_where_each_transaction_stands() {
     assert_eq!(noted, ["Txn(TxnId(5))", "Txn(TxnId(7))"], "each forgotten");
     assert_eq!(state.standing(TxnId::new(7)), None, "forgotten");
     assert_eq!(state.standings().count(), 0, "all of them");
+}
+
+/// The lock of the transaction `id`, decided at `a`.
+fn lock(id: u128) -> Lock {
+    Lock::new(TxnId::new(id), primary("a"), DEADLINE)
+}
+
+#[test]
+fn a_read_learns_of_the_parts_prepared_beside_what_it_reads() {
+    let mut state = state();
+    let beside = |on: &KvState, key: &str| {
+        let keys = [key.as_bytes().to_vec()];
+        on.beside(Sought::Keys(&keys)).collect::<Vec<Lock>>()
+    };
+    let prepare = Command::Prepare(part(&state, 7));
+    assert!(beside(&state, "b").is_empty(), "nothing prepared");
+    let _prepared = state.apply(Version::new(2), prepare).sure();
+    assert_eq!(beside(&state, "b"), [lock(7)], "what it writes");
+    assert!(beside(&state, "a").is_empty(), "what it only read");
+    let _told = state
+        .apply(Version::new(3), decide(7, Decision::Committed(PAST)))
+        .sure();
+    assert!(beside(&state, "b").is_empty(), "applied");
+}
+
+#[test]
+fn a_primary_tells_what_became_of_a_transaction() {
+    let mut state = state();
+    assert_eq!(state.fate(&lock(7)), Ok(Fate::Open), "never heard of");
+    let (first, second) = (part(&state, 7), decide(8, Decision::Abort));
+    let _prepared = state.apply(Version::new(2), Command::Prepare(first)).sure();
+    assert_eq!(state.fate(&lock(7)), Ok(Fate::Open), "prepared");
+    let _committed = state
+        .apply(Version::new(3), decide(7, Decision::Commit(PAST)))
+        .sure();
+    let at = Stamp::new(Version::new(3), PAST);
+    let committed = Fate::Decided(Decided::Committed(at));
+    assert_eq!(state.fate(&lock(7)), Ok(committed), "committed");
+    let _aborted = state.apply(Version::new(4), second).sure();
+    let aborted = Fate::Decided(Decided::Aborted);
+    assert_eq!(state.fate(&lock(8)), Ok(aborted), "aborted");
+    for (version, step) in [(5, fence(2_000)), (6, forget(2_000))] {
+        let _collected = state.apply(Version::new(version), step).sure();
+    }
+    assert_eq!(state.fate(&lock(7)), Ok(Fate::Forgotten), "forgotten");
+    let later = Lock::new(TxnId::new(9), primary("a"), Deadline::new(2_000));
+    assert_eq!(state.fate(&later), Ok(Fate::Open), "past what it forgot");
+}
+
+#[test]
+fn a_shard_that_gives_the_primary_key_away_does_not_tell() {
+    let mut state = state();
+    let span = Span::new("a", End::Before(b"b".to_vec())).unwrap();
+    let giving = Draft::new(state.version())
+        .into_part(NamespaceId::DEFAULT)
+        .handing(Handing::new(Way::Give, span, Contents::new([7; 32])));
+    let giving = Prepare::alone(TxnId::new(3), primary("z"), DEADLINE, giving).unwrap();
+    let prepared = state
+        .apply(Version::new(2), Command::Prepare(giving))
+        .sure();
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    let held = Abort::Held {
+        by: TxnId::new(3),
+        primary: primary("z"),
+        deadline: DEADLINE,
+    };
+    assert_eq!(state.fate(&lock(7)), Err(held), "it may be decided there");
+    let elsewhere = Lock::new(TxnId::new(7), primary("b"), DEADLINE);
+    assert_eq!(state.fate(&elsewhere), Ok(Fate::Open), "what it keeps");
 }

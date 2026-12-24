@@ -15,7 +15,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::iter::{Successors, Take, successors};
 use std::time::Duration;
 
 use lara_graph::NodeLabel;
@@ -38,27 +37,14 @@ pub use self::moment::Moment;
 use self::removing::{Heard, Removing};
 pub use self::snapshot::Snapshot;
 pub use self::watched::Watched;
-use crate::across::resolve::resolve_expired;
+use crate::across::glance::glance;
+use crate::across::resolve::clear;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Hit, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
     Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
-use crate::shards::{Ended, Error, Shards, Witnesses};
-
-/// How many times a command is tried before it gives up: a shard that
-/// split, a lock in the way, or, for a change, a write that came first.
-/// With the pauses between, about nine seconds.
-const TRIES: usize = 96;
-
-/// How long a command waits before it tries again, at first; each try
-/// doubles it, up to [`MOST_PAUSE`].
-const FIRST_PAUSE: Duration = Duration::from_millis(1);
-
-/// The longest a command waits before it tries again: a shard that split
-/// is read from its new half soon after the half can answer, not a pause
-/// as long as all the tries before it later.
-const MOST_PAUSE: Duration = Duration::from_millis(100);
+use crate::shards::{Ended, Error, Shards, Witnesses, pauses};
 
 /// What of `span` lies beyond `piece`, its first part in `order`.
 fn beyond(span: &Span, piece: &Span, order: Order) -> Option<Span> {
@@ -1236,7 +1222,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok(changed)) => match removing.hear(&edges, changed) {
                     Heard::Done(last) => return Ok(last),
                     Heard::Further => {
-                        pauses = self::pauses();
+                        pauses = crate::shards::pauses();
                         continue;
                     }
                     Heard::Stale => Error::Contended,
@@ -1612,16 +1598,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
 
     /// Whether a write to `shard` that it refused for `abort` could pass
     /// if tried again, and what the refusal means then: a write came
-    /// first, or a lock is in the way, which is resolved if its deadline
-    /// passed. The error to give back if no try is left, or now if none
-    /// could pass.
+    /// first, or a lock is in the way, which is cleared if it can be. The
+    /// error to give back if no try is left, or now if none could pass.
     async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
         match abort {
             Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
             Abort::Crowded => Ok(Error::Refused(abort)),
             Abort::Locked { .. } | Abort::Held { .. } => {
-                let (held, _) = self.begin(shard).await?;
-                let _resolved: bool = resolve_expired(self.shards, &held, &abort).await;
+                clear(self.shards, shard, &abort).await;
                 Ok(Error::Refused(abort))
             }
             Abort::RolledBack(_) | Abort::Fenced(_) | Abort::Unlisted(_) | _ => {
@@ -1724,9 +1708,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// `call` on `shard`'s leader.
+    /// `call` on `shard`'s leader: a read of the newest values sees every
+    /// transaction across shards that committed before.
     async fn call(self, shard: ShardId, call: Call) -> Result<Reply, Error> {
-        self.shards.call(shard, call).await.ok_or(Error::Unanswered)
+        glance(self.shards, shard, call).await
     }
 
     /// The shard that holds `key` of `namespace`.
@@ -1836,22 +1821,10 @@ fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
 /// Where a key was read, at which version, and the value it held.
 type Read = ((ShardId, Version), Option<Vec<u8>>);
 
-/// The pauses between the tries of one command, each twice the last up
-/// to [`MOST_PAUSE`]: one fewer than the tries. A command stops trying when they run out,
-/// so the bound lies in the iterator, not in a test a change could flip.
-type Pauses = Take<Successors<Duration, fn(&Duration) -> Option<Duration>>>;
-
-/// The pauses of a new command.
 /// How long a caller blocked on keys of a Byzantine fault tolerant
 /// shard, whose replicas keep no callers waiting, waits before it looks
 /// again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
-fn pauses() -> Pauses {
-    let doubled: fn(&Duration) -> Option<Duration> =
-        |pause| Some(pause.saturating_mul(2).min(MOST_PAUSE));
-    successors(Some(FIRST_PAUSE), doubled).take(TRIES.saturating_sub(1))
-}
 
 /// A write on the fast path under way, which tells the shards how it
 /// ended once it is dropped.

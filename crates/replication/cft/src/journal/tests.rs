@@ -1,5 +1,5 @@
 use oleaph_consensus::NodeId;
-use oleaph_wal::{Options, Start, Tidy, Wal};
+use oleaph_wal::{Lsn, Options, Start, Tidy, Wal};
 
 use std::collections::BTreeSet;
 
@@ -265,4 +265,130 @@ fn a_synced_restart_lets_the_records_before_it_go() {
     let recovered = Journal::open(dir.path(), options).unwrap().1;
     assert_eq!(recovered.base, snapshot, "the restart");
     assert!(recovered.entries.is_empty(), "and nothing after it");
+}
+
+#[test]
+fn a_journal_is_read_from_its_restart_when_the_records_before_it_are_cut_anywhere() {
+    let snapshot = base(18);
+    let mut options = Options::default();
+    options.segment_size = 200;
+    // Each length of the records before ends elsewhere in a segment.
+    for written in 1..=18 {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut journal, _) = Journal::open(dir.path(), options.clone()).unwrap();
+        for byte in 0..written {
+            let more = write(u64::from(byte), vec![command(1, byte)]);
+            let voted = Hard::new(Term::new(1), Some(NodeId::new(9)));
+            journal
+                .write([Record::Hard(voted), Record::Write(&more)])
+                .unwrap();
+        }
+        let restart = Record::Restart {
+            hard: Hard::default(),
+            base: &snapshot,
+            entries: &[],
+            testimony: &[],
+        };
+        let after = write(18, vec![command(2, 1)]);
+        journal.write([restart, Record::Write(&after)]).unwrap();
+        journal.sync().unwrap();
+        drop(journal);
+        let recovered = Journal::open(dir.path(), options.clone()).unwrap().1;
+        assert_eq!(recovered.hard, Hard::default(), "{written}: its vote");
+        assert_eq!(recovered.base, snapshot, "{written}: its snapshot");
+        assert_eq!(recovered.entries, [command(2, 1)], "{written}: the write");
+    }
+}
+
+#[test]
+fn a_journal_cut_with_no_restart_after_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = Options::default();
+    options.segment_size = 64;
+    let (mut journal, _) = Journal::open(dir.path(), options.clone()).unwrap();
+    for byte in 0..4 {
+        let more = write(u64::from(byte), vec![command(1, byte)]);
+        journal.write([Record::Write(&more)]).unwrap();
+        journal.sync().unwrap();
+    }
+    drop(journal);
+    let mut segments: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "wal"))
+        .collect();
+    segments.sort();
+    std::fs::remove_file(&segments[0]).unwrap();
+    let refused = Journal::open(dir.path(), options).unwrap_err();
+    assert!(
+        matches!(refused, JournalError::Headless { first } if first > Lsn::new(1)),
+        "{refused}"
+    );
+}
+
+#[test]
+fn entries_longer_together_than_a_record_of_the_log_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = |byte: u8| Entry::new(Term::new(1), Payload::Command(vec![byte; 40 << 20]));
+    let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let first = write(0, vec![command(1, 1)]);
+    let both = write(1, vec![long(1), long(2)]);
+    journal
+        .write([Record::Write(&first), Record::Write(&both)])
+        .unwrap();
+    journal.sync().unwrap();
+    drop(journal);
+    let kept = reopen(dir.path()).entries;
+    assert!(
+        kept == [command(1, 1), long(1), long(2)],
+        "{} entries",
+        kept.len()
+    );
+}
+
+#[test]
+fn a_long_restart_lets_the_records_before_its_first_piece_go_and_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = Options::default();
+    options.segment_size = 64;
+    let long = Entry::new(Term::new(1), Payload::Command(vec![7; 65 << 20]));
+    let (mut journal, _) = Journal::open(dir.path(), options.clone()).unwrap();
+    let first = write(0, vec![command(1, 1), command(1, 2)]);
+    journal.write([Record::Write(&first)]).unwrap();
+    let snapshot = base(2);
+    journal
+        .write([Record::Restart {
+            hard: Hard::default(),
+            base: &snapshot,
+            entries: std::slice::from_ref(&long),
+            testimony: &[],
+        }])
+        .unwrap();
+    journal.sync().unwrap();
+    drop(journal);
+    let recovered = Journal::open(dir.path(), options).unwrap().1;
+    assert_eq!(recovered.base, snapshot, "the restart");
+    assert!(recovered.entries == [long], "and the entry after it");
+}
+
+#[test]
+fn a_piece_of_a_record_that_never_began_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wal, _) = Wal::open(dir.path(), Options::default(), Start::Oldest, |_, _| {
+        Ok::<(), std::io::Error>(())
+    })
+    .unwrap();
+    let _range = wal.append_batch([[6_u8, 1]]).unwrap();
+    drop(wal);
+    let refused = Journal::open(dir.path(), Options::default()).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            JournalError::Record {
+                reason: oleaph_codec::DecodeError::Invalid,
+                ..
+            }
+        ),
+        "{refused}"
+    );
 }

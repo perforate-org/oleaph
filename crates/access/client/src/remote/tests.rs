@@ -920,6 +920,15 @@ fn window() -> impl Strategy<Value = Window> {
     })
 }
 
+fn watching() -> impl Strategy<Value = Call> {
+    let ingresses =
+        proptest::collection::vec((any::<[u8; 32]>(), any::<u64>()), 0..=super::MOST_WATCHED);
+    (ingresses, any::<u32>()).prop_map(|(ingresses, millis)| Call::Watch {
+        ingresses,
+        within: std::time::Duration::from_millis(u64::from(millis)),
+    })
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -970,6 +979,7 @@ fn call() -> impl Strategy<Value = Call> {
             ))
         }),
         looking().prop_map(Call::AsOf),
+        any::<u64>().prop_map(|id| Call::Fate(lock(id))),
         (".{0,8}", 0..=200_u16,).prop_map(|(query, most)| Call::Search(Search::new(query, most))),
         (any::<u64>(), window()).prop_map(|(at, window)| Call::Scan {
             at: Version::new(at),
@@ -981,14 +991,7 @@ fn call() -> impl Strategy<Value = Call> {
         bytes().prop_map(Call::Submit),
         (any::<[u8; 32]>(), any::<u64>())
             .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
-        (
-            proptest::collection::vec((any::<[u8; 32]>(), any::<u64>()), 0..=super::MOST_WATCHED),
-            any::<u32>()
-        )
-            .prop_map(|(ingresses, millis)| Call::Watch {
-                ingresses,
-                within: std::time::Duration::from_millis(u64::from(millis)),
-            }),
+        watching(),
         (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
         any::<u64>().prop_map(Call::Successions),
         Just(Call::Reshaped),
@@ -1041,6 +1044,16 @@ fn parcel_of(entries: &[(Vec<u8>, Vec<u8>)]) -> Option<oleaph_storage::Parcel> {
     export.next_parcel(&state).sure().unwrap()
 }
 
+/// The lock of transaction `id`.
+fn lock(id: u64) -> oleaph_storage::Lock {
+    let primary = oleaph_storage::Primary::new(NamespaceId::DEFAULT, "p");
+    oleaph_storage::Lock::new(
+        oleaph_storage::TxnId::new(id.into()),
+        primary,
+        Deadline::new(id),
+    )
+}
+
 fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
@@ -1068,6 +1081,11 @@ fn reply() -> impl Strategy<Value = Reply> {
             oleaph_graph::Vgp::new(vgp)
         )))),
         proptest::collection::vec(sight(), 0..4).prop_map(Reply::AsOf),
+        (bytes(), 0..3_u64).prop_map(|(value, locks)| {
+            let found = Reply::Values(Version::new(1), vec![Some(value)]);
+            Reply::Beside(Box::new(found), (0..locks).map(lock).collect())
+        }),
+        Just(Reply::Fate(oleaph_storage::Fate::Forgotten)),
         Just(Reply::Unsettled(Unsettled::Forgotten)),
         any::<u64>().prop_map(|closed| Reply::Unsettled(Unsettled::Open {
             closed: Deadline::new(closed)

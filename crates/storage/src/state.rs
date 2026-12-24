@@ -38,9 +38,9 @@ pub use self::medium::{
     Merging, Paged, PagedCheckpoint, PagedError, PagedRange, Record, Restrata, Shelf, Shelved,
     Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Written,
 };
-use self::medium::{Due, Forgetting, Reached, is_ordered};
+use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
-pub use self::standing::{Stage, Standing};
+pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::versions::{Footprint, Versions};
@@ -386,6 +386,72 @@ impl<M: Keys> KvStateOn<M> {
     /// When the medium fails: see [`KvStateOn`].
     pub fn apply_beside(
         &mut self,
+        stamp: (Version, Deadline),
+        command: Command,
+        graph: &mut (dyn Graphing + Send),
+        mut noted: impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        let outcome = self.apply_owing_beside(stamp, command, graph, &mut noted)?;
+        self.forget_owed(noted)?;
+        Ok(outcome)
+    }
+
+    /// Forgets the versions that no read can see any more at the version
+    /// the state reached, of every key that has some, telling `noted` of
+    /// each key as [`KvState::apply_noting`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn forget_owed(&mut self, mut noted: impl FnMut(Noted<'_>)) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
+        let forgetting = Forgetting::new(self.forgetting(), self.retention.get());
+        let keys = (&mut self.keys, self.version);
+        self.due.forget(keys, forgetting, &mut noted)
+    }
+
+    /// The horizon writes forget behind: the retention's, or the held
+    /// version's when that is older.
+    fn forgetting(&self) -> Version {
+        let horizon = self.horizon();
+        self.held
+            .map_or(horizon, |held| horizon.min(self.retention.horizon(held)))
+    }
+
+    /// Applies `command` at the version and moment of `stamp` as
+    /// [`KvState::apply_noting`] does, but forgets no versions of the keys
+    /// it does not write: the state owes that until
+    /// [`KvState::forget_owed`]. Replicas that hold the same state forget
+    /// after the same commands.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn apply_owing(
+        &mut self,
+        stamp: (Version, Deadline),
+        command: Command,
+        noted: impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        self.apply_owing_beside(stamp, command, &mut Graphless, noted)
+    }
+
+    /// Applies `command` as [`KvState::apply_owing`] does, with `graph`
+    /// beside the keys, as [`KvState::apply_beside`] says.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn apply_owing_beside(
+        &mut self,
         (version, moment): (Version, Deadline),
         command: Command,
         graph: &mut (dyn Graphing + Send),
@@ -648,7 +714,8 @@ impl<M: Keys> KvStateOn<M> {
 
     /// Applies `writes` at `version`, at the clock's moment, telling
     /// `noted` of each key whose versions it changed and of each version
-    /// whose moment it marked or forgot.
+    /// whose moment it marked or forgot. The keys it does not write are
+    /// left as they are: see [`KvState::forget_owed`].
     fn write(
         &mut self,
         version: Version,
@@ -678,7 +745,6 @@ impl<M: Keys> KvStateOn<M> {
                 noted(Noted::Key(&key, Some(history)));
             })?;
         }
-        self.forget_due(forgetting, noted)?;
         Ok(Outcome::Committed(version))
     }
 
@@ -702,65 +768,6 @@ impl<M: Keys> KvStateOn<M> {
                 Ok(holds.then_some((key, None)))
             }
         }
-    }
-
-    /// Forgets the versions behind the horizon of the keys `forgetting`
-    /// reached, or of every key when it does not know which those are.
-    fn forget_due(
-        &mut self,
-        forgetting: Forgetting,
-        noted: &mut impl FnMut(Noted<'_>),
-    ) -> Result<(), M::Error>
-    where
-        M: Medium,
-    {
-        match self.due.reached(forgetting.lax()) {
-            Reached::Keys(keys) => {
-                for key in keys {
-                    self.forget_key(key, forgetting, noted)?;
-                }
-            }
-            Reached::Unknown => {
-                let mut due = Due::none();
-                self.keys.sweep(self.version, |key, history| {
-                    let (swept, next) = forgetting.sweep(key, history, noted);
-                    due.add(key.to_vec(), next);
-                    swept
-                })?;
-                self.due = due;
-            }
-        }
-        Ok(())
-    }
-
-    /// Forgets the versions of `key` behind `horizon`, and notes when it
-    /// is due next.
-    ///
-    /// The list of keys due keeps an entry each time a key's due version
-    /// moves and drops none of the old ones, so most entries it reaches
-    /// for a key written often are stale: the key is due later, under the
-    /// entry its last move made. Such a key is left as it is and not noted
-    /// again, so that a key has one live entry however often it is
-    /// written, and reaching it costs no copy of its versions.
-    fn forget_key(
-        &mut self,
-        key: Vec<u8>,
-        forgetting: Forgetting,
-        noted: &mut impl FnMut(Noted<'_>),
-    ) -> Result<(), M::Error>
-    where
-        M: Medium,
-    {
-        let next = self.keys.sweep_key(
-            &key,
-            self.version,
-            |history| forgetting.reaches(history.due()),
-            |key, history| forgetting.sweep(key, history, noted),
-        )?;
-        if let Some(due) = next {
-            self.due.add(key, due);
-        }
-        Ok(())
     }
 
     /// The newest value of `key` and its lifetime, whether or not it is
@@ -846,14 +853,6 @@ impl<M: Keys> KvStateOn<M> {
             at: self.version,
             after: Some(Bound::Unbounded),
         }
-    }
-
-    /// The horizon writes forget behind: the retention's, or the held
-    /// version's when that is older.
-    fn forgetting(&self) -> Version {
-        let horizon = self.horizon();
-        self.held
-            .map_or(horizon, |held| horizon.min(self.retention.horizon(held)))
     }
 
     /// Whether a transaction across shards is prepared here and not decided
