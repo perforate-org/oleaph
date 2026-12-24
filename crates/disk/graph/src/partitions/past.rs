@@ -18,12 +18,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use lara_graph::{Direction, NodeLabel};
 
 use crate::change::Change;
+use crate::found::{Finding, Found};
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent};
 use crate::partitions::removal::{Lost, Side, Vanished};
-use crate::partitions::roster::Roster;
 use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
-use crate::read::found::{Finding, Found};
+use crate::read::Roster;
 use crate::read::{GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
 use crate::value::PropertyValue;

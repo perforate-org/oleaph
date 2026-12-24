@@ -11,10 +11,10 @@ use proptest::prelude::*;
 use crate::graph::{Held, Link, Node, name};
 use crate::model::{Asked, Condition, Drawing, Leap, Mode, Order, Row, Shape, Spot, Wanted, Way};
 
-const NODE_LABELS: [&str; 2] = ["A", "B"];
-const EDGE_LABELS: [&str; 2] = ["R", "S"];
+pub(crate) const NODE_LABELS: [&str; 2] = ["A", "B"];
+pub(crate) const EDGE_LABELS: [&str; 2] = ["R", "S"];
 
-fn drawings() -> impl Strategy<Value = Drawing> {
+pub(crate) fn drawings() -> impl Strategy<Value = Drawing> {
     let label = prop::sample::select(NODE_LABELS.to_vec());
     let spot = (btree_set(label, 0..=2), option::weighted(0.8, 0_i64..3));
     let spots = vec(spot.prop_map(|(labels, x)| Spot { labels, x }), 1..=5);
@@ -106,7 +106,7 @@ fn queries() -> impl Strategy<Value = Asked> {
 }
 
 /// `value`, a number or nothing.
-fn number(value: &Value) -> Option<i64> {
+pub(crate) fn number(value: &Value) -> Option<i64> {
     if *value == Value::Null {
         return None;
     }
@@ -126,8 +126,8 @@ fn table(asked: &Asked, answer: &Answer) -> Vec<Row> {
     rows
 }
 
-/// Asks `asked` of `drawing`, one after another.
-fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
+/// The graph that `drawing` shows.
+pub(crate) fn held(drawing: &Drawing) -> Held {
     let nodes: Vec<_> = (0_i64..)
         .zip(&drawing.spots)
         .map(|(id, spot)| {
@@ -151,7 +151,12 @@ fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
     let edges = EDGE_LABELS.map(|label| Named::EdgeLabel(name(label)));
     let properties = ["id", "x"].map(|property| Named::Property(name(property)));
     let names: Vec<_> = labels.into_iter().chain(edges).chain(properties).collect();
-    let held = Held::new(&names, &nodes, &links);
+    Held::new(&names, &nodes, &links)
+}
+
+/// Asks `asked` of `drawing`, one after another.
+fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
+    let held = held(drawing);
     for asked in all {
         let text = asked.to_string();
         let answer = held.gql(&text, &BTreeMap::new());
@@ -170,7 +175,12 @@ fn check(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        // A failure is told in time, if not at its smallest.
+        max_shrink_time: 10_000,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn made_up_queries_are_answered_as_the_model_answers_them(

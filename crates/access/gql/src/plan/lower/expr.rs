@@ -2,17 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{
     self, AggregateFunc, ExprKind, OrderByClause, StringFoldKind, TrimSpec, WhenClause,
 };
 use leaph_gql::types::LabelExpr;
 use leaph_gql_planner::plan::AggregateSpec;
+use oleaph_data::PropertyId;
 
 use super::Refused;
 use super::names::Scope;
-use crate::catalog::Catalog;
 use crate::catalog::name::Name;
+use crate::catalog::{Catalog, Named};
 use crate::plan::Repeats;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 
@@ -47,6 +49,8 @@ pub(super) struct Terms<'q> {
     parameters: &'q BTreeMap<String, Value>,
     known: BTreeSet<Name>,
     unknown: Vec<String>,
+    /// What is to be written and has no number yet.
+    unlearned: BTreeSet<Named>,
 }
 
 impl<'q> Terms<'q> {
@@ -57,6 +61,7 @@ impl<'q> Terms<'q> {
             parameters,
             known: BTreeSet::new(),
             unknown: Vec::new(),
+            unlearned: BTreeSet::new(),
         }
     }
 
@@ -77,6 +82,66 @@ impl<'q> Terms<'q> {
             self.unknown.push(name.to_owned());
         }
         found
+    }
+
+    /// Nothing, if everything to be written has a number.
+    pub(super) fn learned(&mut self) -> Result<(), Refused> {
+        let unlearned = std::mem::take(&mut self.unlearned);
+        if unlearned.is_empty() {
+            Ok(())
+        } else {
+            Err(Refused::Unlearned(unlearned.into_iter().collect()))
+        }
+    }
+
+    /// The number of `name`, which is to be written, or any at all if it
+    /// has none yet: the query is refused then, once all such are known.
+    fn numbered(
+        &mut self,
+        name: &str,
+        number: impl Fn(&Catalog, &Name) -> Option<u16>,
+        named: impl Fn(Name) -> Named,
+    ) -> Result<u16, Refused> {
+        let known = Name::new(name).map_err(|_| Refused::unsupported("a name of this length"))?;
+        let found = number(self.catalog, &known);
+        let _new = match found {
+            Some(_) => self.known.insert(known),
+            None => self.unlearned.insert(named(known)),
+        };
+        Ok(found.unwrap_or_default())
+    }
+
+    /// The label `name` for a node.
+    pub(super) fn new_node_label(&mut self, name: &str) -> Result<NodeLabel, Refused> {
+        let number = |catalog: &Catalog, known: &Name| catalog.node_label(known).map(NodeLabel::id);
+        let number = self.numbered(name, number, Named::NodeLabel)?;
+        Ok(NodeLabel::new(number))
+    }
+
+    /// The label `name` for an edge.
+    pub(super) fn new_edge_label(&mut self, name: &str) -> Result<EdgeLabel, Refused> {
+        let number = |catalog: &Catalog, known: &Name| catalog.edge_label(known).map(EdgeLabel::id);
+        let number = self.numbered(name, number, Named::EdgeLabel)?;
+        Ok(EdgeLabel::new(number))
+    }
+
+    /// The property `name`, to be written.
+    pub(super) fn new_property(&mut self, name: &str) -> Result<PropertyId, Refused> {
+        let number = |catalog: &Catalog, known: &Name| catalog.property(known).map(PropertyId::get);
+        let number = self.numbered(name, number, Named::Property)?;
+        Ok(PropertyId::new(number))
+    }
+
+    /// The label `name` of nodes, if the catalog has a number for it.
+    pub(super) fn known_node_label(&mut self, name: &str) -> Option<NodeLabel> {
+        let catalog = self.catalog;
+        self.note(name, |known| catalog.node_label(known))
+    }
+
+    /// The property `name`, if the catalog has a number for it.
+    pub(super) fn known_property(&mut self, name: &str) -> Option<PropertyId> {
+        let catalog = self.catalog;
+        self.note(name, |known| catalog.property(known))
     }
 
     /// What wants the label `name`.
@@ -305,8 +370,7 @@ impl<'q> Terms<'q> {
         scope: &mut Scope,
     ) -> Result<Expr, Refused> {
         let of = self.expr(of, scope)?;
-        let catalog = self.catalog;
-        let number = self.note(property, |name| catalog.property(name));
+        let number = self.known_property(property);
         let property = Property {
             name: property.into(),
             number,

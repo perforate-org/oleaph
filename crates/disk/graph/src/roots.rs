@@ -16,11 +16,11 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::Invalid;
 use oleaph_crypto::merkle::{Branches, Dense, Digest, Tree, Witness};
 
+use crate::found::Finding;
 use crate::id::{Vgp, number};
 use crate::partitions::Partitions;
 use crate::partitions::memory::PAGE;
 use crate::read::GraphRead;
-use crate::read::found::Finding;
 use crate::refusal::Refusal;
 use crate::roots::seen::Seen;
 
@@ -307,10 +307,10 @@ mod tests {
     use lara_graph::{Direction, EdgeLabel};
 
     use crate::change::Change;
+    use crate::found::Found;
     use crate::id::{Ends, GlobalVertexId};
     use crate::partitions::Applied;
     use crate::read::Neighbors;
-    use crate::read::found::Found;
 
     use super::*;
 

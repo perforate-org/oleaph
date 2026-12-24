@@ -87,7 +87,14 @@ answer.into(Followed)  # [Followed(b=Node(id=bob, ...), n=1)]
 `answer.rows` holds the values as they came. `answer.into` makes each row a
 dataclass, and checks every value against the type of its field. Dates and
 times come to the nanosecond, as `oleaph.chrono` has them, and `into` gives
-`datetime`'s where a field asks for one. Queries only read so far.
+`datetime`'s where a field asks for one.
+
+Queries change the graph too, each making all of its changes or none:
+
+```python
+await db.gql("INSERT (:Person {name: $name})", name="Carol")
+await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", name="Carol")
+```
 
 - `dir`, the first argument of `connect`, keeps the client's secret, made when
   there is none. `oleaph.client_key(dir)` is the public key a node lets it in

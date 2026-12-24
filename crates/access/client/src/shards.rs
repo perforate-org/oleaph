@@ -300,6 +300,10 @@ pub enum Error {
     /// tried.
     #[error("other writes came first")]
     Contended,
+    /// A query that changes the graph read more than the shards check
+    /// again as they commit it.
+    #[error("the query reads more than a change may depend on")]
+    Overread,
     /// The shard failed, or answered what the call does not expect.
     #[error("failed: {0}")]
     Failed(String),

@@ -513,7 +513,7 @@ fn look() -> impl Strategy<Value = Look> {
         )
             .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most)),
         bytes().prop_map(Look::Value),
-        bytes().prop_map(Look::Rows),
+        any::<u16>().prop_map(|vgp| Look::Start(oleaph_graph::Vgp::new(vgp))),
         any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
             vec![vertex(vgp, node)],
             vec![step]
@@ -538,7 +538,15 @@ fn sight() -> impl Strategy<Value = Sight> {
             )
         }),
         proptest::option::of(bytes()).prop_map(Sight::Value),
-        bytes().prop_map(Sight::Rows),
+        (any::<u64>(), any::<u64>()).prop_map(|(epoch, at)| Sight::Start {
+            shard: Shard::new(
+                NamespaceId::DEFAULT,
+                ShardId::new(2),
+                Span::new("a", End::Unbounded).unwrap(),
+                Epoch::new(epoch),
+            ),
+            at: Version::new(at),
+        }),
         any::<(u32, u16, u32)>().prop_map(|(taken, vgp, node)| Sight::Walked(crate::Walked::new(
             taken,
             Ok(vec![vertex(vgp, node)])
@@ -614,24 +622,39 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
         let value = |key: &str| Look::Value(key.into());
         Call::AsOf(AsOf::new(
             moment,
-            vec![value("k"), list(0, 9), value("none")],
+            vec![
+                value("k"),
+                list(0, 9),
+                Look::Start(oleaph_graph::Vgp::new(7)),
+            ],
         ))
     };
-    let found = |value: Option<&str>, listed| {
+    let found = |value: Option<&str>, listed, at| {
         Reply::AsOf(vec![
             Sight::Value(value.map(Into::into)),
             Sight::Vertices(listed),
-            Sight::Value(None),
+            Sight::Start {
+                shard: Shard::whole(NamespaceId::DEFAULT, ShardId::new(5)),
+                at: Version::new(at),
+            },
         ])
     };
-    assert_eq!(ask(&replica, looks(9)), found(None, vec![]), "before both");
+    assert_eq!(
+        ask(&replica, looks(9)),
+        found(None, vec![], 0),
+        "before both"
+    );
     let vertices = vec![vertex(7, 0)];
-    assert_eq!(ask(&replica, looks(15)), found(Some("v"), vertices.clone()));
-    assert_eq!(ask(&replica, looks(25)), found(Some("w"), vertices));
+    assert_eq!(
+        ask(&replica, looks(15)),
+        found(Some("v"), vertices.clone(), 2)
+    );
+    assert_eq!(ask(&replica, looks(25)), found(Some("w"), vertices, 3));
     let half = Fake::new(Route::Here);
     half.tick(20);
     let alone = |look| Call::AsOf(AsOf::new(Deadline::new(10), vec![look]));
-    for unheld in [Look::Value("z".into()), list(0, 9)] {
+    let start = Look::Start(oleaph_graph::Vgp::new(9));
+    for unheld in [Look::Value("z".into()), list(0, 9), start] {
         assert_eq!(
             ask(&half, alone(unheld)),
             Reply::Misrouted(left()),
@@ -683,6 +706,15 @@ fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
     for millis in [10, 15] {
         assert_eq!(ask(&replica, as_of(millis, 7)), found, "as of {millis}");
     }
+    let start = Look::Start(oleaph_graph::Vgp::new(7));
+    let started = ask(
+        &replica,
+        Call::AsOf(AsOf::new(Deadline::new(15), vec![start])),
+    );
+    let Reply::AsOf(sights) = started else {
+        panic!("where a transaction starts: {started:?}")
+    };
+    assert!(matches!(sights[..], [Sight::Start { .. }]), "{sights:?}");
     assert_eq!(applied(&replica), before, "nothing written for it");
     let closed = Deadline::new(10).before();
     assert_eq!(

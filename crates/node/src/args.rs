@@ -99,7 +99,8 @@
 //! `http://localhost:8080` does with no DNS, and sends a browser that asks
 //! for one at `/<namespace>/<app>/` there. `--http-gql <namespace>`, once
 //! for each, answers queries over a namespace's graph at
-//! `/<namespace>/_gql` too, whoever asks: a query can read all of it.
+//! `/<namespace>/_gql` too, whoever asks: a query can read all of it,
+//! and change nothing.
 //!
 //! `--s3` answers S3 requests for the buckets of namespaces, from inside
 //! the node: see [`oleaph_objects::s3`]. `--s3-keys` names the file of the

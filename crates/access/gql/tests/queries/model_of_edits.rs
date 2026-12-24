@@ -1,0 +1,425 @@
+//! A plain model of the edits that are made up.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Display, Formatter};
+
+use oleaph_gql::Fault;
+
+use crate::made_up::{EDGE_LABELS, NODE_LABELS};
+use crate::model::Drawing;
+
+/// What an edit begins with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// Each node `a`.
+    Nodes,
+    /// Each edge `e`, from `a` to `b`.
+    Edges,
+    /// Each node `a`, and each edge `e` that leaves it, to `b`, if any does.
+    Maybe,
+}
+
+/// A variable for a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum At {
+    A,
+    B,
+    /// The last node that was added.
+    New,
+}
+
+/// What an `x` is set to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Worth {
+    Null,
+    Number(i64),
+    /// The `x` of a node and so much more.
+    More(At, i64),
+}
+
+/// One clause of an edit.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Clause {
+    /// A node of a label, whose `id` is 100.
+    Node(&'static str, Worth),
+    Edge(At, &'static str, At),
+    /// The `x` of one node, and that of another if it says so.
+    Set(At, Worth, Option<(At, Worth)>),
+    /// `x` and nothing else.
+    Whole(At, Worth),
+    Label(At, &'static str),
+    Unlabel(At, &'static str),
+    Detach(At),
+    Delete(At),
+    Unlink,
+    /// Only the rows in which the `x` of a node is less.
+    Filter(At, i64),
+}
+
+/// An edit, whose clauses only name what those before them bind.
+#[derive(Debug, Clone)]
+pub(crate) struct Edit {
+    pub found: Found,
+    pub least: Option<i64>,
+    pub clauses: Vec<Clause>,
+}
+
+impl Display for At {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::A => "a",
+            Self::B => "b",
+            Self::New => "c",
+        })
+    }
+}
+
+impl Display for Worth {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Null => f.write_str("NULL"),
+            Self::Number(number) => write!(f, "{number}"),
+            Self::More(at, more) => write!(f, "{at}.x + {more}"),
+        }
+    }
+}
+
+impl Display for Clause {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Node(label, x) => write!(f, "INSERT (c:{label} {{id: 100, x: {x}}})"),
+            Self::Edge(from, label, to) => write!(f, "INSERT ({from})-[:{label}]->({to})"),
+            Self::Set(at, x, None) => write!(f, "SET {at}.x = {x}"),
+            Self::Set(at, x, Some((other, y))) => {
+                write!(f, "SET {at}.x = {x}, {other}.x = {y}")
+            }
+            Self::Whole(at, x) => write!(f, "SET {at} = {{x: {x}}}"),
+            Self::Label(at, label) => write!(f, "SET {at}:{label}"),
+            Self::Unlabel(at, label) => write!(f, "REMOVE {at}:{label}"),
+            Self::Detach(at) => write!(f, "DETACH DELETE {at}"),
+            Self::Delete(at) => write!(f, "NODETACH DELETE {at}"),
+            Self::Unlink => f.write_str("DELETE e"),
+            Self::Filter(at, most) => write!(f, "FILTER {at}.x < {most}"),
+        }
+    }
+}
+
+impl Edit {
+    /// It as GQL.
+    pub(crate) fn text(&self) -> String {
+        let found = match self.found {
+            Found::Nodes => "MATCH (a)",
+            Found::Edges => "MATCH (a)-[e]->(b)",
+            Found::Maybe => "MATCH (a) OPTIONAL MATCH (a)-[e]->(b)",
+        };
+        let least = self.least.map(|least| format!("FILTER a.x >= {least}"));
+        let clauses = self.clauses.iter().map(ToString::to_string);
+        let parts: Vec<_> = std::iter::once(found.to_owned())
+            .chain(least)
+            .chain(clauses)
+            .collect();
+        parts.join(" ")
+    }
+
+    /// Whether each clause names only what is bound by then, and new nodes
+    /// come once: GQL binds a variable once.
+    pub(crate) fn is_sound(&self) -> bool {
+        let mut bound = vec![At::A];
+        if self.found != Found::Nodes {
+            bound.push(At::B);
+        }
+        self.clauses.iter().all(|clause| {
+            let (named, is_new) = clause.names();
+            let is_fine = named.iter().all(|at| bound.contains(at))
+                && !(is_new && bound.contains(&At::New))
+                && !(matches!(clause, Clause::Unlink) && self.found == Found::Nodes);
+            bound.extend(is_new.then_some(At::New));
+            is_fine
+        })
+    }
+}
+
+impl Clause {
+    const fn deletes(&self) -> bool {
+        matches!(self, Self::Detach(_) | Self::Delete(_) | Self::Unlink)
+    }
+
+    /// The variables it reads, and whether it binds a new one.
+    fn names(&self) -> (Vec<At>, bool) {
+        let of = |worth: &Worth| match worth {
+            Worth::More(at, _) => Some(*at),
+            Worth::Null | Worth::Number(_) => None,
+        };
+        match self {
+            Self::Node(_, x) => (of(x).into_iter().collect(), true),
+            Self::Edge(from, _, to) => (vec![*from, *to], false),
+            Self::Set(at, x, more) => {
+                let mut named = vec![*at];
+                named.extend(of(x));
+                if let Some((other, y)) = more {
+                    named.push(*other);
+                    named.extend(of(y));
+                }
+                (named, false)
+            }
+            Self::Whole(at, x) => (std::iter::once(*at).chain(of(x)).collect(), false),
+            Self::Label(at, _)
+            | Self::Unlabel(at, _)
+            | Self::Detach(at)
+            | Self::Delete(at)
+            | Self::Filter(at, _) => (vec![*at], false),
+            Self::Unlink => (Vec::new(), false),
+        }
+    }
+}
+
+/// A node of the model: its labels, its `id` and its `x`.
+type Spot = (BTreeSet<&'static str>, Option<i64>, Option<i64>);
+
+/// The graph of the model: nodes and edges, but for those that are gone.
+#[derive(Debug, Clone)]
+pub(crate) struct Model {
+    spots: Vec<Option<Spot>>,
+    lines: Vec<Option<(usize, &'static str, usize)>>,
+}
+
+/// A row of the model: what each variable is.
+#[derive(Debug, Clone, Copy, Default)]
+struct Bound {
+    a: Option<usize>,
+    b: Option<usize>,
+    new: Option<usize>,
+    line: Option<usize>,
+}
+
+impl Bound {
+    const fn at(&self, at: At) -> Option<usize> {
+        match at {
+            At::A => self.a,
+            At::B => self.b,
+            At::New => self.new,
+        }
+    }
+}
+
+impl Model {
+    pub(crate) fn of(drawing: &Drawing) -> Self {
+        let spots = drawing.spots.iter().zip(0_i64..);
+        let lines = drawing.lines.iter().copied().map(Some);
+        Self {
+            spots: spots
+                .map(|(spot, id)| Some((spot.labels.clone(), Some(id), spot.x)))
+                .collect(),
+            lines: lines.collect(),
+        }
+    }
+
+    /// The `x` of the node `at`, nothing for no node.
+    fn x(&self, at: Option<usize>) -> Result<Option<i64>, Fault> {
+        match at {
+            None => Ok(None),
+            Some(spot) => Ok(self.spots[spot].as_ref().ok_or(Fault::Gone)?.2),
+        }
+    }
+
+    fn worth(&self, row: &Bound, worth: Worth) -> Result<Option<i64>, Fault> {
+        match worth {
+            Worth::Null => Ok(None),
+            Worth::Number(number) => Ok(Some(number)),
+            Worth::More(at, more) => Ok(self.x(row.at(at))?.map(|x| x + more)),
+        }
+    }
+
+    /// The rows that `edit` begins with.
+    fn found(&self, edit: &Edit) -> Vec<Bound> {
+        let mut rows = Vec::new();
+        for (a, spot) in self.spots.iter().enumerate() {
+            let Some((_, _, x)) = spot else {
+                continue;
+            };
+            if edit.least.is_some_and(|least| x.is_none_or(|x| x < least)) {
+                continue;
+            }
+            let alone = Bound {
+                a: Some(a),
+                ..Bound::default()
+            };
+            let lines = self.lines.iter().enumerate();
+            let leaving = lines.filter_map(|(line, ends)| Some((line, (*ends)?)));
+            let leaving = leaving.filter(|(_, (from, _, _))| *from == a);
+            let ends = leaving.map(|(line, (_, _, to))| Bound {
+                b: Some(to),
+                line: Some(line),
+                ..alone
+            });
+            let ends: Vec<_> = ends.collect();
+            match edit.found {
+                Found::Nodes => rows.push(alone),
+                Found::Maybe if ends.is_empty() => rows.push(alone),
+                Found::Edges | Found::Maybe => rows.extend(ends),
+            }
+        }
+        rows
+    }
+
+    /// Takes the graph through `edit`: how many rows are left, or why it
+    /// stopped half way.
+    pub(crate) fn edit(&mut self, edit: &Edit) -> Result<usize, Fault> {
+        let mut rows = self.found(edit);
+        // Deletions one after another are one.
+        for together in edit
+            .clauses
+            .chunk_by(|one, next| one.deletes() && next.deletes())
+        {
+            if together[0].deletes() {
+                self.delete(together, &rows)?;
+            } else {
+                rows = self.step(&together[0], rows)?;
+            }
+        }
+        Ok(rows.len())
+    }
+
+    /// Takes the graph and `rows` through `clause`, which deletes nothing.
+    fn step(&mut self, clause: &Clause, rows: Vec<Bound>) -> Result<Vec<Bound>, Fault> {
+        match clause {
+            Clause::Node(label, x) => return self.add(label, *x, rows),
+            Clause::Edge(from, label, to) => {
+                for row in &rows {
+                    let from = self.end(row.at(*from))?;
+                    let to = self.end(row.at(*to))?;
+                    self.lines.push(Some((from, label, to)));
+                }
+            }
+            Clause::Set(at, x, more) => {
+                let all: Vec<_> = std::iter::once((*at, *x)).chain(*more).collect();
+                let _spots = self.write(&rows, &all)?;
+            }
+            Clause::Whole(at, x) => {
+                for spot in self.write(&rows, &[(*at, *x)])? {
+                    self.spot(spot)?.1 = None;
+                }
+            }
+            Clause::Label(at, label) => {
+                for spot in rows.iter().filter_map(|row| row.at(*at)) {
+                    let _new = self.spot(spot)?.0.insert(label);
+                }
+            }
+            Clause::Unlabel(at, label) => {
+                for spot in rows.iter().filter_map(|row| row.at(*at)) {
+                    let _was = self.spot(spot)?.0.remove(label);
+                }
+            }
+            Clause::Filter(at, most) => {
+                let x = rows.iter().map(|row| self.x(row.at(*at)));
+                let x = x.collect::<Result<Vec<_>, _>>()?;
+                let kept = rows.into_iter().zip(x);
+                let kept = kept.filter(|(_, held)| held.is_some_and(|held| held < *most));
+                return Ok(kept.map(|(row, _)| row).collect());
+            }
+            Clause::Detach(_) | Clause::Delete(_) | Clause::Unlink => {}
+        }
+        Ok(rows)
+    }
+
+    /// The node `spot`, unless it is gone.
+    fn spot(&mut self, spot: usize) -> Result<&mut Spot, Fault> {
+        self.spots[spot].as_mut().ok_or(Fault::Gone)
+    }
+
+    /// The node `at` as the end of an edge.
+    fn end(&mut self, at: Option<usize>) -> Result<usize, Fault> {
+        let spot = at.ok_or(Fault::NoEnd)?;
+        self.spot(spot).map(|_| spot)
+    }
+
+    /// Adds a node for each of `rows`.
+    fn add(
+        &mut self,
+        label: &'static str,
+        x: Worth,
+        mut rows: Vec<Bound>,
+    ) -> Result<Vec<Bound>, Fault> {
+        for row in &mut rows {
+            let x = self.worth(row, x)?;
+            row.new = Some(self.spots.len());
+            self.spots
+                .push(Some((BTreeSet::from([label]), Some(100), x)));
+        }
+        Ok(rows)
+    }
+
+    /// Takes away what `rows` have where `clauses` say.
+    fn delete(&mut self, clauses: &[Clause], rows: &[Bound]) -> Result<(), Fault> {
+        let mut gone = BTreeSet::new();
+        let mut detached = BTreeSet::new();
+        for (clause, row) in clauses
+            .iter()
+            .flat_map(|clause| rows.iter().map(move |row| (clause, row)))
+        {
+            if let Clause::Detach(at) = clause {
+                detached.extend(row.at(*at));
+            } else if let Clause::Delete(at) = clause {
+                gone.extend(row.at(*at));
+            } else if let Some(line) = row.line {
+                self.lines[line] = None;
+            }
+        }
+        for line in &mut self.lines {
+            if line.is_some_and(|(from, _, to)| [from, to].iter().any(|at| detached.contains(at))) {
+                *line = None;
+            }
+        }
+        let mut left = self.lines.iter().flatten();
+        if left.any(|(from, _, to)| gone.contains(from) || gone.contains(to)) {
+            return Err(Fault::HasEdges);
+        }
+        for spot in gone.union(&detached) {
+            self.spots[*spot] = None;
+        }
+        Ok(())
+    }
+
+    /// Writes the `x` of nodes, all worked out before any is written: which
+    /// nodes. What no node is to have is not worked out.
+    fn write(&mut self, rows: &[Bound], all: &[(At, Worth)]) -> Result<Vec<usize>, Fault> {
+        let mut written = BTreeMap::new();
+        for (row, (at, x)) in rows
+            .iter()
+            .flat_map(|row| all.iter().map(move |write| (row, write)))
+        {
+            let Some(spot) = row.at(*at) else {
+                continue;
+            };
+            let x = self.worth(row, *x)?;
+            if *written.entry(spot).or_insert(x) != x {
+                return Err(Fault::Clash);
+            }
+        }
+        for (spot, x) in &written {
+            self.spot(*spot)?.2 = *x;
+        }
+        Ok(written.into_keys().collect())
+    }
+
+    /// What there is to see of it: a row for each node and for each edge, by
+    /// what its nodes are.
+    pub(crate) fn seen(&self) -> [Vec<Vec<Option<i64>>>; 2] {
+        let node = |spot: &Spot| {
+            let carries = NODE_LABELS.map(|label| Some(i64::from(spot.0.contains(label))));
+            [spot.1, spot.2].into_iter().chain(carries).collect()
+        };
+        let mut nodes: Vec<Vec<_>> = self.spots.iter().flatten().map(node).collect();
+        let lines = self.lines.iter().flatten();
+        let mut edges: Vec<Vec<_>> = lines
+            .map(|(from, label, to)| {
+                let [from, to] = [from, to].map(|end| self.spots[*end].as_ref().unwrap());
+                let label = i64::from(*label == EDGE_LABELS[0]);
+                vec![from.1, from.2, Some(label), to.1, to.2]
+            })
+            .collect();
+        nodes.sort();
+        edges.sort();
+        [nodes, edges]
+    }
+}

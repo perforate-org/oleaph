@@ -4,7 +4,7 @@ use oleaph_graph::{
     Answer, Change, Draft, Drafted, EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead,
     Partitions, Past, Place, Touched, Vgp,
 };
-use oleaph_storage::group::{Slot, Slots, holds_partition};
+use oleaph_storage::group::{Slot, Slots, holds_partition, holds_reached};
 use oleaph_storage::{Abort, Graphing, Spans, Unreadable, Version};
 
 /// A shard's graph as it is now, and as the changes of one call leave it:
@@ -113,7 +113,9 @@ impl Graphing for Sketch<'_> {
     }
 
     fn takes(&mut self, part: &EdgeIntents) -> Result<(), Abort> {
-        held(self.keys, part.reached())?;
+        if !holds_reached(self.keys, part) {
+            return Err(Abort::Ungraphed);
+        }
         if !self.graph.bears_out(part) || !self.graph.numbers(part) {
             return Err(Abort::Redrawn);
         }

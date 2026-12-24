@@ -808,3 +808,21 @@ fn a_snapshot_reads_values_in_the_order_asked_for() {
     let wanted = ["1", "2", "3"].map(|value| Some(value.as_bytes().to_vec()));
     assert_eq!(found.ok(), Some(wanted.to_vec()));
 }
+
+#[test]
+fn a_query_that_was_outrun_runs_again_so_often() {
+    let shards = Scripted::new([]);
+    let mut tries = crate::Tries::default();
+    let mut again = |unmade| {
+        let again = tries.again(&shards, unmade).now_or_never();
+        again.expect("ready")
+    };
+    let failed = again(crate::Unmade::Failed(Error::Uncertain));
+    assert_eq!(failed, Err(Error::Uncertain), "at once");
+    for _ in 1..TRIES {
+        assert_eq!(again(crate::Unmade::Outrun(Error::Contended)), Ok(()));
+    }
+    let last = again(crate::Unmade::Outrun(Error::Contended));
+    assert_eq!(last, Err(Error::Contended));
+    assert_eq!(shards.pauses.lock().len(), TRIES - 1, "after a pause each");
+}

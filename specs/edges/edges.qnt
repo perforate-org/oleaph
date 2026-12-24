@@ -42,7 +42,7 @@
 /// - A call of an app that reaches both shards runs apart from them, on what
 ///   it read of their graph (`Apart` in
 ///   `crates/disk/graph/src/partitions/apart.rs`). Its parts tell what each
-///   read found (`Sightings` in `crates/disk/graph/src/read/gathered.rs`). A
+///   read found (`Sightings` in `crates/disk/graph/src/change/seen.rs`). A
 ///   shard prepares one only if the read finds the same there then,
 ///   whatever came and went in between (`Partitions::bears_out`), and it
 ///   waits for every part that changes what was read, and they for it: it
@@ -54,6 +54,19 @@
 ///   is prepared only if that is there still, and parts that change or read
 ///   the same wait for each other. What it takes for a call to add a vertex
 ///   is in `specs/numbers`.
+/// - A query that changes the graph runs apart too, but reads all of it as
+///   of a moment that is past (`Basis` in
+///   `crates/access/client/src/direct/basis.rs`), so what it found may be
+///   old when it found it. Its parts are prepared as those of a call are,
+///   which is all that takes. Which moment it read does not matter for
+///   that: here it may even be another on each shard.
+/// - It may find which vertices there are, by a label or all of them
+///   (`Roster` in `crates/disk/graph/src/read.rs`), which this
+///   spec leaves out. A shard finds them again as it prepares the part, and
+///   the part waits for every other that adds or removes one of them or
+///   changes the label, and they for it. So does the addition of a vertex
+///   on that shard alone (`EdgeIntents::listed_before`), whose number no
+///   part can name before it is made.
 /// - Readers count the edges at each end as of a moment, on the closed
 ///   clock of `specs/snapshot`.
 ///
@@ -219,6 +232,17 @@ module edges {
     truthful' = truthful, readsAt' = readsAt, saw' = saw,
   }
 
+  /// The query `t` reads on `s` as of `at`, a moment that is past there.
+  action sightAsOf(t: str, s: str, at: int): bool = all {
+    fate.get(t) == "open",
+    sees(t),
+    heard.get((t, s)) == Never,
+    at <= closed(s),
+    found' = found.set((t, s), countAt(shards.get(s).applied, at)),
+    shards' = shards, heard' = heard, fate' = fate, commits' = commits,
+    truthful' = truthful, readsAt' = readsAt, saw' = saw,
+  }
+
   /// Whether `t` found on `s` what there is now, and does what it does having
   /// found that.
   def bearsOut(t: str, s: str): bool = and {
@@ -334,6 +358,7 @@ module edges {
     any {
       tick(s),
       sight(t, s),
+      sightAsOf(t, s, at),
       prepare(t, s),
       answerAbsent(t, s),
       commit(t),
@@ -679,6 +704,36 @@ module calls {
       .then(sight("S1", "B"))
       .then(prepare("S1", "B"))
       .then(prepare("S1", "A"))
+      .fail()
+
+  /// A query that read a moment before a commit is refused after it.
+  run aQueryThatReadThePastIsRefusedTest =
+    init
+      .then(committing("L1"))
+      .then(tell("L1", "B"))
+      .then(sightAsOf("O1", "A", 1))
+      .then(all { assert(found.get(("O1", "A")) == 0), prepare("O1", "A") })
+      .fail()
+
+  /// One that read what is there still is as good as one that reads now.
+  run aQueryOfAMomentCommitsLaterTest =
+    init
+      .then(committing("L1"))
+      .then(tell("L1", "B"))
+      .then(tick("A"))
+      .then(tick("B"))
+      .then(sightAsOf("S1", "A", 2))
+      .then(sightAsOf("S1", "B", 2))
+      .then(tick("A"))
+      .then(committing("S1"))
+      .expect(found.get(("S1", "A")) == 1 and commits.length() == 2 and safety)
+
+  /// Nor can it read a moment that something may still commit at.
+  run aQueryReadsNoOpenMomentTest =
+    init
+      .then(prepare("L1", "A"))
+      .then(tick("A"))
+      .then(sightAsOf("S1", "A", 2))
       .fail()
 
   /// An edge that came and went is none.

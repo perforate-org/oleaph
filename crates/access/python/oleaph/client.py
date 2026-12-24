@@ -121,8 +121,9 @@ class Namespace:
             answer = await db.gql(query, age=30)
             answer.rows  # [("Alice",), ...]
 
-        It sees the graph as of one moment, whichever shards hold it. Give what
-        comes from outside as a parameter, never as a part of ``query``. A
+        It sees the graph as of one moment, whichever shards hold it. One that
+        changes the graph makes all its changes at one moment, or none. Give
+        what comes from outside as a parameter, never as a part of ``query``. A
         query that is not valid or not supported fails as ``Invalid``, and one
         that fails over the values it finds as ``Faulted``.
         """
