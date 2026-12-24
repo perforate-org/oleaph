@@ -12,12 +12,12 @@ pub(crate) mod eval;
 pub(crate) mod facts;
 pub(crate) mod fault;
 pub(crate) mod fill;
-mod function;
+pub(crate) mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
-pub(crate) mod heading;
 pub(crate) mod known;
 mod lookup;
+pub(crate) mod shown;
 pub(crate) mod wanted;
 
 use std::collections::BTreeSet;

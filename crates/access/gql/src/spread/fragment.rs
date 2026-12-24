@@ -37,6 +37,7 @@ use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
 use crate::run::wanted::Wanted;
 use crate::run::{Broken, Run, is_within_bounds};
+use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
 use crate::spread::details::Details;
 use crate::spread::list::Place;
@@ -45,21 +46,6 @@ const DONE: u8 = 1;
 const WANTING: u8 = 2;
 const WHOLE: u8 = 3;
 const LEFT: u8 = 4;
-
-/// Why part of a graph has no answer.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Apart<E> {
-    /// What is read lies in a partition that is not here.
-    #[error("partition {} is not here", .0.get())]
-    Elsewhere(Vgp),
-    /// What is read lies in every partition.
-    #[error("no part of a graph lists all its vertices")]
-    Everywhere,
-    /// It could not be read.
-    #[error(transparent)]
-    Unread(#[from] E),
-}
 
 /// A row and the step it is to take next.
 #[derive(Debug, Clone, PartialEq)]

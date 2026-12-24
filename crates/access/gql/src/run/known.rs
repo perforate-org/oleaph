@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use lara_graph::NodeLabel;
+use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use super::Broken;
@@ -11,6 +12,8 @@ use super::facts::{Facts, Read, Want};
 use super::fault::Fault;
 use super::graph::Graph;
 use crate::catalog::mark::Mark;
+use crate::plan::expr::Expr;
+use crate::row::Row;
 use crate::row::element::Owner;
 
 /// The graph as of the moment of a query, and what the query has read of it
@@ -95,4 +98,12 @@ pub(crate) fn looks<T>(work: impl FnOnce(&Sight<'_>) -> T) -> BTreeSet<Want> {
     let sight = Sight::new(&nothing);
     let _of_nothing = work(&sight);
     sight.into_missing()
+}
+
+/// What `expr` is for `row`, unless the graph says it.
+pub(crate) fn told(expr: &Expr, row: &Row) -> Option<Value> {
+    let facts = Facts::default();
+    let sight = Sight::new(&facts);
+    let value = sight.eval(expr, row).ok()?;
+    sight.into_missing().is_empty().then_some(value)
 }

@@ -17,12 +17,12 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{GlobalVertexId, NodeLabels, Vgp};
 
-use crate::query::answer::shows;
 use crate::row::element::{Element, Owner};
 use crate::row::{put_count, put_value, read_value};
 use crate::run::facts::{Want, place};
 use crate::run::graph::Graph;
-use crate::spread::fragment::Apart;
+use crate::run::shown::shows;
+use crate::spread::apart::Apart;
 
 /// How many vertices and edges are told of at most, and how many bytes of
 /// properties, but for the last partition's: the trip for the rest is little

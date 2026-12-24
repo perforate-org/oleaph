@@ -1,7 +1,6 @@
 //! What a query answers, once the graph is out of it.
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 
 use leaph_gql::Value;
@@ -9,17 +8,13 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
-use crate::catalog::name::Name;
 use crate::plan::Slot;
-use crate::row::element::{Edge, Element, Owner, Walk};
+use crate::row::element::Element;
 use crate::row::{Row, put_count, put_value, read_value};
 use crate::run::Broken;
-use crate::run::changed::is_new;
-use crate::run::eval::Sight;
-use crate::run::facts::Want;
-use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::{Known, looks};
+use crate::run::known::Known;
+use crate::run::shown::Shown;
 
 /// The rows that a query comes to.
 ///
@@ -135,121 +130,6 @@ fn place(value: &mut Value, placed: &BTreeMap<GlobalVertexId, GlobalVertexId>) {
     }
 }
 
-/// Shows what rows hold of the graph, by the names in a catalog.
-struct Shown<'a> {
-    sight: &'a Sight<'a>,
-    catalog: &'a Catalog,
-    /// Whether the catalog had no name for something.
-    is_strange: Cell<bool>,
-}
-
-impl Shown<'_> {
-    /// `name`, or the number that has none.
-    fn name(&self, name: Option<&Name>, number: u16) -> String {
-        name.map_or_else(
-            || {
-                self.is_strange.set(true);
-                format!("#{number}")
-            },
-            ToString::to_string,
-        )
-    }
-
-    /// `value` without the graph in it.
-    fn value(&self, value: &Value) -> Result<Value, Fault> {
-        match (value, Element::of(value)) {
-            (Value::List(entries), _) => {
-                let entries = entries.iter().map(|entry| self.value(entry));
-                Ok(Value::List(entries.collect::<Result<_, _>>()?))
-            }
-            (Value::Record(fields), _) => {
-                let fields = fields
-                    .iter()
-                    .map(|(name, field)| Ok((name.clone(), self.value(field)?)));
-                Ok(Value::Record(fields.collect::<Result<_, Fault>>()?))
-            }
-            (_, Some(Element::Node(vertex))) => self.node(*vertex),
-            (_, Some(Element::Edge(edge))) => self.edge(*edge),
-            (_, Some(Element::Walk(walk))) => self.walk(walk),
-            _ => Ok(value.clone()),
-        }
-    }
-
-    fn node(&self, vertex: GlobalVertexId) -> Result<Value, Fault> {
-        let labels = self.sight.labels(vertex)?.iter();
-        let labels = labels
-            .map(|label| self.name(self.catalog.node_label_name(*label), label.id()))
-            .map(Value::Text);
-        Ok(record([
-            ("id", Self::id(vertex)),
-            ("labels", Value::List(labels.collect())),
-            ("properties", self.properties(Owner::Node(vertex))?),
-        ]))
-    }
-
-    /// The properties of `owner`, by their names.
-    fn properties(&self, owner: Owner) -> Result<Value, Fault> {
-        let properties = self.sight.properties(owner)?.map(|(number, value)| {
-            let name = self.name(self.catalog.property_name(number), number.get());
-            Ok((name, Value::from_binary_bytes(value)?))
-        });
-        Ok(Value::Record(properties.collect::<Result<_, Fault>>()?))
-    }
-
-    /// What `vertex` goes by in the graph, which stands for itself where it has
-    /// no place there yet.
-    fn id(vertex: GlobalVertexId) -> Value {
-        if is_new(vertex) {
-            Element::Id(vertex).into_value()
-        } else {
-            Value::Uint64(vertex.to_bits())
-        }
-    }
-
-    fn edge(&self, edge: Edge) -> Result<Value, Fault> {
-        let label = self.sight.label(edge)?;
-        let name = self.name(self.catalog.edge_label_name(label), label.id());
-        Ok(record([
-            ("label", Value::Text(name)),
-            ("from", Self::id(edge.from())),
-            ("to", Self::id(edge.to())),
-            ("properties", self.properties(Owner::Edge(edge))?),
-        ]))
-    }
-
-    fn walk(&self, walk: &Walk) -> Result<Value, Fault> {
-        let nodes = walk.vertices().map(|vertex| self.node(vertex));
-        let edges = walk.edges().map(|edge| self.edge(edge));
-        Ok(record([
-            ("nodes", Value::List(nodes.collect::<Result<_, _>>()?)),
-            ("edges", Value::List(edges.collect::<Result<_, _>>()?)),
-        ]))
-    }
-}
-
-/// What is to be known of the graph to show `value` of it.
-pub(crate) fn shows(value: &Value) -> BTreeSet<Want> {
-    let catalog = Catalog::default();
-    looks(|sight| {
-        let shown = Shown {
-            sight,
-            catalog: &catalog,
-            is_strange: Cell::new(false),
-        };
-        shown.value(value)
-    })
-}
-
-/// The record of `fields`.
-fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
-    let fields = fields.into_iter();
-    Value::Record(
-        fields
-            .map(|(name, value)| (name.to_owned(), value))
-            .collect(),
-    )
-}
-
 /// An answer, and whether the catalog lacked a name that it wants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -273,17 +153,13 @@ pub(crate) async fn answer<G: Graph>(
 ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
     let (shown, is_strange) = known
         .settle(|sight| {
-            let shown = Shown {
-                sight,
-                catalog,
-                is_strange: Cell::new(false),
-            };
+            let shown = Shown::new(sight, catalog);
             let show = |row: &Row| -> Result<Vec<_>, _> {
                 let values = columns.iter().map(|(_, slot)| shown.value(row.get(*slot)));
                 values.collect()
             };
             let all: Vec<_> = rows.iter().map(show).collect::<Result<_, _>>()?;
-            Ok((all, shown.is_strange.get()))
+            Ok((all, shown.is_strange()))
         })
         .await?;
     let columns = columns.iter().map(|(name, _)| name.clone()).collect();

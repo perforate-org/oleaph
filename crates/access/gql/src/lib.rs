@@ -49,4 +49,5 @@ pub use run::fault::Fault;
 pub use run::fill::{fill, fill_edges, numbered_edges};
 pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
-pub use spread::fragment::{Apart, Carried, Fragment, Going, Stage};
+pub use spread::apart::Apart;
+pub use spread::fragment::{Carried, Fragment, Going, Stage};
