@@ -27,29 +27,31 @@ use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::{Span, Spans};
 use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
 
-pub use self::any::{AnyMedium, AnyRange};
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Seen, Stamped};
+pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
     Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering, Gathers, History, Housing,
-    Keeping, Keys, Medium, Memory, MemoryRange, Mend, Merged, Merging, Paged, PagedCheckpoint,
-    PagedError, PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock, Sure, Swept,
-    Written,
+    Keeping, Keys, Lanes, Medium, Memory, MemoryRange, Mend, Merged, Merging, Paged,
+    PagedCheckpoint, PagedError, PagedRange, Record, Shelf, Shelved, Shelving, StateLeaves, Stock,
+    Sure, Swept, Written,
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
-pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
+pub use self::strata::{
+    AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
+};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::versions::{Footprint, Versions};
 
-mod any;
 mod chunks;
 mod clock;
 mod holding;
+mod lanes;
 mod locks;
 mod medium;
 mod parcel;
