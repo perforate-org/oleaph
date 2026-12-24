@@ -9,7 +9,7 @@ use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
 use oleaph_graph::{Failure as Unapplied, Refusal, TooMany};
 use oleaph_join::Error as JoinError;
-use oleaph_query::{BadName, Broken, Error as CatalogError, Unanswered, Unnamed};
+use oleaph_query::{BadName, Broken, Error as CatalogError, Fault, Unanswered, Unindexed, Unnamed};
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Failure as Held};
 
@@ -181,6 +181,7 @@ impl From<Unanswered> for Failure {
             Unanswered::Catalog(error) => return error.into(),
             Unanswered::Broken(Broken::Unread(error)) => return error.into(),
             Unanswered::Broken(Broken::Graph(refusal)) => return refusal.into(),
+            Unanswered::Broken(Broken::Fault(Fault::Taken)) => Code::AlreadyExists,
             Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::QueryFailed,
             Unanswered::Unfit(_) => Code::InvalidArgument,
             Unanswered::Unheard => Code::ResultLost,
@@ -194,9 +195,17 @@ impl From<CatalogError> for Failure {
     fn from(error: CatalogError) -> Self {
         let code = match error {
             CatalogError::Client(error) => return error.into(),
-            CatalogError::Unnamed(Unnamed::Taken { .. }) => Code::AlreadyExists,
-            CatalogError::Unnamed(Unnamed::Full) => Code::LimitExceeded,
-            CatalogError::Unnamed(Unnamed::Reserved(_)) => Code::InvalidArgument,
+            CatalogError::Unnamed(Unnamed::Taken { .. })
+            | CatalogError::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_)) => {
+                Code::AlreadyExists
+            }
+            CatalogError::Unnamed(Unnamed::Full) | CatalogError::Unindexed(Unindexed::Full) => {
+                Code::LimitExceeded
+            }
+            CatalogError::Unindexed(Unindexed::Untimely(_)) => Code::Conflict,
+            CatalogError::Unnamed(Unnamed::Reserved(_)) | CatalogError::Unindexed(_) => {
+                Code::InvalidArgument
+            }
             CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Internal,
         };
         Self::new(code, &error)
@@ -267,7 +276,9 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_graph::{Failure as Unapplied, GlobalVertexId, Refusal, Vgp};
     use oleaph_join::Error as JoinError;
-    use oleaph_query::{Broken, Error as CatalogError, Fault, Refused, Unanswered, Unfit, Unnamed};
+    use oleaph_query::{
+        Broken, Error as CatalogError, Fault, Name, Refused, Unanswered, Unfit, Unindexed, Unnamed,
+    };
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Failure as Held, Unsettled};
 
@@ -313,6 +324,7 @@ mod tests {
     #[test]
     fn what_a_query_comes_to_names_its_kind() {
         let client = || ClientError::Unanswered;
+        let ages = || Name::new("ages").unwrap();
         let taken = Unnamed::Taken {
             number: 1,
             name: "a".parse().unwrap(),
@@ -322,7 +334,12 @@ mod tests {
             (Broken::Unread(client()).into(), Code::Unavailable),
             (Broken::Graph(refusal).into(), Code::NodeNotFound),
             (Broken::Fault(Fault::NotAList).into(), Code::QueryFailed),
+            (Broken::Fault(Fault::Taken).into(), Code::AlreadyExists),
             (Broken::TooMany.into(), Code::QueryFailed),
+            (Unindexed::Alike(ages()).into(), Code::AlreadyExists),
+            (Unindexed::Full.into(), Code::LimitExceeded),
+            (Unindexed::Untimely(ages()).into(), Code::Conflict),
+            (Unindexed::Unknown(ages()).into(), Code::InvalidArgument),
             (Broken::Lost.into(), Code::Internal),
             (
                 Unfit::Refused(Refused::Unsupported("it".to_owned())).into(),

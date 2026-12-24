@@ -11,11 +11,13 @@ use leaph_gql::Value;
 
 use self::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
+use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
 use crate::plan::{Plan, Slot};
 use crate::row::Row;
 use crate::run::changed::Changes;
+use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
 use crate::spread::asked::Asked;
@@ -113,13 +115,21 @@ impl<'q, G: Graph> Found<'q, G> {
         })
     }
 
+    /// The mark that the graph had for whoever queries it, if any was read:
+    /// a newer one than that of the catalog that the query goes by tells
+    /// that there are other indexes since.
+    #[must_use]
+    pub const fn mark(&self) -> Option<Mark> {
+        self.run.mark()
+    }
+
     /// The graph as it is known now.
     pub(crate) fn into_run(self) -> Run<'q, G> {
         self.run
     }
 
     /// What was changed.
-    pub(crate) fn changes(&self) -> Changes {
+    pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.run.changes()
     }
 

@@ -5,14 +5,16 @@ use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
 use std::iter::successors;
 use std::num::NonZeroU64;
+use std::slice;
 
 use leaph_gql::Value;
-use leaph_gql::ast::SetOp;
+use leaph_gql::ast::{AggregateFunc, SetOp};
 use leaph_gql::hash_value_for_join;
 use leaph_gql_eval::aggregate::{Accumulator, Duplicates, Operands};
 
 use super::eval::Sight;
 use super::fault::Fault;
+use super::function::known;
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Repeats, Slot};
 use crate::row::Row;
@@ -305,7 +307,11 @@ impl Operands for Operand<'_> {
     type Error = Fault;
 
     fn value(&self) -> Result<Value, Fault> {
-        self.eval(self.fold.value.as_ref())
+        let value = self.eval(self.fold.value.as_ref())?;
+        if matches!(self.fold.function, AggregateFunc::Min | AggregateFunc::Max) {
+            known(slice::from_ref(&value))?;
+        }
+        Ok(value)
     }
 
     fn fraction(&self) -> Result<Value, Fault> {

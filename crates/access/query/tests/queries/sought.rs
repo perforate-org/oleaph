@@ -37,11 +37,13 @@ fn nodes_are_changed_by_their_ids() {
         let cluster = cluster(61).await;
         let known = add(&cluster).await;
         let queries = Queries::new(&cluster);
+        // The new ones come to be next to the one that is there.
+        let after = GlobalVertexId::new(known.vgp(), NodeId::new(1000));
         let elsewhere = GlobalVertexId::new(Vgp::new(12), NodeId::new(0));
         let text = "OPTIONAL MATCH (a) WHERE ELEMENT_ID(a) = $id \
                     INSERT (:Seen {found: a IS NOT NULL}) \
                     RETURN a IS NOT NULL AS found";
-        for (id, found) in [(known, true), (next(known), false), (elsewhere, false)] {
+        for (id, found) in [(known, true), (after, false), (elsewhere, false)] {
             let id = BTreeMap::from([("id".to_owned(), Value::Uint64(id.to_bits()))]);
             let answer = queries.gql(HERE, text, &id).await.unwrap();
             assert_eq!(answer.rows(), [vec![Value::Bool(found)]]);
@@ -60,7 +62,8 @@ fn a_change_that_missed_a_node_is_not_made_once_there_is_one() {
                     FILTER a IS NULL INSERT (:Seen)";
         let edit = Edit::new(&Parsed::of(text).unwrap(), &catalog, &id).unwrap();
         let basis = Basis::now(&cluster, HERE);
-        let changes = edit.run(Draft::of(&basis)).await.unwrap().changes();
+        let changes = edit.run(Draft::of(&basis, &catalog)).await.unwrap();
+        let changes = changes.changes().unwrap();
         assert_eq!(changes.added.len(), 1);
         assert_eq!(add(&cluster).await, missing);
         let made = basis.commit(&changes, &Tries::default()).await;

@@ -2,7 +2,7 @@
 //! its encoding.
 //!
 //! ```text
-//! head   retention u64 | version u64 | locks
+//! head   version u64 | lookback | clock | locks | ..
 //! chunk  keys u64 | (key | versions)*
 //! ```
 //!
@@ -25,6 +25,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use super::medium::Forgetting;
 use super::{Footprint, History, Keys, Record, Version, Versions};
 
 /// Why a held version was not cut into chunks.
@@ -352,15 +353,52 @@ impl Held {
         self.at
     }
 
-    /// The keys the next chunk starts after, if one is left to cut.
-    pub(super) fn after(&self) -> Option<Bound<&[u8]>> {
-        let after = self.after.as_ref()?;
-        Some(after.as_ref().map(Vec::as_slice))
+    /// Whether every chunk is cut.
+    pub(super) const fn is_cut(&self) -> bool {
+        self.after.is_none()
     }
 
-    /// Goes past a chunk whose last key is `last`, or past them all.
-    pub(super) fn pass(&mut self, last: Option<Vec<u8>>) {
+    /// Cuts the next chunk of `keys` by `cut`, of a state whose newest
+    /// version is `newest`, or goes past them all when none is left.
+    pub(super) fn cut_next<M: Keys>(
+        &mut self,
+        keys: &M,
+        cut: Cut,
+        newest: Version,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let Some(after) = &self.after else {
+            return Ok(None);
+        };
+        let after = after.as_ref().map(Vec::as_slice);
+        let (chunk, last) = cut_after(keys, cut, (self.at, newest), after)?.unzip();
         self.after = last.map(Bound::Excluded);
+        Ok(chunk)
+    }
+}
+
+/// The version a state holds readable, and what writes forgot when it was
+/// held.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HeldAt {
+    at: Version,
+    /// What writes forget until it is let go.
+    forgetting: Forgetting,
+}
+
+impl HeldAt {
+    /// Version `at` held, while writes forget as `forgetting` says.
+    pub(super) const fn new(at: Version, forgetting: Forgetting) -> Self {
+        Self { at, forgetting }
+    }
+
+    /// Whether the version held is `at`.
+    pub(super) fn is_at(self, at: Version) -> bool {
+        self.at == at
+    }
+
+    /// What writes forget while it is held.
+    pub(super) const fn forgetting(self) -> Forgetting {
+        self.forgetting
     }
 }
 
@@ -403,7 +441,7 @@ mod tests {
     use crate::draft::Draft;
     use crate::outcome::Outcome;
     use crate::span::NamespaceId;
-    use crate::state::{KvState, Uncut};
+    use crate::state::{HistoryLimit, KvState, Uncut};
     use crate::version::{Retention, Version};
 
     fn cut(target: u64, most: u64) -> Cut {
@@ -636,7 +674,7 @@ mod tests {
         let mut state = state(&BTreeSet::from([vec![1]]), &[]);
         let unheld = state.clone();
         let _held = state.hold();
-        assert_eq!(state.held, Some(Version::new(1)), "held");
+        assert!(state.holds(Version::new(1)), "held");
         assert_eq!(state, unheld, "equal all the same");
     }
 
@@ -680,7 +718,7 @@ mod tests {
                 .take(5)
                 .collect();
         assert_eq!(chunks.len(), 4, "a chunk a key");
-        assert_eq!(state.held, None, "let go once cut");
+        assert!(state.held.is_none(), "let go once cut");
         assert!(
             state.next_chunk(&mut held, Cut::DEFAULT).unwrap().is_none(),
             "done"
@@ -699,6 +737,18 @@ mod tests {
                 Err(Uncut::Moved)
             ),
             "let go once split"
+        );
+        let _again = state.hold();
+        assert!(
+            matches!(
+                state.next_chunk(&mut split, Cut::DEFAULT),
+                Err(Uncut::Moved)
+            ),
+            "another version is held"
+        );
+        assert!(
+            state.next_chunk(&mut held, Cut::DEFAULT).unwrap().is_none(),
+            "done, however far the state moved on"
         );
     }
 
@@ -759,9 +809,11 @@ mod tests {
             ),
             target in 1..200_u64,
             kept in 1..6_u64,
+            limit in 1..40_u64,
         ) {
             let retention = Retention::new(NonZeroU64::new(kept).unwrap());
-            let mut state = KvState::new(retention);
+            let limit = HistoryLimit::new(NonZeroU64::new(limit).unwrap());
+            let mut state = KvState::new(retention).limited(limit);
             let first = keys.iter().fold(WriteBatch::new(), |batch, key| {
                 batch.put(key.clone(), [7; 3])
             });

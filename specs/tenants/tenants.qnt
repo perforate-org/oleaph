@@ -8,9 +8,9 @@
 /// directory opens one and asks for it to be erased
 /// (`oleaph_meta::tenants::Tenants`), and how a shard runs the errands for
 /// that (`oleaph_bft::Errand`), on a proof that the directory asks it;
-/// the rest is a design. The code erases one
-/// in as many steps as its keys need, and no one writes to it after the
-/// first.
+/// the rest is a design. The code erases one in as many steps as its keys
+/// need, and no one writes to it after the first. The directory forgets it,
+/// and its name, on a proof of how many errands the shard ran.
 ///
 /// A namespace is known by a number, which its keys start with on the shard
 /// that holds it. Its record is part of the shard's state and goes where

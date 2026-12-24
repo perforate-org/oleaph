@@ -18,7 +18,7 @@ use oleaph_storage::{
 };
 
 use super::held;
-use crate::remote::route::utf8;
+use crate::remote::procedure::utf8;
 use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
 
 const PROCEDURES: u8 = 0;

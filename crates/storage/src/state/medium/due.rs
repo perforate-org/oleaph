@@ -177,12 +177,15 @@ pub(in crate::state) struct Forgetting {
 }
 
 impl Forgetting {
-    /// Forgetting behind `horizon`, for a state that keeps `kept` versions.
-    pub(in crate::state) const fn new(horizon: Version, kept: NonZeroU64) -> Self {
+    /// Forgetting behind `horizon`, for a state that keeps `kept` versions,
+    /// and none behind `floor`, which it waits for no longer: that many
+    /// more bytes would stay.
+    pub(in crate::state) fn new(horizon: Version, kept: NonZeroU64, floor: Version) -> Self {
         let slack = kept.get() >> 3;
+        let lax = Version::new(horizon.get().saturating_sub(slack));
         Self {
             horizon,
-            lax: Version::new(horizon.get().saturating_sub(slack)),
+            lax: lax.max(floor),
         }
     }
 
@@ -274,20 +277,22 @@ mod tests {
     #[test]
     fn a_key_is_visited_an_eighth_of_the_retention_late() {
         let kept = NonZeroU64::new(4096).unwrap();
-        let forgetting = Forgetting::new(Version::new(10_000), kept);
+        let forgetting = Forgetting::new(Version::new(10_000), kept, Version::new(9));
         assert_eq!(forgetting.horizon(), Version::new(10_000));
         assert_eq!(forgetting.lax(), Version::new(9488));
         assert!(forgetting.reaches(Some(Version::new(9488))));
         assert!(!forgetting.reaches(Some(Version::new(9489))));
         assert!(!forgetting.reaches(None));
-        let few = Forgetting::new(Version::new(3), NonZeroU64::new(7).unwrap());
+        let few = Forgetting::new(Version::new(3), NonZeroU64::new(7).unwrap(), Version::ZERO);
         assert_eq!(
             few.lax(),
             Version::new(3),
             "a short retention waits not at all"
         );
-        let early = Forgetting::new(Version::new(100), kept);
+        let early = Forgetting::new(Version::new(100), kept, Version::ZERO);
         assert_eq!(early.lax(), Version::ZERO, "not behind the first version");
+        let full = Forgetting::new(Version::new(10_000), kept, Version::new(9999));
+        assert_eq!(full.lax(), Version::new(9999), "not past the floor");
     }
 
     #[test]

@@ -1929,6 +1929,7 @@ mod placing;
 mod readying;
 mod removing;
 mod snapshot;
+mod swept;
 #[cfg(test)]
 mod tests;
 mod watched;

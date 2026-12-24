@@ -9,7 +9,8 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_consensus::Route;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Broken, Carried, Catalog, Fragment, Graph, Name, Named, Parsed, Parted, Query, RecordOf, Value,
+    Broken, Carried, Catalog, Fragment, Graph, Listing, Mark, Name, Named, Parsed, Parted, Query,
+    RecordOf, Stretch, Value,
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, Ends, GlobalVertexId, Refusal, Vgp};
 use oleaph_meta::Assurance;
@@ -38,6 +39,8 @@ fn name(text: &str) -> Name {
 /// Two shards of a graph, each with a replica that leads it.
 pub(super) struct Halves {
     replicas: [Fake; 2],
+    /// The first key of the second.
+    middle: Vec<u8>,
     catalog: Catalog,
     /// Whether the client knows of the second yet.
     known: Mutex<bool>,
@@ -49,7 +52,11 @@ pub(super) struct Halves {
 
 impl Halves {
     pub(super) fn new() -> Self {
-        let middle = middle();
+        Self::cut(middle())
+    }
+
+    /// Those of which the second starts at `middle`.
+    pub(super) fn cut(middle: Vec<u8>) -> Self {
         let replica = |id, start: Vec<u8>, end| {
             let span = Span::new(start, end).unwrap();
             let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(id), span, Epoch::new(1));
@@ -57,7 +64,7 @@ impl Halves {
         };
         let replicas = [
             replica(1, Vec::new(), End::Before(middle.clone())),
-            replica(2, middle, End::Unbounded),
+            replica(2, middle.clone(), End::Unbounded),
         ];
         let names = [
             Named::NodeLabel(name("N")),
@@ -66,6 +73,7 @@ impl Halves {
         ];
         Self {
             replicas,
+            middle,
             catalog: Catalog::default().learn(&names).unwrap(),
             known: Mutex::new(true),
             trips: Mutex::default(),
@@ -74,7 +82,24 @@ impl Halves {
     }
 
     fn replica(&self, vgp: Vgp) -> &Fake {
-        &self.replicas[usize::from(vgp.get() >= MIDDLE)]
+        self.holder(&Slot::new(vgp.get()).unwrap().start())
+    }
+
+    /// The replica that holds `key`.
+    fn holder(&self, key: &[u8]) -> &Fake {
+        &self.replicas[usize::from(key >= &self.middle[..])]
+    }
+
+    /// Has `key` hold `value`.
+    pub(super) fn put(&self, key: Vec<u8>, value: Vec<u8>) {
+        let replica = self.holder(&key);
+        let _put = replica.apply(Command::Kv(WriteBatch::new().put(key, value)));
+    }
+
+    /// Whether `key` holds `value` now.
+    pub(super) fn holds(&self, key: &[u8], value: &[u8]) -> bool {
+        let got = Direct::new(self).get(NamespaceId::DEFAULT, key);
+        got.now_or_never().unwrap().unwrap().as_deref() == Some(value)
     }
 
     fn change(&self, vgp: Vgp, change: Change) -> Applied {
@@ -160,7 +185,7 @@ impl Halves {
 
 impl Shards for Halves {
     fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
-        let is_second = *self.known.lock() && key >= &middle()[..];
+        let is_second = *self.known.lock() && key >= &self.middle[..];
         Some(ShardId::new(if is_second { 2 } else { 1 }))
     }
 
@@ -325,6 +350,14 @@ impl Graph for Caught {
         let first = lara_graph::NodeId::new(0);
         let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), first);
         Ok(self.partitions.iter().copied().map(vertex).collect())
+    }
+
+    async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Infallible> {
+        assert!(stretches.is_empty(), "there is no index");
+        Ok(Listing {
+            mark: Mark::default(),
+            entries: Vec::new(),
+        })
     }
 }
 
