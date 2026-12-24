@@ -148,6 +148,7 @@ impl Commands {
                         }
                         (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),
                         (Command::Ahead(ahead), _) => {
+                            let vouched = |call: &Call| credence.vouches_apart(kv, call, now);
                             calls::ahead(ahead, asker.principal(), vouched)
                         }
                         (other @ (Command::Kv(_) | _), _) => ordinary(other, passing, now),

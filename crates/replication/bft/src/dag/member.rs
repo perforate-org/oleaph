@@ -372,6 +372,12 @@ impl Member {
         self.ledger.letters(self.node(), self.vouchers.committee())
     }
 
+    /// The handlers of the shard's apps it is to run across shards.
+    pub(super) fn handlers(&self) -> Vec<Handler> {
+        self.ledger
+            .handlers(self.node(), self.vouchers.committee())
+    }
+
     /// Whether the shard would take `carried` now, a proof from another.
     pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Disallowed> {
         self.ledger.takes(carried)

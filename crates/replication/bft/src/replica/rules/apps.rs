@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Command, Deadline, FieldedState, MessageId, OutcallId, Published, Request,
+    Abort, AppName, Call, Command, Deadline, FieldedState, MessageId, OutcallId, Outcalled, Published, Request,
     Unhanded, Way,
 };
 
@@ -25,7 +25,9 @@ pub use self::answers::Turn;
 pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
 use self::errands::Errands;
-pub(crate) use self::errands::Spent;
+pub(crate) use self::errands::{Runs, Spent};
+pub use self::handlers::Handler;
+use self::handlers::Handlers;
 pub use self::letters::Letter;
 use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming};
@@ -35,6 +37,7 @@ use self::posts::Posts;
 mod answers;
 mod bodies;
 mod errands;
+mod handlers;
 mod letters;
 mod posts;
 
@@ -44,6 +47,7 @@ pub(crate) struct Apps {
     bodies: Bodies,
     answers: Answers,
     letters: Letters,
+    handlers: Handlers,
     burned: Burned,
     posts: Posts,
 }
@@ -55,18 +59,21 @@ impl Apps {
             bodies: Bodies::new(),
             answers: Answers::new(),
             letters: Letters::new(),
+            handlers: Handlers::new(),
             burned: Burned::new(),
             posts: Posts::new(),
         }
     }
 
     /// What a shard split off this one's keeps for the same apps: their
-    /// bodies, and what messages came to, as it holds the keys of some. The
+    /// bodies, what messages came to, as it holds the keys of some, and what
+    /// the handlers that went with it are owed. The
     /// members send the requests that went with it again.
     pub(crate) fn split_off(&self) -> Self {
         Self {
             bodies: self.bodies.split_off(),
             letters: self.letters.clone(),
+            handlers: self.handlers.clone(),
             ..Self::new()
         }
     }
@@ -77,6 +84,7 @@ impl Apps {
     pub(crate) fn advance(&mut self, kv: &FieldedState, now: Time) -> Vec<MessageId> {
         self.bodies.advance(now);
         self.answers.clear_but(kv);
+        self.handlers.clear_but(kv);
         self.burned = Burned::new();
         self.posts = Posts::new();
         self.letters.advance(moment(now))
@@ -94,7 +102,37 @@ impl Apps {
         carried: &[u8],
     ) -> Result<Brought, Disallowed> {
         let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
-        self.letters.read(&carried, on)
+        let brought = self.letters.read(&carried, on)?;
+        Ok(match brought {
+            // Its handler runs across shards.
+            Brought::Reply(reply) if self.handlers.until(reply.id()).is_some() => Brought::Known,
+            other => other,
+        })
+    }
+
+    /// The call that hands `outcalled` to the handler of an app of `kv` that
+    /// awaits it, if one does.
+    pub(crate) fn handing(kv: &FieldedState, outcalled: &Outcalled) -> Option<Call> {
+        handlers::handing(kv, outcalled)
+    }
+
+    /// As [`Handlers::owe`].
+    pub(crate) fn owe(&mut self, outcalled: Outcalled, now: Deadline) {
+        self.handlers.owe(outcalled, now);
+    }
+
+    /// As [`Handlers::owes`].
+    pub(crate) fn owes(&self, kv: &FieldedState, call: &Call) -> bool {
+        self.handlers.owes(kv, call)
+    }
+
+    /// As [`Handlers::turns`].
+    pub(crate) fn handlers(
+        &self,
+        on: (&FieldedState, Deadline),
+        sitting: (NodeId, &Committee),
+    ) -> Vec<Handler> {
+        self.handlers.turns(on, sitting)
     }
 
     /// As [`Letters::keep`].
@@ -163,7 +201,7 @@ impl Apps {
         committee: &Committee,
         now: Deadline,
     ) -> Errands {
-        errands::due(state, (&self.answers, committee), now)
+        errands::due(state, (&self.answers, &self.handlers, committee), now)
     }
 
     /// The first moment there is something in [`Apps::errands`].
@@ -172,15 +210,18 @@ impl Apps {
         state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
     ) -> Option<Deadline> {
-        errands::next(state, (&self.answers, committee))
+        errands::next(state, (&self.answers, &self.handlers, committee))
     }
 
-    /// As [`letters::letters`].
+    /// As [`letters::letters`], but for those whose reply came.
     pub(crate) fn letters(
+        &self,
         (shard, terms, kv): (&Shard, &Terms, &FieldedState),
         sitting: (NodeId, &Committee),
     ) -> Vec<Letter> {
-        letters::letters(kv, (shard, terms), sitting)
+        let mut letters = letters::letters(kv, (shard, terms), sitting);
+        letters.retain(|letter| self.handlers.until(letter.id()).is_none());
+        letters
     }
 
     /// The requests to the web `member` of `committee` is to send for
@@ -191,6 +232,7 @@ impl Apps {
         (member, committee): (NodeId, &Committee),
     ) -> Vec<(OutcallId, Request, Turn)> {
         answers::requests(kv)
+            .filter(|(id, _)| self.handlers.until(*id).is_none())
             .filter_map(|(id, request)| {
                 let turn = self.answers.turn(id, member, committee)?;
                 Some((id, request, turn))
@@ -227,8 +269,8 @@ impl Apps {
         self.answers.take(on, member, answer)
     }
 
-    /// Writes them as [`Bodies::cut`], [`Answers::cut`] and
-    /// [`Letters::cut`] do, one after the other.
+    /// Writes them as [`Bodies::cut`], [`Answers::cut`], [`Letters::cut`]
+    /// and [`Handlers::cut`] do, one after the other.
     ///
     /// # Errors
     ///
@@ -237,6 +279,7 @@ impl Apps {
         let mut pieces = self.bodies.cut(out)?;
         pieces.extend(self.answers.cut(out)?);
         pieces.extend(self.letters.cut(out)?);
+        pieces.extend(self.handlers.cut(out)?);
         Ok(pieces)
     }
 
@@ -244,8 +287,8 @@ impl Apps {
     ///
     /// # Errors
     ///
-    /// As [`Bodies::decode`], [`Answers::decode`] and
-    /// [`Letters::decode`].
+    /// As [`Bodies::decode`], [`Answers::decode`], [`Letters::decode`] and
+    /// [`Handlers::decode`].
     pub(crate) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
@@ -254,6 +297,7 @@ impl Apps {
             bodies: Bodies::decode(reader, chunks)?,
             answers: Answers::decode(reader, chunks)?,
             letters: Letters::decode(reader, chunks)?,
+            handlers: Handlers::decode(reader, chunks)?,
             burned: Burned::new(),
             posts: Posts::new(),
         })

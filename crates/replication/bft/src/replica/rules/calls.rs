@@ -61,7 +61,8 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
 /// a body it brings. It is made by its sender, or by no one, or by whoever
 /// signed the request it carries, as `vouched` checks: the app is told of
 /// no other caller, whom the sender would only name. A message is not one
-/// writer's to deliver; a signed request says itself how it is. Of a
+/// writer's to deliver, nor an answer, but for one `vouched` knows the shard
+/// owes its handler; a signed request says itself how it is. Of a
 /// WebSocket that has an owner, an app's handler is told by the owner alone.
 pub(super) fn call(
     call: Call,
@@ -72,10 +73,8 @@ pub(super) fn call(
         "a call runs an app the shard has installed"
     } else if !call.is_its_to_tell() {
         NOT_OWNED
-    } else if call.proof().is_some() {
+    } else if call.proof().is_some() || call.cause().is_some() {
         return vouched(&call).map(|()| Command::Call(call));
-    } else if call.cause().is_some() {
-        NOT_ITS_TO_DELIVER
     } else if !is_made_by(&call, sender) {
         ANOTHER_S
     } else {
@@ -86,8 +85,8 @@ pub(super) fn call(
 
 /// The first phase of a call across shards, if `sender` may ask it of the
 /// shard: a call it may ask of one shard alone, as [`call`] says. What it
-/// writes, and that it takes the message it delivers, the shard finds
-/// itself.
+/// writes, and that it takes the message it delivers or the answer it hands
+/// on, the shard finds itself.
 pub(super) fn ahead(
     ahead: Box<Ahead>,
     sender: Principal,
@@ -95,20 +94,14 @@ pub(super) fn ahead(
 ) -> Result<Command, Disallowed> {
     if !ahead.call().is_its_to_tell() {
         Err(Disallowed::new(NOT_OWNED))
-    } else if ahead.call().proof().is_some() {
+    } else if ahead.call().proof().is_some() || ahead.call().cause().is_some() {
         vouched(ahead.call()).map(|()| Command::Ahead(ahead))
-    } else if ahead.call().cause().is_some() {
-        Err(Disallowed::new(NOT_ITS_TO_DELIVER))
     } else if is_made_by(ahead.call(), sender) {
         Ok(Command::Ahead(ahead))
     } else {
         Err(Disallowed::new(ANOTHER_S))
     }
 }
-
-/// Why a call that delivers a message no request proves, or an answer, is
-/// refused.
-const NOT_ITS_TO_DELIVER: &str = "a writer may not deliver a message or an answer";
 
 /// Why a call that names another caller than its sender is refused.
 const ANOTHER_S: &str = "a call is made by its sender or by no one";

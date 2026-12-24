@@ -535,6 +535,14 @@ impl<H: Host> Replica<H> {
         self.inner.lock().member.letters()
     }
 
+    /// The handlers of the shard's apps whose keys lie on several shards,
+    /// for this member to run there, and when. The shard takes no other
+    /// call that hands an app an answer.
+    #[must_use]
+    pub fn handlers(&self) -> Vec<Handler> {
+        self.inner.lock().member.handlers()
+    }
+
     /// The proof on which the shard of its keys takes the message sent as
     /// `id` ([`Replica::carry`]), once this shard's committee vouches that an app
     /// here sent it.

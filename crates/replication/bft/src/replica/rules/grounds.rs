@@ -37,7 +37,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
-use oleaph_storage::{Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Standing, TxnId};
+use oleaph_storage::{Ahead, Cause, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Stage, Standing, TxnId};
 
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Vouched};
@@ -162,9 +162,50 @@ pub enum Ungrounded {
     Untimely(PartDigest),
     /// No proof shows the primary decided so, with the same outline.
     Undecided,
+    /// No proof shows that the shard which awaits the answer a handler takes
+    /// prepared its part of the handler's call.
+    Unheard,
     /// The decision names another primary than the part was prepared
     /// with: it is not of this transaction.
     Elsewhere,
+}
+
+/// `ahead`, if a shard that is `here`, on its `terms`, may prepare its part.
+///
+/// When it is of a handler that takes an answer another shard awaits, that
+/// one, which holds the handler's first key, alone knows the answer: `here`
+/// prepares a part only once `grounds` show that one's prepared, and only
+/// with the same outline. It asks so of any shard, also on terms that take
+/// a coordinator's word: its word is not enough for an app's answers.
+///
+/// # Errors
+///
+/// [`Ungrounded::Unheard`] when nothing shows so.
+pub(crate) fn heard(
+    (here, terms): (&Shard, &Terms),
+    ahead: Ahead,
+    grounds: &Grounds,
+) -> Result<Ahead, Ungrounded> {
+    if !matches!(ahead.call().cause(), Some(Cause::Answer(_))) {
+        return Ok(ahead);
+    }
+    let first = Primary::new(here.namespace(), ahead.call().home());
+    if holds(here, &first) {
+        return Ok(ahead);
+    }
+    let Taking::Proven(peers) = terms.taking(here.namespace()) else {
+        return Err(Ungrounded::Unheard);
+    };
+    let shown = grounds.shown(ahead.id(), peers);
+    let outline = shown.iter().find_map(|(shard, standing)| {
+        let prepared = holds(shard, &first) && standing.primary() == ahead.primary();
+        match standing.stage() {
+            Stage::Prepared { outline, .. } if prepared => Some(outline),
+            Stage::Prepared { .. } | Stage::Decided { .. } | _ => None,
+        }
+    });
+    let outline = outline.ok_or(Ungrounded::Unheard)?;
+    Ok(ahead.outlined(outline))
 }
 
 /// Whether `here`, a shard that holds `prepared` prepared, may take

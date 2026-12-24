@@ -31,11 +31,11 @@ use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
-use super::rules::apps::{self, Apps, Brought, Letter, Posted, Spent, Turn};
+use super::rules::apps::{self, Apps, Brought, Handler, Letter, Posted, Runs, Spent, Turn};
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::{Asker, Commands, Credence, Disallowed, Rules, Unread};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading};
-use super::terms::{AmendmentCertificate, Terms};
+use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Endorsement, Passing, Vouchers};
 use crate::order::Order;
@@ -539,13 +539,39 @@ impl Ledger {
         let now = moment(self.receipts.now());
         let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
-        errands.run(|command| {
-            if self.apps.rests() {
-                return Err(Spent.into());
+        errands.run(self)
+    }
+
+    /// Hands `outcalled` to the handler that awaits it, here, or has the
+    /// members run it across the shards its keys lie on. One that cannot run
+    /// is dropped. `None` when the shard used every version there is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn tell(&mut self, outcalled: Outcalled) -> Result<Option<()>, Fault> {
+        let Some(handler) = Apps::handing(self.state.kv(), &outcalled) else {
+            return Ok(Some(()));
+        };
+        let here = self.state.shard();
+        let apart = matches!(self.terms.taking(here.namespace()), Taking::Proven(_));
+        let ran = if apart && !handler.fits(here.keys()) {
+            Some(Abort::Ungraphed)
+        } else {
+            match self.write(Command::Call(handler))? {
+                Some(Applied::Data(Outcome::Aborted(abort))) => Some(abort),
+                Some(_) => None,
+                None => return Ok(None),
             }
-            let applied = self.write(command).map_err(Undone::Fault)?;
-            applied.ok_or_else(|| Spent.into())
-        })
+        };
+        match ran {
+            None | Some(Abort::Held { .. } | Abort::Locked { .. }) => Ok(Some(())),
+            Some(Abort::Ungraphed) if apart => {
+                self.apps.owe(outcalled, moment(self.receipts.now()));
+                Ok(Some(()))
+            }
+            Some(_) => Ok(self.write(Command::Outcalled(outcalled))?.map(drop)),
+        }
     }
 
     /// What the shard's apps published at the height it applied last, in
@@ -568,7 +594,14 @@ impl Ledger {
     /// The messages the shard's apps sent to keys of other shards, for
     /// `member` of `committee` to carry.
     pub(crate) fn letters(&self, member: NodeId, committee: &Committee) -> Vec<Letter> {
-        Apps::letters(self.standing(), (member, committee))
+        self.apps.letters(self.standing(), (member, committee))
+    }
+
+    /// The handlers of the shard's apps whose keys lie on several shards,
+    /// for `member` of `committee` to run there.
+    pub(crate) fn handlers(&self, member: NodeId, committee: &Committee) -> Vec<Handler> {
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        self.apps.handlers(on, (member, committee))
     }
 
     /// Why a height that held `carried` now would take nothing from it, if
@@ -1177,7 +1210,8 @@ impl Ledger {
     fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Result<Settled, Fault> {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
-        let seen = (self.state.kv(), self.passing(), self.credence());
+        let credence = self.credence().owing(self.state.shard(), &self.apps);
+        let seen = (self.state.kv(), self.passing(), credence);
         let command = match self.commands.read(seen, signed, ingress.into_command()) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
@@ -1193,6 +1227,10 @@ impl Ledger {
         if let Err(ungrounded) = self.grounded(&command, grounds) {
             return Ok(Settled::Ungrounded(ungrounded));
         }
+        let command = match self.heard(command, grounds) {
+            Ok(command) => command,
+            Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
+        };
         let installs = matches!(command, Command::Install(_));
         let whole = match self.apps.read(command, self.receipts.now()) {
             Ok(command) => command,
@@ -1246,8 +1284,8 @@ impl Ledger {
         let (incoming, applied) = match brought {
             Brought::Known => return Ok(Settled::Carried),
             Brought::Reply(reply) => {
-                let told = self.write(Command::Outcalled(reply))?;
-                return Ok(told.map_or(Settled::Exhausted, |_| Settled::Carried));
+                let told = self.tell(reply)?;
+                return Ok(told.map_or(Settled::Exhausted, |()| Settled::Carried));
             }
             Brought::Stray(incoming) => (incoming, None),
             Brought::Message(incoming, call) => {
@@ -1286,6 +1324,19 @@ impl Ledger {
         };
         let prepared = self.state.kv().prepared(decide.id());
         grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds)
+    }
+
+    /// `command`, if it is no handler's part of a transaction whose answer
+    /// another shard awaits, or `grounds` show that one prepared its own: as
+    /// [`grounds::heard`].
+    fn heard(&self, command: Command, grounds: &Grounds) -> Result<Command, Ungrounded> {
+        match command {
+            Command::Ahead(ahead) => {
+                grounds::heard((self.state.shard(), &self.terms), *ahead, grounds)
+                    .map(|ahead| Command::Ahead(Box::new(ahead)))
+            }
+            other => Ok(other),
+        }
     }
 
     /// What becomes of the step of an import `ingress` carries, on
@@ -1409,6 +1460,24 @@ impl Ledger {
     pub fn asked(&self) -> Option<&[u8]> {
         let at = self.imports.asked()?;
         self.shard().keys().split_at(at).is_some().then_some(at)
+    }
+}
+
+impl Runs for Ledger {
+    fn write(&mut self, command: Command) -> Result<Applied, Undone<Spent>> {
+        if self.apps.rests() {
+            return Err(Spent.into());
+        }
+        let applied = Self::write(self, command).map_err(Undone::Fault)?;
+        applied.ok_or_else(|| Spent.into())
+    }
+
+    fn tell(&mut self, outcalled: Outcalled) -> Result<(), Undone<Spent>> {
+        if self.apps.rests() {
+            return Err(Spent.into());
+        }
+        let told = Self::tell(self, outcalled).map_err(Undone::Fault)?;
+        told.ok_or_else(|| Spent.into())
     }
 }
 
