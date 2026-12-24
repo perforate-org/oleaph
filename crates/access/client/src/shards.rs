@@ -21,6 +21,12 @@ pub trait Shards: Sync {
     /// knows, or `None` when it knows no shards of the namespace.
     fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId>;
 
+    /// The shard [`Shards::locate`] names, with the keys it holds, as far
+    /// as this client knows: `None` when it does not know them.
+    fn located(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
+        None
+    }
+
     /// How `namespace` is kept, as far as this client knows, or `None`
     /// when it knows no such namespace.
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance>;
@@ -109,6 +115,10 @@ pub trait Shards: Sync {
 impl<S: Shards + Send> Shards for Arc<S> {
     fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
         S::locate(self, namespace, key)
+    }
+
+    fn located(&self, namespace: NamespaceId, key: &[u8]) -> Option<Shard> {
+        S::located(self, namespace, key)
     }
 
     fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
@@ -392,6 +402,11 @@ mod tests {
             Some(ShardId::new(3))
         }
 
+        fn located(&self, namespace: NamespaceId, _key: &[u8]) -> Option<Shard> {
+            self.note("located");
+            Some(Shard::whole(namespace, ShardId::new(3)))
+        }
+
         fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
             self.note("assurance");
             Some(Assurance::Cft)
@@ -447,6 +462,8 @@ mod tests {
         let (namespace, shard) = (NamespaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(namespace, b"k"), Some(ShardId::new(3)));
+        let located = noted.located(namespace, b"k").map(|held| held.id());
+        assert_eq!(located, Some(ShardId::new(3)));
         assert_eq!(noted.assurance(namespace), Some(Assurance::Cft));
         assert_eq!(noted.refresh().now_or_never().map(|all| all.len()), Some(1));
         assert_eq!(
@@ -468,6 +485,7 @@ mod tests {
             *noted.0.lock(),
             [
                 "locate",
+                "located",
                 "assurance",
                 "refresh",
                 "call",

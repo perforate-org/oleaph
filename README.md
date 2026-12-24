@@ -369,7 +369,9 @@ curl 'http://127.0.0.1:8080/default/shop/stock?key=item%2F&arg=sword'
 curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'sword'
 ```
 
-接頭辞が複数のシャードにまたがる呼び出しはまだ断る(400)。
+接頭辞が複数のシャードにまたがる呼び出しは、それらのシャードをまたぐトランザクションとして動く。
+1 つのシャードに収まる呼び出しより合意の回数が多く、返事は遅くなる。またぐ呼び出しから外部への
+HTTP(outcall)と publish はまだできない。
 
 ### アプリから外へ HTTP で呼ぶ(outcall)
 
