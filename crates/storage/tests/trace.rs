@@ -46,7 +46,8 @@ use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
     Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Ends, Finished,
     KvState, Lifetime, Lives, NamespaceId, Op, Outcome, Outline, OutlineDigest, Part, PartDigest,
-    Prepare, Primary, Script, Stage, Standing, Stored, TxnId, Version, Watch, When, WriteBatch,
+    Prepare, Primary, Script, Stage, Standing, Stored, TxnId, Version, Watch, When, Whole,
+    WriteBatch,
 };
 use proptest as _;
 use tempfile as _;
@@ -312,7 +313,8 @@ impl Phase {
 enum Answer {
     /// It sent it (`prepareWith`).
     Heard,
-    /// A copy of one sent before arrived again (`redeliver`).
+    /// A copy of one sent before arrived again (`redeliver`), or a whole
+    /// transaction whose answer is lost (`loseWhole`).
     Lost,
 }
 
@@ -334,6 +336,13 @@ enum Action {
         answer: Answer,
     },
     DecidePrimary {
+        t: String,
+    },
+    Whole {
+        t: String,
+        answer: Answer,
+    },
+    SettleLost {
         t: String,
     },
     Tell {
@@ -401,6 +410,15 @@ impl Action {
                 },
             },
             "decidePrimary" => Self::DecidePrimary { t: t() },
+            "commitWhole" => Self::Whole {
+                t: t(),
+                answer: Answer::Heard,
+            },
+            "loseWhole" => Self::Whole {
+                t: t(),
+                answer: Answer::Lost,
+            },
+            "settleLost" => Self::SettleLost { t: t() },
             "tell" => Self::Tell { t: t(), s: s() },
             "tellLying" => Self::TellLying {
                 t: t(),
@@ -765,6 +783,12 @@ impl Replay {
                 let outcome = self.decide(&t, p, proposed);
                 let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
             }
+            Action::Whole { t, answer } => self.whole(t, answer),
+            Action::SettleLost { t } => {
+                let p = self.instance.primary[t.as_str()];
+                let outcome = self.decide(&t, p, Decision::Abort);
+                let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
+            }
             Action::Tell { t, s } => self.tell(&t, &s),
             Action::TellLying { t, s, d } => {
                 let p = self.instance.primary[t.as_str()];
@@ -879,6 +903,20 @@ impl Replay {
             (Answer::Heard, _) => {
                 let _: Option<Phase> = self.phase.insert(t, Phase::Refusing);
             }
+        }
+    }
+
+    /// `commitWhole` and `loseWhole`: `t`, all of it on its primary, commits
+    /// there as one command.
+    fn whole(&mut self, t: String, answer: Answer) {
+        let p = self.instance.primary[t.as_str()];
+        let part = self.part(&t, p);
+        let (id, primary) = (self.instance.id(&t), self.instance.primary(&t));
+        let whole = Whole::new(id, primary, DEADLINE, part).unwrap().unwrap();
+        let outcome = self.shard(p).apply(Command::Whole(whole));
+        // Of one the shard holds prepared it says nothing certain.
+        if answer == Answer::Heard && !matches!(outcome, Outcome::Prepared(_)) {
+            let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
         }
     }
 

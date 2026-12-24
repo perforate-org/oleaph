@@ -63,7 +63,7 @@ impl Cursor {
             return Ok(Some(head));
         }
         if let Some(held) = &mut self.held {
-            if let Some(chunk) = held.next_chunk(kv, Cut::DEFAULT)? {
+            if let Some(chunk) = kv.next_chunk(held, Cut::DEFAULT)? {
                 return Ok(Some(chunk));
             }
             self.held = None;

@@ -24,7 +24,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_sized};
 use oleaph_shard::ShardId;
 
 use crate::types::{NodeId, Peer};
@@ -175,11 +175,8 @@ impl Request {
                 said.put(peer, out)?;
                 let count = u32::try_from(mails.len()).map_err(std::io::Error::other)?;
                 out.extend_from_slice(&count.to_le_bytes());
-                let mut encoded = Vec::new();
                 for mail in mails {
-                    encoded.clear();
-                    mail.encode(&mut encoded)?;
-                    put_bytes(out, &encoded)?;
+                    put_sized(out, |out| mail.encode(out))?;
                 }
             }
         }
@@ -242,19 +239,20 @@ impl Message {
     /// When it holds more than `u32::MAX` mails, or a mail longer than
     /// `u32::MAX` bytes.
     pub fn encode(&self) -> std::io::Result<Vec<u8>> {
-        self.encode_after(&mut Said::default())
+        let mut out = Vec::new();
+        self.encode_after(&mut Said::default(), &mut out)?;
+        Ok(out)
     }
 
-    /// The message as it goes over a stream that keeps the order of its
-    /// messages, after those that said `said`.
+    /// Appends the message to `out` as it goes over a stream that keeps the
+    /// order of its messages, after those that said `said`.
     ///
     /// # Errors
     ///
     /// Those of [`Message::encode`].
-    pub fn encode_after(&self, said: &mut Said) -> std::io::Result<Vec<u8>> {
-        let mut out = self.shard.get().to_le_bytes().to_vec();
-        self.request.put(said, &mut out)?;
-        Ok(out)
+    pub fn encode_after(&self, said: &mut Said, out: &mut Vec<u8>) -> std::io::Result<()> {
+        out.extend_from_slice(&self.shard.get().to_le_bytes());
+        self.request.put(said, out)
     }
 
     /// Decodes what [`Message::encode`] wrote.
@@ -421,7 +419,8 @@ mod tests {
         let card = Card::of(&peer(2)).0.len();
         let mut lens = Vec::new();
         for from in [2, 2, 3, 3, 2] {
-            let bytes = mail(from).encode_after(&mut writes).unwrap();
+            let mut bytes = Vec::new();
+            mail(from).encode_after(&mut writes, &mut bytes).unwrap();
             let read = Message::decode_after(&bytes, &mut reads).unwrap();
             let Request::Mail { peer: read, .. } = read.into_request();
             assert_eq!(read.read(), Some(peer(from)), "from {from}");
@@ -444,8 +443,9 @@ mod tests {
         };
         let message = Message::new(ShardId::FIRST, request);
         let mut said = Said::default();
-        drop(message.encode_after(&mut said).unwrap());
-        let mut second = message.encode_after(&mut said).unwrap();
+        message.encode_after(&mut said, &mut Vec::new()).unwrap();
+        let mut second = Vec::new();
+        message.encode_after(&mut said, &mut second).unwrap();
         assert!(
             matches!(Message::decode(&second), Err(DecodeError::Invalid)),
             "the first of its stream"

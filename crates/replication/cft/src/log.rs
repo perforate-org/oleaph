@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 pub use oleaph_consensus::{FastId, GivenUp};
@@ -39,8 +40,9 @@ pub enum Payload {
     /// Nothing: the entry a new leader appends first, so that it commits
     /// an entry of its own term and, with it, every earlier one.
     Blank,
-    /// A client's command, which the state machine reads.
-    Command(Vec<u8>),
+    /// A client's command, which the state machine reads. The log, the
+    /// write to the disk and the message to each follower share it.
+    Command(Arc<[u8]>),
     /// A change of members, which a replica takes as soon as its log
     /// holds it, committed or not.
     Change(Members),
@@ -89,6 +91,39 @@ impl Entry {
         }
     }
 
+    /// About how many bytes it takes: its command, and what goes with it.
+    pub(crate) fn weight(&self) -> usize {
+        /// A term, a tag, a length.
+        const BESIDES: usize = 16;
+        let command = match self.payload() {
+            Payload::Command(command) => command.len(),
+            Payload::Fast(fast) => fast.command().len(),
+            Payload::Blank | Payload::Change(_) | Payload::Drop(_) => 0,
+        };
+        command.saturating_add(BESIDES)
+    }
+
+    /// Appends `entries`, with their count in front, to `out`, for which it
+    /// makes room once.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Entry::encode`], and when they are more than `u32::MAX`.
+    pub(crate) fn encode_all(entries: &[Self], out: &mut Vec<u8>) -> io::Result<()> {
+        let count = u32::try_from(entries.len()).map_err(|_| too_long(entries.len()))?;
+        out.reserve(
+            entries
+                .iter()
+                .map(Self::weight)
+                .fold(4, usize::saturating_add),
+        );
+        out.extend_from_slice(&count.to_le_bytes());
+        for entry in entries {
+            entry.encode(out)?;
+        }
+        Ok(())
+    }
+
     /// Appends the entry's binary form to `out`.
     ///
     /// # Errors
@@ -128,7 +163,7 @@ impl Entry {
         let term = Term::new(reader.read()?);
         let payload = match reader.read::<u8>()? {
             BLANK => Payload::Blank,
-            COMMAND => Payload::Command(reader.bytes()?.to_vec()),
+            COMMAND => Payload::Command(reader.bytes()?.into()),
             CHANGE => Payload::Change(Members::decode(reader)?),
             FAST => Payload::Fast(Fast::decode(reader)?),
             DROP => Payload::Drop(decode_id(reader)?),
@@ -468,18 +503,22 @@ fn decode_id(reader: &mut Reader<'_>) -> Result<FastId, DecodeError> {
 pub struct Fast {
     id: FastId,
     keys: BTreeSet<Vec<u8>>,
-    command: Vec<u8>,
+    command: Arc<[u8]>,
     given_up: GivenUp,
 }
 
 impl Fast {
     /// The write `id` of `command`, which touches `keys`.
     #[must_use]
-    pub fn new(id: FastId, keys: impl IntoIterator<Item = Vec<u8>>, command: Vec<u8>) -> Self {
+    pub fn new(
+        id: FastId,
+        keys: impl IntoIterator<Item = Vec<u8>>,
+        command: impl Into<Arc<[u8]>>,
+    ) -> Self {
         Self {
             id,
             keys: keys.into_iter().collect(),
-            command,
+            command: command.into(),
             given_up: GivenUp::default(),
         }
     }
@@ -538,7 +577,7 @@ impl Fast {
         for _ in 0..count {
             let _new: bool = keys.insert(reader.bytes()?.to_vec());
         }
-        let command = reader.bytes()?.to_vec();
+        let command = reader.bytes()?.into();
         let given_up_count: u32 = reader.read()?;
         let mut given_up = Vec::new();
         for _ in 0..given_up_count {
@@ -613,7 +652,7 @@ mod tests {
     use super::*;
 
     fn entry(term: u64, value: u8) -> Entry {
-        Entry::new(Term::new(term), Payload::Command(vec![value]))
+        Entry::new(Term::new(term), Payload::Command(vec![value].into()))
     }
 
     fn log(entries: &[Entry]) -> Log {
@@ -642,7 +681,7 @@ mod tests {
             let payload = if dropping {
                 Payload::Drop(FastId::new(1, id))
             } else {
-                Payload::Command(vec![u8::try_from(id).unwrap_or(0)])
+                Payload::Command(vec![u8::try_from(id).unwrap_or(0)].into())
             };
             Entry::new(Term::new(term), payload)
         })

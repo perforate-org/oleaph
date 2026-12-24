@@ -10,8 +10,8 @@ use lara_graph::{Direction, EdgeLabel, Value};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    Applied, Change, EdgeIntent, EdgeValue, Ends, Error, Failure, GHOST, GlobalVertexId,
-    Partitions, Refusal, Removed, Vgp,
+    Applied, Change, EdgeIntent, EdgeIntents, EdgeValue, Ends, Error, Failure, GHOST,
+    GlobalVertexId, Partitions, Refusal, Removed, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -187,6 +187,45 @@ proptest! {
                 .collect();
             entering.sort_unstable();
             prop_assert_eq!(&entering, &left);
+        }
+    }
+
+    /// Removals in one part each take an edge of their own: those that name
+    /// a value one that carries it, and the others the least of the rest.
+    /// The part is refused when one finds none.
+    #[test]
+    fn each_removal_of_a_part_takes_an_edge_of_its_own(
+        values in proptest::collection::vec(0..4_u16, 0..8),
+        named in proptest::collection::vec(0..4_u16, 0..4),
+        least in 0..4_usize,
+        to in 1_u16..3,
+    ) {
+        let (mut partitions, [a, b]) = vertices([1, to]);
+        let ends = Ends::new(a, WEIGHT, b);
+        for carried in &values {
+            let value = value(carried);
+            let _added = partitions.apply(&Change::AddEdgeWithValue { ends, value }).unwrap();
+        }
+        let mut left = values;
+        left.sort_unstable();
+        let mut found = true;
+        for name in &named {
+            let at = left.iter().position(|carried| carried == name);
+            found &= at.map(|at| left.remove(at)).is_some();
+        }
+        found &= least <= left.len();
+        let leasts = (0..least).map(|_| EdgeIntent::unlink(ends));
+        let named = named.iter().map(|name| EdgeIntent::unlink_with_value(ends, value(name)));
+        let part: EdgeIntents = leasts.chain(named).collect();
+        let checked = partitions.check_part(&part, []);
+        prop_assert_eq!(checked, if found { Ok(()) } else { Err(Error::Absent) });
+        if found {
+            for intent in part.iter() {
+                let effect = partitions.carry_out(intent).unwrap();
+                prop_assert_eq!(effect.applied(), Applied::Unlinked(Removed::Gone));
+            }
+            let left: Vec<_> = left.iter().skip(least).map(|carried| Some(value(carried))).collect();
+            prop_assert_eq!(partitions.edges_between(ends).unwrap(), left);
         }
     }
 }

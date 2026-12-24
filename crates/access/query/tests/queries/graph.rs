@@ -16,7 +16,7 @@ pub(crate) const HERE: NamespaceId = NamespaceId::DEFAULT;
 /// The partitions of the nodes, one after another: two on each shard.
 const PARTITIONS: [u16; 4] = [1, 9, 2, 10];
 /// The slot the second shard starts at.
-const MIDDLE: u16 = 8;
+pub(crate) const MIDDLE: u16 = 8;
 
 /// A node: its labels, and its properties by name.
 #[derive(Debug, Clone, Default)]

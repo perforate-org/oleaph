@@ -94,10 +94,14 @@ fn two(replies: impl IntoIterator<Item = Reply>) -> Scripted {
 fn edges_prepared(shards: &Scripted) -> Vec<Vec<oleaph_graph::EdgeIntent>> {
     let calls = std::mem::take(&mut *shards.calls.lock());
     let parts = calls.into_iter().filter_map(|call| {
-        let Call::Propose(Command::Prepare(prepare)) = call else {
+        let part = if let Call::Propose(Command::Prepare(prepare)) = &call {
+            prepare.part()
+        } else if let Call::Propose(Command::Whole(whole)) = &call {
+            whole.prepare().part()
+        } else {
             return None;
         };
-        Some(prepare.part().edges().iter().copied().collect())
+        Some(part.edges().iter().copied().collect())
     });
     parts.collect()
 }

@@ -612,6 +612,9 @@ struct Serving {
     /// Keeps what its shards' apps publish spreading to the other nodes.
     #[expect(dead_code, reason = "held for its drop, which stops the aiming")]
     aiming: client::Aiming,
+    /// Runs the queries that clients send this node.
+    #[expect(dead_code, reason = "held, as the server does not hold it")]
+    runs: Arc<client::Runs>,
 }
 
 impl Serving {
@@ -1008,6 +1011,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let chunks = Arc::new(client::Chunks::open(&settings.dir().join(bodies::CHUNKS))?);
     server.hold_with(Arc::<client::Chunks>::clone(&chunks));
     let tidying = Arc::clone(&chunks).tidy(inside(settings, me.clone(), &server, &anchors)?);
+    let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, &anchors)?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
     let redis = redis(settings, (me.clone(), &anchors), &server, &store, hearing).await?;
@@ -1015,6 +1019,33 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, &anchors)?);
     let http = http(settings, (me.clone(), &anchors), &server, broadcasting).await?;
     let s3 = s3(settings, (me.clone(), &anchors), &server).await?;
+    begin(settings, &store, me)?;
+    Ok(Opened {
+        store,
+        quic,
+        server: Serving {
+            server,
+            redis,
+            http,
+            s3,
+            tidying,
+            aiming,
+            runs,
+        },
+        replicas,
+        lineage,
+        born,
+        unrecorded: chartered,
+        shared: shared(&kept),
+        anchors,
+        chunks,
+        said,
+    })
+}
+
+/// Founds the cluster with node `me` and its peers in `store`, if `settings`
+/// say so.
+fn begin(settings: &Settings, store: &Store, me: Peer) -> Result<(), NodeError> {
     match settings.start() {
         Start::Found => {
             let voters = settings
@@ -1030,26 +1061,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         }
         Start::Wait | Start::Restore(_) | Start::Rewind(..) => {}
     }
-    Ok(Opened {
-        store,
-        quic,
-        server: Serving {
-            server,
-            redis,
-            http,
-            s3,
-            tidying,
-            aiming,
-        },
-        replicas,
-        lineage,
-        born,
-        unrecorded: chartered,
-        shared: shared(&kept),
-        anchors,
-        chunks,
-        said,
-    })
+    Ok(())
 }
 
 /// A BFT shard that a charter names, whose replica started.

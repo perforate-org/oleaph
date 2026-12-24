@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use oleaph_gql::RecordOf;
 use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Roster, Sightings};
 
 use crate::shards::Error;
@@ -19,8 +20,8 @@ pub(super) struct Noted {
     count: usize,
     gathered: Gathered,
     listed: Sightings,
-    /// The vertices whose records were read.
-    records: BTreeSet<GlobalVertexId>,
+    /// The records that were read.
+    records: BTreeSet<RecordOf>,
 }
 
 impl Noted {
@@ -43,10 +44,10 @@ impl Noted {
         Ok(())
     }
 
-    /// Notes that what `vertices` keep beside them is read.
-    pub(super) fn records(&mut self, vertices: &[GlobalVertexId]) -> Result<(), Error> {
-        self.count(vertices.len())?;
-        self.records.extend(vertices);
+    /// Notes that `records` are read.
+    pub(super) fn records(&mut self, records: &[RecordOf]) -> Result<(), Error> {
+        self.count(records.len())?;
+        self.records.extend(records);
         Ok(())
     }
 
@@ -60,9 +61,9 @@ impl Noted {
         Ok(())
     }
 
-    /// The vertices whose records were read, and what tells whether the
+    /// The records that were read, and what tells whether the
     /// graph is as it was.
-    pub(super) fn into_parts(self) -> Result<(BTreeSet<GlobalVertexId>, Sightings), Error> {
+    pub(super) fn into_parts(self) -> Result<(BTreeSet<RecordOf>, Sightings), Error> {
         let seen = self.gathered.sightings();
         let seen = seen.map_err(|error| Error::Failed(error.to_string()))?;
         Ok((self.records, seen.and(self.listed)))
@@ -74,11 +75,15 @@ mod tests {
     use lara_graph::NodeId;
     use oleaph_graph::{Found, GlobalVertexId, GraphRead, Roster, Sightings, Vgp};
 
-    use super::{MOST, Noted};
+    use super::{MOST, Noted, RecordOf};
     use crate::shards::Error;
 
     fn vertex(node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(1), NodeId::new(node))
+    }
+
+    fn record(node: u32) -> RecordOf {
+        RecordOf::vertex(vertex(node))
     }
 
     #[test]
@@ -93,23 +98,23 @@ mod tests {
             noted
                 .reads(vec![read], &[Ok(Found::Labels(vec![]))])
                 .unwrap();
-            noted.records(&[vertex(2), vertex(1)]).unwrap();
+            noted.records(&[record(2), record(1)]).unwrap();
         }
         noted.lists(std::slice::from_ref(&page)).unwrap();
         let mut gathered = oleaph_graph::Gathered::default();
         gathered.note(read, Ok(Found::Labels(vec![])));
         let seen = gathered.sightings().unwrap();
         let seen = seen.and(Sightings::NONE.listing(page.0, &page.1));
-        let records = [vertex(1), vertex(2)].into();
+        let records = [record(1), record(2)].into();
         assert_eq!(noted.into_parts(), Ok((records, seen)));
     }
 
     #[test]
     fn a_query_reads_no_more_than_the_shards_read_again() {
         let mut noted = Noted::default();
-        let most: Vec<_> = (0..u32::try_from(MOST).unwrap()).map(vertex).collect();
+        let most: Vec<_> = (0..u32::try_from(MOST).unwrap()).map(record).collect();
         noted.records(&most).unwrap();
         noted.lists(&[]).unwrap();
-        assert_eq!(noted.records(&[vertex(0)]), Err(Error::Overread));
+        assert_eq!(noted.records(&[record(0)]), Err(Error::Overread));
     }
 }
