@@ -70,13 +70,15 @@ impl Edit {
     ///
     /// # Errors
     ///
-    /// [`Broken`]. The edits before it are of no use then either: all of
+    /// [`Broken`], with [`Fault::Breach`] when it leaves something that does
+    /// not keep to the tables of the catalog. The edits before it are of no use then either: all of
     /// them are made or none.
     pub async fn run<'q, G: Graph>(
         &'q self,
         draft: Draft<'q, G>,
     ) -> Result<Edited<'q, G>, Broken<G::Error>> {
-        let found = Found::of(&self.lowered.plan, draft.run).await?;
+        let mut found = Found::of(&self.lowered.plan, draft.run).await?;
+        found.conform().await?;
         Ok(Edited { found })
     }
 }
@@ -90,11 +92,12 @@ pub struct Draft<'q, G> {
 
 impl<'q, G: Graph> Draft<'q, G> {
     /// `graph`, of which nothing is changed. What is changed keeps the
-    /// entries of the indexes in `catalog`, which the edits are to go by.
+    /// entries of the indexes in `catalog`, which the edits are to go by,
+    /// and keeps to its tables.
     #[must_use]
     pub fn of(graph: &'q G, catalog: &Catalog) -> Self {
         Self {
-            run: Run::changing(graph, catalog.indexes().clone()),
+            run: Run::changing(graph, catalog),
         }
     }
 }

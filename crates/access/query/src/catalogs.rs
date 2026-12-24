@@ -2,7 +2,7 @@
 
 use oleaph_client::{Direct, Next, Shards};
 use oleaph_codec::DecodeError;
-use oleaph_gql::{Catalog, Named, Unindexed, Unnamed};
+use oleaph_gql::{Catalog, Named, Undeclared, Unindexed, Unnamed};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::group::{self, Slot};
 
@@ -35,6 +35,9 @@ pub enum Error {
     /// The indexes did not change.
     #[error(transparent)]
     Unindexed(#[from] Unindexed),
+    /// The tables did not change.
+    #[error(transparent)]
+    Undeclared(#[from] Undeclared),
 }
 
 impl<S> Clone for Catalogs<'_, S> {
@@ -100,6 +103,19 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
         self,
         namespace: NamespaceId,
         change: impl Fn(&Catalog) -> Result<Catalog, Unindexed> + Send + Sync,
+    ) -> Result<Catalog, Error> {
+        self.change(namespace, change).await
+    }
+
+    /// Makes `change` to the tables, as [`Self::index`] does to the indexes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::learn`], and why `change` was not made.
+    pub(crate) async fn table(
+        self,
+        namespace: NamespaceId,
+        change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
     ) -> Result<Catalog, Error> {
         self.change(namespace, change).await
     }

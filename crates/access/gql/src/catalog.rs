@@ -4,6 +4,7 @@ pub(crate) mod index;
 pub(crate) mod mark;
 pub(crate) mod name;
 pub(crate) mod numbers;
+pub(crate) mod table;
 
 use std::collections::BTreeSet;
 
@@ -16,8 +17,9 @@ use self::index::entry::Stretch;
 use self::index::readable::Readable;
 use self::index::{Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
 use self::mark::Mark;
-use self::name::Name;
+use self::name::{BadName, Name};
 use self::numbers::{Kind, Numbers, is_given};
+use self::table::{Column, Rows, Step, Table, Tables, Undeclared};
 
 /// Which number each name of a namespace's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
@@ -42,6 +44,7 @@ pub struct Catalog {
     edge_labels: Numbers,
     properties: Numbers,
     indexes: Indexes,
+    tables: Tables,
 }
 
 /// A label or a property by its name, as a query writes it.
@@ -86,6 +89,7 @@ impl Default for Catalog {
             edge_labels: Numbers::new(Kind::EdgeLabel),
             properties: Numbers::new(Kind::Property),
             indexes: Indexes::default(),
+            tables: Tables::default(),
         }
     }
 }
@@ -279,6 +283,233 @@ impl Catalog {
         Ok(self.indexed(self.indexes.without(id)?))
     }
 
+    /// What is declared of the graph.
+    pub(crate) const fn tables(&self) -> &Tables {
+        &self.tables
+    }
+
+    /// What is declared of `rows`.
+    #[must_use]
+    pub fn table(&self, rows: Rows) -> Option<&Table> {
+        self.tables.get(rows)
+    }
+
+    /// The tables after `step` of the one of `rows`.
+    fn after(&self, rows: Rows, step: Step<'_>) -> Result<Tables, Undeclared> {
+        let named = (&self.called(rows), self.mark().next());
+        self.tables.after(rows, step, named)
+    }
+
+    /// The next catalog, with `table` for `rows`: this one, when someone
+    /// began to declare the same and did not come to an end.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Foreign`] for a label that a program numbered,
+    /// [`Undeclared::Exists`], and [`Undeclared::Busy`] when the edges it is
+    /// of go between vertices of a table that is on its way out.
+    pub fn declare(&self, rows: Rows, table: &Table) -> Result<Self, Undeclared> {
+        if !is_given(rows.number()) {
+            return Err(Undeclared::Foreign(rows.number()));
+        }
+        let other = match rows {
+            Rows::Nodes(_) => self.edge_label(&self.called(rows)).map(Rows::Edges),
+            Rows::Edges(_) => self.node_label(&self.called(rows)).map(Rows::Nodes),
+        };
+        if other.is_some_and(|other| self.table(other).is_some()) {
+            return Err(Undeclared::Exists(self.called(rows)));
+        }
+        let mut ends = table.anchors().map(Rows::Nodes);
+        if let Some(end) = ends.find(|end| self.table(*end).is_some_and(Table::is_leaving)) {
+            return Err(Undeclared::Busy(self.called(end)));
+        }
+        let tables = self.after(rows, Step::Declare(table))?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
+    /// The next catalog, with `column` in the table of `rows` as well: this
+    /// one, when someone began to add the same and did not come to an end.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`] and
+    /// [`Undeclared::Busy`].
+    pub fn widen(&self, rows: Rows, column: &Column) -> Result<Self, Undeclared> {
+        let name = self.property_called(column.property());
+        let tables = self.after(rows, Step::Widen(column, &name))?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
+    /// The next catalog, without the column for `property` in the table of
+    /// `rows`, whose indexes are on their way out.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::NoColumn`] and
+    /// [`Undeclared::Busy`].
+    pub fn narrow(&self, rows: Rows, property: PropertyId) -> Result<Self, Undeclared> {
+        let name = self.property_called(property);
+        let tables = self.after(rows, Step::Narrow(property, &name))?;
+        Ok(self.tabled(tables, &self.left_by(rows, Some(property))))
+    }
+
+    /// The next catalog, in which all rows of the table of `rows` are as it
+    /// says: what someone looked at since `since` told so, or that it is not
+    /// to go.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], and [`Undeclared::Busy`] when it is at
+    /// something else by now.
+    pub fn settle(&self, rows: Rows, since: Mark) -> Result<Self, Undeclared> {
+        let tables = self.after(rows, Step::Settle(since))?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
+    /// The next catalog, in which nothing gets the label of the table of
+    /// `rows` any more.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::Needed`] when it says what some
+    /// edges go between, and [`Undeclared::Busy`] when it does not hold yet.
+    pub fn leave(&self, rows: Rows) -> Result<Self, Undeclared> {
+        if let Rows::Nodes(label) = rows
+            && let Some((edges, _)) = self.tables.anchored(&[label]).next()
+        {
+            return Err(Undeclared::Needed(self.called(Rows::Edges(edges))));
+        }
+        let tables = self.after(rows, Step::Leave)?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
+    /// What the index is called that sees to it that no two rows of the table
+    /// of `rows` have the same in the column for `property`.
+    ///
+    /// # Errors
+    ///
+    /// [`BadName`] when the names that it is of are too long for one.
+    pub fn constraint(&self, rows: Rows, property: PropertyId) -> Result<Name, BadName> {
+        let table = self.called(rows);
+        let key = self.table(rows).and_then(Table::key);
+        Name::new(&if key == Some(property) {
+            format!("{table}_pkey")
+        } else {
+            format!("{table}_{}_key", self.property_called(property))
+        })
+    }
+
+    /// Whether an index that is ready sees to it that no two of what `by`
+    /// carries have the same under its property.
+    #[must_use]
+    pub fn is_unique(&self, by: (Carriers, PropertyId)) -> bool {
+        self.indexes.iter().any(|(_, index)| {
+            let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
+            is_one && (index.carriers(), index.property()) == by
+        })
+    }
+
+    /// The indexes on their way out of what the table of `rows` is of.
+    #[must_use]
+    pub fn leaving(&self, rows: Rows) -> Vec<IndexId> {
+        let all = self.indexes.iter();
+        let is_so =
+            |index: &Index| index.carriers() == rows.carriers() && index.phase() >= Phase::Leaving;
+        all.filter(|(_, index)| is_so(index))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The indexes, once those of the table of `rows` by `property`, or all
+    /// without one, are on their way out. Of what never came to hold, these
+    /// are the ones that were made for it.
+    fn left_by(&self, rows: Rows, property: Option<PropertyId>) -> Indexes {
+        let table = self.table(rows);
+        let goes = |index: &Index| {
+            let by = index.property();
+            let is_for_it = || {
+                let name = self.constraint(rows, by);
+                let since = table.map(Table::since);
+                name.is_ok_and(|name| name == *index.name()) && Some(index.since()) > since
+            };
+            let is_new = table.is_some_and(|table| table.is_new(by));
+            index.carriers() == rows.carriers()
+                && index.phase() < Phase::Leaving
+                && property.is_none_or(|property| property == by)
+                && (!is_new || is_for_it())
+        };
+        let going = self.indexes.iter().filter(|(_, index)| goes(index));
+        going.fold(self.indexes.clone(), |indexes, (id, _)| {
+            let without = indexes.advanced(id, Phase::Leaving);
+            without.unwrap_or(indexes)
+        })
+    }
+
+    /// Nothing, unless a table needs index `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Kept`].
+    pub fn is_free(&self, id: IndexId) -> Result<(), Undeclared> {
+        let index = self.indexes.get(id);
+        let index = index.filter(|index| index.sharing() == Sharing::One);
+        let needs = |(rows, table): &(Rows, &Table)| {
+            index.is_some_and(|index| {
+                let column = table.column(index.property());
+                let is_one = column.is_some_and(|column| column.sharing() == Sharing::One);
+                is_one && rows.carriers() == index.carriers()
+            })
+        };
+        let table = self.tables.iter().find(needs);
+        table.map_or(Ok(()), |(rows, _)| Err(Undeclared::Kept(self.called(rows))))
+    }
+
+    /// The next catalog, without the table of `rows`, which nothing is of, as
+    /// was seen since `since`, or which never came to hold. Its indexes are
+    /// on their way out.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::settle`].
+    pub fn undeclare(&self, rows: Rows, since: Mark) -> Result<Self, Undeclared> {
+        let tables = self.after(rows, Step::Remove(since))?;
+        Ok(self.tabled(tables, &self.left_by(rows, None)))
+    }
+
+    /// What the table of `rows` is called.
+    #[must_use]
+    pub fn called(&self, rows: Rows) -> Name {
+        let name = match rows {
+            Rows::Nodes(label) => self.node_label_name(label),
+            Rows::Edges(label) => self.edge_label_name(label),
+        };
+        name.cloned()
+            .unwrap_or_else(|| Name::numbered(rows.number()))
+    }
+
+    /// What `property` is called, or its number where it is not.
+    #[must_use]
+    pub fn property_called(&self, property: PropertyId) -> Name {
+        let name = self.property_name(property).cloned();
+        name.unwrap_or_else(|| Name::numbered(property.get()))
+    }
+
+    /// The next catalog, with `tables` and `indexes`: this one, when it has
+    /// these tables.
+    ///
+    /// Whoever writes by an older one is to hear of it as of an index.
+    fn tabled(&self, tables: Tables, indexes: &Indexes) -> Self {
+        if tables == self.tables {
+            return self.clone();
+        }
+        Self {
+            version: self.version.saturating_add(1),
+            indexes: indexes.renewed(),
+            tables,
+            ..self.clone()
+        }
+    }
+
     /// The next catalog, with `indexes`: this one, when it has them.
     fn indexed(&self, indexes: Indexes) -> Self {
         if indexes == self.indexes {
@@ -315,7 +546,28 @@ impl Catalog {
         }
     }
 
-    /// What it says of `names`, and nothing of the others.
+    /// What it says of `names` and of the tables they name, those that edges
+    /// go between among them, whose keys are what `src` and `dst` read; and
+    /// nothing of the others.
+    pub(crate) fn only_tables(&self, names: &BTreeSet<Name>) -> Self {
+        let is_named = |rows| names.contains(&self.called(rows));
+        let (ends, _) = self.tables.only(is_named).spoken();
+        let is_end = |rows| matches!(rows, Rows::Nodes(label) if ends.contains(&label));
+        let tables = self.tables.only(|rows| is_named(rows) || is_end(rows));
+        let (labels, properties) = tables.spoken();
+        let labels = labels
+            .into_iter()
+            .map(|label| self.called(Rows::Nodes(label)));
+        let properties = properties.into_iter();
+        let properties = properties.map(|property| self.property_called(property));
+        let names = names.iter().cloned().chain(labels).chain(properties);
+        Self {
+            tables,
+            ..self.only(&names.collect())
+        }
+    }
+
+    /// What it says of `names`, but for tables, and nothing of the others.
     pub(crate) fn only(&self, names: &BTreeSet<Name>) -> Self {
         Self {
             version: self.version,
@@ -323,11 +575,12 @@ impl Catalog {
             edge_labels: self.edge_labels.only(names),
             properties: self.properties.only(names),
             indexes: self.indexes.clone(),
+            tables: Tables::default(),
         }
     }
 
     /// Its bytes: `version u64 | node labels | edge labels | properties |
-    /// indexes`.
+    /// indexes | tables`.
     ///
     /// # Errors
     ///
@@ -338,6 +591,7 @@ impl Catalog {
         self.edge_labels.encode(&mut out)?;
         self.properties.encode(&mut out)?;
         self.indexes.encode(&mut out)?;
+        self.tables.encode(&mut out)?;
         Ok(out)
     }
 
@@ -354,6 +608,7 @@ impl Catalog {
             edge_labels: Numbers::decode(Kind::EdgeLabel, &mut reader)?,
             properties: Numbers::decode(Kind::Property, &mut reader)?,
             indexes: Indexes::decode(&mut reader)?,
+            tables: Tables::decode(&mut reader)?,
         };
         reader.finish()?;
         Ok(catalog)
@@ -588,8 +843,8 @@ mod tests {
                 bytes.extend_from_slice(&number.to_le_bytes());
                 oleaph_codec::put_bytes(&mut bytes, name.as_bytes()).unwrap();
             }
-            // No edge labels, no properties, and no index was ever made.
-            bytes.extend_from_slice(&[0; 24]);
+            // No edge labels, no properties, no index was ever made, no tables.
+            bytes.extend_from_slice(&[0; 28]);
             Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
         };
         assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -602,7 +857,7 @@ mod tests {
         ] {
             assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
         }
-        assert_eq!(Catalog::decode(&[0; 37]), Err(DecodeError::Trailing));
-        assert_eq!(Catalog::decode(&[0; 35]), Err(DecodeError::Truncated));
+        assert_eq!(Catalog::decode(&[0; 41]), Err(DecodeError::Trailing));
+        assert_eq!(Catalog::decode(&[0; 39]), Err(DecodeError::Truncated));
     }
 }

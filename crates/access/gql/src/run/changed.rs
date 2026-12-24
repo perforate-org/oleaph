@@ -6,13 +6,13 @@ use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Record;
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-use super::fault::Fault;
-use super::graph::RecordOf;
 use crate::catalog::index::entry::{Numbered, Place, Seen, Unordered, Upkeep};
 use crate::catalog::index::{Indexes, Sharing};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::with_properties;
 use crate::row::element::{Edge, Owner};
+use crate::run::fault::Fault;
+use crate::run::graph::RecordOf;
 
 /// The partition of the vertices a query adds, until they are given a place
 /// in the graph: none has this number.
@@ -312,6 +312,22 @@ impl Changed {
         }
     }
 
+    /// What `owner`, which is `now`, was before any of it was written; `None`
+    /// for one that is new.
+    pub(super) fn before<'s>(&'s self, owner: Owner, now: Seen<'s>) -> Option<Seen<'s>> {
+        let held = self.records.get(&owner);
+        match (owner, now) {
+            (Owner::Node(vertex), Seen::Node(carries, holds)) if !is_new(vertex) => {
+                let labels = self.labels.get(&vertex).map(Vec::as_slice);
+                Some(Seen::Node(labels.unwrap_or(carries), held.unwrap_or(holds)))
+            }
+            (Owner::Edge(edge), Seen::Edge(label, holds)) if self.is_old(edge) => {
+                Some(Seen::Edge(label, held.unwrap_or(holds)))
+            }
+            (Owner::Node(_) | Owner::Edge(_), _) => None,
+        }
+    }
+
     /// Whether the graph has `edge`.
     const fn is_old(&self, edge: Edge) -> bool {
         edge.nth() <= self.next.0
@@ -456,16 +472,10 @@ impl Changed {
         for vertex in all {
             let owner = Owner::Node(vertex);
             let now = labels(vertex).zip(record(owner));
-            let before = if is_new(vertex) {
-                None
-            } else {
-                let carried = self.labels.get(&vertex).map(Vec::as_slice);
-                let held = self.records.get(&owner);
-                now.map(|(carries, holds)| (carried.unwrap_or(carries), held.unwrap_or(holds)))
-            };
+            let now = now.map(|(carries, holds)| Seen::Node(carries, holds));
+            let before = now.and_then(|now| self.before(owner, now));
             let after = now.filter(|_| !self.is_gone(vertex));
-            let seen = |(carries, holds)| Seen::Node(carries, holds);
-            let upkeep = indexes.upkeep(before.map(seen), after.map(seen))?;
+            let upkeep = indexes.upkeep(before, after)?;
             if !upkeep.is_empty() {
                 moved.push(Moved { vertex, upkeep });
             }

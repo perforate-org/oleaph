@@ -1,0 +1,435 @@
+//! Whether what is written keeps to the tables it is in.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::Value;
+use leaph_gql_eval::store::NotStored;
+use oleaph_data::{PropertyId, Record};
+
+use super::{Column, Need, Openness, Rows, Stage, Table, Tables};
+use crate::catalog::Catalog;
+use crate::catalog::index::entry::Seen;
+
+/// What of a table something would break. Nothing is changed then.
+///
+/// It knows numbers alone: [`Self::told`] says it by names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Breach {
+    /// The table.
+    rows: Rows,
+    why: Why,
+}
+
+/// Why something does not keep to a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Why {
+    /// It has nothing in a column that has to have something.
+    Null(PropertyId),
+    /// It has what the column cannot keep.
+    Value(PropertyId, NotStored),
+    /// It has a property that there is no column for.
+    Undeclared(PropertyId),
+    /// It is an edge between vertices that it may not go between.
+    Ends,
+    /// The table is on its way out.
+    Leaving,
+}
+
+impl Breach {
+    /// That `why` something does not keep to the table of `rows`.
+    const fn new(rows: Rows, why: Why) -> Self {
+        Self { rows, why }
+    }
+
+    /// Why it is one.
+    #[must_use]
+    pub const fn why(&self) -> Why {
+        self.why
+    }
+
+    /// It in words, by the names in `catalog`.
+    #[must_use]
+    pub fn told(&self, catalog: &Catalog) -> String {
+        let table = match self.rows {
+            Rows::Nodes(label) => catalog.node_label_name(label),
+            Rows::Edges(label) => catalog.edge_label_name(label),
+        };
+        let table = table.map_or_else(|| self.rows.number().to_string(), ToString::to_string);
+        let column = |property: PropertyId| {
+            let name = catalog.property_name(property);
+            name.map_or_else(|| property.get().to_string(), ToString::to_string)
+        };
+        match self.why {
+            Why::Null(property) => {
+                format!("{} of the table {table} may not be null", column(property))
+            }
+            Why::Value(property, why) => {
+                format!(
+                    "a value for {} of the table {table} is {why}",
+                    column(property)
+                )
+            }
+            Why::Undeclared(property) => {
+                format!("the table {table} has no column {}", column(property))
+            }
+            Why::Ends => format!("an edge of the table {table} may not go between these nodes"),
+            Why::Leaving => format!("the table {table} is being dropped"),
+        }
+    }
+}
+
+impl fmt::Display for Breach {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.told(&Catalog::default()))
+    }
+}
+
+impl std::error::Error for Breach {}
+
+/// The part of `seen` that carries the label of `rows`: what it keeps.
+fn row(rows: Rows, seen: Option<Seen<'_>>) -> Option<&Record> {
+    match (rows, seen?) {
+        (Rows::Nodes(label), Seen::Node(labels, record)) => {
+            labels.contains(&label).then_some(record)
+        }
+        (Rows::Edges(label), Seen::Edge(carried, record)) => (label == carried).then_some(record),
+        (Rows::Nodes(_), Seen::Edge(..)) | (Rows::Edges(_), Seen::Node(..)) => None,
+    }
+}
+
+/// The tables that `after` is a row of, each with what it kept as a row of
+/// that `before` and what it keeps now.
+fn rows_of<'s>(
+    tables: &'s Tables,
+    before: Option<Seen<'s>>,
+    after: Seen<'s>,
+) -> impl Iterator<Item = (Rows, &'s Table, Option<&'s Record>, &'s Record)> {
+    tables.iter().filter_map(move |(rows, table)| {
+        let now = row(rows, Some(after))?;
+        Some((rows, table, row(rows, before), now))
+    })
+}
+
+/// What `after`, which was `before`, keeps once its values are of the types
+/// of their columns in `tables`; `None` when they are.
+pub(crate) fn typed(
+    tables: &Tables,
+    before: Option<Seen<'_>>,
+    after: Seen<'_>,
+) -> Result<Option<Record>, Breach> {
+    let (Seen::Node(_, record) | Seen::Edge(_, record)) = after;
+    let all: Vec<_> = rows_of(tables, before, after).collect();
+    let mut typed = BTreeMap::new();
+    for (property, kept) in record.iter() {
+        let columns = all.iter().filter_map(|(rows, table, was, _)| {
+            let is_new = was.and_then(|was| was.get(property)) != Some(kept);
+            Some((*rows, table.column(property).filter(|_| is_new)?))
+        });
+        let bytes = agreed(&columns.collect::<Vec<_>>(), kept)?;
+        if bytes != kept {
+            let _none = typed.insert(property, bytes);
+        }
+    }
+    let first = all.first().zip(typed.keys().next().copied());
+    let Some(((rows, ..), property)) = first else {
+        return Ok(None);
+    };
+    let others = record.iter();
+    let others = others.filter(|(other, _)| !typed.contains_key(other));
+    let mut whole: BTreeMap<_, _> = others
+        .map(|(other, value)| (other, value.to_vec()))
+        .collect();
+    whole.append(&mut typed);
+    let is_large = |_| Breach::new(*rows, Why::Value(property, NotStored::TooLong));
+    Record::of(whole).map(Some).map_err(is_large)
+}
+
+/// What all of `columns`, each of the table of the rows beside it, keep where
+/// `value` is written.
+fn agreed(columns: &[(Rows, &Column)], value: &[u8]) -> Result<Vec<u8>, Breach> {
+    let mut agreed = value.to_vec();
+    for (rows, column) in columns {
+        agreed = keep(column, *rows, &agreed)?;
+    }
+    // What one table makes of a value another may not keep.
+    let mut others = columns.iter().filter(|_| columns.len() > 1);
+    others.try_for_each(|(rows, column)| {
+        let is_so = keep(column, *rows, &agreed)? == agreed;
+        let why = Why::Value(column.property, NotStored::Mistyped);
+        is_so.then_some(()).ok_or_else(|| Breach::new(*rows, why))
+    })?;
+    Ok(agreed)
+}
+
+/// What `column`, one of the table of `rows`, keeps where `value` is written,
+/// both as bytes.
+fn keep(column: &Column, rows: Rows, value: &[u8]) -> Result<Vec<u8>, Breach> {
+    let refuse = |why| Breach::new(rows, Why::Value(column.property, why));
+    let given = Value::from_binary_bytes(value);
+    let given = given.map_err(|_| refuse(NotStored::Mistyped))?;
+    let stored = column.stored(given).map_err(refuse)?;
+    let stored = stored.to_binary_bytes();
+    stored.map_err(|_| refuse(NotStored::Mistyped))
+}
+
+/// Nothing, unless something that was `before` and is `after` does not keep
+/// to one of `tables` that it is in: whatever it did not have before.
+pub(crate) fn check(
+    tables: &Tables,
+    before: Option<Seen<'_>>,
+    after: Seen<'_>,
+) -> Result<(), Breach> {
+    let mut declared = None;
+    for (rows, table, was, now) in rows_of(tables, before, after) {
+        let refuse = |why| Err(Breach::new(rows, why));
+        if table.stage == Stage::Leaving && was.is_none() {
+            return refuse(Why::Leaving);
+        }
+        let is_new = |property| was.is_none_or(|was| was.get(property) != now.get(property));
+        if let Some(property) = missing(table, now).find(|property| is_new(*property)) {
+            return refuse(Why::Null(property));
+        }
+        if table.openness == Openness::Open {
+            continue;
+        }
+        let known = declared.get_or_insert_with(|| self::declared(tables, after));
+        let mut others = now.iter().map(|(property, _)| property);
+        let other = others.find(|other| !known.contains(other) && is_new(*other));
+        if let Some(property) = other {
+            return refuse(Why::Undeclared(property));
+        }
+    }
+    Ok(())
+}
+
+/// Nothing, unless `after` is a row of the table of `rows` that does not keep
+/// to it, whatever it had before. What it has beside the columns is asked of
+/// a table that is new alone: a column that was dropped leaves some.
+fn holds(tables: &Tables, rows: Rows, after: Seen<'_>) -> Result<(), Breach> {
+    let is_of = |(of, ..): &(Rows, _, _, _)| *of == rows;
+    let Some((_, table, _, now)) = rows_of(tables, None, after).find(is_of) else {
+        return Ok(());
+    };
+    if let Some(property) = missing(table, now).next() {
+        return Err(Breach::new(rows, Why::Null(property)));
+    }
+    if (table.openness, table.stage) == (Openness::Strict, Stage::Declared) {
+        let known = declared(tables, after);
+        let mut others = now.iter().map(|(property, _)| property);
+        if let Some(property) = others.find(|other| !known.contains(other)) {
+            return Err(Breach::new(rows, Why::Undeclared(property)));
+        }
+    }
+    Ok(())
+}
+
+/// Nothing, unless an edge of `label` may not go between vertices that carry
+/// `from` and `to`.
+pub(crate) fn joins(
+    tables: &Tables,
+    label: EdgeLabel,
+    (from, to): (&[NodeLabel], &[NodeLabel]),
+) -> Result<(), Breach> {
+    let rows = Rows::Edges(label);
+    let table = tables.get(rows);
+    let is_so = table.is_none_or(|table| table.joins(from, to));
+    is_so
+        .then_some(())
+        .ok_or_else(|| Breach::new(rows, Why::Ends))
+}
+
+/// What `now`, a row of the table of `rows` that was there before it was
+/// declared, keeps once it is as the table says, if it is to keep `whole`.
+pub(crate) fn adapted(
+    tables: &Tables,
+    rows: Rows,
+    (now, mut whole): (Seen<'_>, Record),
+) -> Result<Record, Breach> {
+    // What another table says of a value it has had is not asked here.
+    let alone = tables.only(|other| other == rows);
+    if let Some(typed) = typed(&alone, None, now.keeping(&whole))? {
+        whole = typed;
+    }
+    if let Some(typed) = typed(tables, Some(now), now.keeping(&whole))? {
+        whole = typed;
+    }
+    holds(tables, rows, now.keeping(&whole)).map(|()| whole)
+}
+
+/// The properties that one of `tables` has a column for which `seen` is in.
+fn declared(tables: &Tables, seen: Seen<'_>) -> BTreeSet<PropertyId> {
+    let all = rows_of(tables, None, seen);
+    let columns = all.flat_map(|(_, table, ..)| &table.columns);
+    columns.map(|column| column.property).collect()
+}
+
+/// The columns of `table` that `record` has nothing for and has to.
+fn missing(table: &Table, record: &Record) -> impl Iterator<Item = PropertyId> {
+    let required = |column: &&Column| column.need == Need::Required;
+    let is_missing = |property: &PropertyId| record.get(*property).is_none();
+    let columns = table.columns.iter().filter(required);
+    columns.map(|column| column.property).filter(is_missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeLabel};
+    use leaph_gql::Value;
+    use leaph_gql::ast::ValueType;
+    use leaph_gql_eval::store::NotStored;
+    use oleaph_data::{PropertyId, Record};
+
+    use super::{Breach, Why, check, holds, typed};
+    use crate::catalog::index::entry::Seen;
+    use crate::catalog::mark::Mark;
+    use crate::catalog::name::Name;
+    use crate::catalog::table::source::{Source, Spoken as _};
+    use crate::catalog::table::{Column, Need, Openness, Rows, Table, Tables};
+
+    const PERSON: NodeLabel = NodeLabel::new(1);
+    const PAINTED: NodeLabel = NodeLabel::new(2);
+    const OTHER: NodeLabel = NodeLabel::new(3);
+    const KNOWS: EdgeLabel = EdgeLabel::new(4);
+    const ID: PropertyId = PropertyId::new(1);
+    const COLOUR: PropertyId = PropertyId::new(2);
+
+    fn column(property: PropertyId, kind: &str, need: Need) -> Column {
+        let kind = Source::new(&ValueType::of(kind).unwrap()).unwrap();
+        Column::new(property, kind).needed(need)
+    }
+
+    /// `person(id INT32 NOT NULL)` that has no other column, `painted(colour
+    /// STRING)` and `knows(id INT32)`, all begun.
+    fn tables() -> Tables {
+        let since = (&Name::numbered(0), Mark::default());
+        let of = |columns| Table::new(columns, None);
+        let person = of(vec![column(ID, "INT32", Need::Required)]).opened(Openness::Strict);
+        let painted = of(vec![column(COLOUR, "STRING", Need::Optional)]);
+        let knows = of(vec![column(ID, "INT32", Need::Optional)]);
+        let all = [
+            (Rows::Nodes(PERSON), person),
+            (Rows::Nodes(PAINTED), painted),
+            (Rows::Edges(KNOWS), knows),
+        ];
+        all.iter().fold(Tables::default(), |tables, (rows, table)| {
+            tables.declare(*rows, table, since).unwrap()
+        })
+    }
+
+    /// `tables` once person holds, and once it goes.
+    fn settled() -> [Tables; 2] {
+        let since = (&Name::numbered(0), Mark::default());
+        let rows = Rows::Nodes(PERSON);
+        let settled = tables().settled(rows, since).unwrap();
+        let leaving = settled.leaving(rows, since).unwrap();
+        [settled, leaving]
+    }
+
+    fn record(values: &[(PropertyId, Value)]) -> Record {
+        let bytes = |value: &Value| value.to_binary_bytes().unwrap();
+        let values = values.iter();
+        Record::of(values.map(|(property, value)| (*property, bytes(value)))).unwrap()
+    }
+
+    fn red() -> (PropertyId, Value) {
+        (COLOUR, Value::Text("red".to_owned()))
+    }
+
+    fn person(why: Why) -> Breach {
+        Breach::new(Rows::Nodes(PERSON), why)
+    }
+
+    #[test]
+    fn values_come_to_be_of_the_types_of_their_columns() {
+        let tables = tables();
+        let whole = record(&[(ID, Value::Int32(7)), red()]);
+        let given = record(&[(ID, Value::Int64(7)), red()]);
+        let new = Seen::Node(&[PERSON], &given);
+        assert_eq!(typed(&tables, None, new), Ok(Some(whole.clone())));
+        let as_it_is = Seen::Node(&[PERSON], &whole);
+        assert_eq!(typed(&tables, None, as_it_is), Ok(None));
+        // What it has of no table is its own, and so is what it had before.
+        let other = Seen::Node(&[OTHER], &given);
+        assert_eq!(typed(&tables, None, other), Ok(None));
+        assert_eq!(typed(&tables, Some(new), new), Ok(None));
+        assert_eq!(typed(&tables, Some(other), new), Ok(Some(whole)));
+        let edge = Seen::Edge(KNOWS, &given);
+        assert!(matches!(typed(&tables, None, edge), Ok(Some(_))));
+        let long = record(&[(ID, Value::Int64(1 << 40))]);
+        let mistyped = record(&[red(), (ID, Value::Text("x".to_owned()))]);
+        for (unkept, why) in [
+            (long, NotStored::OutOfRange),
+            (mistyped, NotStored::Mistyped),
+        ] {
+            let refused = typed(&tables, None, Seen::Node(&[PERSON], &unkept));
+            assert_eq!(refused, Err(person(Why::Value(ID, why))));
+        }
+    }
+
+    #[test]
+    fn a_row_of_two_tables_has_one_value_for_both() {
+        let since = (&Name::numbered(0), Mark::default());
+        let wide = |kind| Table::new(vec![column(ID, kind, Need::Optional)], None);
+        let given = record(&[(ID, Value::Int64(7))]);
+        let both = Seen::Node(&[PERSON, PAINTED], &given);
+        for (kind, is_one) in [("INT32", true), ("INT64", false)] {
+            let none = Tables::default();
+            let one = none.declare(Rows::Nodes(PERSON), &wide("INT32"), since);
+            let two = one
+                .unwrap()
+                .declare(Rows::Nodes(PAINTED), &wide(kind), since);
+            let tables = two.unwrap();
+            let agreed = typed(&tables, None, both);
+            assert_eq!(agreed.is_ok(), is_one, "{kind}: {agreed:?}");
+        }
+    }
+
+    #[test]
+    fn whoever_writes_answers_for_what_they_change() {
+        let [settled, leaving] = settled();
+        let nothing = record(&[]);
+        let one = record(&[(ID, Value::Int32(1))]);
+        let painted = record(&[(ID, Value::Int32(1)), red()]);
+        let new = Seen::Node(&[PERSON], &one);
+        assert_eq!(check(&settled, None, new), Ok(()));
+        let null = Err(person(Why::Null(ID)));
+        let bare = Seen::Node(&[PERSON], &nothing);
+        assert_eq!(check(&settled, None, bare), null);
+        assert_eq!(check(&settled, Some(new), bare), null);
+        assert_eq!(check(&settled, Some(Seen::Node(&[], &nothing)), bare), null);
+        assert_eq!(check(&settled, Some(bare), bare), Ok(()), "it was so");
+        let undeclared = Err(person(Why::Undeclared(COLOUR)));
+        let coloured = Seen::Node(&[PERSON], &painted);
+        assert_eq!(check(&settled, Some(new), coloured), undeclared);
+        assert_eq!(check(&settled, Some(coloured), coloured), Ok(()));
+        let both = Seen::Node(&[PERSON, PAINTED], &painted);
+        assert_eq!(check(&settled, None, both), Ok(()), "a column of the other");
+        // Nothing is a person any more that was none.
+        assert_eq!(check(&leaving, None, new), Err(person(Why::Leaving)));
+        assert_eq!(check(&leaving, Some(new), new), Ok(()));
+        assert_eq!(check(&leaving, Some(new), bare), null);
+    }
+
+    #[test]
+    fn a_table_holds_of_all_that_is_of_it() {
+        let rows = Rows::Nodes(PERSON);
+        let nothing = record(&[]);
+        let painted = record(&[(ID, Value::Int32(1)), red()]);
+        let bare = Seen::Node(&[PERSON], &nothing);
+        assert_eq!(holds(&tables(), rows, bare), Err(person(Why::Null(ID))));
+        assert_eq!(
+            holds(&tables(), rows, Seen::Node(&[OTHER], &nothing)),
+            Ok(())
+        );
+        let coloured = Seen::Node(&[PERSON], &painted);
+        let undeclared = Err(person(Why::Undeclared(COLOUR)));
+        assert_eq!(holds(&tables(), rows, coloured), undeclared);
+        let both = Seen::Node(&[PERSON, PAINTED], &painted);
+        assert_eq!(holds(&tables(), rows, both), Ok(()));
+        // A column that was dropped leaves some.
+        assert_eq!(holds(&settled()[0], rows, coloured), Ok(()));
+    }
+}

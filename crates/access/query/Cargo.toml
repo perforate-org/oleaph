@@ -15,6 +15,7 @@ futures-util.workspace = true
 lara-graph.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
+oleaph-data.workspace = true
 oleaph-gql.workspace = true
 oleaph-graph.workspace = true
 oleaph-meta.workspace = true
@@ -27,7 +28,6 @@ thiserror.workspace = true
 json = ["oleaph-gql/json"]
 
 [dev-dependencies]
-oleaph-data.workspace = true
 oleaph-raft.workspace = true
 oleaph-sdk.workspace = true
 oleaph-sim.workspace = true

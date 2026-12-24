@@ -4,16 +4,16 @@ use std::collections::BTreeSet;
 
 use oleaph_graph::GlobalVertexId;
 
-use super::Broken;
-use super::changed::Changes;
-use super::facts::{Facts, Read, Want};
-use super::fault::Fault;
-use super::graph::Graph;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::{Numbered, Seen};
 use crate::catalog::index::{Carriers, IndexId};
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
+use crate::run::Broken;
+use crate::run::changed::Changes;
+use crate::run::facts::{Facts, Read, Want};
+use crate::run::fault::Fault;
+use crate::run::graph::Graph;
 
 /// The changes that give each of `vertices` the entry that it is to have in
 /// index `id` of `catalog`, which is being built, by what `graph` has. One

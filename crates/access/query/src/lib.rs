@@ -11,6 +11,7 @@ mod indexing;
 mod queries;
 mod sent;
 mod statement;
+mod tabling;
 mod unanswered;
 
 pub use catalogs::{Catalogs, Error};

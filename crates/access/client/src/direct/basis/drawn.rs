@@ -23,6 +23,11 @@ pub(super) struct Link<'c> {
 }
 
 impl Link<'_> {
+    /// The partition of the vertex that it leaves.
+    pub(super) const fn partition(&self) -> Vgp {
+        self.ends.from().vgp()
+    }
+
     /// It and where its entries go, if it has properties.
     pub(super) fn gains(&self) -> Option<(Numbered, &[Place])> {
         let (number, _) = self.kept?;

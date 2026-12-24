@@ -42,6 +42,8 @@ impl Indexed {
             marks: vertices
                 .map(GlobalVertexId::vgp)
                 .chain(changes.marked.iter().copied())
+                // An edge may be of a table, whatever it has.
+                .chain(links.iter().map(Link::partition))
                 .map(Mark::key)
                 .collect(),
             mark: changes.mark,

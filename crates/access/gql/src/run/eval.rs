@@ -25,6 +25,11 @@ pub(crate) struct Sight<'f> {
     missing: RefCell<BTreeSet<Want>>,
 }
 
+/// What `expr`, which says nothing of any row or graph, comes to.
+pub(crate) fn constant(expr: &Expr) -> Result<Value, Fault> {
+    Sight::new(&Facts::default()).eval(expr, &Row::default())
+}
+
 impl<'f> Sight<'f> {
     /// The sight of `facts`.
     pub(super) const fn new(facts: &'f Facts) -> Self {
@@ -58,6 +63,11 @@ impl<'f> Sight<'f> {
         }))
     }
 
+    /// What is known.
+    pub(super) const fn facts(&self) -> &'f Facts {
+        self.facts
+    }
+
     /// The labels of `vertex`, none while they are not known.
     pub(crate) fn labels(&self, vertex: GlobalVertexId) -> Result<&'f [NodeLabel], Fault> {
         self.facts.is_there(vertex)?;
@@ -80,7 +90,7 @@ impl<'f> Sight<'f> {
     }
 
     /// Asks for all of `owner` that has to be known when some of it is
-    /// written, for the entries of indexes to be kept.
+    /// written, for the entries of indexes and the tables to be kept.
     pub(super) fn keep(&self, owner: Owner) -> Result<(), Fault> {
         if !self.facts.is_indexed(owner) {
             return Ok(());

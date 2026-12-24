@@ -1,0 +1,404 @@
+// -*- mode: Bluespec; -*-
+
+/// How a label of a graph comes to be a table, holds and goes, while
+/// everyone changes the graph by catalogs that may be old.
+///
+/// A table says what is kept of each vertex that carries its label. It is
+/// declared first, and each partition is marked with a catalog that says so,
+/// as for an index (`specs/indexes`): a transaction that changes a vertex
+/// reads the mark of its partition, and is refused if that is newer than the
+/// catalog it goes by. So from the mark on nobody makes a row that does not
+/// keep to the table, and one look at what was there before is enough. The
+/// table is settled once all of it was looked at and made to keep to it.
+///
+/// Dropping one is the same the other way round: nothing gets the label from
+/// the mark on, and the table goes if one look finds nothing that has it, or
+/// else stays.
+///
+/// Unlike an index, a table that is gone may come again, and whoever began
+/// the first may still be at it. What they saw is of that one alone, so each
+/// remembers with which catalog theirs began.
+///
+/// A column that is added to a table comes about like the table: `Declared`
+/// stands for the table with it, `Absent` for the one without. Edges with a
+/// label are as vertices with one, each in the partition of the vertex it
+/// leaves. That a transaction is as good as one step is what `specs/txn` and
+/// `specs/snapshot` check, and that no two rows have the same key is what
+/// `specs/indexes` does.
+///
+/// The code is `crates/access/query/src/tabling.rs` (`Tabling`, who builds)
+/// and `crates/access/gql/src/catalog/table.rs` (`Tables`) with its
+/// `rules::check`, which is `allows`, and `rules::holds`, which is `look`.
+module tables {
+  /// Those who read catalogs and go by them: nodes, and whoever builds.
+  const Clients: Set[str]
+  /// The vertices, each in its partition.
+  const PartitionOf: str -> int
+  /// How often the catalog changes.
+  const Most: int
+
+  pure val Vertices = PartitionOf.keys()
+  pure val Partitions = Vertices.map(v => PartitionOf.get(v))
+
+  /// What a version of the catalog says of the label: that it is no table.
+  pure val Absent = 0
+  /// Writers keep to it, and what was there before is looked at.
+  pure val Declared = 1
+  /// Each row keeps to it.
+  pure val Settled = 2
+  /// Nothing gets the label.
+  pure val Leaving = 3
+
+  /// What a vertex is: one without the label.
+  pure val Other = 0
+  /// A row that keeps to the table.
+  pure val Kept = 1
+  /// One that can be made to: a value is of another type, or the default is
+  /// missing.
+  pure val Loose = 2
+  /// One that cannot: there is nothing where there has to be something.
+  pure val Broken = 3
+  pure val Kinds = Set(Other, Kept, Loose, Broken)
+
+  /// Whether a writer that goes by `phase` may make what is `was` be `turned`.
+  /// What was there before is no fault of who changes something else of it.
+  pure def allows(phase: int, was: int, turned: int): bool = or {
+    phase == Absent,
+    turned == was,
+    turned == Other,
+    turned == Kept and (phase != Leaving or was != Other),
+  }
+
+  /// What each version of the catalog says, the last being the catalog.
+  var catalogs: List[int]
+  /// The version each client knows.
+  var known: str -> int
+  /// The mark of each partition.
+  var marks: int -> int
+  /// What each vertex is.
+  var is: str -> int
+  /// The version that began what each client is at, 0 for nothing; the
+  /// partitions it looked at for it, and the vertices it made keep to it.
+  var tasks: str -> { begun: int, seen: Set[int], made: Set[str] }
+
+  pure val Idle = { begun: 0, seen: Set(), made: Set() }
+
+  /// The version of the catalog, and what it says.
+  val catalog = catalogs.length() - 1
+  val phase = catalogs[catalog]
+
+  /// Whether the catalog has said the same since `version`.
+  def isSince(version: int): bool =
+    catalogs.indices().forall(n => n >= version implies catalogs[n] == phase)
+
+  /// Whether `c` is at what the catalog says now, and not at one before.
+  def isAt(c: str): bool = {
+    val begun = tasks.get(c).begun
+    begun > 0 and isSince(begun)
+  }
+
+  /// No table yet, and each vertex is what `first` says.
+  action start(first: str -> int): bool = all {
+    catalogs' = [Absent],
+    known' = Clients.mapBy(_ => 0),
+    marks' = Partitions.mapBy(_ => 0),
+    is' = first,
+    tasks' = Clients.mapBy(_ => Idle),
+  }
+
+  action init = {
+    nondet first = Vertices.setOfMaps(Kinds).oneOf()
+    start(first)
+  }
+
+  /// `c` reads the catalog.
+  action learn(c: str): bool = all {
+    known' = known.set(c, catalog),
+    catalogs' = catalogs,
+    marks' = marks,
+    is' = is,
+    tasks' = tasks,
+  }
+
+  /// `c` commits a transaction that makes `v` be `turned`.
+  action write(c: str, v: str, turned: int): bool = {
+    val p = PartitionOf.get(v)
+    val by = known.get(c)
+    all {
+      marks.get(p) <= by,
+      allows(catalogs[by], is.get(v), turned),
+      marks' = marks.set(p, by),
+      is' = is.set(v, turned),
+      catalogs' = catalogs,
+      known' = known,
+      tasks' = tasks,
+    }
+  }
+
+  /// `c` marks a partition with the version it knows.
+  action mark(c: str, p: int): bool = all {
+    marks.get(p) < known.get(c),
+    marks' = marks.set(p, known.get(c)),
+    catalogs' = catalogs,
+    known' = known,
+    is' = is,
+    tasks' = tasks,
+  }
+
+  /// `c` looks at a partition for what it is at, and finds nothing that is
+  /// in the way.
+  action look(c: str, p: int): bool = {
+    val task = tasks.get(c)
+    val here = Vertices.filter(v => PartitionOf.get(v) == p)
+    all {
+      task.begun > 0,
+      marks.get(p) >= task.begun,
+      if (catalogs[task.begun] == Leaving) here.forall(v => is.get(v) == Other)
+        else here.forall(v => is.get(v) != Broken),
+      tasks' = tasks.set(c, task.with("seen", task.seen.union(Set(p)))),
+      catalogs' = catalogs,
+      known' = known,
+      marks' = marks,
+      is' = is,
+    }
+  }
+
+  /// `c`, which declares the table, makes `v` keep to it.
+  action adapt(c: str, v: str): bool = {
+    val p = PartitionOf.get(v)
+    val task = tasks.get(c)
+    all {
+      task.seen.contains(p),
+      catalogs[task.begun] == Declared,
+      marks.get(p) <= known.get(c),
+      is.get(v) != Broken,
+      marks' = marks.set(p, known.get(c)),
+      is' = is.set(v, if (is.get(v) == Loose) Kept else is.get(v)),
+      tasks' = tasks.set(c, task.with("made", task.made.union(Set(v)))),
+      catalogs' = catalogs,
+      known' = known,
+    }
+  }
+
+  /// `c` makes the next catalog from the one it knows, if that is the last.
+  action advance(c: str, said: int): bool = all {
+    known.get(c) == catalog,
+    catalog < Most,
+    or {
+      phase == Absent and said == Declared,
+      and {
+        phase == Declared,
+        said == Settled,
+        isAt(c),
+        tasks.get(c).made == Vertices,
+      },
+      // Something is not as declared, or the declaring is given up.
+      phase == Declared and said == Absent,
+      phase == Settled and said == Leaving,
+      // Something has the label still.
+      phase == Leaving and said == Settled,
+      and {
+        phase == Leaving,
+        said == Absent,
+        isAt(c),
+        tasks.get(c).seen == Partitions,
+      },
+    },
+    catalogs' = catalogs.append(said),
+    known' = known.set(c, catalog + 1),
+    tasks' = tasks.set(c, if (Set(Declared, Leaving).contains(said))
+      { begun: catalog + 1, seen: Set(), made: Set() } else Idle),
+    marks' = marks,
+    is' = is,
+  }
+
+  /// `c` goes on with what another began.
+  action join(c: str): bool = all {
+    known.get(c) == catalog,
+    Set(Declared, Leaving).contains(phase),
+    not(isAt(c)),
+    nondet begun = catalogs.indices().filter(n => n > 0 and isSince(n)
+      and catalogs[n - 1] != phase).oneOf()
+    tasks' = tasks.set(c, { begun: begun, seen: Set(), made: Set() }),
+    catalogs' = catalogs,
+    known' = known,
+    marks' = marks,
+    is' = is,
+  }
+
+  /// `c` changes the catalog for another table.
+  action other(c: str): bool = all {
+    known.get(c) == catalog,
+    catalog < Most,
+    catalogs' = catalogs.append(phase),
+    known' = known.set(c, catalog + 1),
+    marks' = marks,
+    is' = is,
+    tasks' = tasks,
+  }
+
+  action step = {
+    nondet c = Clients.oneOf()
+    nondet p = Partitions.oneOf()
+    nondet v = Vertices.oneOf()
+    nondet turned = Kinds.oneOf()
+    nondet said = Absent.to(Leaving).oneOf()
+    any {
+      learn(c),
+      write(c, v, turned),
+      mark(c, p),
+      look(c, p),
+      adapt(c, v),
+      advance(c, said),
+      join(c),
+      other(c),
+    }
+  }
+
+  /// Each row of a settled table keeps to it.
+  val eachKeepsToIt = Set(Settled, Leaving).contains(phase) implies
+    Vertices.forall(v => Set(Other, Kept).contains(is.get(v)))
+
+  /// A table that is about to go has no rows.
+  val noneIsLeft = Clients.forall(c =>
+    (phase == Leaving and isAt(c) and tasks.get(c).seen == Partitions) implies
+      Vertices.forall(v => is.get(v) == Other))
+
+  /// Marks and what clients know are of catalogs that were.
+  val noneIsAhead = and {
+    Partitions.forall(p => marks.get(p) <= catalog),
+    Clients.forall(c => known.get(c) <= catalog),
+  }
+
+  val safety = and { eachKeepsToIt, noneIsLeft, noneIsAhead }
+
+  // ------------------------------------------------------------------
+  // Witnesses: states worth reaching, as invariants that do not hold.
+  // ------------------------------------------------------------------
+
+  /// A table that has rows is settled.
+  val isSettled = not(phase == Settled and Vertices.exists(v => is.get(v) == Kept))
+  /// A table is gone.
+  val isGone = not(phase == Absent and catalogs.select(said => said == Leaving) != [])
+}
+
+module many {
+  import tables(Clients = Set("A", "B"), PartitionOf = Map("u" -> 0, "v" -> 0, "w" -> 1),
+    Most = 8).*
+
+
+  /// "A" has declared the table and marked both partitions.
+  run begun(first: str -> int): bool = start(first)
+    .then(advance("A", Declared))
+    .then(mark("A", 0)).then(mark("A", 1))
+  /// It looked at all, and made it keep to the table.
+  run settled(first: str -> int): bool = begun(first)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(adapt("A", "u")).then(adapt("A", "v")).then(adapt("A", "w"))
+    .then(advance("A", Settled))
+  /// It is to go.
+  run leaving(first: str -> int): bool = settled(first)
+    .then(advance("A", Leaving))
+    .then(mark("A", 0)).then(mark("A", 1))
+
+  pure val None = Map("u" -> 0, "v" -> 0, "w" -> 0)
+  pure val Some = Map("u" -> 2, "v" -> 0, "w" -> 1)
+
+  run aTableIsMadeTest = settled(Some)
+    .expect(safety and phase == Settled and is.get("u") == Kept)
+
+  /// Whoever has not heard of the table cannot break it.
+  run anOldWriterIsRefusedTest = begun(None)
+    .then(write("B", "v", Broken))
+    .fail()
+  /// One that knows more than the partition marks it, for those who do not.
+  run aWriterMarksTest = start(None)
+    .then(advance("A", Declared))
+    .then(write("A", "v", Kept))
+    .expect(marks.get(0) == 1)
+    .then(write("B", "v", Broken))
+    .fail()
+  run aWriterKeepsToTheTableTest = begun(None)
+    .then(learn("B"))
+    .then(write("B", "v", Broken))
+    .fail()
+  /// It may change something else of what is no row of its making.
+  run whatIsBrokenMayStaySoTest = begun(Map("u" -> 3, "v" -> 0, "w" -> 0))
+    .then(learn("B"))
+    .then(write("B", "u", Broken))
+    .expect(safety)
+
+  /// What was written before the mark is found.
+  run whatWasWrittenBeforeTheMarkIsFoundTest = start(None)
+    .then(advance("A", Declared))
+    .then(write("B", "v", Broken))
+    .then(mark("A", 0))
+    .then(look("A", 0))
+    .fail()
+  run aPartitionIsMarkedFirstTest = start(None)
+    .then(advance("A", Declared))
+    .then(look("A", 0))
+    .fail()
+  run aTableIsSettledOnlyWholeTest = begun(Some)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(adapt("A", "v")).then(adapt("A", "w"))
+    .then(advance("A", Settled))
+    .fail()
+
+  /// Another goes on where one stopped, and looks for itself.
+  run anotherGoesOnTest = begun(Some)
+    .then(learn("B")).then(join("B"))
+    .then(look("B", 0)).then(look("B", 1))
+    .then(adapt("B", "u")).then(adapt("B", "v")).then(adapt("B", "w"))
+    .then(advance("B", Settled))
+    .expect(safety)
+
+  /// What "A" saw is of a table that was taken back: it says nothing of
+  /// the one that is declared now.
+  run whatWasSeenOfAnotherIsNothingTest = begun(None)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(adapt("A", "u")).then(adapt("A", "v")).then(adapt("A", "w"))
+    .then(learn("B")).then(advance("B", Absent))
+    .then(write("B", "v", Broken))
+    .then(advance("B", Declared))
+    .then(learn("A"))
+    .then(advance("A", Settled))
+    .fail()
+
+  run aTableGoesTest = leaving(None)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(advance("A", Absent))
+    .expect(safety)
+    .then(learn("B")).then(write("B", "v", Broken))
+    .expect(safety)
+  run aTableWithRowsStaysTest = leaving(Some)
+    .then(look("A", 1))
+    .fail()
+  run aTableGoesOnlyWhenAllWasLookedAtTest = leaving(None)
+    .then(look("A", 0))
+    .then(advance("A", Absent))
+    .fail()
+  run nothingGetsALabelThatGoesTest = leaving(None)
+    .then(learn("B"))
+    .then(write("B", "v", Kept))
+    .fail()
+  /// A row that there is may be changed until then, and has to be kept so.
+  run aRowOfATableThatGoesIsOneTest = leaving(Some)
+    .then(learn("B"))
+    .then(write("B", "u", Kept))
+    .then(write("B", "u", Broken))
+    .fail()
+  run whatWasEmptyMayNotBeTest = leaving(None)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(learn("B")).then(advance("B", Settled))
+    .then(write("B", "v", Kept))
+    .then(advance("B", Leaving))
+    .then(learn("A"))
+    .then(advance("A", Absent))
+    .fail()
+}
+
+/// As little as a table comes and goes over, for a run to get to its end.
+module few {
+  import tables(Clients = Set("A", "B"), PartitionOf = Map("u" -> 0), Most = 5).*
+}

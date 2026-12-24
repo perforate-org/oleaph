@@ -2,7 +2,8 @@
 //!
 //! A label of vertices is a table of them, and a label of edges one of
 //! those, with `id`, `src` and `dst` beside its properties. Nothing has to
-//! declare one: a label is a table once anything carries it.
+//! declare one: a label is a table once anything carries it. One that is
+//! declared has the columns that it says.
 
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::PropertySchema;
@@ -11,6 +12,8 @@ use leaph_sql::{Lowered, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
+use crate::catalog::name::Name;
+use crate::catalog::table::{Rows, Table};
 
 /// The plan of `sql` over the tables that `catalog` names, and what SQL calls
 /// each column of its answer: some the same, which the plan names apart.
@@ -18,7 +21,7 @@ pub(super) fn plan(
     sql: &leaph_sql::Parsed,
     catalog: &Catalog,
 ) -> Result<(PhysicalPlan, Vec<String>), Unfit> {
-    let tables = &Tables(catalog);
+    let tables = &Named(catalog);
     let Lowered::Gql { statement, columns } = sql.lower(tables)? else {
         return Err(SqlError::SchemaStatement.into());
     };
@@ -26,10 +29,45 @@ pub(super) fn plan(
     Ok((plan, columns))
 }
 
-/// The tables that a catalog names, whose columns nothing declares.
-struct Tables<'catalog>(&'catalog Catalog);
+/// The tables that a catalog names, with the columns that it declares.
+///
+/// A query may read the graph as it was before a table was declared, so
+/// this never says what holds of every row: not that a column has a value,
+/// and defaults are for [`lower`](crate::plan::lower) to add in every
+/// language.
+pub(super) struct Named<'catalog>(&'catalog Catalog);
 
-impl PropertySchema for Tables<'_> {
+impl<'catalog> Named<'catalog> {
+    /// Those that `catalog` names.
+    pub(super) const fn new(catalog: &'catalog Catalog) -> Self {
+        Self(catalog)
+    }
+
+    /// The columns of the table of `rows`.
+    fn columns(&self, rows: Rows) -> impl Iterator<Item = (String, ValueType, bool)> {
+        let table = self.0.table(rows);
+        let columns = table.into_iter().flat_map(Table::columns);
+        columns.filter_map(|column| {
+            let name = self.0.property_name(column.property())?;
+            Some((name.to_string(), column.kind().clone(), false))
+        })
+    }
+
+    /// The table of the vertices that carry `label`.
+    fn nodes(&self, label: &str) -> Option<Rows> {
+        let label = Name::new(label).ok()?;
+        self.0.node_label(&label).map(Rows::Nodes)
+    }
+
+    /// The declared table of the edges that carry `label`.
+    fn edges(&self, label: &str) -> Option<(Rows, &Table)> {
+        let label = Name::new(label).ok()?;
+        let rows = self.0.edge_label(&label).map(Rows::Edges)?;
+        Some((rows, self.0.table(rows)?))
+    }
+}
+
+impl PropertySchema for Named<'_> {
     fn node_labels(&self) -> Vec<String> {
         let labels = self.0.node_labels();
         labels.map(|(_, name)| name.to_string()).collect()
@@ -40,11 +78,30 @@ impl PropertySchema for Tables<'_> {
         labels.map(|(_, name)| name.to_string()).collect()
     }
 
-    fn node_property_types(&self, _labels: &[String]) -> Vec<(String, ValueType, bool)> {
-        Vec::new()
+    fn node_property_types(&self, labels: &[String]) -> Vec<(String, ValueType, bool)> {
+        let rows = labels.iter().filter_map(|label| self.nodes(label));
+        rows.flat_map(|rows| self.columns(rows)).collect()
     }
 
-    fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
-        Vec::new()
+    fn edge_property_types(&self, label: &str) -> Vec<(String, ValueType, bool)> {
+        let table = self.edges(label).into_iter();
+        table.flat_map(|(rows, _)| self.columns(rows)).collect()
+    }
+
+    fn edge_is_undirected(&self, label: &str) -> Option<bool> {
+        self.edges(label).map(|_| false)
+    }
+
+    fn edge_endpoint_types(&self, label: &str) -> Vec<(Vec<String>, Vec<String>)> {
+        let table = self.edges(label).into_iter();
+        let ends = table.flat_map(|(_, table)| table.ends());
+        let name = |end| vec![self.0.called(Rows::Nodes(end)).to_string()];
+        ends.map(|(from, to)| (name(*from), name(*to))).collect()
+    }
+
+    fn node_key(&self, label: &str) -> Option<String> {
+        let table = self.0.table(self.nodes(label)?)?;
+        let key = table.key().filter(|_| table.is_settled())?;
+        self.0.property_name(key).map(ToString::to_string)
     }
 }

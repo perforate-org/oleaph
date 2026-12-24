@@ -14,11 +14,14 @@ use oleaph_graph::{
 use super::Broken;
 use super::changed::{Changed, Changes, is_new};
 use super::fault::Fault;
+use crate::catalog::Catalog;
 use crate::catalog::index::Indexes;
-use crate::catalog::index::entry::Numbered;
+use crate::catalog::index::entry::{Numbered, Seen};
 use crate::catalog::index::readable::Readable;
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::with_properties;
+use crate::catalog::table::rules::{self, Breach};
+use crate::catalog::table::{Orphan, Rows, Tables};
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::graph::{Graph, Listing, RecordOf};
@@ -47,8 +50,21 @@ pub(crate) struct Facts {
     changed: Changed,
     /// Whose entries the changes are to keep.
     indexes: Indexes,
+    /// What the changes are to keep to.
+    tables: Tables,
+    /// What was written and not yet held against the tables.
+    touched: Touched,
     /// What the graph says of its indexes, once that is read.
     mark: Option<Mark>,
+}
+
+/// What an edit wrote, to be held against the tables.
+#[derive(Debug, Default)]
+struct Touched {
+    /// The vertices and the edges that it wrote something of.
+    owners: BTreeSet<Owner>,
+    /// The vertices that it took a label off that edges may be there for.
+    stripped: BTreeSet<GlobalVertexId>,
 }
 
 /// What was read of some vertices and edges, to be known from now on.
@@ -101,10 +117,12 @@ fn place(owner: Owner) -> Option<RecordOf> {
 }
 
 impl Facts {
-    /// Nothing, where changes keep the entries of `indexes`.
-    pub(super) fn keeping(indexes: Indexes) -> Self {
+    /// Nothing, where changes keep the entries of the indexes in `catalog`
+    /// and keep to its tables.
+    pub(super) fn keeping(catalog: &Catalog) -> Self {
         Self {
-            indexes,
+            indexes: catalog.indexes().clone(),
+            tables: catalog.tables().clone(),
             ..Self::default()
         }
     }
@@ -114,12 +132,105 @@ impl Facts {
         self.mark
     }
 
-    /// Whether changes keep the entries of indexes of `owner`, so that all of
-    /// it is to be known where some of it is written.
+    /// What something keeps that was `before` and is to be `after`, once its
+    /// values are of the types that its tables declare; `None` when they are.
+    pub(super) fn typed(
+        &self,
+        before: Option<Seen<'_>>,
+        after: Seen<'_>,
+    ) -> Result<Option<Record>, Breach> {
+        rules::typed(&self.tables, before, after)
+    }
+
+    /// What `now`, if it is to keep `whole`, keeps once it is as the table of
+    /// `rows` says, which it was there before.
+    pub(super) fn adapted(
+        &self,
+        rows: Rows,
+        (now, whole): (Seen<'_>, Record),
+    ) -> Result<Record, Breach> {
+        rules::adapted(&self.tables, rows, (now, whole))
+    }
+
+    /// Whether something is declared of the edges of `label`.
+    pub(super) fn is_declared(&self, label: EdgeLabel) -> bool {
+        self.tables.are_of_edges(label)
+    }
+
+    /// Nothing, unless an edge of `label` may not go between vertices that
+    /// carry `from` and `to`.
+    pub(super) fn joins(
+        &self,
+        label: EdgeLabel,
+        (from, to): (&[NodeLabel], &[NodeLabel]),
+    ) -> Result<(), Breach> {
+        rules::joins(&self.tables, label, (from, to))
+    }
+
+    /// What becomes of an edge of `label` when an end of it leaves.
+    pub(super) fn orphans(&self, label: EdgeLabel) -> Orphan {
+        self.tables.orphans(label)
+    }
+
+    /// The vertices that lost a label that edges may be there for, since
+    /// [`Self::kept`] was last asked.
+    pub(super) fn adrift(&self) -> BTreeSet<GlobalVertexId> {
+        let stripped = self.touched.stripped.iter().copied();
+        stripped
+            .filter(|vertex| self.is_there(*vertex).is_ok())
+            .collect()
+    }
+
+    /// The new edges among what was written since this was last asked, whose
+    /// ends are still to be looked at: a [`Breach`] when any of it does not
+    /// keep to its tables.
+    pub(super) fn kept(&mut self) -> Result<BTreeSet<Edge>, Breach> {
+        let mut added = BTreeSet::new();
+        for owner in std::mem::take(&mut self.touched).owners {
+            let Some((before, after)) = self.shift(owner) else {
+                continue;
+            };
+            rules::check(&self.tables, before, after)?;
+            if let (Owner::Edge(edge), None) = (owner, before) {
+                let _new = added.insert(edge);
+            }
+        }
+        Ok(added)
+    }
+
+    fn touch(&mut self, owner: Owner) {
+        if !self.tables.is_empty() {
+            let _new = self.touched.owners.insert(owner);
+        }
+    }
+
+    /// What `owner` was before any change, if it was there, and what it is,
+    /// if all of that is known and it is not gone.
+    pub(super) fn shift(&self, owner: Owner) -> Option<(Option<Seen<'_>>, Seen<'_>)> {
+        let record = self.record(owner)?;
+        let now = match owner {
+            Owner::Node(vertex) => {
+                self.is_there(vertex).ok()?;
+                Seen::Node(self.labels(vertex)?, record)
+            }
+            Owner::Edge(edge) => {
+                self.is_linked(edge).ok()?;
+                Seen::Edge(edge.label(), record)
+            }
+        };
+        Some((self.changed.before(owner, now), now))
+    }
+
+    /// Whether changes keep the entries of indexes of `owner` or keep to a
+    /// table it may be in, so that all of it is to be known where some of it
+    /// is written.
     pub(super) fn is_indexed(&self, owner: Owner) -> bool {
         match owner {
-            Owner::Node(_) => self.indexes.are_of_nodes(),
-            Owner::Edge(edge) => self.indexes.are_of_edges(edge.label()),
+            Owner::Node(_) => self.indexes.are_of_nodes() || self.tables.are_of_nodes(),
+            Owner::Edge(edge) => {
+                let label = edge.label();
+                self.indexes.are_of_edges(label) || self.tables.are_of_edges(label)
+            }
         }
     }
 
@@ -133,6 +244,7 @@ impl Facts {
     ) -> Option<GlobalVertexId> {
         let near = held.filter(|vertex| !is_new(*vertex)).collect();
         let vertex = self.changed.add_vertex(near)?;
+        self.touch(Owner::Node(vertex));
         let _before = (
             self.labels.insert(vertex, labels),
             self.records.insert(Owner::Node(vertex), record),
@@ -144,12 +256,19 @@ impl Facts {
     pub(super) fn add_edge(&mut self, ends: Ends, record: Record) -> Edge {
         let edge = self.changed.add_edge(ends);
         let _none = self.records.insert(Owner::Edge(edge), record);
+        self.touch(Owner::Edge(edge));
         edge
     }
 
     /// `vertex`, whose labels are known, carries `labels` instead.
     pub(super) fn relabel(&mut self, vertex: GlobalVertexId, labels: Vec<NodeLabel>) {
+        self.touch(Owner::Node(vertex));
+        let now: BTreeSet<_> = labels.iter().copied().collect();
         if let Some(before) = self.labels.insert(vertex, labels) {
+            let mut lost = before.iter().filter(|label| !now.contains(label));
+            if lost.any(|label| self.tables.anchored(&[*label]).next().is_some()) {
+                let _new = self.touched.stripped.insert(vertex);
+            }
             self.changed.relabeled(vertex, before);
         }
     }
@@ -158,6 +277,7 @@ impl Facts {
     pub(super) fn rewrite(&mut self, owner: Owner, record: Record) {
         let before = self.record(owner).cloned();
         let _before = self.records.insert(owner, record);
+        self.touch(owner);
         if let Some(before) = before {
             self.changed.rewritten(owner, before);
         }
@@ -660,7 +780,10 @@ mod tests {
         let of = (known.into(), PropertyId::new(1));
         let name = Name::new("i").unwrap();
         let (indexes, _) = Indexes::default().with(&name, of, Sharing::Many).unwrap();
-        let mut facts = Facts::keeping(indexes);
+        let mut facts = Facts {
+            indexes,
+            ..Facts::default()
+        };
         facts.rewrite(Owner::Edge(edge(known, 1)), Record::default());
         let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
         let unknown = Want::Record(Owner::Edge(edge(known, 2)));

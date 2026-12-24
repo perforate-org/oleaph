@@ -10,6 +10,7 @@ mod names;
 use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
+use leaph_gql::ast;
 use leaph_gql::ast::SetOp;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::PhysicalPlan;
@@ -19,6 +20,7 @@ use leaph_gql_planner::plan::{
 };
 
 use self::expr::Terms;
+pub(crate) use self::expr::preset;
 use self::names::Scope;
 use crate::catalog::name::Name;
 use crate::catalog::{Catalog, Named};
@@ -360,7 +362,7 @@ impl Lower<'_> {
     /// in when the scope closes.
     fn group(
         &mut self,
-        keys: &[leaph_gql::ast::Expr],
+        keys: &[ast::Expr],
         aggregates: &[AggregateSpec],
         scope: &mut Scope,
         steps: &mut Vec<Step>,
@@ -543,7 +545,7 @@ impl Lower<'_> {
     /// Adds a filter for `conditions`, if there are any.
     fn filter(
         &mut self,
-        conditions: &[leaph_gql::ast::Expr],
+        conditions: &[ast::Expr],
         scope: &mut Scope,
         steps: &mut Vec<Step>,
     ) -> Result<(), Refused> {
@@ -632,11 +634,11 @@ impl Lower<'_> {
     /// The rows after `skip`, as many as `most`.
     fn slice(
         &mut self,
-        skip: Option<&leaph_gql::ast::Expr>,
-        most: Option<&leaph_gql::ast::Expr>,
+        skip: Option<&ast::Expr>,
+        most: Option<&ast::Expr>,
         scope: &mut Scope,
     ) -> Result<Step, Refused> {
-        let mut number = |given: Option<&leaph_gql::ast::Expr>| {
+        let mut number = |given: Option<&ast::Expr>| {
             given.map(|given| self.terms.expr(given, scope)).transpose()
         };
         Ok(Step::Slice {

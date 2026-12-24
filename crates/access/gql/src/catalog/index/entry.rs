@@ -250,6 +250,16 @@ pub enum Seen<'v> {
     Edge(EdgeLabel, &'v Record),
 }
 
+impl<'v> Seen<'v> {
+    /// It, if it keeps `record`.
+    pub(crate) const fn keeping(self, record: &'v Record) -> Self {
+        match self {
+            Self::Node(labels, _) => Self::Node(labels, record),
+            Self::Edge(label, _) => Self::Edge(label, record),
+        }
+    }
+}
+
 /// An edge that has properties: its ends, with the label of such edges, and
 /// the number that it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -439,8 +449,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        End, IndexId, Layout, Numbered, Place, Seen, Sharing, Shelf, Sought, Stretch, Unordered,
-        Upkeep,
+        End, IndexId, LONGEST, Layout, Numbered, Place, Seen, Sharing, Shelf, Sought, Stretch,
+        Unordered, Upkeep, as_told, is_cut,
     };
     use crate::catalog::index::{Carriers, Indexes, Phase};
     use crate::catalog::name::Name;
@@ -490,6 +500,14 @@ mod tests {
 
     fn sharing() -> impl Strategy<Value = Sharing> {
         prop_oneof![Just(Sharing::Many), Just(Sharing::One)]
+    }
+
+    #[test]
+    fn a_value_is_told_whole_unless_it_is_too_long() {
+        let told = |length| as_told(&Value::Text("a".repeat(length))).unwrap();
+        assert!(!is_cut(&told(9)));
+        assert!(is_cut(&told(LONGEST)));
+        assert_eq!(told(LONGEST), told(LONGEST + 1));
     }
 
     proptest! {

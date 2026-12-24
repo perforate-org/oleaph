@@ -9,9 +9,11 @@ use std::sync::Arc;
 use futures_util::future::try_join_all;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Way;
+use oleaph_data::PropertyId;
 use oleaph_gql::{
     Carriers, Catalog, Changes, Graph as _, IndexChange, IndexId, Labeled, Name, Named, Numbered,
-    Otherwise, Page, Paged, Phase, Sharing, Stretch, Unindexed, fill, fill_edges, numbered_edges,
+    Otherwise, Page, Paged, Part, Phase, Rows, Sharing, Stretch, Unindexed, adapt, fill,
+    fill_edges, numbered_edges,
 };
 use oleaph_graph::{GlobalVertexId, Roster, Vgp};
 use oleaph_shard::NamespaceId;
@@ -22,13 +24,13 @@ use crate::catalogs::{Catalogs, Error};
 use crate::unanswered::{Broken, Unanswered};
 
 /// How many partitions or vertices one transaction marks or adds.
-const EACH: usize = 512;
+pub(crate) const EACH: usize = 512;
 
 /// How many entries of a stretch are looked for at once, to be removed.
 const AT_A_TIME: u32 = 1024;
 
 /// How many transactions are under way at once.
-const AT_ONCE: usize = 8;
+pub(crate) const AT_ONCE: usize = 8;
 
 /// The indexes of a namespace, as they are made and dropped.
 #[derive(Debug)]
@@ -45,13 +47,15 @@ type Listed = (Roster, Vec<GlobalVertexId>);
 
 /// What one transaction does for an index.
 #[derive(Debug, Clone, Copy)]
-enum Work<'w> {
+pub(crate) enum Work<'w> {
     /// Marks these partitions.
     Mark(&'w [Vgp]),
     /// Adds these vertices to the index, which is being built.
     Fill(IndexId, &'w [GlobalVertexId]),
     /// Adds these edges to it.
     Enter(IndexId, &'w [Numbered]),
+    /// Has these keep to the table of the rows beside them.
+    Adapt(Rows, Part<'w>),
 }
 
 impl<'w> Work<'w> {
@@ -119,10 +123,39 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
             return Err(Unindexed::Unknown(name.clone()).into());
         };
         let by = (carriers, property);
+        self.begin(name, by, sharing).await
+    }
+
+    /// Has only one of what carries a label have each value under a property,
+    /// `by` both, which an index `name` sees to.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::make`].
+    pub(crate) async fn keep(
+        &self,
+        name: &Name,
+        by: (Carriers, PropertyId),
+    ) -> Result<(), Unanswered> {
+        let catalog = Catalogs::new(self.shards).read(self.namespace).await?;
+        if catalog.is_unique(by) {
+            return Ok(());
+        }
+        self.begin(name, by, Sharing::One).await
+    }
+
+    /// As [`Self::make`], by the numbers `by`.
+    async fn begin(
+        &self,
+        name: &Name,
+        by: (Carriers, PropertyId),
+        sharing: Sharing,
+    ) -> Result<(), Unanswered> {
         let begin = |catalog: &Catalog| Ok(catalog.index(name, by, sharing)?.0);
+        let catalogs = Catalogs::new(self.shards);
         let catalog = catalogs.index(self.namespace, begin).await?;
         let id = called(&catalog, name, sharing)?;
-        match self.build(id, carriers, catalog).await {
+        match self.build(id, by.0, catalog).await {
             Err(Unanswered::Broken(Broken::Fault(fault))) => {
                 self.end(id).await?;
                 Err(Broken::Fault(fault).into())
@@ -135,10 +168,14 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Unanswered`]: with [`Unindexed::Unknown`] when there is none.
+    /// [`Unanswered`]: with [`Unindexed::Unknown`] when there is none, and
+    /// with [`Undeclared::Kept`](oleaph_gql::Undeclared::Kept) when a table
+    /// needs it.
     async fn drop(&self, name: &Name, sharing: Sharing) -> Result<(), Unanswered> {
         let catalog = Catalogs::new(self.shards).read(self.namespace).await?;
-        self.end(called(&catalog, name, sharing)?).await
+        let id = called(&catalog, name, sharing)?;
+        catalog.is_free(id)?;
+        self.end(id).await
     }
 
     /// Adds each of `carriers` to index `id`, which `catalog` is the first to
@@ -176,7 +213,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     }
 
     /// Has index `id` go, and its entries, whatever became of it so far.
-    async fn end(&self, id: IndexId) -> Result<(), Unanswered> {
+    pub(crate) async fn end(&self, id: IndexId) -> Result<(), Unanswered> {
         let mut stretches = Vec::new();
         for phase in [Phase::Leaving, Phase::Gone] {
             let catalog = match self.advance(id, phase).await {
@@ -209,7 +246,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
 
     /// Marks every partition, so that nobody changes a vertex any more who
     /// does not know of `catalog`.
-    async fn mark(&self, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
+    pub(crate) async fn mark(&self, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
         let slots = Slot::FIRST.get()..=Slot::LAST.get();
         let partitions: Vec<_> = slots.map(Vgp::new).collect();
         let work = partitions.chunks(EACH).map(Work::Mark);
@@ -279,7 +316,10 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     }
 
     /// The next vertices that `left` list, and what lists the others.
-    async fn page(&self, left: &[Roster]) -> Result<(Vec<Listed>, Vec<Roster>), Unanswered> {
+    pub(crate) async fn page(
+        &self,
+        left: &[Roster],
+    ) -> Result<(Vec<Listed>, Vec<Roster>), Unanswered> {
         let mut tries = Tries::default();
         loop {
             let graph = Snapshot::now(self.shards, self.namespace);
@@ -309,7 +349,11 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     }
 
     /// Does each of `work`, by `catalog` or a newer one.
-    async fn carry_out(&self, work: &[Work<'_>], catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
+    pub(crate) async fn carry_out(
+        &self,
+        work: &[Work<'_>],
+        catalog: &Arc<Catalog>,
+    ) -> Result<(), Unanswered> {
         for some in work.chunks(AT_ONCE) {
             let done = some.iter().map(|one| self.transact(*one, catalog));
             let _done: Vec<()> = try_join_all(done).await?;
@@ -353,6 +397,7 @@ async fn changes<S: Shards>(
         Work::Enter(id, edges) if catalog.is_building(id)? => {
             Ok(fill_edges(basis, (catalog, id), edges).await?)
         }
+        Work::Adapt(rows, part) => Ok(adapt(basis, (catalog, rows), part).await?),
         // Someone else built it as well.
         Work::Fill(..) | Work::Enter(..) => Ok(Changes::default()),
     }

@@ -52,6 +52,12 @@ impl Text {
         }
     }
 
+    /// Whether it is SQL.
+    #[must_use]
+    pub fn is_sql(&self) -> bool {
+        self.language == Language::Sql
+    }
+
     /// It without its language.
     #[must_use]
     pub fn as_str(&self) -> &str {
