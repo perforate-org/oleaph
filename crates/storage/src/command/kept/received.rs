@@ -115,6 +115,11 @@ impl Received {
         Self(moved)
     }
 
+    /// Remembers what `other`, of another shard, does too.
+    pub(crate) fn join(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
     /// Appends `count u32 | (id [20] | until u64 | home | at u64 |
     /// reply)*` in id order, each home length prefixed and each reply as
     /// [`Interpreted`] encodes it.
@@ -215,6 +220,9 @@ mod tests {
         let mut low = received.clone();
         // A message whose call begins at the split goes with the keys from it.
         let mut high = low.split_off(b"z");
+        let mut joined = low.clone();
+        joined.join(high.clone());
+        assert_eq!(joined, received, "and come back");
         let replied = Some((Version::new(3), Interpreted::Replied(b"ok".to_vec())));
         assert_eq!(low.admit(delivery(1), Deadline::new(0)), Ok(replied));
         assert_eq!(low.admit(delivery(2), Deadline::new(0)), Ok(None));

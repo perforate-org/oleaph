@@ -186,7 +186,7 @@ impl Ends {
     fn encode(self, out: &mut Vec<u8>) {
         let (tag, millis) = match self {
             Self::Never => (ENDS_NEVER, None),
-            Self::At(deadline) => (ENDS_AT, Some(deadline.millis())),
+            Self::At(deadline) => (ENDS_AT, Some(deadline.micros())),
             Self::After(millis) => (ENDS_AFTER, Some(millis)),
         };
         out.push(tag);
@@ -199,7 +199,7 @@ impl Ends {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             ENDS_NEVER => Ok(Self::Never),
-            ENDS_AT => Ok(Self::At(Deadline::new(reader.read()?))),
+            ENDS_AT => Ok(Self::At(Deadline::from_micros(reader.read()?))),
             ENDS_AFTER => Ok(Self::After(reader.read()?)),
             other => Err(DecodeError::Tag(other)),
         }
@@ -266,7 +266,7 @@ impl Renew {
         let length = |lifetime: Lifetime| {
             lifetime
                 .deadline()
-                .map_or(u128::MAX, |at| u128::from(at.millis()))
+                .map_or(u128::MAX, |at| u128::from(at.micros()))
         };
         match self {
             Self::Always => true,

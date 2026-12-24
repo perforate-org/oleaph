@@ -8,13 +8,14 @@
 //! leaves parts that nothing reads. Marking deletes those, once they are older than [`GRACE`],
 //! before it marks what the parts left name.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use oleaph_client::ChunkName;
 
 use crate::catalog::{Catalog, Refused, Store, keys_of, uploads_of};
 use crate::entry::{Body, Entry, Moment};
+use crate::multipart::begun;
 use crate::name::BucketName;
 use crate::upload::UploadId;
 
@@ -25,20 +26,21 @@ pub const GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 /// The most keys a scan of the catalog returns at once.
 const PAGE: usize = 1000;
 
-/// The chunks a catalog names.
+/// The chunks a catalog names, each with a key whose shard keeps it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Marks(BTreeSet<ChunkName>);
+pub struct Marks(BTreeMap<ChunkName, Vec<u8>>);
 
 impl Marks {
     /// Whether the catalog names the chunk `name`.
     #[must_use]
     pub fn names(&self, name: ChunkName) -> bool {
-        self.0.contains(&name)
+        self.0.contains_key(&name)
     }
 
-    /// The chunks the catalog names, in order.
-    pub fn iter(&self) -> impl Iterator<Item = ChunkName> {
-        self.0.iter().copied()
+    /// The chunks the catalog names, in order, each with a key whose shard
+    /// keeps it: that of an object it is of.
+    pub fn iter(&self) -> impl Iterator<Item = (ChunkName, &[u8])> {
+        self.0.iter().map(|(name, at)| (*name, at.as_slice()))
     }
 
     /// How many chunks the catalog names.
@@ -53,16 +55,16 @@ impl Marks {
         self.0.is_empty()
     }
 
-    /// Marks the chunks `body` lies in.
-    fn mark(&mut self, body: &Body) {
+    /// Marks the chunks `body`, of the object at `at`, lies in.
+    fn mark(&mut self, at: &[u8], body: &Body) {
         if let Body::Chunks(names) = body {
-            self.0.extend(names.iter().copied());
+            self.0.extend(names.iter().map(|name| (*name, at.to_vec())));
         }
     }
 }
 
-impl FromIterator<ChunkName> for Marks {
-    fn from_iter<I: IntoIterator<Item = ChunkName>>(iter: I) -> Self {
+impl FromIterator<(ChunkName, Vec<u8>)> for Marks {
+    fn from_iter<I: IntoIterator<Item = (ChunkName, Vec<u8>)>>(iter: I) -> Self {
         Self(iter.into_iter().collect())
     }
 }
@@ -112,9 +114,12 @@ impl<'c, S: Store> Marking<'c, S> {
         let uploads = self.uploads(bucket).await?;
         let made = self.objects(bucket, marks).await?;
         for (key, part) in uploads.parts {
-            let read = uploads.going.contains(&part.upload) || made.contains(&part.upload);
-            if read || part.entry.created() >= before {
-                marks.mark(part.entry.body());
+            let of = made
+                .get(&part.upload)
+                .or_else(|| uploads.going.get(&part.upload));
+            if of.is_some() || part.entry.created() >= before {
+                // One nothing reads any more is looked for by its own key.
+                marks.mark(of.unwrap_or(&key), part.entry.body());
             } else {
                 self.catalog.store().delete(key).await?;
             }
@@ -131,9 +136,9 @@ impl<'c, S: Store> Marking<'c, S> {
             let rest = std::str::from_utf8(rest).map_err(|_| Refused::Corrupt)?;
             match rest.split_once('/') {
                 None => {
-                    let _new = uploaded
-                        .going
-                        .insert(rest.parse().map_err(|_| Refused::Corrupt)?);
+                    let id = rest.parse().map_err(|_| Refused::Corrupt)?;
+                    let (of, _) = begun(value).map_err(|_| Refused::Corrupt)?;
+                    let _new = uploaded.going.insert(id, keys_of(bucket, of.as_str()));
                 }
                 Some((id, _)) => {
                     let upload = id.parse().map_err(|_| Refused::Corrupt)?;
@@ -149,19 +154,19 @@ impl<'c, S: Store> Marking<'c, S> {
     }
 
     /// Marks the chunks the objects of `bucket` lie in: the uploads whose
-    /// parts make some up.
+    /// parts make some up, each with the key of such an object.
     async fn objects(
         &self,
         bucket: &BucketName,
         marks: &mut Marks,
-    ) -> Result<BTreeSet<UploadId>, Refused> {
-        let mut made = BTreeSet::new();
-        self.scan(&keys_of(bucket, ""), |_, value| {
+    ) -> Result<BTreeMap<UploadId, Vec<u8>>, Refused> {
+        let mut made = BTreeMap::new();
+        self.scan(&keys_of(bucket, ""), |key, value| {
             let entry = Entry::decode(value).map_err(|_| Refused::Corrupt)?;
             if let Body::Parts(parts) = entry.body() {
-                let _new = made.insert(parts.upload());
+                let _new = made.insert(parts.upload(), key.to_vec());
             }
-            marks.mark(entry.body());
+            marks.mark(key, entry.body());
             Ok(())
         })
         .await?;
@@ -194,8 +199,9 @@ impl<'c, S: Store> Marking<'c, S> {
 /// The uploads of a bucket.
 #[derive(Debug, Default)]
 struct Uploaded {
-    /// Those going on: begun, neither completed nor aborted.
-    going: BTreeSet<UploadId>,
+    /// Those going on, begun, neither completed nor aborted: each with the
+    /// key of the object it is to make.
+    going: BTreeMap<UploadId, Vec<u8>>,
     /// Every part, at its key.
     parts: Vec<(Vec<u8>, Part)>,
 }

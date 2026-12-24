@@ -1,6 +1,8 @@
 //! Calls of an app that reach the graph of two shards: run apart from them,
 //! and prepared by each from what the call read.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use lara_graph::{Direction, NodeLabel};
 use oleaph_graph::{
     Answer, AnyProperty, Applied as GraphApplied, Change, EdgeIntents, Ends, Finding, Found,
@@ -575,4 +577,26 @@ fn a_message_taken_across_shards_is_answered_by_the_first_key_s() {
     assert!(told, "{taken:?}");
     let other = sent(&mut two, 1);
     assert!(matches!(other, Applied::Misrouted(_)), "{other:?}");
+}
+
+/// What a shard's apps did there goes with its keys to the shard it joins.
+#[test]
+fn a_message_taken_is_answered_by_the_shard_joined() {
+    let two = Two::split_at("m", "read:users/");
+    let ran = AtomicU32::new(0);
+    let call = calling(move |_| {
+        let before = ran.fetch_add(1, Ordering::Relaxed);
+        Ok(Interpreted::Replied(before.to_be_bytes().to_vec()))
+    });
+    let call = call.delivering(Delivery::new(MessageId::new([1; 20]), EXPIRES));
+    let first = Interpreted::Replied(0_u32.to_be_bytes().to_vec());
+    let [mut low, mut high] = two.sides;
+    let taken = low.call(call.clone());
+    let told =
+        |outcome: &Outcome| matches!(outcome, Outcome::Called { reply, .. } if *reply == first);
+    assert!(told(&taken), "{taken:?}");
+    high.state.join(&low.state).unwrap();
+    high.applied = high.state.kv().version().get();
+    let again = high.call(call);
+    assert!(told(&again), "{again:?}");
 }

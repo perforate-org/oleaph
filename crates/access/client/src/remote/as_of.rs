@@ -4,36 +4,27 @@
 //!
 //! ```text
 //! as-of     = u64(moment) count u32 look*
-//! look      = 1 graph-read | 2 roster | 3 bytes(key)
+//! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
 //! found     = count u32 sight*
-//! sight     = 1 finding | 2 page | 3 value
+//! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
 
-use std::borrow::Cow;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::Replicated;
 use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, roster};
-use oleaph_shard::Reading;
-use oleaph_storage::group::{holds_partition, holds_partitions};
-use oleaph_storage::{Command, Deadline, Keys, Spans, Unsettled};
+use oleaph_storage::{Deadline, Unsettled};
 
-use super::{
-    AS_OF, MOST_LATEST, Reply, THEN, UNSETTLED, failed, put_bytes, put_count, put_value, read_value,
-};
+use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
 
 const VERTEX: u8 = 1;
 const VERTICES: u8 = 2;
 const VALUE: u8 = 3;
+const ROWS: u8 = 4;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
-
-/// The most times a leader moves its shard's clock on for one call: more
-/// than it can within a moment, a millisecond, where each reaches a disk.
-const MOST_TICKS: usize = 32;
 
 /// One read as of a moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +36,10 @@ pub enum Look {
     Vertices(Roster),
     /// Of what a key holds: a [`Sight::Value`].
     Value(Vec<u8>),
+    /// Of how far the shard takes some rows of a query: a [`Sight::Rows`].
+    /// The bytes are of a [`Fragment`](oleaph_gql::Fragment) whose rows all
+    /// want partitions that the shard holds.
+    Rows(Vec<u8>),
 }
 
 /// What a [`Look`] finds.
@@ -57,35 +52,12 @@ pub enum Sight {
     Vertices(Vec<GlobalVertexId>),
     /// The value, if the key held one.
     Value(Option<Vec<u8>>),
+    /// Where the rows came to: the bytes of a
+    /// [`Carried`](oleaph_gql::Carried).
+    Rows(Vec<u8>),
 }
 
 impl Look {
-    /// Whether a shard of `held` holds all it reads.
-    fn is_held(&self, held: &Spans) -> bool {
-        match self {
-            Self::Vertex(read) => holds_partition(held, read.vgp()),
-            Self::Vertices(roster) => holds_partitions(held, &roster.partitions()),
-            Self::Value(key) => held.contains(key),
-        }
-    }
-
-    /// What it finds in `state` as of `moment`, or why `state` cannot
-    /// tell; the outer error is the medium's.
-    fn see<M: Keys>(
-        &self,
-        state: Reading<'_, M>,
-        moment: Deadline,
-    ) -> Result<Result<Sight, Unsettled>, M::Error> {
-        Ok(match self {
-            Self::Vertex(read) => state.graph_as_of(moment, read).map(Sight::Vertex),
-            Self::Vertices(roster) => state.vertices_as_of(moment, roster).map(Sight::Vertices),
-            Self::Value(key) => match state.kv().as_of(moment) {
-                Ok(view) => Ok(Sight::Value(view.get(key)?.map(Cow::into_owned))),
-                Err(unsettled) => Err(unsettled),
-            },
-        })
-    }
-
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Vertex(read) => {
@@ -100,6 +72,10 @@ impl Look {
                 out.push(VALUE);
                 put_bytes(out, key)?;
             }
+            Self::Rows(fragment) => {
+                out.push(ROWS);
+                put_bytes(out, fragment)?;
+            }
         }
         Ok(())
     }
@@ -109,6 +85,7 @@ impl Look {
             VERTEX => Ok(Self::Vertex(GraphRead::decode(reader)?)),
             VERTICES => Ok(Self::Vertices(Roster::decode(reader)?)),
             VALUE => Ok(Self::Value(reader.bytes()?.to_vec())),
+            ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -129,6 +106,10 @@ impl Sight {
                 out.push(VALUE);
                 put_value(out, value.as_deref())
             }
+            Self::Rows(carried) => {
+                out.push(ROWS);
+                put_bytes(out, carried)
+            }
         }
     }
 
@@ -137,6 +118,7 @@ impl Sight {
             VERTEX => Ok(Self::Vertex(oleaph_graph::found::decode(reader)?)),
             VERTICES => Ok(Self::Vertices(roster::decode_page(reader)?)),
             VALUE => Ok(Self::Value(read_value(reader)?)),
+            ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -159,14 +141,14 @@ impl AsOf {
     /// Appends the reads, tagged.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(AS_OF);
-        out.extend_from_slice(&self.moment.millis().to_le_bytes());
+        out.extend_from_slice(&self.moment.micros().to_le_bytes());
         put_count(out, self.looks.len())?;
         self.looks.iter().try_for_each(|look| look.encode(out))
     }
 
     /// Reads what [`AsOf::encode`] wrote past its tag.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let moment = Deadline::new(reader.read()?);
+        let moment = Deadline::from_micros(reader.read()?);
         let count = reader.read::<u32>()?;
         if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
             return Err(DecodeError::Invalid);
@@ -177,60 +159,14 @@ impl AsOf {
         Ok(Self { moment, looks })
     }
 
-    /// The answer of `replica`, which leads its shard: when only the
-    /// shard's clock is short of the moment, it moves it on with a
-    /// [`Command::Tick`] and reads again, so an idle shard is read in one
-    /// call. A moment that is the clock's own closes once the next one
-    /// begins, sooner than the caller would ask again: it ticks until then.
-    pub(super) async fn lead(&self, replica: &impl Replicated) -> Reply {
-        let mut reply = self.answer(replica).await;
-        if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
-            return reply;
-        }
-        for _ in 0..MOST_TICKS {
-            if let Err(error) = replica.propose(Command::Tick).await {
-                return failed(error);
-            }
-            reply = self.answer(replica).await;
-            if !self.is_next(&reply) {
-                break;
-            }
-        }
-        reply
+    /// The moment the shard is read as of.
+    pub(crate) const fn moment(&self) -> Deadline {
+        self.moment
     }
 
-    /// Whether `reply` says that the moment is the next to close.
-    fn is_next(&self, reply: &Reply) -> bool {
-        matches!(reply, Reply::Unsettled(Unsettled::Open { closed }) if closed.next() == self.moment)
-    }
-
-    /// The answer of `replica` as its state stands.
-    pub(crate) async fn answer<R: Replicated>(&self, replica: &R) -> Reply {
-        let found = replica
-            .read(|state| {
-                let shard = state.shard();
-                if !self.looks.iter().all(|look| look.is_held(shard.keys())) {
-                    return Ok(Reply::Misrouted(shard.clone()));
-                }
-                let looks = self.looks.iter();
-                let seen = looks
-                    .map(|look| look.see(state, self.moment))
-                    .collect::<Result<Result<_, _>, <R::Medium as Keys>::Error>>()?;
-                Ok(match seen {
-                    Ok(seen) => Reply::AsOf(seen),
-                    Err(Unsettled::Open { closed }) => state
-                        .kv()
-                        .held_before(self.moment)
-                        .map_or(Reply::Unsettled(Unsettled::Open { closed }), Reply::Refused),
-                    Err(unsettled) => Reply::Unsettled(unsettled),
-                })
-            })
-            .await;
-        found
-            .and_then(|found: Result<_, <R::Medium as Keys>::Error>| {
-                found.map_err(|error| oleaph_consensus::Error::Failed(Box::new(error)))
-            })
-            .unwrap_or_else(failed)
+    /// The reads, in their order.
+    pub(crate) fn looks(&self) -> &[Look] {
+        &self.looks
     }
 }
 
@@ -256,7 +192,7 @@ pub(super) fn put_unsettled(out: &mut Vec<u8>, unsettled: Unsettled) {
     match unsettled {
         Unsettled::Open { closed } => {
             out.push(OPEN);
-            out.extend_from_slice(&closed.millis().to_le_bytes());
+            out.extend_from_slice(&closed.micros().to_le_bytes());
         }
         Unsettled::Forgotten | _ => out.push(FORGOTTEN),
     }
@@ -266,7 +202,7 @@ pub(super) fn put_unsettled(out: &mut Vec<u8>, unsettled: Unsettled) {
 pub(super) fn read_unsettled(reader: &mut Reader<'_>) -> Result<Unsettled, DecodeError> {
     match reader.read::<u8>()? {
         OPEN => Ok(Unsettled::Open {
-            closed: Deadline::new(reader.read()?),
+            closed: Deadline::from_micros(reader.read()?),
         }),
         FORGOTTEN => Ok(Unsettled::Forgotten),
         other => Err(DecodeError::Tag(other)),

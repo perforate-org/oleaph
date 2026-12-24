@@ -22,6 +22,7 @@ use oleaph_storage::{
     End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Span,
 };
 
+pub use self::reunion::{Unwhole, reunite};
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
@@ -39,11 +40,13 @@ use super::terms::{AmendmentCertificate, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Endorsement, Passing, Vouchers};
 use crate::order::Order;
+use crate::order::callers::{Callers, Unknown};
 use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod reunion;
 mod slack;
 
 /// What became of one command of a decided block.
@@ -158,6 +161,8 @@ pub struct Ledger {
     /// What it keeps for the apps the shard has installed, beside their
     /// keys.
     apps: Apps,
+    /// The chains of keys its writers sent lately.
+    callers: Callers,
     /// The tree over the keys and receipts, which names the state after
     /// every block.
     tree: StateTree,
@@ -184,6 +189,22 @@ pub struct Ledger {
     /// from the next height on: the state holds what the root says, so
     /// the root cannot say the state.
     keeping: Option<Milestone>,
+    brink: Brink,
+}
+
+/// The ledger as it was before the first change that is of after a moment.
+///
+/// The shard's clock moves within a height too: a transaction across shards
+/// may commit there at a moment past the height's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Brink {
+    /// Nobody asked for it.
+    #[default]
+    Unasked,
+    /// No change was of after this moment yet.
+    Ahead(Deadline),
+    /// One was: this is the ledger before it.
+    Passed(Box<Ledger>),
 }
 
 /// Where a ledger's state comes from, which says where its checkpoints
@@ -230,6 +251,7 @@ impl Ledger {
             receipts: Receipts::new(),
             imports: Imports::default(),
             apps: Apps::default(),
+            callers: Callers::default(),
             height: Height::ZERO,
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
@@ -243,6 +265,7 @@ impl Ledger {
             touched: Touched::default(),
             kept: Milestone::NONE,
             keeping: None,
+            brink: Brink::Unasked,
         }
     }
 
@@ -317,6 +340,11 @@ impl Ledger {
         }
     }
 
+    /// The chains of keys its writers sent lately.
+    pub(crate) const fn callers(&self) -> &Callers {
+        &self.callers
+    }
+
     /// What it checks callers' chains with.
     pub(crate) const fn trusted(&self) -> &Trust {
         &self.trust
@@ -389,7 +417,7 @@ impl Ledger {
     ///
     /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
-        let ((state, receipts, imports, apps, terms, _annals), kept, held) =
+        let ((state, receipts, imports, apps, terms, _annals, callers), kept, held) =
             stored.decode().map_err(undecodable)?;
         Ok(Self {
             tree: StateTree::planted(&state, (&receipts, &imports), apps.all_came_to())
@@ -398,6 +426,7 @@ impl Ledger {
             receipts,
             imports,
             apps,
+            callers,
             terms,
             height: held.height(),
             origin: self.origin.taken(),
@@ -590,6 +619,7 @@ impl Ledger {
             &mut self.apps,
             &self.terms,
             annals,
+            &self.callers,
         );
         let mut pieces = leading(own, start, self.kept)?;
         for chunk in checkpoint::cut(&self.state) {
@@ -695,7 +725,7 @@ impl Ledger {
         let mut keys = self.state.kv().medium().clone();
         let newest = Version::new(u64::MAX);
         let changed = keys.mend(haul.parts(), newest).map_err(Fault::from)?;
-        let ((shard, receipts, imports, apps, terms, _annals), kept) =
+        let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
             decode(haul.framed(), keys).map_err(undecodable)?;
         let mut touched = Touched::default();
         for key in changed {
@@ -718,6 +748,7 @@ impl Ledger {
         self.receipts = receipts;
         self.imports = imports;
         self.apps = apps;
+        self.callers = callers;
         self.terms = terms;
         self.height = height;
         self.origin = self.origin.taken();
@@ -769,6 +800,24 @@ impl Ledger {
         Ok(())
     }
 
+    /// The same ledger, which remembers how it was at the moment `to`
+    /// ([`Ledger::until`]).
+    pub(crate) fn watching(self, to: Time) -> Self {
+        Self {
+            brink: Brink::Ahead(moment(to)),
+            ..self
+        }
+    }
+
+    /// The ledger as it was before the first change of after the moment it
+    /// watches, unless it made none since.
+    pub(crate) fn until(&self) -> Option<&Self> {
+        match &self.brink {
+            Brink::Passed(before) => Some(before),
+            Brink::Unasked | Brink::Ahead(_) => None,
+        }
+    }
+
     /// The attested root of the state it holds: what its committee's
     /// members sign after each block.
     #[must_use]
@@ -784,14 +833,9 @@ impl Ledger {
         self.tree.outline(self.summary())
     }
 
-    /// What another shard starts from when it goes on from here, on terms of
-    /// its own. `None` when it holds only some keys of its namespace.
-    ///
-    /// # Errors
-    ///
-    /// When a key cannot be read or kept.
-    pub fn again(&self) -> Result<Option<Parted>, Fault> {
-        Parted::again(&self.state, &self.apps)
+    /// The height it reached, and what it holds for its shard and its apps.
+    pub(super) fn into_part(self) -> (Height, FieldedShard, Apps) {
+        (self.height, self.state, self.apps)
     }
 
     /// What it keeps for its apps.
@@ -849,6 +893,7 @@ impl Ledger {
             &self.apps,
             &self.terms,
             &annals,
+            &self.callers,
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
         let leaves = super::states::leaves(&self.state);
@@ -1058,7 +1103,11 @@ impl Ledger {
     fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Result<Settled, Fault> {
         // Grounds that do not decode ground nothing.
         let grounded = |grounds: &[u8]| Grounds::decode(grounds).unwrap_or_default();
-        let (signed, grounds) = match Order::decode(order) {
+        let whole = match self.callers.whole(order) {
+            Ok(whole) => whole,
+            Err(Unknown) => return Ok(Settled::Forged(Forgery::Unknown)),
+        };
+        let (signed, grounds) = match Order::decode(&whole) {
             Ok(Order::Command(signed)) => (signed, Grounds::default()),
             Ok(Order::Grounded(signed, grounds)) => (signed, grounded(&grounds)),
             Ok(Order::Import(signed, grounds)) => {
@@ -1106,10 +1155,14 @@ impl Ledger {
     /// as of a command each: its signature is checked once for them all,
     /// and a forgery forges them all.
     fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Result<Settled, Fault> {
+        let chain = batch.chain();
         let ingresses = match batch.verified(self.state.shard(), time, &self.trust) {
             Ok(ingresses) => ingresses,
             Err(forgery) => return Ok(Settled::Forged(forgery)),
         };
+        if let Some(first) = ingresses.first() {
+            self.heard(first.sender(), &chain);
+        }
         let settled = ingresses.into_iter().map(|ingress| {
             self.fresh(ingress)
                 .and_then(|ingress| self.written(ingress))
@@ -1123,11 +1176,21 @@ impl Ledger {
 
     /// The ingress `signed` carries, if it speaks for its sender, comes in
     /// time, for the first time; or what became of it.
-    fn admit(&self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
-        if let Err(forgery) = signed.verify(self.state.shard(), time, &self.trust) {
-            return Err(Box::new(Settled::Forged(forgery)));
-        }
+    fn admit(&mut self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
+        let sender = match signed.verify(self.state.shard(), time, &self.trust) {
+            Ok(ingress) => ingress.sender(),
+            Err(forgery) => return Err(Box::new(Settled::Forged(forgery))),
+        };
+        self.heard(sender, &signed.chain());
         self.fresh(signed.into_ingress())
+    }
+
+    /// Keeps `chain`, the keys that showed they speak for `sender`, for
+    /// members to abridge its next orders, if it is a writer.
+    fn heard(&mut self, sender: Principal, chain: &[u8]) {
+        if self.writers.admit(sender) == Admit::Writer {
+            self.callers.hear(chain, self.receipts.now());
+        }
     }
 
     /// `ingress`, if it comes in time, for the first time; or what became
@@ -1364,6 +1427,13 @@ impl Ledger {
         let Some(next) = self.state.kv().version().get().checked_add(1) else {
             return Ok(None);
         };
+        let now = moment(self.receipts.now());
+        if let Brink::Ahead(to) = self.brink
+            && self.state.now_after(now, &command) > to
+        {
+            self.brink = Brink::Unasked;
+            self.brink = Brink::Passed(Box::new(self.clone()));
+        }
         let Self {
             touched,
             apps,
@@ -1371,7 +1441,6 @@ impl Ledger {
             ..
         } = self;
         let mut burned = 0_u64;
-        let now = moment(self.receipts.now());
         let applied = self
             .state
             .apply_noting(Version::new(next), now, command, |change| match change {

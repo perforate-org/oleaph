@@ -1027,7 +1027,12 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--bft", charter];
     assert!(Console::start(&args, dir.path()).quit().is_empty(), "runs");
     assert!(dir.path().join("bft/40").is_dir(), "its journal");
-    assert!(Console::start(&args, dir.path()).quit().is_empty(), "again");
+    let mut again = Console::start(&args, dir.path());
+    let backup = other.path().join("backup");
+    let told = again.ask(&format!("backup {}", backup.display()), 1);
+    assert!(told.starts_with("ok: 0 shards in "), "{told}");
+    assert!(told.contains("1 BFT shards are not in it"), "{told}");
+    assert!(again.quit().is_empty(), "again");
 }
 
 #[test]

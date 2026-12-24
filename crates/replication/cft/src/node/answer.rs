@@ -342,6 +342,17 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_waits_for_the_answer_or_the_end() {
+        let (answer, ticket) = channel(&asleep());
+        let waiting = std::thread::spawn(move || ticket.wait());
+        answer.send(7_u8);
+        assert_eq!(waiting.join().unwrap(), Some(7));
+        let (unanswered, over) = channel::<u8>(&asleep());
+        drop(unanswered);
+        assert_eq!(over.wait(), None, "it never comes");
+    }
+
+    #[test]
     fn a_task_awake_sleeps_while_another_awaits() {
         let lookout = Lookout::new(Waiting::Awake(Duration::from_secs(60)));
         let (_first, other) = channel::<u8>(&lookout);

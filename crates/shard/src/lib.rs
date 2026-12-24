@@ -38,6 +38,7 @@
 
 mod ceiling;
 mod id;
+mod joined;
 mod manifest;
 mod map;
 mod reading;
@@ -49,6 +50,7 @@ mod weight;
 pub use ceiling::{BadCeiling, Ceiling};
 
 pub use id::{Epoch, NamespaceId, ShardId};
+pub use joined::{Unjoined, settle};
 pub use manifest::{Cutting, Manifest, Missing};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;

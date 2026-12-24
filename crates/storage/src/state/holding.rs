@@ -452,6 +452,15 @@ impl<M: Medium> KvStateOn<M> {
         Ok(outcome)
     }
 
+    /// Takes over what `giver`, all of whose keys the state just took, kept
+    /// for its apps, which no handover carries: the bodies of its calls, the
+    /// outcalls it awaited, the messages it took and the fuel its apps
+    /// burned. The outcalls get ids of the version the keys came at; the
+    /// messages they carry keep theirs.
+    pub fn inherit(&mut self, giver: &Self) {
+        self.procedures.join(giver.procedures.clone(), self.version);
+    }
+
     /// What each app spent on the shard, in name order, for the apps that
     /// spent anything: see [`Spent`].
     pub fn usage(&self) -> impl Iterator<Item = (&AppName, Spent)> {

@@ -834,8 +834,10 @@ fn a_committee_only_a_region_meta_tells_of_is_not_asked() {
         "by name"
     );
     assert!(client.unanchored(&name), "with no charter");
+    assert_eq!(client.usable(&name), None, "nor used");
     let default = NamespaceName::default_name();
     assert!(!client.unanchored(&default), "a crash fault tolerant one");
+    assert_eq!(client.usable(&default), Some(NamespaceId::DEFAULT));
     let refused = Reply::Failed(format!(
         "no charter vouches for {}'s committee",
         ledger().id()

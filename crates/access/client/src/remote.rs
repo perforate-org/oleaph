@@ -66,6 +66,8 @@ mod route;
 mod search;
 
 pub use self::answering::answer;
+#[cfg(feature = "bft")]
+pub(crate) use self::answering::as_of::answer as answer_as_of;
 use self::answering::query;
 pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;

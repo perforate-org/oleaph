@@ -16,12 +16,12 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::locks::Locks;
+use super::locks::{Locks, withdrawal};
 use super::{Cut, Footprint, Keys};
 use crate::across::{Deadline, TxnId};
 use crate::command::hand::{Hand, Passage, Piece};
 use crate::command::kept::Procedures;
-use crate::command::two_phase::{Decisions, Handing, Prepare, Way};
+use crate::command::two_phase::{Decide, Decisions, Handing, Prepare, Way};
 use crate::command::txn::WriteBatch;
 use crate::lifetime::Stored;
 use crate::lifetime::{Parcel, ParcelDigest};
@@ -425,6 +425,13 @@ impl<'a, M: Keys> Moving<'a, M> {
     #[must_use]
     pub fn arrival(&self) -> Option<&'a Passage> {
         self.transit.arrival.as_ref().map(|kept| &kept.passage)
+    }
+
+    /// What aborts each handover under way whose part is not prepared yet:
+    /// that of a span on its way in, and of one held still.
+    pub fn withdrawals(&self) -> impl Iterator<Item = Decide> {
+        let arrival = self.arrival().map(withdrawal);
+        arrival.into_iter().chain(self.locks.withdrawal())
     }
 
     /// `span` cut into tiles, one after another from its start to its end,

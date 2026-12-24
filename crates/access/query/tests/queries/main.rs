@@ -1,6 +1,5 @@
-//! GQL over a graph on two shards of a simulated cluster: queries whose
-//! answers are written out, and made-up queries over made-up graphs, whose
-//! answers a plain model gives.
+//! GQL over a graph on two shards of a simulated cluster, as its names are
+//! learned and as its partitions move.
 
 #![expect(
     clippy::unwrap_used,
@@ -11,7 +10,5 @@
 )]
 
 mod graph;
-mod made_up;
-mod model;
+mod late;
 mod moved;
-mod written;

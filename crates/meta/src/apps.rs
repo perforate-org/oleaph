@@ -1001,10 +1001,15 @@ mod tests {
             body: b"one".to_vec(),
         };
         record(&mut Applying(&mut kv), NamespaceId::new(2), &install);
-        let mut out = Vec::new();
+        let (mut out, mut none) = (Vec::new(), Vec::new());
         Apps::read(&kv, installs).unwrap().encode(&mut out).unwrap();
-        let listed = &out[4..out.len() - 20];
-        let twice = [&2_u32.to_le_bytes(), listed, listed, &[0; 20]].concat();
+        Apps::default().encode(&mut none).unwrap();
+        // The namespace, between how many there are and the empty rest.
+        let rest = &none[4..];
+        let listed = out[4..].strip_suffix(rest).unwrap();
+        let once = [&1_u32.to_le_bytes(), listed, rest].concat();
+        assert!(Apps::decode(&mut Reader::new(&once), installs).is_ok());
+        let twice = [&2_u32.to_le_bytes(), listed, listed, rest].concat();
         assert_eq!(
             Apps::decode(&mut Reader::new(&twice), installs),
             Err(DecodeError::Invalid)

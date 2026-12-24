@@ -60,7 +60,7 @@ impl Drain {
         if let Some(last) = self.said.get_mut(&block.author())
             && block.round() >= last.0
         {
-            *last = (block.round(), block.latest_applied());
+            *last = (block.round(), block.attested().latest());
         }
     }
 

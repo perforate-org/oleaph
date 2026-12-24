@@ -214,7 +214,7 @@ impl SignedRequest {
         if !self.head.is_timely(now, ahead) {
             return Err(Forged::Expiry);
         }
-        let nanos = now.millis().saturating_mul(1_000_000);
+        let nanos = now.micros().saturating_mul(1_000);
         let session = self.chain.session(nanos, trust).map_err(Forged::Broken)?;
         let message = self.head.message(body).map_err(|_| Forged::Signature)?;
         if !session.verify(&message, &self.signature) {
