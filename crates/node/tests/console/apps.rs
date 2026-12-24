@@ -489,6 +489,18 @@ fn an_app_sets_a_timer_and_its_handler_runs_once_it_is_due() {
         }),
         "{taken}"
     );
+    // One whose handler writes on two shards runs across them.
+    drop(ask_for(&mut console, "split app/shop/m", 1, "ok"));
+    let set = http(addr, "POST", "/default/shop/ring?key=a&key=z&arg=1", "");
+    assert!(set.ends_with("\r\n\r\nset"), "{set}");
+    for key in ["a", "z"] {
+        let target = format!("/default/shop/take?key={key}");
+        let took = console.rounds_within("send", 50, |_| {
+            taken = http(addr, "POST", &target, "");
+            taken.ends_with("\r\n\r\nctx rang")
+        });
+        assert!(took, "{key}: {taken}");
+    }
     assert!(console.quit().is_empty(), "nothing more");
 }
 
