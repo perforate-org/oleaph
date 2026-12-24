@@ -19,7 +19,7 @@ oleaph-consensus.workspace = true
 # Callers who sign in with Internet Identity need its canister signatures.
 oleaph-field.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
-oleaph-graph.workspace = true
+oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true

@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-use std::ops::RangeInclusive;
 
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
@@ -19,7 +18,7 @@ use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group;
 use oleaph_storage::{Deadline, Unsettled, Version};
 
 use super::{Direct, answer_to, misrouted};
@@ -58,11 +57,6 @@ const MOST_ROWS: NonZeroUsize = match NonZeroUsize::new(MOST_LATEST) {
     Some(most) => most,
     None => NonZeroUsize::MIN,
 };
-
-/// Every partition a shard may hold.
-const fn every_partition() -> RangeInclusive<Vgp> {
-    Vgp::new(Slot::FIRST.get())..=Vgp::new(Slot::LAST.get())
-}
 
 /// The vertices a look for a page of them found.
 fn page(sight: Sight) -> Result<Vec<GlobalVertexId>, Error> {
@@ -338,7 +332,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// asked for.
     pub(super) async fn pages(&self, label: Option<NodeLabel>) -> Result<Vec<Listed>, Error> {
         let mut listed = Vec::new();
-        let mut unread = vec![Roster::new(label, every_partition(), Roster::MOST)];
+        let mut unread = vec![group::roster(label)];
         let mut pauses = pauses();
         while !unread.is_empty() {
             let round = self.round(self.rosters(&unread)?).await?;

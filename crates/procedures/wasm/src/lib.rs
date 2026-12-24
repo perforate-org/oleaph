@@ -22,12 +22,9 @@
 mod admit;
 mod cards;
 mod components;
-mod graph;
 mod host;
 mod limits;
 mod mailbox;
-mod objects;
-mod serve;
 mod slots;
 mod web;
 

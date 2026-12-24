@@ -1,13 +1,19 @@
 //! What a store holds for a call, and the host side of the `oleaph:db`
 //! world.
 
+mod engine;
+mod graph;
+mod objects;
+mod serve;
+
 use oleaph_storage::{Caller, Deadline};
+use wasmtime::component::Instance;
 use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
 use crate::limits::Limits;
 use crate::mailbox::Mailbox;
-use crate::objects::Objects;
-use crate::serve::{self, Naming, Within};
+use objects::Objects;
+use serve::{Naming, Within};
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -29,6 +35,20 @@ pub(crate) struct Host {
     now: Deadline,
     caller: Caller,
     limits: StoreLimits,
+    /// The engine the call's app carries, once the call asked it.
+    engine: Option<Instance>,
+}
+
+/// What a store holds while a component runs, whichever world it is of.
+pub(crate) trait Hosting: Send + 'static {
+    /// The host's part of it.
+    fn host(&mut self) -> &mut Host;
+}
+
+impl Hosting for Host {
+    fn host(&mut self) -> &mut Host {
+        self
+    }
 }
 
 impl Host {
@@ -46,7 +66,14 @@ impl Host {
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits.memory())
                 .build(),
+            engine: None,
         }
+    }
+
+    /// The instance of the engine the call's app carries, once the call asked
+    /// it: one instance answers all that a call asks.
+    pub(crate) const fn engine(&mut self) -> &mut Option<Instance> {
+        &mut self.engine
     }
 
     /// The moment the call runs at.

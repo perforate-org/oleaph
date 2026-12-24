@@ -1,0 +1,22 @@
+[package]
+name = "oleaph-engine"
+description = "GQL as a Wasm component that an OleaphDB app carries, for apps in languages that link no engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oleaph-gql.workspace = true
+oleaph-procedure = { workspace = true, features = ["gql"] }
+wit-bindgen.workspace = true
+
+[lints]
+workspace = true

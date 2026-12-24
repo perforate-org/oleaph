@@ -1,7 +1,7 @@
 """Queries and their results.
 
 A query goes as its text and a record of its parameters, a result comes as its
-columns and its rows. ``driver/src/query.rs`` is the other side.
+columns and its rows. ``gql/src/frame.rs`` is the other side.
 """
 
 from collections.abc import Mapping

@@ -35,6 +35,13 @@ impl RecordOf {
         }
     }
 
+    /// The vertex it is beside, as its bits, and the number of the edge it is
+    /// of, if it is an edge's.
+    #[must_use]
+    pub const fn parts(&self) -> (u64, Option<u64>) {
+        (self.beside.to_bits(), self.edge)
+    }
+
     /// The partition it is beside.
     #[must_use]
     pub const fn vgp(&self) -> Vgp {
@@ -101,5 +108,7 @@ mod tests {
         let edge = RecordOf::edge(vertex, 9);
         assert_eq!(edge.key(), edge_record_key(node, 9));
         assert_eq!([own.vgp(), edge.vgp()], [vertex.vgp(); 2]);
+        assert_eq!(own.parts(), (vertex.to_bits(), None));
+        assert_eq!(edge.parts(), (vertex.to_bits(), Some(9)));
     }
 }

@@ -181,6 +181,46 @@ interface graph {
   node-labels: func(node: node) -> result<list<u16>, refusal>;
 }
 
+/// The same graph as an engine of a query language reads it: the names the
+/// namespace gave its labels and properties, and the records that it keeps
+/// beside its nodes, by which a node or an edge has properties of any
+/// type.
+///
+/// An app goes through an engine, as `oleaph-procedure` has one for GQL, and
+/// not through these: how reads, findings, names and records are written is
+/// the database's own, and an engine is built from the same crates. An app
+/// reads them as far as it is granted the graph. A read sees what the call
+/// changed in the graph before, but for the names and the records, which are
+/// as they were before the call.
+interface engine {
+  use graph.{node, refusal};
+
+  /// The names of the graph, as a `Catalog` of `oleaph-gql` lies; nothing
+  /// when it has none.
+  catalog: func() -> result<option<list<u8>>, refusal>;
+  /// What each of `reads` finds, in their order. The reads lie one after
+  /// another, each a `GraphRead` of `oleaph-graph`, and so do the findings:
+  /// `crowded` when they are more than 65536 or tell of more edges between
+  /// them. What lies on other shards is read at once.
+  read: func(reads: list<u8>) -> result<list<u8>, refusal>;
+  /// The record of each node, or of the edge that leaves it and carries a
+  /// number, in their order: `crowded` when they are more than 65536.
+  records: func(of: list<tuple<node, option<u64>>>) -> result<list<option<list<u8>>>, refusal>;
+  /// The nodes that have `label`, or all of them, ascending: `crowded` when
+  /// they are more than 65536.
+  nodes: func(label: option<u16>) -> result<list<node>, refusal>;
+}
+
+/// GQL over the namespace's graph, as a language that links no engine into
+/// its apps asks it. The app carries the engine, a component of the world
+/// `querying` in its custom section `oleaph:gql`, and it runs within the
+/// app's call and on its fuel. An app that carries none is told so.
+interface gql {
+  /// What the query of the frame `asked` answers, as a frame, or why it has
+  /// no answer: `frame` of `oleaph-gql` says how the two lie.
+  query: func(asked: list<u8>) -> result<list<u8>, string>;
+}
+
 /// The buckets and objects of the namespace (Oleaph Storage), as a call
 /// of an app reaches them.
 ///
@@ -511,6 +551,7 @@ world procedures {
   import keys;
   import shared;
   import graph;
+  import engine;
   import objects;
   import clock;
   import caller;
@@ -543,9 +584,16 @@ world handler {
   import keys;
   import shared;
   import graph;
+  import engine;
   import objects;
   import clock;
   import caller;
   import outcalls;
   import channels;
+}
+
+/// An engine that answers GQL in the calls of the app that carries it.
+world querying {
+  import engine;
+  export gql;
 }

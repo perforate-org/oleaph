@@ -15,6 +15,10 @@ exclude_re = [
     "procedures/guest/src/call.rs.*(Query|Update)<'_>::",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
+    # And for its queries, and the engine that an app carries: the tests of
+    # oleaph-query that ask both (`gql-guest`) run what is built ahead too.
+    "procedures/guest/src/gql.rs",
+    "procedures/engine/src/",
     # Only Node and Python call what their clients show them, and what those
     # ask of a cluster: npm test in crates/access/napi, and pytest in
     # crates/access/python, run these against a node.

@@ -22,6 +22,7 @@ pub(crate) mod reads;
 pub(crate) mod removal;
 mod reserved;
 mod room;
+#[cfg(feature = "replica")]
 pub(crate) mod stored;
 
 use crate::change::Change;

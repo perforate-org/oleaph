@@ -13,6 +13,6 @@ pub use catalogs::{Catalogs, Error};
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
-    Answer, BadName, Catalog, Fault, Name, Named, Refused, Unfit, Unnamed, Value,
+    Answer, BadName, Catalog, Fault, Name, Named, Refused, Unfit, Unnamed, Value, frame,
 };
 pub use queries::{Broken, Known, Queries, Unanswered};

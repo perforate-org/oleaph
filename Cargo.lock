@@ -2760,6 +2760,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-engine"
+version = "0.0.1"
+dependencies = [
+ "oleaph-gql",
+ "oleaph-procedure",
+ "wit-bindgen 0.64.1",
+]
+
+[[package]]
 name = "oleaph-field"
 version = "0.0.1"
 dependencies = [
@@ -3114,8 +3123,12 @@ dependencies = [
 name = "oleaph-procedure"
 version = "0.0.1"
 dependencies = [
+ "futures-util",
  "lara-graph",
+ "oleaph-codec",
  "oleaph-data",
+ "oleaph-gql",
+ "oleaph-graph",
  "thiserror",
  "wit-bindgen 0.64.1",
 ]
@@ -3147,8 +3160,10 @@ dependencies = [
  "oleaph-shard",
  "oleaph-sim",
  "oleaph-storage",
+ "oleaph-wasm",
  "openraft-rt-sim",
  "thiserror",
+ "wasm-encoder 0.263.0",
 ]
 
 [[package]]
@@ -3325,8 +3340,10 @@ dependencies = [
  "hyper",
  "lara-graph",
  "oleaph-client",
+ "oleaph-codec",
  "oleaph-crypto",
  "oleaph-data",
+ "oleaph-gql",
  "oleaph-graph",
  "oleaph-objects",
  "oleaph-shard",

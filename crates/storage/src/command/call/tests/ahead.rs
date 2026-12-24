@@ -85,10 +85,12 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
                 assert!(ran.is_ok());
                 return scout;
             }
-            Err(Missing::Key(key)) => {
-                let holder = states.iter().zip(spans()).find(|(_, s)| s.contains(&key));
-                let value = holder.unwrap().0.get(&key).unwrap().map(Into::into);
-                scout.read(key, value);
+            Err(Missing::Keys(keys)) => {
+                for key in keys {
+                    let holder = states.iter().zip(spans()).find(|(_, s)| s.contains(&key));
+                    let value = holder.unwrap().0.get(&key).unwrap().map(Into::into);
+                    scout.read(key, value);
+                }
             }
             Err(Missing::Span(span)) => {
                 let start = std::ops::Bound::Included(span.start());
@@ -98,7 +100,9 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
                 });
                 scout.scanned(&span, entries.collect());
             }
-            Err(Missing::Graph(read)) => panic!("{read:?}: it reads no graph"),
+            Err(missing @ (Missing::Graph(_) | Missing::Listed(_))) => {
+                panic!("{missing:?}: it reads no graph")
+            }
         }
     }
     panic!("a run reads what the one before read");

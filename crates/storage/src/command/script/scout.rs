@@ -12,12 +12,12 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_graph::{Finding, Gathered, GraphRead};
+use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Roster};
 
 use crate::command::script::Holding;
 use crate::command::txn::{KeyRange, ReadSet};
 use crate::error::{Error, Result};
-use crate::group::holds_partition;
+use crate::group::{holds_partition, holds_partitions};
 use crate::lifetime::Lifetime;
 use crate::outcome::Abort;
 use crate::span::{End, Span, Spans};
@@ -29,13 +29,17 @@ use crate::span::{End, Span, Spans};
     reason = "a call reads a key, a span or the graph; whoever runs it reads each"
 )]
 pub enum Missing {
-    /// The value of a key.
-    Key(Vec<u8>),
+    /// The values of keys, one at least: all the call could name before it
+    /// went on ([`Holding::beside`]).
+    Keys(Vec<Vec<u8>>),
     /// The keys of a span.
     Span(Span),
     /// What reads of the graph find, one at least: all the call could name
     /// before it went on ([`Graphing::read_each`](crate::Graphing::read_each)).
     Graph(Vec<GraphRead>),
+    /// What a roster finds: of some of its partitions at least, the first
+    /// among them.
+    Listed(Roster),
 }
 
 /// A key and the value it holds.
@@ -152,6 +156,17 @@ impl Scout {
         self.gathered.note(read, finding);
     }
 
+    /// Notes that `roster` of the graph found `listed`.
+    pub fn listed(&mut self, roster: Roster, listed: Vec<GlobalVertexId>) {
+        self.gathered.note_listed(roster, listed);
+    }
+
+    /// Whether it knows what `roster` finds.
+    #[must_use]
+    pub fn has_listed(&self, roster: &Roster) -> bool {
+        self.gathered.has_listed(roster)
+    }
+
     /// What was read of the graph, which it no longer holds, for the call to
     /// run on.
     pub(in crate::command) fn take_gathered(&mut self) -> Gathered {
@@ -220,12 +235,19 @@ impl Scout {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
             spans,
-            gathered: self.gathered.within(|vgp| holds_partition(held, vgp)),
+            gathered: self.gathered.within(|vgps| holds_partitions(held, &vgps)),
             settling: self.settling,
         }
     }
 
-    /// Whether everything it read lies in `held`.
+    /// Whether each roster it read lies in one of the shards that hold
+    /// `held`: none could vouch for one that runs on into the next.
+    pub(crate) fn lists_in_one(&self, held: &[&Spans]) -> bool {
+        let mut listed = self.gathered.listed();
+        listed.all(|of| held.iter().any(|keys| holds_partitions(keys, &of)))
+    }
+
+    /// Whether everything but rosters that it read lies in `held`.
     pub(crate) fn lies_in(&self, held: &Spans) -> bool {
         let whole = |read: &Span| held.holds(Bound::Included(read.start()), read.end().bound());
         self.values.keys().all(|key| held.contains(key))
@@ -410,9 +432,27 @@ impl Holding for Scout {
             let entry = found.ok().and_then(|at| entries.get(at));
             entry.map(|(_, value)| value)
         } else {
-            return Err(Missing::Key(key.to_vec()));
+            return Err(Missing::Keys(vec![key.to_vec()]));
         };
         Ok(value.map(|value| (value.clone(), Lifetime::Lasting)))
+    }
+
+    /// Goes on past a key it lacks, to name the others too.
+    fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Missing> {
+        let mut found = Vec::with_capacity(keys.len());
+        let mut lacks = Vec::new();
+        for key in keys {
+            match self.held(key) {
+                Ok(held) => found.push(held),
+                Err(_missing) if lacks.contains(key) => {}
+                Err(_missing) => lacks.push(key.clone()),
+            }
+        }
+        if lacks.is_empty() {
+            Ok(found)
+        } else {
+            Err(Missing::Keys(lacks))
+        }
     }
 
     fn keys_between(
@@ -514,7 +554,7 @@ mod tests {
     #[test]
     fn a_key_not_read_stops_the_call_and_one_read_answers() {
         let mut scout = Scout::default();
-        assert_eq!(scout.held(b"k"), Err(Missing::Key(b"k".to_vec())));
+        assert_eq!(scout.held(b"k"), Err(Missing::Keys(vec![b"k".to_vec()])));
         scout.read(b"k".to_vec(), Some(b"v".to_vec()));
         scout.read(b"none".to_vec(), None);
         assert_eq!(
@@ -569,7 +609,7 @@ mod tests {
             Err(Missing::Span(span("e", None))),
             "to no end"
         );
-        assert_eq!(scout.held(b"e"), Err(Missing::Key(b"e".to_vec())));
+        assert_eq!(scout.held(b"e"), Err(Missing::Keys(vec![b"e".to_vec()])));
         assert_eq!(
             scout.keys_between(Included(b"d"), Excluded(b"c")),
             Ok(Vec::new()),
@@ -661,7 +701,7 @@ mod tests {
 
     #[test]
     fn what_was_read_of_the_graph_goes_with_its_partitions() {
-        use oleaph_graph::{Found, GlobalVertexId, GraphRead, Vgp};
+        use oleaph_graph::{Found, GlobalVertexId, GraphRead, Roster, Vgp};
         let looking = |vgp| {
             let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());
             GraphRead::Labels(vertex)
@@ -681,9 +721,38 @@ mod tests {
         assert_eq!(both.within(&right), scouting(&[9000]));
         assert!(!both.lies_in(&left) && !both.lies_in(&right));
         assert!(scouting(&[1]).lies_in(&left));
+        let listing = |pages: &[(u16, u16)]| {
+            let mut scout = Scout::default();
+            for (first, last) in pages {
+                let page = Roster::new(None, Vgp::new(*first)..=Vgp::new(*last), 9);
+                scout.listed(page, Vec::new());
+            }
+            scout
+        };
+        let apart = listing(&[(0, 8191), (8192, 9000)]);
+        assert_eq!(apart.within(&left), listing(&[(0, 8191)]));
+        assert_eq!(apart.within(&right), listing(&[(8192, 9000)]));
+        let shards = [&left, &right];
+        assert!(apart.lists_in_one(&shards));
+        assert!(!apart.lists_in_one(&[&left]), "one of neither");
+        assert!(!listing(&[(0, 9000)]).lists_in_one(&shards));
         let mut out = Vec::new();
         both.encode(&mut out).unwrap();
         assert_eq!(decoded(&out), Ok(both));
+    }
+
+    #[test]
+    fn keys_beside_the_graph_that_were_not_read_are_all_named() {
+        let mut scout = Scout::default();
+        scout.read(b"b".to_vec(), Some(b"1".to_vec()));
+        let keys =
+            |keys: &[&str]| -> Vec<Vec<u8>> { keys.iter().map(|key| (*key).into()).collect() };
+        let lacks = scout.beside(&keys(&["c", "b", "a", "c"]));
+        assert_eq!(lacks, Err(Missing::Keys(keys(&["c", "a"]))), "each once");
+        scout.read(b"a".to_vec(), None);
+        let found = scout.beside(&keys(&["a", "b"]));
+        let one = (b"1".to_vec(), Lifetime::Lasting);
+        assert_eq!(found, Ok(vec![None, Some(one)]));
     }
 
     #[test]
@@ -712,7 +781,9 @@ mod tests {
             }
             out
         };
+        // No keys or spans, or nothing of the graph.
         let none = || count(0);
+        let ungraphed = || [none(), none()].concat();
         assert_eq!(decoded(&[2]), Err(DecodeError::Tag(2)), "nowhere");
         let decoded = |past: &[u8]| decoded(&[&[BESIDE], past].concat());
         let twice = [count(2), key("a"), vec![0], key("a"), vec![0], none()];
@@ -734,17 +805,18 @@ mod tests {
             vec![0],
             count(1),
             spanned("a", "c", &[]),
-            none(),
+            ungraphed(),
         ];
         assert!(decoded(&beside.concat()).is_ok());
-        let one =
-            |held: &[&str]| decoded(&[none(), count(1), spanned("a", "c", held), none()].concat());
+        let one = |held: &[&str]| {
+            decoded(&[none(), count(1), spanned("a", "c", held), ungraphed()].concat())
+        };
         assert!(one(&["a", "b"]).is_ok());
         assert_eq!(one(&["b", "b"]), Err(DecodeError::Invalid), "twice");
         assert_eq!(one(&["c"]), Err(DecodeError::Invalid), "outside");
         let two = |start: &str| {
             let spans = [spanned("a", "c", &[]), spanned(start, "f", &[])].concat();
-            decoded(&[none(), count(2), spans, none()].concat())
+            decoded(&[none(), count(2), spans, ungraphed()].concat())
         };
         assert!(two("d").is_ok());
         assert_eq!(two("c"), Err(DecodeError::Invalid), "they touch");
@@ -777,9 +849,11 @@ mod tests {
                     }
                     prop_assert_eq!(scout.keys_between(from, to).unwrap(), truth.keys_between(from, to).unwrap());
                 } else {
-                    if let Err(Missing::Key(asked)) = scout.held(start) {
-                        let value = held.get(&asked).cloned();
-                        scout.read(asked, value);
+                    if let Err(Missing::Keys(asked)) = scout.held(start) {
+                        for key in asked {
+                            let value = held.get(&key).cloned();
+                            scout.read(key, value);
+                        }
                     }
                     prop_assert_eq!(scout.held(start).unwrap(), truth.held(start).unwrap());
                 }

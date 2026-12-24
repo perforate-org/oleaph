@@ -65,7 +65,7 @@ oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
-oleaph-graph = { path = "crates/disk/graph" }
+oleaph-graph = { path = "crates/disk/graph", default-features = false }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-field = { path = "crates/disk/field" }
 oleaph-infer = { path = "crates/search/infer" }
@@ -299,6 +299,14 @@ codegen-units = 1
 
 [profile.bench]
 debug = true
+
+# What runs as Wasm in an app's calls (crates/procedures/engine).
+[profile.component]
+inherits = "release"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1
 
 # Signing, hashing and the simulator are dozens of times slower unoptimized,
 # which makes the simulation tests too slow for `cargo test` and mutants.
