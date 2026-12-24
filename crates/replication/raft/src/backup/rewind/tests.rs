@@ -95,7 +95,7 @@ impl Cluster {
         let split = Proposal::split(Split::new(MIDDLE, THIRD, Epoch::ZERO)).unwrap();
         let order = Order::Split(split, oleaph_cft::Members::new([].into(), [].into()));
         let live = self.live(FIRST);
-        let _split = live.append(Payload::Command(order.encode().unwrap()));
+        let _split = live.append(Payload::Command(order.encode().unwrap().into()));
         let at = live.last();
         let halved = live
             .machine
@@ -177,7 +177,7 @@ impl Live {
 
     fn order(&mut self, command: Command, now: u64) -> Option<Outcome> {
         let order = encoded(command, now);
-        match self.append(Payload::Command(order))? {
+        match self.append(Payload::Command(order.into()))? {
             oleaph_shard::Applied::Data(outcome) => Some(outcome),
             other => panic!("not of the shard: {other:?}"),
         }
@@ -186,7 +186,7 @@ impl Live {
     fn put(&mut self, key: &str, value: &str, now: u64) {
         let batch = WriteBatch::new().put(key, value);
         let order = encoded(Command::Kv(batch), now);
-        let _applied = self.append(Payload::Command(order));
+        let _applied = self.append(Payload::Command(order.into()));
     }
 
     fn image(&self) -> SnapshotBytes {
@@ -363,11 +363,11 @@ fn an_entry_of_a_shard_not_made_yet_plays_nothing() {
         rewind.play(THIRD, Index::new(4), &entry),
         Ok(Played::Before)
     );
-    let late = Payload::Command(encoded(Command::Tick, 11));
+    let late = Payload::Command(encoded(Command::Tick, 11).into());
     let late = Entry::new(Term::ZERO, late);
     assert_eq!(rewind.play(THIRD, Index::new(5), &late), Ok(Played::After));
     // Its moment is behind, but what came before it is not.
-    let early = Payload::Command(encoded(Command::Tick, 9));
+    let early = Payload::Command(encoded(Command::Tick, 9).into());
     let early = Entry::new(Term::ZERO, early);
     assert_eq!(rewind.play(THIRD, Index::new(9), &early), Ok(Played::After));
     assert!(rewind.finish().is_ok());
@@ -386,7 +386,7 @@ fn what_does_not_lead_to_the_moment_is_refused() {
     );
     let mut rewind = Rewind::to(moment(10));
     assert_eq!(rewind.start(&image), Ok(()), "as late as the moment");
-    let tick = Payload::Command(encoded(Command::Tick, 10));
+    let tick = Payload::Command(encoded(Command::Tick, 10).into());
     let tick = Entry::new(Term::ZERO, tick);
     assert_eq!(
         rewind.play(FIRST, Index::new(4), &tick),
@@ -397,7 +397,7 @@ fn what_does_not_lead_to_the_moment_is_refused() {
         })
     );
     assert_eq!(rewind.play(FIRST, Index::new(3), &tick), Ok(Played::Before));
-    let garbled = Entry::new(Term::ZERO, Payload::Command(vec![9]));
+    let garbled = Entry::new(Term::ZERO, Payload::Command(vec![9].into()));
     let index = Index::new(4);
     assert_eq!(
         rewind.play(FIRST, index, &garbled),

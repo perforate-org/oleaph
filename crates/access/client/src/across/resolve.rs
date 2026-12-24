@@ -91,16 +91,20 @@ async fn tell(shards: &impl Shards, shard: ShardId, lock: &Lock, decided: Decide
 /// whichever came first stands. When the client knows no shards of the
 /// primary's namespace, the lock is left.
 pub async fn resolve(shards: &impl Shards, shard: ShardId, lock: &Lock) {
-    let primary = lock.primary();
-    let Some(primary) = shards.locate(primary.namespace(), primary.key()) else {
-        return;
-    };
-    // The primary aborts on no grounds, and the shard decides as the
-    // primary did.
-    let abort = lock.decided(Decision::Abort);
-    if let Some(decided) = decide(shards, primary, abort, &[]).await {
+    // The shard decides as the primary did.
+    if let Some(decided) = end(shards, lock).await {
         tell(shards, shard, lock, decided).await;
     }
+}
+
+/// How the transaction that holds `lock` came out, which its primary aborts
+/// where it was not decided yet: `None` when that did not say.
+pub(crate) async fn end(shards: &impl Shards, lock: &Lock) -> Option<Decided> {
+    let primary = lock.primary();
+    let primary = shards.locate(primary.namespace(), primary.key())?;
+    // The primary aborts on no grounds.
+    let abort = lock.decided(Decision::Abort);
+    decide(shards, primary, abort, &[]).await
 }
 
 /// The lock that `abort` ran into, if it ran into one past its deadline at

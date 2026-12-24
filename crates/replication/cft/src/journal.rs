@@ -47,11 +47,14 @@
 
 mod pieces;
 
+use std::io;
 use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_wal::{Lsn, MAX_PAYLOAD_LEN, Options, Protection, Start, Tidy, Wal};
+use oleaph_wal::{
+    Error, Lsn, LsnRange, MAX_PAYLOAD_LEN, Options, Payload, Protection, Start, Tidy, Wal,
+};
 
 use crate::core::{Hard, Keeping, Recall, Write};
 use crate::log::{Base, Entry, Testimony};
@@ -79,7 +82,7 @@ const FORGETFUL: u8 = 1;
 pub enum JournalError {
     /// The write-ahead log failed.
     #[error(transparent)]
-    Wal(#[from] oleaph_wal::Error),
+    Wal(#[from] Error),
     /// A record does not decode.
     #[error("journal record {lsn} does not decode: {reason}")]
     Record {
@@ -106,9 +109,6 @@ pub enum JournalError {
         /// The first record it holds.
         first: Lsn,
     },
-    /// A command is too long for a record.
-    #[error("an entry is too long to journal: {0}")]
-    TooLong(#[from] std::io::Error),
 }
 
 /// What a journal held when it was opened.
@@ -151,11 +151,51 @@ pub enum Record<'a> {
     Witness(&'a Testimony),
 }
 
+impl Record<'_> {
+    const fn is_restart(&self) -> bool {
+        matches!(self, Self::Restart { .. })
+    }
+}
+
+impl Payload for Record<'_> {
+    fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match *self {
+            Self::Hard(hard) => {
+                out.push(HARD);
+                put_hard(out, hard);
+                Ok(())
+            }
+            Self::Write(write) => {
+                out.push(WRITES);
+                out.extend_from_slice(&write.keep().get().to_le_bytes());
+                Entry::encode_all(write.entries(), out)
+            }
+            Self::Restart {
+                hard,
+                base,
+                entries,
+                testimony,
+            } => {
+                out.push(RESTART);
+                put_hard(out, hard);
+                base.encode(out)?;
+                Entry::encode_all(entries, out)?;
+                let count = u32::try_from(testimony.len()).map_err(io::Error::other)?;
+                out.extend_from_slice(&count.to_le_bytes());
+                testimony.iter().try_for_each(|record| record.encode(out))
+            }
+            Self::Witness(record) => {
+                out.push(WITNESS);
+                record.encode(out)
+            }
+        }
+    }
+}
+
 /// A replica's term, vote and log on disk.
 #[derive(Debug)]
 pub struct Journal {
     wal: Wal,
-    records: Vec<Vec<u8>>,
     /// The last restart record written and not yet synced.
     restart: Option<Lsn>,
 }
@@ -187,11 +227,7 @@ impl Journal {
             (_, Some(fault)) => return Err(fault),
             (opened, None) => opened?,
         };
-        let journal = Self {
-            wal,
-            records: Vec::new(),
-            restart: None,
-        };
+        let journal = Self { wal, restart: None };
         Ok((journal, replay.finish()?))
     }
 
@@ -199,43 +235,49 @@ impl Journal {
     ///
     /// # Errors
     ///
-    /// [`JournalError::Wal`] when the write fails, after which every call
-    /// fails until the journal is opened again, and
-    /// [`JournalError::TooLong`] for a command no record holds.
+    /// [`JournalError::Wal`] when a record has no encoding, or when the
+    /// write fails, after which every call fails until the journal
+    /// is opened again.
     pub fn write<'a>(
         &mut self,
         records: impl IntoIterator<Item = Record<'a>>,
     ) -> Result<(), JournalError> {
-        self.records.clear();
-        let mut restart = None;
-        for record in records {
-            let encoded = match record {
-                Record::Hard(hard) => encode_hard(hard),
-                Record::Write(write) => encode_write(write)?,
-                Record::Restart {
-                    hard,
-                    base,
-                    entries,
-                    testimony,
-                } => {
-                    restart = Some(self.records.len());
-                    encode_restart(hard, base, entries, testimony)?
-                }
-                Record::Witness(record) => {
-                    let mut out = vec![WITNESS];
-                    record.encode(&mut out)?;
-                    out
-                }
-            };
-            self.records.extend(pieces::split(encoded, MAX_PAYLOAD_LEN));
-        }
-        let range = self.wal.write_batch(&self.records)?;
-        if let Some(at) = restart {
-            let first = range.map_or_else(|| self.wal.next_lsn(), oleaph_wal::LsnRange::first);
-            let offset = u64::try_from(at).unwrap_or(u64::MAX);
-            self.restart = Some(Lsn::new(first.get().saturating_add(offset)));
-        }
+        let records: Vec<Record<'_>> = records.into_iter().collect();
+        let written = match self.wal.write_batch(records.iter().copied()) {
+            // Nothing of the batch is written yet.
+            Err(Error::PayloadTooLarge { .. }) => return self.write_in_pieces(&records),
+            written => written?,
+        };
+        let at = records.iter().rposition(Record::is_restart);
+        self.restarted(written, at);
         Ok(())
+    }
+
+    /// Writes `records`, one of which is longer than a record of the
+    /// write-ahead log.
+    fn write_in_pieces(&mut self, records: &[Record<'_>]) -> Result<(), JournalError> {
+        let mut payloads = Vec::new();
+        let mut at = None;
+        for record in records {
+            if record.is_restart() {
+                at = Some(payloads.len());
+            }
+            let mut whole = Vec::new();
+            record.put(&mut whole).map_err(Error::Unencodable)?;
+            payloads.extend(pieces::split(whole, MAX_PAYLOAD_LEN));
+        }
+        let written = self.wal.write_batch(&payloads)?;
+        self.restarted(written, at);
+        Ok(())
+    }
+
+    /// Notes where the restart record begins that went in as the payload
+    /// `at` of the batch at `written`, if one did.
+    fn restarted(&mut self, written: Option<LsnRange>, at: Option<usize>) {
+        if let (Some(written), Some(at)) = (written, at) {
+            let offset = u64::try_from(at).unwrap_or(u64::MAX);
+            self.restart = Some(Lsn::new(written.first().get().saturating_add(offset)));
+        }
     }
 
     /// Protects the records written from now on as `protection` says;
@@ -285,12 +327,6 @@ impl Journal {
     }
 }
 
-fn encode_hard(hard: Hard) -> Vec<u8> {
-    let mut out = vec![HARD];
-    put_hard(&mut out, hard);
-    out
-}
-
 fn put_hard(out: &mut Vec<u8>, hard: Hard) {
     out.extend_from_slice(&hard.term().get().to_le_bytes());
     match hard.vote() {
@@ -309,42 +345,6 @@ fn put_hard(out: &mut Vec<u8>, hard: Hard) {
         Recall::Forgetful => FORGETFUL,
     });
     out.extend_from_slice(&hard.incarnation().get().to_le_bytes());
-}
-
-fn encode_write(write: &Write) -> Result<Vec<u8>, JournalError> {
-    let mut out = vec![WRITES];
-    out.extend_from_slice(&write.keep().get().to_le_bytes());
-    put_entries(&mut out, write.entries())?;
-    Ok(out)
-}
-
-fn encode_restart(
-    hard: Hard,
-    base: &Base,
-    entries: &[Entry],
-    testimony: &[Testimony],
-) -> Result<Vec<u8>, JournalError> {
-    let mut out = vec![RESTART];
-    put_hard(&mut out, hard);
-    base.encode(&mut out)?;
-    put_entries(&mut out, entries)?;
-    let count = u32::try_from(testimony.len())
-        .map_err(|_| std::io::Error::other(format!("{} records in one record", testimony.len())))?;
-    out.extend_from_slice(&count.to_le_bytes());
-    for record in testimony {
-        record.encode(&mut out)?;
-    }
-    Ok(out)
-}
-
-fn put_entries(out: &mut Vec<u8>, entries: &[Entry]) -> Result<(), JournalError> {
-    let count = u32::try_from(entries.len())
-        .map_err(|_| std::io::Error::other(format!("{} entries in one record", entries.len())))?;
-    out.extend_from_slice(&count.to_le_bytes());
-    for entry in entries {
-        entry.encode(out)?;
-    }
-    Ok(())
 }
 
 /// A journal as it is read back, record by record.

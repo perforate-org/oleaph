@@ -77,6 +77,10 @@ jobs:
     env:
       # Here, and not told each build, so that they share what they compile.
       CARGO_PROFILE_RELEASE_STRIP: symbols
+      # Not optimized across crates: macOS on x64 takes most of the time
+      # there is without.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       # The oldest macOS there is for arm64.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       # What aws-lc is assembled from on Windows, without its assembler.

@@ -717,7 +717,58 @@ async fn beside_the_shards(
     nodes: &BTreeMap<u64, Node>,
 ) {
     a_node_searches_with_what_it_was_given(client, nodes).await;
+    a_leader_runs_the_queries_sent_to_it(client, nodes).await;
     nodes_keep_chunks_once_given_a_place(routed, nodes).await;
+}
+
+/// Says a query backwards, or falls over one of nothing.
+#[derive(Debug)]
+struct Backwards;
+
+impl oleaph_net::Running for Backwards {
+    fn run(
+        self: Arc<Self>,
+        mut queries: Vec<u8>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
+        Box::pin(async move {
+            assert!(!queries.is_empty(), "nothing to run");
+            queries.reverse();
+            queries
+        })
+    }
+}
+
+/// The leader of a shard runs the queries sent to it with what it was given,
+/// for as long as that is kept, and the others name the leader. When the
+/// run falls over, nobody can tell what it did.
+async fn a_leader_runs_the_queries_sent_to_it(client: &Quic, nodes: &BTreeMap<u64, Node>) {
+    let peers: BTreeMap<_, _> = nodes
+        .iter()
+        .map(|(id, node)| (NodeId::new(*id), node.peer.clone()))
+        .collect();
+    let ask = |queries: &[u8]| ClientCall::Run(queries.to_vec());
+    let first = NodeId::new(1);
+    let none = Reply::Failed("this node runs no queries".to_owned());
+    let asked = on_leader((client, nodes), &peers, first, &ask(b"abc")).await;
+    assert_eq!(asked, none, "nothing runs them yet");
+    let running: Arc<dyn oleaph_net::Running> = Arc::new(Backwards);
+    for node in nodes.values() {
+        node.server.run_with(Arc::downgrade(&running));
+    }
+    for id in peers.keys() {
+        let ran = on_leader((client, nodes), &peers, *id, &ask(b"abc")).await;
+        assert_eq!(ran, Reply::Ran(b"cba".to_vec()), "asked of {id:?} first");
+    }
+    let leader = elected(nodes).await.id();
+    let fell = ClientRequest::Shard(ShardId::FIRST, ask(b""));
+    let fell = client.reach(leader, &peers[&leader], &fell).await.unwrap();
+    assert_eq!(fell, Reply::Discarded(None), "it may have run");
+    let nowhere = ClientRequest::Shard(ShardId::new(99), ask(b"abc"));
+    let nowhere = client.reach(first, &peers[&first], &nowhere).await;
+    assert_eq!(nowhere.unwrap(), Reply::NoReplica, "no replica");
+    drop(running);
+    let after = on_leader((client, nodes), &peers, first, &ask(b"abc")).await;
+    assert_eq!(after, none, "nothing runs them any more");
 }
 
 /// Chunks kept in memory, by namespace and name.

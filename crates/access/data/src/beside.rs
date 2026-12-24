@@ -25,6 +25,32 @@ const RECORDS: u8 = b'R';
 /// After [`OWN`], what a named one keeps about the slot's nodes.
 const NAMED: u8 = b'N';
 
+/// After [`OWN`], the records of the edges that leave the slot's nodes.
+const EDGES: u8 = b'E';
+
+/// The key of the record of an edge that leaves `from`, `number` telling it
+/// from the others that do: beside the node, as the node's own record is.
+///
+/// ```text
+/// 0xFF | partition u16 | 0x00 0x00 | 'E' | node u32 | number u64
+/// ```
+#[must_use]
+pub fn edge_record_key(from: NodeId, number: u64) -> Vec<u8> {
+    let mut key = own(from.partition());
+    key.push(EDGES);
+    from.index().put(&mut key);
+    number.put(&mut key);
+    key
+}
+
+/// What the keys that are the own ones of the slot `partition` begin with.
+fn own(partition: u16) -> Vec<u8> {
+    let mut key = vec![MARK];
+    partition.put(&mut key);
+    key.extend_from_slice(&OWN);
+    key
+}
+
 /// What is kept about each node of a graph, next to the node: a map of
 /// nodes to `V` that a [`Map`](crate::Map) of [`NodeId`]s is not, for a
 /// shard that holds a node holds what is kept beside it too.
@@ -138,9 +164,7 @@ impl<V: Value> Beside<V> {
 
     /// What the keys of the nodes of `partition` begin with.
     fn prefix(&self, partition: u16) -> Vec<u8> {
-        let mut key = vec![MARK];
-        partition.put(&mut key);
-        key.extend_from_slice(&OWN);
+        let mut key = own(partition);
         key.extend_from_slice(&self.kept);
         key
     }
@@ -150,7 +174,7 @@ impl<V: Value> Beside<V> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::Beside;
+    use super::{Beside, edge_record_key};
     use crate::error::Malformed;
     use crate::node::NodeId;
     use crate::record::Record;
@@ -191,6 +215,18 @@ mod tests {
         drop(records);
         assert_eq!(same.key(NodeId::new(0x0102, 3)), key, "a copy");
         assert!(format!("{same:?}").starts_with("Beside {"), "debug");
+    }
+
+    #[test]
+    fn the_record_of_an_edge_lies_beside_the_node_it_leaves() {
+        let node = NodeId::new(0x0102, 3);
+        let key = edge_record_key(node, 0x0405);
+        assert_eq!(
+            key,
+            *b"\xFF\x01\x02\x00\x00E\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x04\x05"
+        );
+        let records = Beside::<Record>::records();
+        assert_eq!(records.read_key(&key), Err(Malformed::Outside), "no node's");
     }
 
     #[test]

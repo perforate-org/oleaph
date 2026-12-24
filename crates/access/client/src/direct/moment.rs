@@ -1,7 +1,7 @@
 //! A namespace's graph as a query reads it.
 
 use lara_graph::NodeLabel;
-use oleaph_gql::{Carried, Fragment, Graph, Parted, record_key};
+use oleaph_gql::{Carried, Fragment, Graph, Parted, RecordOf};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
 
@@ -30,8 +30,8 @@ impl<S: Shards> Graph for Moment<'_, S> {
         self.0.read(asks).await
     }
 
-    async fn records(&self, vertices: &[GlobalVertexId]) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        let keys: Vec<_> = vertices.iter().copied().map(record_key).collect();
+    async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let keys: Vec<_> = records.iter().map(RecordOf::key).collect();
         self.0.values(keys).await
     }
 
