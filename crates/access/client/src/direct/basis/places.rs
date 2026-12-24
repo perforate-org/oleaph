@@ -75,7 +75,7 @@ impl Newcomers {
     /// Those of `changes`.
     pub(super) fn of(changes: &Changes) -> Self {
         let vertices = changes.added.iter().map(|added| added.vertex);
-        let linked = changes.linked.iter().copied();
+        let linked = changes.linked.iter().map(|linked| linked.ends);
         Self::among(vertices.collect(), linked)
     }
 

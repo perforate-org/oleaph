@@ -82,7 +82,7 @@ mod trail;
 /// each wait for the other's core.
 pub trait Link: Send + 'static {
     /// Queues `mail` for `to`.
-    fn send(&mut self, to: NodeId, mail: &Mail);
+    fn send(&mut self, to: NodeId, mail: Mail);
 
     /// Sends everything queued. Called before the core's lock is let go.
     fn flush(&mut self);
@@ -375,11 +375,11 @@ impl<O> std::fmt::Debug for Handle<O> {
 
 impl<O> Handle<O> {
     /// Proposes `command`. The ticket tells what became of it.
-    pub fn propose(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
+    pub fn propose(&self, command: impl Into<Arc<[u8]>>) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel(self.0.lookout());
         // A stopped replica drops `answer`, which the ticket reports.
         self.0
-            .propose(Request::Command(command), Awaits::Applied(answer));
+            .propose(Request::Command(command.into()), Awaits::Applied(answer));
         ticket
     }
 
@@ -387,10 +387,10 @@ impl<O> Handle<O> {
     /// it apply (a command that writes may not, once it does): as
     /// [`Handle::propose`], and [`Handle::append`] answers none after it
     /// early until the machine applied it.
-    pub fn fence(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
+    pub fn fence(&self, command: impl Into<Arc<[u8]>>) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
-            .propose(Request::Command(command), Awaits::Fence(answer));
+            .propose(Request::Command(command.into()), Awaits::Fence(answer));
         ticket
     }
 
@@ -403,10 +403,12 @@ impl<O> Handle<O> {
     /// it answers as [`Handle::propose`]. Nothing tells whether a command
     /// answered as appended commits: a leader that crashes or loses its
     /// lead first may lose it.
-    pub fn append(&self, command: Vec<u8>, checked: Index) -> Ticket<Outcome<O>> {
+    pub fn append(&self, command: impl Into<Arc<[u8]>>, checked: Index) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel(self.0.lookout());
-        self.0
-            .propose(Request::Command(command), Awaits::Appended(answer, checked));
+        self.0.propose(
+            Request::Command(command.into()),
+            Awaits::Appended(answer, checked),
+        );
         ticket
     }
 
@@ -1613,7 +1615,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 | Message::Append(_)
                 | Message::Ack { .. }
                 | Message::Unheard { .. }
-                | Message::Handover { .. }) => self.link.send(to, &Mail::Core(message)),
+                | Message::Handover { .. }) => self.link.send(to, Mail::Core(message)),
             }
         }
         if let Some(commit) = commit {
@@ -1694,14 +1696,14 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if let Some(held) = &self.held
             && held.ends_at(base.last())
         {
-            self.link.send(to, &Mail::Image(held.offer(term)));
+            self.link.send(to, Mail::Image(held.offer(term)));
             return Ok(());
         }
         if self.applied == base.last().index() {
             // Its machine holds just the snapshot, as when it started.
             let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
             let held = Held::name(base.clone(), image).map_err(Stopped::Machine)?;
-            self.link.send(to, &Mail::Image(held.offer(term)));
+            self.link.send(to, Mail::Image(held.offer(term)));
             self.held = Some(held);
             return Ok(());
         }
@@ -1752,7 +1754,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         match assembled {
             Assembled::Nothing => Ok(()),
             Assembled::Ask(want) => {
-                self.link.send(from, &Mail::Image(want));
+                self.link.send(from, Mail::Image(want));
                 Ok(())
             }
             // The machine went past it while the chunks came: it holds it.
@@ -1780,7 +1782,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             return Ok(());
         }
         for chunk in held.chunks(term, lacks).map_err(Stopped::Machine)? {
-            self.link.send(to, &Mail::Image(chunk));
+            self.link.send(to, Mail::Image(chunk));
         }
         Ok(())
     }

@@ -482,7 +482,7 @@ impl Dag {
         let mut tally = last.after(own);
         // A block under the floor waits no more: no leader block will
         // commit it, and its author puts its commands in a later one.
-        if let Some((round, made)) = self.sunk(header, own) {
+        if let Some((round, made)) = self.sunk(header, own, tally.free()) {
             tally.sweep(round, made);
         }
         let swept = header
@@ -509,10 +509,17 @@ impl Dag {
     /// from `own` down, each after its author's one before, that is
     /// under the block's floor or of a round the DAG keeps no blocks
     /// of: its round, and the commands of its author's blocks up to it.
-    fn sunk(&self, header: &Header, own: BlockId) -> Option<(Round, Load)> {
+    ///
+    /// None is looked for before the round `free`, up to which they were
+    /// swept up already: there are as many rounds to the floor as a
+    /// leader block's reach, and few that wait to commit.
+    fn sunk(&self, header: &Header, own: BlockId, free: Round) -> Option<(Round, Load)> {
         let mut at = own;
         loop {
             let round = self.blocks.get(&at)?.round();
+            if round.lt(&free) {
+                return None;
+            }
             let tally = self.tallies.get(&at)?;
             if !(self.depth.reaches(header.round(), round) && self.keeps(round)) {
                 return Some((round, tally.made()));

@@ -88,7 +88,13 @@ impl Grounds {
         (proofs.len() <= MAX_PARTS).then_some(Self { proofs })
     }
 
-    /// The order of `signed`, a decision, on these grounds.
+    /// The proofs, in the order they came.
+    pub(super) fn proofs(&self) -> &[Certified] {
+        &self.proofs
+    }
+
+    /// The order of `signed`, a decision, or a command a shard's rules take
+    /// on proofs, on these grounds.
     ///
     /// # Errors
     ///

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{
-    Call, Ended, Lock, Reply, Shards, Transacted, Witnesses, answer, resolve_expired,
+    Call, Ended, Reply, Shards, Transacted, Witnesses, answer, resolve, resolve_expired,
 };
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_consensus::{FastId, GivenUp};
@@ -25,8 +25,8 @@ use oleaph_raft::{
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{
-    AnyMedium, AppName, Command, Deadline, Digest, Fuel, Install, KvOp, KvStateOn, Restrata, Spans,
-    TxnId, WriteBatch,
+    AnyMedium, AppName, Command, Deadline, Digest, Fuel, Install, KvOp, KvStateOn, Lock, Restrata,
+    Spans, TxnId, WriteBatch,
 };
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
@@ -690,7 +690,7 @@ impl Cluster {
         match SimRuntime::timeout(CLIENT_TIMEOUT, attempt).await {
             Ok(Ok(version)) => Transacted::Committed(version),
             Ok(Err(oleaph_consensus::Error::Storage(oleaph_storage::Error::Aborted(abort)))) => {
-                let _resolved: bool = resolve_expired(self, &replica.shard(), &abort).await;
+                let _resolved: bool = resolve_expired(self, replica.shard().id(), &abort).await;
                 Transacted::Aborted
             }
             Ok(Err(oleaph_consensus::Error::Discarded { .. })) | Err(_) => Transacted::Unknown,
@@ -949,7 +949,7 @@ impl Cluster {
             })
             .collect();
         for (shard, lock) in expired {
-            lock.resolve(self, &shard).await;
+            resolve(self, shard.id(), &lock).await;
         }
     }
 
@@ -1380,7 +1380,7 @@ impl Cluster {
             // A lock whose coordinator gave up is resolved, and the write
             // tried again.
             Err(Error::Storage(oleaph_storage::Error::Aborted(abort)))
-                if resolve_expired(self, &replica.shard(), &abort).await =>
+                if resolve_expired(self, replica.shard().id(), &abort).await =>
             {
                 Err(Retry::To(Some(id)))
             }

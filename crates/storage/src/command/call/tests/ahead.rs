@@ -14,7 +14,7 @@ use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::outcall::{OutcallId, Outcalled};
 use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::scout::{Missing, Scout};
-use crate::command::two_phase::{Decide, Decision, Part, Prepare};
+use crate::command::two_phase::{Decide, Decision, Part, Prepare, Whole};
 use crate::command::txn::{ReadSet, Transaction, WriteBatch};
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, NamespaceId, Span, Spans};
@@ -477,7 +477,15 @@ fn taking(call: &Call) -> Command {
 #[test]
 fn a_part_that_takes_a_message_follows_its_sender() {
     let sent = Some(delivery().sent());
-    assert_eq!(taking(&delivered()).follows(), sent);
+    let taking = taking(&delivered());
+    assert_eq!(taking.follows(), sent);
+    let Command::Prepare(prepare) = &taking else {
+        panic!("a part: {taking:?}");
+    };
+    let (_, primary, deadline) = txn();
+    let whole = Whole::new(prepare.id(), primary, deadline, prepare.part().clone());
+    let whole = Command::Whole(whole.unwrap().unwrap());
+    assert_eq!(whole.follows(), sent, "and on one shard alone");
     assert_eq!(Command::Call(delivered()).follows(), sent, "as a call does");
     let [mut left, right] = shards(PUTS);
     let claim = claim_of(call(), PUTS, read(&[left.clone(), right], PUTS));

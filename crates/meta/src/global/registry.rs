@@ -50,7 +50,7 @@ use oleaph_bft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 
-use super::whole;
+use crate::whole;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{DualKey, Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};

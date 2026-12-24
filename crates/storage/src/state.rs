@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 use std::path::Path;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
 use oleaph_tree::TreeError;
@@ -20,8 +20,8 @@ use crate::command::kept::Procedures;
 use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
 use crate::command::script::graphing::Graphless;
-use crate::command::script::scout::Scout;
-use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
+use crate::command::script::scout::{Scout, holds_just};
+use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::{Lifetime, Stored, alive};
 use crate::outcome::{Abort, Outcome, Stale};
@@ -29,8 +29,8 @@ use crate::span::{Span, Spans};
 use crate::version::{Retention, Unreadable, Unsettled, Version};
 
 pub use self::any::{AnyMedium, AnyRange};
-use self::chunks::cut_after;
-pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
+pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
+use self::chunks::{cut_after, put_record, read_record};
 use self::clock::{Clock, Seen, Stamped};
 use self::locks::Locks;
 pub use self::medium::{
@@ -41,7 +41,7 @@ pub use self::medium::{
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
-pub use self::standing::{Stage, Standing};
+pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
@@ -505,26 +505,11 @@ impl<M: Keys> KvStateOn<M> {
                     Err(outcome) => return Ok(outcome),
                 };
                 self.clock.commit(version, at);
-                if let Some(handing) = prepared.part().hands() {
-                    noted(Noted::Handed(handing.span()));
-                    let note = |id| noted(Noted::Txn(id));
-                    self.transit.change_hands(
-                        &mut self.locks,
-                        (prepared.id(), version),
-                        handing,
-                        note,
-                    );
-                }
-                let author = prepared.part().writer();
-                let left = author.map(|by| (by.app().clone(), by.leaves().clone()));
-                let writes = prepared.into_transaction().into_writes();
-                let _written: Outcome = self.write(version, writes, noted)?;
-                if let Some((app, left)) = left {
-                    let published = self.procedures.leave(left, (version, self.clock.now()));
-                    let mut told = |message| noted(Noted::Published(&app, message));
-                    published.iter().for_each(&mut told);
-                }
-                return Ok(Outcome::Decided(Stamp::new(version, at)));
+                return self.carry_out(prepared, Stamp::new(version, at), noted);
+            }
+            Command::Whole(whole) => {
+                noted(Noted::Txn(whole.prepare().id()));
+                return self.settle(version, whole, graph, noted);
             }
             Command::Ahead(ahead) => {
                 noted(Noted::Txn(ahead.id()));
@@ -553,9 +538,80 @@ impl<M: Keys> KvStateOn<M> {
         self.write(version, writes, noted)
     }
 
+    /// Commits `whole` at `version`, unless its transaction was decided
+    /// already: then this is how. One that cannot commit now is decided to
+    /// abort, as its client may have sent it twice: one that comes later must
+    /// not commit when this one did not. Only what is [`Abort::Held`] by a
+    /// span on its way to another shard is not decided at all.
+    fn settle(
+        &mut self,
+        version: Version,
+        whole: Whole,
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        let prepare = whole.into_prepare();
+        if let Some(outcome) = self
+            .locks
+            .settled(version, (prepare.id(), prepare.deadline()))
+        {
+            return Ok(outcome);
+        }
+        // What is decided in a span about to change hands goes with it.
+        if let Some(abort) = self.locks.gives(prepare.primary().key()) {
+            return Ok(Outcome::Aborted(abort));
+        }
+        let at = Stamp::new(version, self.clock.now());
+        let admitted = if self.guards_part(prepare.part()) {
+            Err(Abort::Guarded)
+        } else {
+            self.admit(version, &prepare, graph)?
+        };
+        if let Err(abort) = admitted {
+            self.locks.settle(&prepare, Decided::Aborted);
+            return Ok(Outcome::Aborted(abort));
+        }
+        self.locks.settle(&prepare, Decided::Committed(at));
+        self.carry_out(prepare, at, noted)
+    }
+
+    /// Makes the changes of `committed`, a part that committed as `at` says,
+    /// telling `noted` of them.
+    fn carry_out(
+        &mut self,
+        committed: Prepare,
+        at: Stamp,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        let version = at.version();
+        if let Some(handing) = committed.part().hands() {
+            noted(Noted::Handed(handing.span()));
+            let note = |id| noted(Noted::Txn(id));
+            let passed = (committed.id(), version);
+            self.transit
+                .change_hands(&mut self.locks, passed, handing, note);
+        }
+        let author = committed.part().writer();
+        let left = author.map(|by| (by.app().clone(), by.leaves().clone()));
+        let writes = committed.into_transaction().into_writes();
+        let _written: Outcome = self.write(version, writes, noted)?;
+        if let Some((app, left)) = left {
+            let published = self.procedures.leave(left, (version, self.clock.now()));
+            let mut told = |message| noted(Noted::Published(&app, message));
+            published.iter().for_each(&mut told);
+        }
+        Ok(Outcome::Decided(at))
+    }
+
     /// Prepares `prepare` at `version`, unless its transaction was decided
     /// already: then this is how. A transaction behind the fence is not
-    /// prepared, nor a part its outline does not name.
+    /// prepared.
     fn prepare(
         &mut self,
         version: Version,
@@ -563,41 +619,13 @@ impl<M: Keys> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
     ) -> Result<Outcome, M::Error> {
         let id = prepare.id();
-        if let Some(outcome) = self.settled(version, (id, prepare.deadline())) {
+        if let Some(outcome) = self.locks.settled(version, (id, prepare.deadline())) {
             return Ok(outcome);
         }
         let Some(part) = prepare.listed() else {
             return Ok(Outcome::Aborted(Abort::Unlisted(id)));
         };
-        if let Some(cause) = prepare.part().cause() {
-            match self.unmet(cause) {
-                Ok(None) => {}
-                Ok(Some(_)) => return Ok(Outcome::Aborted(Abort::Delivered)),
-                Err(abort) => return Ok(Outcome::Aborted(abort)),
-            }
-        }
-        // A part that hands a span over reads nothing.
-        let hands = prepare.part().hands().is_some();
-        if !hands && let Err(abort) = self.check(version, prepare.transaction())? {
-            return Ok(Outcome::Aborted(abort));
-        }
-        let drawn = prepare.part().edges();
-        if let Some(by) = prepare.part().writer()
-            && let Err(abort) = self.procedures.written_by(
-                by.app(),
-                by.digest(),
-                (prepare.transaction().writes(), drawn),
-            )
-        {
-            return Ok(Outcome::Aborted(abort));
-        }
-        // An edge is missing, or a read another, only once no part on its
-        // way is of it.
-        let taken = self.locks.holds_edges(drawn).map_or(Ok(()), Err);
-        if let Err(abort) = taken.and_then(|()| graph.takes(drawn)) {
-            return Ok(Outcome::Aborted(abort));
-        }
-        if let Err(abort) = self.moving().passes(&prepare) {
+        if let Err(abort) = self.admit(version, &prepare, graph)? {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(key) = self.expiring(prepare.transaction())? {
@@ -608,18 +636,43 @@ impl<M: Keys> KvStateOn<M> {
         Ok(Outcome::Prepared(Stamp::new(version, now)))
     }
 
-    /// What a prepare of transaction `id`, meant to be decided by
-    /// `deadline`, comes to at `version` whatever its part: it was decided
-    /// already, is behind the fence, or is prepared.
-    fn settled(&self, version: Version, (id, deadline): (TxnId, Deadline)) -> Option<Outcome> {
-        if let Some(outcome) = self.locks.told(id) {
-            return Some(outcome);
+    /// Looks whether all is at `version` as the part of `prepare`, which is
+    /// new here, needs it to commit. The inner error is what is not.
+    fn admit(
+        &self,
+        version: Version,
+        prepare: &Prepare,
+        graph: &mut (dyn Graphing + Send),
+    ) -> Result<Result<(), Abort>, M::Error> {
+        if let Some(cause) = prepare.part().cause() {
+            match self.unmet(cause) {
+                Ok(None) => {}
+                Ok(Some(_)) => return Ok(Err(Abort::Delivered)),
+                Err(abort) => return Ok(Err(abort)),
+            }
         }
-        if self.locks.is_fenced(deadline) {
-            return Some(Outcome::Aborted(Abort::Fenced(id)));
+        // A part that hands a span over reads nothing.
+        let hands = prepare.part().hands().is_some();
+        if !hands && let Err(abort) = self.check(version, prepare.transaction())? {
+            return Ok(Err(abort));
         }
-        let at = self.locks.prepared_at(id)?;
-        Some(Outcome::Prepared(Stamp::new(version, at)))
+        let drawn = prepare.part().edges();
+        if let Some(by) = prepare.part().writer()
+            && let Err(abort) = self.procedures.written_by(
+                by.app(),
+                by.digest(),
+                (prepare.transaction().writes(), drawn),
+            )
+        {
+            return Ok(Err(abort));
+        }
+        // An edge is missing, or a read another, only once no part on its
+        // way is of it.
+        let taken = self.locks.holds_edges(drawn).map_or(Ok(()), Err);
+        if let Err(abort) = taken.and_then(|()| graph.takes(drawn)) {
+            return Ok(Err(abort));
+        }
+        Ok(self.moving().passes(prepare))
     }
 
     /// Decides `decide` at `version`: the part to carry out when it commits
@@ -844,15 +897,43 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// Holds the current version readable, with every key's versions as
-    /// they are, to be cut a chunk at a time by [`Held::next_chunk`] while
+    /// they are, to be cut a chunk at a time by [`KvState::next_chunk`] while
     /// writes go on: they forget nothing a read at the held version sees
     /// until the last chunk is cut, the state splits or it is held again.
     pub const fn hold(&mut self) -> Held {
         self.held = Some(self.version);
-        Held {
-            at: self.version,
-            after: Some(Bound::Unbounded),
+        Held::at(self.version)
+    }
+
+    /// The next chunk of the version `held`, cut by `cut` and encoded as
+    /// [`Chunk::encode`] writes it, or `None` past the last, when the
+    /// state lets the version go. Resuming after the last chunk's keys
+    /// cuts as [`KvState::chunks`] would have at the held version.
+    ///
+    /// # Errors
+    ///
+    /// [`Uncut::Moved`] when the state no longer holds the version: it
+    /// split, was held again or is another state. [`Uncut::Io`] when a key
+    /// or value is too long for its prefix, or the medium fails.
+    pub fn next_chunk(&mut self, held: &mut Held, cut: Cut) -> Result<Option<Vec<u8>>, Uncut>
+    where
+        M: Medium,
+    {
+        let Some(after) = held.after() else {
+            return Ok(None);
+        };
+        let at = held.version();
+        let is_held = self.held == Some(at);
+        if self.version != at && !is_held {
+            return Err(Uncut::Moved);
         }
+        let next = cut_after(&self.keys, cut, (at, self.version), after)?;
+        let (chunk, last) = next.unzip();
+        if last.is_none() && is_held {
+            self.held = None;
+        }
+        held.pass(last);
+        Ok(chunk)
     }
 
     /// Whether a transaction across shards is prepared here and not decided
@@ -1753,73 +1834,6 @@ fn read_head(head: &mut Reader<'_>) -> Result<Head, DecodeError> {
     ))
 }
 
-/// Writes one key's record as [`KvState::encode`] writes it: the length
-/// prefixed key, then its versions.
-fn put_record(
-    out: &mut (impl Write + ?Sized),
-    key: &[u8],
-    history: &History<'_>,
-) -> io::Result<()> {
-    put_bytes(out, key)?;
-    history.encode(out)
-}
-
-/// Reads one record [`put_record`] wrote, none of its versions newer than
-/// `newest`.
-fn read_record(
-    reader: &mut Reader<'_>,
-    newest: Version,
-) -> Result<(Vec<u8>, Versions), DecodeError> {
-    let key = reader.bytes()?.to_vec();
-    Ok((key, Versions::decode(reader, newest)?))
-}
-
-/// A version of a [`KvState`] held to be cut a chunk at a time: see
-/// [`KvState::hold`].
-#[derive(Debug)]
-pub struct Held {
-    at: Version,
-    /// The keys the next chunk starts after; `None` once every chunk is
-    /// cut.
-    after: Option<Bound<Vec<u8>>>,
-}
-
-impl Held {
-    /// The next chunk of the held version, cut by `cut` and encoded as
-    /// [`Chunk::encode`] writes it, or `None` past the last, when the
-    /// state lets the version go. Resuming after the last chunk's keys
-    /// cuts as [`KvState::chunks`] would have at the held version.
-    ///
-    /// # Errors
-    ///
-    /// [`Uncut::Moved`] when `state` no longer holds the version: it split,
-    /// was held again or is another state. [`Uncut::Io`] when a key or
-    /// value is too long for its prefix, or the medium fails.
-    pub fn next_chunk<M: Medium>(
-        &mut self,
-        state: &mut KvStateOn<M>,
-        cut: Cut,
-    ) -> Result<Option<Vec<u8>>, Uncut> {
-        let Some(after) = &self.after else {
-            return Ok(None);
-        };
-        if state.version != self.at && state.held != Some(self.at) {
-            return Err(Uncut::Moved);
-        }
-        let after = after.as_ref().map(Vec::as_slice);
-        let Some((bytes, last)) = cut_after(&state.keys, cut, (self.at, state.version), after)?
-        else {
-            self.after = None;
-            if state.held == Some(self.at) {
-                state.held = None;
-            }
-            return Ok(None);
-        };
-        self.after = Some(Bound::Excluded(last));
-        Ok(Some(bytes))
-    }
-}
-
 /// The keys [`KvStateOn::expired`] found expired, and the key to look on
 /// from.
 pub type Expired = (Vec<Vec<u8>>, Option<Vec<u8>>);
@@ -1973,23 +1987,6 @@ impl<'a, M: Keys> View<'a, M> {
 
 /// A key and what a write records there: its value, or none for a removal.
 type Recorded = (Vec<u8>, Option<Vec<u8>>);
-
-/// Whether `held`, the entries of a span in order, are those `said` holds:
-/// looks no further than the first that is not.
-fn holds_just<'state, E>(
-    held: impl Iterator<Item = Result<Entry<'state>, E>>,
-    said: &[(Vec<u8>, Vec<u8>)],
-) -> Result<bool, E> {
-    let mut said = said.iter();
-    for entry in held {
-        let (key, value) = entry?;
-        let alike = said.next().is_some_and(|(k, v)| *k == *key && *v == *value);
-        if !alike {
-            return Ok(false);
-        }
-    }
-    Ok(said.next().is_none())
-}
 
 #[cfg(test)]
 mod tests;

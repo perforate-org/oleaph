@@ -73,6 +73,7 @@ impl Tally {
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Held(_)
+            | Reply::Ran(_)
             | Reply::Chunk(_) => None,
             other @ (Reply::Map { .. }
             | Reply::Value(_)
@@ -84,6 +85,8 @@ impl Tally {
             | Reply::Graph(_)
             | Reply::AsOf(_)
             | Reply::Moved(_)
+            | Reply::Beside(..)
+            | Reply::Fate(_)
             | Reply::Unsettled(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)

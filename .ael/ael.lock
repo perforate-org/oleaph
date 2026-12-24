@@ -29,7 +29,7 @@
         "crates::replication::cft::src::node::tests::a_keyed_replica_signs_its_journal_once_asked": {
           "file": "crates/replication/cft/src/node/tests.rs",
           "signature_hash": "8577486991c707d341b06e247c6b049d5b485134306539705d54152d6768d3f0",
-          "body_hash": "c20597774935f96a64a7f3e69ec41d49ef81857580618983aa4d562550076c08"
+          "body_hash": "8e4b6b854b824379e9b7f72a066210fa2dd687bf56bab67ed6b3779a382d8488"
         }
       }
     },

@@ -82,7 +82,7 @@ class _Reads(ABC):
     ) -> list[tuple[NodeId, V]]:
         """The nodes :meth:`neighbors` finds, each with what its edge carries.
 
-        Fails as ``Mistyped`` when that is no ``V``.
+        Fails as ``TypeMismatchError`` when that is no ``V``.
         """
         value = label.carried()
         found = await self._found(
@@ -125,7 +125,7 @@ class _Reads(ABC):
     async def property[V](self, node: NodeId, property: Property[V]) -> V | None:
         """What ``node`` has under ``property``, if anything.
 
-        Fails as ``Mistyped`` when it is no ``V``.
+        Fails as ``TypeMismatchError`` when it is no ``V``.
         """
         asked = _OWN.pack(Reading.PROPERTY, node, property.id)
         found = await self._found(Reading.PROPERTY, asked)
@@ -153,7 +153,7 @@ class Graph(_Reads):
     the shards that hold the nodes, in one round trip unless it says
     otherwise. One that reads a node reads it as its shard applied it last;
     :meth:`snapshot` reads many as of one moment. A node that is not there
-    fails the call as ``NoNode``.
+    fails the call as ``NodeNotFoundError``.
     """
 
     __slots__ = ("_inner",)
@@ -210,7 +210,7 @@ class Graph(_Reads):
         """Adds an edge that carries ``value``, as :meth:`add_edge` adds one.
 
         The edges of a label all carry values of one type, or all none: fails
-        as ``Mistyped`` when there are others.
+        as ``TypeMismatchError`` when there are others.
         """
         edge = _BETWEEN.pack(Changing.ADD_EDGE_WITH_VALUE, a, label.id, b)
         carried = typed_value(label.carried(), value, Spelling.EDGE)
@@ -229,7 +229,7 @@ class Graph(_Reads):
     ) -> None:
         """Gives ``node`` ``value`` under ``property``, in place of any it had.
 
-        The values of a property are all of one type: fails as ``Mistyped``
+        The values of a property are all of one type: fails as ``TypeMismatchError``
         when there are others.
         """
         at = _OWN.pack(Changing.SET_PROPERTY, node, property.id)
@@ -256,7 +256,7 @@ class Graph(_Reads):
         """Calls ``label`` what queries (``Namespace.gql``) are to know it by.
 
         One round trip when it is called so already, two otherwise. A name is
-        for good: fails as ``Taken`` when the label has another, or another
+        for good: fails as ``AlreadyExistsError`` when the label has another, or another
         label has the name. A label below 32,768 may have one; the others are
         for the names that queries themselves add.
         """
@@ -281,7 +281,7 @@ class Snapshot(_Reads):
 
     Its reads agree with each other: an edge added or removed meanwhile is
     seen by all of them or by none. A shard remembers its graph a while back
-    only, so take one, read, and drop it: later reads fail as ``Unsettled``,
+    only, so take one, read, and drop it: later reads fail as ``SnapshotExpiredError``,
     and a new snapshot may do.
     """
 

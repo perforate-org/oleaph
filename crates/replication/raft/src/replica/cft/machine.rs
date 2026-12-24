@@ -26,7 +26,6 @@ use parking_lot::{Mutex, RwLock};
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::keys::{empty, keys_at, paged_at, restrata, sow_pages};
 use crate::layout::Home;
-use crate::proposal::Body;
 use crate::snapshot::codec::Meta;
 use crate::snapshot::staging::Staging;
 use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
@@ -39,7 +38,7 @@ use self::herald::Announcing;
 pub use self::herald::Herald;
 pub(crate) use self::herald::Heralds;
 pub(crate) use self::nursery::{Ground, Nursery};
-use super::order::Order;
+use super::order::Logged;
 use super::pledge::Pledge;
 
 mod feed;
@@ -382,11 +381,6 @@ fn keys_in(state: &ShardStateOn<AnyMedium>, spans: &Spans) -> Result<Vec<Vec<u8>
     Ok(keys)
 }
 
-/// The error of an order that no leader writes.
-fn misordered() -> Error {
-    Error::Io(io::Error::other("a proposal in an order of another kind"))
-}
-
 /// Whether a checkpoint is as new as a stored image: always, as a
 /// replica that takes a checkpoint removes its stored image after, and
 /// one that keeps its keys in pages stores no image.
@@ -418,37 +412,26 @@ impl Inner {
         }
     }
 
-    fn apply(&mut self, index: Index, command: &[u8]) -> Result<Applied> {
+    fn apply(&mut self, index: Index, order: &[u8]) -> Result<Applied> {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
-        let order = Order::decode(command).map_err(|error| Error::Io(io::Error::other(error)))?;
+        let order = Logged::decode(order).map_err(|error| Error::Io(io::Error::other(error)))?;
         let applied = match order {
-            Order::Command(proposal) => match proposal.into_body() {
-                Body::Command(moment, encoded) => {
-                    let moment = self.held.pledge.applies_at(moment);
-                    let (feed, announcing) = (&mut self.feed, &mut self.announcing);
-                    self.state
-                        .apply_noting(
-                            Version::new(index.get()),
-                            moment,
-                            encoded.into_command(),
-                            |noted| {
-                                feed.noted(noted);
-                                announcing.noted(noted);
-                            },
-                        )
-                        .map_err(Error::Medium)?
-                }
-                Body::Split(..) => return Err(misordered()),
-            },
-            Order::Split(proposal, members) => match proposal.into_body() {
-                Body::Split(split, _) => self.split(index, &split, members)?,
-                Body::Command(..) => return Err(misordered()),
-            },
-            Order::Meet(id, peer) => {
+            Logged::Command(moment, command) => {
+                let moment = self.held.pledge.applies_at(moment);
+                let (feed, announcing) = (&mut self.feed, &mut self.announcing);
+                self.state
+                    .apply_noting(Version::new(index.get()), moment, command, |noted| {
+                        feed.noted(noted);
+                        announcing.noted(noted);
+                    })
+                    .map_err(Error::Medium)?
+            }
+            Logged::Split(split, members) => self.split(index, &split, members)?,
+            Logged::Meet(id, peer) => {
                 let _former = self.held.peers.insert(id, peer);
                 unchanged
             }
-            Order::Pledge(moment) => {
+            Logged::Pledge(moment) => {
                 self.held.pledge.raise(moment);
                 unchanged
             }

@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Abort, Collect, Command, Deadline, Outcome};
+use oleaph_storage::{Abort, Collect, Command, Deadline, Lock, Outcome};
 
-use super::resolve::Lock;
+use super::resolve::resolve;
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
 
@@ -96,17 +96,8 @@ impl<'shards, S: Shards> Collector<'shards, S> {
             let Err(abort) = self.step(shard.id(), Collect::Fence(horizon)).await? else {
                 return Some(());
             };
-            let Abort::Held {
-                by,
-                primary,
-                deadline,
-            } = abort
-            else {
-                return None;
-            };
-            Lock::new(by, primary, deadline)
-                .resolve(self.shards, shard)
-                .await;
+            let lock = Lock::in_the_way(&abort)?;
+            resolve(self.shards, shard.id(), &lock).await;
         }
         None
     }

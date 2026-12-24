@@ -51,6 +51,7 @@ ml-dsa = { workspace = true, features = ["pkcs8"] }
 p256 = { workspace = true, features = ["pkcs8"] }
 pkcs8 = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
+wycheproof.workspace = true
 
 [[bench]]
 name = "merkle"

@@ -60,11 +60,9 @@ mod bft;
 mod connection;
 mod endpoint;
 mod frame;
-mod hold;
+mod given;
 mod publish;
 mod roster;
-mod route;
-mod search;
 mod steer;
 mod tls;
 mod wall;
@@ -76,10 +74,8 @@ pub use bft::{
 };
 pub use connection::{Quic, QuicLink};
 pub use endpoint::{Endpoint, Near, NetError, Server};
-pub use hold::Holding;
+pub use given::{Holding, Judges, Routing, Running, Searching, Unsearched};
 pub use publish::{Hearing, Plane, Publisher};
-pub use route::Routing;
-pub use search::{Judges, Searching, Unsearched};
 pub use steer::{Leading, Steer, Steered, leading};
 pub use wall::Wall;
 

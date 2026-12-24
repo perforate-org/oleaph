@@ -25,7 +25,7 @@ fn player(name: &str, round: u32) -> (String, u32) {
 }
 
 /// Whether `outcome` is a guarded batch refused because `failure` held.
-fn refused(outcome: &Result<(), Error>, failure: impl Fn(&Failure) -> bool) -> bool {
+fn refused<T>(outcome: &Result<T, Error>, failure: impl Fn(&Failure) -> bool) -> bool {
     matches!(
         outcome,
         Err(Error::Client(ClientError::Refused(Abort::Failed(held)))) if failure(held)
@@ -89,9 +89,8 @@ async fn writes_and_reads(db: Db<'_, Cluster>, map: &Map<(String, u32), i64>) {
 /// a spend past zero apply nothing.
 async fn guarded(db: Db<'_, Cluster>, map: &Map<(String, u32), i64>) {
     let carol = player("carol", 1);
-    db.run(Guarded::new().insert(map, &carol, &10))
-        .await
-        .unwrap();
+    let first = db.run(Guarded::new().insert(map, &carol, &10)).await;
+    assert_eq!(first.unwrap(), Vec::<i64>::new(), "no sums");
     let again = db.run(Guarded::new().insert(map, &carol, &99)).await;
     assert!(
         refused(&again, |held| matches!(held, Failure::Taken(_))),
@@ -104,9 +103,12 @@ async fn guarded(db: Db<'_, Cluster>, map: &Map<(String, u32), i64>) {
     );
 
     let within = Bounds::new(0, i64::MAX).unwrap();
-    db.run(Guarded::new().add_within(map, &carol, -10, within))
-        .await
-        .unwrap();
+    let erin = player("erin", 1);
+    let both = Guarded::new()
+        .add_within(map, &carol, -10, within)
+        .insert(map, &erin, &1)
+        .add(map, &erin, 4);
+    assert_eq!(db.run(both).await.unwrap(), [0, 5], "each sum, in order");
     let overspent = db
         .run(Guarded::new().add_within(map, &carol, -1, within))
         .await;
@@ -141,9 +143,8 @@ async fn changes(db: Db<'_, Cluster>, map: &Map<(String, u32), i64>) {
     );
 
     let raw: Map<Raw, i64> = Map::whole(NamespaceId::DEFAULT);
-    db.run(Guarded::new().add(&raw, &Raw::new("hits"), 3))
-        .await
-        .unwrap();
+    let sums = db.run(Guarded::new().add(&raw, &Raw::new("hits"), 3)).await;
+    assert_eq!(sums.unwrap(), [3], "from none");
     let hits: Map<Raw, String> = Map::whole(NamespaceId::DEFAULT);
     assert_eq!(
         db.get(&hits, &Raw::new("hits")).await.unwrap().as_deref(),

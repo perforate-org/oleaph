@@ -22,7 +22,7 @@
 
 import { Failed } from "./call.ts";
 import * as db from "./db.ts";
-import { Map, keys, values } from "@oleaph/data";
+import { defineMap, t } from "@oleaph/data";
 import { answering } from "./procedures.ts";
 import { fired } from "./replies.ts";
 
@@ -37,13 +37,13 @@ const TICK = "every:tick:";
 const RUN = "every:run:";
 
 /** Each job's running generation, while it runs. */
-const running = Map.named("oleaph.every", keys.text, values.u64);
+const running = defineMap("oleaph.every", t.text, t.u64);
 
 /** How many times each job has been started. */
-const started = Map.named("oleaph.every.started", keys.text, values.i64);
+const started = defineMap("oleaph.every.started", t.text, t.i64);
 
 /** The jobs the app declared, by name. */
-const declared = new globalThis.Map<string, Every>();
+const declared = new Map<string, Every>();
 
 /** A timer's context: the generation it belongs to and when it was due. */
 function context(generation: bigint, at: bigint): Uint8Array {
@@ -94,7 +94,7 @@ export class Every {
 
   /** Stops the job: a timer it has set comes, but runs nothing. */
   stop(): void {
-    db.remove(running, this.name);
+    db.delete(running, this.name);
   }
 
   /** What a timer of `kind` says when it fires with `args`. */

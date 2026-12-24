@@ -76,16 +76,3 @@ pub use self::requirement::{
     BadShare, BadTerm, Requirements, RequirementsCertificate, Share, Shortfall, Term,
 };
 pub use self::standby::Standby;
-
-use oleaph_codec::{DecodeError, Reader};
-
-/// What `decode` reads of all of `bytes`, a record of the registry's.
-fn whole<T>(
-    bytes: &[u8],
-    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
-) -> Result<T, DecodeError> {
-    let mut reader = Reader::new(bytes);
-    let value = decode(&mut reader)?;
-    reader.finish()?;
-    Ok(value)
-}

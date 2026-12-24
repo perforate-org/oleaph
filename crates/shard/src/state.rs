@@ -75,6 +75,9 @@ enum Work {
     Change(Change),
     /// What a part of a transaction across shards, decided now, holds.
     Edges(EdgeIntents),
+    /// What the graph keeps for a transaction that is all on the shard, and
+    /// what it changes then.
+    Whole(Box<Drafted>, EdgeIntents),
     /// The span such a part gives away or takes, and the parts prepared
     /// here that add vertices: the decisions that come along may drop one.
     Hands(Handing, Vec<(TxnId, EdgeIntents)>),
@@ -82,6 +85,18 @@ enum Work {
     Stage(Vec<u8>),
     /// What a call made of the graph as it ran.
     Drafted(Box<Drafted>),
+}
+
+impl Work {
+    /// The work, with what the command made of the graph as it applied.
+    fn drafted(self, drafted: Drafted) -> Self {
+        let drafted = Box::new(drafted);
+        if let Self::Edges(edges) = self {
+            Self::Whole(drafted, edges)
+        } else {
+            Self::Drafted(drafted)
+        }
+    }
 }
 
 /// The partitions that go with the keys of `span`.
@@ -474,33 +489,22 @@ impl<M: Keys> ShardStateOn<M> {
             return Ok(Applied::Data(Outcome::Aborted(abort)));
         }
         let expected = self.expected();
-        // What the command changes in the graph, if it applies.
-        let work = if let Command::Graph(change) = &command {
-            Work::Change(change.clone())
-        } else if let Command::Decide(decide) = &command
-            && let Some(held) = self.kv.prepared(decide.id())
-        {
-            let part = held.part();
-            part.hands().map_or_else(
-                || Work::Edges(part.edges().clone()),
-                |handing| Work::Hands(handing.clone(), self.adding()),
-            )
-        } else if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = &command {
-            Work::Stage(pages.clone())
-        } else {
-            Work::Nothing
-        };
+        let work = self.work(&command);
         // The keys move to the version, then the graph changes at it.
         let (work, outcome) = if matches!(
             command,
-            Command::Call(_) | Command::Outcalled(_) | Command::Prepare(_) | Command::Ahead(_)
+            Command::Call(_)
+                | Command::Outcalled(_)
+                | Command::Prepare(_)
+                | Command::Whole(_)
+                | Command::Ahead(_)
         ) {
             let promised = self.promised().copied().collect();
             let mut sketch = Sketch::new((self.shard.keys(), &self.graph), promised, version);
             let ran = self
                 .kv
                 .apply_owing_beside(stamp, command, &mut sketch, &mut noted)?;
-            (Work::Drafted(Box::new(sketch.into_drafted())), ran)
+            (work.drafted(sketch.into_drafted()), ran)
         } else {
             let outcome = self.kv.apply_owing(stamp, command, &mut noted)?;
             (work, outcome)
@@ -521,6 +525,13 @@ impl<M: Keys> ShardStateOn<M> {
                 Outcome::Graphed { at, answer }
             }
             (Work::Edges(edges), Outcome::Decided(at)) => {
+                self.carry_out(at.version(), &edges);
+                edges.vgps().for_each(touched);
+                Outcome::Decided(at)
+            }
+            (Work::Whole(drafted, edges), Outcome::Decided(at)) => {
+                // The numbers of the vertices it adds, then all it changes.
+                let _numbered = drafted.adopt_into(&mut self.graph);
                 self.carry_out(at.version(), &edges);
                 edges.vgps().for_each(touched);
                 Outcome::Decided(at)
@@ -561,6 +572,29 @@ impl<M: Keys> ShardStateOn<M> {
             }
             (_, outcome) => outcome,
         }))
+    }
+
+    /// What `command` changes in the graph, if it applies.
+    fn work(&self, command: &Command) -> Work {
+        if let Command::Graph(change) = command {
+            Work::Change(change.clone())
+        } else if let Command::Decide(decide) = command
+            && let Some(held) = self.kv.prepared(decide.id())
+        {
+            let part = held.part();
+            part.hands().map_or_else(
+                || Work::Edges(part.edges().clone()),
+                |handing| Work::Hands(handing.clone(), self.adding()),
+            )
+        } else if let Command::Whole(whole) = command
+            && self.kv.is_new(whole.prepare())
+        {
+            Work::Edges(whole.prepare().part().edges().clone())
+        } else if let Command::Hand(Hand::Stage(_, Piece::Pages(pages))) = command {
+            Work::Stage(pages.clone())
+        } else {
+            Work::Nothing
+        }
     }
 
     /// What the clock of the shard's keys will show once `command` applies

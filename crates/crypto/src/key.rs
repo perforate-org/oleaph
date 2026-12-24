@@ -105,11 +105,14 @@ enum Secret {
     Ed25519(Box<ed25519_dalek::SigningKey>),
     EcdsaP256(Box<p256::ecdsa::SigningKey>),
     EcdsaSecp256k1(Box<k256::ecdsa::SigningKey>),
-    /// The public key beside the secret, which does not hold it.
-    MlDsa65(Box<LatticeSecret>, Arc<LatticePublic>),
-    MlDsa65Ed25519(Box<HybridSecret>),
+    /// The public key beside the secret, which does not hold it. Lattice
+    /// secrets are shared, since each holds its expanded key twice, tens
+    /// of kilobytes that a clone would copy and then zero; they are zeroed
+    /// as the last clone goes.
+    MlDsa65(Arc<LatticeSecret>, Arc<LatticePublic>),
+    MlDsa65Ed25519(Arc<HybridSecret>),
     SlhDsaSha2_128f(Box<HashedSecret<Sha2_128f>>),
-    MlDsa87(Box<LatticeSecret<MlDsa87>>, Arc<LatticePublic<MlDsa87>>),
+    MlDsa87(Arc<LatticeSecret<MlDsa87>>, Arc<LatticePublic<MlDsa87>>),
     SlhDsaSha2_128s(Box<HashedSecret<Sha2_128s>>),
 }
 
@@ -156,9 +159,9 @@ impl SigningKey {
             // The seed is FIPS 204's `ξ`, as PKCS #8 stores it.
             Algorithm::MlDsa65 => {
                 let (secret, public) = LatticeSecret::from_seed(seed);
-                Self::holding(Secret::MlDsa65(Box::new(secret), Arc::new(public)))
+                Self::holding(Secret::MlDsa65(Arc::new(secret), Arc::new(public)))
             }
-            Algorithm::MlDsa65Ed25519 => Self::holding(Secret::MlDsa65Ed25519(Box::new(
+            Algorithm::MlDsa65Ed25519 => Self::holding(Secret::MlDsa65Ed25519(Arc::new(
                 HybridSecret::from_seed(seed),
             ))),
             Algorithm::SlhDsaSha2_128f => Self::holding(Secret::SlhDsaSha2_128f(Box::new(
@@ -166,7 +169,7 @@ impl SigningKey {
             ))),
             Algorithm::MlDsa87 => {
                 let (secret, public) = LatticeSecret::from_seed(seed);
-                Self::holding(Secret::MlDsa87(Box::new(secret), Arc::new(public)))
+                Self::holding(Secret::MlDsa87(Arc::new(secret), Arc::new(public)))
             }
             Algorithm::SlhDsaSha2_128s => Self::holding(Secret::SlhDsaSha2_128s(Box::new(
                 HashedSecret::from_seed(seed),
@@ -1059,7 +1062,7 @@ mod tests {
     fn a_signature_made_wrong_never_leaves_the_key() {
         let (mut secret, public) = LatticeSecret::from_seed([1; 32]);
         secret.damage();
-        let damaged = SigningKey::holding(Secret::MlDsa65(Box::new(secret), Arc::new(public)));
+        let damaged = SigningKey::holding(Secret::MlDsa65(Arc::new(secret), Arc::new(public)));
         let attempts: Vec<Signature> = Attempt::all(Hedge::Fresh)
             .map(|attempt| damaged.attempt(&attempt, b"message").unwrap())
             .collect();
@@ -1080,7 +1083,7 @@ mod tests {
         // Neither signer's key is the public key's.
         let (secret, _) = LatticeSecret::from_seed([1; 32]);
         let (_, public) = LatticeSecret::from_seed([2; 32]);
-        let broken = SigningKey::holding(Secret::MlDsa65(Box::new(secret), Arc::new(public)));
+        let broken = SigningKey::holding(Secret::MlDsa65(Arc::new(secret), Arc::new(public)));
         assert_eq!(
             broken.sign(b"message"),
             Signature::void(Algorithm::MlDsa65),

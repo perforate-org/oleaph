@@ -38,6 +38,18 @@ impl Key {
     }
 }
 
+/// The places of the groups that rows with these `keys` make, those with the
+/// same in one, in the order that the first of each came.
+pub(super) fn places(keys: Vec<Vec<Value>>) -> Vec<usize> {
+    let mut known = HashMap::new();
+    let keys = keys.into_iter().map(Key);
+    keys.map(|key| {
+        let next = known.len();
+        *known.entry(key).or_insert(next)
+    })
+    .collect()
+}
+
 /// Rows by a key, the groups in the order that the first of each came.
 #[derive(Debug, Default)]
 pub(super) struct Groups {
