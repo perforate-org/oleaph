@@ -188,6 +188,13 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_counts_down_and_no_limit_stays_none() {
+        assert_eq!(Limit::NONE.after(b"key", b"value"), Limit::NONE);
+        let left = Limit::entries(3).within(9).after(b"key", b"value");
+        assert_eq!(left, Limit::entries(2).within(1));
+    }
+
+    #[test]
     fn a_window_is_cut_at_a_key_in_its_order() {
         let window = |order| Window::new(span("b", "f"), order, Limit::entries(2));
         let up_to = |order, key: &[u8]| window(order).up_to(key);
