@@ -456,13 +456,15 @@ const FOLLOWS: crate::Step = crate::Step::new(
 /// A read of whom each of `vertices` follows, at the clock's 100.
 fn hop(vertices: &[oleaph_graph::GlobalVertexId]) -> Call {
     let read = |vertex: &_| {
-        oleaph_graph::GraphRead::Neighbors(oleaph_graph::Neighbors::new(
-            *vertex,
-            lara_graph::EdgeLabel::new(2),
-            lara_graph::Direction::Outgoing,
+        crate::Look::Vertex(oleaph_graph::GraphRead::Neighbors(
+            oleaph_graph::Neighbors::new(
+                *vertex,
+                lara_graph::EdgeLabel::new(2),
+                lara_graph::Direction::Outgoing,
+            ),
         ))
     };
-    Call::GraphAsOf(crate::AsOf::new(
+    Call::AsOf(crate::AsOf::new(
         Deadline::new(100),
         vertices.iter().map(read).collect(),
     ))
@@ -484,8 +486,16 @@ fn a_traversal_reads_every_hop_as_of_one_moment() {
     let now = crate::Snapshot::now(&Scripted::default(), NamespaceId::DEFAULT).moment();
     assert_eq!(now, Deadline::new(100), "the coordinators' clock");
     let [a, b, c, d] = [vertex(1, 1), vertex(1, 2), vertex(9000, 1), vertex(9000, 2)];
-    let found =
-        |found: Vec<Vec<_>>| Reply::GraphAsOf(found.into_iter().map(neighbors).map(Ok).collect());
+    let found = |found: Vec<Vec<_>>| {
+        Reply::AsOf(
+            found
+                .into_iter()
+                .map(neighbors)
+                .map(Ok)
+                .map(crate::Sight::Vertex)
+                .collect(),
+        )
+    };
     let shards = Scripted {
         // Where the slot of partition 8192 starts.
         second: Some(&[0xFF, 0x20, 0x00]),
@@ -512,10 +522,10 @@ fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
     let shards = Scripted {
         second: Some(&[0xFF, 0x20, 0x00]),
         ..Scripted::new([
-            Reply::GraphAsOf(vec![Ok(neighbors(Vec::new()))]),
+            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
             Reply::Unsettled(open),
             misrouted(),
-            Reply::GraphAsOf(vec![Ok(neighbors(Vec::new()))]),
+            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
         ])
     };
     assert_eq!(two_hops(&shards, &[a, c]), Ok(Ok(Vec::new())));
@@ -537,7 +547,7 @@ fn a_snapshot_moves_the_clock_of_a_byzantine_shard_on() {
         ..Scripted::new([
             Reply::Unsettled(open),
             Reply::Applied(Outcome::Committed(Version::new(4))),
-            Reply::GraphAsOf(vec![Ok(neighbors(Vec::new()))]),
+            Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
         ])
     };
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
@@ -555,13 +565,13 @@ fn a_snapshot_a_shard_forgot_or_answers_wrongly_fails() {
         "a new one may be read"
     );
     let missing = oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(1));
-    let refused = Scripted::new([Reply::GraphAsOf(vec![Err(missing)])]);
+    let refused = Scripted::new([Reply::AsOf(vec![crate::Sight::Vertex(Err(missing))])]);
     assert_eq!(
         two_hops(&refused, &[a]),
         Ok(Err(missing)),
         "why it read none"
     );
-    let short = Scripted::new([Reply::GraphAsOf(Vec::new())]);
+    let short = Scripted::new([Reply::AsOf(Vec::new())]);
     assert!(matches!(two_hops(&short, &[a]), Err(Error::Failed(_))));
 }
 
@@ -582,7 +592,7 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
         },
         aborted(),
         aborted(),
-        Reply::GraphAsOf(vec![Ok(neighbors(Vec::new()))]),
+        Reply::AsOf(vec![crate::Sight::Vertex(Ok(neighbors(Vec::new())))]),
     ]);
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(Vec::new())));
     let is_decision = |call: &&Call| matches!(call, Call::Propose(Command::Decide(_)));
@@ -702,4 +712,101 @@ fn a_vertex_whose_edges_changed_is_read_again() {
         [MOST_EDGES, 4_096, 4_096, MOST_EDGES]
     );
     assert_eq!(shards.pauses.lock().len(), 2, "after a while each");
+}
+
+/// The start of partition 5, where the second shard of [`Scripted`]
+/// begins.
+const HALF: &[u8] = &[0xFF, 0, 5];
+
+/// How many vertices fill a page.
+const FULL: usize = 1 << 14;
+
+/// The page of vertices that carry `label` in the partitions of `vgps`,
+/// after `rest` if any came before, asked for at the clock's 100.
+fn listing(
+    vgps: std::ops::RangeInclusive<u16>,
+    last: Option<oleaph_graph::GlobalVertexId>,
+) -> Call {
+    let [first, through] = [*vgps.start(), *vgps.end()].map(oleaph_graph::Vgp::new);
+    let label = Some(lara_graph::NodeLabel::new(3));
+    let whole = oleaph_graph::Roster::new(label, first..=through, oleaph_graph::Roster::MOST);
+    // A page that is full leaves what comes after its last vertex.
+    let roster = last.map_or(Some(whole), |vertex| whole.rest(&vec![vertex; FULL]));
+    let looks = vec![crate::Look::Vertices(roster.expect("some is left"))];
+    Call::AsOf(crate::AsOf::new(Deadline::new(100), looks))
+}
+
+#[test]
+fn a_snapshot_lists_the_vertices_of_every_shard_page_by_page() {
+    let page = |found| Reply::AsOf(vec![crate::Sight::Vertices(found)]);
+    let last = vertex(2, 8);
+    let full = vec![last; FULL];
+    let shards = Scripted {
+        second: Some(HALF),
+        ..Scripted::new([
+            page(full.clone()),
+            page(vec![vertex(6, 1)]),
+            page(vec![vertex(4, 0)]),
+        ])
+    };
+    let label = Some(lara_graph::NodeLabel::new(3));
+    let snapshot = crate::Snapshot::now(&shards, NamespaceId::DEFAULT);
+    let listed = snapshot.vertices(label).now_or_never().expect("ready");
+    let listed = listed.expect("listed");
+    assert_eq!(listed.len(), full.len() + 2, "every page");
+    assert_eq!(
+        listed.last_chunk(),
+        Some(&[last, vertex(4, 0), vertex(6, 1)]),
+        "in order"
+    );
+    assert_eq!(
+        *shards.calls.lock(),
+        [
+            listing(0..=4, None),
+            listing(5..=16_383, None),
+            listing(0..=4, Some(last))
+        ],
+        "what was left of the first shard's"
+    );
+}
+
+#[test]
+fn a_snapshot_asks_again_for_the_vertices_of_partitions_that_moved() {
+    let page = |found| Reply::AsOf(vec![crate::Sight::Vertices(found)]);
+    let shards = Scripted {
+        second: Some(HALF),
+        ..Scripted::new([
+            page(vec![vertex(1, 1)]),
+            Reply::Misrouted(shard()),
+            page(vec![]),
+        ])
+    };
+    let snapshot = crate::Snapshot::now(&shards, NamespaceId::DEFAULT);
+    let label = Some(lara_graph::NodeLabel::new(3));
+    let listed = snapshot.vertices(label).now_or_never().expect("ready");
+    assert_eq!(listed.ok(), Some(vec![vertex(1, 1)]));
+    let again = shards.calls.lock().last().cloned();
+    assert_eq!(again, Some(listing(5..=16_383, None)), "that alone");
+    assert_eq!(shards.pauses.lock().len(), 1, "after a pause");
+    let wrong = Scripted::new([Reply::AsOf(vec![crate::Sight::Value(None)])]);
+    let unfit = crate::Snapshot::now(&wrong, NamespaceId::DEFAULT);
+    let refused = unfit.vertices(None).now_or_never().expect("ready");
+    assert!(matches!(refused, Err(Error::Failed(_))), "{refused:?}");
+}
+
+#[test]
+fn a_snapshot_reads_values_in_the_order_asked_for() {
+    let values = |values: &[&str]| {
+        let sight = |value: &&str| crate::Sight::Value(Some((*value).into()));
+        Reply::AsOf(values.iter().map(sight).collect())
+    };
+    let shards = Scripted {
+        second: Some(b"m"),
+        ..Scripted::new([values(&["1", "3"]), values(&["2"])])
+    };
+    let snapshot = crate::Snapshot::now(&shards, NamespaceId::DEFAULT);
+    let keys = ["a", "x", "b"].map(|key| key.as_bytes().to_vec());
+    let found = snapshot.values(keys).now_or_never().expect("ready");
+    let wanted = ["1", "2", "3"].map(|value| Some(value.as_bytes().to_vec()));
+    assert_eq!(found.ok(), Some(wanted.to_vec()));
 }

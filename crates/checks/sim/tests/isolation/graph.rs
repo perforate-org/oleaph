@@ -322,8 +322,14 @@ impl Run {
                 .map(move |vertex| Neighbors::new(*vertex, FOLLOWS, way));
             reads.collect::<Vec<_>>()
         };
-        let (out, into) = (read(Direction::Outgoing), read(Direction::Incoming));
-        let (out, into) = join(snapshot.read(&out), snapshot.read(&into)).await;
+        let (leaves, enters) = (read(Direction::Outgoing), read(Direction::Incoming));
+        let reads = join3(
+            snapshot.read(&leaves),
+            snapshot.read(&enters),
+            snapshot.vertices(None),
+        );
+        let (out, into, listed) = reads.await;
+        let listed: BTreeSet<_> = listed?.into_iter().collect();
         let mut leaving = BTreeMap::new();
         let mut entering = BTreeMap::new();
         for (at, found) in self.known.iter().zip(out?.into_iter().zip(into?)) {
@@ -336,9 +342,13 @@ impl Run {
                         ..
                     }),
                     Err(_),
-                ) => continue,
+                ) => {
+                    assert!(!listed.contains(at), "{at:?} is listed, and gone");
+                    continue;
+                }
                 torn => panic!("{at:?} as of {:?}: {torn:?}", snapshot.moment()),
             };
+            assert!(listed.contains(at), "{at:?} is there, and not listed");
             for to in next {
                 *leaving.entry((*at, to)).or_default() += 1;
             }

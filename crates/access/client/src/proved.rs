@@ -92,7 +92,7 @@ pub(crate) fn answer(
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
-        | Call::GraphAsOf(_)
+        | Call::AsOf(_)
         | Call::Moving(_)
         | Call::Search(_)
         | Call::Route(_)

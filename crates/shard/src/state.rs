@@ -8,16 +8,16 @@ use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Finding,
-    GraphRead, Keeping, Partitions, Past, Removal, StoredError, Vgp,
+    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping,
+    Partitions, Past, Removal, StoredError, Vgp,
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
     Abort, AnyMedium, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered, Gathering,
     Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Layering, Medium, Memory, Noted,
     Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Restrata, Shelf, Shelved,
-    Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Unsettled,
-    Version, Way, WriteBatch, Writers,
+    Shelving, Span, Spans, Stratified, Sure as _, TreeError, TxnId, Uncut, Unhanded, Version, Way,
+    WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -43,9 +43,9 @@ mod cursor;
 
 use self::cursor::{Cursor, PAGES, paged};
 use crate::manifest::Manifest;
+use crate::reading::Reading;
 use crate::shard::{Halves, Shard, Split};
-use crate::sketch::{Look, Sketch};
-use crate::weight::Weight;
+use crate::sketch::Sketch;
 
 /// What applying an entry to a shard did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,122 +212,10 @@ pub type ShardState = ShardStateOn<Memory>;
 /// changed since, or in memory alone.
 pub type FieldedShard = ShardStateOn<Fielded>;
 
-/// What a read sees of a shard's state: the shard, its keys and its graph,
-/// as they are while the read runs.
-#[derive(Debug)]
-pub struct Reading<'s, M> {
-    shard: &'s Shard,
-    kv: &'s KvStateOn<M>,
-    graph: &'s Partitions,
-    past: &'s Past,
-}
-
-impl<M> Clone for Reading<'_, M> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<M> Copy for Reading<'_, M> {}
-
 impl<'s, M> From<&'s ShardStateOn<M>> for Reading<'s, M> {
     /// What a read sees of `state`.
     fn from(state: &'s ShardStateOn<M>) -> Self {
-        Self {
-            shard: &state.shard,
-            kv: &state.kv,
-            graph: &state.graph,
-            past: &state.past,
-        }
-    }
-}
-
-impl<'s, M> Reading<'s, M> {
-    /// The shard, whose keys tell what of its state it answers for: a read
-    /// of any other may find what is left of a span the shard gave away,
-    /// or the first of one on its way in.
-    #[must_use]
-    pub const fn shard(self) -> &'s Shard {
-        self.shard
-    }
-
-    /// The shard's keys.
-    #[must_use]
-    pub const fn kv(self) -> &'s KvStateOn<M> {
-        self.kv
-    }
-
-    /// The shard's graph.
-    #[must_use]
-    pub const fn graph(self) -> &'s Partitions {
-        self.graph
-    }
-
-    /// Its graph for a call that is tried on it as it is now, and whose
-    /// changes come to nothing.
-    #[must_use]
-    pub fn sketch(self) -> Sketch<'s>
-    where
-        M: Keys,
-    {
-        let graph = (self.shard.keys(), self.graph);
-        Sketch::new(graph, Vec::new(), self.kv.version())
-    }
-
-    /// Its graph as of version `at`, for a call that only reads.
-    #[must_use]
-    pub const fn look(self, at: Version) -> Look<'s> {
-        Look::new((self.shard.keys(), self.graph), self.past, at)
-    }
-
-    /// The bytes the shard takes, its keys and its graph.
-    ///
-    /// # Errors
-    ///
-    /// When the medium of its keys fails.
-    pub fn footprint(self) -> Result<Footprint, M::Error>
-    where
-        M: Medium,
-    {
-        Weight::of(self.kv, self.graph).footprint()
-    }
-
-    /// The key to split the shard at so that what it holds, its keys and
-    /// its graph, is cut in two halves as nearly even as whole keys and
-    /// partitions allow, as [`KvStateOn::middle`] cuts its keys. A partition
-    /// stays with the keys of its slot. `None` when no split leaves both
-    /// sides something.
-    ///
-    /// # Errors
-    ///
-    /// When the medium of its keys fails.
-    pub fn middle(self) -> Result<Option<Vec<u8>>, M::Error>
-    where
-        M: Medium,
-    {
-        Weight::of(self.kv, self.graph).middle()
-    }
-
-    /// Runs `read` in the graph as of `moment`, as
-    /// [`KvStateOn::as_of`] reads the keys.
-    ///
-    /// # Errors
-    ///
-    /// The outer error as [`KvStateOn::as_of`] says, and
-    /// [`Unsettled::Forgotten`] when this replica has not held the graph
-    /// since `moment`: another may have. The inner one as
-    /// [`Past::read`] says.
-    pub fn graph_as_of(self, moment: Deadline, read: &GraphRead) -> Result<Finding, Unsettled>
-    where
-        M: Keys,
-    {
-        let view = self.kv.as_of(moment)?;
-        if !self.past.reaches(view.at().get()) {
-            return Err(Unsettled::Forgotten);
-        }
-        Ok(self
-            .past
-            .read(self.graph, read, |version| view.sees(Version::new(version))))
+        Self::new(&state.shard, &state.kv, (&state.graph, &state.past))
     }
 }
 
