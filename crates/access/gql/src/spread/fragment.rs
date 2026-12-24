@@ -170,7 +170,7 @@ pub(crate) enum Unmoved {
 
 /// Whether rows on their way are all where a graph can take them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
+#[expect(clippy::exhaustive_enums, reason = "either they are or some are not")]
 pub enum Stage {
     /// They are.
     Over,

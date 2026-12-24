@@ -6,6 +6,7 @@ mod rows;
 use std::error::Error;
 use std::mem::take;
 use std::slice;
+use std::task::Poll;
 
 use oleaph_consensus::Replicated;
 use oleaph_gql::Stage;
@@ -61,14 +62,13 @@ impl<'a> Sights<'a> {
         }
     }
 
-    /// Looks on in `part`: all that is seen, or `None` when others are to
-    /// have a turn before the rest is.
-    fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Option<Vec<Sight>>, Blind<M::Error>> {
+    /// Looks on in `part`: all that is seen, once others need have no turn
+    /// before the rest is.
+    fn go<M: Keys>(&mut self, part: &Part<'_, M>) -> Result<Poll<Vec<Sight>>, Blind<M::Error>> {
         loop {
-            if let Some(rows) = &mut self.rows
-                && rows.go(part)? == Stage::Paused
-            {
-                return Ok(None);
+            match self.rows.as_mut().map(|rows| rows.go(part)).transpose()? {
+                Some(Stage::Paused) => return Ok(Poll::Pending),
+                Some(Stage::Over) | None => {}
             }
             if let Some(rows) = self.rows.take() {
                 self.seen.push(Sight::Rows(rows.finish()?));
@@ -76,7 +76,7 @@ impl<'a> Sights<'a> {
             match self.ahead.next() {
                 Some(Look::Rows(fragment)) => self.rows = Some(Rows::begin(part, fragment)?),
                 Some(look) => self.seen.push(see(look, part)?),
-                None => return Ok(Some(take(&mut self.seen))),
+                None => return Ok(Poll::Ready(take(&mut self.seen))),
             }
         }
     }
@@ -132,8 +132,8 @@ pub(crate) async fn answer<R: Replicated>(replica: &R, asked: &AsOf) -> Reply {
     loop {
         let turn = replica.read(|state| turn(state, asked.moment(), &mut sights));
         match turn.await {
-            Ok(Ok(None)) => {}
-            Ok(Ok(Some(reply))) => return reply,
+            Ok(Ok(Poll::Pending)) => {}
+            Ok(Ok(Poll::Ready(reply))) => return reply,
             Ok(Err(error)) => return failed(oleaph_consensus::Error::Failed(Box::new(error))),
             Err(error) => return failed(error),
         }
@@ -146,12 +146,12 @@ fn turn<M: Keys>(
     state: Reading<'_, M>,
     moment: Deadline,
     sights: &mut Sights<'_>,
-) -> Result<Option<Reply>, M::Error> {
+) -> Result<Poll<Reply>, M::Error> {
     let blind = match sights.go(&Part::new(state, moment)) {
         Ok(seen) => return Ok(seen.map(Reply::AsOf)),
         Err(blind) => blind,
     };
-    Ok(Some(match blind {
+    Ok(Poll::Ready(match blind {
         Blind::Elsewhere => Reply::Misrouted(state.shard().clone()),
         Blind::Unsettled(Unsettled::Open { closed }) => state
             .kv()
