@@ -1,0 +1,65 @@
+//! What other shards hold, as the proofs that come with a command show it.
+
+use oleaph_shard::ShardId;
+use oleaph_storage::{End, Span};
+
+use super::grounds::Grounds;
+use crate::replica::certified::Keys;
+use crate::replica::terms::Terms;
+
+/// The proofs that came with a command, as a shard's [`Rules`](super::Rules)
+/// see them: only what a peer the shard believes certified.
+#[derive(Debug, Clone, Copy)]
+pub struct Proofs<'order> {
+    here: ShardId,
+    terms: &'order Terms,
+    grounds: &'order Grounds,
+}
+
+impl<'order> Proofs<'order> {
+    /// `grounds`, as shard `here`, on its `terms`, takes them.
+    pub(crate) const fn new(
+        (here, terms): (ShardId, &'order Terms),
+        grounds: &'order Grounds,
+    ) -> Self {
+        Self {
+            here,
+            terms,
+            grounds,
+        }
+    }
+
+    /// The shard they are shown to.
+    #[must_use]
+    pub const fn here(&self) -> ShardId {
+        self.here
+    }
+
+    /// Whether none came.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.grounds.proofs().is_empty()
+    }
+
+    /// What `shard` held under `key` in the state a proof is of, as the
+    /// first proof that shows it does; `None` when none shows it held
+    /// anything.
+    ///
+    /// A proof stays good however old: the rules rely on it only for a key
+    /// whose value never changes, or that says itself when it is from.
+    #[must_use]
+    pub fn value(&self, shard: ShardId, key: &[u8]) -> Option<Vec<u8>> {
+        let alone = Span::new(key, End::Before([key, &[0]].concat()))?;
+        let vouchers = self.terms.believes(shard)?;
+        self.grounds.proofs().iter().find_map(|certified| {
+            if certified.claimed() != shard {
+                return None;
+            }
+            let vouched = certified.open(vouchers).ok()?;
+            let at = vouched.state().ok()?.version();
+            let Keys::Read(entries) = vouched.keys(at, &alone).ok()? else {
+                return None;
+            };
+            entries.into_iter().next().map(|(_, value)| value)
+        })
+    }
+}

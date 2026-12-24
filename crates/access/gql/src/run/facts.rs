@@ -6,22 +6,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_data::{Record, Value as _};
-use oleaph_graph::{Ends, GlobalVertexId, Incident, Neighbors, NodeLabels};
+use oleaph_graph::{EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors, NodeLabels};
 
 use super::Broken;
 use super::changed::{Changed, Changes, is_new};
 use super::fault::Fault;
+use crate::catalog::numbers::with_properties;
 use crate::plan::{Along, Taken};
-use crate::row::element::Edge;
-use crate::run::graph::Graph;
+use crate::row::element::{Edge, Owner};
+use crate::run::graph::{Graph, RecordOf};
 
-/// Something to know of a vertex.
+/// Something to know of a vertex or an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Want {
+    /// Whether it is there.
+    Vertex(GlobalVertexId),
     /// Its labels.
     Labels(GlobalVertexId),
-    /// What lies beside it.
-    Record(GlobalVertexId),
+    /// Its properties, or those of an edge.
+    Record(Owner),
 }
 
 /// What is known of the graph: of the vertices what was read or written, and
@@ -29,8 +32,21 @@ pub(crate) enum Want {
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
-    records: BTreeMap<GlobalVertexId, Record>,
+    /// Those that the graph does not have.
+    absent: BTreeSet<GlobalVertexId>,
+    records: BTreeMap<Owner, Record>,
+    /// The record of an edge that the graph keeps no properties of.
+    bare: Record,
     changed: Changed,
+}
+
+/// Where the graph keeps the properties of `owner`; `None` for an edge that
+/// has none there.
+fn place(owner: Owner) -> Option<RecordOf> {
+    match owner {
+        Owner::Node(vertex) => Some(RecordOf::vertex(vertex)),
+        Owner::Edge(edge) => Some(RecordOf::edge(edge.from(), edge.number()?)),
+    }
 }
 
 impl Facts {
@@ -44,14 +60,16 @@ impl Facts {
         let vertex = self.changed.add_vertex()?;
         let _before = (
             self.labels.insert(vertex, labels),
-            self.records.insert(vertex, record),
+            self.records.insert(Owner::Node(vertex), record),
         );
         Some(vertex)
     }
 
-    /// Another edge `ends`.
-    pub(super) fn add_edge(&mut self, ends: Ends) -> Edge {
-        self.changed.add_edge(ends)
+    /// Another edge `ends`, which keeps `record`.
+    pub(super) fn add_edge(&mut self, ends: Ends, record: Record) -> Edge {
+        let edge = self.changed.add_edge(ends);
+        let _none = self.records.insert(Owner::Edge(edge), record);
+        edge
     }
 
     /// `vertex`, whose labels are known, carries `labels` instead.
@@ -61,10 +79,12 @@ impl Facts {
         }
     }
 
-    /// `vertex` keeps `record` beside it instead of what is known.
-    pub(super) fn rewrite(&mut self, vertex: GlobalVertexId, record: Record) {
-        if let Some(before) = self.records.insert(vertex, record) {
-            self.changed.rewritten(vertex, before);
+    /// `owner` keeps `record` instead of what is known.
+    pub(super) fn rewrite(&mut self, owner: Owner, record: Record) {
+        let before = self.record(owner).cloned();
+        let _before = self.records.insert(owner, record);
+        if let Some(before) = before {
+            self.changed.rewritten(owner, before);
         }
     }
 
@@ -99,7 +119,7 @@ impl Facts {
     /// All that was changed.
     pub(super) fn changes(&self) -> Changes {
         self.changed
-            .all(|vertex| self.labels(vertex), |vertex| self.record(vertex))
+            .all(|vertex| self.labels(vertex), |owner| self.record(owner))
     }
 
     /// The vertices that carry `label`, or all of them without one, where
@@ -124,14 +144,24 @@ impl Facts {
         vertices
     }
 
+    /// Whether there is such a vertex as `vertex`, if that is known.
+    pub(super) fn has(&self, vertex: GlobalVertexId) -> Option<bool> {
+        if self.changed.is_gone(vertex) || self.absent.contains(&vertex) {
+            Some(false)
+        } else {
+            self.labels(vertex).map(|_| true)
+        }
+    }
+
     /// The labels of `vertex`, if they are known.
     pub(super) fn labels(&self, vertex: GlobalVertexId) -> Option<&[NodeLabel]> {
         self.labels.get(&vertex).map(Vec::as_slice)
     }
 
-    /// What lies beside `vertex`, if it is known.
-    pub(super) fn record(&self, vertex: GlobalVertexId) -> Option<&Record> {
-        self.records.get(&vertex)
+    /// The record of `owner`, if it is known.
+    pub(super) fn record(&self, owner: Owner) -> Option<&Record> {
+        let bare = || place(owner).is_none().then_some(&self.bare);
+        self.records.get(&owner).or_else(bare)
     }
 
     /// Reads `missing` from `graph`, all at once.
@@ -140,23 +170,37 @@ impl Facts {
         graph: &G,
         missing: BTreeSet<Want>,
     ) -> Result<(), Broken<G::Error>> {
-        let (mut labels, mut records) = (Vec::new(), Vec::new());
+        let (mut labels, mut records) = (BTreeSet::new(), Vec::new());
+        let mut doubted = BTreeSet::new();
         for want in missing {
             match want {
-                Want::Labels(vertex) => labels.push(vertex),
-                Want::Record(vertex) => records.push(vertex),
+                Want::Vertex(vertex) => {
+                    labels.extend([vertex]);
+                    doubted.extend([vertex]);
+                }
+                Want::Labels(vertex) => labels.extend([vertex]),
+                Want::Record(owner) => records.extend(place(owner).map(|record| (owner, record))),
             }
         }
+        let (owners, records): (Vec<_>, Vec<_>) = records.into_iter().unzip();
         let asks: Vec<_> = labels.iter().copied().map(NodeLabels::new).collect();
         let (found, held) = try_join(graph.read(&asks), graph.records(&records))
             .await
             .map_err(Broken::Unread)?;
         for (vertex, carried) in labels.into_iter().zip(found) {
-            let _none = self.labels.insert(vertex, carried?);
+            if doubted.contains(&vertex)
+                && carried
+                    .as_ref()
+                    .is_err_and(|refusal| refusal.is_no_vertex())
+            {
+                let _is_new = self.absent.insert(vertex);
+            } else {
+                let _none = self.labels.insert(vertex, carried?);
+            }
         }
-        for (vertex, bytes) in records.into_iter().zip(held) {
+        for (owner, bytes) in owners.into_iter().zip(held) {
             let record = bytes.map_or_else(|| Ok(Record::default()), Record::from_bytes);
-            let _none = self.records.insert(vertex, record?);
+            let _none = self.records.insert(owner, record?);
         }
         Ok(())
     }
@@ -187,7 +231,7 @@ impl Facts {
         }
         for vertex in vertices {
             let linked = self.changed.linked(*vertex);
-            let linked = linked.filter(|edge| is_taken(edge.ends(), *vertex, ways, taken));
+            let linked = linked.filter(|edge| is_taken(*edge, *vertex, ways, taken));
             edges.entry(*vertex).or_default().extend(linked);
         }
         Ok(edges)
@@ -195,7 +239,7 @@ impl Facts {
 }
 
 /// One way to take an edge.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Way {
     Out,
     In,
@@ -212,6 +256,15 @@ impl Way {
         }
     }
 
+    /// Whether it takes `edge` from `vertex`, or the other way does that it
+    /// goes with.
+    fn takes(self, edge: Edge, vertex: GlobalVertexId) -> bool {
+        match self {
+            Self::Out => edge.from() == vertex,
+            Self::In | Self::Back => edge.to() == vertex,
+        }
+    }
+
     /// The edge it takes from `vertex` to `other`, of `label`.
     fn edge(self, vertex: GlobalVertexId, label: EdgeLabel, other: GlobalVertexId) -> Option<Ends> {
         match self {
@@ -225,20 +278,22 @@ impl Way {
 /// The edges a hop takes from each vertex.
 pub(super) type Edges = BTreeMap<GlobalVertexId, Vec<Edge>>;
 
-/// Whether a hop takes an edge `ends` from `vertex` in one of `ways`, if it
-/// takes those `taken`.
-fn is_taken(ends: Ends, vertex: GlobalVertexId, ways: &[Way], taken: &Taken) -> bool {
+/// Whether a hop takes `edge` from `vertex` in one of `ways`, if it takes
+/// those `taken`.
+fn is_taken(edge: Edge, vertex: GlobalVertexId, ways: &[Way], taken: &Taken) -> bool {
     let fits = match taken {
-        Taken::Of(label) => ends.label() == *label,
-        Taken::Fitting(labels) => labels.fit_edge(ends.label()),
+        Taken::Of(label) => edge.label() == *label,
+        Taken::Fitting(labels) => labels.fit_edge(edge.label()),
         Taken::None => false,
     };
-    let leads = |way: &Way| match way {
-        Way::In | Way::Back => ends.to() == vertex,
-        Way::Out => ends.from() == vertex,
-    };
-    fits && ways.iter().any(leads)
+    fits && ways.iter().any(|way| way.takes(edge, vertex))
 }
+
+/// Edges, each with the vertex that a hop takes it from.
+type Hops = Vec<(GlobalVertexId, Edge)>;
+
+/// A vertex, and the edges of one number that a hop takes from it one way.
+type Side = (GlobalVertexId, Way, EdgeLabel);
 
 /// The edges of `graph` that a hop takes from each of `vertices` in `ways`,
 /// of those `taken`.
@@ -248,54 +303,106 @@ async fn read<G: Graph>(
     ways: &[Way],
     taken: &Taken,
 ) -> Result<Edges, Broken<G::Error>> {
-    let mut found = Vec::new();
-    match taken {
-        Taken::None => {}
+    let (bare, with) = match taken {
+        Taken::None => (Hops::new(), Hops::new()),
         Taken::Of(label) => {
-            let sides = vertices
-                .iter()
-                .flat_map(|vertex| ways.iter().map(move |way| (*vertex, *way)));
-            let sides: Vec<_> = sides.collect();
-            let asks: Vec<_> = sides
-                .iter()
-                .map(|(vertex, way)| Neighbors::new(*vertex, *label, way.direction()))
-                .collect();
-            for ((vertex, way), others) in sides
-                .into_iter()
-                .zip(graph.read(&asks).await.map_err(Broken::Unread)?)
-            {
-                let others = others?.into_iter();
-                found.extend(
-                    others.filter_map(|other| Some((vertex, way.edge(vertex, *label, other)?))),
-                );
-            }
+            let all = |number: EdgeLabel| -> Vec<Side> {
+                let sides = vertices
+                    .iter()
+                    .flat_map(|vertex| ways.iter().map(move |way| (*vertex, *way, number)));
+                sides.collect()
+            };
+            let with = with_properties(*label).map(all).unwrap_or_default();
+            try_join(bare(graph, all(*label)), numbered(graph, with)).await?
         }
         Taken::Fitting(_) => {
-            let asks: Vec<_> = vertices
-                .iter()
-                .map(|vertex| Incident::new(*vertex, u32::MAX))
-                .collect();
-            for (vertex, all) in vertices
-                .iter()
-                .zip(graph.read(&asks).await.map_err(Broken::Unread)?)
-            {
-                let fits = |ends: &Ends| is_taken(*ends, *vertex, ways, taken);
-                found.extend(all?.into_iter().filter(fits).map(|ends| (*vertex, ends)));
-            }
+            let (with, bare): (Hops, Hops) = incident(graph, vertices)
+                .await?
+                .into_iter()
+                .filter(|(vertex, edge)| is_taken(*edge, *vertex, ways, taken))
+                .partition(|(_, edge)| edge.number().is_some());
+            // The numbers of these are still to be read.
+            let sides = with.iter().flat_map(|(vertex, edge)| {
+                let by = ways.iter().filter(|way| way.takes(*edge, *vertex));
+                by.map(|way| (*vertex, *way, edge.ends().label()))
+            });
+            let sides: BTreeSet<Side> = sides.collect();
+            (bare, numbered(graph, sides.into_iter().collect()).await?)
+        }
+    };
+    let mut edges = told_apart(bare);
+    for (vertex, edge) in with {
+        edges.entry(vertex).or_default().push(edge);
+    }
+    Ok(edges)
+}
+
+/// All the edges of each of `vertices` in `graph`: each the first of those
+/// alike, whatever it carries.
+async fn incident<G: Graph>(
+    graph: &G,
+    vertices: &[GlobalVertexId],
+) -> Result<Hops, Broken<G::Error>> {
+    let asks: Vec<_> = vertices
+        .iter()
+        .map(|vertex| Incident::new(*vertex, u32::MAX))
+        .collect();
+    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
+    let mut edges = Hops::new();
+    for (vertex, all) in vertices.iter().zip(found) {
+        let all = all?.into_iter();
+        edges.extend(all.map(|ends| (*vertex, Edge::new(ends, 0))));
+    }
+    Ok(edges)
+}
+
+/// The edges of `graph` at `sides`, whose numbers are of edges that carry
+/// nothing: each the first of those alike.
+async fn bare<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<G::Error>> {
+    let asks: Vec<_> = sides
+        .iter()
+        .map(|(vertex, way, label)| Neighbors::new(*vertex, *label, way.direction()))
+        .collect();
+    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
+    let mut edges = Hops::new();
+    for ((vertex, way, label), others) in sides.into_iter().zip(found) {
+        let ends = others?.into_iter();
+        let ends = ends.filter_map(|other| way.edge(vertex, label, other));
+        edges.extend(ends.map(|ends| (vertex, Edge::new(ends, 0))));
+    }
+    Ok(edges)
+}
+
+/// The edges of `graph` at `sides`, whose numbers are of edges with
+/// properties.
+async fn numbered<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<G::Error>> {
+    let asks: Vec<_> = sides
+        .iter()
+        .map(|(vertex, way, label)| Neighbors::new(*vertex, *label, way.direction()))
+        .map(EdgesDirected::new)
+        .collect();
+    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
+    let mut edges = Hops::new();
+    for ((vertex, way, label), others) in sides.into_iter().zip(found) {
+        for (other, carried) in others? {
+            let number = carried.and_then(|value| value.read::<u64>());
+            let number = number.ok_or(Broken::Unnumbered)?;
+            let ends = way.edge(vertex, label, other);
+            edges.extend(ends.map(|ends| (vertex, Edge::new(ends, number))));
         }
     }
-    Ok(numbered(found))
+    Ok(edges)
 }
 
 /// `found` by the vertex that each was taken from, and those alike told
-/// apart by a number.
-fn numbered(found: Vec<(GlobalVertexId, Ends)>) -> Edges {
+/// apart by their place among them.
+fn told_apart(found: Hops) -> Edges {
     let mut alike = BTreeMap::new();
     let mut edges = Edges::new();
-    for (vertex, ends) in found {
-        let first = Edge::new(ends, 0);
+    for (vertex, first) in found {
         let nth = alike.entry((vertex, first)).or_insert(0_u64);
-        edges.entry(vertex).or_default().push(Edge::new(ends, *nth));
+        let edge = Edge::new(first.ends(), *nth);
+        edges.entry(vertex).or_default().push(edge);
         *nth = nth.saturating_add(1);
     }
     edges

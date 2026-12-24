@@ -42,11 +42,26 @@ pub(crate) enum Worth {
 pub(crate) enum Clause {
     /// A node of a label, whose `id` is 100.
     Node(&'static str, Worth),
-    Edge(At, &'static str, At),
+    /// An edge of a label, with an `x`.
+    Edge(At, &'static str, At, Worth),
+    /// The `x` of `e`.
+    Weigh(Worth),
     /// The `x` of one node, and that of another if it says so.
     Set(At, Worth, Option<(At, Worth)>),
     /// `x` and nothing else.
     Whole(At, Worth),
+    /// The node that matches, or one more: of a label, whose `id` is 100, and
+    /// which an edge leads to if it says so.
+    Merge {
+        from: Option<(At, &'static str)>,
+        label: &'static str,
+        x: Worth,
+        /// The `x` of a node after it was made, and after it was matched.
+        made: Option<(At, Worth)>,
+        met: Option<(At, Worth)>,
+    },
+    /// The edge that matches, or one more; its `x` says nothing if NULL.
+    Tie(At, &'static str, At, Worth),
     Label(At, &'static str),
     Unlabel(At, &'static str),
     Detach(At),
@@ -88,12 +103,42 @@ impl Display for Clause {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Node(label, x) => write!(f, "INSERT (c:{label} {{id: 100, x: {x}}})"),
-            Self::Edge(from, label, to) => write!(f, "INSERT ({from})-[:{label}]->({to})"),
+            Self::Edge(from, label, to, Worth::Null) => {
+                write!(f, "INSERT ({from})-[:{label}]->({to})")
+            }
+            Self::Edge(from, label, to, x) => {
+                write!(f, "INSERT ({from})-[:{label} {{x: {x}}}]->({to})")
+            }
+            Self::Weigh(x) => write!(f, "SET e.x = {x}"),
             Self::Set(at, x, None) => write!(f, "SET {at}.x = {x}"),
             Self::Set(at, x, Some((other, y))) => {
                 write!(f, "SET {at}.x = {x}, {other}.x = {y}")
             }
             Self::Whole(at, x) => write!(f, "SET {at} = {{x: {x}}}"),
+            Self::Merge {
+                from,
+                label,
+                x,
+                made,
+                met,
+            } => {
+                f.write_str("MERGE ")?;
+                if let Some((from, of)) = from {
+                    write!(f, "({from})-[:{of}]->")?;
+                }
+                write!(f, "(c:{label} {{id: 100, x: {x}}})")?;
+                let writes = [made.map(|on| ("CREATE", on)), met.map(|on| ("MATCH", on))];
+                writes
+                    .into_iter()
+                    .flatten()
+                    .try_for_each(|(when, (at, to))| write!(f, " ON {when} SET {at}.x = {to}"))
+            }
+            Self::Tie(from, label, to, Worth::Null) => {
+                write!(f, "MERGE ({from})-[:{label}]->({to})")
+            }
+            Self::Tie(from, label, to, x) => {
+                write!(f, "MERGE ({from})-[:{label} {{x: {x}}}]->({to})")
+            }
             Self::Label(at, label) => write!(f, "SET {at}:{label}"),
             Self::Unlabel(at, label) => write!(f, "REMOVE {at}:{label}"),
             Self::Detach(at) => write!(f, "DETACH DELETE {at}"),
@@ -132,7 +177,8 @@ impl Edit {
             let (named, is_new) = clause.names();
             let is_fine = named.iter().all(|at| bound.contains(at))
                 && !(is_new && bound.contains(&At::New))
-                && !(matches!(clause, Clause::Unlink) && self.found == Found::Nodes);
+                && !(matches!(clause, Clause::Unlink | Clause::Weigh(_))
+                    && self.found == Found::Nodes);
             bound.extend(is_new.then_some(At::New));
             is_fine
         })
@@ -152,7 +198,19 @@ impl Clause {
         };
         match self {
             Self::Node(_, x) => (of(x).into_iter().collect(), true),
-            Self::Edge(from, _, to) => (vec![*from, *to], false),
+            Self::Merge {
+                from, x, made, met, ..
+            } => {
+                let writes = [made, met].into_iter().flatten();
+                let named = writes.flat_map(|(at, to)| [Some(*at), of(to)]);
+                let named = named.flatten().filter(|at| *at != At::New);
+                let from = from.map(|(from, _)| from);
+                (from.into_iter().chain(of(x)).chain(named).collect(), true)
+            }
+            Self::Edge(from, _, to, x) | Self::Tie(from, _, to, x) => {
+                ([*from, *to].into_iter().chain(of(x)).collect(), false)
+            }
+            Self::Weigh(x) => (of(x).into_iter().collect(), false),
             Self::Set(at, x, more) => {
                 let mut named = vec![*at];
                 named.extend(of(x));
@@ -176,11 +234,14 @@ impl Clause {
 /// A node of the model: its labels, its `id` and its `x`.
 type Spot = (BTreeSet<&'static str>, Option<i64>, Option<i64>);
 
+/// An edge of the model: its ends, its label between them, and its `x`.
+type Line = (usize, &'static str, usize, Option<i64>);
+
 /// The graph of the model: nodes and edges, but for those that are gone.
 #[derive(Debug, Clone)]
 pub(crate) struct Model {
     spots: Vec<Option<Spot>>,
-    lines: Vec<Option<(usize, &'static str, usize)>>,
+    lines: Vec<Option<Line>>,
 }
 
 /// A row of the model: what each variable is.
@@ -205,7 +266,8 @@ impl Bound {
 impl Model {
     pub(crate) fn of(drawing: &Drawing) -> Self {
         let spots = drawing.spots.iter().zip(0_i64..);
-        let lines = drawing.lines.iter().copied().map(Some);
+        let lines = drawing.lines.iter().copied();
+        let lines = lines.map(|(from, label, to)| Some((from, label, to, None)));
         Self {
             spots: spots
                 .map(|(spot, id)| Some((spot.labels.clone(), Some(id), spot.x)))
@@ -246,8 +308,8 @@ impl Model {
             };
             let lines = self.lines.iter().enumerate();
             let leaving = lines.filter_map(|(line, ends)| Some((line, (*ends)?)));
-            let leaving = leaving.filter(|(_, (from, _, _))| *from == a);
-            let ends = leaving.map(|(line, (_, _, to))| Bound {
+            let leaving = leaving.filter(|(_, (from, ..))| *from == a);
+            let ends = leaving.map(|(line, (_, _, to, _))| Bound {
                 b: Some(to),
                 line: Some(line),
                 ..alone
@@ -284,13 +346,23 @@ impl Model {
     fn step(&mut self, clause: &Clause, rows: Vec<Bound>) -> Result<Vec<Bound>, Fault> {
         match clause {
             Clause::Node(label, x) => return self.add(label, *x, rows),
-            Clause::Edge(from, label, to) => {
+            Clause::Edge(from, label, to, x) => {
                 for row in &rows {
                     let from = self.end(row.at(*from))?;
                     let to = self.end(row.at(*to))?;
-                    self.lines.push(Some((from, label, to)));
+                    self.lines
+                        .push(Some((from, label, to, self.worth(row, *x)?)));
                 }
             }
+            Clause::Merge {
+                from,
+                label,
+                x,
+                made,
+                met,
+            } => return self.merge((*from, label, *x), [*made, *met], &rows),
+            Clause::Tie(from, label, to, x) => return self.tie((*from, label, *to), *x, &rows),
+            Clause::Weigh(x) => self.weigh(&rows, *x)?,
             Clause::Set(at, x, more) => {
                 let all: Vec<_> = std::iter::once((*at, *x)).chain(*more).collect();
                 let _spots = self.write(&rows, &all)?;
@@ -349,6 +421,98 @@ impl Model {
         Ok(rows)
     }
 
+    /// Each of `rows` with each node that matches, or with one more; those
+    /// that want the same one more share it.
+    fn merge(
+        &mut self,
+        (from, label, x): (Option<(At, &'static str)>, &'static str, Worth),
+        [made, met]: [Option<(At, Worth)>; 2],
+        rows: &[Bound],
+    ) -> Result<Vec<Bound>, Fault> {
+        let mut matched = Vec::new();
+        let mut others = Vec::new();
+        for row in rows {
+            let x = self.worth(row, x)?.ok_or(Fault::NoMatch)?;
+            let fits =
+                |spot: &Spot| spot.0.contains(label) && (spot.1, spot.2) == (Some(100), Some(x));
+            let is_fit = |spot: &usize| self.spots[*spot].as_ref().is_some_and(fits);
+            let found: Vec<_> = if let Some((from, of)) = from {
+                let lines = self.lines.iter().flatten();
+                let lines = lines.filter(|line| Some(line.0) == row.at(from) && line.1 == of);
+                lines.map(|line| line.2).filter(is_fit).collect()
+            } else {
+                (0..self.spots.len()).filter(is_fit).collect()
+            };
+            if found.is_empty() {
+                others.push((*row, (from.map(|(from, _)| row.at(from)), x)));
+            }
+            matched.extend(found.into_iter().map(|spot| Bound {
+                new: Some(spot),
+                ..*row
+            }));
+        }
+        let mut shared = BTreeMap::new();
+        let mut created = Vec::new();
+        for (row, key) in others {
+            let next = self.spots.len();
+            let new = *shared.entry(key).or_insert(next);
+            created.push(Bound {
+                new: Some(new),
+                ..row
+            });
+            if new != next {
+                continue;
+            }
+            let spot = (BTreeSet::from([label]), Some(100), Some(key.1));
+            self.spots.push(Some(spot));
+            if let Some((from, of)) = from {
+                let from = self.end(row.at(from))?;
+                self.lines.push(Some((from, of, next, None)));
+            }
+        }
+        let mut all = Vec::new();
+        for (of, written) in [(&created, made), (&matched, met)] {
+            let writes = written.into_iter();
+            all.extend(writes.flat_map(|write| of.iter().map(move |row| (*row, write))));
+        }
+        let _spots = self.write_each(&all)?;
+        Ok(matched.into_iter().chain(created).collect())
+    }
+
+    /// Each of `rows` once for each edge that matches, or once with one more;
+    /// those that want the same one more share it.
+    fn tie(
+        &mut self,
+        (from, label, to): (At, &'static str, At),
+        x: Worth,
+        rows: &[Bound],
+    ) -> Result<Vec<Bound>, Fault> {
+        let is_any = matches!(x, Worth::Null);
+        let mut left = Vec::new();
+        let mut wanted = BTreeSet::new();
+        for row in rows {
+            let x = self.worth(row, x)?;
+            if x.is_none() && !is_any {
+                return Err(Fault::NoMatch);
+            }
+            let ends = [from, to].map(|at| row.at(at));
+            let lines = self.lines.iter().flatten();
+            let found = lines.filter(|line| {
+                [Some(line.0), Some(line.2)] == ends && line.1 == label && (is_any || line.3 == x)
+            });
+            let found = found.count();
+            if found == 0 {
+                let _new = wanted.insert((ends, x));
+            }
+            left.extend(vec![*row; found.max(1)]);
+        }
+        for ([start, end], worth) in wanted {
+            let (start, end) = (self.end(start)?, self.end(end)?);
+            self.lines.push(Some((start, label, end, worth)));
+        }
+        Ok(left)
+    }
+
     /// Takes away what `rows` have where `clauses` say.
     fn delete(&mut self, clauses: &[Clause], rows: &[Bound]) -> Result<(), Fault> {
         let mut gone = BTreeSet::new();
@@ -366,12 +530,14 @@ impl Model {
             }
         }
         for line in &mut self.lines {
-            if line.is_some_and(|(from, _, to)| [from, to].iter().any(|at| detached.contains(at))) {
+            if line
+                .is_some_and(|(from, _, to, _)| [from, to].iter().any(|at| detached.contains(at)))
+            {
                 *line = None;
             }
         }
         let mut left = self.lines.iter().flatten();
-        if left.any(|(from, _, to)| gone.contains(from) || gone.contains(to)) {
+        if left.any(|(from, _, to, _)| gone.contains(from) || gone.contains(to)) {
             return Err(Fault::HasEdges);
         }
         for spot in gone.union(&detached) {
@@ -380,14 +546,35 @@ impl Model {
         Ok(())
     }
 
+    /// Writes the `x` of the edges of `rows`, all worked out before any is
+    /// written. What no edge is to have is not worked out.
+    fn weigh(&mut self, rows: &[Bound], x: Worth) -> Result<(), Fault> {
+        let mut written = BTreeMap::new();
+        for (row, line) in rows.iter().filter_map(|row| Some((row, row.line?))) {
+            let x = self.worth(row, x)?;
+            if *written.entry(line).or_insert(x) != x {
+                return Err(Fault::Clash);
+            }
+        }
+        for (line, worth) in written {
+            self.lines[line].as_mut().ok_or(Fault::Gone)?.3 = worth;
+        }
+        Ok(())
+    }
+
     /// Writes the `x` of nodes, all worked out before any is written: which
     /// nodes. What no node is to have is not worked out.
     fn write(&mut self, rows: &[Bound], all: &[(At, Worth)]) -> Result<Vec<usize>, Fault> {
-        let mut written = BTreeMap::new();
-        for (row, (at, x)) in rows
+        let each = rows
             .iter()
-            .flat_map(|row| all.iter().map(move |write| (row, write)))
-        {
+            .flat_map(|row| all.iter().map(move |write| (*row, *write)));
+        self.write_each(&each.collect::<Vec<_>>())
+    }
+
+    /// The same, each beside the row it is for.
+    fn write_each(&mut self, all: &[(Bound, (At, Worth))]) -> Result<Vec<usize>, Fault> {
+        let mut written = BTreeMap::new();
+        for (row, (at, x)) in all {
             let Some(spot) = row.at(*at) else {
                 continue;
             };
@@ -412,10 +599,10 @@ impl Model {
         let mut nodes: Vec<Vec<_>> = self.spots.iter().flatten().map(node).collect();
         let lines = self.lines.iter().flatten();
         let mut edges: Vec<Vec<_>> = lines
-            .map(|(from, label, to)| {
+            .map(|(from, label, to, x)| {
                 let [from, to] = [from, to].map(|end| self.spots[*end].as_ref().unwrap());
                 let label = i64::from(*label == EDGE_LABELS[0]);
-                vec![from.1, from.2, Some(label), to.1, to.2]
+                vec![from.1, from.2, Some(label), *x, to.1, to.2]
             })
             .collect();
         nodes.sort();

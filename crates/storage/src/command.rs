@@ -22,10 +22,9 @@ use crate::command::call::Call;
 use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
-use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;
 use crate::command::script::Script;
-use crate::command::two_phase::{Collect, Decide, Prepare};
+use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
@@ -45,6 +44,9 @@ pub enum Command {
     Txn(Transaction),
     /// The first phase of a transaction across shards, on this shard.
     Prepare(Prepare),
+    /// A transaction as one across shards, of one part: both its phases,
+    /// on the only shard it is on.
+    Whole(Whole),
     /// The first phase of a call of an app across shards, on this shard,
     /// which finds its part itself.
     Ahead(Box<Ahead>),
@@ -133,6 +135,7 @@ const KIND_GRAPH: u8 = 10;
 const KIND_TICK: u8 = 11;
 const KIND_HAND: u8 = 12;
 const KIND_AHEAD: u8 = 13;
+const KIND_WHOLE: u8 = 14;
 
 impl Command {
     /// Whether proposing the command again, when it is not known whether
@@ -143,6 +146,7 @@ impl Command {
     pub const fn is_repeatable(&self) -> bool {
         match self {
             Self::Prepare(_)
+            | Self::Whole(_)
             | Self::Ahead(_)
             | Self::Decide(_)
             | Self::Collect(_)
@@ -169,6 +173,7 @@ impl Command {
             Self::Kv(batch) => batch.fits(held),
             Self::Txn(transaction) => transaction.fits(held),
             Self::Prepare(prepare) => prepare.fits(namespace, held),
+            Self::Whole(whole) => whole.fits(namespace, held),
             Self::Ahead(ahead) => ahead.fits(namespace, held),
             Self::Script(script) => script.fits(held),
             Self::Call(call) => call.fits(held),
@@ -194,10 +199,8 @@ impl Command {
         let delivery = match self {
             Self::Call(call) => call.delivery(),
             // It commits after it was prepared, on every shard.
-            Self::Prepare(prepare) => match prepare.part().cause()? {
-                Cause::Message(delivery) => Some(delivery),
-                Cause::Answer(_) => None,
-            },
+            Self::Prepare(prepare) => prepare.part().delivers(),
+            Self::Whole(whole) => whole.prepare().part().delivers(),
             Self::Kv(_)
             | Self::Txn(_)
             | Self::Ahead(_)
@@ -224,6 +227,7 @@ impl Command {
             Self::Call(call) => call.reach(),
             Self::Txn(_)
             | Self::Prepare(_)
+            | Self::Whole(_)
             | Self::Ahead(_)
             | Self::Decide(_)
             | Self::Collect(_)
@@ -241,8 +245,8 @@ impl Command {
     /// [`Decide`], kind 5 a step of [`Collect`], kind 6 a [`Script`],
     /// kind 7 a [`Call`], kind 8 an [`Install`], kind 9 an
     /// [`Outcalled`], kind 10 a graph [`Change`], kind 11, with no body, a
-    /// [`Command::Tick`], kind 12 a step of a handover, a [`Hand`], and
-    /// kind 13 an [`Ahead`].
+    /// [`Command::Tick`], kind 12 a step of a handover, a [`Hand`],
+    /// kind 13 an [`Ahead`], and kind 14 a [`Whole`].
     ///
     /// # Errors
     ///
@@ -284,6 +288,10 @@ impl Command {
             Self::Prepare(prepare) => {
                 payload.push(KIND_PREPARE);
                 prepare.encode(&mut payload)?;
+            }
+            Self::Whole(whole) => {
+                payload.push(KIND_WHOLE);
+                whole.encode(&mut payload)?;
             }
             Self::Ahead(ahead) => {
                 payload.push(KIND_AHEAD);
@@ -362,6 +370,7 @@ impl Command {
             KIND_GRAPH => Self::Graph(Change::decode(&mut reader)?),
             KIND_TICK => Self::Tick,
             KIND_AHEAD => Self::Ahead(Box::new(Ahead::decode(&mut reader)?)),
+            KIND_WHOLE => Self::Whole(Whole::decode(&mut reader)?),
             KIND_HAND => Self::Hand(Hand::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -397,7 +406,7 @@ mod tests {
     use super::{Command, Encoded};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::script::{Script, Watch};
-    use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare};
+    use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare, Whole};
     use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
     use crate::error::Error;
     use crate::lifetime::Lifetime;
@@ -678,7 +687,8 @@ mod tests {
         ) {
             let primary = Primary::new(NamespaceId::new(namespace), key.clone());
             for command in [
-                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap()),
+                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction.clone())).unwrap()),
+                Command::Whole(Whole::new(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap().unwrap()),
                 Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::new(deadline), decision)),
                 Command::Collect(Collect::Fence(Deadline::new(deadline))),
                 Command::Collect(Collect::Forget(Deadline::new(deadline))),

@@ -5,7 +5,8 @@
  * and lists the same.
  *
  * After `"unknown-result"` the write may have applied: read before writing it
- * again. After `"unavailable"` nothing was written.
+ * again. After `"unavailable"` nothing was written. After `"result-lost"` a
+ * query's changes are made, and only its answer was lost: never run it again.
  */
 export type ErrorCode =
   | "invalid-argument"
@@ -25,6 +26,7 @@ export type ErrorCode =
   | "snapshot-expired"
   | "query-failed"
   | "unknown-result"
+  | "result-lost"
   | "rejected"
   | "internal";
 

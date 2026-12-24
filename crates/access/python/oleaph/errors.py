@@ -125,6 +125,12 @@ class UnknownResultError(OleaphError):
     code = "unknown-result"
 
 
+class ResultLostError(OleaphError):
+    """The query's changes are made, and its answer was lost: do not run it again."""
+
+    code = "result-lost"
+
+
 class RejectedError(OleaphError):
     """The shard refused, as it does a client that may not write."""
 

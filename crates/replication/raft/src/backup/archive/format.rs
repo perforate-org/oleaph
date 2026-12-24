@@ -415,7 +415,7 @@ mod tests {
     fn tick(millis: u64) -> Entry {
         let proposal = Proposal::new(Command::Tick, Deadline::new(millis)).unwrap();
         let order = Order::Command(proposal).encode().unwrap();
-        Entry::new(Term::new(3), Payload::Command(order))
+        Entry::new(Term::new(3), Payload::Command(order.into()))
     }
 
     fn section(before: u64, entries: Vec<Entry>) -> Section {

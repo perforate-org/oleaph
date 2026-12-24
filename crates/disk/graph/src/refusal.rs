@@ -111,6 +111,21 @@ impl From<lara_graph::Error> for Failure {
 }
 
 impl Refusal {
+    /// Whether it says that there is no such vertex as a read named, whose
+    /// partition would be held here.
+    #[must_use]
+    pub const fn is_no_vertex(self) -> bool {
+        matches!(
+            self,
+            Self::Unheld(_)
+                | Self::Ghost(_)
+                | Self::Failed {
+                    failure: Failure::Missing,
+                    ..
+                }
+        )
+    }
+
     /// Appends the refusal as the module docs write it.
     pub fn encode(self, out: &mut Vec<u8>) {
         match self {

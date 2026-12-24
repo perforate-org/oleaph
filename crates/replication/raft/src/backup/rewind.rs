@@ -27,13 +27,12 @@ use std::collections::BTreeMap;
 use oleaph_cft::{Entry, Fast, Index, Payload};
 use oleaph_codec::DecodeError;
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Deadline, KvState, Memory, Sure as _, Version};
+use oleaph_storage::{Command, Deadline, KvState, Memory, Sure as _, Version};
 
 use crate::backup::Backup;
 use crate::error::SnapshotDamage;
-use crate::proposal::Body;
 use crate::replica::cft::machine::{Gates, Held, Passage};
-use crate::replica::cft::order::Order;
+use crate::replica::cft::order::Logged;
 use crate::replica::cft::pledge::Pledge;
 use crate::snapshot::SnapshotBytes;
 
@@ -342,10 +341,10 @@ impl Track {
     /// applies it.
     fn fast(&mut self, to: Deadline, index: Index, fast: &Fast) -> Result<(), DecodeError> {
         if self.gates.pass(fast) == Passage::Applies {
-            let Order::Command(proposal) = Order::decode(fast.command())? else {
+            let Logged::Command(moment, command) = Logged::decode(fast.command())? else {
                 return Err(DecodeError::Invalid);
             };
-            if let Some(applied) = self.command(to, index, proposal.into_body())? {
+            if let Some(applied) = self.command(to, index, (moment, command)) {
                 self.gates.passed(fast.id(), &applied);
             }
         }
@@ -360,48 +359,39 @@ impl Track {
         index: Index,
         encoded: &[u8],
     ) -> Result<Option<Self>, DecodeError> {
-        match Order::decode(encoded)? {
-            Order::Command(proposal) => {
-                let _applied = self.command(to, index, proposal.into_body())?;
+        match Logged::decode(encoded)? {
+            Logged::Command(moment, command) => {
+                let _applied = self.command(to, index, (moment, command));
                 Ok(None)
             }
-            Order::Split(proposal, _) => {
-                let Body::Split(split, _) = proposal.into_body() else {
-                    return Err(DecodeError::Invalid);
-                };
-                Ok(self.split(index, &split))
-            }
-            Order::Meet(..) => Ok(None),
-            Order::Pledge(moment) => {
+            Logged::Split(split, _) => Ok(self.split(index, &split)),
+            Logged::Meet(..) => Ok(None),
+            Logged::Pledge(moment) => {
                 self.pledge.raise(moment);
                 Ok(None)
             }
         }
     }
 
-    /// Applies the command `body` carries, at `index`, unless it would move
-    /// the shard's clock past `to`: then the shard is there.
+    /// Applies `command`, stamped with `moment`, at `index`, unless it
+    /// would move the shard's clock past `to`: then the shard is there.
     fn command(
         &mut self,
         to: Deadline,
         index: Index,
-        body: Body,
-    ) -> Result<Option<Applied>, DecodeError> {
-        let Body::Command(moment, encoded) = body else {
-            return Err(DecodeError::Invalid);
-        };
+        (moment, command): (Deadline, Command),
+    ) -> Option<Applied> {
         let moment = self.pledge.applies_at(moment);
-        let command = encoded.into_command();
         if self.state.now_after(moment, &command) > to {
             self.reach = Reach::There;
-            return Ok(None);
+            return None;
         }
         let version = Version::new(index.get());
-        Ok(Some(
+        Some(
             self.state
                 .apply_noting(version, moment, command, |_| {})
                 .sure(),
-        ))
+        )
     }
 
     /// Splits the shard at `index` as `split` asks: the new shard, whose
