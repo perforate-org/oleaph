@@ -9,8 +9,9 @@ use crate::command::body::Digest;
 use crate::command::call::{Call, Kept};
 use crate::command::install::Install;
 use crate::command::kept::leaving::Leaving;
-use crate::command::outcall::OutcallId;
+use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::outcall::{OutcallId, Outcalled};
 use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::scout::{Missing, Scout};
 use crate::command::two_phase::{Decide, Decision, Part, Prepare};
@@ -458,14 +459,14 @@ fn decide(state: &mut KvState, version: u64, decision: Decision) -> Outcome {
     command(state, version, Command::Decide(decide))
 }
 
-/// A part of another transaction that takes the message, and touches no key
-/// besides, on the first shard.
-fn taking() -> Command {
+/// A part of another transaction that notes that `call` ran, and touches no
+/// key besides, on the first shard.
+fn taking(call: &Call) -> Command {
     let transaction = Transaction::new(Version::new(2), ReadSet::default(), WriteBatch::new());
     let part = Part::new(NamespaceId::DEFAULT, transaction)
         .by(shop(), Digest::component(PUTS.as_bytes()))
         .leaving(Leaving::of(
-            &delivered(),
+            call,
             &Interpreted::Replied(Vec::new()),
             Asked::default(),
         ));
@@ -476,7 +477,7 @@ fn taking() -> Command {
 #[test]
 fn a_part_that_takes_a_message_follows_its_sender() {
     let sent = Some(delivery().sent());
-    assert_eq!(taking().follows(), sent);
+    assert_eq!(taking(&delivered()).follows(), sent);
     assert_eq!(Command::Call(delivered()).follows(), sent, "as a call does");
     let [mut left, right] = shards(PUTS);
     let claim = claim_of(call(), PUTS, read(&[left.clone(), right], PUTS));
@@ -500,7 +501,7 @@ fn a_call_across_shards_takes_its_message_as_it_commits() {
     let [mut left, mut right] = delivering();
     let again = Command::Call(delivered());
     assert_eq!(left.recalled(&again), None, "not yet");
-    for command_of in [again.clone(), taking()] {
+    for command_of in [again.clone(), taking(&delivered())] {
         assert!(
             matches!(
                 command(&mut left, 4, command_of),
@@ -523,7 +524,7 @@ fn a_call_across_shards_takes_its_message_as_it_commits() {
     assert_eq!(left.recalled(&Command::Call(call())), None, "no message");
     assert_eq!(right.recalled(&again), None, "the first key's shard alone");
     let twice = Outcome::Aborted(Abort::Delivered);
-    assert_eq!(command(&mut left, 8, taking()), twice);
+    assert_eq!(command(&mut left, 8, taking(&delivered())), twice);
 }
 
 #[test]
@@ -531,14 +532,19 @@ fn a_call_across_shards_that_aborts_takes_no_message() {
     let [mut left, _] = delivering();
     let _aborted = decide(&mut left, 4, Decision::Abort);
     assert_eq!(left.recalled(&Command::Call(delivered())), None);
-    let taken = command(&mut left, 5, taking());
+    let taken = command(&mut left, 5, taking(&delivered()));
     assert!(matches!(taken, Outcome::Prepared(_)), "{taken:?}");
 }
 
 #[test]
 fn a_call_across_shards_takes_no_message_past_its_moment() {
     let mut left = shards(PUTS)[0].clone();
-    let late = left.apply_noting(Version::new(3), Deadline::new(51), taking(), |_| {});
+    let late = left.apply_noting(
+        Version::new(3),
+        Deadline::new(51),
+        taking(&delivered()),
+        |_| {},
+    );
     assert_eq!(late, Ok(Outcome::Aborted(Abort::Expired)));
 }
 
@@ -548,8 +554,8 @@ fn a_call_across_shards_takes_no_message_past_its_moment() {
 fn a_part_that_takes_a_message_lies_where_its_call_begins() {
     let states = delivering();
     let [left, right] = states.each_ref().map(part);
-    assert!(left.part().delivers().is_some());
-    assert_eq!(right.part().delivers(), None);
+    assert!(left.part().cause().is_some());
+    assert_eq!(right.part().cause(), None);
     let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
     let begins = span("app/shop/", "app/shop/a");
     assert!(left.touches(&begins), "though it writes nothing there");
@@ -710,4 +716,115 @@ fn a_claim_without_the_shard_of_its_call_s_first_key_is_refused() {
     assert_eq!(told(call()), prepared());
     let refused = Outcome::Aborted(Abort::Unfounded(ID));
     assert_eq!(told(delivered()), refused);
+}
+
+/// Sets a timer when it is given nothing; as its handler, writes on each
+/// shard.
+const RINGS: &str = "later\nput app/shop/b 1\nput app/shop/y 1";
+
+/// The timer the first shard sets as [`RINGS`] runs there, at version 3.
+const TIMER: OutcallId = OutcallId::new(Version::new(3), 0);
+
+/// The shards, the first of which awaits [`TIMER`], and the call of its
+/// handler once it fired.
+fn ringing() -> ([KvState; 2], Call) {
+    let mut states = shards(RINGS);
+    let set = command(&mut states[0], 3, Command::Call(call()));
+    assert!(matches!(set, Outcome::Called { .. }), "{set:?}");
+    let sent = states[0].outbox().map(|(_, sent)| sent.clone());
+    let sent = sent.collect::<Vec<_>>().remove(0);
+    (states, Call::answering(&Outcalled::fired(TIMER), sent))
+}
+
+/// The claim that `handler` found neither key it writes.
+fn handing(handler: &Call) -> Claim {
+    let mut read = Scout::default();
+    for key in ["app/shop/b", "app/shop/y"] {
+        read.read(key.into(), None);
+    }
+    claim_of(handler.clone(), RINGS, read)
+}
+
+/// The part of `handler` on the shard at `place`, sent at version 4.
+fn hand(state: &mut KvState, handler: &Call, place: usize) -> Outcome {
+    let claim = handing(handler);
+    let ahead = Ahead::new(txn(), claim, place).unwrap();
+    command(state, 4, Command::Ahead(Box::new(ahead)))
+}
+
+#[test]
+fn a_handler_across_shards_is_handed_its_answer_once() {
+    let ([mut left, mut right], handler) = ringing();
+    for (place, state) in [&mut left, &mut right].into_iter().enumerate() {
+        let sent = hand(state, &handler, place);
+        assert!(matches!(sent, Outcome::Prepared(_)), "{place}: {sent:?}");
+    }
+    assert_eq!(part(&right).part().cause(), None, "the first key's alone");
+    let fired = Command::Outcalled(Outcalled::fired(TIMER));
+    for (version, again) in [(5, Command::Call(handler.clone())), (6, fired.clone())] {
+        let held = command(&mut left, version, again);
+        assert!(
+            matches!(held, Outcome::Aborted(Abort::Held { by: ID, .. })),
+            "{held:?}"
+        );
+        assert_eq!(left.outbox().count(), 1, "awaited until it is decided");
+    }
+    let commit = Decision::Commit(Deadline::new(1));
+    for (state, wrote) in [(&mut left, "app/shop/b"), (&mut right, "app/shop/y")] {
+        assert!(matches!(decide(state, 7, commit), Outcome::Decided(_)));
+        assert_eq!(
+            state.get(wrote.as_bytes()).unwrap().as_deref(),
+            Some(&b"1"[..])
+        );
+    }
+    assert_eq!(left.outbox().count(), 0, "as the handler's writes apply");
+    let unawaited = Outcome::Aborted(Abort::Unawaited);
+    for (version, again) in [(8, Command::Call(handler.clone())), (9, fired)] {
+        assert_eq!(command(&mut left, version, again), unawaited);
+    }
+    let again = command(&mut left, 10, taking(&handler));
+    assert_eq!(again, unawaited);
+}
+
+#[test]
+fn a_handler_across_shards_that_aborts_is_awaited_still() {
+    let ([mut left, _], handler) = ringing();
+    assert!(matches!(hand(&mut left, &handler, 0), Outcome::Prepared(_)));
+    let _aborted = decide(&mut left, 5, Decision::Abort);
+    assert_eq!(left.outbox().count(), 1);
+    // Whose shard's keys hold both runs it alone, once.
+    let ran = command(&mut left, 6, Command::Call(handler.clone()));
+    assert!(matches!(ran, Outcome::Called { .. }), "{ran:?}");
+    assert_eq!(left.outbox().count(), 0);
+}
+
+#[test]
+fn a_call_that_hands_an_answer_on_round_trips() {
+    let ([mut left, _], handler) = ringing();
+    assert_eq!(handler.cause(), Some(Cause::Answer(TIMER)));
+    assert_eq!(handler.delivery(), None, "no message");
+    let sent = hand(&mut left, &handler, 0);
+    assert!(matches!(sent, Outcome::Prepared(_)), "{sent:?}");
+    let whole = Command::Prepare(part(&left).clone());
+    assert_eq!(whole.follows(), None, "from no other shard's clock");
+    for sent in [Command::Call(handler), whole] {
+        let payload = sent.clone().encode().unwrap();
+        assert_eq!(Command::decode(payload.payload()), Ok(sent));
+    }
+}
+
+/// Of calls the same brought, one runs: a message by its id, whenever it
+/// may be delivered until.
+#[test]
+fn causes_are_the_same_by_what_brought_them() {
+    let message = |id, until| {
+        let id = MessageId::new([id; 20]);
+        Cause::Message(Delivery::new(id, Deadline::new(until)))
+    };
+    let answer = |index| Cause::Answer(OutcallId::new(Version::new(3), index));
+    assert!(message(1, 5).is_of(message(1, 6)));
+    assert!(!message(1, 5).is_of(message(2, 5)));
+    assert!(answer(0).is_of(answer(0)));
+    assert!(!answer(0).is_of(answer(1)));
+    assert!(!answer(0).is_of(message(1, 5)) && !message(1, 5).is_of(answer(0)));
 }

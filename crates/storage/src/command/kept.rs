@@ -37,6 +37,7 @@ use crate::command::call::{Call, Kept};
 use crate::command::install::{
     AppName, Curb, Destinations, Fuel, Grants, Install, Searchable, Settings, Writers,
 };
+use crate::command::outcall::cause::Once;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
@@ -142,7 +143,7 @@ impl Procedures {
     /// Takes in what `call`, which ran at `at`, replied `reply` and
     /// `touched` the graph, asks of the shard besides its writes, `writes`: the outcalls among
     /// `asked`, the body it carried, which the shard keeps beside its keys
-    /// from now on, and the message it took, if it delivers one. Returns the
+    /// from now on, and that it ran, if it is to run once. Returns the
     /// messages it publishes, which the shard does not keep.
     ///
     /// # Errors
@@ -189,8 +190,8 @@ impl Procedures {
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
         }
-        if let Some(took) = call.taking(reply) {
-            self.received.took(took, at);
+        if let Some(ran) = call.once(reply) {
+            self.note(ran, at);
         }
         Ok(published)
     }
@@ -393,25 +394,32 @@ impl Procedures {
         }
     }
 
-    /// Takes the outcall `id` out of the outbox at `now`: what it was.
+    /// Notes that a call which is to run once did, at `at`.
+    fn note(&mut self, ran: Once, at: Version) {
+        match ran {
+            Once::Message(took) => self.received.took(took, at),
+            Once::Answer(id) => self.forget(id),
+        }
+    }
+
+    /// Awaits no answer to the outcall `id` any more.
+    pub(crate) fn forget(&mut self, id: OutcallId) {
+        let _awaited = self.outbox.remove(&id);
+    }
+
+    /// The outcall `id`, which awaits an answer that may come at `now`.
     ///
     /// # Errors
     ///
     /// [`Abort::Unawaited`] when the outbox does not hold it, and
     /// [`Abort::Early`] when it is a timer not due by `now`, which the
     /// outbox keeps.
-    pub(crate) fn answered(&mut self, id: OutcallId, now: Deadline) -> Result<Sent, Abort> {
+    pub(crate) fn awaiting(&self, id: OutcallId, now: Deadline) -> Result<&Sent, Abort> {
         let sent = self.outbox.get(&id).ok_or(Abort::Unawaited)?;
         if sent.outcall().due().is_some_and(|due| now < due) {
             return Err(Abort::Early);
         }
-        self.outbox.remove(&id).ok_or(Abort::Unawaited)
-    }
-
-    /// Puts `sent`, the outcall `id` taken out, back in the outbox: its
-    /// handler could not run yet.
-    pub(crate) fn unanswered(&mut self, id: OutcallId, sent: Sent) {
-        let _none = self.outbox.insert(id, sent);
+        Ok(sent)
     }
 
     /// The outcalls awaiting answers, in the order they were asked for.
@@ -509,9 +517,9 @@ impl Procedures {
         left: Leaving,
         (at, now): (Version, Deadline),
     ) -> Vec<Published> {
-        let (took, published, sent) = left.into_parts();
-        if let Some(took) = took {
-            self.received.took(took, at);
+        let (ran, published, sent) = left.into_parts();
+        if let Some(ran) = ran {
+            self.note(ran, at);
         }
         self.send((at, now), sent);
         published

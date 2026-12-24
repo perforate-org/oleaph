@@ -53,6 +53,12 @@ pub trait Graphing {
     /// What was read and changed so far.
     fn touched(&self) -> &Touched;
 
+    /// Whether the shard the call runs on holds `key`, as far as is known
+    /// here: where no shard is, it may be any that does.
+    fn holds(&self, _key: &[u8]) -> bool {
+        true
+    }
+
     /// Whether the shard can prepare `part`, its part of a transaction
     /// across shards: it finds what the transaction read of its graph still,
     /// and can carry out the changes. The numbers of the vertices the part

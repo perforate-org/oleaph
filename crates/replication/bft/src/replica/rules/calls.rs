@@ -74,7 +74,7 @@ pub(super) fn call(
         NOT_OWNED
     } else if call.proof().is_some() {
         return vouched(&call).map(|()| Command::Call(call));
-    } else if call.delivery().is_some() {
+    } else if call.cause().is_some() {
         NOT_ITS_TO_DELIVER
     } else if !is_made_by(&call, sender) {
         ANOTHER_S
@@ -97,7 +97,7 @@ pub(super) fn ahead(
         Err(Disallowed::new(NOT_OWNED))
     } else if ahead.call().proof().is_some() {
         vouched(ahead.call()).map(|()| Command::Ahead(ahead))
-    } else if ahead.call().delivery().is_some() {
+    } else if ahead.call().cause().is_some() {
         Err(Disallowed::new(NOT_ITS_TO_DELIVER))
     } else if is_made_by(ahead.call(), sender) {
         Ok(Command::Ahead(ahead))
@@ -106,8 +106,9 @@ pub(super) fn ahead(
     }
 }
 
-/// Why a call that delivers a message no request proves is refused.
-const NOT_ITS_TO_DELIVER: &str = "a writer may not deliver a message";
+/// Why a call that delivers a message no request proves, or an answer, is
+/// refused.
+const NOT_ITS_TO_DELIVER: &str = "a writer may not deliver a message or an answer";
 
 /// Why a call that names another caller than its sender is refused.
 const ANOTHER_S: &str = "a call is made by its sender or by no one";

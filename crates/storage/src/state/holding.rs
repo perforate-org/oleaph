@@ -18,8 +18,9 @@ use crate::command::call::{Call, Kept};
 use crate::command::install::{AppName, Fuel, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Searchable};
 use crate::command::kept::charge::OBJECTS;
+use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
-use crate::command::outcall::message::Delivery;
+use crate::command::outcall::cause::Cause;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::txn::WriteBatch;
@@ -186,19 +187,24 @@ impl<M> KvStateOn<M> {
         self.procedures.destinations()
     }
 
-    /// Whether a call may take the message of `delivery` now: `None` when it
-    /// may, or the version and reply of the call that took it before.
+    /// Whether a call that `cause` brought may run now: `None` when it may,
+    /// or the version and reply of the call that took the same message
+    /// before.
     ///
     /// # Errors
     ///
     /// As [`Received::admit`](crate::command::kept::received::Received::admit)
-    /// says, and [`Abort::Held`] while a part prepared here takes it.
-    pub(super) fn untaken(
-        &mut self,
-        delivery: Delivery,
-    ) -> Result<Option<(Version, Interpreted)>, Abort> {
-        let taken = self.procedures.admit(delivery, self.clock.now())?;
-        self.locks.takes(delivery.id()).map_or(Ok(taken), Err)
+    /// says of a message, and
+    /// [`Procedures::awaiting`](crate::command::kept::Procedures::awaiting)
+    /// of an answer; and [`Abort::Held`] while a part prepared here is of a
+    /// call the same brought.
+    pub(super) fn unmet(&mut self, cause: Cause) -> Result<Option<(Version, Interpreted)>, Abort> {
+        let now = self.clock.now();
+        let taken = match cause {
+            Cause::Message(delivery) => self.procedures.admit(delivery, now)?,
+            Cause::Answer(id) => self.procedures.awaiting(id, now).map(|_sent| None)?,
+        };
+        self.locks.meets(cause).map_or(Ok(taken), Err)
     }
 
     /// What a call that delivers the message `command` does came to, if the
@@ -281,7 +287,7 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        match call.delivery().map_or(Ok(None), |of| self.untaken(of)) {
+        match call.cause().map_or(Ok(None), |cause| self.unmet(cause)) {
             Ok(None) => {}
             Ok(Some((at, reply))) => {
                 let at = Stamp::new(at, self.clock.now());
@@ -314,6 +320,11 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(abort) = stopped {
             return Ok(Outcome::Aborted(abort));
         }
+        // What it asks for is awaited where its handler runs.
+        let by_app = call.app_name();
+        if !by_app.is_none_or(|app| stays(app, &asked, |key| graph.holds(key))) {
+            return Ok(Outcome::Aborted(Abort::Ungraphed));
+        }
         // A call that failed changes nothing.
         let touched = match reply {
             Interpreted::Replied(_) => graph.touched(),
@@ -329,7 +340,7 @@ impl<M: Medium> KvStateOn<M> {
             Ok(published) => published,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        if let Some(app) = call.app_name() {
+        if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
         // What it asked for is named by its version, which no later call's
@@ -337,7 +348,7 @@ impl<M: Medium> KvStateOn<M> {
         if asks || !writes.is_empty() || !touched.is_read_only() {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
-        if let Some(app) = call.app_name() {
+        if let Some(app) = by_app {
             for message in &published {
                 noted(Noted::Published(app, message));
             }
@@ -357,18 +368,18 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        let sent = match self.procedures.answered(outcalled.id(), self.clock.now()) {
-            Ok(sent) => sent,
+        let id = outcalled.id();
+        let sent = match self.procedures.awaiting(id, self.clock.now()) {
+            Ok(sent) => sent.clone(),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let outcome = self.call(
-            version,
-            &Call::answering(outcalled, sent.clone()),
-            graph,
-            noted,
-        )?;
-        if let Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. }) = outcome {
-            self.procedures.unanswered(outcalled.id(), sent);
+        let outcome = self.call(version, &Call::answering(outcalled, sent), graph, noted)?;
+        // One that cannot run, now or later, is not awaited for ever.
+        if !matches!(
+            outcome,
+            Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })
+        ) {
+            self.procedures.forget(id);
         }
         Ok(outcome)
     }

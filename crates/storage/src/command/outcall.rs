@@ -17,6 +17,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+pub(crate) mod cause;
 pub(crate) mod connection;
 pub(crate) mod inbound;
 pub(crate) mod message;

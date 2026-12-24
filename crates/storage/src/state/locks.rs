@@ -9,7 +9,7 @@ use oleaph_graph::{EdgeIntents, Touched};
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::hand::Passage;
-use crate::command::outcall::message::MessageId;
+use crate::command::outcall::cause::Cause;
 use crate::command::two_phase::{Decided, PartDigest, Prepare};
 use crate::command::two_phase::{Decisions, Record, split_off};
 use crate::command::txn::{KvOp, ReadSet, WriteBatch};
@@ -265,15 +265,15 @@ impl Locks {
         })
     }
 
-    /// The part prepared that takes the message `id`, if one does: whether
-    /// the shard took it is known once it is decided.
-    pub(super) fn takes(&self, id: MessageId) -> Option<Abort> {
+    /// The part prepared of a call that `cause` brought, if there is one:
+    /// whether it ran is known once it is decided.
+    pub(super) fn meets(&self, cause: Cause) -> Option<Abort> {
         let mut prepared = self.prepared.values();
-        let takes = |held: &&Held| {
-            let delivery = held.prepare.part().delivers();
-            delivery.is_some_and(|delivery| delivery.id() == id)
+        let meets = |held: &&Held| {
+            let another = held.prepare.part().cause();
+            another.is_some_and(|another| another.is_of(cause))
         };
-        prepared.find(takes).map(Held::in_the_way)
+        prepared.find(meets).map(Held::in_the_way)
     }
 
     /// What `id` came to, as an outcome, if it was decided.

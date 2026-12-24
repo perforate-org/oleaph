@@ -49,7 +49,7 @@ impl Query {
             && is_told(&call)
             && call.app_name().is_some()
             && call.body().is_none()
-            && call.delivery().is_none();
+            && call.cause().is_none();
         answers.then_some(Self { at, now, call })
     }
 

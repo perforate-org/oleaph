@@ -79,7 +79,7 @@ use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::body::Digest;
 use crate::command::install::AppName;
 use crate::command::kept::leaving::Leaving;
-use crate::command::outcall::message::Delivery;
+use crate::command::outcall::cause::Cause;
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
@@ -371,9 +371,9 @@ impl Part {
         self.writer().map(Author::leaves)
     }
 
-    /// The delivery of the message it takes, if it takes one.
-    pub(crate) fn delivers(&self) -> Option<Delivery> {
-        self.leaves()?.delivers()
+    /// What brought the call, if this part notes that it ran.
+    pub(crate) fn cause(&self) -> Option<Cause> {
+        self.leaves()?.cause()
     }
 
     fn written_by(self, author: Author) -> Self {

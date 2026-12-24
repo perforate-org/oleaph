@@ -241,10 +241,10 @@ fn unwritten<M: Medium>(
 /// whose body the shard lacks is answered so at once, and its gateway
 /// sends the body. A call of a script that wrote when last tried goes
 /// through the log without a try, for a while ([`Writers`]); so does one
-/// that delivers a message, which the shard may have taken before: what it
-/// would come to now is not what it came to then.
+/// that runs once, as one that delivers a message: what it would come to
+/// now is not what it came to when it ran.
 async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply {
-    if call.delivery().is_some() || !WRITERS.tries(&call) {
+    if call.cause().is_some() || !WRITERS.tries(&call) {
         return propose(replica, Command::Call(call)).await;
     }
     let moment = Deadline::of(SystemTime::now());

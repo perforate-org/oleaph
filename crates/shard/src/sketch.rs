@@ -122,6 +122,10 @@ impl Graphing for Sketch<'_> {
             .and_then(|()| self.draft.reserve(part))
             .map_err(|error| Abort::Graph(error.into()))
     }
+
+    fn holds(&self, key: &[u8]) -> bool {
+        self.keys.contains(key)
+    }
 }
 
 /// A shard's graph as of a version, for a call that only reads.
