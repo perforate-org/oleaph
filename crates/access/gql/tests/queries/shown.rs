@@ -8,7 +8,7 @@ use crate::graph::{Held, Link, Node, name};
 
 /// Every second one of `nodes` is on the same shard. Each leads by `links`
 /// edges without properties to the next there.
-fn chain(nodes: usize, note: &str) -> Held {
+fn chain(nodes: usize, long: &str) -> Held {
     let names = [
         Named::NodeLabel(name("N")),
         Named::EdgeLabel(name("R")),
@@ -20,7 +20,7 @@ fn chain(nodes: usize, note: &str) -> Held {
         labels: vec!["N"],
         properties: BTreeMap::from([
             ("x", Value::Int64(x)),
-            ("note", Value::Text(note.to_owned())),
+            ("note", Value::Text(long.to_owned())),
         ]),
     };
     let links: Vec<_> = (2..nodes)
@@ -101,16 +101,19 @@ fn what_lies_elsewhere_is_read_there() {
     let mut held = chain(3, "");
     let link = "MATCH (a:N {x: 0}), (b:N {x: 1}) INSERT (a)-[:S]->(b)";
     let _made = held.edit(link, &BTreeMap::new()).unwrap();
-    let text = "MATCH (a)-[:S]->(b) WHERE ELEMENT_ID(a) = $id RETURN a, b ORDER BY b.x";
-    assert_eq!(counts(&held, text), [2, 0]);
-    let text = "MATCH (a)-[:S]->(b) WHERE ELEMENT_ID(a) = $id RETURN a, b";
-    assert_eq!(counts(&held, text), [1, 2], "the labels and the record");
+    let found = "MATCH (a)-[:S]->(b) WHERE ELEMENT_ID(a) = $id RETURN a, b";
+    assert_eq!(counts(&held, found), [1, 2], "the labels and the record");
+    let sorted = format!("{found} ORDER BY b.x");
+    assert_eq!(counts(&held, &sorted), [2, 0]);
 }
 
 #[test]
 fn no_more_than_fits_is_told_with_the_rows() {
     let held = chain(6, &"long".repeat(200_000));
     let text = "MATCH (a)-[:R]->(b)-[:R]->(c) WHERE ELEMENT_ID(a) = $id RETURN a, b, c";
-    let [trips, fetched] = counts(&held, text);
-    assert_eq!((trips, fetched), (1, 2), "of the last, too many bytes on");
+    assert_eq!(
+        counts(&held, text),
+        [1, 2],
+        "of the last, too many bytes on"
+    );
 }

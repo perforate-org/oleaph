@@ -185,10 +185,8 @@ pub enum Stage {
     Paused,
 }
 
-/// How many rows take a step together at most.
-const MOST_TOGETHER: usize = 1 << 8;
-/// How many rows of one step are as many as few that go on should make.
-const MANY: usize = 1 << 10;
+/// Of how many rows that go on elsewhere it is told what they show.
+const FEW: usize = 1 << 8;
 
 /// Rows on their way through the steps of a plan, one after another.
 #[derive(Debug)]
@@ -205,17 +203,6 @@ struct Way {
     ahead: Vec<Placed>,
     /// How many of those ahead, from the first, took no step yet.
     unseen: usize,
-    /// How many may take the next step together: more while they get
-    /// through it and make few rows, fewer when they do not.
-    together: usize,
-}
-
-/// Rows that take a step together.
-struct Batch {
-    step: u32,
-    rows: Vec<Row>,
-    /// What to make of them, if they took none before.
-    unmoved: Option<Unmoved>,
 }
 
 impl Way {
@@ -238,7 +225,6 @@ impl Way {
             came: Vec::new(),
             unseen: rows.len(),
             ahead: rows,
-            together: 1,
         }
     }
 
@@ -258,89 +244,39 @@ impl Way {
             let Some(placed) = self.next() else {
                 return Ok(Stage::Over);
             };
+            let is_new = self.ahead.len() < self.unseen;
+            self.unseen = self.unseen.min(self.ahead.len());
             let Some(step) = placed.next(steps) else {
-                self.unseen = self.unseen.min(self.ahead.len());
                 self.done(placed, steps);
                 continue;
             };
-            let batch = self.batch(placed, rest);
-            most = most.saturating_sub(batch.rows.len());
+            most = rest;
             if let Step::Alike { of, times } = step {
-                let alike = self.alike.entry(batch.step);
-                let alike = alike.or_insert_with(|| Alike::new(of, *times));
-                batch.rows.iter().for_each(|row| alike.add(row));
+                let alike = self.alike.entry(placed.step);
+                alike
+                    .or_insert_with(|| Alike::new(of, *times))
+                    .add(&placed.row);
                 continue;
             }
-            let found = run.steps(std::slice::from_ref(step), batch.rows.clone());
-            match found.await {
+            let is_torn = is_new && self.unmoved == Unmoved::Torn;
+            let torn = is_torn.then_some(Standing::Whole);
+            match run
+                .steps(std::slice::from_ref(step), vec![placed.row.clone()])
+                .await
+            {
                 Ok(found) => {
                     most = most.saturating_sub(found.len());
-                    self.went(&batch, found);
+                    let next = placed.step.saturating_add(1);
+                    let found = found.into_iter().rev();
+                    self.ahead.extend(found.map(|row| Placed::new(next, row)));
                 }
-                Err(broken) => self.stopped(batch, standing(broken)?),
+                Err(broken) => {
+                    let waits = standing(broken)?;
+                    self.came.push((torn.unwrap_or(waits), placed));
+                }
             }
         }
         Ok(Stage::Over)
-    }
-
-    /// `placed` and those after it that are at its step, `most` others at
-    /// most, now none of those ahead.
-    fn batch(&mut self, placed: Placed, most: usize) -> Batch {
-        let is_new = self.ahead.len() < self.unseen;
-        let step = placed.step;
-        let mut rows = vec![placed.row];
-        let others = self.together.saturating_sub(1).min(most);
-        while rows.len() <= others
-            && (self.ahead.len() <= self.unseen) == is_new
-            && let Some(next) = self.ahead.pop_if(|next| next.step == step)
-        {
-            rows.push(next.row);
-        }
-        self.unseen = self.unseen.min(self.ahead.len());
-        Batch {
-            step,
-            rows,
-            unmoved: is_new.then_some(self.unmoved),
-        }
-    }
-
-    /// Has `found`, which the rows of `batch` came to, go on next.
-    fn went(&mut self, batch: &Batch, found: Vec<Row>) {
-        let rows = batch.rows.len();
-        self.together = if found.len() > MANY {
-            rows.div_ceil(2)
-        } else {
-            rows.saturating_mul(2).min(MOST_TOGETHER)
-        };
-        let next = batch.step.saturating_add(1);
-        let found = found.into_iter().rev();
-        self.ahead.extend(found.map(|row| Placed::new(next, row)));
-    }
-
-    /// Has the rows of `batch` wait as `standing` says, if they are one: of
-    /// several, it is not said which was stopped, so fewer go together.
-    fn stopped(&mut self, batch: Batch, standing: Standing) {
-        let Batch {
-            step,
-            rows,
-            unmoved,
-        } = batch;
-        self.together = rows.len().div_ceil(2);
-        let is_one = rows.len() == 1;
-        let rows = rows.into_iter().map(|row| Placed::new(step, row));
-        if is_one {
-            let standing = if unmoved == Some(Unmoved::Torn) {
-                Standing::Whole
-            } else {
-                standing
-            };
-            self.came.extend(rows.map(|placed| (standing, placed)));
-        } else {
-            self.ahead.extend(rows.rev());
-            if unmoved.is_some() {
-                self.unseen = self.ahead.len();
-            }
-        }
     }
 
     /// The row to go on with. Those that wait for others alike go on once
@@ -393,7 +329,7 @@ impl Way {
                 .clone()
         };
         let going = self.came.iter().map(|(_, placed)| placed);
-        let rows = self.done.iter().chain(going.take(MOST_TOGETHER));
+        let rows = self.done.iter().chain(going.take(FEW));
         rows.flat_map(|placed| of(placed).into_iter().map(|slot| placed.row.get(slot)))
             .collect()
     }
