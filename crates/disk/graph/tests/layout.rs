@@ -1,6 +1,5 @@
 //! The bytes of values at edges and nodes, against those `layout.json` gives:
-//! `@oleaph/data` (`crates/access/data/js`) reads the same file, so both lay
-//! them out alike.
+//! graphs keep them so.
 
 #![expect(
     clippy::unwrap_used,

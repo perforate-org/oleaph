@@ -117,29 +117,9 @@ impl Namespace {
         self.answers.bytes(py, self.here.write(writes))
     }
 
-    /// What the graph read of the frame `read` finds.
-    pub fn read_graph<'py>(&self, py: Python<'py>, read: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.read_graph(read))
-    }
-
-    /// What the graph change of the frame `change` did.
-    pub fn change_graph<'py>(&self, py: Python<'py>, change: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.change_graph(change))
-    }
-
-    /// Adds the node the frame `node` asks for.
-    pub fn add_node<'py>(&self, py: Python<'py>, node: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.add_node(node))
-    }
-
-    /// What the query of the frame `asked` answers.
-    pub fn gql<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.gql(asked))
-    }
-
-    /// Calls the label of the frame `named` what it says.
-    pub fn name_label<'py>(&self, py: Python<'py>, named: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.name_label(named))
+    /// What the statement of the frame `asked` comes to.
+    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.query(asked))
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -171,14 +151,9 @@ pub struct Snapshot {
 
 #[pymethods]
 impl Snapshot {
-    /// What each graph read of the frame `reads` finds, in their order.
-    pub fn read<'py>(&self, py: Python<'py>, reads: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.then.read(reads))
-    }
-
-    /// The nodes the walk of the frame `walk` comes to.
-    pub fn follow<'py>(&self, py: Python<'py>, walk: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.then.follow(walk))
+    /// What the statement of the frame `asked` finds.
+    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.then.query(asked))
     }
 }
 

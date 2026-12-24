@@ -71,7 +71,7 @@ def _instance(kind: type[Any]) -> Read[Any]:
     return read
 
 
-def _integer(value: Any) -> int:
+def integer(value: Any) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         raise _mistyped(value, "an int")
     return value
@@ -82,7 +82,7 @@ def _float(value: Any) -> float:
     if isinstance(value, float | Decimal):
         return float(value)
     try:
-        near = float(_integer(value))
+        near = float(integer(value))
     except OverflowError as error:
         raise DecodeError("an int is too large for a float") from error
     if near != value:
@@ -140,7 +140,7 @@ _GENERIC: dict[Any, Callable[..., Read[Any]]] = {
     UnionType: _union,
 }
 
-_NUMBERS: dict[Any, Read[Any]] = {int: _integer, float: _float}
+_NUMBERS: dict[Any, Read[Any]] = {int: integer, float: _float}
 
 
 def _record(kind: type[Any]) -> Read[Any]:

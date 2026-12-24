@@ -51,20 +51,6 @@ export class Writer {
     return this;
   }
 
-  /** Bytes as they are: whoever reads them knows how many. */
-  raw(value: Uint8Array): this {
-    const at = this.#place(value.length);
-    this.#bytes.set(value, at);
-    return this;
-  }
-
-  /** An unsigned integer of 16 bits. */
-  short(value: number): this {
-    const at = this.#place(2);
-    this.#view.setUint16(at, value, LITTLE);
-    return this;
-  }
-
   /** An unsigned integer of 32 bits. */
   unsigned(value: number): this {
     const at = this.#place(4);
@@ -140,13 +126,6 @@ export class Reader {
     const value = this.#view.getUint8(this.#at);
     this.#at += 1;
     return value;
-  }
-
-  /** The next `length` bytes: a view of the frame. */
-  raw(length: number): Uint8Array {
-    const start = this.#at;
-    this.#at += length;
-    return this.#bytes.subarray(start, this.#at);
   }
 
   /** An unsigned integer of 16 bits. */
