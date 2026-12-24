@@ -25,6 +25,7 @@ mod credence;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod grounds;
+pub(crate) mod shared;
 pub(crate) mod writers;
 
 /// How long past the deadline of its transaction a decision is kept, in

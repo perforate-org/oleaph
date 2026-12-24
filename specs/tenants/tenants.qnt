@@ -2,8 +2,10 @@
 
 /// Many namespaces on one shard: how one is opened, written to within its
 /// share, moved to another shard or to one of its own, and erased, while
-/// its neighbours on the shard go on. It is a design; no code follows it
-/// yet.
+/// its neighbours on the shard go on. Of it, the code has how a namespace's
+/// keys lie on the shard (`oleaph_storage::tenant`) and that only its
+/// writers write to it, and only to it (`oleaph_bft::Shared`); the rest is
+/// a design.
 ///
 /// A namespace is known by a number, which its keys start with on the shard
 /// that holds it. Its record is part of the shard's state and goes where
