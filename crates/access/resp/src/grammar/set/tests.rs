@@ -142,6 +142,7 @@ fn sscan_reads_the_set_whole() {
         read("SSCAN s 0"),
         Ok(reading(&["s"], Combine::Union, Gathered::Page(None)))
     );
+    assert_eq!(read("SSCAN s 0 COUNT 1"), read("SSCAN s 0"), "the least");
     assert_eq!(read("SSCAN s 7"), Err(Refusal::Cursor), "never handed out");
     assert_eq!(read("SSCAN s 0 COUNT 0"), Err(Refusal::Syntax));
     assert_eq!(read("SSCAN s 0 TYPE set"), Err(Refusal::Syntax));

@@ -46,9 +46,10 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
@@ -1232,22 +1233,29 @@ fn the_code_follows_the_model() {
     let fixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/registry/traces");
     let paths = traces("OLEAPH_REGISTRY_TRACES", &fixed).unwrap();
     assert!(!paths.is_empty(), "no traces to replay");
-    // Operators sign with SLH-DSA, a fifth of a second a signature:
-    // the traces replay side by side.
+    // Operators sign with SLH-DSA, a fifth of a second a signature: the
+    // traces replay side by side, one to a core, since a trace is large in
+    // memory and the nightly run replays a thousand.
+    let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let taken = AtomicUsize::new(0);
+    let next = || paths.get(taken.fetch_add(1, Ordering::Relaxed));
     std::thread::scope(|scope| {
-        for path in &paths {
-            let _replaying = scope.spawn(move || {
-                let trace = Trace::read(path).unwrap();
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                assert!(
-                    name.starts_with("n4f1"),
-                    "{name}: no instance of registry.qnt"
-                );
-                Replay::new(name).replay(&trace);
-            });
+        for _ in 0..cores {
+            let _replaying = scope.spawn(|| std::iter::from_fn(next).for_each(|path| replay(path)));
         }
     });
+}
+
+/// Replays the trace in the file `path`.
+fn replay(path: &Path) {
+    let trace = Trace::read(path).unwrap();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(
+        name.starts_with("n4f1"),
+        "{name}: no instance of registry.qnt"
+    );
+    Replay::new(name).replay(&trace);
 }

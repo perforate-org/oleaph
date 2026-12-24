@@ -20,6 +20,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 
 [dev-dependencies]
+oleaph-meta.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "time"] }
 
