@@ -5,7 +5,7 @@ use std::io::{self, Write as _};
 use std::time::SystemTime;
 
 use oleaph_join::resolve;
-use oleaph_keeper::{Brought, Copies, Keeper, Kept, Report};
+use oleaph_keeper::{Brought, Copies, Finding, Keeper, Kept, Report};
 use oleaph_objects::{Catalog, Copied, Copying, Keys, ObjectKey, PlaceName, Refused};
 use oleaph_raft::Deadline;
 use tokio::time::MissedTickBehavior;
@@ -135,8 +135,8 @@ const fn read_moment(at: oleaph_objects::Moment) -> Moment {
     Moment::at(Deadline::from_millis(at.millis()))
 }
 
-/// How the buckets of `reports` fared, a line for each place of each: an
-/// error when one is not copied.
+/// How the buckets of `reports` fared, a line for each place of each, and for
+/// each file found lost or damaged there: an error when one is not copied.
 fn told(reports: &[Report]) -> Result<String, String> {
     let fared = || {
         let places = reports
@@ -148,7 +148,11 @@ fn told(reports: &[Report]) -> Result<String, String> {
         Ok(copied) => format!("{bucket} at {place}: {}", Told(copied)),
         Err(trouble) => format!("{bucket} at {place}: not copied: {trouble}"),
     });
-    let shown = lines.collect::<Vec<_>>().join("\n");
+    let found = reports.iter().flat_map(|report| {
+        let found = report.found.iter();
+        found.map(|finding| format!("{} at {}", report.bucket, Told(finding)))
+    });
+    let shown = lines.chain(found).collect::<Vec<_>>().join("\n");
     if fared().any(|(_, (_, fared))| fared.is_err()) {
         Err(shown)
     } else if shown.is_empty() {
@@ -176,6 +180,18 @@ impl fmt::Display for Told<'_, Copied> {
             write!(f, ", without {lacking} whose bodies could not be read")?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for Told<'_, Finding> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Finding {
+            place,
+            file,
+            mended,
+            ..
+        } = self.0;
+        write!(f, "{place}: {file} was lost or damaged: {mended}")
     }
 }
 
@@ -279,16 +295,53 @@ mod tests {
         assert_eq!(objects_moment(at).millis(), millis);
     }
 
+    /// The place `here`, which is `dir`.
+    fn here(dir: &std::path::Path) -> Vec<Place> {
+        let vault = Arc::new(oleaph_vault::Directory::new(dir.to_owned()));
+        let ring = Arc::new("01".repeat(32).parse().unwrap());
+        vec![Place::new("here".parse().unwrap(), vault, ring)]
+    }
+
+    #[tokio::test]
+    async fn an_operator_is_told_what_a_place_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (now, photos): (_, BucketName) =
+            (SystemTime::UNIX_EPOCH + NOW, "photos".parse().unwrap());
+        let store = Memory::default();
+        let catalog = Catalog::new(store.clone());
+        catalog.create(&photos, now).await.unwrap();
+        put(&catalog, "short", b"short").await;
+        let places = ["here".parse().unwrap()].into();
+        Copying::of(&catalog).keep(&photos, &places).await.unwrap();
+        let mut keeper = Keeper::new(Catalog::new(store), "app".to_owned(), here(dir.path()));
+        let _first = keeper.round(now).await.unwrap();
+        let copies = dir.path().join("bucket");
+        let [copy] = [std::fs::read_dir(copies).unwrap().next().unwrap().unwrap()];
+        let bundles = copy.path().join("bundle");
+        let [bundle] = [std::fs::read_dir(bundles).unwrap().next().unwrap().unwrap()];
+        std::fs::write(bundle.path(), b"").unwrap();
+        let month = Duration::from_secs(30 * 24 * 60 * 60);
+        let told = told(&keeper.round(now + month).await.unwrap()).unwrap();
+        let (fared, found) = told.split_once('\n').unwrap();
+        assert_eq!(
+            fared,
+            format!(
+                "photos at here: 1 objects, 5 bytes, as of {}",
+                READ.replace("01-01T", "01-31T")
+            )
+        );
+        let file = bundle.path();
+        let file = file.strip_prefix(dir.path()).unwrap().display();
+        let start = format!("photos at here: {file} was lost or damaged: no other place has it");
+        assert!(found.starts_with(&start), "{found}");
+    }
+
     #[tokio::test]
     async fn an_operator_is_told_what_is_copied_and_what_is_not() {
         let dir = tempfile::tempdir().unwrap();
         let (now, photos): (_, BucketName) =
             (SystemTime::UNIX_EPOCH + NOW, "photos".parse().unwrap());
-        let here = || {
-            let vault = Arc::new(oleaph_vault::Directory::new(dir.path().to_owned()));
-            let ring = Arc::new("01".repeat(32).parse().unwrap());
-            vec![Place::new("here".parse().unwrap(), vault, ring)]
-        };
+        let here = || here(dir.path());
         let store = Memory::default();
         let catalog = Catalog::new(store.clone());
         catalog.create(&photos, now).await.unwrap();

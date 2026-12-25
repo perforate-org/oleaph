@@ -9,6 +9,7 @@ use futures_util::future::join_all;
 use oleaph_client::ChunkName;
 use oleaph_objects::{ObjectKey, PlaceName};
 
+use crate::audit::{Drawn, Finding, Mended, Sheet};
 use crate::bundle::listed;
 use crate::head::Head;
 use crate::name::{FileName, PageName, hex};
@@ -62,23 +63,55 @@ struct Line {
     looked: Instant,
     /// What the copy holds, if there is one.
     head: Option<Arc<Head>>,
+    /// The files that were read back, and are not as they were put.
+    bad: Vec<Sheet>,
+    found: Vec<Finding>,
 }
 
 impl Line {
-    /// The copy in `folder` of `place`, some of which was `known` before.
-    fn open(place: Place, folder: String, known: Option<&Arc<Head>>) -> Result<Self, Trouble> {
+    /// The copy in `folder` of `place`, of which what was `drawn` is read
+    /// back: what it holds is not known before it is [mended](Self::mend).
+    fn open(place: Place, folder: String, drawn: Option<&Drawn>) -> Result<Self, Trouble> {
         // Before the first of the places is asked: what is gone by then is
         // not seen.
         let looked = Instant::now();
         unmarked(&place, &folder)?;
         place.ring().leave_copies(place.vault())?;
-        let shelf = Shelf::list(place, folder)?;
-        let head = Head::find(&shelf, known, None)?;
+        let mut shelf = Shelf::list(place, folder)?;
+        let bad = drawn.map(|drawn| shelf.audit(drawn)).transpose()?;
         Ok(Self {
             shelf,
             looked,
-            head,
+            head: None,
+            bad: bad.unwrap_or_default(),
+            found: Vec::new(),
         })
+    }
+
+    /// Puts the bundles that were found damaged again, as one of `donors` has
+    /// them, and reads what the copy holds, some of which was `known` before.
+    fn mend(&mut self, donors: &[Shelf], known: Option<&Arc<Head>>) -> Result<(), Trouble> {
+        for sheet in std::mem::take(&mut self.bad) {
+            let whole = match sheet {
+                Sheet::Bundle(name) => donated(donors, &name).map(|bytes| (name, bytes)),
+                // Each place has pages of its own.
+                Sheet::Page(_) => None,
+            };
+            let mended = match whole {
+                Some((name, bytes)) => {
+                    self.put_bundle(name, &bytes)?;
+                    Mended::Again
+                }
+                None => Mended::Anew,
+            };
+            self.found.push(Finding {
+                place: self.at().clone(),
+                file: format!("{}/{sheet}", sheet.kind().within(&self.shelf.folder)),
+                mended,
+            });
+        }
+        self.head = Head::find(&self.shelf, known, None)?;
+        Ok(())
     }
 
     /// Which place it is at.
@@ -145,11 +178,8 @@ impl Line {
         let needed: BTreeSet<_> = state.placed.values().map(|at| at.bundle).collect();
         let lacked: Vec<_> = needed.difference(&self.shelf.bundles).copied().collect();
         for bundle in lacked {
-            let file = donors
-                .iter()
-                .filter(|donor| donor.bundles.contains(&bundle))
-                .find_map(|donor| donor.file(&bundle).ok().flatten())
-                .ok_or_else(|| Trouble::Gone(bundle.to_string()))?;
+            let file = donated(donors, &bundle);
+            let file = file.ok_or_else(|| Trouble::Gone(bundle.to_string()))?;
             self.put_bundle(bundle, &file)?;
         }
         self.put_page(state)
@@ -199,6 +229,12 @@ impl Line {
     }
 }
 
+/// The bundle `name`, as the first of `donors` that has it whole does.
+fn donated(donors: &[Shelf], name: &FileName) -> Option<Vec<u8>> {
+    let mut having = donors.iter().filter(|donor| donor.bundles.contains(name));
+    having.find_map(|donor| donor.file(name).ok().flatten())
+}
+
 /// Fails when someone marked the copy in `folder` of `place`, to remove files
 /// there.
 fn unmarked(place: &Place, folder: &str) -> Result<(), Trouble> {
@@ -223,6 +259,8 @@ pub(crate) struct Ended {
     pub held: Vec<(PlaceName, Arc<Head>)>,
     /// Those that failed.
     pub failed: Vec<(PlaceName, Trouble)>,
+    /// What the places lost or damaged.
+    pub found: Vec<Finding>,
 }
 
 /// The copies of a bucket under way, and those that failed.
@@ -230,22 +268,22 @@ pub(crate) struct Ended {
 pub(crate) struct Lines {
     going: Vec<Line>,
     failed: Vec<(PlaceName, Trouble)>,
+    found: Vec<Finding>,
 }
 
 impl Lines {
     /// The copies in `folder` of each of `places`, some of which were `known`
-    /// before.
+    /// before. What is given with a place is read back of the copy there.
     pub(crate) async fn open(
-        places: Vec<Place>,
+        places: Vec<(Place, Option<Drawn>)>,
         folder: &str,
         known: &BTreeMap<PlaceName, Arc<Head>>,
     ) -> io::Result<Self> {
-        let opening = places.into_iter().map(|place| {
-            let known = known.get(place.name()).cloned();
+        let opening = places.into_iter().map(|(place, drawn)| {
             let folder = folder.to_owned();
             aside(move || {
                 let name = place.name().clone();
-                Line::open(place, folder, known.as_ref()).map_err(|trouble| (name, trouble))
+                Line::open(place, folder, drawn.as_ref()).map_err(|trouble| (name, trouble))
             })
         });
         let mut lines = Self::default();
@@ -255,6 +293,10 @@ impl Lines {
                 Err(failed) => lines.failed.push(failed),
             }
         }
+        let (donors, known) = (Line::shelves(&lines.going), known.clone());
+        lines
+            .each(move |line| line.mend(&donors, known.get(line.at())))
+            .await?;
         Ok(lines)
     }
 
@@ -285,16 +327,25 @@ impl Lines {
 
     /// What the copies under way hold, and those that failed.
     pub(crate) fn end(self) -> Ended {
-        let Self { going, mut failed } = self;
+        let Self {
+            going,
+            mut failed,
+            mut found,
+        } = self;
         let mut held = Vec::new();
         for line in going {
             let place = line.at().clone();
+            found.extend(line.found);
             match line.head {
                 Some(last) => held.push((place, last)),
                 None => failed.push((place, Trouble::NoCopy)),
             }
         }
-        Ended { held, failed }
+        Ended {
+            held,
+            failed,
+            found,
+        }
     }
 
     /// Does `work` on each at once. Those it fails on are under way no more.
@@ -313,7 +364,10 @@ impl Lines {
         for worked in join_all(working).await {
             match worked? {
                 (line, Ok(())) => self.going.push(line),
-                (line, Err(trouble)) => self.fail(line.at().clone(), trouble),
+                (line, Err(trouble)) => {
+                    self.fail(line.at().clone(), trouble);
+                    self.found.extend(line.found);
+                }
             }
         }
         Ok(())

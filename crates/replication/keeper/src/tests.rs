@@ -17,7 +17,7 @@ use oleaph_vault::{Directory, Vault as _};
 use tempfile::TempDir;
 
 use crate::page::{Laid, Object};
-use crate::{Brought, Copies, Keeper, Kept, Place, Trouble};
+use crate::{Brought, Copies, Keeper, Kept, Mended, Place, Trouble};
 
 const MIB: usize = 1 << 20;
 
@@ -661,5 +661,85 @@ async fn an_object_is_that_of_its_entry_alone() {
         let mut other = object.clone();
         change(&mut other);
         assert!(!other.is_of(&entry), "{at}");
+    }
+}
+
+/// Seconds in which every frame of a short copy is read back.
+const PERIOD: u64 = 30 * 24 * 60 * 60;
+
+/// What a round at `now` finds that places lost or damaged: where, what kind
+/// of file, and what became of it.
+async fn found(keeper: &mut Keeper<Memory>, now: u64) -> Vec<(String, String, Mended)> {
+    let mut reports = keeper.round(at(now)).await.unwrap();
+    let report = reports.remove(0);
+    assert!(report.places.iter().all(|(_, copied)| copied.is_ok()));
+    let found = report.found.into_iter().map(|finding| {
+        let kind = finding.file.split('/').nth(2).unwrap().to_owned();
+        (finding.place.to_string(), kind, finding.mended)
+    });
+    found.collect()
+}
+
+/// Changes a byte of `file`.
+fn damage(file: &PathBuf) {
+    let mut bytes = fs::read(file).unwrap();
+    let middle = bytes.len() >> 1;
+    bytes[middle] ^= 1;
+    fs::write(file, bytes).unwrap();
+}
+
+#[tokio::test]
+async fn what_a_place_damaged_is_put_again() {
+    let world = World::copied_to(&["here", "there"]).await;
+    world.put("a", body(1, 3 * MIB), 1).await;
+    let mut keeper = world.keeper();
+    drop(copied(&mut keeper, 10).await);
+    let bundle = world.files("here", "bundle").remove(0);
+    let whole = fs::read(&bundle).unwrap();
+    damage(&bundle);
+    assert_eq!(found(&mut keeper, 10).await, [], "nothing is due");
+    let again = ("here".to_owned(), "bundle".to_owned(), Mended::Again);
+    assert_eq!(found(&mut keeper, 10 + PERIOD).await, [again]);
+    assert_eq!(fs::read(&bundle).unwrap(), whole);
+    assert_eq!(found(&mut keeper, 10 + 2 * PERIOD).await, []);
+}
+
+#[tokio::test]
+async fn what_all_places_damaged_is_copied_anew() {
+    let world = World::copied_to(&["here", "there"]).await;
+    world.put("a", body(1, MIB), 1).await;
+    let mut keeper = world.keeper();
+    drop(copied(&mut keeper, 10).await);
+    for place in ["here", "there"] {
+        damage(&world.files(place, "bundle")[0]);
+    }
+    let anew = |place: &str| (place.to_owned(), "bundle".to_owned(), Mended::Anew);
+    let mut found = found(&mut keeper, 10 + PERIOD).await;
+    found.sort_by(|(one, ..), (other, ..)| one.cmp(other));
+    assert_eq!(found, [anew("here"), anew("there")]);
+    assert_eq!(world.files("here", "bundle").len(), 2);
+    world.assert_same(&world.bring(None).await.0).await;
+}
+
+#[tokio::test]
+async fn a_page_follows_none_that_is_damaged_or_gone() {
+    let losses: [fn(&PathBuf); 2] = [damage, |page| fs::remove_file(page).unwrap()];
+    for (lose, now) in losses.into_iter().zip([20 + PERIOD, 30]) {
+        let world = World::copied_to(&["here"]).await;
+        let mut keeper = world.keeper();
+        // Long enough for the page after it to say what changed alone.
+        for name in 0..100 {
+            world.put(&format!("a{name}"), body(1, 10), 1).await;
+        }
+        let _first = round(&mut keeper, 10).await;
+        world.put("b", body(2, 10), 11).await;
+        let _second = round(&mut keeper, 20).await;
+        let first = world.files("here", "page").remove(0);
+        lose(&first);
+        world.put("c", body(3, 10), 21).await;
+        let found = found(&mut keeper, now).await;
+        let anew = ("here".to_owned(), "page".to_owned(), Mended::Anew);
+        assert_eq!(found, Vec::from_iter((now > 30).then_some(anew)));
+        world.assert_same(&world.bring(None).await.0).await;
     }
 }

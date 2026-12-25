@@ -29,6 +29,12 @@
 ///   found no mark there that is younger than `Limit`. It counts on the files
 ///   that were there as it looked, and on those it put since.
 ///
+/// A place may lose files, or damage them, which comes to the same once whoever
+/// looks finds out: what is there is told by reading it. What a keeper puts
+/// after it looked relies on nothing that was lost before: neither on a bundle,
+/// nor on any page of the chain that a change goes back to. It puts what was
+/// lost again, as another place has it.
+///
 /// The model has one clock. The code leaves room between `Round` and what a
 /// keeper allows itself, for clocks that differ.
 module keeping {
@@ -66,6 +72,8 @@ module keeping {
   type Says = {
     // The page it says what changed since: itself, when it says all.
     parent: int,
+    // The parent, and all that one goes back to.
+    chain: Set[int],
     // The moment it is as of.
     through: int,
     // How long the log was at that moment: to check it by.
@@ -77,7 +85,8 @@ module keeping {
   }
 
   /// What a keeper knows of a place: when it looked, and the files there.
-  type Look = { at: int, files: Set[int] }
+  /// Those that were lost by then it does not know: they are to check it by.
+  type Look = { at: int, files: Set[int], lost: Set[int] }
 
   type Keeper = {
     // The moment it began to read the catalog, and the log's length then.
@@ -97,6 +106,10 @@ module keeping {
   var there: str -> Set[int]
   /// The pages that were ever put at each place.
   var once: str -> Set[int]
+  /// The files that each place lost, and has not again.
+  var lost: str -> Set[int]
+  /// The pages that relied on what was lost before their keeper looked.
+  var careless: Set[int]
   var keepers: str -> Keeper
   /// When each pruner marked each place it is at work on.
   var marks: (str, str) -> int
@@ -128,6 +141,13 @@ module keeping {
           .union(Set(page.parent)).exclude(Set(file))
     }
 
+  /// All it takes to restore what `file` says: the pages it goes back to too.
+  def reach(file: int): Set[int] =
+    match files.get(file) {
+      | Bundle(_) => Set()
+      | Page(page) => needs(file).union(page.chain)
+    }
+
   def through(file: int): int =
     match files.get(file) {
       | Bundle(_) => 0
@@ -157,6 +177,8 @@ module keeping {
     files' = files,
     there' = there,
     once' = once,
+    lost' = lost,
+    careless' = careless,
     keepers' = keepers,
     marks' = marks,
   }
@@ -168,6 +190,8 @@ module keeping {
     files' = files,
     there' = there,
     once' = once,
+    lost' = lost,
+    careless' = careless,
     keepers' = keepers,
     marks' = marks,
   }
@@ -187,6 +211,23 @@ module keeping {
     files' = files,
     there' = there,
     once' = once,
+    lost' = lost,
+    careless' = careless,
+  }
+
+  /// `place` loses `file`.
+  action loses(place: str, file: int): bool = all {
+    there.get(place).contains(file),
+    lost.get(place).size() < 2,
+    there' = there.set(place, there.get(place).exclude(Set(file))),
+    lost' = lost.set(place, lost.get(place).union(Set(file))),
+    careless' = careless,
+    now' = now,
+    log' = log,
+    files' = files,
+    once' = once,
+    keepers' = keepers,
+    marks' = marks,
   }
 
   /// It begins to read the catalog, from the start.
@@ -208,12 +249,15 @@ module keeping {
   def unmarked(place: str): bool =
     marks.keys().forall(mark => mark._1 == place implies now >= marks.get(mark) + Limit)
 
+  def seenAt(place: str): Look =
+    { at: now, files: there.get(place), lost: lost.get(place) }
+
   /// It looks at `place`, and sees no mark that still counts.
   action looks(k: str, place: str): bool =
     val own = keepers.get(k)
     all {
       unmarked(place),
-      becomes(k, { ...own, looks: own.looks.put(place, { at: now, files: there.get(place) }) }),
+      becomes(k, { ...own, looks: own.looks.put(place, seenAt(place)) }),
       putsNothing,
     }
 
@@ -230,8 +274,11 @@ module keeping {
       may(k, place),
       files' = files.put(file, what),
       there' = there.set(place, there.get(place).union(Set(file))),
+      lost' = lost.set(place, lost.get(place).exclude(Set(file))),
       becomes(k, { ...own,
-        looks: own.looks.put(place, { ...look, files: look.files.union(Set(file)) }) }),
+        looks: own.looks.put(place, { ...look,
+          files: look.files.union(Set(file)),
+          lost: look.lost.exclude(Set(file)) }) }),
     }
 
   def fresh: int = files.keys().size() + 1
@@ -240,6 +287,7 @@ module keeping {
   action bundles(k: str, place: str, chunks: Set[int]): bool = all {
     puts(k, place, fresh, Bundle(chunks)),
     once' = once,
+    careless' = careless,
   }
 
   /// It puts a bundle that is at another place at `place` too, as it is.
@@ -248,14 +296,22 @@ module keeping {
     not(isPage(file)),
     puts(k, place, file, files.get(file)),
     once' = once,
+    careless' = careless,
   }
 
   /// It puts a page of what it read, once it read it all: the change since
-  /// `parent`, or, with none, everything.
+  /// `parent`, or, with none, everything. It relies on what it saw there.
   action turns(k: str, place: str, parent: int, lies: int -> int): bool =
     val own = keepers.get(k)
+    val chain =
+      if (parent == None) Set()
+      else match files.get(parent) {
+        | Bundle(_) => Set()
+        | Page(before) => before.chain.union(Set(parent))
+      }
     val page = {
       parent: if (parent == None) fresh else parent,
+      chain: chain,
       through: own.through,
       seen: own.seen,
       held: own.read,
@@ -264,10 +320,14 @@ module keeping {
     all {
       own.read.keys() == Keys,
       own.looks.keys().contains(place),
-      parent != None implies own.looks.get(place).files.contains(parent),
+      chain.subseteq(own.looks.get(place).files),
       lies.keys().forall(chunk => own.looks.get(place).files.contains(lies.get(chunk))),
       puts(k, place, fresh, Page(page)),
       once' = once.set(place, once.get(place).union(Set(fresh))),
+      careless' =
+        if (chain.union(lies.keys().map(chunk => lies.get(chunk)))
+              .intersect(own.looks.get(place).lost) == Set()) careless
+        else careless.union(Set(fresh)),
     }
 
   /// It copies a page of another place as it is, for `place` to have the
@@ -276,9 +336,10 @@ module keeping {
     there.get(from).contains(file),
     isPage(file),
     may(k, place),
-    needs(file).subseteq(keepers.get(k).looks.get(place).files),
+    reach(file).subseteq(keepers.get(k).looks.get(place).files),
     puts(k, place, file, files.get(file)),
     once' = once.set(place, once.get(place).union(Set(file))),
+    careless' = careless,
   }
 
   // ------------------------------------------------------------------
@@ -292,6 +353,8 @@ module keeping {
     log' = log,
     files' = files,
     once' = once,
+    lost' = lost,
+    careless' = careless,
     keepers' = keepers,
   }
 
@@ -329,6 +392,8 @@ module keeping {
     files' = Map(),
     there' = Places.mapBy(_ => Set()),
     once' = Places.mapBy(_ => Set()),
+    lost' = Places.mapBy(_ => Set()),
+    careless' = Set(),
     keepers' = Keepers.mapBy(_ => { through: 0, seen: 0, read: Map(), looks: Map() }),
     marks' = Map(),
   }
@@ -396,7 +461,10 @@ module keeping {
       all {
         there.get(place) != Set(),
         nondet file = there.get(place).oneOf()
-        removes(p, place, file),
+        any {
+          removes(p, place, file),
+          loses(place, file),
+        },
       },
     },
   }
@@ -409,7 +477,7 @@ module keeping {
       through: now,
       seen: log.length() - 1,
       read: last,
-      looks: keepers.get(k).looks.put(place, { at: now, files: there.get(place) }),
+      looks: keepers.get(k).looks.put(place, seenAt(place)),
     }),
     putsNothing,
   }
@@ -459,16 +527,25 @@ module keeping {
         removes(p, place, file),
       },
       unmarks(p, place),
+      all {
+        there.get(place) != Set(),
+        nondet file = there.get(place).oneOf()
+        loses(place, file),
+      },
     }
 
   // ------------------------------------------------------------------
   // What holds
   // ------------------------------------------------------------------
 
-  /// Every page at a place can be restored from what is there.
+  /// Every page at a place can be restored from what is there, but for what
+  /// the place lost.
   def whole: bool =
     Places.forall(place => there.get(place).forall(file =>
-      needs(file).subseteq(there.get(place))))
+      needs(file).subseteq(there.get(place).union(lost.get(place)))))
+
+  /// No page relied on what was lost before its keeper looked.
+  def careful: bool = careless == Set()
 
   /// The chunks a page names are in the bundles it says.
   def said: bool =
@@ -491,9 +568,10 @@ module keeping {
   /// Every moment to go back to is shown by the page that showed it first.
   def lasting: bool =
     Places.forall(place => once.get(place).forall(page =>
-      goesBack(page, once.get(place)) implies there.get(place).contains(page)))
+      goesBack(page, once.get(place))
+        implies there.get(place).union(lost.get(place)).contains(page)))
 
-  val safety: bool = and { whole, said, current, lasting }
+  val safety: bool = and { whole, careful, said, current, lasting }
 
   // ------------------------------------------------------------------
   // Witnesses: states that random runs reach
@@ -502,6 +580,9 @@ module keeping {
   /// No page was ever removed.
   val everyPageStays: bool =
     Places.forall(place => once.get(place).subseteq(there.get(place)))
+
+  /// Nothing is lost.
+  val everyFileStays: bool = Places.forall(place => lost.get(place) == Set())
 
   /// No page says only what changed.
   val everyPageSaysAll: bool =
@@ -603,6 +684,30 @@ module two {
     .then(carries("l", "here", "far", 1))
     .then(moves("l", "here", "far", 2))
     .expect(there.get("far") == Set(1, 2) and safety)
+
+  /// What a place lost comes from the other, and is relied on again.
+  run whatWasLostComesFromTheOtherPlaceTest = copied
+    .then(looks("k", "far"))
+    .then(carries("k", "here", "far", 1))
+    .then(loses("here", 1))
+    .then(looks("k", "here"))
+    .then(carries("k", "far", "here", 1))
+    .then(turns("k", "here", 2, Map(1 -> 1)))
+    .expect(there.get("here") == Set(1, 2, 3) and everyFileStays and safety)
+
+  run whatWasLostIsNotReliedOnTest = copied
+    .then(loses("here", 1))
+    .then(looks("k", "here"))
+    .then(turns("k", "here", None, Map(1 -> 1)))
+    .fail()
+
+  /// Page 3 changes page 2, which is lost: a change of 3 would show nothing.
+  run aChangeNeedsAllItGoesBackToTest = copied
+    .then(turns("k", "here", 2, Map(1 -> 1)))
+    .then(loses("here", 2))
+    .then(looks("k", "here"))
+    .then(turns("k", "here", 3, Map(1 -> 1)))
+    .fail()
 
   /// What a page of a moment to go back to names stays, though the object is
   /// gone from the bucket.

@@ -168,6 +168,35 @@ fn starts(number: u64) -> u64 {
         .saturating_add(wide(HEADER))
 }
 
+/// How many frames the file `name` has: one at least.
+pub(crate) fn frames(name: &FileName) -> u64 {
+    let blocks = name.len().saturating_sub(wide(HEADER));
+    blocks.div_ceil(wide(BLOCK)).max(1)
+}
+
+/// The frame `number` of the file `name` in `folder`, read with `part` and
+/// opened with `ring`: `None` when the file is not there.
+pub(crate) fn frame(
+    ring: &Keyring,
+    (folder, name): (&str, &FileName),
+    part: &Part<'_>,
+    number: u64,
+) -> io::Result<Option<Vec<u8>>> {
+    let start = starts(number);
+    let len = name.len().saturating_sub(start).min(wide(BLOCK));
+    let Some(bytes) = part(start, len)? else {
+        return Ok(None);
+    };
+    let sealed = car::block(&bytes).ok_or_else(|| damaged("a block is cut short"))?;
+    let end = if number.saturating_add(1) == frames(name) {
+        "/last"
+    } else {
+        ""
+    };
+    let place = format!("{folder}/{}/{number}{end}", name.id());
+    ring.open(&place, sealed).map(Some).map_err(damaged)
+}
+
 impl<'a> Reading<'a> {
     /// The file `name` in `folder`, read with `part` and opened with `ring`:
     /// `None` when it is not there.
@@ -176,17 +205,10 @@ impl<'a> Reading<'a> {
         (folder, name): (&str, &FileName),
         part: &'a Part<'a>,
     ) -> io::Result<Option<Self>> {
-        let blocks = name.len().saturating_sub(wide(HEADER));
-        let number = blocks.div_ceil(wide(BLOCK)).saturating_sub(1);
-        let last = starts(number);
-        let Some(bytes) = part(last, name.len().saturating_sub(last))? else {
+        let number = frames(name).saturating_sub(1);
+        let Some(frame) = frame(ring, (folder, name), part, number)? else {
             return Ok(None);
         };
-        let place = format!("{folder}/{}", name.id());
-        let sealed = car::block(&bytes).ok_or_else(|| damaged("the last block is cut short"))?;
-        let frame = ring
-            .open(&format!("{place}/{number}/last"), sealed)
-            .map_err(damaged)?;
         let trailer = frame
             .last_chunk::<TRAILER>()
             .ok_or_else(|| damaged("no trailer"))?;
@@ -196,7 +218,7 @@ impl<'a> Reading<'a> {
         Ok(Some(Self {
             ring,
             part,
-            place,
+            place: format!("{folder}/{}", name.id()),
             last: (number, frame),
             index: start..end,
         }))

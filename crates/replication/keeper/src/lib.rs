@@ -25,6 +25,7 @@
 //! a network that addresses contents takes as it is. Its name has the hash of
 //! its bytes, by which whoever has no key tells whether it is whole.
 
+mod audit;
 mod bundle;
 mod copies;
 mod gathering;
@@ -38,6 +39,7 @@ mod sealed;
 mod state;
 mod trouble;
 
+pub use audit::{Finding, Mended};
 pub use copies::{Brought, Copies, Kept};
 pub use head::Holds;
 pub use keeper::{Keeper, Report};

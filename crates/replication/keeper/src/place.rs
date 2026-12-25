@@ -9,9 +9,10 @@ use oleaph_objects::PlaceName;
 use oleaph_seal::Keyring;
 use oleaph_vault::{Ranged, Vault};
 
+use crate::audit::{Drawn, Sheet};
 use crate::name::{FileName, PageName};
 use crate::page::Page;
-use crate::sealed::{Reading, damaged};
+use crate::sealed::{Reading, damaged, frame};
 
 /// How many bytes are read back at once of a file that was put.
 const CHECKED: u64 = 1 << 20;
@@ -160,6 +161,39 @@ impl Shelf {
         let folder = Kind::Bundle.within(&self.folder);
         let bytes = self.place.vault.get(&folder, &name.to_string())?;
         Ok(bytes.filter(|bytes| name.names(bytes)))
+    }
+
+    /// The files that a reading back, `drawn` from them, finds other than
+    /// they were put, or gone. They count as there no more.
+    pub(crate) fn audit(&mut self, drawn: &Drawn) -> io::Result<Vec<Sheet>> {
+        let mut bad = BTreeSet::new();
+        for (sheet, number) in drawn.of(&self.sheets())? {
+            if !bad.contains(&sheet) && !self.is_sound(&sheet, number)? {
+                let _new = bad.insert(sheet);
+            }
+        }
+        self.bundles
+            .retain(|name| !bad.contains(&Sheet::Bundle(*name)));
+        self.pages.retain(|name| !bad.contains(&Sheet::Page(*name)));
+        Ok(bad.into_iter().collect())
+    }
+
+    /// Its bundles and pages.
+    fn sheets(&self) -> impl Iterator<Item = Sheet> + Clone {
+        let bundles = self.bundles.iter().copied().map(Sheet::Bundle);
+        bundles.chain(self.pages.iter().copied().map(Sheet::Page))
+    }
+
+    /// Whether the frame `number` of `sheet` is there as it was put.
+    fn is_sound(&self, sheet: &Sheet, number: u64) -> io::Result<bool> {
+        let folder = sheet.kind().within(&self.folder);
+        let text = sheet.to_string();
+        let part = |start, len| self.place.vault.part(&folder, &text, (start, len));
+        match frame(&self.place.ring, (&folder, &sheet.file()), &part, number) {
+            Ok(found) => Ok(found.is_some()),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }
 

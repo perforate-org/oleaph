@@ -9,6 +9,7 @@ use oleaph_objects::{
     Bucket, BucketName, Catalog, Copied, Copying, Moment, PlaceName, Refused, Store,
 };
 
+use crate::audit::{Drawn, Finding};
 use crate::gathering::Gathering;
 use crate::head::Head;
 use crate::line::{Ended, Lines};
@@ -24,6 +25,9 @@ pub struct Report {
     pub bucket: BucketName,
     /// What the copy at each place holds, or why there is none of now.
     pub places: Vec<(PlaceName, Result<Copied, Trouble>)>,
+    /// The files that places lost or damaged, as reading some back found out.
+    /// Such a place has a copy of now nevertheless, unless it says otherwise.
+    pub found: Vec<Finding>,
 }
 
 /// Copies the buckets of a namespace to the places its catalog names for each
@@ -32,6 +36,9 @@ pub struct Report {
 /// Any number may run, for the same buckets too: no file of one has the name
 /// of another's. One remembers what it read of the copies, so one that runs
 /// on reads little.
+///
+/// Each round reads back a little of what lies at the places, and puts what
+/// was lost there again ([`Finding`]).
 #[derive(Debug)]
 pub struct Keeper<S> {
     catalog: Catalog<S>,
@@ -67,8 +74,7 @@ impl<S: Store> Keeper<S> {
         for (bucket, record) in self.catalog.buckets().await? {
             let places = Copying::of(&self.catalog).places(&bucket).await?;
             if !places.is_empty() {
-                let places = self.copy((&bucket, &record), &places, now).await;
-                reports.push(Report { bucket, places });
+                reports.push(self.copy((&bucket, &record), &places, now).await);
             }
         }
         Ok(reports)
@@ -80,13 +86,17 @@ impl<S: Store> Keeper<S> {
         (bucket, record): (&BucketName, &Bucket),
         places: &BTreeSet<PlaceName>,
         now: SystemTime,
-    ) -> Vec<(PlaceName, Result<Copied, Trouble>)> {
+    ) -> Report {
         let of = Identity {
             namespace: self.namespace.clone(),
             bucket: bucket.clone(),
             created: record.created(),
         };
-        let Ended { held, failed } = match self.kept(&of, places, now).await {
+        let Ended {
+            held,
+            failed,
+            found,
+        } = match self.kept(&of, places, now).await {
             Ok(ended) => ended,
             Err(why) => {
                 let why = why.to_string();
@@ -94,7 +104,11 @@ impl<S: Store> Keeper<S> {
                     let trouble = io::Error::other(why.clone());
                     (place.clone(), Err(trouble.into()))
                 };
-                return places.iter().map(failed).collect();
+                return Report {
+                    bucket: bucket.clone(),
+                    places: places.iter().map(failed).collect(),
+                    found: Vec::new(),
+                };
             }
         };
         let failed = failed.into_iter();
@@ -105,7 +119,11 @@ impl<S: Store> Keeper<S> {
             let copied = self.note((bucket, &place), &head, now).await;
             done.push((place, copied));
         }
-        done
+        Report {
+            bucket: bucket.clone(),
+            places: done,
+            found,
+        }
     }
 
     /// Has the copies of the bucket `of` at `places` hold what it holds.
@@ -116,11 +134,16 @@ impl<S: Store> Keeper<S> {
         now: SystemTime,
     ) -> Result<Ended, Trouble> {
         let folder = of.folder()?;
+        let copying = Copying::of(&self.catalog);
+        let as_of = Moment::of(now);
+        let mut ours = Vec::new();
+        for place in places.iter().filter_map(|place| self.places.get(place)) {
+            let last = copying.copied(&of.bucket, place.name()).await?;
+            let drawn = last.map(|last| Drawn::between(last.through, as_of));
+            ours.push((place.clone(), drawn));
+        }
         let known = self.known.entry(folder.clone()).or_default();
-        let ours = self.places.values();
-        let ours = ours.filter(|place| places.contains(place.name()));
-        let ours: Vec<Place> = ours.cloned().collect();
-        let ring = ours.first().map(|place| Arc::clone(place.ring()));
+        let ring = ours.first().map(|(place, _)| Arc::clone(place.ring()));
         let mut lines = Lines::open(ours, &folder, known).await?;
         for place in places {
             if !self.places.contains_key(place) {
@@ -130,9 +153,7 @@ impl<S: Store> Keeper<S> {
         let Some(ring) = ring else {
             return Ok(lines.end());
         };
-        let copying = Copying::of(&self.catalog);
-        let as_of = (of.clone(), Moment::of(now));
-        let gathering = Gathering::new(&copying, as_of, (lines, folder), ring);
+        let gathering = Gathering::new(&copying, (of.clone(), as_of), (lines, folder), ring);
         let ended = gathering.gather().await?.end();
         known.extend(ended.held.iter().cloned());
         Ok(ended)
