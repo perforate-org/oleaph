@@ -131,13 +131,17 @@ impl Older {
         while let Some((oldest, _)) = self.ends()
             && first.is_none_or(|first| oldest < first)
         {
-            let _forgotten = self.0.remove(&label(oldest));
+            let Some(_forgotten) = self.0.remove(&label(oldest)) else {
+                break;
+            };
         }
         let last = rows.last().map(|(version, _)| *version);
         while let Some((_, newest)) = self.ends()
             && last.max(Some(newest)) != last
         {
-            let _later = self.0.remove(&label(newest));
+            let Some(_later) = self.0.remove(&label(newest)) else {
+                break;
+            };
         }
         let held = self.ends().map(|(_, newest)| newest);
         let known = rows.partition_point(|(version, _)| Some(*version) <= held);
