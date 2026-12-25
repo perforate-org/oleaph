@@ -12,7 +12,7 @@ use super::slot::Slot;
 const MOST: usize = 64 << 20;
 
 /// About what a slot takes besides its address and its page.
-const SLOT: usize = 512;
+pub(super) const SLOT: usize = 512;
 
 /// The slots, each by the address of its page.
 #[derive(Debug)]

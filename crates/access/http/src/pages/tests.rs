@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::shelf::Shelf;
+use super::shelf::{SLOT, Shelf};
 use super::{Address, Pages};
 use crate::answer::Answer;
 use crate::asked::Visit;
@@ -616,4 +616,18 @@ async fn the_pages_not_used_for_longest_make_room() {
     assert_eq!(get(&pages, &shop, &of("a")).await.1, HIT);
     assert_eq!(get(&pages, &shop, &of("b")).await.1, HIT);
     assert_eq!(get(&pages, &shop, &of("c")).await.1, OWN);
+}
+
+#[test]
+fn a_page_stays_that_fills_all_the_room() {
+    let address = Address::of((GAMES, &visit()), &Method::GET, &headers(&[]));
+    let address = Arc::new(address.unwrap());
+    let page = 100;
+    let all = SLOT + address.size() + page;
+    for (most, stays) in [(all, true), (all - 1, false)] {
+        let shelf = Shelf::new(most);
+        let slot = shelf.place(&address);
+        shelf.weigh(&address, &slot, Some(page));
+        assert_eq!(Arc::ptr_eq(&shelf.place(&address), &slot), stays);
+    }
 }
