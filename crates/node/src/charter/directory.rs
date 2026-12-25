@@ -45,17 +45,19 @@ pub enum Asking {
 
 impl Asking {
     /// What `verb` and the console's `words` after it ask: `tenants <id>`,
-    /// or `tenant <id>` and `share <shard id>`, `open <name>` or `erase
-    /// <number>`.
+    /// or `tenant <id>` and `share <shard id>`, `open <name>`, `erase
+    /// <number>` or `move <number> <shard id>`.
     #[must_use]
     pub fn read(verb: &str, words: &[&str]) -> Option<Self> {
         let shard = |id: &str| Some(ShardId::new(id.parse().ok()?));
+        let tenant = |number: &str| Some(Tenant::new(number.parse().ok()?));
         let (directory, ask) = match (verb, words) {
             ("tenants", [id]) => return shard(id).map(Self::Show),
             ("tenant", [id, "share", taker]) => (id, Ask::Share(shard(taker)?)),
             ("tenant", [id, "open", name]) => (id, Ask::Open(name.parse().ok()?)),
-            ("tenant", [id, "erase", number]) => {
-                (id, Ask::Erase(Tenant::new(number.parse().ok()?)))
+            ("tenant", [id, "erase", number]) => (id, Ask::Erase(tenant(number)?)),
+            ("tenant", [id, "move", number, taker]) => {
+                (id, Ask::Move(tenant(number)?, shard(taker)?))
             }
             _ => return None,
         };
@@ -117,6 +119,7 @@ async fn show(committees: &Committees, directory: ShardId) -> Result<String, Una
 fn line((tenant, listed): &(Tenant, Listed)) -> String {
     let stage = match listed.phase() {
         Phase::Erasing(_) => "erasing",
+        Phase::Moving(to) => &format!("moving to {}", to.to()),
         Phase::Open | _ => "open",
     };
     let (name, shard, owner) = (listed.name(), listed.shard(), listed.owner());
@@ -143,11 +146,17 @@ mod tests {
                 asks(Ask::Open("shop".parse().unwrap())),
             ),
             ("tenant 90 erase 1", asks(Ask::Erase(Tenant::new(1)))),
+            (
+                "tenant 90 move 1 92",
+                asks(Ask::Move(Tenant::new(1), ShardId::new(92))),
+            ),
+            ("tenant 90 move 1", None),
+            ("tenant 90 move shop 92", None),
             ("tenants", None),
             ("tenants s90", None),
             ("tenant 90 share s91", None),
             ("tenant 90 erase shop", None),
-            ("tenant 90 bury 1", None),
+            ("tenant 90 learn 1", None),
             ("tenant 90 shop", None),
         ] {
             let words: Vec<_> = line.split(' ').collect();

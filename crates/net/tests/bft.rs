@@ -629,8 +629,8 @@ async fn splits() {
     put(&client, &nodes, 1, "z").await;
     everywhere(&nodes, "z").await;
     let first = &nodes[&1].replica;
-    until(first, async || first.listed(&[Span::FULL]).is_some()).await;
-    let listed = first.listed(&[Span::FULL]).unwrap();
+    until(first, async || first.listed(&[Span::FULL.into()]).is_some()).await;
+    let listed = first.listed(&[Span::FULL.into()]).unwrap();
     let version = nodes[&1].replica.list(&listed).await.unwrap();
     assert_eq!(version, 1, "one key");
     for (id, node) in &mut nodes {
