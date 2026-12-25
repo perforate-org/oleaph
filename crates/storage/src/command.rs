@@ -574,6 +574,12 @@ mod tests {
             ),
             "a script that does nothing"
         );
+        let watch = Watch::new(Version::new(1), [b"gems".to_vec()]);
+        let watches = Command::Script(Script::new().watching(watch))
+            .encode()
+            .unwrap();
+        let decoded = Encoded::decode(watches.payload().to_vec()).unwrap();
+        assert_eq!(decoded, watches, "a script that only watches");
     }
 
     #[test]

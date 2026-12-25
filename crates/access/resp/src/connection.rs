@@ -770,7 +770,10 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Some(Queue::Sound(plans)) => plans,
             Some(Queue::Spoiled) | None => return Refusal::ExecAbort.into(),
         };
-        if plans.is_empty() {
+        // With nothing queued, what was watched may still have changed: a
+        // client that read ahead of `MULTI` learns here whether it read
+        // everything as of one moment.
+        if plans.is_empty() && watched.is_none() {
             return Reply::Array(Vec::new());
         }
         let script = plans
