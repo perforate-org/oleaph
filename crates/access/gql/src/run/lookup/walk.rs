@@ -85,7 +85,7 @@ pub(super) fn by_edge(hop: &Hop, row: &Row, edge: Edge) -> impl Iterator<Item = 
     };
     let rows = ends.map(|start| {
         let start = start?;
-        let row = row.with(hop.from, Element::Node(start).into_value());
+        let row = row.with([(hop.from, Element::Node(start).into_value())]);
         landed(hop, &row, (edge, edge.across(start)))
     });
     rows.into_iter().flatten()
@@ -191,7 +191,8 @@ fn landed(hop: &Hop, row: &Row, (edge, end): (Edge, GlobalVertexId)) -> Option<R
     is_there.then(|| {
         let to = hop.to.filled().map(|slot| (slot, node()));
         let taken = hop.edge.and_then(Landing::filled);
-        row.with_each([to, taken.map(|slot| (slot, edge()))])
+        let values = [to, taken.map(|slot| (slot, edge()))];
+        row.with(values.into_iter().flatten())
     })
 }
 
@@ -215,14 +216,13 @@ fn walked(hop: &Hop, many: &Walks, row: &Row, walk: &Walk) -> Option<Row> {
     let far = nodes.into_iter().skip(1).collect();
     let to = hop.to.filled().map(|slot| (slot, node()));
     let taken = hop.edge.and_then(Landing::filled);
-    Some(
-        row.with_each([
-            to,
-            taken.map(|slot| (slot, edges())),
-            many.near.map(|slot| (slot, Value::List(near))),
-            many.far.map(|slot| (slot, Value::List(far))),
-            many.walk
-                .map(|slot| (slot, Element::Walk(Arc::new(walk.clone())).into_value())),
-        ]),
-    )
+    let values = [
+        to,
+        taken.map(|slot| (slot, edges())),
+        many.near.map(|slot| (slot, Value::List(near))),
+        many.far.map(|slot| (slot, Value::List(far))),
+        many.walk
+            .map(|slot| (slot, Element::Walk(Arc::new(walk.clone())).into_value())),
+    ];
+    Some(row.with(values.into_iter().flatten()))
 }

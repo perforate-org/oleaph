@@ -202,7 +202,7 @@ impl<'f> Sight<'f> {
     /// The second of `parts` where `slot` is the first.
     fn within(&self, slot: Slot, parts: &[Expr; 2], row: &Row) -> Result<Value, Fault> {
         let [value, body] = parts;
-        self.eval(body, &row.with(slot, self.eval(value, row)?))
+        self.eval(body, &row.with([(slot, self.eval(value, row)?)]))
     }
 
     /// What `join`, an `AND` or an `OR`, makes of `parts`. The second is

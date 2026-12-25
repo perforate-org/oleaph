@@ -380,8 +380,9 @@ impl<'run, G: Graph> Run<'run, G> {
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
-            found
-                .extend(vertices.map(|vertex| row.with(slot, Element::Node(*vertex).into_value())));
+            found.extend(
+                vertices.map(|vertex| row.with([(slot, Element::Node(*vertex).into_value())])),
+            );
             found = within_bounds(found)?;
         }
         Ok(found)
@@ -404,7 +405,9 @@ impl<'run, G: Graph> Run<'run, G> {
             .await?;
         let rows = rows.into_iter().zip(found);
         Ok(rows
-            .filter_map(|(row, vertex)| Some(row.with(slot, Element::Node(vertex?).into_value())))
+            .filter_map(|(row, vertex)| {
+                Some(row.with([(slot, Element::Node(vertex?).into_value())]))
+            })
             .collect())
     }
 
@@ -520,7 +523,7 @@ fn unnest<E>(
             None => return Err(Fault::NotAList.into()),
         };
         for (at, value) in (0_i64..).zip(entries) {
-            let mut unnested = row.with(entry, value.clone());
+            let mut unnested = row.with([(entry, value.clone())]);
             if let Some((slot, first)) = number {
                 unnested.put(slot, Value::Int64(at.saturating_add(first)));
             }

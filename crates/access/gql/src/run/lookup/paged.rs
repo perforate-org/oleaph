@@ -156,7 +156,7 @@ fn turn(
         }
     }
     Some(Turn {
-        row: row.with(paging.rest, Value::Null),
+        row: row.with([(paging.rest, Value::Null)]),
         vertex,
         stretch,
         most: most.clamp(1, MOST),

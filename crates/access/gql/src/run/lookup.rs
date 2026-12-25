@@ -162,7 +162,7 @@ pub(super) async fn lookup<G: Graph>(
     let mut found = Vec::new();
     for (row, some) in rows.iter().zip(told.each()) {
         let some = some.unwrap_or(&all).iter();
-        found.extend(some.map(|vertex| row.with(slot, Element::Node(*vertex).into_value())));
+        found.extend(some.map(|vertex| row.with([(slot, Element::Node(*vertex).into_value())])));
         found = within_bounds(found)?;
     }
     Ok(found)

@@ -13,7 +13,7 @@ use crate::row::Row;
 pub(super) fn mark(mark: Slot, rows: &[Row]) -> Vec<Row> {
     let marked = (0_u64..).zip(rows);
     marked
-        .map(|(at, row)| row.with(mark, Value::Uint64(at)))
+        .map(|(at, row)| row.with([(mark, Value::Uint64(at))]))
         .collect()
 }
 

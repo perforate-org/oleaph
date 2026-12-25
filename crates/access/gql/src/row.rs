@@ -47,19 +47,16 @@ impl Row {
         }
     }
 
-    /// The row and `value` in `slot`.
-    pub(crate) fn with(&self, slot: Slot, value: Value) -> Self {
-        self.with_each([Some((slot, value))])
-    }
-
     /// The row and each of `values` in its place.
-    pub(crate) fn with_each<const N: usize>(&self, values: [Option<(Slot, Value)>; N]) -> Self {
-        let slots = values.iter().flatten().map(|(slot, _)| slot.next().get());
-        let length = slots.fold(self.0.len(), usize::max);
-        // Rows are made by the thousand, so each asks for its memory once.
+    pub(crate) fn with(&self, values: impl IntoIterator<Item = (Slot, Value)>) -> Self {
+        let values = values.into_iter();
+        // Rows are made by the thousand, so each asks for its memory once,
+        // as if all of these came after what it has.
+        let (_, more) = values.size_hint();
+        let length = self.0.len().saturating_add(more.unwrap_or_default());
         let mut row = Self(Vec::with_capacity(length));
         row.0.extend_from_slice(&self.0);
-        for (slot, value) in values.into_iter().flatten() {
+        for (slot, value) in values {
             row.put(slot, value);
         }
         row
