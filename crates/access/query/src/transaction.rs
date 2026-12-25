@@ -87,7 +87,18 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let parameters = parsed.timed(parameters, || self.now);
         let asked = [(parsed, &*parameters)];
         let namespace = self.basis.namespace();
-        let (edits, mut catalog) = Box::pin(self.queries.edits(namespace, &asked)).await?;
+        let edits = Box::pin(self.queries.edits(namespace, &asked)).await;
+        let (edits, mut catalog) = match edits {
+            Err(unanswered @ Unanswered::Unfit(Unfit::System(_))) => {
+                let queries = &self.queries;
+                let answer = queries.or_system(namespace, Err(unanswered), &parameters);
+                let answer = answer.await?;
+                // It read nothing that others may change.
+                self.so_far = Some(so_far);
+                return Ok(answer);
+            }
+            edits => edits?,
+        };
         let graph = self.queries.numbering(&self.basis);
         let mut draft = match so_far.0 {
             // The entries that it keeps and the tables it is held against are

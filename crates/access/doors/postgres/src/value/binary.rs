@@ -5,7 +5,7 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Value, store};
 
 use super::{from_json, numeric, to_json};
-use crate::kind::{Kind, Scalar};
+use crate::kind::{Kind, Scalar, declared};
 
 /// The days from 1970 to 2000, where `PostgreSQL` counts from.
 const EPOCH: i32 = 10_957;
@@ -64,12 +64,13 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
         clippy::wildcard_enum_match_arm,
         reason = "a value is one of its type, or of none that this writes"
     )]
-    match store(value.clone(), &scalar.declared()).ok()? {
+    match store(value.clone(), &declared(scalar)).ok()? {
         Value::Bool(is) => put(&[u8::from(is)]),
         Value::Bytes(bytes) => put(&bytes),
         Value::Int16(number) => put(&number.to_be_bytes()),
         Value::Int32(number) => put(&number.to_be_bytes()),
         Value::Int64(number) => put(&number.to_be_bytes()),
+        Value::Uint32(number) => put(&number.to_be_bytes()),
         Value::Float32(number) => put(&number.to_be_bytes()),
         Value::Float64(number) => put(&number.to_be_bytes()),
         Value::Decimal(number) => numeric::write(&number.to_string(), out)?,
@@ -102,35 +103,38 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
 pub(super) fn read(kind: Kind, bytes: &[u8]) -> Option<Value> {
     match kind {
         Kind::One(scalar) => value(scalar, bytes),
-        Kind::Many(_) => {
-            let (dimensions, rest) = long(bytes)?;
-            // Whether there is a NULL among them is seen below.
-            let (_flags, rest) = long(rest)?;
-            let (oid, rest) = long(rest)?;
-            let Kind::One(scalar) = Kind::of_oid(u32::from_be_bytes(oid.to_be_bytes()))? else {
-                return None;
-            };
-            if dimensions == 0 {
-                return rest.is_empty().then(|| Value::List(Vec::new()));
-            }
-            let (count, rest) = long(rest)?;
-            let (_first, mut rest) = long(rest)?;
-            let mut entries = Vec::new();
-            for _ in 0..count {
-                let (length, after) = long(rest)?;
-                if length == -1 {
-                    entries.push(Value::Null);
-                    rest = after;
-                    continue;
-                }
-                let length = usize::try_from(length).ok()?;
-                let entry;
-                (entry, rest) = after.split_at_checked(length)?;
-                entries.push(value(scalar, entry)?);
-            }
-            (dimensions == 1 && rest.is_empty()).then_some(Value::List(entries))
-        }
+        Kind::Many(_) => array(bytes),
     }
+}
+
+/// The array that `bytes` are, which say what its entries are.
+fn array(bytes: &[u8]) -> Option<Value> {
+    let (dimensions, rest) = long(bytes)?;
+    // Whether there is a NULL among them is seen below.
+    let (_flags, rest) = long(rest)?;
+    let (oid, rest) = long(rest)?;
+    let Kind::One(scalar) = Kind::of_oid(u32::from_be_bytes(oid.to_be_bytes()))? else {
+        return None;
+    };
+    if dimensions == 0 {
+        return rest.is_empty().then(|| Value::List(Vec::new()));
+    }
+    let (count, rest) = long(rest)?;
+    let (_first, mut rest) = long(rest)?;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let (length, after) = long(rest)?;
+        if length == -1 {
+            entries.push(Value::Null);
+            rest = after;
+            continue;
+        }
+        let length = usize::try_from(length).ok()?;
+        let entry;
+        (entry, rest) = after.split_at_checked(length)?;
+        entries.push(value(scalar, entry)?);
+    }
+    (dimensions == 1 && rest.is_empty()).then_some(Value::List(entries))
 }
 
 fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
@@ -146,8 +150,15 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
         Scalar::Int8 => Value::Int64(i64::from_be_bytes(bytes.try_into().ok()?)),
         Scalar::Float4 => Value::Float32(f32::from_be_bytes(bytes.try_into().ok()?)),
         Scalar::Float8 => Value::Float64(f64::from_be_bytes(bytes.try_into().ok()?)),
-        Scalar::Numeric => store(Value::Text(numeric::read(bytes)?), &scalar.declared()).ok()?,
-        Scalar::Text | Scalar::Varchar => Value::Text(text()?),
+        Scalar::Numeric => store(Value::Text(numeric::read(bytes)?), &declared(scalar)).ok()?,
+        Scalar::Object | Scalar::Class | Scalar::Function | Scalar::Namespace | Scalar::Type => {
+            Value::Uint32(u32::from_be_bytes(bytes.try_into().ok()?))
+        }
+        Scalar::Text | Scalar::Varchar | Scalar::Char | Scalar::Letter | Scalar::Name => {
+            Value::Text(text()?)
+        }
+        // They lie as arrays do.
+        Scalar::Int2Vector | Scalar::ObjectVector => array(bytes)?,
         Scalar::Uuid => Value::Uuid(Uuid::from_bytes(bytes.try_into().ok()?)),
         Scalar::Json => from_json(&text()?)?,
         Scalar::Jsonb => match bytes.split_first()? {

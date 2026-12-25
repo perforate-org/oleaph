@@ -8,7 +8,7 @@ mod text;
 use oleaph_gql::{Value, json, store};
 
 use crate::frame::Format;
-use crate::kind::{Kind, Scalar};
+use crate::kind::{Kind, Scalar, declared};
 use crate::refusal::{Refusal, State};
 
 /// Whether a value of a row was written.
@@ -47,7 +47,7 @@ pub(crate) fn read(
             json::read(&json::written(&value))
         }
         Some(Kind::One(wanted)) if kind != Kind::One(wanted) => {
-            store(value.clone(), &wanted.declared()).unwrap_or(value)
+            store(value.clone(), &declared(wanted)).unwrap_or(value)
         }
         _ => value,
     })

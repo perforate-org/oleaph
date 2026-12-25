@@ -23,6 +23,7 @@ oleaph-graph.workspace = true
 oleaph-meta.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-system.workspace = true
 thiserror.workspace = true
 
 [features]

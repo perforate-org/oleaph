@@ -1,26 +1,38 @@
-use std::collections::BTreeSet;
+use std::slice;
 
 use leaph_gql::ast::Keyword;
 
-use super::{Kind, Scalar, Type, Value, ValueType};
+use super::{Kind, Scalar, Type, Value, ValueType, declared};
 
 #[test]
-fn each_type_has_numbers_of_its_own() {
-    let numbers = Scalar::NUMBERS
-        .map(|(_, one, many, _)| [one, many])
-        .concat();
-    assert_eq!(numbers.iter().collect::<BTreeSet<_>>().len(), numbers.len());
-    for (scalar, one, many, size) in Scalar::NUMBERS {
+fn each_type_goes_by_its_number() {
+    for scalar in Scalar::all() {
+        let (one, many) = scalar.numbers();
         assert_eq!(Kind::of_oid(one), Some(Kind::One(scalar)));
         assert_eq!(Kind::of_oid(many), Some(Kind::Many(scalar)));
         assert_eq!(Kind::One(scalar).oid(), one);
         assert_eq!(Kind::Many(scalar).oid(), many);
-        assert_eq!(Kind::One(scalar).size(), size);
+        assert_eq!(Kind::One(scalar).size(), scalar.size());
         assert_eq!(Kind::Many(scalar).size(), -1);
         // What is stored as it is told of as it.
-        let is_text = scalar == Scalar::Varchar;
-        let told = if is_text { Scalar::Text } else { scalar };
-        assert_eq!(Scalar::of_type(&scalar.declared()), told);
+        let told = match scalar {
+            Scalar::Varchar | Scalar::Char | Scalar::Letter | Scalar::Name => {
+                Kind::One(Scalar::Text)
+            }
+            Scalar::Class | Scalar::Function | Scalar::Namespace | Scalar::Type => {
+                Kind::One(Scalar::Object)
+            }
+            Scalar::Int2Vector => Kind::Many(Scalar::Int2),
+            Scalar::ObjectVector => Kind::Many(Scalar::Object),
+            itself => Kind::One(itself),
+        };
+        let stored = match declared(scalar) {
+            ValueType::List { element_type, .. } => {
+                Type::TypedList(Box::new(Type::Scalar(*element_type)))
+            }
+            other => Type::Scalar(other),
+        };
+        assert_eq!(Kind::of_type(&stored), Some(told));
     }
     assert_eq!(Kind::of_oid(0), None);
 }
@@ -37,6 +49,10 @@ fn columns_of_several_types_have_one_with_room_for_all() {
         assert_eq!(of(&both), Kind::One(Scalar::Int8));
     }
     assert_eq!(of(&[large.clone(), half]), Kind::One(Scalar::Float8));
+    // The number of an object may be too large for a shorter integer.
+    let object = Value::Uint32(1);
+    assert_eq!(of(slice::from_ref(&object)), Kind::One(Scalar::Object));
+    assert_eq!(of(&[object, Value::Int32(1)]), Kind::One(Scalar::Int8));
     assert_eq!(of(&[large, text]), Kind::TEXT);
 }
 

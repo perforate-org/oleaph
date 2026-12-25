@@ -88,6 +88,20 @@ impl Settings {
         told.map(|(name, first)| (name, self.set.get(name).map_or(first, String::as_str)))
     }
 
+    /// All of them, as a statement is told that asks about them.
+    pub(super) fn all(&self) -> Value {
+        let fixed = TOLD.into_iter().chain(ASKED);
+        let first = fixed.chain(IDLE.map(|name| (name, "")));
+        let mut all: BTreeMap<_, _> = first
+            .map(|(name, value)| (name.to_ascii_lowercase(), value))
+            .collect();
+        let set = self.set.iter();
+        all.extend(set.map(|(name, value)| (name.clone(), value.as_str())));
+        let all = all.into_iter();
+        let all = all.map(|(name, value)| (name, Value::Text(value.to_owned())));
+        Value::Record(all.collect())
+    }
+
     /// The value of `name`.
     ///
     /// # Errors

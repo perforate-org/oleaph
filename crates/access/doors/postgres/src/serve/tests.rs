@@ -58,6 +58,61 @@ fn a_statement_by_itself_is_done_and_told_of() {
 }
 
 #[test]
+fn the_system_tells_of_the_tables_there_are() {
+    over(3, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                (
+                    "SELECT relname, relnatts, relkind FROM pg_class WHERE oid = 't'::regclass",
+                    "gives [relname:25 relnatts:21 relkind:25], (t 2 r), SELECT 1, idle",
+                ),
+                // A name or a list from 0 on is shown as `PostgreSQL` does.
+                (
+                    "SELECT indrelid::regclass, indkey FROM pg_index \
+                     WHERE indrelid = 't'::regclass",
+                    "gives [indrelid:25 indkey:25], (t 1), SELECT 1, idle",
+                ),
+                (
+                    "SELECT atttypid FROM pg_attribute \
+                     WHERE attrelid = 't'::regclass AND attname = 'v'",
+                    "gives [atttypid:26], (25), SELECT 1, idle",
+                ),
+                (
+                    "SELECT pg_get_userbyid(datdba), current_setting('server_encoding') \
+                     FROM pg_database WHERE datname = current_database()",
+                    "gives [pg_get_userbyid:25 current_setting:25], (me UTF8), SELECT 1, idle",
+                ),
+                ("SELECT 'none'::regclass", "error 42P01, idle"),
+                // It is asked between changes as well, and in either kind of
+                // transaction.
+                ("BEGIN", "BEGIN, within"),
+                ("INSERT INTO t VALUES (3, 'three')", "INSERT 0 1, within"),
+                (
+                    "SELECT count(*) FROM information_schema.tables \
+                     WHERE table_schema = 'public'",
+                    "gives [count:20], (1), SELECT 1, within",
+                ),
+                (
+                    "SELECT v FROM t WHERE k = 3",
+                    "gives [v:25], (three), SELECT 1, within",
+                ),
+                ("COMMIT", "COMMIT, idle"),
+                ("BEGIN READ ONLY", "BEGIN, within"),
+                (
+                    "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'public'",
+                    "gives [count:20], (1), SELECT 1, within",
+                ),
+                ("COMMIT", "COMMIT, idle"),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
 fn what_fails_says_why_and_leaves_nothing() {
     over(2, async |server| {
         let mut client = Client::of(server).await;

@@ -14,8 +14,10 @@ use oleaph_gql::Answer;
 use oleaph_query::{Queries, Saved, Text, Transaction, Value};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
+use oleaph_system::SETTINGS;
 
 use super::prepared::Prepared;
+use super::settings::Settings;
 use crate::cancel::Entry;
 use crate::refusal::{Refusal, State};
 use crate::reply::Standing;
@@ -117,21 +119,25 @@ impl<'a, S: Shards> Block<'a, S> {
         }
     }
 
-    /// `parameters`, and what `text` may ask about the connection.
+    /// `parameters`, and what `text` may ask about the connection, which has
+    /// these `settings`.
     fn told<'p>(
         &self,
         text: &Text,
         parameters: &'p BTreeMap<String, Value>,
+        settings: &Settings,
     ) -> Cow<'p, BTreeMap<String, Value>> {
         if !text.may_ask_the_session() {
             return Cow::Borrowed(parameters);
         }
         let mut told = parameters.clone();
         told.extend(self.session.clone());
+        let _was = told.insert(SETTINGS.to_owned(), settings.all());
         Cow::Owned(told)
     }
 
-    /// The answer to `text`, which is to do `verb`.
+    /// The answer to `text`, which is to do `verb`, over a connection with
+    /// these `settings`.
     ///
     /// # Errors
     ///
@@ -141,9 +147,10 @@ impl<'a, S: Shards> Block<'a, S> {
         (verb, text): (Verb, &Text),
         parameters: &BTreeMap<String, Value>,
         (company, entry): (Company, &Entry),
+        settings: &Settings,
     ) -> Result<Answer, Refusal> {
         self.check()?;
-        let parameters = &*self.told(text, parameters);
+        let parameters = &*self.told(text, parameters, settings);
         let is_said = self
             .open
             .as_ref()

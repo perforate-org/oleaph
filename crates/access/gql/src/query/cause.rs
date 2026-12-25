@@ -1,5 +1,7 @@
 //! What kind of failure left a query without an answer.
 
+use std::convert::Infallible;
+
 use oleaph_graph::{Failure, Refusal};
 
 use crate::catalog::Unnamed;
@@ -90,6 +92,23 @@ impl From<&Refusal> for Cause {
             | Refusal::Scattered(_)
             | Refusal::Crowded(_)
             | _ => Self::Refused,
+        }
+    }
+}
+
+impl Broken<Infallible> {
+    /// The same of a graph that may be impossible to read, as this one never
+    /// was.
+    #[must_use]
+    pub fn anywhere<E>(self) -> Broken<E> {
+        match self {
+            Self::Unread(never) => match never {},
+            Self::Graph(refusal) => Broken::Graph(refusal),
+            Self::Fault(fault) => Broken::Fault(fault),
+            Self::Unnumbered => Broken::Unnumbered,
+            Self::Record(malformed) => Broken::Record(malformed),
+            Self::TooMany => Broken::TooMany,
+            Self::Lost => Broken::Lost,
         }
     }
 }

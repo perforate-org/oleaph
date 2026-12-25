@@ -284,7 +284,10 @@ impl<'a, S: Shards> Connection<'a, S> {
             Asked::Session(session) => self.session(session, replies).await,
             Asked::Data(verb, text, parameters) => {
                 let with = (company, &self.entry);
-                let answer = self.block.ask((verb, text), parameters, with).await?;
+                let answer = self
+                    .block
+                    .ask((verb, text), parameters, with, &self.settings)
+                    .await?;
                 Ok(Outcome::new(verb, answer))
             }
         };

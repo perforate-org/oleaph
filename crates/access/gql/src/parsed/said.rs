@@ -4,7 +4,16 @@
 const TIME: [&str; 4] = ["current_", "local", "now", "transaction_timestamp"];
 
 /// What begins the words that ask about the session.
-const SESSION: [&str; 4] = ["current_", "session_user", "user", "version"];
+///
+/// The tables and the functions of the system tell of it too.
+const SESSION: [&str; 6] = [
+    "current_",
+    "session_user",
+    "user",
+    "version",
+    "pg_",
+    "information_schema",
+];
 
 /// Whether `query` may ask what time it is.
 pub(super) fn asks_the_time(query: &str) -> bool {

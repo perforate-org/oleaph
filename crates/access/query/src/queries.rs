@@ -11,12 +11,13 @@ use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
-    Parsed, Query, Refused, Shape, Text, Unfit, Unplaced, Value, numbered,
+    Parsed, Query, Refused, Shape, Text, Unfit, Unplaced, Value, numbered, tell,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
+use oleaph_system::Told;
 
 use crate::catalogs::{self, Catalogs};
 use crate::indexing::Indexing;
@@ -134,7 +135,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let mut answers = Box::pin(self.edit(namespace, &[(parsed, parameters)])).await?;
             Ok(answers.pop().unwrap_or_default())
         } else {
-            Box::pin(self.look(namespace, &parsed, parameters)).await
+            let answered = Box::pin(self.look(namespace, &parsed, parameters)).await;
+            self.or_system(namespace, answered, parameters).await
         }
     }
 
@@ -192,7 +194,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || self.now());
-        Box::pin(self.look(namespace, &parsed, parameters)).await
+        let answered = Box::pin(self.look(namespace, &parsed, parameters)).await;
+        self.or_system(namespace, answered, parameters).await
     }
 
     /// As [`Self::read`], of `namespace` as it was at `moment`: each query of
@@ -211,7 +214,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
         let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
-        let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
+        let (query, catalog) = match self.query(namespace, &parsed, parameters).await {
+            Err(unanswered) => {
+                return self.or_system(namespace, Err(unanswered), parameters).await;
+            }
+            Ok(found) => found,
+        };
         let graph = || (namespace, Moment::at(self.shards, namespace, moment));
         let answered = Box::pin(self.run(graph(), &query, &catalog)).await;
         let newest = self.newest(namespace, answered.as_ref().err()).await?;
@@ -246,6 +254,23 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         Ok(parsed.shape(&newest)?)
     }
 
+    /// What was `answered`, unless that is that the system is asked: then it
+    /// tells what `namespace` declares now, to one of whom `parameters` tell.
+    pub(crate) async fn or_system(
+        &self,
+        namespace: NamespaceId,
+        answered: Result<Answer, Unanswered>,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let Err(Unanswered::Unfit(Unfit::System(query))) = answered else {
+            return answered;
+        };
+        let catalog = self.catalog(namespace).await?;
+        let told = Arc::new(Told::new(&catalog, parameters));
+        let answer = Box::pin(tell(&query, told)).await;
+        Ok(answer.map_err(oleaph_gql::Broken::anywhere)?)
+    }
+
     /// Makes `changes` to the indexes of `namespace`, one after another.
     async fn index(
         &self,
@@ -275,11 +300,15 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let asked = (parsed, parameters);
         let known = self.known.get(namespace);
-        let Ok(query) = Query::new(parsed, &known, parameters) else {
-            // It may be right by what was declared since.
-            let newer = self.catalog(namespace).await?;
-            let query = Query::new(parsed, &newer, parameters)?;
-            return self.look_by(namespace, asked, (query, newer)).await;
+        let query = match Query::new(parsed, &known, parameters) {
+            Ok(query) => query,
+            Err(unfit) if is_for_good(&unfit) => return Err(unfit.into()),
+            Err(_) => {
+                // It may be right by what was declared since.
+                let newer = self.catalog(namespace).await?;
+                let query = Query::new(parsed, &newer, parameters)?;
+                return self.look_by(namespace, asked, (query, newer)).await;
+            }
         };
         if query.unknown().is_empty() {
             return self.look_by(namespace, asked, (query, known)).await;
@@ -357,10 +386,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut catalog = self.known.get(namespace);
         let mut query = Query::new(parsed, &catalog, parameters);
         // One that is refused may be right by what was declared since.
-        if query
-            .as_ref()
-            .map_or(true, |query| !query.unknown().is_empty())
-        {
+        if query.as_ref().map_or_else(
+            |unfit| !is_for_good(unfit),
+            |query| !query.unknown().is_empty(),
+        ) {
             catalog = self.catalog(namespace).await?;
             query = Query::new(parsed, &catalog, parameters);
         }
@@ -433,7 +462,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut catalog = self.known.get(namespace);
         let mut edits = edits(asked, &catalog);
         // One that is refused may be right by what was declared since.
-        let is_behind = edits.as_ref().map_or(true, |edits| has_unknown(edits));
+        let is_behind = edits
+            .as_ref()
+            .map_or_else(|unfit| !is_for_good(unfit), |edits| has_unknown(edits));
         // Names are learned only once the newest catalog lacks them: SQL
         // means a label that is there already, whatever its case.
         if is_behind {
@@ -708,6 +739,12 @@ fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
 /// have.
 const fn is_unlaid(error: &Unanswered) -> bool {
     matches!(error, Unanswered::Broken(Broken::Fault(Fault::Unlaid)))
+}
+
+/// Whether no newer catalog makes a query right that is `unfit`: it asks the
+/// system.
+const fn is_for_good(unfit: &Unfit) -> bool {
+    matches!(unfit, Unfit::System(_))
 }
 
 /// Whether every type in `shape` is known.
