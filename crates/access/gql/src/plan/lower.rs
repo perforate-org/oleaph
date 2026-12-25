@@ -15,7 +15,8 @@ use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::output_schema::derive_output_schema;
 use leaph_gql_planner::plan::{
-    AggregateSpec, EdgeLabelRef, InlineProcedureScope, PlanOp, ProjectColumn, VarLenSpec, WcojEdge,
+    AggregateSpec, EdgeLabelRef, InlineProcedureScope, MergeBy, PlanOp, ProjectColumn, VarLenSpec,
+    WcojEdge,
 };
 
 use self::expr::Terms;
@@ -262,6 +263,7 @@ impl Lower<'_> {
                 steps.push(self.slice(offset.as_ref(), count.as_ref(), scope)?);
             }
             PlanOp::Merge {
+                by: MergeBy::Pattern,
                 matcher,
                 on_match,
                 on_create,
@@ -709,6 +711,10 @@ fn refused(op: &PlanOp) -> Refused {
         PlanOp::Search { .. } | PlanOp::TextScan { .. } => "SEARCH",
         PlanOp::CallProcedure { .. } => "a call of a procedure",
         PlanOp::UseGraph { .. } => "USE",
+        PlanOp::Merge {
+            by: MergeBy::Keys { .. },
+            ..
+        } => "ON CONFLICT",
         PlanOp::Merge { .. }
         | PlanOp::InsertVertex { .. }
         | PlanOp::InsertEdge { .. }

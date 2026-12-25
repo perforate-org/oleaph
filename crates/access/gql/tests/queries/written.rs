@@ -430,9 +430,9 @@ const FAILING: &[(&str, &str)] = &[
         "MATCH (a:Person) RETURN a.name LIMIT $least",
         "LIMIT and OFFSET want a number of rows",
     ),
-    // Wider than a decimal, whose quotient this would be.
+    // One digit more than a decimal has.
     (
-        "RETURN 170141183460469231731687303715884105727 / 2",
+        "RETURN 99999999999999999999999999999999999999M + 1M",
         "numeric overflow",
     ),
 ];
