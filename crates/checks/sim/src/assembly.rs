@@ -743,11 +743,13 @@ impl Assembly {
     /// Tells the member in `seat` what its node applied, if it did anything
     /// since the last event: else nothing happens, and chance is not asked.
     fn catch_up(&mut self, seat: usize) -> Result<(), Discord> {
-        let Some(found) = self.seats.get_mut(seat).filter(|found| found.owes()) else {
+        let Some(found) = self.seats.get_mut(seat) else {
             return Ok(());
         };
         let did = found.caught_up(self.clock, self.weather.patience, &mut self.record)?;
-        self.carry(seat, None, did);
+        if let Some(did) = did {
+            self.carry(seat, None, did);
+        }
         Ok(())
     }
 
@@ -765,12 +767,7 @@ impl Assembly {
     /// at once for the blocks it lacks, the member `from` whose block
     /// named them if one did: again with the gossip, while the answer is
     /// lost.
-    fn carry(
-        &mut self,
-        seat: usize,
-        from: Option<NodeId>,
-        (made, asked): (Vec<Block>, Vec<BlockId>),
-    ) {
+    fn carry(&mut self, seat: usize, from: Option<NodeId>, (made, asked): seat::Did) {
         let Some(found) = self.seats.get_mut(seat) else {
             return;
         };
