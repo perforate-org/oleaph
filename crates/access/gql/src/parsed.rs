@@ -1,5 +1,6 @@
 //! A query as its text says it, before its names mean anything.
 
+pub(crate) mod defining;
 pub(crate) mod indexing;
 mod kept;
 mod tables;
@@ -16,6 +17,7 @@ use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 use leaph_sql::{Effect, SqlError};
 
+use self::defining::Defining;
 use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::text::{Language, Text};
@@ -42,6 +44,10 @@ pub enum Unfit {
     /// transaction, and nothing for one who may only read.
     #[error("a text that makes or drops an index goes by itself, from one who may write")]
     Indexing(Vec<IndexChange>),
+    /// It is no query: it declares a table, changes one or drops it, as an
+    /// [index](Self::Indexing) is made or dropped.
+    #[error("a text that changes a table goes by itself, from one who may write")]
+    Defining(Defining),
 }
 
 /// The queries that were asked last. A panic leaves it whole.
@@ -174,7 +180,7 @@ impl Body {
     fn sql(text: &str) -> Result<Self, Unfit> {
         let parsed = leaph_sql::Parsed::of(text)?;
         if parsed.effect() == Effect::Defines {
-            return Err(Refused::Unsupported("a change of the schema".to_owned()).into());
+            return Err(Unfit::Defining(Defining::new(Box::new(parsed))));
         }
         Ok(Self::Sql(Box::new(parsed)))
     }

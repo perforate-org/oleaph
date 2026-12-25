@@ -54,6 +54,8 @@ enum Code {
     NodeNotFound,
     #[component(name = "type-mismatch")]
     TypeMismatch,
+    #[component(name = "constraint-violation")]
+    ConstraintViolation,
     #[component(name = "limit-exceeded")]
     LimitExceeded,
     #[component(name = "query-failed")]

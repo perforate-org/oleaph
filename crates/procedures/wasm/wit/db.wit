@@ -295,6 +295,8 @@ interface gql {
     node-not-found,
     /// What the graph keeps there is of another type.
     type-mismatch,
+    /// It would leave what does not keep to what is declared of the graph.
+    constraint-violation,
     /// The graph, or a part of it, holds no more.
     limit-exceeded,
     /// It failed over the values it found, or came to too much.

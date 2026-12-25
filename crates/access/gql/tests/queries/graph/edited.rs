@@ -123,12 +123,12 @@ fn in_turn(changes: &Changes) -> Changes {
     changes
 }
 
-fn learn(held: &mut Held, names: &[Named]) {
+pub(super) fn learn(held: &mut Held, names: &[Named]) {
     held.catalog = held.catalog.learn(names).unwrap();
 }
 
 /// The graph after `changes`, made as a shard makes them.
-fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
+pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
     let mut after = held.clone();
     let mut across = after.partitions.clone();
     let mut placed = Placed::new();
@@ -251,6 +251,6 @@ fn around(
 }
 
 /// What `work` comes to, which waits for nothing.
-fn now<T>(work: impl Future<Output = T>) -> T {
+pub(super) fn now<T>(work: impl Future<Output = T>) -> T {
     work.now_or_never().unwrap()
 }

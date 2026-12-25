@@ -15,6 +15,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_data::{Record, Value as _};
 use oleaph_graph::{Ends, GlobalVertexId};
 
+use super::conform::conform;
 use super::{Doomed, of_edge};
 use crate::run::Broken;
 
@@ -121,21 +122,22 @@ impl Outline {
         self.len() == 0
     }
 
-    /// What it comes to over `graph` as it is now, whose names and indexes
-    /// `catalog` has: what the queries themselves would have, and nothing
+    /// What it comes to over `graph` as it is now, whose names, tables and
+    /// indexes `catalog` has: what the queries themselves would have, and nothing
     /// that no query could.
     ///
     /// # Errors
     ///
     /// [`Broken`]: with [`Fault::Gone`] when it writes something of what is
     /// not there, with [`Fault::Unnamed`] when it goes by a number that the
-    /// catalog gave no name, and as [`Edited::changes`](crate::Edited::changes).
+    /// catalog gave no name, with [`Fault::Breach`] when it would not keep to a
+    /// table, and as [`Edited::changes`](crate::Edited::changes).
     pub async fn changes<G: Graph>(
         &self,
         graph: &G,
         catalog: &Catalog,
     ) -> Result<Changes, Broken<G::Error>> {
-        let mut known = Known::with(graph, Facts::keeping(catalog.indexes().clone()));
+        let mut known = Known::with(graph, Facts::keeping(catalog));
         for new in &self.added {
             let near = new.near.iter().copied();
             let labels = ascending(&new.labels);
@@ -161,6 +163,9 @@ impl Outline {
         let removed = self.removed.iter().copied().collect();
         Doomed::these(removed, unlinked).delete(&mut known).await?;
         self.link(known.facts_mut())?;
+        // No program is believed that what it wrote keeps to the tables.
+        known.facts_mut().retype().map_err(Fault::from)?;
+        conform(&mut known).await?;
         let changes = known.facts().changes()?;
         are_named(&changes, catalog)?;
         Ok(changes)

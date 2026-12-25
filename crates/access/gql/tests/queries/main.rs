@@ -11,13 +11,11 @@
 )]
 
 mod beside;
+mod declared;
 mod edits;
 mod graph;
 mod lookups;
 mod made_up;
-mod made_up_edits;
-mod model;
-mod model_of_edits;
 mod outlines;
 mod shown;
 mod sought;

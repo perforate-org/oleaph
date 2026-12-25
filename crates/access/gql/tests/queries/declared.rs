@@ -1,0 +1,351 @@
+//! Tables that are declared of a graph held in memory: whoever writes keeps
+//! to them, in either language, and what was there before is made to.
+//! That two rows do not have the same is for the shards to see to, once an
+//! index is there.
+
+use std::collections::BTreeMap;
+
+use oleaph_gql::{Broken, Fault, Value};
+
+use crate::graph::{Failed, Held};
+
+/// A graph that has nothing at first, asked in the two languages.
+struct Asked(Held);
+
+impl Default for Asked {
+    fn default() -> Self {
+        Self(Held::new(&[], &[], &[]))
+    }
+}
+
+impl Asked {
+    /// Has what the SQL `text` defines done.
+    fn does(&mut self, text: &str) {
+        let done = self.0.define(text);
+        done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
+    }
+
+    /// Has the change that `text` in GQL says made.
+    fn writes(&mut self, text: &str) {
+        let done = self.0.edit(text, &BTreeMap::new());
+        let _done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
+        assert!(self.0.is_indexed_right(), "{text}");
+    }
+
+    /// Has the change that `text` in SQL says made.
+    fn changes(&mut self, text: &str) {
+        let done = self.0.sql_edit(text);
+        let _done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
+        assert!(self.0.is_indexed_right(), "{text}");
+    }
+
+    /// The rows that `text` in SQL comes to, wherever it is asked.
+    fn sql(&self, text: &str) -> Vec<Vec<Value>> {
+        let answers = self.0.sql(text, &BTreeMap::new());
+        let [one, apart] = answers.unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(one.rows(), apart.rows(), "{text}");
+        one.rows().to_vec()
+    }
+
+    /// The rows that `text` in GQL comes to.
+    fn gql(&self, text: &str) -> Vec<Vec<Value>> {
+        let answer = self.0.gql(text, &BTreeMap::new());
+        let answer = answer.unwrap_or_else(|error| panic!("{text}: {error}"));
+        answer.rows().to_vec()
+    }
+
+    /// What the SQL `text` defines comes to nothing, as `why` says.
+    fn sql_fails(&mut self, text: &str, why: &str) {
+        let error = self.0.define(text);
+        let error = error.err().unwrap_or_else(|| panic!("{text} is done"));
+        let told = self.told(&error);
+        assert!(told.contains(why), "{text}: {told}");
+    }
+
+    /// `text` in GQL changes nothing, as `why` says.
+    fn gql_fails(&mut self, text: &str, why: &str) {
+        let error = self.0.edit(text, &BTreeMap::new());
+        let error = error.err().unwrap_or_else(|| panic!("{text} is done"));
+        let told = self.told(&error);
+        assert!(told.contains(why), "{text}: {told}");
+    }
+
+    /// `error` in words.
+    fn told(&self, error: &Failed) -> String {
+        if let Failed::Fault(Fault::Breach(breach))
+        | Failed::Broken(Broken::Fault(Fault::Breach(breach))) = error
+        {
+            assert!(!breach.to_string().is_empty(), "it is told by numbers too");
+            return breach.told(self.0.catalog());
+        }
+        error.to_string()
+    }
+}
+
+fn text(text: &str) -> Value {
+    Value::Text(text.to_owned())
+}
+
+const PERSON: &str = "CREATE TABLE person (no INTEGER PRIMARY KEY, name TEXT NOT NULL, \
+         age SMALLINT DEFAULT 18)";
+
+#[test]
+fn whoever_writes_keeps_to_a_table_in_either_language() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.changes("INSERT INTO person (no, name) VALUES (1, 'Ann')");
+    asked.writes("INSERT (:person {no: 2, name: 'Bob', age: 30})");
+    let rows = asked.sql("SELECT no, name, age FROM person ORDER BY no");
+    assert_eq!(
+        rows,
+        [
+            [Value::Int32(1), text("Ann"), Value::Int16(18)],
+            [Value::Int32(2), text("Bob"), Value::Int16(30)]
+        ]
+    );
+    for (query, why) in [
+        (
+            "INSERT (:person {no: 3})",
+            "name of the table person may not be null",
+        ),
+        (
+            "INSERT (:person {no: 'x', name: 'Cy'})",
+            "a value for no of the table person",
+        ),
+        (
+            "INSERT (:person {no: 3, name: 'Cy', age: 70000})",
+            "a value for age",
+        ),
+        (
+            "MATCH (p:person {no: 1}) SET p.name = NULL",
+            "may not be null",
+        ),
+        ("MATCH (p:person {no: 1}) REMOVE p.name", "may not be null"),
+        ("INSERT (n:other) SET n:person", "may not be null"),
+    ] {
+        asked.gql_fails(query, why);
+    }
+    let count = asked.gql("MATCH (n) RETURN count(*)");
+    assert_eq!(count, [[Value::Int64(2)]], "none of these changed anything");
+    // What only counts when a query is over may be made up for in it.
+    asked.writes("INSERT (n:other {no: 4}) SET n:person SET n.name = 'Dee'");
+    let dee = asked.gql("MATCH (p:person {name: 'Dee'}) RETURN p.no, p.age");
+    assert_eq!(dee, [[Value::Int32(4), Value::Int16(18)]]);
+}
+
+#[test]
+fn what_was_there_is_made_to_keep_to_a_table_or_there_is_none() {
+    let mut asked = Asked::default();
+    asked.writes("INSERT (:person {no: 1, name: 'Ann'}), (:person {no: 2}), (:other {no: 2})");
+    asked.sql_fails(PERSON, "name of the table person may not be null");
+    // Nothing is declared, so anything goes.
+    asked.writes("INSERT (:person {no: 'x', name: 'X'})");
+    asked.writes("MATCH (p:person) WHERE p.name IS NULL SET p.name = 'Bob'");
+    asked.sql_fails(PERSON, "a value for no of the table person");
+    asked.writes("MATCH (p:person {name: 'X'}) SET p.no = 2");
+    asked.sql_fails(PERSON, "only one may");
+    asked.writes("MATCH (p:person {name: 'X'}) SET p.no = 3");
+    asked.does(PERSON);
+    let rows = asked.sql("SELECT no, name, age FROM person ORDER BY no");
+    let row = |id, name| vec![Value::Int32(id), text(name), Value::Int16(18)];
+    assert_eq!(rows, [row(1, "Ann"), row(2, "Bob"), row(3, "X")]);
+    asked.sql_fails(PERSON, "there is a table called person");
+    asked.does("CREATE TABLE IF NOT EXISTS person (no INTEGER PRIMARY KEY)");
+}
+
+#[test]
+fn a_table_gets_and_loses_columns() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.changes("INSERT INTO person (no, name) VALUES (1, 'Ann'), (2, 'Bob')");
+    asked.sql_fails(
+        "ALTER TABLE person ADD COLUMN mail TEXT NOT NULL",
+        "mail of the table person may not be null",
+    );
+    asked.changes("INSERT INTO person (no, name) VALUES (3, 'Cy')");
+    asked.does("ALTER TABLE person ADD COLUMN level BIGINT NOT NULL DEFAULT 1");
+    asked.changes("INSERT INTO person (no, name) VALUES (4, 'Dee')");
+    let levels = asked.sql("SELECT level FROM person");
+    assert_eq!(levels, vec![vec![Value::Int64(1)]; 4]);
+    asked.sql_fails(
+        "ALTER TABLE person ADD COLUMN level TEXT",
+        "has a column called level",
+    );
+    asked.does("ALTER TABLE person DROP COLUMN no");
+    asked.changes("INSERT INTO person (name) VALUES ('Eve')");
+    // What the rows had is theirs still, and nothing keeps it apart.
+    asked.writes("INSERT (:person {no: 4, name: 'Dee'})");
+    let ids = asked.gql("MATCH (p:person {no: 4}) RETURN p.name");
+    assert_eq!(ids, [[text("Dee")], [text("Dee")]]);
+    asked.sql_fails("ALTER TABLE person DROP COLUMN no", "no column called no");
+    asked.does("ALTER TABLE person DROP COLUMN IF EXISTS no");
+}
+
+#[test]
+fn a_table_goes_once_nothing_is_in_it() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.changes("INSERT INTO person (no, name) VALUES (1, 'Ann')");
+    asked.sql_fails("DROP TABLE person", "person is not empty");
+    asked.changes("INSERT INTO person (no, name) VALUES (2, 'Bob')");
+    asked.changes("DELETE FROM person");
+    asked.does("DROP TABLE person");
+    asked.sql_fails("DROP TABLE person", "no table called person");
+    asked.does("DROP TABLE IF EXISTS person");
+    asked.writes("INSERT (:person {no: 1}), (:person {no: 1})");
+}
+
+#[test]
+fn edges_go_between_the_rows_they_are_declared_to() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.does("CREATE TABLE city (no INTEGER PRIMARY KEY)");
+    asked.writes(
+        "INSERT (a:person {no: 1, name: 'Ann'}), (b:person {no: 2, name: 'Bob'}), \
+         (c:city {no: 1}), (a)-[:lives]->(c), (a)-[:knows]->(b)",
+    );
+    asked.does("CREATE EDGE TABLE lives (FROM person TO city, since INTEGER DEFAULT 2000)");
+    asked.does("CREATE EDGE TABLE knows (FROM person TO person) ON DELETE CASCADE");
+    let since = asked.gql("MATCH ()-[l:lives]->() RETURN l.since");
+    assert_eq!(since, [[Value::Int32(2000)]], "an edge that had nothing");
+    let between = "may not go between these nodes";
+    for query in [
+        "MATCH (a:person {no: 1}), (b:person {no: 2}) INSERT (a)-[:lives]->(b)",
+        "MATCH (c:city) INSERT (c)-[:knows]->(c)",
+        "MATCH (a:person {no: 1}) REMOVE a:person",
+        "MATCH (c:city) REMOVE c:city",
+    ] {
+        asked.gql_fails(query, between);
+    }
+    asked.gql_fails("MATCH (c:city) DELETE c", "DETACH");
+    asked.sql_fails("DROP TABLE city", "lives go between rows");
+    // The edges that are to go with an end go with it.
+    asked.writes("MATCH (b:person {no: 2}) DELETE b");
+    assert_eq!(asked.sql("SELECT count(*) FROM knows"), [[Value::Int64(0)]]);
+    asked.writes(
+        "MATCH (a:person {no: 1}) \
+         INSERT (a)-[:knows]->(b:person {no: 3, name: 'Cy'}), (b)-[:knows]->(b)",
+    );
+    asked.writes("MATCH (b:person {no: 3}) REMOVE b:person");
+    assert_eq!(asked.sql("SELECT count(*) FROM knows"), [[Value::Int64(0)]]);
+    asked.writes("MATCH ()-[l:lives]->() DELETE l");
+    for table in ["lives", "city", "knows"] {
+        asked.writes(&format!("MATCH (n:{table}) DELETE n"));
+        asked.does(&format!("DROP TABLE {table}"));
+    }
+}
+
+#[test]
+fn an_edit_looks_at_the_ends_of_the_edges_that_it_has_to() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.does("CREATE EDGE TABLE knows (FROM person TO person, since INTEGER)");
+    asked.writes(
+        "INSERT (a:person {no: 1, name: 'Ann'})-[:knows]->(b:person {no: 2, name: 'Bob'}), \
+         (a)-[:likes {much: 1}]->(:thing)",
+    );
+    for (text, fetched) in [
+        // An edge that is there goes between its ends already.
+        ("MATCH ()-[e:knows]->() SET e.since = 5", 6),
+        // Of a node that leaves a table, only edges of tables are held to.
+        ("MATCH (t:thing) SET t:person, t.no = 3, t.name = 'It'", 2),
+        ("MATCH (t:thing) REMOVE t:person", 4),
+    ] {
+        let before = asked.0.fetched();
+        let _done = asked.0.edit(text, &BTreeMap::new()).unwrap();
+        assert_eq!(asked.0.fetched() - before, fetched, "{text}");
+    }
+}
+
+#[test]
+fn a_node_that_comes_into_a_table_has_its_defaults_for_what_it_lacks() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.does("CREATE TABLE guest (age SMALLINT DEFAULT 30)");
+    let row = "n.no = 1, n.name = 'Ann'";
+    for (had, set, age) in [
+        ("", format!("n:person, {row}"), Value::Int16(18)),
+        ("{age: 5}", format!("n:person, {row}"), Value::Int16(5)),
+        ("", format!("n:person, {row}, n.age = 7"), Value::Int16(7)),
+        ("", format!("n:person, {row}, n.age = NULL"), Value::Null),
+        // Nothing stays of what it had.
+        (
+            "{age: 5}",
+            "n:person, n = {no: 1, name: 'Ann'}".to_owned(),
+            Value::Int16(18),
+        ),
+        (
+            "{age: 5}",
+            "n:person, n = {no: 1, name: 'Ann', age: 7}".to_owned(),
+            Value::Int16(7),
+        ),
+        // The first of two tables says it.
+        ("", format!("n:person, n:guest, {row}"), Value::Int16(18)),
+        // What another node is given says nothing.
+        (
+            "{age: 5}",
+            format!("n:person, {row}, m = {{age: 8}}"),
+            Value::Int16(5),
+        ),
+        ("", format!("n:person, {row}, m.age = 9"), Value::Int16(18)),
+    ] {
+        asked.writes(&format!("INSERT (:new {had}), (:other)"));
+        asked.writes(&format!("MATCH (n:new), (m:other) SET {set}"));
+        let found = asked.gql("MATCH (n:new) RETURN n.age");
+        assert_eq!(found, [[age]], "{had} {set}");
+        asked.writes("MATCH (n) DELETE n");
+    }
+}
+
+#[test]
+fn a_table_has_a_column_called_id_beside_what_the_database_calls_a_row() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT)");
+    asked.does("CREATE EDGE TABLE follows (FROM person TO person)");
+    asked.changes("INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob')");
+    asked.changes("INSERT INTO follows (src, dst) VALUES (1, 2)");
+    let rows = asked.sql("SELECT * FROM person ORDER BY id");
+    assert_eq!(
+        rows,
+        [
+            [Value::Int32(1), text("Ann")],
+            [Value::Int32(2), text("Bob")]
+        ]
+    );
+    let ends = asked.sql("SELECT src, dst FROM follows");
+    assert_eq!(ends, [[Value::Int32(1), Value::Int32(2)]]);
+    let followed = "SELECT q.name FROM person p JOIN follows f ON p.id = f.src \
+         JOIN person q ON q.id = f.dst WHERE p.id = 1";
+    assert_eq!(asked.sql(followed), [[text("Bob")]]);
+    // In GQL it is a property, and `ELEMENT_ID` is what SQL calls `_id`.
+    let system = asked.sql("SELECT _id FROM person WHERE id = 2");
+    let element = asked.gql("MATCH (p:person {id: 2}) RETURN ELEMENT_ID(p)");
+    assert_eq!(system, element);
+    assert_ne!(system, [[Value::Int32(2)]]);
+    let to = asked.sql("SELECT _dst FROM follows");
+    assert_eq!(to, element);
+    for query in [
+        "CREATE TABLE other (_id INTEGER)",
+        "ALTER TABLE follows ADD COLUMN _src INTEGER",
+    ] {
+        asked.sql_fails(query, "cannot be");
+    }
+}
+
+#[test]
+fn a_strict_table_has_nothing_but_its_columns() {
+    let mut asked = Asked::default();
+    asked.writes("INSERT (:item {no: 1, colour: 'red'})");
+    let strict = "CREATE TABLE item (no INTEGER) STRICT";
+    asked.sql_fails(strict, "item has no column colour");
+    asked.writes("MATCH (i:item) REMOVE i.colour");
+    asked.does(strict);
+    asked.gql_fails(
+        "MATCH (i:item) SET i.colour = 'red'",
+        "item has no column colour",
+    );
+    // Unless another table of the same vertex has it.
+    asked.does("CREATE TABLE painted (colour TEXT)");
+    asked.writes("MATCH (i:item) SET i:painted, i.colour = 'red'");
+    assert_eq!(asked.sql("SELECT colour FROM painted"), [[text("red")]]);
+}

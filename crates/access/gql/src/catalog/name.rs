@@ -30,6 +30,11 @@ impl Name {
         }
     }
 
+    /// What stands for a name where there is none for `number`.
+    pub(super) fn numbered(number: u16) -> Self {
+        Self(number.to_string().into())
+    }
+
     /// Its text.
     #[must_use]
     pub fn as_str(&self) -> &str {
