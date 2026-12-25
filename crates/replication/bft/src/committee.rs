@@ -771,7 +771,7 @@ impl Conveyance {
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.giver.encode(out)?;
         self.taker.encode(out)?;
-        out.write_all(&self.until.micros().to_le_bytes())?;
+        out.write_all(&self.until.nanos().to_le_bytes())?;
         self.span.encode(out)
     }
 
@@ -783,7 +783,7 @@ impl Conveyance {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let giver = Party::decode(reader)?;
         let taker = Party::decode(reader)?;
-        let until = Deadline::from_micros(reader.read()?);
+        let until = Deadline::from_nanos(reader.read()?);
         Ok(Self {
             span: Span::decode(reader)?,
             giver,

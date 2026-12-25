@@ -288,7 +288,7 @@ mod tests {
     use crate::replica::{Certified, Ledger, Settled};
 
     const ID: TxnId = TxnId::new(7);
-    const DEADLINE: Deadline = Deadline::new(1_000);
+    const DEADLINE: Deadline = Deadline::from_millis(1_000);
 
     /// Where shard 2 starts, among the keys of an app.
     const HALF: &[u8] = b"app/shop/m";
@@ -345,10 +345,10 @@ mod tests {
     }
 
     /// What the primary is told: to commit past the parts, prepared at 0.
-    const COMMIT: Decision = Decision::Commit(Deadline::new(1));
+    const COMMIT: Decision = Decision::Commit(Deadline::from_millis(1));
 
     /// How the primary then committed, as the other shard is told.
-    const COMMITTED: Decision = Decision::Committed(Deadline::new(1));
+    const COMMITTED: Decision = Decision::Committed(Deadline::from_millis(1));
 
     fn decide(decision: Decision) -> Command {
         Command::Decide(Decide::new(ID, primary(), DEADLINE, decision))
@@ -395,7 +395,7 @@ mod tests {
             "certified by another shard's committee"
         );
         let shown = grounds(vec![certified(&there, 2)]);
-        let early = decide(Decision::Commit(Deadline::new(0)));
+        let early = decide(Decision::Commit(Deadline::ZERO));
         assert_eq!(
             apply(&mut here, ordered(1, &early, 2, Some(&shown))),
             Settled::Ungrounded(Ungrounded::Untimely(part("x").digest().unwrap())),
@@ -462,7 +462,7 @@ mod tests {
             Settled::Ungrounded(Ungrounded::Undecided),
             "aborted once the primary committed"
         );
-        for other in [Decision::Committed(Deadline::new(2)), COMMIT] {
+        for other in [Decision::Committed(Deadline::from_millis(2)), COMMIT] {
             assert_eq!(
                 apply(&mut there, ordered(2, &decide(other), 3, Some(&decided))),
                 Settled::Ungrounded(Ungrounded::Undecided),
@@ -601,7 +601,7 @@ mod tests {
         let call = Call::app(shop(), b"note".to_vec(), Vec::new(), args);
         let mut read = Scout::default();
         read.read(COUNT.to_vec(), count.map(Into::into));
-        let ran = (Digest::component(b"asks"), Deadline::new(1));
+        let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
         let spans = [1, 2].map(|each| (shard(each).keys().clone(), Version::new(1)));
         let made = (NamespaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, read, spans.to_vec()).unwrap();

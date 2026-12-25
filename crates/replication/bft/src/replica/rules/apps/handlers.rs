@@ -29,6 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
@@ -43,9 +44,9 @@ use crate::replica::certified::{call_content, read_sent};
 use crate::replica::pieces::{Handed, Piece};
 use crate::wire::{put_count, read_count};
 
-/// How long members try to run a handler of an answer across shards, in
-/// milliseconds: an hour, as long as another shard may be away.
-const TRIES: u64 = 3_600_000;
+/// How long members try to run a handler of an answer across shards: an
+/// hour, as long as another shard may be away.
+const TRIES: Duration = Duration::from_secs(60 * 60);
 
 /// What a handler takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -208,7 +209,7 @@ impl Handlers {
 
     /// Keeps `outcalled`, at `now`, for its handler to be run across shards.
     pub(super) fn owe(&mut self, outcalled: Outcalled, now: Deadline) {
-        let until = Deadline::new(now.millis().saturating_add(TRIES));
+        let until = now.after(TRIES);
         self.keep(until, Word::Answer(outcalled));
     }
 
@@ -329,7 +330,7 @@ impl Handlers {
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.0.len())?;
         for owed in self.0.values() {
-            out.extend_from_slice(&owed.until.micros().to_le_bytes());
+            out.extend_from_slice(&owed.until.nanos().to_le_bytes());
         }
         let owed = self.0.values_mut();
         Ok(owed
@@ -350,7 +351,7 @@ impl Handlers {
     ) -> Result<Self, DecodeError> {
         let mut handlers = Self::new();
         for _ in 0..read_count(reader)? {
-            let until = Deadline::from_micros(reader.read()?);
+            let until = Deadline::from_nanos(reader.read()?);
             let word = Word::read(chunks.next().ok_or(DecodeError::Truncated)?)?;
             let due = word.due().ok_or(DecodeError::Invalid)?;
             let last = handlers.0.last_key_value();

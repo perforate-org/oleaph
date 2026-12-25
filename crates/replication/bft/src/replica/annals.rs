@@ -441,7 +441,7 @@ mod tests {
             .unwrap();
         let span = Span::new("a", End::Before(b"c".to_vec())).unwrap();
         let (giver, taker) = (halves.left(), halves.right());
-        let conveyance = Conveyance::new(span, giver, taker, Deadline::new(until)).unwrap();
+        let conveyance = Conveyance::new(span, giver, taker, Deadline::from_millis(until)).unwrap();
         (giver.clone(), conveyance)
     }
 

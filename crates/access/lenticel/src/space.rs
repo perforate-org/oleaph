@@ -35,7 +35,7 @@ const MOST_WRITTEN: usize = 65_536;
 
 /// How long a value must last not to be kept for a turn that runs again: more
 /// than the time until a turn that failed has run for the last time.
-const SOON: u64 = 3_600_000;
+const SOON: Duration = Duration::from_secs(60 * 60);
 
 /// One database of a program that owns its data alone.
 ///
@@ -78,8 +78,8 @@ struct State {
     seen: BTreeMap<Vec<u8>, Left>,
     /// Those of `seen` that the shard does not keep for the next run.
     unsaved: Seen,
-    /// How many milliseconds after its first run it runs.
-    late: u64,
+    /// How long after its first run it runs.
+    late: Duration,
     written: Written,
 }
 
@@ -95,8 +95,8 @@ enum Phase {
 
 impl State {
     /// The moment it is for the program, if it is `now`.
-    const fn moment(&self, now: Deadline) -> Deadline {
-        Deadline::new(now.millis().saturating_sub(self.late))
+    fn moment(&self, now: Deadline) -> Deadline {
+        now.ago(self.late)
     }
 
     /// Notes what the open turn `read` by its time `now`.
@@ -111,7 +111,7 @@ impl State {
             let Some(deadline) = lifetime.deadline() else {
                 continue;
             };
-            if deadline.millis().saturating_sub(now.millis()) <= SOON {
+            if deadline.since(now) <= SOON {
                 let unsaved = (value.clone(), deadline);
                 let _none = self.unsaved.insert(key.clone(), unsaved);
                 let _absent = self.seen.insert(key, Some((value, lifetime)));
@@ -127,7 +127,7 @@ impl State {
         self.draft.clear();
         self.seen.clear();
         self.unsaved.clear();
-        self.late = 0;
+        self.late = Duration::ZERO;
     }
 }
 
@@ -170,7 +170,7 @@ impl<S: Shards + Send + 'static> Space<S> {
             draft: BTreeMap::new(),
             seen: BTreeMap::new(),
             unsaved: Seen::new(),
-            late: 0,
+            late: Duration::ZERO,
             written: Written::default(),
         };
         Self {
@@ -202,7 +202,7 @@ impl<S: Shards + Send + 'static> Space<S> {
             let (began, seen) = first.into_parts();
             let seen = seen.into_iter();
             state.phase = Phase::Turn;
-            state.late = now.millis().saturating_sub(began.millis());
+            state.late = now.since(began);
             state.seen = seen
                 .map(|(key, (value, deadline))| (key, Some((value, Lifetime::Until(deadline)))))
                 .collect();
@@ -275,7 +275,7 @@ impl<S: Shards + Send + 'static> Space<S> {
     fn view<'a>(&'a self, state: &'a State, now: Deadline) -> View<'a, S> {
         let over = [&state.seen, &state.draft];
         let is_open = state.phase == Phase::Turn;
-        let soon = is_open.then(|| Deadline::new(now.millis().saturating_add(SOON)));
+        let soon = is_open.then(|| now.after(SOON));
         View::new(&self.shared.reached, &self.placed, over, soon)
     }
 
@@ -412,7 +412,7 @@ impl<S: Shards + Send + 'static> Keyspace for Space<S> {
 
     fn time(&self) -> Duration {
         let now = self.shared.reached.now();
-        Duration::from_millis(self.shared.state.lock().moment(now).millis())
+        self.shared.state.lock().moment(now).since(Deadline::ZERO)
     }
 }
 
@@ -441,7 +441,7 @@ fn sound(state: &State) -> Result<(), PlotError> {
 /// what counts the members of a group counts those too: a value that ended
 /// long ago removes whatever is there.
 fn op(key: Vec<u8>, left: Left) -> Op {
-    let ended = || (Vec::new(), Lifetime::Until(Deadline::new(0)));
+    let ended = || (Vec::new(), Lifetime::Until(Deadline::ZERO));
     let (value, lifetime) = left.unwrap_or_else(ended);
     Op::Put {
         key,

@@ -480,7 +480,7 @@ mod tests {
 
     impl Time for Now {
         fn now(&self) -> Deadline {
-            Deadline::new(10)
+            Deadline::from_millis(10)
         }
 
         async fn pause(&self, _length: Duration) {}

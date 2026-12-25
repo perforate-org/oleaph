@@ -205,7 +205,7 @@ struct Noon;
 
 impl Time for Noon {
     fn now(&self) -> Deadline {
-        Deadline::new(ATTESTED.get().checked_div(1_000_000).unwrap())
+        ATTESTED.moment()
     }
 
     async fn pause(&self, _length: Duration) {}

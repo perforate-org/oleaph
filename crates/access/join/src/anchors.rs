@@ -232,7 +232,7 @@ mod tests {
 
     impl Time for Still {
         fn now(&self) -> Deadline {
-            Deadline::new(1)
+            Deadline::from_millis(1)
         }
 
         async fn pause(&self, _length: Duration) {}

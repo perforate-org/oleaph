@@ -84,7 +84,7 @@ impl Rehearse {
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(REHEARSE);
         out.extend_from_slice(&self.at.get().to_le_bytes());
-        out.extend_from_slice(&self.now.micros().to_le_bytes());
+        out.extend_from_slice(&self.now.nanos().to_le_bytes());
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
@@ -95,7 +95,7 @@ impl Rehearse {
     /// Reads what [`Rehearse::encode`] wrote past its tag.
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
-        let now = Deadline::from_micros(reader.read()?);
+        let now = Deadline::from_nanos(reader.read()?);
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
@@ -290,7 +290,7 @@ impl Rehearsed {
                 out.push(RAN);
                 rehearsal.digest.encode(out);
                 let called = Outcome::Called {
-                    at: Stamp::new(Version::ZERO, Deadline::new(0)),
+                    at: Stamp::new(Version::ZERO, Deadline::ZERO),
                     reply: rehearsal.reply.clone(),
                 };
                 called.encode(out)?;
@@ -548,7 +548,7 @@ mod tests {
     /// What the app's procedure `name` with `args` comes to, run ahead on
     /// `replica` at its newest version, where other shards hold `read`.
     fn rehearsed(replica: &Fake, (name, args): (&str, &[&str]), read: Scout) -> Reply {
-        let when = (applied(replica), Deadline::new(NOW));
+        let when = (applied(replica), Deadline::from_millis(NOW));
         asked(
             replica,
             &Rehearse::new(when, call(name, args), read).unwrap(),
@@ -556,7 +556,7 @@ mod tests {
     }
 
     fn asked(replica: &Fake, rehearse: &Rehearse) -> Reply {
-        let answer = rehearse.answer(replica, Deadline::new(NOW));
+        let answer = rehearse.answer(replica, Deadline::from_millis(NOW));
         answer.now_or_never().unwrap()
     }
 
@@ -736,7 +736,7 @@ mod tests {
         let at = applied(&replica);
         let at_moment = |now| {
             let get = call("get", &["app/shop/a"]);
-            let when = (at, Deadline::new(now));
+            let when = (at, Deadline::from_millis(now));
             asked(
                 &replica,
                 &Rehearse::new(when, get, Scout::default()).unwrap(),
@@ -749,7 +749,7 @@ mod tests {
             ran(&format!("1@{}", NOW + 9), read, &[])
         );
         assert!(matches!(at_moment(0), Reply::Failed(why) if why.contains("clock")));
-        let ahead = (Version::new(at.get() + 1), Deadline::new(NOW));
+        let ahead = (Version::new(at.get() + 1), Deadline::from_millis(NOW));
         let early = Rehearse::new(ahead, call("all", &[]), Scout::default()).unwrap();
         assert!(matches!(
             asked(&replica, &early),
@@ -760,12 +760,12 @@ mod tests {
     #[test]
     fn only_an_app_s_call_runs_ahead() {
         let runs = |call: Call| {
-            let when = (Version::new(1), Deadline::new(1));
+            let when = (Version::new(1), Deadline::from_millis(1));
             Rehearse::new(when, call, Scout::default()).is_some()
         };
         assert!(runs(call("put", &["a"])));
         assert!(!runs(call("put", &["a"]).with_body(b"x".to_vec())));
-        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(9));
+        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(9));
         assert!(runs(call("put", &["a"]).delivering(delivery)));
         let digest = Digest::component(b"x");
         assert!(!runs(Call::procedure(

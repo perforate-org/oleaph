@@ -73,7 +73,7 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
             session.publish(Published::new("room", Said::Text(text.into())));
             return true;
         }
-        [b"after", prefix] => (Recipient::Later(Deadline::new(0)), prefix),
+        [b"after", prefix] => (Recipient::Later(Deadline::ZERO), prefix),
         [b"tell", prefix] => {
             let app = call.app_name().unwrap().clone();
             let message = Message::new(app, b"told", Vec::new(), Vec::new());
@@ -100,7 +100,7 @@ impl Interpret for Lines {
                 continue;
             }
             if line == b"later" {
-                let timer = Recipient::Later(Deadline::new(0));
+                let timer = Recipient::Later(Deadline::ZERO);
                 session.call_out(Outcall::to(timer, b"rang"));
                 break;
             }
@@ -227,14 +227,14 @@ fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
 
 fn called(at: u64, reply: &str) -> Outcome {
     Outcome::Called {
-        at: Stamp::new(Version::new(at), Deadline::new(0)),
+        at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(reply.as_bytes().to_vec()),
     }
 }
 
 fn failed(at: u64, reply: &str) -> Outcome {
     Outcome::Called {
-        at: Stamp::new(Version::new(at), Deadline::new(0)),
+        at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Failed(reply.as_bytes().to_vec()),
     }
 }
@@ -599,7 +599,7 @@ fn a_run_tells_the_body_it_keeps() {
     let kept = |call: Call| {
         let state = KvState::default();
         let with = state.resolve(&call).unwrap();
-        let ran = call.run(Deadline::new(0), &mut &state, &with);
+        let ran = call.run(Deadline::ZERO, &mut &state, &with);
         let ran = ran.unwrap_or_else(|never| match never {}).unwrap();
         ran.keeps().map(<[u8]>::to_vec)
     };
@@ -828,12 +828,7 @@ fn a_call_away_that_fails_changes_no_graph() {
             let empty = has_room.then_some(Ok(Found::Room { next: 0, bytes: 0 }));
             empty.ok_or(Abort::Ungraphed)
         };
-        let ran = run_apart(
-            &call,
-            Deadline::new(0),
-            (&mut Scout::default(), near),
-            &kept,
-        );
+        let ran = run_apart(&call, Deadline::ZERO, (&mut Scout::default(), near), &kept);
         let (ran, intents) = ran.unwrap().unwrap();
         (ran.is_done(), intents.additions().count())
     };

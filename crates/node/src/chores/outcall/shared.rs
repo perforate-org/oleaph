@@ -35,12 +35,12 @@ use oleaph_storage::{Call, Deadline, Interpreted, OutcallId, Outcalled, Request,
 use super::Flight;
 
 /// How long a member that is not among the first to send a request waits
-/// for those that are, in milliseconds.
-const HOLDS: u64 = 3_000;
+/// for those that are.
+const HOLDS: Duration = Duration::from_secs(3);
 
 /// How much longer each member waits than the one before it with what one
-/// member does alone, in milliseconds.
-const STEP: u64 = 1_000;
+/// member does alone.
+const STEP: Duration = Duration::from_secs(1);
 
 /// How long a member waits before it carries a message again that did not
 /// get there and back.
@@ -61,7 +61,7 @@ impl Late {
             return true;
         };
         let since = *self.0.entry(asked).or_insert(now);
-        now.millis() >= since.millis().saturating_add(holds)
+        now >= since.after(holds)
     }
 
     /// Forgets the requests of the shards `looked` at that are none of
@@ -76,13 +76,12 @@ impl Late {
     }
 }
 
-/// How long a member whose turn is `turn` holds back, in milliseconds, if
-/// it does.
-fn holds(turn: Turn) -> Option<u64> {
+/// How long a member whose turn is `turn` holds back, if it does.
+fn holds(turn: Turn) -> Option<Duration> {
     match turn {
         Turn::Now => None,
         Turn::After(before) => {
-            let before = u64::try_from(before.get()).unwrap_or(u64::MAX);
+            let before = u32::try_from(before.get()).unwrap_or(u32::MAX);
             Some(STEP.saturating_mul(before).min(HOLDS))
         }
         Turn::Later | _ => Some(HOLDS),
@@ -295,7 +294,7 @@ mod tests {
     #[test]
     fn a_member_not_among_the_first_holds_back_a_while() {
         let mut late = Late::default();
-        let start = Deadline::new(10);
+        let start = Deadline::from_millis(10);
         let asked = |shard| {
             (
                 ShardId::new(shard),
@@ -304,8 +303,8 @@ mod tests {
         };
         assert!(late.sends(asked(1), Turn::Now, start), "among the first");
         assert!(!late.sends(asked(1), Turn::Later, start));
-        let held = Deadline::new(10 + HOLDS);
-        let sooner = Deadline::new(9 + HOLDS);
+        let held = start.after(HOLDS);
+        let sooner = held.before();
         assert!(!late.sends(asked(1), Turn::Later, sooner));
         assert!(
             !late.sends(asked(2), Turn::Later, held),
@@ -314,7 +313,7 @@ mod tests {
         assert!(late.sends(asked(1), Turn::Later, held));
         late.clear_but(&BTreeSet::from([asked(2)]), |_| true);
         assert!(!late.sends(asked(1), Turn::Later, held), "forgotten");
-        let twice = Deadline::new(10 + 2 * HOLDS);
+        let twice = held.after(HOLDS);
         assert!(late.sends(asked(2), Turn::Later, twice), "kept");
         late.clear_but(&BTreeSet::new(), |shard| shard == ShardId::new(1));
         assert!(late.sends(asked(2), Turn::Later, twice), "not looked at");
@@ -325,7 +324,7 @@ mod tests {
         let after = |before| Turn::After(NonZeroUsize::new(before).expect("some"));
         assert_eq!(holds(Turn::Now), None);
         assert_eq!(holds(after(1)), Some(STEP));
-        assert_eq!(holds(after(2)), Some(2 * STEP));
+        assert_eq!(holds(after(2)), Some(STEP * 2));
         assert_eq!(holds(after(9)), Some(HOLDS), "no longer than the rest");
         assert_eq!(holds(Turn::Later), Some(HOLDS));
     }

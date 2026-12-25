@@ -404,8 +404,7 @@ pub(super) async fn freeze<'p>(
         }
         Leaving::Kept => {}
     }
-    let lifetime = u64::try_from(FREEZE_LIFETIME.as_millis()).unwrap_or(u64::MAX);
-    let deadline = Deadline::new(client.now().millis().saturating_add(lifetime));
+    let deadline = client.now().after(FREEZE_LIFETIME);
     let id = client.next_txn();
     let part = draft.into_part(carriage.from);
     let prepare =
@@ -508,7 +507,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(1)
+            Deadline::from_millis(1)
         }
 
         fn next_txn(&self) -> TxnId {
@@ -537,7 +536,7 @@ mod tests {
         Joining::new(
             TxnId::new(3),
             Primary::new(NamespaceId::DEFAULT, "a"),
-            Deadline::new(9),
+            Deadline::from_millis(9),
             Outline::of([PartDigest::new([1; 32])]).unwrap(),
         )
     }
@@ -551,7 +550,7 @@ mod tests {
         let seal = ImportStep::Seal(id);
         let abandon = ImportStep::Abandon(id);
         let wrote = Ok(Some(Took::At(at)));
-        let stamp = Stamp::new(at, Deadline::new(8));
+        let stamp = Stamp::new(at, Deadline::from_millis(8));
         let did = Ok(Some(Took::Did(stamp)));
         assert_eq!(took(&seal, committed.clone()), wrote, "sealed");
         assert_eq!(
@@ -592,7 +591,7 @@ mod tests {
             )))),
             "a seal that only prepared"
         );
-        let settle = ImportStep::Settle(id, Decision::Commit(Deadline::new(8)));
+        let settle = ImportStep::Settle(id, Decision::Commit(Deadline::from_millis(8)));
         let written = Some(Reply::Applied(Outcome::Decided(stamp)));
         assert_eq!(took(&settle, written.clone()), did, "settled");
         assert_eq!(

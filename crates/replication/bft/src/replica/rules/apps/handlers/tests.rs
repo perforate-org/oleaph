@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, MessageId, NamespaceId,
@@ -23,7 +25,7 @@ use crate::view::Time;
 const HALF: &[u8] = b"app/shop/d";
 
 /// By when the call that runs the handler is to be decided.
-const UNTIL: Deadline = Deadline::new(1_000);
+const UNTIL: Deadline = Deadline::from_millis(1_000);
 
 const fn txn() -> TxnId {
     TxnId::new(7)
@@ -78,9 +80,8 @@ fn tells(
 }
 
 /// A height at `millis` that holds no command.
-fn empty(ledger: &mut Ledger, millis: u64) {
-    let time = Time::new(millis.saturating_mul(1_000_000));
-    let _none = ledger.apply(&Tick::at(time, Vec::new()), &vouchers());
+fn empty(ledger: &mut Ledger, moment: Deadline) {
+    let _none = ledger.apply(&Tick::at(Time::at(moment), Vec::new()), &vouchers());
 }
 
 /// The handlers member 1 is to run.
@@ -103,7 +104,7 @@ fn parts(call: &Call, moment: u64) -> [Command; 2] {
 /// The same, of a transaction decided at `primary`.
 fn parts_at(primary: &Primary, call: &Call, moment: u64) -> [Command; 2] {
     let made = (NamespaceId::DEFAULT, call.clone());
-    let ran = (Digest::component(b"asks"), Deadline::new(moment));
+    let ran = (Digest::component(b"asks"), Deadline::from_millis(moment));
     let mut read = Scout::default();
     read.read(b"app/shop/count".to_vec(), None);
     let shards = [1, 2].map(|id| (side(HALF, id).keys().clone(), Version::new(1)));
@@ -160,7 +161,7 @@ fn a_handler_runs_across_shards_once_the_other_is_shown_that_the_first_prepared_
     prepares(&mut there, (2, &second), &shown, 4);
 
     let decide = |decision| Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
-    let commit = decide(Decision::Commit(Deadline::new(1)));
+    let commit = decide(Decision::Commit(Deadline::from_millis(1)));
     let others = [standing(&there, 2)];
     let at = decided(&tells(&mut here, 1, &commit, &others, 4));
     let told = decide(Decision::Committed(at.moment()));
@@ -171,7 +172,7 @@ fn a_handler_runs_across_shards_once_the_other_is_shown_that_the_first_prepared_
 
     // The shard owes it nothing any more.
     assert_eq!(handlers(&here), []);
-    empty(&mut here, 1);
+    empty(&mut here, Deadline::from_millis(1));
     assert_eq!(here.errand(&committee()), None);
     let again = tells(&mut here, 1, &first, &[], 6);
     assert!(!is_prepared(&again), "{again:?}");
@@ -242,10 +243,11 @@ fn a_handler_no_member_could_run_for_an_hour_is_dropped() {
     };
     let sent: Vec<_> = here.kv().outbox().map(|(sent, _)| sent).collect();
     assert_eq!(sent, [id]);
-    assert_eq!(here.errand(&committee()), Some(Deadline::new(TRIES).next()));
-    empty(&mut here, TRIES);
+    let given_up = here.kv().now().after(TRIES);
+    assert_eq!(here.errand(&committee()), Some(given_up.next()));
+    empty(&mut here, given_up);
     assert_eq!(handlers(&here).len(), 1, "until just then");
-    empty(&mut here, TRIES.saturating_add(1));
+    empty(&mut here, given_up.next());
     assert_eq!(handlers(&here), []);
     assert_eq!(here.kv().outbox().count(), 0);
     assert_eq!(here.errand(&committee()), None);
@@ -277,7 +279,7 @@ fn a_shard_that_proves_nothing_drops_a_handler_it_cannot_run() {
 }
 
 /// How long a message may wait: an hour.
-const LIFE: u64 = 3_600_000;
+const LIFE: Duration = Duration::from_secs(3_600);
 
 /// Has the app on shard `id` send `hear` a message as `arg` says, in a call
 /// that declares `prefix`, whose keys that shard holds.
@@ -337,7 +339,7 @@ fn taken(ledger: &Ledger, id: MessageId) -> Option<(String, Carried)> {
 /// Decides the transaction, prepared on both shards, at `past`.
 fn commits([here, there]: [&mut Ledger; 2], past: u64, nonce: u8) {
     let decide = |decision| Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
-    let commit = decide(Decision::Commit(Deadline::new(past)));
+    let commit = decide(Decision::Commit(Deadline::from_millis(past)));
     let others = [standing(there, 2)];
     let at = decided(&tells(here, 1, &commit, &others, nonce));
     let told = decide(Decision::Committed(at.moment()));
@@ -418,12 +420,11 @@ fn a_message_that_turns_out_to_reach_another_shard_runs_across_them() {
 fn a_message_no_member_could_run_in_time_came_too_late() {
     let ([mut here, _], id, message) = brought("shop 5 count said");
     let until = handler(&here).into_call().delivery().unwrap().until();
-    let late = until.millis().checked_add(1).unwrap();
-    assert!(late > LIFE);
+    assert!(until > Deadline::ZERO.after(LIFE));
     assert_eq!(here.errand(&committee()), Some(until.next()));
-    empty(&mut here, until.millis());
+    empty(&mut here, until);
     assert_eq!(handlers(&here).len(), 1, "until just then");
-    empty(&mut here, late);
+    empty(&mut here, until.next());
     assert_eq!(handlers(&here), []);
     assert_eq!(here.attested(), here.afresh());
     let (came, _) = taken(&here, id).unwrap();
@@ -444,23 +445,22 @@ fn a_message_prepared_in_time_is_not_late_until_it_is_decided() {
         assert_eq!(here.errand(&committee()), None, "nothing to wake for");
         let shown = [standing(&here, 1)];
         prepares(&mut there, (2, &second), &shown, 3);
-        let late = call.delivery().unwrap().until().millis();
-        let late = late.checked_add(1).unwrap();
+        let late = call.delivery().unwrap().until().next();
         empty(&mut here, late);
         assert!(taken(&here, id).is_none());
         assert_eq!(handlers(&here).len(), 1, "for a member to resolve");
         // Signed as late as it comes.
         let decision = if commit {
-            Decision::Commit(Deadline::new(late))
+            Decision::Commit(late)
         } else {
             Decision::Abort
         };
         let decide = Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
         let payload = decide.encode().unwrap().payload().to_vec();
-        let expiry = late.saturating_mul(1_000_000).saturating_add(100);
+        let expiry = late.nanos().saturating_add(100);
         let signed = SignedIngress::sign(&caller(), &side(HALF, 1), ingress(expiry, 4, payload));
         let grounds = Grounds::new(vec![standing(&there, 2)]).unwrap();
-        let time = Time::new(late.saturating_mul(1_000_000));
+        let time = Time::at(late);
         let order = grounds.order(signed).unwrap().encode();
         let settled = here.apply(&Tick::at(time, vec![order]), &vouchers());
         assert_eq!(here.attested(), here.afresh());
@@ -521,7 +521,7 @@ fn a_handler_whose_answer_no_app_awaits_is_owed_nothing() {
         panic!("a timer's");
     };
     let mut owed = Handlers::new();
-    owed.owe(Outcalled::fired(id), Deadline::new(0));
+    owed.owe(Outcalled::fired(id), Deadline::ZERO);
     let kept = owed.clone();
     owed.clear_but((here.shard(), here.kv()));
     assert_eq!(owed, kept);

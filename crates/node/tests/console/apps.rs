@@ -1193,7 +1193,7 @@ fn signer_of(
     (
         oleaph_http::Signer::new(Chain::direct(public.clone()), key),
         Principal::of(&public),
-        oleaph_storage::Deadline::new(now.millis().checked_add(60_000).unwrap()),
+        oleaph_storage::Deadline::from_millis(now.millis().checked_add(60_000).unwrap()),
     )
 }
 

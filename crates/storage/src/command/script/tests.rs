@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
@@ -38,7 +39,7 @@ fn run(script: &Script, held: &Held) -> Result<(WriteBatch, Vec<Answer>), Failur
         .iter()
         .map(|(key, value)| (key.clone(), (value.clone(), Lifetime::Lasting)))
         .collect();
-    let ran: Result<_, Infallible> = script.run(Deadline::new(0), &mut living);
+    let ran: Result<_, Infallible> = script.run(Deadline::ZERO, &mut living);
     let Ok(ran) = ran;
     ran
 }
@@ -315,7 +316,7 @@ fn a_script_has_a_fixed_encoding() {
         })
         .then(Op::Expire {
             key: b"e".to_vec(),
-            ends: Ends::After(3),
+            ends: Ends::After(Duration::from_millis(3)),
             when: Renew::Sooner,
         })
         .then(Op::Lifetime { key: b"l".to_vec() })
@@ -336,7 +337,7 @@ fn a_script_has_a_fixed_encoding() {
             &[5, 1, 0, 0, 0, b'x', 1, 0, 0, 0, b'y'],
             &[2, 1, 0, 0, 0, b'k', 1, 0, 1, 0, 0, 0, b'w'],
             &[6, 1, 0, 0, 0, b'e', 5, 2],
-            &3_u64.to_le_bytes(),
+            &3_000_000_u64.to_le_bytes(),
             &[7, 1, 0, 0, 0, b'l'],
             &[8, 1, 0, 0, 0, b'r'],
             &[0],
@@ -389,8 +390,8 @@ fn a_script_has_a_fixed_encoding() {
 fn ends() -> impl Strategy<Value = Ends> {
     prop_oneof![
         Just(Ends::Never),
-        any::<u64>().prop_map(|at| Ends::At(Deadline::new(at))),
-        any::<u64>().prop_map(Ends::After),
+        any::<u64>().prop_map(|at| Ends::At(Deadline::from_millis(at))),
+        any::<u64>().prop_map(|nanos| Ends::After(Duration::from_nanos(nanos))),
     ]
 }
 
@@ -552,7 +553,7 @@ proptest! {
 type Living = BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)>;
 
 fn until(millis: u64) -> Lifetime {
-    Lifetime::Until(Deadline::new(millis))
+    Lifetime::Until(Deadline::from_millis(millis))
 }
 
 /// `a` lasting, `b` until 10 and `c` until 5.
@@ -565,7 +566,7 @@ fn living() -> Living {
 
 /// Runs `script` at `now` on `held`.
 fn run_at(script: &Script, held: &Living, now: u64) -> Result<(WriteBatch, Vec<Answer>), Failure> {
-    let ran: Result<_, Infallible> = script.run(Deadline::new(now), &mut held.clone());
+    let ran: Result<_, Infallible> = script.run(Deadline::from_millis(now), &mut held.clone());
     let Ok(ran) = ran;
     ran
 }
@@ -598,10 +599,13 @@ fn puts_give_new_values_their_lifetime_or_the_old_one() {
         lives,
     };
     let script = Script::new()
-        .then(put("a", Lives::Ending(Ends::After(15))))
+        .then(put(
+            "a",
+            Lives::Ending(Ends::After(Duration::from_millis(15))),
+        ))
         .then(put("b", Lives::AsBefore))
         .then(put("c", Lives::AsBefore))
-        .then(put("d", Lives::Ending(Ends::At(Deadline::new(4)))))
+        .then(put("d", Lives::Ending(Ends::At(Deadline::from_millis(4)))))
         .then(put("e", Lives::Ending(Ends::Never)));
     let (batch, _answers) = run_at(&script, &living(), 5).unwrap();
     assert_eq!(
@@ -678,7 +682,7 @@ fn expiring_renews_by_the_old_lifetime() {
     }
     let after = Script::new().then(Op::Expire {
         key: b"b".to_vec(),
-        ends: Ends::After(7),
+        ends: Ends::After(Duration::from_millis(7)),
         when: Renew::Always,
     });
     let (later, _answers) = run_at(&after, &living(), 5).unwrap();
@@ -705,7 +709,7 @@ fn lifetimes_answer_with_the_moment() {
         .then(lifetime("z"));
     let (batch, answers) = run_at(&script, &living(), 5).unwrap();
     assert!(batch.is_empty());
-    let now = Deadline::new(5);
+    let now = Deadline::from_millis(5);
     assert_eq!(
         answers,
         [

@@ -212,7 +212,7 @@ impl Shards for Halves {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(100)
+        Deadline::from_millis(100)
     }
 
     fn next_txn(&self) -> TxnId {
@@ -286,7 +286,10 @@ fn a_shard_hands_rows_back_once_it_did_enough() {
 fn a_shard_refuses_rows_it_cannot_read_and_too_many() {
     let halves = pairs();
     let ask = |replica: &Fake, bytes: Vec<u8>| {
-        let call = Call::AsOf(AsOf::new(Deadline::new(100), vec![Look::Rows(bytes)]));
+        let call = Call::AsOf(AsOf::new(
+            Deadline::from_millis(100),
+            vec![Look::Rows(bytes)],
+        ));
         answer(replica, call).now_or_never().unwrap()
     };
     let garbled = ask(&halves.replicas[0], vec![0xFF; 3]);

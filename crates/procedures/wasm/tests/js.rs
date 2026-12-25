@@ -67,7 +67,7 @@ fn called(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Int
     let outcome = state
         .apply_at(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Call(call),
         )
         .unwrap_or_else(|never| match never {});
@@ -220,7 +220,7 @@ fn a_hono_app_sets_a_timer_whose_firing_its_procedure_takes() {
     let outcome = state
         .apply_at(
             Version::new(3),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -249,7 +249,7 @@ fn fire(
     let outcome = state
         .apply_at(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -371,7 +371,7 @@ fn published(state: &mut KvState, version: u64, command: Command) -> Vec<(String
     let _outcome = state
         .apply_noting(
             Version::new(version),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             command,
             |noted| {
                 if let Noted::Published(_, published) = noted {

@@ -491,7 +491,12 @@ mod tests {
         assert!(Command::Kv(WriteBatch::new()).is_of_keys());
         assert!(Command::Script(Script::new()).is_of_keys());
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let decide = Decide::new(TxnId::new(1), primary, Deadline::new(1), Decision::Abort);
+        let decide = Decide::new(
+            TxnId::new(1),
+            primary,
+            Deadline::from_millis(1),
+            Decision::Abort,
+        );
         assert!(!Command::Decide(decide).is_of_keys());
     }
 
@@ -514,7 +519,7 @@ mod tests {
     }
 
     fn decision() -> impl Strategy<Value = Decision> {
-        let moment = || any::<u64>().prop_map(Deadline::new);
+        let moment = || any::<u64>().prop_map(Deadline::from_millis);
         prop_oneof![
             moment().prop_map(Decision::Commit),
             moment().prop_map(Decision::Committed),
@@ -562,8 +567,9 @@ mod tests {
                 |(key, value, deadline)| KvOp::Put {
                     key,
                     value,
-                    lifetime: deadline
-                        .map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at))),
+                    lifetime: deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(
+                        Deadline::from_millis(at)
+                    )),
                 }
             ),
             bytes().prop_map(|key| KvOp::Delete { key }),
@@ -773,11 +779,11 @@ mod tests {
         ) {
             let primary = Primary::new(NamespaceId::new(namespace), key.clone());
             for command in [
-                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction.clone())).unwrap()),
-                Command::Whole(Whole::new(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap().unwrap()),
-                Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::new(deadline), decision)),
-                Command::Collect(Collect::Fence(Deadline::new(deadline))),
-                Command::Collect(Collect::Forget(Deadline::new(deadline))),
+                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(NamespaceId::new(namespace), transaction.clone())).unwrap()),
+                Command::Whole(Whole::new(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap().unwrap()),
+                Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::from_millis(deadline), decision)),
+                Command::Collect(Collect::Fence(Deadline::from_millis(deadline))),
+                Command::Collect(Collect::Forget(Deadline::from_millis(deadline))),
                 Command::Script(Script::new().get(key.clone()).add(key.clone(), 1)),
                 Command::Script(
                     Script::new()

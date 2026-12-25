@@ -29,7 +29,7 @@ const ID: TxnId = TxnId::new(9);
 
 fn txn() -> (TxnId, Primary, Deadline) {
     let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/b");
-    (ID, primary, Deadline::new(100))
+    (ID, primary, Deadline::from_millis(100))
 }
 
 /// The keys of the two shards.
@@ -62,8 +62,8 @@ fn write(state: &mut KvState, key: &str, value: &str) {
     let sums = Digest::component(SUMS.as_bytes());
     assert_eq!(prepare(state, 3, batch, Some(sums)), prepared());
     let primary = Primary::new(NamespaceId::DEFAULT, key);
-    let commit = Decision::Commit(Deadline::new(0));
-    let decide = Decide::new(TxnId::new(3), primary, Deadline::new(100), commit);
+    let commit = Decision::Commit(Deadline::ZERO);
+    let decide = Decide::new(TxnId::new(3), primary, Deadline::from_millis(100), commit);
     let decided = command(state, 4, Command::Decide(decide));
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
 }
@@ -80,7 +80,7 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
     let mut scout = Scout::default();
     // Each run reads one key or span more than the one before.
     for _ in 0..64 {
-        match call().run(Deadline::new(0), &mut scout, &kept) {
+        match call().run(Deadline::ZERO, &mut scout, &kept) {
             Ok(ran) => {
                 assert!(ran.is_ok());
                 return scout;
@@ -119,7 +119,7 @@ fn claim_of(call: Call, body: &str, read: Scout) -> Claim {
     let digest = Digest::component(body.as_bytes());
     let shards = spans().map(|span| (span, at)).to_vec();
     let namespace = NamespaceId::DEFAULT;
-    let ran = (digest, Deadline::new(0));
+    let ran = (digest, Deadline::ZERO);
     Claim::new((namespace, call), ran, read, shards).unwrap()
 }
 
@@ -130,7 +130,7 @@ fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
 }
 
 fn prepared() -> Outcome {
-    Outcome::Prepared(Stamp::new(Version::new(3), Deadline::new(0)))
+    Outcome::Prepared(Stamp::new(Version::new(3), Deadline::ZERO))
 }
 
 /// The part the shard holds prepared.
@@ -168,7 +168,12 @@ fn each_shard_finds_its_own_part_of_what_the_call_wrote() {
         ));
     }
     let (id, primary, deadline) = txn();
-    let commit = Decide::new(id, primary, deadline, Decision::Commit(Deadline::new(1)));
+    let commit = Decide::new(
+        id,
+        primary,
+        deadline,
+        Decision::Commit(Deadline::from_millis(1)),
+    );
     let _decided = command(&mut held, 5, Command::Decide(commit));
     let written = held.get(b"app/shop/b").unwrap();
     assert_eq!(written.as_deref(), Some(b"1".as_slice()));
@@ -182,7 +187,7 @@ fn a_shard_counts_the_fuel_the_call_burned_on_it() {
     let (mut burned, mut named) = (Vec::new(), Vec::new());
     let outcome = states[0].apply_noting(
         Version::new(3),
-        Deadline::new(0),
+        Deadline::ZERO,
         Command::Ahead(ahead),
         |noted| match noted {
             Noted::Burned(fuel) => burned.push(fuel),
@@ -296,7 +301,7 @@ fn a_claim_of_keys_on_no_shard_it_names_is_refused() {
     let told = |spans: &[&Spans]| {
         let shards = spans.iter().map(|span| ((*span).clone(), Version::new(2)));
         let made = (NamespaceId::DEFAULT, call());
-        let ran = (digest, Deadline::new(0));
+        let ran = (digest, Deadline::ZERO);
         let claim = Claim::new(made, ran, read.clone(), shards.collect()).unwrap();
         send(&mut states[0].clone(), &claim, 0)
     };
@@ -320,7 +325,7 @@ fn a_call_that_writes_on_no_shard_it_names_is_refused() {
     let states = shards(body);
     let [left, _right] = spans();
     let made = (NamespaceId::DEFAULT, call());
-    let ran = (Digest::component(body.as_bytes()), Deadline::new(0));
+    let ran = (Digest::component(body.as_bytes()), Deadline::ZERO);
     let shards = vec![(left, Version::new(2))];
     let claim = Claim::new(made, ran, read(&states, body), shards).unwrap();
     assert_eq!(
@@ -346,7 +351,10 @@ fn a_shard_runs_the_version_it_installed_near_its_clock() {
     let read = read(&states, SUMS);
     let claimed = claim(SUMS, read.clone());
     let made = (NamespaceId::DEFAULT, call());
-    let late = (Digest::component(SUMS.as_bytes()), Deadline::new(60_001));
+    let late = (
+        Digest::component(SUMS.as_bytes()),
+        Deadline::from_millis(60_001),
+    );
     let shards = spans().map(|span| (span, Version::new(2))).to_vec();
     let late = Claim::new(made, late, read, shards).unwrap();
     assert_eq!(
@@ -361,7 +369,7 @@ fn a_shard_runs_the_version_it_installed_near_its_clock() {
         Outcome::Aborted(Abort::Reinstalled)
     );
     let mut burned = Vec::new();
-    let again = states[0].apply_noting(Version::new(5), Deadline::new(0), ahead(), |noted| {
+    let again = states[0].apply_noting(Version::new(5), Deadline::ZERO, ahead(), |noted| {
         if let Noted::Burned(fuel) = noted {
             burned.push(fuel);
         }
@@ -382,7 +390,7 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
     let digest = Digest::component(SUMS.as_bytes());
     let made = |call: Call, shards: &[&Spans]| {
         let shards = shards.iter().map(|span| ((*span).clone(), at)).collect();
-        let ran = (digest, Deadline::new(0));
+        let ran = (digest, Deadline::ZERO);
         Claim::new((NamespaceId::DEFAULT, call), ran, Scout::default(), shards)
     };
     assert!(made(call(), &[&left, &right]).is_some());
@@ -430,7 +438,7 @@ fn it_round_trips_as_a_command_and_within_a_part() {
     let claim = claim(SUMS, read(&states, SUMS));
     let ahead = Ahead::new(txn(), claim.clone(), 1).unwrap();
     assert_eq!(ahead.id(), ID);
-    assert_eq!(ahead.deadline(), Deadline::new(100));
+    assert_eq!(ahead.deadline(), Deadline::from_millis(100));
     let asked = Command::Ahead(Box::new(ahead));
     assert!(asked.is_repeatable());
     assert_eq!(asked.reach(), None);
@@ -447,7 +455,7 @@ const PUTS: &str = "put app/shop/b 1\nput app/shop/y 1\necho";
 
 /// How a message that may be delivered until 50 is.
 const fn delivery() -> Delivery {
-    Delivery::new(MessageId::new([1; 20]), Deadline::new(50))
+    Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(50))
 }
 
 /// The call that delivers it, whose first key is on the first shard.
@@ -522,7 +530,7 @@ fn a_call_across_shards_takes_its_message_as_it_commits() {
             "whether it takes it is not decided"
         );
     }
-    let commit = Decision::Commit(Deadline::new(1));
+    let commit = Decision::Commit(Deadline::from_millis(1));
     for state in [&mut left, &mut right] {
         assert!(matches!(decide(state, 6, commit), Outcome::Decided(_)));
     }
@@ -553,7 +561,7 @@ fn a_call_across_shards_takes_no_message_past_its_moment() {
     let mut left = shards(PUTS)[0].clone();
     let late = left.apply_noting(
         Version::new(3),
-        Deadline::new(51),
+        Deadline::from_millis(51),
         taking(&delivered()),
         |_| {},
     );
@@ -564,9 +572,9 @@ fn a_call_across_shards_takes_no_message_past_its_moment() {
 /// delivers it again then is not told that it came too late.
 #[test]
 fn a_message_a_part_takes_is_not_late_before_the_part_is_decided() {
-    let late = Deadline::new(51);
+    let late = Deadline::from_millis(51);
     for (decision, runs) in [
-        (Decision::Commit(Deadline::new(51)), true),
+        (Decision::Commit(Deadline::from_millis(51)), true),
         (Decision::Abort, false),
     ] {
         let [mut left, _] = delivering();
@@ -594,11 +602,11 @@ fn a_message_a_part_takes_is_not_late_before_the_part_is_decided() {
 #[test]
 fn what_a_message_became_is_open_until_its_moment_and_forgotten_an_hour_after() {
     let left = shards(PUTS)[0].clone();
-    assert_eq!(left.became(delivery(), Deadline::new(50)), None);
+    assert_eq!(left.became(delivery(), Deadline::from_millis(50)), None);
     let hour = 3_600_000_u64;
     let forgotten = hour.checked_add(51).unwrap();
     for (now, why) in [(51, Abort::Expired), (forgotten, Abort::Unrecalled)] {
-        let became = left.became(delivery(), Deadline::new(now));
+        let became = left.became(delivery(), Deadline::from_millis(now));
         assert_eq!(became, Some(Outcome::Aborted(why)), "at {now}");
     }
 }
@@ -646,12 +654,17 @@ fn told(state: &mut KvState, version: u64, decision: Decision) -> Vec<Published>
     let (id, primary, deadline) = txn();
     let decide = Command::Decide(Decide::new(id, primary, deadline, decision));
     let mut published = Vec::new();
-    let _decided = state.apply_noting(Version::new(version), Deadline::new(20), decide, |noted| {
-        if let Noted::Published(app, message) = noted {
-            assert_eq!(app, &shop());
-            published.push(message.clone());
-        }
-    });
+    let _decided = state.apply_noting(
+        Version::new(version),
+        Deadline::from_millis(20),
+        decide,
+        |noted| {
+            if let Noted::Published(app, message) = noted {
+                assert_eq!(app, &shop());
+                published.push(message.clone());
+            }
+        },
+    );
     published
 }
 
@@ -671,7 +684,7 @@ fn a_call_across_shards_asks_as_it_commits() {
     for state in [&left, &right] {
         assert_eq!(awaited(state), [], "not yet");
     }
-    let commit = Decision::Commit(Deadline::new(20));
+    let commit = Decision::Commit(Deadline::from_millis(20));
     let say = |text: &str| Published::new("room", Said::Text(text.into()));
     let told_left = told(&mut left, 6, commit);
     assert_eq!(told_left, [say("hi"), say("bye")], "in order");
@@ -761,7 +774,7 @@ fn a_claim_without_the_shard_of_its_call_s_first_key_is_refused() {
     let [_, right] = states;
     let [_, held] = spans();
     let told = |call: Call| {
-        let ran = (Digest::component(body.as_bytes()), Deadline::new(0));
+        let ran = (Digest::component(body.as_bytes()), Deadline::ZERO);
         let shards = vec![(held.clone(), Version::new(2))];
         let made = (NamespaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, found.clone(), shards).unwrap();
@@ -823,7 +836,7 @@ fn a_handler_across_shards_is_handed_its_answer_once() {
         );
         assert_eq!(left.outbox().count(), 1, "awaited until it is decided");
     }
-    let commit = Decision::Commit(Deadline::new(1));
+    let commit = Decision::Commit(Deadline::from_millis(1));
     for (state, wrote) in [(&mut left, "app/shop/b"), (&mut right, "app/shop/y")] {
         assert!(matches!(decide(state, 7, commit), Outcome::Decided(_)));
         assert_eq!(
@@ -873,7 +886,7 @@ fn a_call_that_hands_an_answer_on_round_trips() {
 fn causes_are_the_same_by_what_brought_them() {
     let message = |id, until| {
         let id = MessageId::new([id; 20]);
-        Cause::Message(Delivery::new(id, Deadline::new(until)))
+        Cause::Message(Delivery::new(id, Deadline::from_millis(until)))
     };
     let answer = |index| Cause::Answer(OutcallId::new(Version::new(3), index));
     assert!(message(1, 5).is_of(message(1, 6)));

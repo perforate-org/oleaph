@@ -130,7 +130,7 @@ mod fixture {
                     return Interpreted::Replied(value);
                 }
                 Some(b"later") => {
-                    let timer = Outcall::to(Recipient::Later(Deadline::new(0)), b"rang");
+                    let timer = Outcall::to(Recipient::Later(Deadline::ZERO), b"rang");
                     let on = |prefix: &Vec<u8>| timer.clone().with_prefixes(vec![prefix.clone()]);
                     call.args()
                         .iter()
@@ -138,7 +138,7 @@ mod fixture {
                         .for_each(|at| session.call_out(at));
                 }
                 Some(b"both") => {
-                    let timer = Outcall::to(Recipient::Later(Deadline::new(0)), b"rang");
+                    let timer = Outcall::to(Recipient::Later(Deadline::ZERO), b"rang");
                     session.call_out(timer.with_prefixes(call.args().to_vec()));
                 }
                 Some(b"rang") => {

@@ -527,7 +527,7 @@ fn request_with(method: &str, target: &str, body: &str, headers: &hyper::HeaderM
 
 /// A moment a minute after [`NOW`].
 const fn soon() -> oleaph_storage::Deadline {
-    oleaph_storage::Deadline::new(NOW + 60_000)
+    oleaph_storage::Deadline::from_millis(NOW + 60_000)
 }
 
 #[tokio::test]
@@ -596,9 +596,10 @@ async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
         .unwrap();
     let mut partial = headers.clone();
     let _expiry = partial.remove("oleaph-expiry");
-    let past = oleaph_storage::Deadline::new(NOW - 1000);
-    let far =
-        oleaph_storage::Deadline::new(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap() + 1);
+    let past = oleaph_storage::Deadline::from_millis(NOW - 1000);
+    let far = oleaph_storage::Deadline::from_millis(
+        NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap() + 1,
+    );
     let mut garbled = headers.clone();
     let _chain = garbled.insert(
         "oleaph-chain",
@@ -653,7 +654,7 @@ async fn a_request_may_expire_as_far_ahead_as_the_most_and_through_a_live_delega
     let apps = Arc::new(Echo::default());
     let target = "/games/shop/buy?arg=7";
     let latest =
-        oleaph_storage::Deadline::new(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap());
+        oleaph_storage::Deadline::from_millis(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap());
     let (signer, _) = signer_of(1);
     let at_most = signer
         .headers((&Method::POST, "x", target), b"", latest)

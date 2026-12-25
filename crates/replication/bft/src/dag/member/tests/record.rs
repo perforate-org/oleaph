@@ -461,7 +461,7 @@ fn ahead(at: Deadline) -> Vec<Vec<u8>> {
     let mut draft = Draft::new(Version::ZERO);
     draft.put("c", "1");
     let part = draft.into_part(NamespaceId::DEFAULT);
-    let (id, until) = (TxnId::new(1), Deadline::new(60_000));
+    let (id, until) = (TxnId::new(1), Deadline::from_millis(60_000));
     let prepare = Prepare::alone(id, primary(), until, part).unwrap();
     let decide = Decide::new(id, primary(), until, Decision::Commit(at));
     let commands = [Command::Prepare(prepare), Command::Decide(decide)];
@@ -475,7 +475,7 @@ fn ahead(at: Deadline) -> Vec<Vec<u8>> {
 #[test]
 fn a_moment_may_end_within_a_height() {
     let mut table = Table::of(unwritten);
-    for ordered in ahead(Deadline::new(5)) {
+    for ordered in ahead(Deadline::from_millis(5)) {
         table.submit(0, ordered);
     }
     table.submit(0, put(1, "d", b"1"));
