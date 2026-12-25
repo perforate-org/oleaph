@@ -406,6 +406,9 @@ mod tests {
         let most = known(Onward::MOST, Some(word.clone()));
         assert_eq!(most.presence(), Some(&word));
         assert_eq!(Onward::decode(&most.encode().unwrap()).as_ref(), Ok(&most));
+        let asked = |count| Ok(vec![next.clone(); count]);
+        let told = Onward::of(asked, Some(word.clone())).unwrap();
+        assert_eq!(told, known(Onward::MOST, None), "asked for one more");
         let more = known(Onward::MOST + 1, Some(word));
         assert_eq!(more.successions(), most.successions());
         assert_eq!(more.presence(), None);
