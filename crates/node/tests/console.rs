@@ -957,6 +957,10 @@ fn a_node_serves_its_metrics() {
         .and_then(|count| count.parse::<u64>().ok());
     assert!(commits.is_some_and(|count| count > 0), "commits: {page}");
     assert!(
+        page.contains("oleaph_chunks_lacking 0\n"),
+        "of its large objects: {page}"
+    );
+    assert!(
         !page.contains("oleaph_archive"),
         "it has no archive: {page}"
     );

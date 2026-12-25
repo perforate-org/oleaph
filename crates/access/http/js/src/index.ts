@@ -4,6 +4,7 @@
  * them or make one up. See the README.
  */
 
+export { type Identifying, InternetIdentity } from "./internet-identity.ts";
 export { SessionKey } from "./key.ts";
 export { forget, keep, recall } from "./keep.ts";
 export { type Creating, Passkey } from "./passkey.ts";

@@ -110,7 +110,7 @@ fn commands_gather_only_under_rules_that_read_them_apart() {
             Ok(put(SHOP, b"a"))
         }
     }
-    assert_eq!(Any.sight(), Sight::Whole);
+    assert_eq!(Any.sight(b""), Sight::Whole);
     let mut ledger = Ledger::new(ShardState::default()).ruled(Arc::new(Any));
     let tick = ingress(1, &Command::Tick);
     let becomes = ledger.take(&tick, &Asked::of(&tick), &Grounds::default());
