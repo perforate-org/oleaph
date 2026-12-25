@@ -937,14 +937,20 @@ pub enum Barred {
     /// succeed.
     #[error("the namespace used its share of the shard for this second")]
     Spent,
+    /// Its namespace holds as much as the shard lets it. Sending it again
+    /// fails the same way until the namespace removes some of that, which it
+    /// still may.
+    #[error("the namespace holds as much as the shard lets it")]
+    Full,
 }
 
 impl Barred {
-    /// Appends 1 or 2, in the order above.
+    /// Appends 1, 2 or 3, in the order above.
     fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::Unallowed => 1,
             Self::Spent => 2,
+            Self::Full => 3,
         });
     }
 
@@ -953,6 +959,7 @@ impl Barred {
         match reader.read::<u8>()? {
             1 => Ok(Self::Unallowed),
             2 => Ok(Self::Spent),
+            3 => Ok(Self::Full),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -1091,6 +1098,7 @@ mod tests {
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),
             Just(Abort::Barred(Barred::Spent)),
+            Just(Abort::Barred(Barred::Full)),
             any::<u32>().prop_map(|id| Abort::Unheard(NamespaceId::new(id))),
         ]
     }

@@ -30,7 +30,8 @@
 //! the shard it names keeps places them there ([`oleaph_bft::Shared`]).
 //! It may say how much they use of the shard in a second: so many units
 //! each, and so many more for all of them together, where a write is a unit,
-//! and one more for each KiB it is long. Without, it is
+//! and one more for each KiB it is long. It may then say how much each
+//! holds at most, as `32MiB`. Without, it is
 //! [`Quota::DEFAULT`]. A write past that changes nothing.
 //! One with `steward` lines charters such a directory: anyone opens
 //! namespaces in it, on the shards those principals name
@@ -123,7 +124,7 @@ use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Principal, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Chartered, NamespaceName};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{Ceiling, NamespaceId, ShardId};
 
 /// Why a charter's file did not read.
 #[derive(Debug, thiserror::Error)]
@@ -436,10 +437,14 @@ impl Draft {
                 let directory = directory.parse().map_err(|_| Problem::Unreadable)?;
                 self.keep(Keeps::Shared(Shared::new(ShardId::new(directory))))
             }
-            ["shared", directory, each, more] => {
+            ["shared", directory, each, more, holds @ ..] if holds.len() < 2 => {
                 let number = |word: &str| word.parse().map_err(|_| Problem::Unreadable);
                 let shared = Shared::new(ShardId::new(number(directory)?));
-                let quota = Quota::new(number(each)?, number(more)?);
+                let used = Quota::new(number(each)?, number(more)?);
+                let quota = holds.iter().try_fold(used, |quota, most| {
+                    let most: Ceiling = most.parse().map_err(|_| Problem::Unreadable)?;
+                    Ok(quota.holding(most.bytes().get()))
+                })?;
                 self.keep(Keeps::Shared(shared.on(quota)))
             }
             ["steward", principal] => {
@@ -777,6 +782,8 @@ mod tests {
         assert_eq!(keeps("shared 90"), Keeps::Shared(shared));
         let limited = shared.on(Quota::new(5, 60));
         assert_eq!(keeps("shared 90 5 60"), Keeps::Shared(limited));
+        let held = shared.on(Quota::new(5, 60).holding(7 << 20));
+        assert_eq!(keeps("shared 90 5 60 7MiB"), Keeps::Shared(held));
         assert_eq!(
             keeps(&format!("steward {ann}\nsteward {bob}")),
             Keeps::Directory(BTreeSet::from([ann, bob]))
@@ -795,6 +802,11 @@ mod tests {
             ("\nshared s90".to_owned(), Problem::Unreadable),
             ("\nshared 90 5".to_owned(), Problem::Unknown(Form::Charter)),
             ("\nshared 90 5 many".to_owned(), Problem::Unreadable),
+            ("\nshared 90 5 60 7".to_owned(), Problem::Unreadable),
+            (
+                "\nshared 90 5 60 7MiB 8MiB".to_owned(),
+                Problem::Unknown(Form::Charter),
+            ),
         ] {
             assert_eq!(parse(&lines), twice(problem), "{lines}");
         }

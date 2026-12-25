@@ -608,6 +608,9 @@ member 1 127.0.0.1:7001 <通信鍵> <投票鍵> alice
 次の秒にまた書ける。書き込み 1 件が 1 単位で、長さ 1 KiB ごとに 1 単位増える。枠の大きさは
 `shared <台帳のシャード> <名前空間ごと> <余り>` と書いて変えられる(全メンバーで同じにする)。
 
+1 つの名前空間が置けるのは 32 MiB まで。いっぱいになると書き込みは断られ、読むのと消すのは
+できる。消して空けば、また書ける。大きさは余りの後ろに `64MiB` のように書いて変えられる。
+
 ```sh
 oleaph namespace --dir me --charter directory --charter shared open shop
 oleaph client --dir me --charter directory --charter shared --namespace shop put apple red

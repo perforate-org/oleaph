@@ -43,7 +43,7 @@ fn script(ops: impl IntoIterator<Item = Op>) -> Script {
 }
 
 /// `held` with `batch` written over it.
-fn written(held: &Living, batch: WriteBatch) -> Living {
+pub(super) fn written(held: &Living, batch: WriteBatch) -> Living {
     let mut held = held.clone();
     for op in batch.into_ops() {
         match op {
