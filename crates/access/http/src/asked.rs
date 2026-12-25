@@ -8,6 +8,8 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::{AppName, Call, Face};
 use oleaph_web::{Mounted, Unasked, asked, unescaped_text as text};
 
+use crate::answer::Answer;
+use crate::fetched::sent;
 use crate::signed::{Signing, Witness, target_of};
 use crate::{Apps, Hosting, Standing};
 
@@ -221,6 +223,24 @@ impl Visit {
         let space = self.app.space();
         let keys = keys.map(|key| [space.as_slice(), key].concat()).collect();
         apps.standing(namespace, &self.app, keys).await
+    }
+
+    /// What `answer`, of the app's handler on `namespace` to a request of
+    /// `head`, comes to, once an object it points to stands in it
+    /// ([`POINTER`](crate::POINTER)).
+    pub(crate) async fn sent<A: Apps>(
+        &self,
+        apps: &A,
+        namespace: NamespaceId,
+        head: (&Method, &HeaderMap),
+        answer: Answer,
+    ) -> Answer {
+        sent(
+            (apps.objects(namespace), &self.app, apps.now()),
+            head,
+            answer,
+        )
+        .await
     }
 
     /// What it asks the app's handler for: a path and a query.

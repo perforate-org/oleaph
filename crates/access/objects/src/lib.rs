@@ -50,7 +50,7 @@ pub use view::copying::{Copied, Copying};
 pub use view::multipart::Uploads;
 pub use view::vouching::{Vouched, Vouchers};
 pub use voucher::{
-    Access, Holder, LEAST_SECRET, NotASecret, PrefixTooLong, Secret, Voucher, VoucherId,
+    Access, Claimant, Holder, LEAST_SECRET, NotASecret, PrefixTooLong, Secret, Voucher, VoucherId,
 };
 
 #[cfg(test)]
