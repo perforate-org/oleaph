@@ -697,11 +697,12 @@ mod tests {
     use oleaph_graph::Vgp;
 
     use super::{Carried, Placed, Standing, Unmoved, Way, advance};
+    use crate::Graph as _;
     use crate::catalog::mark::Mark;
     use crate::plan::expr::Expr;
     use crate::plan::{Repeats, Slot, Step};
     use crate::row::Row;
-    use crate::spread::Nowhere;
+    use crate::spread::{Apart, Nowhere};
 
     fn placed(held: i64) -> Placed {
         Placed::new(3, Row::of([(Slot::FIRST, Value::Int64(held))]))
@@ -751,6 +752,15 @@ mod tests {
         way.done = vec![row(1), row(1), row(2), row(1)];
         way.choose(&steps);
         assert_eq!(way.done, [row(1), row(2)]);
+    }
+
+    #[test]
+    fn a_part_that_holds_nothing_does_not_list_a_graph() {
+        let nowhere = Nowhere::<Infallible>(PhantomData);
+        let vertices = nowhere.vertices(None).now_or_never().unwrap();
+        assert!(matches!(vertices, Err(Apart::Everywhere)), "{vertices:?}");
+        let listing = nowhere.listing(&[]).now_or_never().unwrap();
+        assert!(matches!(listing, Err(Apart::Everywhere)), "{listing:?}");
     }
 
     #[test]
