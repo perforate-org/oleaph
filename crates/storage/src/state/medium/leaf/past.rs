@@ -151,11 +151,7 @@ mod tests {
         assert!(refused(&forged), "another value");
         let others = tens(&["a", "x", "c", "d"]);
         let others = History::from(&others);
-        let of_another = shown(
-            &others,
-            &Older::then(None, &[], others.rows().1),
-            at,
-        );
+        let of_another = shown(&others, &Older::then(None, &[], others.rows().1), at);
         assert!(refused(&of_another), "that of another key");
     }
 }

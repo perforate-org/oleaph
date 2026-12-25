@@ -2,56 +2,48 @@
 //! state forgot.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{Forgotten, History, Older};
 
 /// The [`Older`] versions of the keys that hold many, by key: a write to one
-/// hashes what it changes alone. Clones share them until one changes.
+/// hashes what it changes alone.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Olders(Arc<BTreeMap<Vec<u8>, Arc<Older>>>);
+pub(super) struct Olders(BTreeMap<Vec<u8>, Older>);
 
 impl Olders {
     /// Those of `key`, if it holds many.
     pub(super) fn get(&self, key: &[u8]) -> Option<&Older> {
-        self.0.get(key).map(|older| &**older)
+        self.0.get(key)
     }
 
     /// The digest of the leaf of `key`, whose versions are `history` now.
     pub(super) fn follow(&mut self, key: &[u8], history: &History<'_>) -> Digest {
-        let olders = Arc::make_mut(&mut self.0);
-        let older = Arc::make_mut(olders.entry(key.to_vec()).or_default());
+        let older = self.0.entry(key.to_vec()).or_default();
         history.leaf(older).digest()
     }
 
     /// Lets go of those of `key`, if there are any.
     pub(super) fn drop(&mut self, key: &[u8]) {
-        if self.0.contains_key(key) {
-            let _gone = Arc::make_mut(&mut self.0).remove(key);
-        }
+        let _gone = self.0.remove(key);
     }
 
     /// Lets go of all.
     pub(super) fn clear(&mut self) {
-        self.0 = Arc::default();
+        self.0.clear();
     }
 }
 
 /// The versions that a state forgot as it applied the height after one, by
-/// key. Clones share them.
+/// key.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Lost(Arc<BTreeMap<Vec<u8>, Vec<Forgotten>>>);
+pub(super) struct Lost(BTreeMap<Vec<u8>, Vec<Forgotten>>);
 
 impl Lost {
     /// Takes in `more`, forgotten after those it has.
     pub(super) fn extend(&mut self, more: Vec<(Vec<u8>, Forgotten)>) {
-        if more.is_empty() {
-            return;
-        }
-        let lost = Arc::make_mut(&mut self.0);
         for (key, forgotten) in more {
-            lost.entry(key).or_default().push(forgotten);
+            self.0.entry(key).or_default().push(forgotten);
         }
     }
 
