@@ -164,11 +164,11 @@ fn a_js_app_has_what_its_engine_lacks_of_the_web() {
 #[test]
 fn a_js_app_asks_the_host_in_its_calls_and_not_while_it_is_built() {
     let mut state = installed();
-    let refused = "crypto.randomUUID asks the host, and there is none while the app is built: use it in a call";
-    assert_eq!(
-        get(&mut state, 2, "/built").1,
-        format!(r#"["{refused}",36]"#)
-    );
+    let built = r#"[0,true,"crypto.randomUUID","get","query",36]"#;
+    assert_eq!(get(&mut state, 2, "/built").1, built);
+    let mut state = installed_as(js_node());
+    let hello = get(&mut state, 2, "/files").1;
+    assert_eq!(get(&mut state, 3, "/built").1, hello);
 }
 
 #[test]

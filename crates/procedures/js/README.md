@@ -45,7 +45,8 @@ npx oleaph-js build app.ts app.wasm
   timer waits forever (set one with `db.schedule`).
 - While the app is built there is no call and no host to ask:
   `Math.random()` draws from a fixed sequence, `performance.now()` stands at
-  0, and `crypto` and timers throw. Make secrets and ids in a call.
+  0, and `crypto`, timers and `db` throw. Make secrets and ids in a call.
+  `fs` reads the files the app was built with.
 - A `GET` or `HEAD` is a query: a write refuses.
 - A response may be a stream: it is read to its end within the call, and
   answered whole.
