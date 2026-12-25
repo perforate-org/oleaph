@@ -1,4 +1,4 @@
-//! The threads OleaphDB splits work of its own among, when one takes too
+//! The threads Oleaph DB splits work of its own among, when one takes too
 //! long.
 //!
 //! They wait for work, so that handing some to them costs less than starting

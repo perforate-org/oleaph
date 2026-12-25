@@ -1,4 +1,4 @@
-//! The keys of a worker.
+//! The keys of a daemon.
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,27 +9,27 @@ use oleaph_storage::{End, Span};
 /// What the rest of a key that holds one value is, as for a Redis string.
 const VALUE: &[u8] = b"s";
 
-/// The name of a worker, which tells its Plot from others in a namespace.
+/// The name of a daemon, which tells its Plot from others in a namespace.
 ///
 /// ```
-/// use oleaph_lenticel::WorkerName;
+/// use oleaph_lenticel::DaemonName;
 ///
-/// assert!("support-bot".parse::<WorkerName>().is_ok());
-/// assert!("a}b".parse::<WorkerName>().is_err(), "a hash tag ends there");
+/// assert!("support-bot".parse::<DaemonName>().is_ok());
+/// assert!("a}b".parse::<DaemonName>().is_err(), "a hash tag ends there");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkerName(String);
+pub struct DaemonName(String);
 
 /// A name that is not 1 to 100 letters, digits, `-`, `_` or `.`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("a worker's name is 1 to 100 letters, digits, '-', '_' or '.', unlike {0:?}")]
+#[error("a daemon's name is 1 to 100 letters, digits, '-', '_' or '.', unlike {0:?}")]
 pub struct InvalidName(String);
 
-impl WorkerName {
+impl DaemonName {
     const LONGEST: usize = 100;
 }
 
-impl FromStr for WorkerName {
+impl FromStr for DaemonName {
     type Err = InvalidName;
 
     fn from_str(name: &str) -> Result<Self, InvalidName> {
@@ -42,7 +42,7 @@ impl FromStr for WorkerName {
     }
 }
 
-impl fmt::Display for WorkerName {
+impl fmt::Display for DaemonName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
@@ -106,10 +106,10 @@ pub(crate) enum Part {
     Known([u8; 32]),
 }
 
-/// Names the keys of one worker.
+/// Names the keys of one daemon.
 #[derive(Debug, Clone)]
 pub(crate) struct Names {
-    worker: WorkerName,
+    daemon: DaemonName,
     /// What the names of the Plot's own keys start with.
     plot: String,
     /// What the names of the keys next to the Plot start with.
@@ -119,12 +119,12 @@ pub(crate) struct Names {
 }
 
 impl Names {
-    pub(crate) fn of(worker: &WorkerName) -> Self {
+    pub(crate) fn of(daemon: &DaemonName) -> Self {
         Self {
-            worker: worker.clone(),
-            plot: format!("{{{worker}}}:__lenticel:"),
-            board: format!("{{{worker}}}:__board:"),
-            data: format!("{{{worker}}}:kv:").into_bytes(),
+            daemon: daemon.clone(),
+            plot: format!("{{{daemon}}}:__lenticel:"),
+            board: format!("{{{daemon}}}:__board:"),
+            data: format!("{{{daemon}}}:kv:").into_bytes(),
         }
     }
 
@@ -183,7 +183,7 @@ impl Names {
     pub(crate) fn database(&self, number: u32) -> Vec<u8> {
         match number {
             0 => self.data.clone(),
-            _ => format!("{{{}}}:kv{number}:", self.worker).into_bytes(),
+            _ => format!("{{{}}}:kv{number}:", self.daemon).into_bytes(),
         }
     }
 
@@ -226,26 +226,26 @@ impl Names {
 mod tests {
     use oleaph_storage::group;
 
-    use super::{Names, Part, Single, WorkerName};
+    use super::{DaemonName, Names, Part, Single};
 
-    fn names(worker: &str) -> Names {
-        Names::of(&worker.parse::<WorkerName>().unwrap())
+    fn names(daemon: &str) -> Names {
+        Names::of(&daemon.parse::<DaemonName>().unwrap())
     }
 
     #[test]
     fn a_name_cannot_leave_its_hash_tag() {
         let longest = "w".repeat(100);
         for good in ["a", "support-bot_2.eu", &longest] {
-            assert_eq!(good.parse::<WorkerName>().unwrap().to_string(), good);
+            assert_eq!(good.parse::<DaemonName>().unwrap().to_string(), good);
         }
         let longer = "w".repeat(101);
         for bad in ["", "a}b", "a{b", "a b", "a\0b", "ボット", &longer] {
-            assert!(bad.parse::<WorkerName>().is_err(), "{bad:?}");
+            assert!(bad.parse::<DaemonName>().is_err(), "{bad:?}");
         }
     }
 
     #[test]
-    fn every_key_of_a_worker_lies_in_one_slot() {
+    fn every_key_of_a_daemon_lies_in_one_slot() {
         let names = names("bot");
         let slot = group::slot(&names.single(Single::Generation));
         assert!(slot.is_some(), "grouped");
@@ -292,7 +292,7 @@ mod tests {
         assert!(!span.contains(&names.data(b"k")), "the program's");
         assert_eq!(names.part(&names.data(b"k")), None);
         let other = self::names("bot2").single(Single::Generation);
-        assert!(!span.contains(&other), "another worker's");
+        assert!(!span.contains(&other), "another daemon's");
         assert_eq!(names.part(&other), None);
     }
 }
