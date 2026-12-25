@@ -166,10 +166,12 @@ impl<I: Id + Eq, V: Clone + Eq> Eq for Sharing<I, V> {}
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::ops::Bound::Unbounded;
 
     use proptest::prelude::*;
 
-    use super::{Id, Sharing};
+    use super::{Id, Sharing, Slot};
+    use crate::{HEAD, Pack as _, Weight};
 
     impl Id for u16 {
         fn key(&self) -> impl AsRef<[u8]> {
@@ -243,6 +245,17 @@ mod tests {
                 prop_assert_eq!(&again, &sharing);
             }
         }
+    }
+
+    #[test]
+    fn each_value_weighs_as_one_key_however_it_is_asked() {
+        let sharing: Sharing<u16, u8> = (0..40).map(|id| (id, 7)).collect();
+        let all = sharing.values.weigh(Unbounded, Unbounded);
+        assert_eq!((all.keys(), all.counted()), (40, 40));
+        assert_eq!(
+            Slot::<u8>::weight_of(([0; HEAD], &[]), b"id"),
+            Weight::new(1, 0)
+        );
     }
 
     #[test]
