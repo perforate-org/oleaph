@@ -19,27 +19,35 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
 use oleaph_consensus::NodeId;
 
 use self::ahead::{Ahead, Foretold, Warmth};
+use self::room::Room;
 use super::holding::Holding;
 use super::runner::{By, Due, Executed, Load};
 use super::{Ran, Settling};
 use crate::checkpoint::Height;
-use crate::dag::Subdag;
+use crate::dag::{BlockId, Making, Slot, Standing, Subdag};
 use crate::replica::Parted;
 
 mod ahead;
+mod room;
 
 #[cfg(test)]
 mod tests;
 
-/// How many heights wait to be applied at most: the consensus waits for
-/// them once it is that far ahead.
+/// How many heights may wait to be applied before the member makes no more
+/// than a block each time some were: with more, its blocks would only have
+/// the commands they carry wait longer. No more ever wait for whoever
+/// applies them as it is asked.
 const QUEUED: usize = 16;
+
+/// How many heights wait to be applied when what the member is given waits
+/// too long: another member runs it sooner.
+const LATE: usize = 64;
 
 /// Whoever hears of a height as soon as it ran.
 pub(super) trait Audience: fmt::Debug + Send + Sync {
@@ -107,8 +115,15 @@ pub(super) struct Applier {
     ahead: Option<Arc<Ahead>>,
     /// How many heights it was handed that the consensus did not learn of.
     owed: usize,
+    /// How many the consensus learned of since the member was last told
+    /// whether to make blocks.
+    learned: usize,
     foretold: Foretold,
+    /// The leader blocks what was foretold goes by.
+    leaders: Vec<(Slot, BlockId)>,
     warmth: Warmth,
+    /// What it last said of the member's making blocks.
+    making: Making,
 }
 
 /// What does the work.
@@ -162,8 +177,11 @@ impl Applier {
             does,
             ahead,
             owed: 0,
+            learned: 0,
             foretold: Foretold::default(),
+            leaders: Vec::new(),
             warmth: Warmth::default(),
+            making: Making::default(),
         }
     }
 
@@ -174,14 +192,23 @@ impl Applier {
     }
 
     /// Learns that the consensus, which handed over the heights up to
-    /// `handed`, foresees `foreseen` next, of which `what` says what each
-    /// runs: they may run ahead.
+    /// `handed`, holds `leaders` of the slots it is to decide next, by which
+    /// it foresees what `foresee` gives, and of which `what` says what each
+    /// runs: they may run ahead. By the same leaders it foresees the same.
     pub(super) fn foretell(
         &mut self,
         handed: Height,
-        foreseen: Vec<Subdag>,
+        (leaders, foresee): (
+            Vec<(Slot, BlockId)>,
+            impl FnOnce(&[(Slot, BlockId)]) -> Vec<Subdag>,
+        ),
         what: impl Fn(&Subdag) -> Option<Load>,
     ) {
+        if leaders == self.leaders {
+            return;
+        }
+        let foreseen = foresee(&leaders);
+        self.leaders = leaders;
         let Some((from, fresh)) = self.foretold.learn(handed, foreseen) else {
             return;
         };
@@ -198,6 +225,7 @@ impl Applier {
     /// `height`, or into another epoch there.
     pub(super) fn restart(&mut self, height: Height) {
         self.foretold.clear();
+        self.leaders.clear();
         if let Some(ahead) = &self.ahead {
             ahead.restart(height);
         }
@@ -210,8 +238,35 @@ impl Applier {
         }
     }
 
-    /// Hands over `due`, the height after the last: it waits while
-    /// [`QUEUED`] others wait to be applied.
+    /// Whether the member is to make blocks from now on, by how many heights
+    /// wait: `None` while that is as it last said. With many, a block each
+    /// time the consensus learned that some ran.
+    pub(super) fn turned(&mut self) -> Option<Making> {
+        let learned = std::mem::take(&mut self.learned);
+        let now = match (self.owed > QUEUED, learned) {
+            (false, _) => Making::Goes,
+            (true, 0) if self.making == Making::Once => return None,
+            (true, 0) => Making::Halts,
+            (true, _) => {
+                self.making = Making::Once;
+                return Some(Making::Once);
+            }
+        };
+        (std::mem::replace(&mut self.making, now) != now).then_some(now)
+    }
+
+    /// Whether the heights that wait let the member run what it is given in
+    /// time.
+    pub(super) const fn standing(&self) -> Standing {
+        if self.owed > LATE {
+            Standing::Behind
+        } else {
+            Standing::Abreast
+        }
+    }
+
+    /// Hands over `due`, the height after the last: it waits for those
+    /// before it only while they take all the [`Room`] there is.
     ///
     /// # Errors
     ///
@@ -244,6 +299,7 @@ impl Applier {
             return Ok(None);
         };
         self.owed = self.owed.saturating_sub(1);
+        self.learned = self.learned.saturating_add(1);
         let executed = executed?;
         self.warmth.learn(executed.burned());
         Ok(Some(executed))
@@ -319,7 +375,9 @@ impl Asker {
 struct Worker {
     /// The heights that run ahead.
     ahead: Option<Arc<Ahead>>,
-    queue: Option<SyncSender<Due>>,
+    queue: Option<Sender<Due>>,
+    /// What the heights in the queue take.
+    room: Room,
     done: Receiver<io::Result<Executed>>,
     /// Whether it called for the member to be told, which was not yet.
     called: Arc<AtomicBool>,
@@ -332,15 +390,18 @@ impl Worker {
     /// Starts the thread for `node`, which applies heights on `stage`, and
     /// calls `wake` once it ran some.
     fn start(node: NodeId, stage: Stage, wake: Box<dyn Fn() + Send>) -> io::Result<Self> {
-        let (queue, heights) = mpsc::sync_channel(QUEUED);
+        let (queue, heights) = mpsc::channel();
+        let room = Room::default();
         let (tell, done) = mpsc::channel();
         let called = Arc::new(AtomicBool::new(false));
         let calling = Arc::clone(&called);
         let (ahead, holding) = (stage.ahead.clone(), stage.holding.clone());
+        let taken = room.clone();
         let work = move || {
+            let _cleared = taken.until_dropped();
             let calls = || !calling.swap(true, Ordering::AcqRel);
             let call = || calls().then(&wake).unwrap_or_default();
-            work(&stage, &heights, &tell, call);
+            work(&stage, (&heights, &taken), &tell, call);
         };
         let name = format!("oleaph-apply-{}", node.get());
         let thread = thread::Builder::new().name(name).spawn(work)?;
@@ -351,6 +412,7 @@ impl Worker {
         Ok(Self {
             ahead,
             queue: Some(queue),
+            room,
             done,
             called,
             thread: Some(thread),
@@ -360,6 +422,7 @@ impl Worker {
 
     fn hand(&self, due: Due) -> io::Result<()> {
         let queue = self.queue.as_ref().ok_or_else(stopped)?;
+        self.room.take(due.load().size());
         queue.send(due).map_err(|_gone| stopped())
     }
 
@@ -398,17 +461,19 @@ impl Drop for Worker {
     }
 }
 
-/// Applies each of the `heights` on `stage`, tells what became of it, and
-/// calls: until no more come, none hears, or one fails, after which the
-/// ledger is not to be moved on.
+/// Applies each of the `heights` on `stage`, gives back the `room` it took,
+/// tells what became of it, and calls: until no more come, none hears, or
+/// one fails, after which the ledger is not to be moved on.
 fn work(
     stage: &Stage,
-    heights: &Receiver<Due>,
+    (heights, room): (&Receiver<Due>, &Room),
     tell: &Sender<io::Result<Executed>>,
     call: impl Fn(),
 ) {
     for due in heights {
+        let size = due.load().size();
         let executed = stage.apply(due);
+        room.give(size);
         let settling = executed.as_ref().ok().map(Executed::settling);
         let ran = settling.map(Settling::all_ran);
         // The consensus can learn of a height by when anyone hears of it.

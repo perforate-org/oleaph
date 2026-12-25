@@ -12,8 +12,8 @@
 
 use std::collections::BTreeSet;
 use std::num::NonZero;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::thread;
 
 use oleaph_crypto::Trust;
@@ -66,6 +66,7 @@ impl Foresight {
             | Message::Round(..)
             | Message::All(_)
             | Message::Holds(..)
+            | Message::More(..)
             | Message::Need(_)
             | Message::State(_)
             | Message::Part(..)
@@ -220,7 +221,10 @@ fn threads(due: usize, cores: usize) -> usize {
 
 /// How many threads run at once here.
 fn cores() -> usize {
-    thread::available_parallelism().map_or(1, NonZero::get)
+    // The system tells by files of the process's group: once is enough.
+    static CORES: LazyLock<usize> =
+        LazyLock::new(|| thread::available_parallelism().map_or(1, NonZero::get));
+    *CORES
 }
 
 #[cfg(test)]

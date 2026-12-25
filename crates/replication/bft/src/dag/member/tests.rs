@@ -1,4 +1,4 @@
-use crate::dag::Depth;
+use crate::dag::{Depth, Standing};
 use std::collections::{BTreeSet, VecDeque};
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::Domain;
 use crate::dag::Certificate;
 use crate::dag::Scores;
-use crate::dag::sync::{Namer, Transfer};
+use crate::dag::sync::{BURST, Namer, Transfer};
 use crate::dag::{Applied, Base, Block, Closing, Command, Config, Message, Parcel, Round, Wait};
 use crate::dag::{Stated, Weight};
 use crate::fixture::{
@@ -484,6 +484,35 @@ fn a_member_that_was_cut_off_is_sent_what_it_missed_when_it_says_what_it_holds()
     }
     assert_eq!(table.ledger(3), table.ledger(0));
     assert_eq!(applied(&table.ran(3)), 2);
+}
+
+#[test]
+fn a_member_many_bursts_behind_is_abreast_once_it_said_twice_what_it_holds() {
+    let mut table = Table::new();
+    table.cut = vec![4];
+    let far = Round::new(u64::try_from(2 * BURST).unwrap());
+    let first = |of: &Table| of.members[0].core.round();
+    let given = (1..=u8::MAX).take_while(|nonce| {
+        table.submit(
+            usize::from(nonce % 3),
+            put(*nonce, &nonce.to_string(), b"1"),
+        );
+        table.carry();
+        table.expire(&[0, 1, 2]);
+        first(&table) < far
+    });
+    assert!(given.count() > 1);
+    assert!(first(&table) >= far);
+    assert_eq!(table.ledger(3).0, Height::ZERO);
+    table.cut.clear();
+    // The others note what it holds, and send what it lacks by then.
+    table.say();
+    table.say();
+    assert_eq!(table.ledger(3), table.ledger(0));
+    // The next commit takes its blocks in.
+    table.submit(0, put(0, "last", b"1"));
+    table.carry();
+    assert_eq!(table.members[3].standing(), Standing::Abreast);
 }
 
 /// The members `sends` asks for blocks by name, in order.

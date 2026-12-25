@@ -613,16 +613,23 @@ mod dag {
         let before = assembly.carried();
         assembly.heal();
         assembly.run(CALM).unwrap();
-        assert_eq!(assembly.round(NodeId::new(1)), Some(there));
         assert!(assembly.given(away).unwrap() >= done);
-        // Each of the three sent it every block the three made, in a
-        // few messages, and none of them twice over: what the members
-        // say all the while they rest carries no block.
+        // It may make a block before all it missed came, and the three
+        // answer it with a round or two: then all rest again.
+        let rested = assembly.round(NodeId::new(1)).unwrap();
+        assert!(rested <= Round::new(there.get() + 2), "{rested:?}");
         let came = assembly.carried() - before;
-        let each = there.get() * 9;
+        assembly.run(CALM).unwrap();
+        assert_eq!(assembly.round(NodeId::new(1)), Some(rested));
+        assert_eq!(assembly.carried() - before, came);
+        // Each of the three sent it the blocks it made, and at most once
+        // more those it asked for by name while they were on their way:
+        // what the members say all the while they rest carries no block.
+        let made = there.get() * 3;
+        let news = (rested.get() - there.get() + 1) * 4 * 3;
         assert!(
-            (each..=each * 2).contains(&came),
-            "{came} blocks to round {there:?}"
+            (made..=made * 2 + news).contains(&came),
+            "{came} blocks to round {there:?} and {rested:?}"
         );
     }
 
