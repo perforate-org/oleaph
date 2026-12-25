@@ -203,18 +203,20 @@ mod tests {
 
     #[test]
     fn a_window_without_a_limit_is_read_from_all_shards() {
-        let shards = Strip::new(Knows::Holder);
-        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
-        let window = Window::new(span("d", "j"), Order::Descending, Limit::NONE);
-        let reading = txn.scan_each(NamespaceId::DEFAULT, vec![window]);
-        let told = reading.now_or_never().unwrap().unwrap();
         let entries = |keys: &[u8]| keys.iter().copied().map(entry).collect::<Vec<_>>();
-        let wanted = [
-            (span("d", "e"), entries(b"d")),
-            (span("e", "i"), entries(b"efgh")),
-            (span("i", "j"), entries(b"i")),
-        ];
-        assert_eq!(told, wanted);
+        for knows in [Knows::Keys, Knows::Holder] {
+            let shards = Strip::new(knows);
+            let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+            let window = Window::new(span("d", "j"), Order::Descending, Limit::NONE);
+            let reading = txn.scan_each(NamespaceId::DEFAULT, vec![window]);
+            let told = reading.now_or_never().unwrap().unwrap();
+            let wanted = [
+                (span("d", "e"), entries(b"d")),
+                (span("e", "i"), entries(b"efgh")),
+                (span("i", "j"), entries(b"i")),
+            ];
+            assert_eq!(told, wanted, "{knows:?}");
+        }
     }
 
     #[test]

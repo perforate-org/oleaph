@@ -635,10 +635,10 @@ impl<S: Shards> Across<'_, S> {
             .collect())
     }
 
-    /// What each of `windows` of `namespace` finds, with what the transaction wrote over
-    /// it, by the pieces of them that lie on a shard each, all asked for at once:
-    /// of one with a limit only the piece that comes first in its order, and of
-    /// that no more than was read.
+    /// What each of `windows` of `namespace` finds, with what the transaction
+    /// wrote over it, by the pieces of them that lie on a shard each, all
+    /// asked for at once: of one with a limit only the piece that comes first
+    /// in its order, and of that no more than was read.
     async fn scan_each(
         &mut self,
         namespace: NamespaceId,
@@ -662,8 +662,8 @@ impl<S: Shards> Across<'_, S> {
         Ok(found)
     }
 
-    /// The pieces of what `window` asks for that lie on a shard each, with where
-    /// to read each: of one with a limit, the first in its order.
+    /// The pieces of what `window` asks for that lie on a shard each, with
+    /// where to read each: of one with a limit, the first in its order.
     async fn pieces(
         &mut self,
         namespace: NamespaceId,
