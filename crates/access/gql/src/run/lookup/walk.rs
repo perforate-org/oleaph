@@ -7,12 +7,12 @@ use lara_graph::EdgeLabel;
 use leaph_gql::Value;
 use oleaph_graph::Ends;
 
-use super::facts::Facts;
-use super::{Broken, within_bounds};
 use crate::plan::{Along, Hop, Landing, Reach, Repeats, Slot, Taken, Walks};
 use crate::row::Row;
 use crate::row::element::{Edge, Element, Walk};
+use crate::run::facts::Facts;
 use crate::run::graph::Graph;
+use crate::run::{Broken, within_bounds};
 
 /// A walk that a row takes.
 struct Taking {
@@ -22,7 +22,7 @@ struct Taking {
 }
 
 /// A row for each place that `hop` leads each of `rows` to.
-pub(super) async fn hop<G: Graph>(
+pub(in crate::run) async fn hop<G: Graph>(
     (graph, facts): (&G, &Facts),
     hop: &Hop,
     rows: &[Row],
