@@ -744,6 +744,25 @@ fn edges_that_have_properties_are_edited() {
     }
 }
 
+/// The first properties of an edge make it another, whose old one goes with
+/// those deleted, on either side of it.
+#[test]
+fn an_edge_is_deleted_as_another_gets_its_first_properties() {
+    let nothing = BTreeMap::new();
+    for (kept, gone) in [(25, 40), (40, 25)] {
+        let (mut held, known) = people();
+        let text = format!(
+            "MATCH (a:Admin)-[e:KNOWS]->({{age: {kept}}}), (a)-[f:KNOWS]->({{age: {gone}}})
+             SET e.since = 1 DELETE f"
+        );
+        let (_answer, changes) = held.edit(&text, &nothing).unwrap();
+        assert_eq!(changes.unlinked.len(), 2, "{text}");
+        let seen = "MATCH (:Admin)-[e:KNOWS]->(b) RETURN b.age, e.since";
+        let answer = held.gql(seen, &nothing).unwrap();
+        assert_eq!(rows(&answer, &known), format!("{kept}, 1"), "{text}");
+    }
+}
+
 #[test]
 fn an_edge_of_a_label_that_a_program_numbered_keeps_no_properties() {
     let sent = Named::EdgeLabel("SENT".parse().unwrap());

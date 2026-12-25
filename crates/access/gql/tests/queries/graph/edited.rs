@@ -8,7 +8,7 @@ use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Value as _;
 use oleaph_gql::{
     Answer, Answered, Changes, Draft, Edit, Linked, Mark, Named, Outline, Parsed, RecordOf,
-    Refused, Settled, Unfit, Value,
+    Refused, Settled, Unfit, Unlinked, Value,
 };
 use oleaph_graph::{
     Applied, Ask as _, Change, EdgeIntents, Ends, GlobalVertexId, Incident, Partitions,
@@ -97,7 +97,8 @@ fn retold(held: &Held, changes: &Changes) -> Changes {
 }
 
 /// `changes`, the vertices they add numbered in turn, though some that they
-/// added were taken away again, and the edges they add in order.
+/// added were taken away again, and the edges they add and take away in
+/// order: one that gets its first properties is taken away before others.
 fn in_turn(changes: &Changes) -> Changes {
     let first = GlobalVertexId::new(Vgp::new(u16::MAX), NodeId::new(0));
     let numbers = (0..).map(|nth| GlobalVertexId::new(first.vgp(), NodeId::new(nth)));
@@ -115,8 +116,10 @@ fn in_turn(changes: &Changes) -> Changes {
         let ends = linked.ends;
         linked.ends = Ends::new(numbered(ends.from()), ends.label(), numbered(ends.to()));
     }
-    let by = |linked: &Linked| (linked.ends, linked.record.to_bytes());
-    changes.linked.sort_by_key(by);
+    let added = |linked: &Linked| (linked.ends, linked.record.to_bytes());
+    changes.linked.sort_by_key(added);
+    let gone = |unlinked: &Unlinked| (unlinked.ends, unlinked.number);
+    changes.unlinked.sort_by_key(gone);
     changes
 }
 
