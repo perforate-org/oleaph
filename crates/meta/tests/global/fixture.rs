@@ -208,11 +208,21 @@ pub(crate) fn attested(
     attesters: BTreeMap<NodeId, SigningKey>,
     domain: Domain,
 ) -> HeaderCertificate {
+    attested_at(Time::new(1), applied, attesters, domain)
+}
+
+/// The same, which they say at `time`.
+pub(crate) fn attested_at(
+    time: Time,
+    applied: Applied,
+    attesters: BTreeMap<NodeId, SigningKey>,
+    domain: Domain,
+) -> HeaderCertificate {
     let none = std::collections::BTreeSet::new();
     let blocks: Vec<Block> = attesters
         .into_iter()
         .map(|(member, key)| {
-            let origin = Origin::new(member, Epoch::FIRST, Round::FIRST, Time::new(1));
+            let origin = Origin::new(member, Epoch::FIRST, Round::FIRST, time);
             let said = Attested::new(applied, applied);
             let header = BlockHeader::new(origin, &none, Claims::NONE, Payload::Empty, said);
             Block::sign(&key, domain, header, none.clone())

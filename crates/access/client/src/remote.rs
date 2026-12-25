@@ -51,9 +51,9 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, AppName, Command, Digest, End, Face, Fate, KeyValue, Lock, MAX_PARTS, MessageId,
-    Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, Window,
-    WriteBatch,
+    Abort, AppName, Command, Deadline, Digest, End, Face, Fate, KeyValue, Lock, MAX_PARTS,
+    MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
+    Window, WriteBatch,
 };
 
 mod answering;
@@ -380,7 +380,9 @@ pub enum Call {
     /// committee certified, which a member of a Byzantine fault tolerant
     /// shard gives the shards that act on what it holds, as a registry's
     /// those that follow it: a [`Reply::Listed`]. At most 16 windows.
-    Listed(Vec<Window>),
+    /// The committee is to have said so at this moment or later: a member
+    /// of one that rests, as no one writes to its shard, has it say so anew.
+    Listed(Vec<Window>, Deadline),
     /// How each epoch after the one named succeeded the one before, as a
     /// member of a Byzantine fault tolerant shard knows: a
     /// [`Reply::Successions`]. A client that believes the committee of
@@ -789,7 +791,7 @@ impl Call {
             | Self::Txn(..)
             | Self::Deliver(..)
             | Self::Grounded(..)
-            | Self::Listed(_)
+            | Self::Listed(..)
             | Self::Successions(_)
             | Self::Reshaped { .. }
             | Self::Parcel { .. }
@@ -893,8 +895,9 @@ impl Call {
                 put_bytes(out, proof)?;
             }
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
-            Self::Listed(windows) => {
+            Self::Listed(windows, since) => {
                 out.push(LIST);
+                out.extend_from_slice(&since.nanos().to_le_bytes());
                 put_count(out, windows.len())?;
                 windows.iter().try_for_each(|window| window.encode(out))?;
             }
@@ -954,7 +957,7 @@ impl Call {
             | Self::Watch { .. }
             | Self::Certified(_)
             | Self::Grounded(..)
-            | Self::Listed(_)
+            | Self::Listed(..)
             | Self::Successions(_)
             | Self::Reshaped
             | Self::Parcel { .. }
@@ -1425,6 +1428,7 @@ fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
 
 /// A [`Call::Listed`], after its tag.
 fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let since = Deadline::from_nanos(reader.read()?);
     let count = reader.read::<u32>()?;
     if usize::try_from(count).map_or(true, |count| count > MAX_WINDOWS) {
         return Err(DecodeError::Invalid);
@@ -1433,7 +1437,7 @@ fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     for _ in 0..count {
         windows.push(Window::decode(reader)?);
     }
-    Ok(Call::Listed(windows))
+    Ok(Call::Listed(windows, since))
 }
 
 /// Writes a [`Call::Watch`] of `ingresses`, tagged.

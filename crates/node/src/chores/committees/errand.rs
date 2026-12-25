@@ -17,7 +17,7 @@
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::{Awaited, Entries, Errand, Grounds, Residence, Tenant};
+use oleaph_bft::{Awaited, Entries, Errand, Grounds, Residence, Strain, Tenant, Time};
 use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
@@ -78,7 +78,8 @@ pub enum Unbrought {
 ///
 /// The next errands of a shard many namespaces share, from their directory,
 /// and what is on its way there, from the shards that gave it; to a
-/// directory, what it waits for of its namespaces, from their shards.
+/// directory, what it waits for of its namespaces, from their shards, and
+/// that one of those is busy and another is not.
 /// To any other shard, nothing.
 ///
 /// # Errors
@@ -105,7 +106,10 @@ pub async fn carry(
             let ran = bringing.errands(rules.directory()).await?;
             Ok(ran.saturating_add(bringing.landings().await?))
         }
-        Keeps::Directory(_) => bringing.learnt().await,
+        Keeps::Directory(_) => {
+            let learnt = bringing.learnt().await?;
+            Ok(learnt.saturating_add(bringing.relief().await?))
+        }
         Keeps::Data | Keeps::Registry | _ => Ok(0),
     }
 }
@@ -126,6 +130,12 @@ fn on_turn(members: impl IntoIterator<Item = NodeId>, node: NodeId, now: Deadlin
     turn.and_then(|turn| turn.checked_rem(count))
         .and_then(|turn| members.get(usize::try_from(turn).ok()?))
         .is_some_and(|on| *on == node)
+}
+
+/// The window of `key` alone, of `shard`.
+fn alone(key: &[u8], shard: ShardId) -> Result<Window, Unbrought> {
+    let span = Span::new(key, End::Before([key, &[0]].concat()));
+    span.map(Window::from).ok_or(Unbrought::Unproved(shard))
 }
 
 /// A member that brings its shard what others prove.
@@ -183,7 +193,7 @@ impl Bringing<'_> {
         let Some(window) = awaited.chunk(tenant) else {
             return Ok(None);
         };
-        let (grounds, _entries) = self.proven(giver, window).await?;
+        let (grounds, _entries) = self.proven(giver, window, Deadline::ZERO).await?;
         Ok(self.bring(tenant.landing(), &grounds).await.ok())
     }
 
@@ -209,23 +219,60 @@ impl Bringing<'_> {
         Ok(brought)
     }
 
+    /// Has the directory move a namespace from the busiest of its shards to
+    /// the idlest, if that relieves it, on proofs of how busy each is: how
+    /// many it moves. The directory refuses while an earlier one settles.
+    ///
+    /// A shard no one writes to rests, and what it said last may be old. So
+    /// this looks first, and has only the two that it is about say anew.
+    async fn relief(&self) -> Result<usize, Unbrought> {
+        let now = Time::of(SystemTime::now());
+        let read = self.replica.read(|state| Tenants::sharers(state.kv()));
+        let mut strains = Vec::new();
+        for shard in read.await??.into_iter().take(MOST) {
+            let window = alone(Strain::KEY, shard)?;
+            let Ok((_, held)) = self.proven(shard, window, Deadline::ZERO).await else {
+                continue;
+            };
+            let held = held.first().map(|(_, value)| value.as_slice());
+            if let Some((_, strain, allowed)) = Strain::read(held, now) {
+                strains.push((shard, strain, allowed));
+            }
+        }
+        let Some((from, to)) = Tenants::relief(&strains) else {
+            return Ok(0);
+        };
+        let said = |shard| async move {
+            let window = alone(Strain::KEY, shard)?;
+            let said = self.proven(shard, window, Strain::since(now)).await;
+            said.map(|(grounds, _)| grounds)
+        };
+        let Some(grounds) = said(from).await?.and(said(to).await?) else {
+            return Ok(0);
+        };
+        let ask = Ask::Relieve(from, to).to_bytes()?;
+        Ok(usize::from(self.bring(ask, &grounds).await.is_ok()))
+    }
+
     /// What proves the value `shard` holds under `key`; `None` when it is
     /// proved to hold none.
     async fn grounds(&self, shard: ShardId, key: &[u8]) -> Result<Option<Grounds>, Unbrought> {
-        let alone = Span::new(key, End::Before([key, &[0]].concat()));
-        let alone = alone.ok_or(Unbrought::Unproved(shard))?;
-        let (grounds, entries) = self.proven(shard, alone.into()).await?;
+        let (grounds, entries) = self
+            .proven(shard, alone(key, shard)?, Deadline::ZERO)
+            .await?;
         Ok((!entries.is_empty()).then_some(grounds))
     }
 
-    /// What proves what `shard` holds of `window`, and that.
+    /// What proves what `shard` held of `window` at `since` or later, and
+    /// that.
     async fn proven(
         &self,
         shard: ShardId,
         window: Window,
+        since: Deadline,
     ) -> Result<(Grounds, Entries), Unbrought> {
         let from = (self.replica, shard);
-        let proven = prove(self.committees, &self.client, from, &[window]).await;
+        let proven = prove(self.committees, &self.client, from, (&[window], since)).await;
         let proven = proven.and_then(|(proofs, entries)| Some((proofs.into_grounds()?, entries)));
         proven.ok_or(Unbrought::Unproved(shard))
     }

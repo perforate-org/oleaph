@@ -48,10 +48,21 @@ fn believe(console: &mut Console, dir: &Path, (shard, serial): (u64, u64), peer:
 
 /// A node with the keys in `dir`, which lets the clients of the transport
 /// keys `clients` in. It keeps a directory of namespaces, shard 90, of
-/// which its own caller and `agent`, if any, are stewards, and shards 91 and 92, which they share, each
-/// believing the others' committees: each may use 100 units of one in a
-/// second, and none is spare. The charters of the three come with it.
+/// which its own caller and `agent`, if any, are stewards, and shards 91 and
+/// 92, which they share, each believing the others' committees: each may use
+/// 100 units of one in a second, and none is spare. The charters of the
+/// three come with it.
 fn landlord(dir: &Path, clients: &[String], agent: Option<&str>) -> (Console, [String; 3]) {
+    letting(dir, clients, (agent, "100 0"))
+}
+
+/// The same, where each namespace may use, and all of them past that, what
+/// `quota` says.
+fn letting(
+    dir: &Path,
+    clients: &[String],
+    (agent, quota): (Option<&str>, &str),
+) -> (Console, [String; 3]) {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let listen = socket.local_addr().unwrap().to_string();
     let charter = |name: &str, shard: u64, lines: &str| {
@@ -64,8 +75,9 @@ fn landlord(dir: &Path, clients: &[String], agent: Option<&str>) -> (Console, [S
     let stewards = std::iter::once(own.as_str()).chain(agent);
     let stewards: Vec<_> = stewards.map(|who| format!("steward {who}")).collect();
     let directory = charter("directory", 90, &stewards.join("\n"));
+    let shared = format!("shared 90 {quota}");
     let [east, west] =
-        [("east", 91), ("west", 92)].map(|(name, shard)| charter(name, shard, "shared 90 100 0"));
+        [("east", 91), ("west", 92)].map(|(name, shard)| charter(name, shard, &shared));
     let mut args = vec!["--id", "1", "--listen", &listen];
     args.extend(["--bft", &directory, "--bft", &east, "--bft", &west]);
     args.extend(clients.iter().flat_map(|key| ["--client", key]));
@@ -219,6 +231,43 @@ fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
     assert!(changed.starts_with("committed at"), "{changed}");
     let both = ask(&["get", "a", "get", "b"]);
     assert!(both.starts_with("a = apple\nb = pear\n"), "{both}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What makes a shard busy is counted a minute at a time, so this takes one
+/// or two.
+#[test]
+fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let (mut console, charters) = letting(node.path(), &[key_of(ann.path())], (None, "0 2"));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let names = ["shop", "game"];
+    for name in names {
+        assert!(lodge(ann.path(), &charters, &["open", name]).0, "{name}");
+    }
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+
+    // Both write as much as the shard lets them, and more.
+    let busy = |shown: &str| shown.matches("s91 open").count() == names.len();
+    for _ in 0..10_000 {
+        if !busy(&console.ask("tenants 90", names.len())) {
+            break;
+        }
+        for name in names {
+            let _busy = ask(ann.path(), &charters, (name, &["put", "a", "apple"]));
+        }
+    }
+    let moved = awaited(
+        &mut console,
+        "errand",
+        ("tenants 90", names.len()),
+        |shown| shown.contains("s92 open"),
+    );
+    assert_eq!(moved.matches("s91 open").count(), 1, "{moved}");
+    for name in names {
+        let shown = ask(ann.path(), &charters, (name, &["get", "a"])).1;
+        assert_eq!(shown.lines().next(), Some("a = apple"), "{name}");
+    }
     assert!(console.quit().is_empty(), "nothing more");
 }
 

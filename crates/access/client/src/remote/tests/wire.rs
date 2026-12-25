@@ -230,6 +230,13 @@ fn window() -> impl Strategy<Value = Window> {
     })
 }
 
+/// A call for proofs of as many windows as it may name.
+fn listing() -> impl Strategy<Value = Call> {
+    (0..=super::super::MAX_WINDOWS, any::<u64>()).prop_map(|(count, since)| {
+        Call::Listed(vec![Span::FULL.into(); count], Deadline::from_millis(since))
+    })
+}
+
 fn watching() -> impl Strategy<Value = Call> {
     (
         proptest::collection::vec(
@@ -311,8 +318,7 @@ fn call() -> impl Strategy<Value = Call> {
         (any::<[u8; 32]>(), any::<u64>())
             .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
         watching(),
-        (0..=super::super::MAX_WINDOWS)
-            .prop_map(|count| Call::Listed(vec![Span::FULL.into(); count])),
+        listing(),
         any::<u64>().prop_map(Call::Successions),
         Just(Call::Reshaped),
         query(),
@@ -682,7 +688,7 @@ fn a_call_awaits_at_most_so_many_keys() {
 
 #[test]
 fn a_listed_call_names_as_many_windows_as_a_listing_holds_proofs() {
-    let listed = |count| Call::Listed(vec![Span::FULL.into(); count]);
+    let listed = |count| Call::Listed(vec![Span::FULL.into(); count], Deadline::ZERO);
     holds_at_most(|count| Request::Shard(ShardId::new(3), listed(count)), 16);
 }
 

@@ -1016,13 +1016,20 @@ fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take
     let members = || (1..=4).map(NodeId::new);
     let windows = vec![Span::FULL.into()];
     let taken = client
-        .listed(ledger().id(), members(), windows.clone(), |_| true)
+        .listed(
+            ledger().id(),
+            members(),
+            (windows.clone(), Deadline::ZERO),
+            |_| true,
+        )
         .now_or_never()
         .unwrap();
     assert_eq!(taken, Some(empty), "the last member's");
     assert_eq!(client.reach.calls(), [1, 2, 3, 4], "each in turn");
     let refused = client
-        .listed(ledger().id(), members(), windows, |_| false)
+        .listed(ledger().id(), members(), (windows, Deadline::ZERO), |_| {
+            false
+        })
         .now_or_never()
         .unwrap();
     assert_eq!(refused, None, "none the shard would take");

@@ -37,7 +37,7 @@ use crate::client::Publishing;
 use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
-use oleaph_storage::Window;
+use oleaph_storage::{Deadline, Window};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -1222,7 +1222,7 @@ pub(crate) async fn listed(
     }
     let members = terms.believes(registry)?.committee().members();
     client(store, quic)
-        .listed(registry, members, windows, takes)
+        .listed(registry, members, (windows, Deadline::ZERO), takes)
         .await
 }
 

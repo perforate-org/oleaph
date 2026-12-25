@@ -297,7 +297,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         ),
         Call::Certified(call) => certified(replica, &call).await,
         Call::Txn(..) | Call::Deliver(..) => certified(replica, &call).await,
-        Call::Listed(windows) => listed(replica, &windows),
+        Call::Listed(windows, since) => listed(replica, &windows, since).await,
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
@@ -380,10 +380,11 @@ fn reshaped<H: Host>(replica: &Replica<H>) -> Reply {
 }
 
 /// Proofs of the keys each of `windows` asks for, all of one state, as
-/// `replica` answers them for a shard that acts on them, if it can.
-fn listed<H: Host>(replica: &Replica<H>, windows: &[Window]) -> Reply {
-    replica
-        .listed(windows)
+/// `replica` answers them for a shard that acts on them, if it can: once its
+/// committee said so at `since` or later.
+async fn listed<H: Host>(replica: &Replica<H>, windows: &[Window], since: Deadline) -> Reply {
+    let listed = replica.listed_since(windows, since).await;
+    listed
         .and_then(|listed| {
             let mut bytes = Vec::new();
             listed.encode(&mut bytes).ok()?;
@@ -559,7 +560,8 @@ pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
     } else {
         call
     };
-    matches!(asked, Call::Txn(..) | Call::Deliver(..)).then_some((WATCH, Reply::Uncertified))
+    matches!(asked, Call::Txn(..) | Call::Deliver(..) | Call::Listed(..))
+        .then_some((WATCH, Reply::Uncertified))
 }
 
 /// The call that waits for what each of `asks`, each a [`Call::Status`],

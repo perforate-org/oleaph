@@ -446,7 +446,7 @@ mod tests {
                 | Call::Txn(..)
                 | Call::Deliver(..)
                 | Call::Grounded(..)
-                | Call::Listed(_)
+                | Call::Listed(..)
                 | Call::Parcel { .. }
                 | Call::Digests(_)
                 | Call::Accept { .. }
