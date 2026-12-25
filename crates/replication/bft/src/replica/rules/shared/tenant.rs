@@ -29,7 +29,7 @@
 
 use std::fmt;
 
-use oleaph_storage::{Command, End, Span, Spans};
+use oleaph_storage::{Command, End, Prefix, Span, Spans};
 
 /// The key of how many errands the shard ran, before every tenant's.
 pub(super) const ERRANDS_RAN: &[u8] = &[0x00];
@@ -84,9 +84,14 @@ impl Tenant {
     /// The key the shard holds its `key` under.
     #[must_use]
     pub fn key(self, key: &[u8]) -> Vec<u8> {
-        let mut out = self.start(OWN);
-        out.extend_from_slice(key);
-        out
+        self.prefix().key(key)
+    }
+
+    /// What each of its keys starts with there: with it, what a tenant asks
+    /// of its own keys is what the shard is asked, and back.
+    #[must_use]
+    pub fn prefix(self) -> Prefix {
+        Prefix::new(self.start(OWN))
     }
 
     /// The keys of its own, as the shard holds them: neither its record nor
@@ -124,8 +129,7 @@ impl Tenant {
         match command {
             Command::Kv(batch) => Self::holding(batch.ops().first()?.key(), |own| batch.fits(own)),
             Command::Txn(transaction) => {
-                let first = transaction.writes().ops().first()?.key();
-                Self::holding(first, |own| transaction.fits(own))
+                Self::holding(transaction.first_key()?, |own| transaction.fits(own))
             }
             Command::Script(script) => Self::holding(script.keys().next()?, |own| script.fits(own)),
             Command::Prepare(_)
@@ -174,7 +178,11 @@ mod tests {
     use proptest::prelude::*;
 
     use super::Tenant;
-    use oleaph_storage::{Command, Draft, Finished, Script, Spans, Version, When, WriteBatch};
+    use oleaph_shard::NamespaceId;
+    use oleaph_storage::{
+        Command, Deadline, Draft, Finished, Prefix, Primary, Script, Spans, TxnId, Version, When,
+        Whole, WriteBatch,
+    };
 
     const SHOP: Tenant = Tenant::new(7);
     const NEXT: Tenant = Tenant::new(8);
@@ -248,6 +256,25 @@ mod tests {
         assert_eq!(Tenant::of(&read(SHOP.key(b"b"))), Some(SHOP), "its own");
         assert_eq!(Tenant::of(&read(NEXT.key(b"b"))), None, "a neighbour's");
         assert_eq!(Tenant::of(&read(SHOP.record())), None, "its record");
+    }
+
+    #[test]
+    fn a_transaction_that_only_reads_is_of_the_tenant_whose_keys_it_reads() {
+        let read = |keys: &[Vec<u8>]| {
+            let mut draft = Draft::new(Version::ZERO);
+            for key in keys {
+                draft.note_read(key);
+            }
+            let part = draft.into_part(NamespaceId::DEFAULT);
+            let primary = Primary::new(NamespaceId::DEFAULT, "a");
+            let whole = Whole::new(TxnId::new(1), primary, Deadline::new(9), part);
+            // As one that shares a shard would send it, its keys as they are.
+            Prefix::new("").command(Command::Whole(whole.unwrap().unwrap()))
+        };
+        let of = |keys: &[Vec<u8>]| Tenant::of(&read(keys).unwrap());
+        assert_eq!(of(&[SHOP.key(b"a"), SHOP.key(b"b")]), Some(SHOP));
+        assert_eq!(of(&[SHOP.key(b"a"), NEXT.key(b"b")]), None, "another's");
+        assert_eq!(of(&[]), None, "nothing");
     }
 
     #[test]

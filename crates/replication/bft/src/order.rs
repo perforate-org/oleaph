@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
+use oleaph_crypto::{Broken, Chain, Derived, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 use oleaph_storage::{Call, Command};
 
@@ -98,6 +98,12 @@ const CARRY: u8 = 12;
 const TICK: u8 = 13;
 
 impl Order {
+    /// Whether `bytes`, a command as a block holds it, may be a change of
+    /// the committee: no other command begins as one does.
+    pub(crate) fn names_change(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&CHANGE)
+    }
+
     /// The calls it carries that a signed request came with, in order: not
     /// those with grounds, whose requests are checked as they apply.
     pub(crate) fn requests(&self) -> Vec<Call> {
@@ -242,8 +248,7 @@ fn grounded(tag: u8, ingress: &SignedIngress, grounds: &[u8]) -> Vec<u8> {
 const INGRESS_CONTEXT: &str = "oleaph 2026-11 bft ingress id";
 
 /// The key [`INGRESS_CONTEXT`] derives, worked out once.
-static INGRESS_KEY: LazyLock<blake3::hazmat::ContextKey> =
-    LazyLock::new(|| blake3::hazmat::hash_derive_key_context(INGRESS_CONTEXT));
+static INGRESS_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(INGRESS_CONTEXT));
 
 /// The length of `sender`, which a principal keeps under 30.
 fn sender_len(sender: Principal) -> u32 {
@@ -387,15 +392,13 @@ impl Ingress {
     /// The id of the ingress these make: the hash, in the ingress id's
     /// context, of the ingress as it encodes.
     fn id_of(expiry: Time, nonce: Nonce, sender: Principal, command: &[u8]) -> IngressId {
-        use blake3::hazmat::HasherExt as _;
-        let mut hasher = blake3::Hasher::new_from_context_key(&INGRESS_KEY);
-        let _hashed = hasher
-            .update(&expiry.get().to_le_bytes())
-            .update(nonce.as_bytes())
-            .update(&sender_len(sender).to_le_bytes())
-            .update(sender.as_bytes())
-            .update(command);
-        IngressId(*hasher.finalize().as_bytes())
+        IngressId(INGRESS_KEY.hash([
+            &expiry.get().to_le_bytes(),
+            nonce.as_bytes(),
+            &sender_len(sender).to_le_bytes(),
+            sender.as_bytes(),
+            command,
+        ]))
     }
 
     /// The length of its sender, which a principal keeps under 30.
@@ -1007,6 +1010,9 @@ mod orders {
             Ok(change.clone()),
             "change"
         );
+        assert!(Order::names_change(&change.encode()));
+        assert!(!Order::names_change(&Order::Tick.encode()));
+        assert!(!Order::names_change(&[]));
         let mut longer = change.encode();
         longer.push(0);
         assert_eq!(
