@@ -9,6 +9,7 @@ mod tiers;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
+use blake3::Hash;
 use concorde_segment::{BuildError, CorruptSegment, DuplicateField, MergeError};
 use oleaph_infer::EmbedError;
 use oleaph_storage::Version;
@@ -19,6 +20,13 @@ use crate::text::text_of;
 pub use dense::Encoder;
 use part::{Cut, Part};
 use snapshot::Snapshot;
+
+/// The most documents [`Index::settle`] takes in before searches see them.
+const AT_ONCE: usize = 1024;
+
+/// Changed documents by key: each with its value now, or `None` where it was
+/// deleted.
+type Changes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 /// A replica's search index over the documents of a key range.
 ///
@@ -146,6 +154,8 @@ impl Index {
     /// watermark changes nothing.
     ///
     /// Searches see the whole batch once it is in, and none of it before.
+    /// A passage whose document held the same text before is not embedded
+    /// again.
     /// Each batch leaves a part behind; [`Index::tidy`] keeps them few.
     ///
     /// # Errors
@@ -161,11 +171,72 @@ impl Index {
         if at <= self.watermark() {
             return Ok(Applied::Already);
         }
-        let changes: BTreeMap<Vec<u8>, Option<Vec<u8>>> = changes.into_iter().collect();
-        let part = Part::of(self.cut(&changes)?)?;
-        let keys: BTreeSet<&[u8]> = changes.keys().map(Vec::as_slice).collect();
-        self.change(|current| current.after(at, &keys, part))?;
+        self.take(at, &changes.into_iter().collect())?;
         Ok(Applied::Indexed)
+    }
+
+    /// Makes the index hold `documents` (each a key and its value) and no
+    /// other, as they are at version `at`, whatever it held and at whatever
+    /// version: for a state that took another's place, where what changed is
+    /// not known.
+    ///
+    /// Only documents whose value is not the one indexed are read and
+    /// embedded. Searches stop finding those that are gone first, then see
+    /// the others a few at a time, and the watermark moves once all are in.
+    ///
+    /// # Errors
+    ///
+    /// As [`Index::apply`]. The index then holds some of the documents, and
+    /// settling again goes on from there.
+    pub fn settle(
+        &self,
+        at: Version,
+        documents: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>,
+    ) -> Result<(), IndexError> {
+        let _applying = held(&self.applying);
+        let documents: BTreeMap<Vec<u8>, Vec<u8>> = documents.into_iter().collect();
+        let gone: Changes = self
+            .snapshot()
+            .documents()?
+            .into_iter()
+            .filter(|key| !documents.contains_key(key))
+            .map(|key| (key, None))
+            .collect();
+        self.take(self.watermark(), &gone)?;
+        let mut documents = documents.into_iter().peekable();
+        while documents.peek().is_some() {
+            let changes = self.unlike(documents.by_ref().take(AT_ONCE).collect())?;
+            self.take(self.watermark(), &changes)?;
+        }
+        self.take(at, &Changes::new())
+    }
+
+    /// Those of `documents` whose value is not the one indexed.
+    fn unlike(&self, documents: BTreeMap<Vec<u8>, Vec<u8>>) -> Result<Changes, IndexError> {
+        let keys: BTreeSet<&[u8]> = documents.keys().map(Vec::as_slice).collect();
+        let held: BTreeSet<Vec<u8>> = self
+            .snapshot()
+            .values_at(&keys)?
+            .into_iter()
+            .filter(|(key, value)| {
+                documents
+                    .get(*key)
+                    .is_some_and(|now| blake3::hash(now) == *value)
+            })
+            .map(|(key, _)| key.to_vec())
+            .collect();
+        Ok(documents
+            .into_iter()
+            .filter(|(key, _)| !held.contains(key))
+            .map(|(key, value)| (key, Some(value)))
+            .collect())
+    }
+
+    /// Puts `changes` in, with the watermark `at`. Batches call it in turn.
+    fn take(&self, at: Version, changes: &Changes) -> Result<(), IndexError> {
+        let keys: BTreeSet<&[u8]> = changes.keys().map(Vec::as_slice).collect();
+        let part = Part::of(self.cut(changes, &keys)?)?;
+        self.change(|current| current.after(at, &keys, part))
     }
 
     /// Merges the parts that batches left, until there are few for the
@@ -198,23 +269,45 @@ impl Index {
         self.snapshot().search(&self.encoder, query, k)
     }
 
-    /// The documents of `changes` that have text, cut into passages and
-    /// embedded.
-    fn cut(&self, changes: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Result<Vec<Cut>, IndexError> {
-        let texts: Vec<(&Vec<u8>, Vec<String>)> = changes
+    /// The documents of `changes`, which are at `keys`, that have text, cut
+    /// into passages and embedded.
+    fn cut(&self, changes: &Changes, keys: &BTreeSet<&[u8]>) -> Result<Vec<Cut>, IndexError> {
+        let texts: Vec<(&[u8], Hash, Vec<String>)> = changes
             .iter()
-            .filter_map(|(key, value)| Some((key, passages(&text_of(value.as_deref()?)?))))
+            .filter_map(|(key, value)| {
+                let value = value.as_deref()?;
+                Some((
+                    key.as_slice(),
+                    blake3::hash(value),
+                    passages(&text_of(value)?),
+                ))
+            })
             .collect();
-        let all: Vec<&str> = texts
+        let mut embeddings = self.snapshot().embeddings_at(keys)?;
+        let fresh: BTreeSet<&str> = texts
             .iter()
-            .flat_map(|(_, passages)| passages.iter().map(String::as_str))
+            .flat_map(|(_, _, passages)| passages.iter().map(String::as_str))
+            .filter(|&text| !embeddings.contains_key(text))
             .collect();
-        let mut embedded = self.encoder.encode(&all)?.into_iter();
+        let fresh: Vec<&str> = fresh.into_iter().collect();
+        let embedded = self.encoder.encode(&fresh)?;
+        embeddings.extend(
+            fresh
+                .into_iter()
+                .zip(embedded)
+                .filter_map(|(text, dense)| Some((text.to_owned(), Arc::new(dense?)))),
+        );
         texts
             .into_iter()
-            .map(|(key, passages)| {
-                let passages = passages.into_iter().zip(embedded.by_ref()).collect();
-                Cut::new(key.clone(), passages)
+            .map(|(key, value, passages)| {
+                let passages = passages
+                    .into_iter()
+                    .map(|text| {
+                        let dense = embeddings.get(&text).map(Arc::clone);
+                        (text, dense)
+                    })
+                    .collect();
+                Cut::new(key, value, passages)
             })
             .collect()
     }
@@ -244,10 +337,28 @@ fn held(turn: &Mutex<()>) -> MutexGuard<'_, ()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
     use oleaph_storage::Version;
 
-    use super::dense::Encoder;
+    use super::dense::{Dense, Encoder, tests::tiny};
     use super::{Applied, Index};
+
+    fn put(key: &str, value: &str) -> (Vec<u8>, Vec<u8>) {
+        (key.as_bytes().to_vec(), value.as_bytes().to_vec())
+    }
+
+    /// The embeddings the index keeps of the documents at `keys`, by text.
+    fn embeddings(index: &Index, keys: &[&str]) -> BTreeMap<String, Arc<Dense>> {
+        let keys: BTreeSet<&[u8]> = keys.iter().map(|key| key.as_bytes()).collect();
+        index.snapshot().embeddings_at(&keys).unwrap()
+    }
+
+    /// A value of two passages, each a line too long to share one.
+    fn lines(first: &str, second: &str) -> String {
+        format!("{}\n{}", first.repeat(200), second.repeat(200))
+    }
 
     #[test]
     fn a_tidy_index_has_nothing_to_merge() {
@@ -261,5 +372,53 @@ mod tests {
         index.tidy().unwrap();
         assert!(index.snapshot().merge().unwrap().is_none(), "tidied");
         assert_eq!(index.len(), 8, "with all it held");
+    }
+
+    #[test]
+    fn a_passage_left_as_it_was_is_not_embedded_again() {
+        let index = Index::new(Encoder::Embedded(tiny().unwrap()));
+        let apply = |at: u64, value: &str| {
+            let (key, value) = put("doc", value);
+            let applied = index.apply(Version::new(at), [(key, Some(value))]);
+            assert_eq!(applied.unwrap(), Applied::Indexed);
+        };
+        apply(1, &lines("a", "b"));
+        let before = embeddings(&index, &["doc"]);
+        assert_eq!(before.len(), 2, "two passages");
+        apply(2, &lines("a", "c"));
+        let after = embeddings(&index, &["doc"]);
+        let [a, b, c] = ["a", "b", "c"].map(|letter| letter.repeat(200));
+        assert_eq!(after.keys().collect::<Vec<_>>(), [&a, &c]);
+        assert!(!after.contains_key(&b), "the old passage is gone");
+        assert!(Arc::ptr_eq(&before[&a], &after[&a]), "the same embedding");
+    }
+
+    #[test]
+    fn settling_takes_in_only_what_differs() {
+        let index = Index::new(Encoder::Embedded(tiny().unwrap()));
+        let first = [put("a", "ship"), put("b", "nerve"), put("c", "brain")];
+        index.settle(Version::new(5), first).unwrap();
+        assert_eq!(index.watermark(), Version::new(5));
+        let before = index.snapshot();
+        index
+            .settle(
+                Version::new(3),
+                [put("a", "ship"), put("b", "signal"), put("d", "opened")],
+            )
+            .unwrap();
+        assert_eq!(index.watermark(), Version::new(3), "as told, though older");
+        let keys: BTreeSet<Vec<u8>> = index.snapshot().documents().unwrap().into_iter().collect();
+        assert_eq!(
+            keys,
+            ["a", "b", "d"].map(|key| key.as_bytes().to_vec()).into()
+        );
+        let wanted: BTreeSet<&[u8]> = [b"a".as_slice()].into();
+        let was = before.embeddings_at(&wanted).unwrap();
+        let is = embeddings(&index, &["a"]);
+        assert!(Arc::ptr_eq(&was["ship"], &is["ship"]), "left in its part");
+        assert_eq!(
+            embeddings(&index, &["b"]).keys().collect::<Vec<_>>(),
+            ["signal"]
+        );
     }
 }

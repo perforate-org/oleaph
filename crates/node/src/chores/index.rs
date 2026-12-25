@@ -6,7 +6,8 @@
 //! takes the keys the replica changed since the last round and indexes
 //! their values as they are now, with the replica's version as the index's
 //! watermark. The first round, and the first after the replica's state was
-//! replaced by an image or split, indexes every key afresh. A shard that is
+//! replaced by an image or split, compares every key with what the index
+//! holds, and indexes those that differ. A shard that is
 //! no longer searchable drops its index.
 //!
 //! Each round leaves a part in the index. Merging them takes long on a large
@@ -45,7 +46,7 @@ struct Held {
 
 /// The changes a round takes from a replica: the version it applied, each
 /// changed key with its value then (`None` once deleted), and whether they
-/// are every key, for an index started afresh.
+/// are every key, for an index to settle on.
 type Taken = (Version, Vec<(Vec<u8>, Option<Vec<u8>>)>, Followed);
 
 impl Indexes {
@@ -141,25 +142,33 @@ impl Indexes {
         let Some((version, changes, followed)) = replica.follow_changes(take) else {
             return Err(Unkept);
         };
-        let held = {
-            let mut indexes = self.lock();
-            // Everything comes whenever the replica's state was replaced,
-            // so the index starts over too.
-            if followed == Followed::Everything {
-                let _was = indexes.insert(
-                    shard,
-                    Held {
-                        namespace,
-                        index: Arc::new(Index::new(self.encoder.clone())),
-                    },
-                );
-            }
-            indexes.get(&shard).cloned()
-        };
+        if followed == Followed::Everything {
+            let index = self.begin(shard, namespace);
+            let documents = changes
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, value?)));
+            return index.settle(version, documents).map_err(|_| Unkept);
+        }
         // Changes with no index to take them: start over from everything.
-        let held = held.ok_or(Unkept)?;
-        let _applied = held.index.apply(version, changes).map_err(|_| Unkept)?;
+        let index = self.of(shard).ok_or(Unkept)?;
+        let _applied = index.apply(version, changes).map_err(|_| Unkept)?;
         Ok(())
+    }
+
+    /// The index to settle on every key of `shard`: the one it has, or an
+    /// empty one when it has none of `namespace`.
+    fn begin(&self, shard: ShardId, namespace: NamespaceId) -> Arc<Index> {
+        let mut indexes = self.lock();
+        let held = indexes
+            .remove(&shard)
+            .filter(|held| held.namespace == namespace)
+            .unwrap_or_else(|| Held {
+                namespace,
+                index: Arc::new(Index::new(self.encoder.clone())),
+            });
+        let index = Arc::clone(&held.index);
+        let _none = indexes.insert(shard, held);
+        index
     }
 
     /// Drops the index of `replica`'s shard, if it has one, and has the

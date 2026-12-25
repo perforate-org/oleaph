@@ -283,6 +283,22 @@ fn searches_batches_and_merges_go_on_together() {
     assert_eq!(found(&index, &format!("v{last}")).unwrap().len(), 2);
 }
 
+#[test]
+fn settling_takes_any_number_of_documents() {
+    let index = Index::new(Encoder::Lexical);
+    let documents = |count: u32| {
+        (0..count).map(|n| (n.to_be_bytes().to_vec(), format!("same w{n}").into_bytes()))
+    };
+    index.settle(Version::new(1), documents(2500)).unwrap();
+    assert_eq!(index.len(), 2500);
+    index.settle(Version::new(2), documents(1200)).unwrap();
+    assert_eq!(index.len(), 1200, "the rest are gone");
+    assert!(index.search("w1200", 1).unwrap().is_empty(), "of those");
+    assert_eq!(index.search("w1199", 1).unwrap().len(), 1);
+    index.settle(Version::new(3), []).unwrap();
+    assert!(index.is_empty(), "nothing is left");
+}
+
 /// A change to one of a few documents, each a few words of a small
 /// vocabulary.
 fn change() -> impl Strategy<Value = (u8, Option<Vec<u8>>)> {
@@ -295,13 +311,13 @@ const WORDS: [&str; 6] = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// After any batches, tidied after some of them, a word finds exactly the
-    /// documents that hold it now.
+    /// After any batches, some of them settled rather than applied and some
+    /// tidied after, a word finds exactly the documents that hold it now.
     #[test]
-    fn a_word_finds_exactly_the_documents_holding_it(batches in prop::collection::vec((prop::collection::vec(change(), 1..4), any::<bool>()), 1..24)) {
+    fn a_word_finds_exactly_the_documents_holding_it(batches in prop::collection::vec((prop::collection::vec(change(), 1..4), any::<bool>(), any::<bool>()), 1..24)) {
         let index = Index::new(Encoder::Lexical);
         let mut model: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        for (at, (batch, tidied)) in (1..).zip(batches) {
+        for (at, (batch, settled, tidied)) in (1..).zip(batches) {
             let changes: Vec<(Vec<u8>, Option<Vec<u8>>)> = batch
                 .into_iter()
                 .map(|(doc, words)| {
@@ -317,7 +333,15 @@ proptest! {
                 })
                 .collect();
             // A key changed twice in a batch takes its last value; so does the model.
-            assert_eq!(index.apply(Version::new(at), changes).unwrap(), Applied::Indexed);
+            if settled {
+                let documents = model.iter().map(|(key, words)| {
+                    let text: Vec<&str> = words.iter().filter_map(|&w| WORDS.get(usize::from(w)).copied()).collect();
+                    (key.clone().into_bytes(), text.join(" ").into_bytes())
+                });
+                index.settle(Version::new(at), documents).unwrap();
+            } else {
+                assert_eq!(index.apply(Version::new(at), changes).unwrap(), Applied::Indexed);
+            }
             if tidied {
                 index.tidy().unwrap();
             }

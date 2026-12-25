@@ -2937,6 +2937,7 @@ dependencies = [
 name = "oleaph-index"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "concorde-rank",
  "concorde-segment",
  "oleaph-infer",

@@ -132,7 +132,7 @@ fn embed_all(embedder: &Embedder, texts: &[&str]) -> Result<Vec<Option<Dense>>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::error::Error;
     use std::fs;
     use std::sync::Arc;
@@ -147,7 +147,7 @@ mod tests {
     /// The same model without its late-interaction head.
     const PLAIN: &[u8] = include_bytes!("../../../infer/tests/plain.glevemb1");
 
-    fn tiny() -> Result<Arc<Embedder>, Box<dyn Error>> {
+    pub(in crate::index) fn tiny() -> Result<Arc<Embedder>, Box<dyn Error>> {
         open(TINY)
     }
 

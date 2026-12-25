@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use blake3::Hash;
 use concorde_segment::{
     CorruptSegment, DeletedDocs, Deletions as _, Document, FieldId, FieldSpec, Key, Schema,
     Segment, SegmentWriter, View, merge,
@@ -20,22 +21,32 @@ pub(super) const TEXT: FieldId = FieldId::new(0);
 /// makes them.
 #[derive(Debug)]
 pub(super) struct Cut {
-    key: Vec<u8>,
-    passages: Vec<(String, Option<Dense>)>,
-    count: u16,
+    /// Each passage's key and row.
+    passages: Vec<(Vec<u8>, Row)>,
 }
 
 impl Cut {
+    /// The document at `key`, whose value hashes to `value` and whose text
+    /// is `passages`.
     pub(super) fn new(
-        key: Vec<u8>,
-        passages: Vec<(String, Option<Dense>)>,
+        key: &[u8],
+        value: Hash,
+        passages: Vec<(String, Option<Arc<Dense>>)>,
     ) -> Result<Self, IndexError> {
         let count = u16::try_from(passages.len()).map_err(|_| IndexError::TooManyPassages)?;
-        Ok(Self {
-            key,
-            passages,
-            count,
-        })
+        let passages = (0..count)
+            .zip(passages)
+            .map(|(number, (text, dense))| {
+                let row = Row {
+                    text,
+                    dense,
+                    count,
+                    value,
+                };
+                (passage_key(key, number), row)
+            })
+            .collect();
+        Ok(Self { passages })
     }
 }
 
@@ -52,9 +63,11 @@ pub(super) struct Part {
 #[derive(Debug)]
 pub(super) struct Row {
     text: String,
-    dense: Option<Dense>,
+    dense: Option<Arc<Dense>>,
     /// How many passages its document has.
     count: u16,
+    /// The hash of its document's value.
+    value: Hash,
 }
 
 impl Row {
@@ -62,7 +75,7 @@ impl Row {
         &self.text
     }
 
-    pub(super) const fn dense(&self) -> Option<&Dense> {
+    pub(super) const fn dense(&self) -> Option<&Arc<Dense>> {
         self.dense.as_ref()
     }
 }
@@ -72,19 +85,7 @@ impl Part {
     pub(super) fn of(documents: Vec<Cut>) -> Result<Option<Self>, IndexError> {
         let mut passages: Vec<(Vec<u8>, Row)> = documents
             .into_iter()
-            .flat_map(
-                |Cut {
-                     key,
-                     passages,
-                     count,
-                 }| {
-                    (0..count)
-                        .zip(passages)
-                        .map(move |(number, (text, dense))| {
-                            (passage_key(&key, number), Row { text, dense, count })
-                        })
-                },
-            )
+            .flat_map(|document| document.passages)
             .collect();
         if passages.is_empty() {
             return Ok(None);
@@ -106,14 +107,26 @@ impl Part {
         }))
     }
 
-    /// The docids of every passage of the documents at `keys` it holds.
-    fn passages_of(&self, keys: &BTreeSet<&[u8]>) -> Result<Vec<u32>, CorruptSegment> {
+    /// The docid of the first passage of each document at `keys` it holds.
+    fn documents_at<'k>(
+        &self,
+        keys: &BTreeSet<&'k [u8]>,
+    ) -> Result<Vec<(&'k [u8], u32)>, CorruptSegment> {
         // In order, as the keys they start with are.
         let first: Vec<Vec<u8>> = keys.iter().map(|key| passage_key(key, 0)).collect();
+        let docids = self.words.docids_of(&first)?;
+        Ok(keys
+            .iter()
+            .zip(docids)
+            .filter_map(|(&key, docid)| Some((key, docid?)))
+            .collect())
+    }
+
+    /// The docids of every passage of the documents at `keys` it holds.
+    fn passages_at(&self, keys: &BTreeSet<&[u8]>) -> Result<Vec<u32>, CorruptSegment> {
         let mut docids = Vec::new();
         let mut later: Vec<Vec<u8>> = Vec::new();
-        for (key, docid) in keys.iter().zip(self.words.docids_of(&first)?) {
-            let Some(docid) = docid else { continue };
+        for (key, docid) in self.documents_at(keys)? {
             docids.push(docid);
             let count = self.row(docid).map_or(1, |row| row.count);
             later.extend((1..count).map(|number| passage_key(key, number)));
@@ -171,9 +184,46 @@ impl Held {
         (0..self.part.words.doc_count()).filter(|&docid| !self.deleted.is_deleted(docid))
     }
 
+    /// The live documents at `keys` it holds, each with the hash of its value.
+    pub(super) fn values_at<'k>(
+        &self,
+        keys: &BTreeSet<&'k [u8]>,
+    ) -> Result<Vec<(&'k [u8], Hash)>, CorruptSegment> {
+        Ok(self
+            .part
+            .documents_at(keys)?
+            .into_iter()
+            .filter(|&(_, docid)| !self.deleted.is_deleted(docid))
+            .filter_map(|(key, docid)| Some((key, self.part.row(docid)?.value)))
+            .collect())
+    }
+
+    /// The rows of the live passages of the documents at `keys`.
+    pub(super) fn rows_at(&self, keys: &BTreeSet<&[u8]>) -> Result<Vec<&Row>, CorruptSegment> {
+        Ok(self
+            .part
+            .passages_at(keys)?
+            .into_iter()
+            .filter(|&docid| !self.deleted.is_deleted(docid))
+            .filter_map(|docid| self.part.row(docid))
+            .collect())
+    }
+
+    /// The keys of its live documents.
+    pub(super) fn documents(&self) -> Result<Vec<Vec<u8>>, CorruptSegment> {
+        let docids: Vec<u32> = self.live().collect();
+        let keys = self.part.words.keys_of(&docids)?;
+        Ok(keys
+            .iter()
+            .filter_map(|key| split_passage_key(key))
+            .filter(|&(_, number)| number == 0)
+            .map(|(document, _)| document.to_vec())
+            .collect())
+    }
+
     /// It without the documents at `keys`.
     pub(super) fn without(&self, keys: &BTreeSet<&[u8]>) -> Result<Self, CorruptSegment> {
-        Ok(self.less(self.part.passages_of(keys)?))
+        Ok(self.less(self.part.passages_at(keys)?))
     }
 
     /// It with the passages `docids` deleted too.

@@ -2,14 +2,16 @@
 //! meanwhile.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use blake3::Hash;
 use concorde_rank::Bm25Params;
 use concorde_segment::{CorruptSegment, View, search};
 use oleaph_storage::Version;
 use sextant_index::F32Row;
 
-use super::dense::Encoder;
+use super::dense::{Dense, Encoder};
 use super::fuse::{self, Scored};
 use super::part::{Held, Merged, Part, Row, TEXT, split_passage_key};
 use super::tiers::{Fill, pick};
@@ -44,6 +46,43 @@ impl Snapshot {
     /// How many passages are live.
     pub(super) fn len(&self) -> usize {
         self.parts.iter().map(|held| held.fill().live()).sum()
+    }
+
+    /// Each of the documents at `keys` it holds, with the hash of its value.
+    pub(super) fn values_at<'k>(
+        &self,
+        keys: &BTreeSet<&'k [u8]>,
+    ) -> Result<BTreeMap<&'k [u8], Hash>, CorruptSegment> {
+        let mut values = BTreeMap::new();
+        for held in &self.parts {
+            values.extend(held.values_at(keys)?);
+        }
+        Ok(values)
+    }
+
+    /// The embedding of each passage of the documents at `keys` it holds, by
+    /// the passage's text.
+    pub(super) fn embeddings_at(
+        &self,
+        keys: &BTreeSet<&[u8]>,
+    ) -> Result<BTreeMap<String, Arc<Dense>>, CorruptSegment> {
+        let mut embeddings = BTreeMap::new();
+        for held in &self.parts {
+            embeddings.extend(held.rows_at(keys)?.into_iter().filter_map(|row| {
+                let dense = row.dense()?;
+                Some((row.text().to_owned(), Arc::clone(dense)))
+            }));
+        }
+        Ok(embeddings)
+    }
+
+    /// The keys of the documents it holds.
+    pub(super) fn documents(&self) -> Result<Vec<Vec<u8>>, CorruptSegment> {
+        let mut documents = Vec::new();
+        for held in &self.parts {
+            documents.extend(held.documents()?);
+        }
+        Ok(documents)
     }
 
     /// The snapshot at `at`: this one without the documents at `changed`,
@@ -109,7 +148,10 @@ impl Snapshot {
             Some(probe) => {
                 let late = fused
                     .iter()
-                    .map(|(spot, _)| encoder.rerank(probe, self.row(spot).and_then(Row::dense)))
+                    .map(|(spot, _)| {
+                        let dense = self.row(spot).and_then(Row::dense);
+                        encoder.rerank(probe, dense.map(|dense| &**dense))
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 fuse::rerank(fused, &late)
             }
@@ -222,7 +264,7 @@ mod tests {
             .iter()
             .map(|(key, passages)| {
                 let passages = passages.iter().map(|&text| (text.to_owned(), None));
-                Cut::new(key.as_bytes().to_vec(), passages.collect()).unwrap()
+                Cut::new(key.as_bytes(), blake3::hash(b"value"), passages.collect()).unwrap()
             })
             .collect();
         let part = Part::of(cuts).unwrap();
