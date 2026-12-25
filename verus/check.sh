@@ -87,6 +87,8 @@ variants=(
   "crates/crypto/src/delegation.rs|a delegation signed by the key it names|s#if !checked\(speaking, #if !checked(\&link.delegation.key, #"
   "crates/crypto/src/delegation.rs|every delegation signed by the root|s{checked\(speaking, }{checked(first, }"
   "crates/crypto/src/delegation.rs|the last delegation unchecked|s{while next < self\.delegations\.len\(\)}{while next + 1 < self.delegations.len()}"
+  "crates/crypto/src/delegation.rs|the first key taken for the last|s{self\.delegations\[self\.delegations\.len\(\) - 1\]}{self.delegations[0]}"
+  "crates/crypto/src/delegation.rs|the passkey's own key taken for the last|s{&self\.first\.key\n}{&self.passkey\n}"
   "crates/crypto/src/delegation.rs|a delegation to a distrusted key|s{trust\.admits\(&link\.delegation\.key\)\?;}{}"
   "crates/crypto/src/delegation.rs|a distrusted root|s{trust\.admits\(key\)\?;}{}"
   "crates/crypto/src/delegation.rs|classical keys always trusted|s{\(Callers::PostQuantum, Resistance::Classical\)}{(Callers::PostQuantum, Resistance::PostQuantum)}"

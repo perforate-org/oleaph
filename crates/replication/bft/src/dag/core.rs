@@ -20,7 +20,6 @@
 //! stops making blocks yet: the rule that lets an idle shard rest comes
 //! next.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
@@ -46,6 +45,7 @@ use crate::dag::{
     Attested, Batch, Block, BlockHeader, Carried, Claims, Origin, Parcel, Payload, Unsound, Vertex,
 };
 use crate::dag::{Certificate, Weight};
+use crate::order::Docket;
 use crate::vertex::{Given, Lane, Laned, Lanes, Load};
 use crate::view::{Epoch, Rank, Time};
 
@@ -954,14 +954,14 @@ impl Core {
     /// for a sub-DAG it committed: one that lets old blocks go (any but
     /// one of [`Config::keeping`]) holds them until the event after the
     /// one that committed the sub-DAG, or [`Core::bare`].
-    pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = Cow<'_, [u8]>> {
+    pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = Docket> {
         let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
         blocks.flat_map(|block| {
             let apart = block.header().payload().apart();
             let parcel = apart.and_then(|named| self.parcel(named));
             let own = block.batch().commands().iter();
-            let own = own.map(|command| Cow::Borrowed(command.as_bytes()));
-            own.chain(parcel.map(|parcel| Cow::Owned(parcel.bytes())))
+            let own = own.map(|command| command.docket().clone());
+            own.chain(parcel.map(|parcel| Docket::new(parcel.bytes())))
         })
     }
 

@@ -3,10 +3,10 @@
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
 use oleaph_storage::{Body, Call, Deadline, Face, FieldedState, Language, face};
-use oleaph_web::vouched;
 
 use super::Disallowed;
 use super::apps::Apps;
+use crate::order::Asked;
 
 /// What a shard checks its callers with, the same on every replica: whose
 /// keys count, and which namespace a request has to be to.
@@ -22,15 +22,25 @@ pub(crate) struct Credence<'ledger> {
     name: Option<&'ledger str>,
     /// The shard, and what it owes the handlers of its apps.
     owing: Option<(&'ledger Shard, &'ledger Apps)>,
+    /// What the ingress asks whose call it is to vouch for: it knows whether
+    /// its user asks for that, once checked.
+    asked: &'ledger Asked,
 }
 
 impl<'ledger> Credence<'ledger> {
-    /// In what `trust` checks, of the namespace called `name`.
-    pub(crate) const fn new(trust: &'ledger Trust, name: Option<&'ledger str>) -> Self {
+    /// In what `trust` checks, of the namespace called `name`, to vouch for
+    /// the call that `asked` makes, or for one that no ingress carries if it
+    /// asks nothing.
+    pub(crate) const fn new(
+        trust: &'ledger Trust,
+        name: Option<&'ledger str>,
+        asked: &'ledger Asked,
+    ) -> Self {
         Self {
             trust,
             name,
             owing: None,
+            asked,
         }
     }
 
@@ -78,7 +88,9 @@ impl<'ledger> Credence<'ledger> {
         let name = self
             .name
             .ok_or_else(|| Disallowed::new("the shard's namespace has no name to sign for"))?;
-        vouched(call, (name, met(kv, call)), (now, self.trust)).map_err(Disallowed::new)
+        let (to, when) = ((name, met(kv, call)), (now, self.trust));
+        let by_user = self.asked.is_by_user(call, to, when);
+        by_user.map_err(Disallowed::new)
     }
 }
 
