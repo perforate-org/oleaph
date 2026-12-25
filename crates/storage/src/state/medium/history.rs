@@ -6,8 +6,8 @@ use std::io::{self, Write};
 use oleaph_codec::put_bytes;
 use oleaph_crypto::merkle::Digest;
 
-use crate::state::leaf::{KeyLeaf, Older, Row, root, row};
-use crate::state::versions::Entry;
+use super::leaf::{KeyLeaf, Older};
+use crate::state::versions::{Entry, Row, row};
 use crate::state::{Footprint, Version, Versions};
 
 /// The versions of a key's value that a medium keeps, to read.
@@ -121,14 +121,16 @@ impl<'a> History<'a> {
     #[must_use]
     pub fn digest(&self) -> Digest {
         let (newest, older) = self.rows();
-        let older = older.iter().map(row);
-        KeyLeaf::over(newest, root(older)).digest()
+        KeyLeaf::of(newest, older.iter().map(row)).digest()
     }
 
-    /// The key's leaf, where `older` keeps the versions before the newest.
+    /// The key's leaf, where `older` are its versions before the newest, as
+    /// they were some time before: it brings them up to date.
     #[must_use]
-    pub fn leaf(&self, older: &Older) -> KeyLeaf<'_> {
-        KeyLeaf::over(self.rows().0, older.root())
+    pub fn leaf(&self, older: &mut Older) -> KeyLeaf<'_> {
+        let (newest, rows) = self.rows();
+        older.fit(rows);
+        KeyLeaf::over(newest, older)
     }
 
     /// The newest version with what it wrote, and those before it. A key

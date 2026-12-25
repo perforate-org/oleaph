@@ -4,7 +4,7 @@ use std::ops::Bound;
 
 use oleaph_field::{Bounds, Naming};
 
-use crate::state::leaf::named;
+use crate::state::medium::leaf::named;
 
 /// How the tree over a state names the versions of a key: by its leaf.
 pub(super) const NAMING: Naming = Naming::new(named);

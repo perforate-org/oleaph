@@ -1,13 +1,15 @@
 //! What a proof shows of a key at a version before its newest.
 
 use std::io::{self, Write};
-use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 
-use super::{Older, Row, content, label, wrote};
+use super::Older;
+use super::older::Seeing;
+use super::row::{content, wrote};
 use crate::state::Version;
+use crate::state::versions::Row;
 
 /// The one version of a key that a read at an earlier version sees, or that
 /// there is none, shown in the tree over the versions before the newest.
@@ -32,32 +34,10 @@ pub enum Unshown {
     Content,
 }
 
-/// The versions a read may see that finds a certain one: a tree has that
-/// one alone among them, or, when it finds none, none.
-pub(super) struct Seeing {
-    first: [u8; 8],
-    last: [u8; 8],
-}
-
-impl Seeing {
-    /// Those a read at `at` may see that finds `read`.
-    fn of(read: Option<Version>, at: Version) -> Self {
-        Self {
-            first: label(read.unwrap_or(Version::ZERO)),
-            last: label(at),
-        }
-    }
-
-    /// Their labels, the first and the last included.
-    pub(super) const fn range(&self) -> (Bound<&[u8]>, Bound<&[u8]>) {
-        (Bound::Included(&self.first), Bound::Included(&self.last))
-    }
-}
-
 impl Past {
     /// That a read at `at` sees `read` of a key whose versions before the
     /// newest are `older`.
-    pub(super) fn of(read: Option<Row<'_>>, older: &Older, at: Version) -> Self {
+    pub(in crate::state::medium) fn of(read: Option<Row<'_>>, older: &Older, at: Version) -> Self {
         let read = read.map(|(version, value)| (version, content(value)));
         let seeing = Seeing::of(read.as_ref().map(|(version, _)| *version), at);
         Self {
@@ -75,7 +55,7 @@ impl Past {
         match (&self.read, shown.as_slice()) {
             (None, []) => Ok(None),
             (Some((_, content)), [(first, digest)])
-                if *first == seeing.first && Digest::of(content) == *digest =>
+                if seeing.starts_with(first) && Digest::of(content) == *digest =>
             {
                 wrote(content).map_err(|_| Unshown::Content)
             }
@@ -142,8 +122,8 @@ mod tests {
     fn a_forged_past_shows_nothing() {
         let versions = tens(&["a", "b", "c", "d"]);
         let history = History::from(&versions);
-        let older = Older::of(history.rows().1);
-        let leaf = history.leaf(&older);
+        let mut older = Older::then(None, &[], history.rows().1).into_owned();
+        let leaf = history.leaf(&mut older);
         let at = Version::new(25);
         let past = |of| shown(&history, &older, Version::new(of));
         assert_eq!(leaf.at(at, Some(&past(25))), Ok(Some(&b"b"[..])));
@@ -171,7 +151,11 @@ mod tests {
         assert!(refused(&forged), "another value");
         let others = tens(&["a", "x", "c", "d"]);
         let others = History::from(&others);
-        let of_another = shown(&others, &Older::of(others.rows().1), at);
+        let of_another = shown(
+            &others,
+            &Older::then(None, &[], others.rows().1),
+            at,
+        );
         assert!(refused(&of_another), "that of another key");
     }
 }

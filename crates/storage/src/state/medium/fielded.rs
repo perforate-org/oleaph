@@ -25,7 +25,7 @@ use super::{
     History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept, holding_of_all,
     is_ordered, nth_holding_of_all, reaching_of_all,
 };
-use crate::state::leaf::named;
+use crate::state::medium::leaf::named;
 use crate::state::{Footprint, Version, Versions};
 
 mod gathering;

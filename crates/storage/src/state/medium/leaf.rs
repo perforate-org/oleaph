@@ -15,73 +15,19 @@
 //! no other lies between. A write moves one version into the tree below, and
 //! hashes nothing of the rest.
 
-mod earlier;
 mod older;
 mod past;
+mod row;
 
-pub use self::earlier::{Earlier, Forgotten};
-pub use self::older::Older;
+pub use self::older::{Forgotten, Older};
 pub use self::past::{Past, Unshown};
+use self::row::{digest, label, tag, wrote};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::{Digest, Stand};
 
-use crate::state::versions::Entry;
+use crate::state::versions::Row;
 use crate::state::{Version, Versions};
-
-/// A version of a key and what it wrote: a value, or none for a removal.
-pub(super) type Row<'a> = (Version, Option<&'a [u8]>);
-
-/// `entry` of a history as a row.
-pub(super) fn row((version, value): &Entry) -> Row<'_> {
-    (*version, value.as_deref())
-}
-
-/// The key of `version` in the tree over a key's older versions.
-const fn label(version: Version) -> [u8; 8] {
-    version.get().to_be_bytes()
-}
-
-/// What a version writes before the value, if it wrote one.
-const fn tag(value: Option<&[u8]>) -> &'static [u8] {
-    match value {
-        None => &[0],
-        Some(_) => &[1],
-    }
-}
-
-/// What `content`, all that a version wrote, holds.
-fn wrote(content: &[u8]) -> Result<Option<&[u8]>, DecodeError> {
-    match content.split_first() {
-        Some((0, [])) => Ok(None),
-        Some((0, _)) => Err(DecodeError::Trailing),
-        Some((1, value)) => Ok(Some(value)),
-        Some((other, _)) => Err(DecodeError::Tag(*other)),
-        None => Err(DecodeError::Truncated),
-    }
-}
-
-/// All that a version wrote, as [`wrote`] reads it.
-fn content(value: Option<&[u8]>) -> Vec<u8> {
-    [tag(value), value.unwrap_or_default()].concat()
-}
-
-/// The digest of what a version wrote.
-fn digest(value: Option<&[u8]>) -> Digest {
-    Digest::of_parts([tag(value), value.unwrap_or_default()])
-}
-
-/// The root of the tree over the versions `older`, oldest first, if there
-/// are any.
-pub(super) fn root<'a>(older: impl Iterator<Item = Row<'a>>) -> Option<Digest> {
-    let rows: Vec<_> = older
-        .map(|(version, value)| (label(version), digest(value)))
-        .collect();
-    let leaves = rows
-        .iter()
-        .map(|(version, digest)| Stand::leaf(version, *digest));
-    Stand::over(leaves).map(|all| all.hash())
-}
 
 /// The leaf of a key: its newest version, and the root over those before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,10 +37,20 @@ pub struct KeyLeaf<'a> {
 }
 
 impl<'a> KeyLeaf<'a> {
-    /// That of a key written last by `newest`, where `older` is the root over
-    /// the versions before, if there are any.
-    pub(super) const fn over(newest: Row<'a>, older: Option<Digest>) -> Self {
-        Self { newest, older }
+    /// That of a key written last by `newest`, and before it by `older`.
+    pub(super) fn over(newest: Row<'a>, older: &Older) -> Self {
+        Self {
+            newest,
+            older: older.root(),
+        }
+    }
+
+    /// The same, where `older` are listed, oldest first.
+    pub(super) fn of<'r>(newest: Row<'a>, older: impl Iterator<Item = Row<'r>>) -> Self {
+        Self {
+            newest,
+            older: root(older),
+        }
     }
 
     /// Its content, in parts.
@@ -121,14 +77,19 @@ impl<'a> KeyLeaf<'a> {
         self.parts(|parts| parts.concat())
     }
 
-    /// Reads all of `content`, as [`KeyLeaf::content`] gives it.
+    /// Reads all of `content`, as [`KeyLeaf::content`] gives it, in a state
+    /// whose newest version is `newest`.
     ///
     /// # Errors
     ///
-    /// When it ends early, or a tag is unknown.
-    pub fn read(content: &'a [u8]) -> Result<Self, DecodeError> {
+    /// When it ends early, a tag is unknown, or the key was written later than
+    /// that.
+    pub fn read(content: &'a [u8], newest: Version) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(content);
         let version = Version::new(reader.read()?);
+        if version > newest {
+            return Err(DecodeError::Invalid);
+        }
         let older = match reader.read::<u8>()? {
             0 => None,
             1 => Some(Digest::new(reader.read()?)),
@@ -139,12 +100,6 @@ impl<'a> KeyLeaf<'a> {
             newest: (version, value),
             older,
         })
-    }
-
-    /// The version that wrote the key last.
-    #[must_use]
-    pub const fn newest(&self) -> Version {
-        self.newest.0
     }
 
     /// Whether a read at `at` needs a [`Past`] beside it: it sees a version
@@ -177,6 +132,18 @@ impl<'a> KeyLeaf<'a> {
     }
 }
 
+/// The root of the tree over the versions `older`, oldest first, if there
+/// are any.
+fn root<'a>(older: impl Iterator<Item = Row<'a>>) -> Option<Digest> {
+    let rows: Vec<_> = older
+        .map(|(version, value)| (label(version), digest(value)))
+        .collect();
+    let leaves = rows
+        .iter()
+        .map(|(version, digest)| Stand::leaf(version, *digest));
+    Stand::over(leaves).map(|all| all.hash())
+}
+
 /// The digest of the leaf of a key whose versions `encoded` holds, as
 /// [`Versions::encode`] writes them: `None` for bytes it does not write.
 #[must_use]
@@ -185,7 +152,7 @@ pub(super) fn named(encoded: &[u8]) -> Option<Digest> {
     let rows = Versions::read(&mut reader, |version, value| (version, value)).ok()?;
     reader.finish().ok()?;
     let (newest, older) = rows.split_last()?;
-    Some(KeyLeaf::over(*newest, root(older.iter().copied())).digest())
+    Some(KeyLeaf::of(*newest, older.iter().copied()).digest())
 }
 
 #[cfg(test)]
@@ -260,13 +227,13 @@ mod tests {
         fn a_leaf_shows_what_its_key_held(steps in steps()) {
             for versions in histories(steps) {
                 let history = History::from(&versions);
-                let older = Older::of(history.rows().1);
-                let leaf = history.leaf(&older);
+                let mut older = Older::then(None, &[], history.rows().1).into_owned();
+                let leaf = history.leaf(&mut older);
                 prop_assert_eq!(leaf.digest(), history.digest());
                 prop_assert_eq!(named(&encoded(&history)), Some(leaf.digest()));
                 let content = leaf.content();
                 prop_assert_eq!(Digest::of(&content), leaf.digest());
-                prop_assert_eq!(KeyLeaf::read(&content), Ok(leaf));
+                prop_assert_eq!(KeyLeaf::read(&content, versions.newest()), Ok(leaf));
                 for at in (0..=versions.newest().get().saturating_add(1)).map(Version::new) {
                     let is_older = at < versions.newest() && versions.count() > 1;
                     let past = is_older.then(|| shown(&history, &older, at));
@@ -290,7 +257,7 @@ mod tests {
         assert_eq!(named(&[&whole[..], &[0]].concat()), None, "more after it");
         assert_eq!(named(&whole[..whole.len() - 1]), None, "cut");
         assert_eq!(named(&0_u32.to_le_bytes()), None, "no version");
-        let leaf = history.leaf(&Older::of(history.rows().1));
+        let leaf = history.leaf(&mut Older::default());
         assert_eq!(named(&leaf.content()), None, "a leaf");
     }
 
@@ -298,19 +265,26 @@ mod tests {
     fn a_leaf_with_more_or_less_does_not_read() {
         let versions = tens(&["a", "b"]);
         let history = History::from(&versions);
-        let content = history.leaf(&Older::of(history.rows().1)).content();
+        let content = history.leaf(&mut Older::default()).content();
+        let newest = versions.newest();
+        assert!(KeyLeaf::read(&content, newest).is_ok());
+        let before = Version::new(newest.get().saturating_sub(1));
+        assert_eq!(KeyLeaf::read(&content, before), Err(DecodeError::Invalid));
         let mut other = content.clone();
         other[8] = 2;
-        assert_eq!(KeyLeaf::read(&other), Err(DecodeError::Tag(2)));
+        assert_eq!(KeyLeaf::read(&other, newest), Err(DecodeError::Tag(2)));
         other = content.clone();
         other[41] = 0;
         assert_eq!(
-            KeyLeaf::read(&other),
+            KeyLeaf::read(&other, newest),
             Err(DecodeError::Trailing),
             "a removal"
         );
         other[41] = 3;
-        assert_eq!(KeyLeaf::read(&other), Err(DecodeError::Tag(3)));
-        assert_eq!(KeyLeaf::read(&content[..41]), Err(DecodeError::Truncated));
+        assert_eq!(KeyLeaf::read(&other, newest), Err(DecodeError::Tag(3)));
+        assert_eq!(
+            KeyLeaf::read(&content[..41], newest),
+            Err(DecodeError::Truncated)
+        );
     }
 }

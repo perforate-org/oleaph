@@ -31,13 +31,13 @@ pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
 pub use self::lanes::Notes;
-pub use self::leaf::{Earlier, Forgotten, KeyLeaf, Older, Past, Unshown};
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering,
-    Gathers, History, Housing, Keeping, Keys, Lanes, Layering, Medium, Memory, MemoryRange, Mend,
-    Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange, Record, Restrata, Shelf,
-    Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Written,
+    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Forgotten, Freezing,
+    Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes, Layering,
+    Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint, PagedError,
+    PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata,
+    StrataRange, Stratified, Sure, Swept, Unshown, Written,
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
@@ -52,7 +52,6 @@ mod chunks;
 mod clock;
 mod holding;
 mod lanes;
-mod leaf;
 mod locks;
 mod medium;
 mod parcel;

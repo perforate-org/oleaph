@@ -22,7 +22,6 @@ impl Olders {
     pub(super) fn follow(&mut self, key: &[u8], history: &History<'_>) -> Digest {
         let olders = Arc::make_mut(&mut self.0);
         let older = Arc::make_mut(olders.entry(key.to_vec()).or_default());
-        older.follow(history);
         history.leaf(older).digest()
     }
 

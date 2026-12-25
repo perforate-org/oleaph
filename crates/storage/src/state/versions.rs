@@ -434,6 +434,15 @@ impl Versions {
     }
 }
 
+/// A version of a key and what it wrote: a value, or none for a removal.
+pub(super) type Row<'a> = (Version, Option<&'a [u8]>);
+
+/// `entry` as a row.
+#[verifier::external]
+pub(super) fn row((version, value): &Entry) -> Row<'_> {
+    (*version, value.as_deref())
+}
+
 /// `seen` counts the entries at or before `at` when they come first.
 proof fn seen_is_counted(history: Seq<Entry>, at: int, count: int)
     requires

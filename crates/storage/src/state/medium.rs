@@ -13,11 +13,13 @@ pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
 pub(super) use self::due::{Due, Forgetting};
+pub use self::earlier::Earlier;
 pub use self::fielded::{
     Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Shelf, Shelved, Shelving,
     StateLeaves, Stock,
 };
 pub use self::history::History;
+pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::strata::{
@@ -28,8 +30,10 @@ use super::{Footprint, Version, Versions};
 mod checkpoints;
 mod cow;
 mod due;
+mod earlier;
 mod fielded;
 mod history;
+mod leaf;
 mod paged;
 mod strata;
 mod sweeping;

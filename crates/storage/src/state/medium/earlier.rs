@@ -2,38 +2,9 @@
 
 use std::borrow::Cow;
 
-use oleaph_crypto::merkle::Digest;
-
-use super::{KeyLeaf, Older, Past, Row, digest};
-use crate::state::{History, Version};
-
-/// A version of a key that a state forgot: what it wrote, by its digest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Forgotten {
-    version: Version,
-    wrote: Digest,
-}
-
-impl Forgotten {
-    /// `version`, which wrote `value`, or removed the key.
-    #[must_use]
-    pub fn of(version: Version, value: Option<&[u8]>) -> Self {
-        Self {
-            version,
-            wrote: digest(value),
-        }
-    }
-
-    /// The version and its digest.
-    pub(super) const fn named(&self) -> (Version, Digest) {
-        (self.version, self.wrote)
-    }
-
-    /// The version and what it wrote, if its digest tells: a removal.
-    fn row(&self) -> Option<Row<'static>> {
-        (self.wrote == digest(None)).then_some((self.version, None))
-    }
-}
+use super::leaf::{Forgotten, KeyLeaf, Older, Past};
+use super::{History, Version};
+use crate::state::versions::Row;
 
 /// A key as a state held it when an earlier version was its newest, put
 /// together from what it holds now and the digests of what it forgot since:
@@ -61,31 +32,27 @@ impl<'a> Earlier<'a> {
         mut gone: Vec<Forgotten>,
         then: Version,
     ) -> Option<Self> {
-        gone.retain(|forgotten| forgotten.version <= then);
+        gone.retain(|forgotten| forgotten.version() <= then);
         let held = now.and_then(|now| now.until(then));
-        let (newest, mut before, restored) = if let Some((newest, rows)) = held {
-            let of = || Cow::Owned(Older::of(rows));
-            let before = older.map_or_else(of, |older| older.fitting(rows));
-            (newest, before, gone.as_slice())
+        let (newest, forgotten, rows) = if let Some((newest, rows)) = held {
+            (newest, gone.as_slice(), rows)
         } else {
             let (newest, rest) = gone.split_last()?;
-            (newest.row()?, Cow::default(), rest)
+            (newest.row()?, rest, [].as_slice())
         };
-        if !restored.is_empty() {
-            before.to_mut().restore(restored);
-        }
+        let older = Older::then(older, forgotten, rows);
         Some(Self {
             now,
             gone,
             newest,
-            older: before,
+            older,
         })
     }
 
     /// The leaf the key had.
     #[must_use]
     pub fn leaf(&self) -> KeyLeaf<'_> {
-        KeyLeaf::over(self.newest, self.older.root())
+        KeyLeaf::over(self.newest, &self.older)
     }
 
     /// What the proof of a read at `at` shows beside the leaf, which [looks
@@ -97,7 +64,10 @@ impl<'a> Earlier<'a> {
         let read = if let Some((read, _)) = held {
             Some(read)
         } else {
-            let seen = self.gone.iter().rfind(|forgotten| forgotten.version <= at);
+            let seen = self
+                .gone
+                .iter()
+                .rfind(|forgotten| forgotten.version() <= at);
             match seen {
                 Some(seen) => Some(seen.row()?),
                 None => None,
@@ -112,9 +82,10 @@ mod tests {
     use oleaph_crypto::merkle::Digest;
     use proptest::prelude::*;
 
-    use super::{Earlier, Forgotten};
+    use super::super::{Forgotten, Older};
+    use super::Earlier;
     use crate::state::versions::Entry;
-    use crate::state::{History, Older, Versions};
+    use crate::state::{History, Versions};
     use crate::version::Version;
 
     /// What is done to a key: written, or removed, some versions later, and
@@ -176,7 +147,7 @@ mod tests {
             for (now, (_, (holds_now, _))) in all.iter().enumerate() {
                 let history = holds_now.as_ref().map(History::from);
                 if let Some(history) = &history {
-                    older.follow(history);
+                    older.fit(history.rows().1);
                 }
                 let at_hand = history.as_ref().filter(|_| follows).map(|_| &older);
                 for (back, (then, (was, _))) in all.iter().enumerate().take(now.saturating_add(1)) {
