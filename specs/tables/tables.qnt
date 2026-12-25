@@ -273,7 +273,8 @@ module tables {
   val safety = and { eachKeepsToIt, noneIsLeft, noneIsAhead }
 
   // ------------------------------------------------------------------
-  // Witnesses: states worth reaching, as invariants that do not hold.
+  // Witnesses: states worth reaching, as invariants that do not hold. The
+  // scenarios get to them: hardly a random run lets a table go.
   // ------------------------------------------------------------------
 
   /// A table that has rows is settled.
@@ -305,7 +306,7 @@ module many {
   pure val Some = Map("u" -> 2, "v" -> 0, "w" -> 1)
 
   run aTableIsMadeTest = settled(Some)
-    .expect(safety and phase == Settled and is.get("u") == Kept)
+    .expect(safety and not(isSettled) and is.get("u") == Kept)
 
   /// Whoever has not heard of the table cannot break it.
   run anOldWriterIsRefusedTest = begun(None)
@@ -368,7 +369,7 @@ module many {
   run aTableGoesTest = leaving(None)
     .then(look("A", 0)).then(look("A", 1))
     .then(advance("A", Absent))
-    .expect(safety)
+    .expect(safety and not(isGone))
     .then(learn("B")).then(write("B", "v", Broken))
     .expect(safety)
   run aTableWithRowsStaysTest = leaving(Some)
@@ -396,9 +397,4 @@ module many {
     .then(learn("A"))
     .then(advance("A", Absent))
     .fail()
-}
-
-/// As little as a table comes and goes over, for a run to get to its end.
-module few {
-  import tables(Clients = Set("A", "B"), PartitionOf = Map("u" -> 0), Most = 5).*
 }
