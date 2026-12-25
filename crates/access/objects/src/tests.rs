@@ -1443,6 +1443,7 @@ async fn a_bucket_is_copied_to_the_places_named_last() {
     for bad in ["", "B2", "b/2", "b_2", &"a".repeat(64)] {
         assert!(bad.parse::<PlaceName>().is_err(), "{bad}");
     }
+    assert_eq!("b2".parse::<PlaceName>().unwrap().to_string(), "b2");
 }
 
 #[tokio::test]
@@ -1459,6 +1460,8 @@ async fn what_a_copy_holds_is_forgotten_with_the_bucket() {
     copied.lacking = 1;
     copying.note((&notes, &b2), &copied).await.unwrap();
     assert_eq!(copying.copied(&notes, &b2).await, Ok(Some(copied.clone())));
+    let home = "home".parse().unwrap();
+    assert_eq!(copying.copied(&notes, &home).await, Ok(None), "there alone");
     copying.keep(&notes, &places(&[])).await.unwrap();
     assert_eq!(
         copying.copied(&notes, &b2).await,
