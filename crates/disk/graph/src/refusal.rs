@@ -41,10 +41,10 @@ pub enum Refusal {
     #[error("{0} is already held here")]
     Held(Vgp),
     /// See [`Error::ReservedLabel`](crate::Error::ReservedLabel).
-    #[error("the ghost label is reserved")]
+    #[error("the label is kept for the database")]
     ReservedLabel,
     /// See [`Error::ReservedProperty`](crate::Error::ReservedProperty).
-    #[error("the ghosts' property is reserved")]
+    #[error("the property is kept for the database")]
     ReservedProperty,
     /// See [`Error::Ghost`](crate::Error::Ghost).
     #[error("{0} is a ghost, not a vertex")]

@@ -626,16 +626,19 @@ fn ascending(labels: &[NodeLabel]) -> Vec<NodeLabel> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use lara_graph::{EdgeLabel, NodeId, NodeLabel};
     use leaph_gql::Value;
     use oleaph_data::{PropertyId, Record};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
     use super::{
-        Added, Bond, Changes, Linked, Numbered, Revised, Rewritten, Seen, Shift, Unlinked, Upkeep,
-        new_vertex,
+        Added, Bond, Changed, Changes, Linked, Numbered, Revised, Rewritten, Seen, Shift, Unlinked,
+        Upkeep, new_vertex,
     };
     use crate::catalog::index::{Indexes, Sharing};
+    use crate::catalog::layout::Layouts;
     use crate::run::fault::Fault;
 
     #[test]
@@ -702,6 +705,24 @@ mod tests {
             assert!(!changes.is_empty(), "{changes:?}");
         }
     }
+    #[test]
+    fn a_new_vertex_says_what_it_was_added_beside() {
+        let old = GlobalVertexId::new(Vgp::new(1), NodeId::new(0));
+        let mut changed = Changed::default();
+        let beside = changed.add_vertex(vec![old]).unwrap();
+        let alone = changed.add_vertex(Vec::new()).unwrap();
+        let record = Record::default();
+        let (indexes, layouts) = (Indexes::default(), Layouts::default());
+        let written = changed.all((&indexes, &layouts), |_| Some(&[]), |_| Some(&record));
+        let added = written.unwrap().added;
+        let near = added.into_iter().map(|added| (added.vertex, added.near));
+        let near: BTreeMap<_, _> = near.collect();
+        assert_eq!(
+            near,
+            BTreeMap::from([(beside, vec![old]), (alone, Vec::new())])
+        );
+    }
+
     #[test]
     fn what_marks_partitions_and_what_fills_an_index_says_so() {
         let (label, property) = (NodeLabel::new(0x8000), PropertyId::new(0x8000));

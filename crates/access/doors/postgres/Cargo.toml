@@ -28,6 +28,7 @@ tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time", 
 
 [dev-dependencies]
 futures-util.workspace = true
+oleaph-data.workspace = true
 oleaph-raft.workspace = true
 oleaph-sim.workspace = true
 openraft-rt-sim.workspace = true

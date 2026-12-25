@@ -16,7 +16,7 @@ const MOST_SHAPED: usize = 4096;
 ///
 /// A name never changes its number, so one that is known is right for good,
 /// and a query reads a catalog again only for a name that is not in it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Known {
     catalogs: Mutex<BTreeMap<NamespaceId, Arc<Catalog>>>,
     /// The statements whose types the newest catalog was read for.
@@ -26,6 +26,16 @@ pub struct Known {
 }
 
 impl Known {
+    /// Nothing is known yet.
+    #[must_use]
+    pub const fn nothing() -> Self {
+        Self {
+            catalogs: Mutex::new(BTreeMap::new()),
+            shaped: Mutex::new(BTreeSet::new()),
+            numbers: Numbers::none(),
+        }
+    }
+
     /// The graph of `basis`, on `shards`, which gives new rows their numbers.
     pub(crate) const fn numbering<'a, 'shards, S: Shards>(
         &'a self,
@@ -71,18 +81,36 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::sync::Arc;
 
-    use oleaph_gql::{Catalog, Named};
+    use oleaph_gql::{Catalog, Named, Text};
     use oleaph_shard::NamespaceId;
 
-    use super::Known;
+    use super::{Known, MOST_SHAPED};
 
     #[test]
     fn a_catalog_is_known_once_it_was_read() {
-        let known = Known::default();
+        let known = Known::nothing();
         assert_eq!(*known.get(NamespaceId::DEFAULT), Catalog::default());
         let label = Named::NodeLabel("Person".parse().unwrap());
         let read = Arc::new(Catalog::default().learn(&[label]).unwrap());
         known.keep(NamespaceId::DEFAULT, &read);
         assert_eq!(known.get(NamespaceId::DEFAULT), read);
+    }
+
+    #[test]
+    fn a_statement_is_looked_at_once_for_each_namespace() {
+        let known = Known::nothing();
+        let here = NamespaceId::DEFAULT;
+        let [one, other] = ["SELECT 1", "SELECT 2"].map(|text| Text::sql(text.to_owned()));
+        known.shaped(here, &one);
+        assert!(known.is_shaped(here, &one));
+        assert!(!known.is_shaped(here, &other));
+        assert!(!known.is_shaped(NamespaceId::new(7), &one));
+        // It forgets them all rather than keep ever more.
+        for number in 1..MOST_SHAPED {
+            known.shaped(here, &Text::sql(format!("SELECT {number}, 0")));
+        }
+        assert!(known.is_shaped(here, &one));
+        known.shaped(here, &other);
+        assert!(known.is_shaped(here, &other) && !known.is_shaped(here, &one));
     }
 }

@@ -369,7 +369,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     /// Does `work` in one transaction, by `catalog` or a newer one.
     async fn transact(&self, work: Work<'_>, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
         let mut catalog = Arc::clone(catalog);
-        let numbers = Numbers::default();
+        let numbers = Numbers::none();
         let mut tries = Tries::default();
         loop {
             let basis = Basis::now(self.shards, self.namespace);

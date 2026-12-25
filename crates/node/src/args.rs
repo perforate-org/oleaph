@@ -11,7 +11,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
-//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | erase <name>)
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
@@ -202,7 +202,7 @@ use oleaph_lenticel::WorkerName;
 use oleaph_meta::NamespaceName;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
-use oleaph_shard::{Ceiling, Reading};
+use oleaph_shard::{Ceiling, Reading, ShardId};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
 use crate::args::archival::recovery::{Making, Recovering};
@@ -346,6 +346,17 @@ enum Taken {
 }
 
 impl Joins {
+    /// Has it name the namespace that `verb` is given: one at a time, which
+    /// only this names.
+    fn name(&mut self, verb: &'static str, given: Option<String>) -> Result<(), UsageError> {
+        let name = given.ok_or(UsageError::Missing(verb))?;
+        let named = self.namespace.replace(namespace(verb, &name)?);
+        if named.is_some() {
+            return Err(UsageError::Option(format!("{verb} {name}")));
+        }
+        Ok(())
+    }
+
     /// Takes `arg`, with its value from `args`, if it is one of the
     /// options.
     fn take(
@@ -432,7 +443,8 @@ pub struct Lodger {
 }
 
 impl Lodger {
-    /// How it joins its cluster, and the namespace it opens or erases.
+    /// How it joins its cluster, and the namespace it opens, moves or
+    /// erases.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
@@ -451,6 +463,8 @@ impl Lodger {
 pub enum Lodges {
     /// It is opened.
     Open,
+    /// It is moved to this shard, which others share too.
+    Move(ShardId),
     /// It is erased, with all it holds.
     Erase,
 }
@@ -776,7 +790,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open | erase) <name>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1124,21 +1138,25 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
         if joins.take(&arg, &mut args)? == Taken::Taken {
             continue;
         }
-        let (verb, lodges) = match arg.as_str() {
-            "open" => ("open", Lodges::Open),
-            "erase" => ("erase", Lodges::Erase),
+        told = Some(match arg.as_str() {
+            "open" => {
+                joins.name("open", args.next())?;
+                Lodges::Open
+            }
+            "move" => {
+                joins.name("move", args.next())?;
+                let to = args.next().ok_or(UsageError::Missing("move <name>"))?;
+                Lodges::Move(read("move", &to, |to| to.parse().ok().map(ShardId::new))?)
+            }
+            "erase" => {
+                joins.name("erase", args.next())?;
+                Lodges::Erase
+            }
             _ => return Err(UsageError::Option(arg)),
-        };
-        let name = args.next().ok_or(UsageError::Missing(verb))?;
-        // One namespace at a time, which only this names.
-        let named = joins.namespace.replace(namespace(verb, &name)?);
-        if named.is_some() {
-            return Err(UsageError::Option(format!("{verb} {name}")));
-        }
-        told = Some(lodges);
+        });
     }
     Ok(Lodger {
-        lodges: told.ok_or(UsageError::Missing("namespace (open | erase)"))?,
+        lodges: told.ok_or(UsageError::Missing("namespace (open | move | erase)"))?,
         joining: joins.joining()?,
     })
 }

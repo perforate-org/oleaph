@@ -16,7 +16,7 @@ use oleaph_storage::{
 
 use super::olders::{Lost, Olders};
 use super::{
-    Outline, Proof, Reading, Roots, Shown, Shows, Summary, clock_span, cut, import_label,
+    Clock, Outline, Proof, Reading, Roots, Shown, Shows, Summary, clock_span, cut, import_label,
     key_label, marked, message_content, moment_content, moment_label, page_label, sent_label,
     standing_content, taken_label, txn_label, window_labels,
 };
@@ -473,40 +473,88 @@ impl StateTree {
         );
         let mut pasts = Vec::new();
         let content = |label: &[u8]| {
-            let gone = |key: &[u8]| {
-                let since = self.recent.iter().filter(|since| since.height >= height);
-                since
-                    .flat_map(|since| since.lost.of(key))
-                    .copied()
-                    .collect()
-            };
+            let gone = |key: &[u8]| self.lost_since(height, key);
             let shown = self.show_key((kv, label), gone, (then, at))?;
             Ok(shown.map(|(content, past)| {
                 pasts.extend(past);
                 content
             }))
         };
-        let (from, first, last) = clock_span(kv, at);
-        let moments = (
-            Bound::Included(first.as_slice()),
-            Bound::Included(last.as_slice()),
-        );
         let Some(shown) = self.show_back(kept, range, content)? else {
             return Ok(None);
         };
-        let clock = self.show_back(kept, moments, |label| Ok(marked(kv, label)))?;
+        let clock = self.clock_back(kept, kv, at)?;
         Ok(clock.map(|clock| Proof {
             summary: kept.summary.clone(),
             roots: kept.roots(),
             shows: Shows::Leaves {
                 shown,
-                reading: Some(Reading {
-                    clock: (from, clock),
-                    cut,
-                    pasts,
-                }),
+                reading: Some(Reading { clock, cut, pasts }),
             },
         }))
+    }
+
+    /// [`StateTree::prove_newest`] against the tree of `height`, one of the
+    /// last it kept, with what `kv`, now, says it held then: unless it no
+    /// longer keeps that tree, or `kv` forgot what it held there.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn prove_newest_back(
+        &self,
+        height: Height,
+        kv: &FieldedState,
+        keys: &BTreeSet<Vec<u8>>,
+    ) -> Result<Option<Proof>, PagedError> {
+        let Some(kept) = self.kept(height) else {
+            return Ok(None);
+        };
+        let then = kept.summary.version();
+        let content = |label: &[u8]| {
+            let gone = |key: &[u8]| self.lost_since(height, key);
+            let shown = self.show_key((kv, label), gone, (then, then))?;
+            Ok(shown.map(|(content, _)| content))
+        };
+        let mut each = BTreeMap::new();
+        for label in keys.iter().map(|key| key_label(key)) {
+            let range = (Bound::Included(&*label), Bound::Included(&*label));
+            let Some(shown) = self.show_back(kept, range, content)? else {
+                return Ok(None);
+            };
+            let _none = each.insert(label, shown);
+        }
+        let clock = self.clock_back(kept, kv, then)?;
+        Ok(clock.map(|clock| Proof {
+            summary: kept.summary.clone(),
+            roots: kept.roots(),
+            shows: Shows::Newest(each, clock),
+        }))
+    }
+
+    /// [`StateTree::clock`] in the tree `kept`.
+    fn clock_back(
+        &self,
+        kept: &Kept,
+        kv: &FieldedState,
+        at: Version,
+    ) -> Result<Option<Clock>, PagedError> {
+        let (from, first, last) = clock_span(kv, at);
+        let moments = (
+            Bound::Included(first.as_slice()),
+            Bound::Included(last.as_slice()),
+        );
+        let clock = self.show_back(kept, moments, |label| Ok(marked(kv, label)))?;
+        Ok(clock.map(|clock| (from, clock)))
+    }
+
+    /// The versions of `key` forgotten since `height`, oldest first.
+    fn lost_since(&self, height: Height, key: &[u8]) -> Vec<Forgotten> {
+        let since = self.recent.iter().filter(|since| since.height >= height);
+        since
+            .flat_map(|since| since.lost.of(key))
+            .copied()
+            .collect()
     }
 
     /// The tree of `height`, one of the last it kept.
@@ -871,12 +919,6 @@ impl StateTree {
             start.as_ref().map(Vec::as_slice),
             end.as_ref().map(Vec::as_slice),
         );
-        let (from, first, last) = clock_span(kv, at);
-        let moments = (
-            Bound::Included(first.as_slice()),
-            Bound::Included(last.as_slice()),
-        );
-        let moments = self.show(kv, moments, |label| Ok(marked(kv, label)))?;
         let shown = self.show(kv, range, content)?;
         Ok(Proof {
             summary,
@@ -884,12 +926,53 @@ impl StateTree {
             shows: Shows::Leaves {
                 shown,
                 reading: Some(Reading {
-                    clock: (from, moments),
+                    clock: self.clock(kv, at)?,
                     cut,
                     pasts,
                 }),
             },
         })
+    }
+
+    /// A proof of what each of `keys` holds in `kv`, all of its newest
+    /// version, with the moment that was made at.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn prove_newest(
+        &self,
+        summary: Summary,
+        kv: &FieldedState,
+        keys: &BTreeSet<Vec<u8>>,
+    ) -> Result<Proof, PagedError> {
+        let now = summary.version();
+        let content = |label: &[u8]| {
+            let shown = self.show_key((kv, label), |_| Vec::new(), (now, now))?;
+            Ok(shown.map(|(content, _)| content))
+        };
+        let mut each = BTreeMap::new();
+        for label in keys.iter().map(|key| key_label(key)) {
+            let range = (Bound::Included(&*label), Bound::Included(&*label));
+            let shown = self.show(kv, range, content)?;
+            let _none = each.insert(label, shown);
+        }
+        let clock = self.clock(kv, now)?;
+        Ok(Proof {
+            summary,
+            roots: self.roots(),
+            shows: Shows::Newest(each, clock),
+        })
+    }
+
+    /// The moment version `at` of `kv` was made at, as the tree shows it.
+    fn clock(&self, kv: &FieldedState, at: Version) -> Result<Clock, PagedError> {
+        let (from, first, last) = clock_span(kv, at);
+        let moments = (
+            Bound::Included(first.as_slice()),
+            Bound::Included(last.as_slice()),
+        );
+        Ok((from, self.show(kv, moments, |label| Ok(marked(kv, label)))?))
     }
 
     /// A proof of where the transaction across shards `id` stands.

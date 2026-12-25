@@ -1965,7 +1965,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=f3423a6d1dad06d04e008defd966310cd1d46f9f#466ecf4a599492c332cbb88b682151edcef316da"
+source = "git+https://github.com/perforate-org/lara?rev=26cec2e70597fffbb0344328dc54963cbc284788#26cec2e70597fffbb0344328dc54963cbc284788"
 dependencies = [
  "vstd",
 ]
@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "libcrux-ml-dsa"
-version = "0.0.13+oleaph.1"
+version = "0.0.13+oleaph.2"
 dependencies = [
  "core-models",
  "hax-lib 0.4.2",
@@ -2663,6 +2663,7 @@ dependencies = [
  "futures-util",
  "lara-graph",
  "lz4_flex",
+ "memchr",
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-cow",
@@ -2782,7 +2783,7 @@ dependencies = [
  "getrandom 0.4.3",
  "k256",
  "libcrux-ml-dsa 0.0.13",
- "libcrux-ml-dsa 0.0.13+oleaph.1",
+ "libcrux-ml-dsa 0.0.13+oleaph.2",
  "ml-dsa",
  "oleaph-codec",
  "oleaph-hands",
@@ -2877,6 +2878,7 @@ name = "oleaph-graph"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "criterion",
  "lara-graph",
  "oleaph-codec",
  "oleaph-crypto",
@@ -3218,6 +3220,7 @@ dependencies = [
  "leaph-gql-planner",
  "leaph-sql",
  "oleaph-client",
+ "oleaph-data",
  "oleaph-gql",
  "oleaph-query",
  "oleaph-raft",
@@ -3347,6 +3350,7 @@ dependencies = [
  "oleaph-join",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-query",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",

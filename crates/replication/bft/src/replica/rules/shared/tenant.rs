@@ -7,6 +7,7 @@
 //! number, 8 bytes, high first | 0x02          its fence
 //! 0x00                                        how many errands the shard ran
 //! 0x01                                        what they used past their shares
+//! 0x02                                        those on their way to the shard
 //! ```
 //!
 //! The number is as long for every tenant, so the keys of one lie next to
@@ -37,6 +38,10 @@ pub(super) const ERRANDS_RAN: &[u8] = &[0x00];
 /// The key of what the tenants used past their shares. It lies between two
 /// tenants, in the keys of neither.
 pub(super) const SPARE_USED: &[u8] = &[0x01];
+
+/// The key of which tenants are on their way to the shard, in the keys of none
+/// as well.
+pub(super) const AWAITED_HERE: &[u8] = &[0x02];
 
 /// The bytes of a tenant's number, which its keys start with.
 const NUMBER: usize = 8;
@@ -117,6 +122,19 @@ impl Tenant {
             return None;
         };
         Some((Self(u64::from_be_bytes(*number)), own))
+    }
+
+    /// The command that brings a shard the next chunk of it, on its way
+    /// there, with a proof of that chunk: its number, `u64`.
+    #[must_use]
+    pub fn landing(self) -> Vec<u8> {
+        self.0.to_le_bytes().to_vec()
+    }
+
+    /// The tenant whose [`Tenant::landing`] `command` is.
+    pub(super) fn landed(command: &[u8]) -> Option<Self> {
+        let number = <[u8; NUMBER]>::try_from(command).ok()?;
+        Some(Self(u64::from_le_bytes(number)))
     }
 
     /// The tenant whose own keys `command` reads and writes, and no others:

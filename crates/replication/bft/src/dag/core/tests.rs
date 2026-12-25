@@ -7,7 +7,7 @@ use std::time::Duration;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::{Cadence, Config, Core, Event, Patience, Standing, Step, Wait};
+use super::{Cadence, Config, Core, Event, Making, Patience, Standing, Step, Wait};
 use crate::Docket;
 use crate::checkpoint::Height;
 use crate::dag::{
@@ -574,6 +574,17 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
         refused.unfit()
     );
     assert_eq!(member.round(), Round::new(1), "it made its own block");
+}
+
+#[test]
+fn a_member_that_starts_again_does_not_check_what_it_kept_again() {
+    let mut first = Core::new(config(1));
+    let made = first.handle(Event::Start).made()[0].clone();
+    let domain = vouchers().domain();
+    // One it would not take from another: it can tell whether it checks.
+    let unchecked = Block::sign(&key(3), domain, *made.header(), made.cited().clone());
+    let again = Core::recover(config(2), [unchecked], []);
+    assert!(again.block(made.header().id()).is_some(), "it has it");
 }
 
 #[test]
@@ -1355,6 +1366,40 @@ fn a_member_far_behind_starts_again_abreast_of_the_others() {
     assert!(network.seats[0].core.block(first.header().id()).is_some());
 }
 
+#[test]
+fn a_member_that_takes_in_blocks_of_long_ago_makes_none_until_it_is_near_the_last() {
+    let mut network = Network::new(Weather { seed: 7, lost: 0 }, &[4]);
+    network.run(24);
+    // The others' blocks come author by author: the last author's bring
+    // the DAG on, a round each.
+    let held: Vec<Block> = network
+        .seats
+        .iter()
+        .flat_map(|seat| network_blocks(&seat.core, &seat.kept))
+        .collect();
+    let rounds = held.iter().map(|block| block.header().round().get());
+    let last = rounds.max().unwrap();
+    let mut late = Core::new(config(4));
+    let mut made = Vec::new();
+    for block in &held {
+        let mut step = late.handle(Event::Received(Box::new(block.clone())));
+        // It waits for no leader of a round long past.
+        while let Some(wait) = step.timer() {
+            made.extend(step.made().iter().map(|own| own.header().round().get()));
+            step = late.handle(Event::Expired(wait.round()));
+        }
+        made.extend(step.made().iter().map(|own| own.header().round().get()));
+    }
+    // Its first comes before it hears of any other.
+    assert_eq!(made.first(), Some(&1));
+    let after = &made[1..];
+    assert!(!after.is_empty());
+    assert!(
+        after.iter().all(|round| round + 4 >= last),
+        "{made:?} of {last}"
+    );
+}
+
 /// A member whose blocks have their floors three rounds under them,
 /// and which keeps every block it took in.
 fn shallow(node: u64) -> Config {
@@ -1432,6 +1477,8 @@ fn a_block_too_old_to_be_committed_is_let_go() {
     // of its author's.
     let old = one(&Core::new(shallow(4)).handle(Event::Start));
     assert_eq!(old.header().round(), Round::new(1));
+    assert!(member.first_kept() > Round::new(1), "and says so");
+    assert_eq!(Core::new(shallow(1)).first_kept(), Round::FIRST);
     let step = member.handle(Event::Received(Box::new(old.clone())));
     assert_eq!(step.unfit(), None);
     assert!(step.wanted().is_empty() && step.taken().is_empty());
@@ -1701,13 +1748,16 @@ fn a_member_starts_again_after_its_own_last_block_though_it_keeps_none_of_that_r
     heights(&mut network, 1..=5);
     // Member 4 made no block after its second, as far as it wrote down.
     // The journal still has older ones too, and another's of that round.
+    // The others' go no further than a few that wait for its own it lacks:
+    // with more it would first take those in.
     let (base, blocks) = network.seats[0].disk.clone();
     let four = NodeId::new(4);
+    let near = Round::new(20);
     let last = made(&network, 4, 2);
     let old = [made(&network, 4, 1), made(&network, 3, 2)];
     let others = blocks
         .into_iter()
-        .filter(|block| block.header().author() != four);
+        .filter(|block| block.header().author() != four && block.header().round() <= near);
     let kept: Vec<Block> = others.chain(old.clone()).chain([last.clone()]).collect();
     let mut member = Core::resume(shedding(4), base.unwrap(), kept, []);
     assert_eq!(member.round(), Round::new(2));

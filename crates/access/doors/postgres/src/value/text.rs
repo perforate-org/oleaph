@@ -87,7 +87,7 @@ fn float(number: f64, shown: &str) -> String {
     if number.is_nan() {
         "NaN".to_owned()
     } else if number.is_infinite() {
-        if number > 0.0 {
+        if number.is_sign_positive() {
             "Infinity"
         } else {
             "-Infinity"

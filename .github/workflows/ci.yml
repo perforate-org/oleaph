@@ -217,7 +217,20 @@ jobs:
           done
           "$HOME/.qlty/bin/qlty" --version
           echo "$HOME/.qlty/bin" >> "$GITHUB_PATH"
-      - run: qlty check --all --no-progress --trigger build
+      # It installs its tools beside one another and starts each once written.
+      # A start while another is still being written hands that file on open,
+      # and starting that one then fails as "Text file busy": it says 99, as
+      # for any error of its own, and finds the tools written the next time.
+      # What it finds in the code says another number, and fails at once.
+      - name: qlty check
+        run: |
+          for pause in 5 20 0; do
+            status=0
+            qlty check --all --no-progress --trigger build || status=$?
+            if [ "$status" -ne 99 ]; then break; fi
+            sleep "$pause"
+          done
+          exit "$status"
       - run: qlty smells --all
 
   ael:
@@ -464,7 +477,9 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/seen"
           for run in cut power fork lies committee; do
-            sudo tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/seen/$run.tar.gz" --wildcards "$run/*.json" "$run/*.log" || true
+            # Root's own, and there only if the run got that far.
+            sudo find "$RUNNER_TEMP/$run" -maxdepth 1 \( -name '*.json' -o -name '*.log' \) -printf "$run/%f\\0" |
+              sudo tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/seen/$run.tar.gz" --null -T - || true
           done
       - uses: actions/upload-artifact@v4
         if: failure()
