@@ -19,7 +19,7 @@ use oleaph_storage::Command;
 use parking_lot::Mutex;
 
 use crate::dag::{Holding, Lane};
-use crate::order::Order;
+use crate::order::{Gist, Order};
 use crate::replica::{Tenancy, Tenant};
 use crate::view::Time;
 
@@ -49,18 +49,18 @@ impl Usher {
         }
     }
 
-    /// The lane that `order`, handed in at `now`, waits in: `good` tells
-    /// whether whoever it says signed it did.
+    /// The lane that the order of `gist`, handed in at `now`, waits in:
+    /// `good` tells whether whoever it says signed it did.
     pub(super) fn lane(
         &self,
         holding: &Holding,
-        (order, now): (&Order, Time),
-        good: impl FnOnce(&Order) -> bool,
+        (gist, now): (&Gist, Time),
+        good: impl FnOnce() -> bool,
     ) -> Lane {
         let Self::Shared(known) = self else {
             return Lane::Node;
         };
-        match order {
+        match **gist {
             Order::Change(_)
             | Order::Endorse(..)
             | Order::Reshape(..)
@@ -79,17 +79,15 @@ impl Usher {
         }
         // One key signed all a batch holds: what it may write to first
         // answers for the rest.
-        order
-            .leading()
+        gist.leading()
             .and_then(writer)
-            .filter(|writer| good(order) && writes(known, holding, *writer, now))
+            .filter(|writer| good() && writes(known, holding, *writer, now))
             .map_or(Lane::Strangers, |(tenant, _)| Lane::Tenant(tenant.get()))
     }
 }
 
 /// The namespace whose keys alone `command` is of, with its `sender`.
-fn writer((sender, command): (Principal, &[u8])) -> Option<(Tenant, Principal)> {
-    let command = Command::decode(command).ok()?;
+fn writer((sender, command): (Principal, Command)) -> Option<(Tenant, Principal)> {
     Some((Tenant::of(&command)?, sender))
 }
 

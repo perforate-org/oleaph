@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{Answer, Catalog, Draft, Parsed, Text, Unfit, Value, Written};
 use oleaph_shard::NamespaceId;
 
-use crate::queries::{Queries, timed};
+use crate::queries::Queries;
 use crate::unanswered::{Broken, Unanswered};
 
 /// A transaction of a namespace that is not over: each query sees what those
@@ -24,7 +25,7 @@ pub struct Transaction<'shards, S> {
     basis: Basis<'shards, S>,
     tries: Tries,
     /// What time it began, which it is to all of its queries.
-    now: Value,
+    now: Duration,
     /// `None` once a query had no answer.
     so_far: Option<SoFar>,
     /// How far it was at each [`Saved`] after the beginning.
@@ -83,7 +84,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             Err(Unfit::Indexing(_) | Unfit::Defining(_)) => return Err(Unanswered::Alone),
             parsed => parsed?,
         };
-        let parameters = timed(&parsed, parameters, || self.now.clone());
+        let parameters = parsed.timed(parameters, || self.now);
         let asked = [(parsed, &*parameters)];
         let namespace = self.basis.namespace();
         let (edits, mut catalog) = Box::pin(self.queries.edits(namespace, &asked)).await?;

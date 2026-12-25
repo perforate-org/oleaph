@@ -113,8 +113,8 @@ impl<const ROOM: usize> Shelf<ROOM> {
     }
 
     /// The chain whose number is `number`, if it is kept.
-    pub(super) fn chain(&self, number: Number) -> Option<&[u8]> {
-        self.caller(number).map(|caller| &*caller.chain)
+    pub(super) fn chain(&self, number: Number) -> Option<&Arc<[u8]>> {
+        self.caller(number).map(|caller| &caller.chain)
     }
 
     /// Writes the next number, `u64`, the count of callers, `u32`, and each
