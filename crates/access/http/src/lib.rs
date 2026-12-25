@@ -100,6 +100,19 @@
 //! handler or a timer's firing, publishes on the same channels too, once
 //! its writes apply ([`Channels::announce`]).
 //!
+//! A handler's response of `200` may point to an object, by nginx's header
+//! [`POINTER`]:
+//!
+//! ```text
+//! x-accel-redirect: /_objects/<bucket>/<key>
+//! ```
+//!
+//! The server then answers with that object of the app's own buckets, or of
+//! one no app made, in place of the response's body, with the headers the
+//! handler gave. So an app carries no large file, and may still say who
+//! gets one. The object's type and `ETag` stand unless the handler gives a
+//! type, and ranges, `If-None-Match` and `HEAD` go for the object.
+//!
 //! A handler's response to a `GET` that no one signed may let the node keep
 //! it and serve it again to all who ask for the same address (ISR), by two
 //! headers, which go no further than the node:
@@ -294,6 +307,7 @@ use crate::pages::{Address, Pages};
 use crate::signed::Signing;
 use crate::socket::Opening;
 
+pub use answer::POINTER;
 pub use hosted::{Hosting, NotHosting};
 pub use outcall::{Sender, Unmade, is_public};
 pub use signed::{Signer, Witness};
@@ -520,7 +534,7 @@ async fn answer<A: Apps>(
         let head = (&parts.method, &parts.headers);
         let told = (signing, apps.witness(namespace));
         let own = async {
-            match visit.signed(head, body, told) {
+            match visit.clone().signed(head, body, told) {
                 Ok(call) => Answer::visited(apps.call(namespace, call).await),
                 Err(unasked) => Answer::unasked(unasked),
             }
@@ -529,6 +543,7 @@ async fn answer<A: Apps>(
             Some(address) => pages.answer(&shared, (address, &parts.headers), own).await,
             None => own.await,
         };
+        let answer = visit.sent(apps, namespace, head, answer).await;
         return Ok(answer.into_response());
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {

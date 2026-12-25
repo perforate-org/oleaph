@@ -1,13 +1,18 @@
 //! A request for an object of a namespace's bucket, by a voucher: what
 //! it asks, and what it is answered.
 
+mod pointed;
+
+pub(crate) use self::pointed::sent;
+
 use hyper::header::{COOKIE, HeaderMap, IF_NONE_MATCH, RANGE};
 use hyper::{Method, StatusCode, Uri};
 use oleaph_crypto::Principal;
 use std::time::SystemTime;
 
 use oleaph_objects::{
-    Access, BucketName, Catalog, ObjectKey, Refused, Secret, Store, Upload, Vouched, Vouchers, When,
+    Access, BucketName, Catalog, Claimant, ObjectKey, Refused, Secret, Store, Upload, Vouched,
+    Vouchers, When,
 };
 use oleaph_storage::Header;
 use oleaph_web::unescaped_text as text;
@@ -150,8 +155,7 @@ impl Fetch {
         let asked = asked(method, headers)?;
         let named = |escaped: &str| text(escaped).ok_or(Unfetched::Malformed);
         let namespace = named(namespace)?;
-        let bucket = named(bucket)?.parse().map_err(|_| Unfetched::Malformed)?;
-        let key = named(key)?.parse().map_err(|_| Unfetched::Malformed)?;
+        let (bucket, key) = object(bucket, key)?;
         let mut secrets = Vec::new();
         for field in uri.query().unwrap_or_default().split('&') {
             match field.split_once('=') {
@@ -190,26 +194,16 @@ impl Fetch {
         let catalog = Catalog::new(apps.objects(namespace));
         let vouchers = Vouchers::of(&catalog);
         let at = (&self.bucket, &self.key);
-        // A read that names no voucher reads an object opened to anyone.
-        if self.secrets.is_empty() {
-            if access == Access::Write {
-                return unvouched();
-            }
-            return match vouchers.redeem_opened(at, apps.now()).await {
-                Ok(vouched) => {
-                    let done = self.asked.done(&vouched, body, apps.now()).await;
-                    done.unwrap_or_else(|why| told(&why))
-                }
-                Err(Refused::Unvouched) => unvouched(),
-                Err(why) => told(&why),
-            };
-        }
+        // Whoever names no voucher asks as anyone.
+        let claimants: Vec<Claimant<'_>> = if self.secrets.is_empty() {
+            vec![Claimant::Anyone]
+        } else {
+            let held = |secret| Claimant::Holder(secret, signer);
+            self.secrets.iter().map(held).collect()
+        };
         let mut refused = Refused::Unvouched;
-        for secret in &self.secrets {
-            let redeemed = vouchers
-                .redeem(at, secret, access, (signer, apps.now()))
-                .await;
-            match redeemed {
+        for claimant in claimants {
+            match vouchers.redeem(at, access, claimant, apps.now()).await {
                 Ok(vouched) => {
                     let done = self.asked.done(&vouched, body, apps.now()).await;
                     return done.unwrap_or_else(|why| told(&why));
@@ -217,8 +211,19 @@ impl Fetch {
                 Err(why) => refused = why,
             }
         }
+        if self.secrets.is_empty() && refused == Refused::Unvouched {
+            return unvouched();
+        }
         told(&refused)
     }
+}
+
+/// The object at `key` in `bucket`, each percent-encoded.
+fn object(bucket: &str, key: &str) -> Result<(BucketName, ObjectKey), Unfetched> {
+    let named = |escaped: &str| text(escaped).ok_or(Unfetched::Malformed);
+    let bucket = named(bucket)?.parse().map_err(|_| Unfetched::Malformed)?;
+    let key = named(key)?.parse().map_err(|_| Unfetched::Malformed)?;
+    Ok((bucket, key))
 }
 
 impl Asked {
