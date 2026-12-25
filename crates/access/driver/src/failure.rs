@@ -177,6 +177,7 @@ impl From<Unanswered> for Failure {
             Unanswered::Broken(ref broken) => broken.why(|_unread| Cause::Damaged).into(),
             Unanswered::Breach { ref why, .. } => Cause::from(why).into(),
             Unanswered::Unfit(ref unfit) => Cause::from(unfit).into(),
+            Unanswered::Missing(missing) => return missing.into(),
             Unanswered::Unheard => Code::ResultLost,
             _ => Code::Internal,
         };
@@ -265,7 +266,7 @@ mod tests {
     use oleaph_graph::{Refusal, Vgp};
     use oleaph_join::Error as JoinError;
     use oleaph_query::{
-        Broken, Cause, Error as CatalogError, Fault, Name, NotStored, Refused, Unanswered,
+        Broken, Cause, Error as CatalogError, Fault, Missing, Name, NotStored, Refused, Unanswered,
         Undeclared, Unfit, Unindexed, Unnamed, Why,
     };
     use oleaph_shard::NamespaceId;
@@ -358,6 +359,7 @@ mod tests {
                 Code::LimitExceeded,
             ),
             (Unanswered::Unheard, Code::ResultLost),
+            (Unanswered::Missing(Missing), Code::NodeNotFound),
             (
                 CatalogError::Unnamed(Unnamed::Reserved(9)).into(),
                 Code::InvalidArgument,

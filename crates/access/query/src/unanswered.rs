@@ -3,6 +3,8 @@
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::Unmade;
 use oleaph_gql::{Catalog, Fault, Missing, Undeclared, Unfit, Unindexed, Why};
+use oleaph_graph::Refusal;
+use oleaph_storage::Abort;
 
 use crate::catalogs;
 
@@ -31,6 +33,9 @@ pub enum Unanswered {
         /// It in words.
         told: String,
     },
+    /// A node to change is not there.
+    #[error(transparent)]
+    Missing(#[from] Missing),
     /// All that it changes is changed, once, and what it returned was lost
     /// on the way here.
     #[error("the changes are made, and the answer was lost")]
@@ -38,6 +43,16 @@ pub enum Unanswered {
 }
 
 impl Unanswered {
+    /// Whether it would remove a node with more edges than go at once.
+    pub(crate) const fn is_crowded(&self) -> bool {
+        matches!(
+            self,
+            Self::Broken(Broken::Unread(Error::Refused(Abort::Graph(
+                Refusal::Crowded(_)
+            ))))
+        )
+    }
+
     /// It in the names of `catalog`, where it knew numbers alone.
     pub(crate) fn told(self, catalog: &Catalog) -> Self {
         if let Self::Broken(Broken::Fault(Fault::Breach(breach))) = self {
@@ -48,12 +63,6 @@ impl Unanswered {
         } else {
             self
         }
-    }
-}
-
-impl From<Missing> for Unanswered {
-    fn from(_missing: Missing) -> Self {
-        Self::Broken(Broken::Fault(Fault::Gone))
     }
 }
 
