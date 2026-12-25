@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::thread;
+use std::time::Duration;
 
 use oleaph_gql::{
     Answer, Answered, Broken, Catalog, NOW, Named, Parsed, Query, Refused, Text, USER, Unfit, Value,
@@ -852,7 +853,10 @@ fn the_time_and_the_user_are_given() {
         ("INSERT (:Person)", true),
     ] {
         let parsed = Parsed::of(Text::gql(text)).unwrap();
-        assert_eq!(parsed.may_ask_the_time(), asks, "{text}");
+        let none = BTreeMap::new();
+        let given = parsed.timed(&none, || Duration::from_millis(1_500));
+        let now = Value::ZonedDateTime(1, 500_000_000, 0);
+        assert_eq!(given.get(NOW), asks.then_some(&now), "{text}");
     }
     assert!(Text::sql("SELECT Version()").may_ask_the_session());
     assert!(!Text::sql("SELECT now()").may_ask_the_session());

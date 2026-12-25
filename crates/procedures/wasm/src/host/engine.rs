@@ -161,6 +161,10 @@ impl Pages {
 }
 
 impl engine::Host for Host {
+    async fn now(&mut self) -> u64 {
+        self.now.nanos()
+    }
+
     async fn catalog(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
         on(self.mailbox(), |session, _| {
             let mut held = session.read_beside(&[group::catalog()])?;
