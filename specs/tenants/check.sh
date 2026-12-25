@@ -12,8 +12,9 @@ if runs mutants; then
   quint typecheck "$spec"
 
   # The scenarios also show that the states which make `safety` worth
-  # checking are reachable: a neighbour that used up its share, a namespace
-  # on its way, back where it was, on a shard of its own, and erased.
+  # checking are reachable: a neighbour that used up its share, or what was
+  # paid for it, a namespace on its way, back where it was, on a shard of its
+  # own, and erased.
   step "scenarios"
   quint test "${backend[@]}" --main s2n3 "$spec"
 
@@ -26,6 +27,11 @@ if runs mutants; then
     "receipts leave with the namespace|s/given: h.given.put\(n, errand.serial\) \}\)/given: h.given.put(n, errand.serial), receipts: Set() })/"
     "a forged write charged|s/\(genuine\(w, s, number\)\)\) h/(genuine(w, s, number))) charged(h, number)/"
     "no limit past the share|s/else if \(h.tenants.get\(number\).left == 0 and h.spare == 0\) h\n    //"
+    "written to without pay|s/else if \(not\(affords\(h.tenants.get\(number\), w.key\)\)\) h\n    //"
+    "nothing kept aside|s/.size\(\) \* Keep\n/.size() * 0\n/"
+    "too little kept for a new key|s/tenant.data.keys\(\).union\(Set\(key\)\).size/tenant.data.keys().size/"
+    "a deposit added to those before|s/\{ ...t, paid: sum \}/{ ...t, paid: t.paid + sum }/"
+    "an old deposit taken for the last|s/sum > h.tenants.get\(number\).paid,\n//"
     "the allowance used first|s/if \(tenant.left > 0\)/if (h.spare == 0)/"
     "any copy of the namespace lands|s/h.expected.get\(number\) == serial,\n      shards/shards/"
     "two moves at once|s/entry.stage == \"open\",\n      Commons.contains\(entry.shard\),/Commons.contains(entry.shard),/"
@@ -49,7 +55,7 @@ fi
 if runs simulate; then
   simulate "$spec" s2n3
   # The runs above say little unless they reach these.
-  for witness in noneReturned noneFollowed noneCrowded; do
+  for witness in noneReturned noneFollowed noneCrowded noneBroke; do
     step "simulation of s2n3 reaches: not $witness"
     if quint run "${backend[@]}" --main s2n3 --invariant "$witness" \
       --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then

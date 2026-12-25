@@ -1,12 +1,16 @@
 /**
- * GQL over the namespace's graph, asked of the engine the app carries:
+ * GQL and SQL over the namespace's graph, asked of the engine the app carries:
  * `oleaph-js build` puts it into an app that imports this.
  */
 
-import { type Code, type Failure, query as ask } from "oleaph:db/gql@0.1.0";
+import { type Code, type Failure, query as queryHost } from "oleaph:db/gql@0.1.0";
 
 import type { QueryParameter, QueryResult } from "@oleaph/data";
 import { type Ask, asks, Reader } from "@oleaph/data/wire";
+import { hosted } from "./build.ts";
+
+// Pure, for an app that never asks not to carry the engine.
+const host = /* @__PURE__ */ hosted({ query: queryHost });
 
 /**
  * What left the graph's answer undone: `code` says how, by the names that the
@@ -30,7 +34,7 @@ function isFailure(payload: unknown): payload is Failure {
 export function answered<T>({ frame, read }: Ask<T>): T {
   let answer: Uint8Array;
   try {
-    answer = ask(frame);
+    answer = host.query(frame);
   } catch (error) {
     const payload = typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
     if (isFailure(payload)) {
@@ -58,4 +62,19 @@ export function answered<T>({ frame, read }: Ask<T>): T {
  */
 export function gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
   return answered(asks.gql(query, parameters));
+}
+
+/**
+ * The same in SQL, whose parameters `$1`, `$2`, … are `parameters` in order:
+ *
+ * ```ts
+ * const { rows } = db.sql("SELECT name FROM person WHERE age > $1", [30]);
+ * ```
+ *
+ * Each label is a table: one of nodes has their properties as its columns, and
+ * one of edges has `id`, `src` and `dst` too. It answers, changes the graph and
+ * fails as `db.gql` does.
+ */
+export function sql(query: string, parameters: readonly QueryParameter[] = []): QueryResult {
+  return answered(asks.sql(query, parameters));
 }

@@ -5,6 +5,7 @@ use crate::args::archival::{Archival, Place};
 use crate::args::installation::Installation;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
+use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Waiting};
@@ -463,6 +464,8 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
     for (verb, to, lodges) in [
         ("open", "", Lodges::Open),
         ("move", " 92", there),
+        ("pay", " 70", Lodges::Pay(Credits::new(70))),
+        ("balance", "", Lodges::Balance),
         ("erase", "", Lodges::Erase),
     ] {
         let line = format!("namespace --dir c --charter d {verb} shop{to} --charter s");
@@ -475,9 +478,14 @@ fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
     }
     let extra = |line: &str| UsageError::Option(line.to_owned());
     for (bad, error) in [
-        ("", UsageError::Missing("namespace (open | move | erase)")),
+        (
+            "",
+            UsageError::Missing("namespace (open | move | pay | balance | erase)"),
+        ),
         ("open", UsageError::Missing("open")),
         ("erase", UsageError::Missing("erase")),
+        ("balance", UsageError::Missing("balance")),
+        ("pay shop", UsageError::Missing("pay <name>")),
         ("move shop", UsageError::Missing("move <name>")),
         (
             "move shop west",

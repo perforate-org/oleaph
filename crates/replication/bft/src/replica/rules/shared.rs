@@ -5,6 +5,7 @@
 //! the tenant's keys, so that it goes where they go.
 //! `specs/tenants/tenants.qnt` models them.
 
+pub use self::account::{Account, Credits, Deposit, Prices, Till};
 pub use self::errand::Errand;
 pub(crate) use self::meter::Grown;
 pub use self::meter::{Meter, Quota};
@@ -13,6 +14,7 @@ pub use self::strain::Strain;
 pub use self::tenant::Tenant;
 pub use self::usage::{Stored, Usage};
 
+mod account;
 mod errand;
 mod meter;
 mod residence;
@@ -22,11 +24,12 @@ mod usage;
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, FieldedState};
+use oleaph_storage::{Command, FieldedState, WriteBatch};
 
 use super::{Disallowed, Proofs, Rules, Sight};
 use crate::rejection::Undone;
@@ -35,11 +38,12 @@ use crate::wire::{put_count, put_principal, read_count, read_principal};
 /// What a shard keeps of one of the namespaces that share it.
 ///
 /// It encodes as the count of its writers, `u32`, then each, in order, then
-/// its [`Usage`].
+/// its [`Usage`], then its [`Account`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tenancy {
     writers: BTreeSet<Principal>,
     usage: Usage,
+    account: Account,
 }
 
 impl Tenancy {
@@ -49,6 +53,7 @@ impl Tenancy {
         Self {
             writers: writers.into_iter().collect(),
             usage: Usage::default(),
+            account: Account::default(),
         }
     }
 
@@ -69,9 +74,43 @@ impl Tenancy {
         self.usage
     }
 
-    /// The same, once it used `usage`.
-    fn having_used(self, usage: Usage) -> Self {
-        Self { usage, ..self }
+    /// What was paid for it, and what it cost.
+    #[must_use]
+    pub const fn account(&self) -> Account {
+        self.account
+    }
+
+    /// What it has left in `second` of its shard's clock, at `prices`.
+    #[must_use]
+    pub fn left(&self, prices: Prices, second: u64) -> Credits {
+        let stored = self.usage.stored();
+        self.account.held(prices, stored, second).left()
+    }
+
+    /// For how long after `second` it may write at `prices`, if it does not
+    /// and nothing more is paid: until it has no more left than it keeps
+    /// aside. `None` when what it holds costs nothing.
+    #[must_use]
+    pub fn lasts(&self, prices: Prices, second: u64) -> Option<Duration> {
+        let bytes = self.usage.stored().bytes();
+        let spare = self.left(prices, second).minus(prices.reserve(bytes));
+        prices.lasts(spare, bytes).map(Duration::from_secs)
+    }
+
+    /// The same, once it used `usage`, and was billed as `billed` is.
+    fn having_used(self, usage: Usage, billed: Account) -> Self {
+        Self {
+            usage,
+            account: self.account.billed_as(billed),
+            ..self
+        }
+    }
+
+    /// The same, once `paid` was paid for it in all; `None` if that much was
+    /// before.
+    fn having_paid(self, paid: Credits) -> Option<Self> {
+        let account = self.account.having_paid(paid)?;
+        Some(Self { account, ..self })
     }
 
     /// Writes it as its record holds it.
@@ -83,7 +122,8 @@ impl Tenancy {
         put_count(out, self.writers.len())?;
         self.writers()
             .try_for_each(|writer| put_principal(out, writer))?;
-        self.usage.encode(out)
+        self.usage.encode(out)?;
+        self.account.encode(out)
     }
 
     /// Reads what [`Tenancy::encode`] wrote off the front of `reader`.
@@ -101,8 +141,11 @@ impl Tenancy {
             }
             let _new = writers.insert(writer);
         }
-        let usage = Usage::decode(reader)?;
-        Ok(Self { writers, usage })
+        Ok(Self {
+            writers,
+            usage: Usage::decode(reader)?,
+            account: Account::decode(reader)?,
+        })
     }
 }
 
@@ -114,7 +157,8 @@ impl Tenancy {
 ///
 /// What the namespaces use counts against a [`Quota`], so that a busy one
 /// leaves the others their shares, and one that holds much leaves them
-/// room: a command past it changes nothing.
+/// room: a command past it changes nothing. If the shard has a [`Till`],
+/// they pay for it too, and its cashier signs what they paid: a [`Deposit`].
 ///
 /// An empty command that comes with a proof of the shard's next [`Errand`],
 /// as the directory of namespaces holds it, runs a step of that errand.
@@ -125,6 +169,7 @@ impl Tenancy {
 pub struct Shared {
     directory: ShardId,
     quota: Quota,
+    till: Option<Till>,
 }
 
 impl Shared {
@@ -135,6 +180,7 @@ impl Shared {
         Self {
             directory,
             quota: Quota::DEFAULT,
+            till: None,
         }
     }
 
@@ -144,10 +190,47 @@ impl Shared {
         Self { quota, ..self }
     }
 
+    /// The same, where the namespaces pay at `till`.
+    #[must_use]
+    pub const fn paid_at(self, till: Till) -> Self {
+        Self {
+            till: Some(till),
+            ..self
+        }
+    }
+
+    /// Where the namespaces pay for the shard, if they do.
+    #[must_use]
+    pub const fn till(self) -> Option<Till> {
+        self.till
+    }
+
     /// The shard that gives its errands.
     #[must_use]
     pub const fn directory(self) -> ShardId {
         self.directory
+    }
+
+    /// What `deposit`, which `sender` signed, does to `kv`.
+    fn deposit(
+        self,
+        kv: &FieldedState,
+        sender: Principal,
+        deposit: Deposit,
+    ) -> Result<Command, Undone<Disallowed>> {
+        let tenant = deposit.tenant();
+        if self.till.map(Till::cashier) != Some(sender) {
+            let why = format_args!("{sender} is not whom the shard's namespaces pay");
+            return Err(Disallowed::new(why).into());
+        }
+        let Some(Residence::Here { since, tenancy }) = Residence::of(kv, tenant)? else {
+            return Err(Disallowed::new(format_args!("{tenant} is not on the shard")).into());
+        };
+        let tenancy = tenancy
+            .having_paid(deposit.paid())
+            .ok_or_else(|| Disallowed::new(format_args!("as much was paid for {tenant} before")))?;
+        let batch = Residence::Here { since, tenancy }.put(tenant, WriteBatch::new())?;
+        Ok(Command::Kv(batch))
     }
 }
 
@@ -158,6 +241,9 @@ impl Rules for Shared {
         sender: Principal,
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
+        if let Some(deposit) = Deposit::from_bytes(command) {
+            return self.deposit(kv, sender, deposit);
+        }
         let command = Command::decode(command)
             .map_err(|error| Disallowed::new(format_args!("no command: {error}")))?;
         let tenant = Tenant::of(&command)
@@ -193,13 +279,19 @@ impl Rules for Shared {
     }
 
     fn quota(&self) -> Option<Quota> {
-        Some(self.quota)
+        let priced = |till: Till| self.quota.priced(till.prices());
+        Some(self.till.map_or(self.quota, priced))
     }
 
-    /// The records of the namespaces, which only errands change: a
-    /// [`Tenant`]'s command reaches no record.
-    fn sight(&self) -> Sight {
-        Sight::Apart
+    /// Who may write to a namespace, as its record says, which only errands
+    /// change: a [`Tenant`]'s command reaches no record. A [`Deposit`] is read
+    /// by what was paid before it.
+    fn sight(&self, command: &[u8]) -> Sight {
+        if Deposit::from_bytes(command).is_some() {
+            Sight::Whole
+        } else {
+            Sight::Apart
+        }
     }
 }
 
@@ -215,7 +307,9 @@ mod tests {
     };
     use proptest::prelude::*;
 
-    use super::{Errand, Quota, Residence, Shared, Tenancy, Tenant};
+    use super::{
+        Credits, Deposit, Errand, Prices, Quota, Residence, Shared, Tenancy, Tenant, Till,
+    };
     use crate::Docket;
     use crate::fixture::{Tick, caller, ingress, order, vouchers};
     use crate::order::SignedIngress;
@@ -353,6 +447,72 @@ mod tests {
         );
         let held = |tenant: Tenant| ledger.kv().get(&tenant.key(b"a")).unwrap().is_some();
         assert_eq!((held(SHOP), held(GAME)), (true, false), "applied");
+    }
+
+    #[test]
+    fn a_ledger_takes_what_was_paid_from_the_cashier_alone() {
+        let caller = Principal::of(&caller().verifying_key());
+        let shop = record(Tenancy::new([caller]));
+        let kept = WriteBatch::new().put(SHOP.record(), shop);
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), Command::Kv(kept)).unwrap();
+        let prices = Prices::new(1, 1, 1);
+        let at = |cashier| RULES.paid_at(Till::new(cashier, prices));
+        assert_eq!(at(caller).till().map(Till::cashier), Some(caller));
+        let block = |commands: &[Vec<u8>]| {
+            let orders = (0..).zip(commands);
+            let orders = orders.map(|(nonce, bytes)| order(&ingress(5, nonce, bytes.clone())));
+            Tick::at(Time::ZERO, orders.collect())
+        };
+        let paid = |tenant, paid| Deposit::new(tenant, Credits::new(paid)).to_bytes();
+        let orders = [paid(SHOP, 9), paid(SHOP, 4), paid(GAME, 9), paid(SHOP, 12)];
+        // One by one, though all are of keys alone.
+        let mut ledger = Ledger::new(state.clone()).ruled(Arc::new(at(caller)));
+        let settled = ledger.apply(&block(&orders), &vouchers());
+        let taken = settled.iter().map(|one| matches!(one, Settled::Applied(_)));
+        assert_eq!(taken.collect::<Vec<_>>(), [true, false, false, true]);
+        let now = Residence::tenancy(ledger.kv(), SHOP).unwrap().unwrap();
+        assert_eq!(now.account().paid(), Credits::new(12));
+        assert!(now.admits(caller), "it is whose it was");
+
+        // Another shard's cashier, and one whose namespaces do not pay.
+        for rules in [at(principal("ann")), RULES] {
+            let mut other = Ledger::new(state.clone()).ruled(Arc::new(rules));
+            let refused = other.apply(&block(&orders[..1]), &vouchers());
+            assert!(
+                matches!(refused[..], [Settled::Disallowed(_)]),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ledger_takes_writes_that_were_paid_for() {
+        let caller = Principal::of(&caller().verifying_key());
+        let kept = WriteBatch::new().put(SHOP.record(), record(Tenancy::new([caller])));
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), Command::Kv(kept)).unwrap();
+        let rules = RULES.paid_at(Till::new(caller, Prices::new(1, 0, 1)));
+        let mut ledger = Ledger::new(state).ruled(Arc::new(rules));
+        let write = Command::Kv(WriteBatch::new().put(SHOP.key(b"a"), "v"));
+        let write = write.encode().unwrap().payload().to_vec();
+        let deposit = Deposit::new(SHOP, Credits::new(1)).to_bytes();
+        let mut nonces = 0..;
+        let mut settles = |command: &[u8]| {
+            let ingress = ingress(5, nonces.next().unwrap(), command.to_vec());
+            let block = Tick::at(Time::ZERO, vec![order(&ingress)]);
+            refused_with(&ledger.apply(&block, &vouchers())[0])
+        };
+        let unpaid = Some(Outcome::Aborted(Barred::Unpaid.into()));
+        let steps = [
+            (&write, unpaid.clone()),
+            (&deposit, None),
+            (&write, None),
+            (&write, unpaid),
+        ];
+        for (command, wanted) in steps {
+            assert_eq!(settles(command), wanted);
+        }
     }
 
     /// What the sender of a refused write is told.

@@ -628,6 +628,19 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
             })
             .await
         }
+        Request::Shard(shard, oleaph_client::Call::Affirm(name)) => {
+            held(shard, serving, move |holding, namespace| {
+                let affirmed = holding.affirm(namespace, name)?;
+                Ok(affirmed.map_or(Reply::Chunk(None), Reply::Held))
+            })
+            .await
+        }
+        Request::Kept(namespace, name) => {
+            kept(namespace, serving, move |holding, namespace| {
+                holding.chunk(namespace, name).map(Reply::Chunk)
+            })
+            .await
+        }
         Request::Shard(shard, oleaph_client::Call::Route(question)) => {
             let abstained = Reply::Routed(oleaph_client::Routed::Abstained);
             routing(shard, serving, abstained, move |routing, replica| {
@@ -694,8 +707,9 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
     }
 }
 
-/// The answer to [`oleaph_client::Call::Hold`] or
-/// [`oleaph_client::Call::Chunk`] on `shard`, which `answer` gives from
+/// The answer to [`oleaph_client::Call::Hold`],
+/// [`oleaph_client::Call::Chunk`] or [`oleaph_client::Call::Affirm`] on
+/// `shard`, which `answer` gives from
 /// the chunks this node keeps of the shard's namespace, off the runtime's
 /// threads, as it reads or writes a file. A node that keeps no chunks, or
 /// holds no replica of the shard, answers [`Reply::NoReplica`].
@@ -704,9 +718,20 @@ async fn held(
     serving: &Serving,
     answer: impl FnOnce(&dyn Holding, NamespaceId) -> io::Result<Reply> + Send + 'static,
 ) -> Reply {
-    let (Some(namespace), Some(holding)) =
-        (namespace(shard, serving), serving.holding.get().cloned())
-    else {
+    match namespace(shard, serving) {
+        Some(namespace) => kept(namespace, serving, answer).await,
+        None => Reply::NoReplica,
+    }
+}
+
+/// What `answer` gives from the chunks this node keeps of `namespace`,
+/// whether or not it holds a replica of any shard of it; see [`held`].
+async fn kept(
+    namespace: NamespaceId,
+    serving: &Serving,
+    answer: impl FnOnce(&dyn Holding, NamespaceId) -> io::Result<Reply> + Send + 'static,
+) -> Reply {
+    let Some(holding) = serving.holding.get().cloned() else {
         return Reply::NoReplica;
     };
     match tokio::task::spawn_blocking(move || answer(holding.as_ref(), namespace)).await {

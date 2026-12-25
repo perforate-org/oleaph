@@ -1,10 +1,11 @@
-//! An app that asks GQL within its calls, of the engine it links and of the
+//! An app that asks GQL and SQL within its calls, of the engine it links and of the
 //! one it carries: `gql-guest/build.sh` in the tests of oleaph-wasm builds
 //! both.
 
 mod edits;
 mod named;
 mod sought;
+mod tables;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -19,6 +19,7 @@
     "@noble/post-quantum": "0.7.1"
   },
   "devDependencies": {
+    "@noble/curves": "2.4.0",
     "@types/node": "^22.20.8",
     "playwright-core": "1.66.1",
     "rolldown": "1.5.1",

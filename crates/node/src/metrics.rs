@@ -2,7 +2,8 @@
 //! served over HTTP at `/metrics`, when `run --metrics <addr>` asks for
 //! one.
 //!
-//! The page is [`Store::metrics`], then how the archiving goes when the node
+//! The page is [`Store::metrics`], then what became of the chunks of large
+//! objects ([`Chunks::metrics`]), then how the archiving goes when the node
 //! archives ([`Archiving::metrics`]), built when it is asked for.
 
 use std::future;
@@ -15,6 +16,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::chores::archive::Archiving;
+use crate::client::chunks::Chunks;
 
 /// How long a scraper may take to send its request and read the page.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -67,8 +69,8 @@ impl Endpoint {
     }
 }
 
-/// Answers one request on `stream`: the page of `store` and
-/// `archiving` for `GET /metrics`, and 404 for anything else. A scraper slower than
+/// Answers one request on `stream`: the page of `store`,
+/// `chunks` and `archiving` for `GET /metrics`, and 404 for anything else. A scraper slower than
 /// five seconds is dropped.
 ///
 /// # Errors
@@ -76,23 +78,26 @@ impl Endpoint {
 /// When the stream fails or the scraper is too slow.
 pub async fn answer(
     store: &Store,
-    archiving: Option<&Archiving>,
+    (chunks, archiving): (&Chunks, Option<&Archiving>),
     stream: TcpStream,
 ) -> io::Result<()> {
-    tokio::time::timeout(PATIENCE, respond(store, archiving, stream))
+    tokio::time::timeout(PATIENCE, respond(store, (chunks, archiving), stream))
         .await
         .map_err(io::Error::other)?
 }
 
 async fn respond(
     store: &Store,
-    archiving: Option<&Archiving>,
+    (chunks, archiving): (&Chunks, Option<&Archiving>),
     mut stream: TcpStream,
 ) -> io::Result<()> {
     let head = read_head(&mut stream).await?;
     let (status, body) = if head.starts_with(b"GET /metrics ") {
         let archived = archiving.map(Archiving::metrics);
-        ("200 OK", store.metrics() + &archived.unwrap_or_default())
+        (
+            "200 OK",
+            store.metrics() + &chunks.metrics() + &archived.unwrap_or_default(),
+        )
     } else {
         ("404 Not Found", "not found; try /metrics\n".to_owned())
     };

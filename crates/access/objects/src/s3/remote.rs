@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::Bytes;
-use hyper::header::{HOST, HeaderMap, HeaderValue};
+use hyper::header::{HOST, HeaderMap, HeaderValue, RANGE};
 use hyper::{Method, Request, StatusCode, Uri};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
@@ -16,12 +16,23 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::runtime::{Builder, Runtime};
+use tokio::time::timeout;
 
 use crate::s3::sigv4::{Signed, listed};
 use crate::s3::text::{aws_encode, unxml};
 
-/// How long one request may take.
+/// How long a server may take to answer a request with no body, and between
+/// one piece of its answer and the next.
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How long each whole MiB of a request's body may take to send, besides.
+const SENDING: Duration = Duration::from_secs(1);
+
+/// How long a request with a body of `len` bytes may go unanswered.
+fn patience(len: usize) -> Duration {
+    let mebibytes = u32::try_from(len >> 20).unwrap_or(u32::MAX);
+    PATIENCE.saturating_add(SENDING.saturating_mul(mebibytes))
+}
 
 /// How long to wait before each time a request is sent again, when it
 /// failed for a reason that may pass.
@@ -169,16 +180,19 @@ pub struct Remote {
 
 /// A request to a bucket.
 #[derive(Debug)]
-struct Wanted<'a> {
+struct Wanted {
     method: Method,
     /// The key, prefix and all: none for the bucket itself.
     key: String,
     query: String,
-    body: &'a [u8],
+    /// The bytes of the object that are meant, as `Range` says it, unless it
+    /// is all of them.
+    range: Option<String>,
+    body: Bytes,
 }
 
 /// What a server answered.
-type Answer = (StatusCode, Bytes);
+type Answer = (StatusCode, Vec<u8>);
 
 impl Remote {
     /// The objects at `address`, reached with `credentials`.
@@ -241,11 +255,39 @@ impl Remote {
     pub fn get(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
         let wanted = self.wanted(Method::GET, key, &[]);
         match self.ask(&wanted)? {
-            (status, body) if status.is_success() => Ok(Some(body.to_vec())),
+            (status, body) if status.is_success() => Ok(Some(body)),
             // A bucket that is not there is no object that is not.
             (StatusCode::NOT_FOUND, body) if tag(&text(&body), "Code") == Some("NoSuchKey") => {
                 Ok(None)
             }
+            answer => Err(self.refused(&wanted, &answer)),
+        }
+    }
+
+    /// The bytes of `key` from `start` on, `len` of them or as many as there
+    /// are, if it is there.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Remote::put`].
+    pub fn part(&self, key: &str, (start, len): (u64, u64)) -> io::Result<Option<Vec<u8>>> {
+        let Some(more) = len.checked_sub(1) else {
+            return Ok(self.holds(key)?.then(Vec::new));
+        };
+        let last = start.saturating_add(more);
+        let wanted = Wanted {
+            range: Some(format!("bytes={start}-{last}")),
+            ..self.wanted(Method::GET, key, &[])
+        };
+        match self.ask(&wanted)? {
+            (StatusCode::PARTIAL_CONTENT, body) => Ok(Some(body)),
+            // It ends before.
+            (StatusCode::RANGE_NOT_SATISFIABLE, _) => Ok(Some(Vec::new())),
+            (StatusCode::NOT_FOUND, body) if tag(&text(&body), "Code") == Some("NoSuchKey") => {
+                Ok(None)
+            }
+            // A server that knows no ranges answers with all of it, which
+            // whoever asks for a part of a large object must hear of.
             answer => Err(self.refused(&wanted, &answer)),
         }
     }
@@ -302,7 +344,8 @@ impl Remote {
                 method: Method::GET,
                 key: String::new(),
                 query,
-                body: &[],
+                range: None,
+                body: Bytes::new(),
             };
             let answer = self.ask(&wanted)?;
             if !answer.0.is_success() {
@@ -318,18 +361,19 @@ impl Remote {
         }
     }
 
-    fn wanted<'a>(&self, method: Method, key: &str, body: &'a [u8]) -> Wanted<'a> {
+    fn wanted(&self, method: Method, key: &str, body: &[u8]) -> Wanted {
         Wanted {
             method,
             key: format!("{}{key}", self.address.prefix),
             query: String::new(),
-            body,
+            range: None,
+            body: Bytes::copy_from_slice(body),
         }
     }
 
     /// What the server answers `wanted`, sent again while it fails for a
     /// reason that may pass.
-    fn ask(&self, wanted: &Wanted<'_>) -> io::Result<Answer> {
+    fn ask(&self, wanted: &Wanted) -> io::Result<Answer> {
         let mut pauses = PAUSES.iter();
         loop {
             let answered = self.send(wanted);
@@ -344,22 +388,28 @@ impl Remote {
     }
 
     /// Sends `wanted` once: what the server answers.
-    fn send(&self, wanted: &Wanted<'_>) -> io::Result<Answer> {
+    fn send(&self, wanted: &Wanted) -> io::Result<Answer> {
         let request = self.request(wanted)?;
         let answering = self.client.request(request);
-        let answering = async {
-            let response = answering.await.map_err(io::Error::other)?;
+        let sending = patience(wanted.body.len());
+        let answering = async move {
+            let response = timeout(sending, answering).await?;
+            let response = response.map_err(io::Error::other)?;
             let status = response.status();
-            let body = response.into_body().collect().await;
-            Ok((status, body.map_err(io::Error::other)?.to_bytes()))
+            let mut answer = response.into_body();
+            let mut body = Vec::new();
+            while let Some(frame) = timeout(PATIENCE, answer.frame()).await? {
+                let frame = frame.map_err(io::Error::other)?;
+                body.extend_from_slice(frame.data_ref().map_or(&[], |piece| piece));
+            }
+            Ok((status, body))
         };
         let (answered, answer) = mpsc::sync_channel(1);
         let runtime = self.runtime.as_ref();
         let _asking = runtime.map(|runtime| {
             runtime.spawn(async move {
-                let within = tokio::time::timeout(PATIENCE, answering).await;
                 // Whoever asked waits until it is here.
-                let _heard = answered.send(within.unwrap_or_else(|late| Err(late.into())));
+                let _heard = answered.send(answering.await);
             })
         });
         answer
@@ -369,7 +419,7 @@ impl Remote {
     }
 
     /// `wanted` as it is sent, signed.
-    fn request(&self, wanted: &Wanted<'_>) -> io::Result<Request<Full<Bytes>>> {
+    fn request(&self, wanted: &Wanted) -> io::Result<Request<Full<Bytes>>> {
         let names = std::iter::once(self.address.bucket.as_str())
             .chain(wanted.key.split('/').filter(|_| !wanted.key.is_empty()));
         let path = names.fold(String::new(), |path, name| {
@@ -381,32 +431,36 @@ impl Remote {
         let mut headers = HeaderMap::new();
         let host = HeaderValue::from_str(&self.address.host).map_err(io::Error::other)?;
         let _host = headers.insert(HOST, host);
+        if let Some(range) = &wanted.range {
+            let range = HeaderValue::from_str(range).map_err(io::Error::other)?;
+            let _range = headers.insert(RANGE, range);
+        }
         let Credentials { id, secret, region } = &self.credentials;
         Signed::sign(
             (id, secret, region),
             (&wanted.method, &uri, &mut headers),
-            wanted.body,
+            &wanted.body,
             SystemTime::now(),
         )
         .map_err(|_| self.failed(wanted, "it cannot be signed"))?;
         let mut request = Request::builder()
             .method(wanted.method.clone())
             .uri(uri)
-            .body(Full::new(Bytes::copy_from_slice(wanted.body)))
+            .body(Full::new(wanted.body.clone()))
             .map_err(io::Error::other)?;
         *request.headers_mut() = headers;
         Ok(request)
     }
 
     /// The error for `wanted`, which the server refused with `answer`.
-    fn refused(&self, wanted: &Wanted<'_>, (status, body): &Answer) -> io::Error {
+    fn refused(&self, wanted: &Wanted, (status, body): &Answer) -> io::Error {
         let body = text(body);
         let said = [tag(&body, "Code"), tag(&body, "Message")];
         let said: Vec<&str> = said.into_iter().flatten().collect();
         self.failed(wanted, &format!("{status} {}", said.join(": ")))
     }
 
-    fn failed(&self, wanted: &Wanted<'_>, reason: &str) -> io::Error {
+    fn failed(&self, wanted: &Wanted, reason: &str) -> io::Error {
         let Address { server, bucket, .. } = &self.address;
         io::Error::other(format!(
             "{} {server}/{bucket}/{}: {reason}",
@@ -479,7 +533,7 @@ fn causes(error: &dyn std::error::Error) -> String {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Address, Credentials, Illegible, Listing, NotAnAddress, causes};
+    use super::{Address, Credentials, Illegible, Listing, NotAnAddress, causes, patience};
 
     #[test]
     fn an_address_names_a_bucket_and_a_prefix() {
@@ -549,6 +603,12 @@ mod tests {
         ] {
             assert_eq!(listing.extend(bad, "p&q/"), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_large_body_has_the_time_it_takes() {
+        assert_eq!(patience((1 << 20) - 1), Duration::from_secs(60));
+        assert_eq!(patience(256 << 20), Duration::from_secs(60 + 256));
     }
 
     #[test]

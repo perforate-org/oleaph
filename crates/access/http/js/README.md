@@ -63,6 +63,56 @@ run with `--http-callers classical`, and few authenticators have such keys
 yet: `create` then fails. On a node run so, pass
 `algorithms: ["ecdsa-p256"]`, which every authenticator signs with.
 
+## Internet Identity
+
+A user who has an [Internet Identity](https://id.ai) signs in with it, and
+the app keeps no passkeys:
+
+```ts
+import { InternetIdentity } from "@oleaph/signer";
+
+const identity = new InternetIdentity();
+button.addEventListener("click", async () => {
+  const signer = await identity.signIn(); // for a day, at most thirty
+});
+```
+
+- It opens a window, which a browser allows only from a click: await
+  nothing before `signIn`. It throws an `AbortError` if the user closes the
+  window or refuses.
+- The node has to trust the Internet Computer. Run it with
+  `--http-callers classical --http-ic-root-key mainnet`; the charter of a
+  Byzantine fault tolerant namespace has the lines `callers classical` and
+  `ic-root-key mainnet`. A quantum computer could forge what the Internet
+  Computer signs, though not what the page's session key does.
+- Only signing in needs the Internet Computer to be up. A node checks what
+  it signed by the root key alone.
+
+Internet Identity knows a user by another principal at each origin, so
+**an app that moves to another domain sees each of its users as someone
+new**. Settle the domain before the first user signs in. Or have
+`derivationOrigin` name the origin of a canister of yours on the Internet
+Computer from the first day on: it has to list the app's origins, at most a
+hundred, at `/.well-known/ii-alternative-origins`, and the app can then move
+between them. An app on Oleaph alone cannot serve that file itself, as
+Internet Identity takes it only from a canister.
+
+## Accounts
+
+Do not key a user's data by the principal that signs. Number the accounts,
+and keep which account each principal belongs to:
+
+| Map | Key | Value |
+| --- | --- | --- |
+| `accounts` | principal | the account's number |
+| `notes` | the account's number, the note's | the note |
+
+A user then has several ways to sign in, a passkey beside Internet
+Identity, say, and keeps the data when one is lost or replaced. To add a
+way, the app gives the account, as it is signed in, a secret that is used
+once and soon ends; the user signs in the new way and hands it in. Take no
+principal's word that it belongs to an account without one.
+
 ## Keys
 
 A session key is of ML-DSA-65. Where the browser makes such keys itself
