@@ -453,9 +453,13 @@ fn op(key: Vec<u8>, left: Left) -> Op {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::iter::once;
+    use std::time::Duration;
 
-    use super::{MOST_WRITTEN, Written};
+    use oleaph_storage::{Deadline, Lifetime};
+
+    use super::{MOST_WRITTEN, Phase, Seen, State, Written};
 
     fn key(number: usize) -> Vec<u8> {
         number.to_be_bytes().to_vec()
@@ -482,5 +486,27 @@ mod tests {
         written.note(once(key(MOST_WRITTEN)));
         assert!(written.after(at, b"other"), "forgotten");
         assert!(!written.after(written.last, b"other"), "watched since");
+    }
+    #[test]
+    fn a_turn_keeps_what_it_read_that_ends_within_the_hour() {
+        let mut state = State {
+            phase: Phase::Turn,
+            draft: BTreeMap::new(),
+            seen: BTreeMap::new(),
+            unsaved: Seen::new(),
+            late: Duration::ZERO,
+            written: Written::default(),
+        };
+        let now = Deadline::from_millis(1_000);
+        let hour = now.after(Duration::from_secs(3_600));
+        let read = [
+            (key(0), Lifetime::Until(hour)),
+            (key(1), Lifetime::Until(hour.after(Duration::from_nanos(1)))),
+            (key(2), Lifetime::Lasting),
+        ];
+        let read = read.map(|(key, lifetime)| (key, Some((b"value".to_vec(), lifetime))));
+        state.note(BTreeMap::from(read), now);
+        assert!(state.seen.keys().eq([&key(0)]), "{:?}", state.seen);
+        assert!(state.unsaved.keys().eq([&key(0)]), "{:?}", state.unsaved);
     }
 }
