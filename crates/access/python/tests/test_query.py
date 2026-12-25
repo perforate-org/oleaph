@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import math
 from dataclasses import dataclass
 from decimal import Decimal
@@ -10,6 +11,7 @@ import pytest
 from oleaph import (
     DecodeError,
     Edge,
+    Json,
     NodeId,
     Path,
     QueryResult,
@@ -54,6 +56,82 @@ GIVEN: dict[str, QueryParameter] = {
     "zoned_time": temporal.ZonedTime(5, 3600),
     "duration": temporal.Duration(-1, -5),
 }
+
+
+def laid(value: object) -> bytes:
+    """How ``value`` lies as a document, which is read back as it was."""
+    data = encode_value(Json(value))
+    read = Reader(data)
+    assert decode_value(read) == json.loads(json.dumps(value))
+    assert data[0] == 39
+    return data[5:]
+
+
+def test_a_json_document_lies_as_the_server_keeps_it() -> None:
+    assert laid(None) == b"\x00"
+    assert laid([True, False, "h\u00e9"]) == b"\x66\x02\x01\x35h\xc3\xa9"
+    assert laid(0) == laid(-0.0) == b"\x03"
+    assert laid(1.0) == b"\x13\x01"
+    for size, whole in [(1, 127), (1, -128), (2, 128), (2, -129), (8, -(1 << 63))]:
+        lies = whole.to_bytes(size, "little", signed=True)
+        assert laid(whole) == bytes((size << 4 | 3,)) + lies
+    for spelt, number in {
+        "0.5": 0.5,
+        "-12.25": -12.25,
+        "0.000001": 1e-6,
+        "1e-7": 1e-7,
+        "-1.5e-7": -1.5e-7,
+        "9223372036854775808": 1 << 63,
+        "100000000000000000000": 1e20,
+        "1e+21": 1e21,
+        "1.25e+30": 1.25e30,
+        "123456789012345678901": 123456789012345678901,
+        "1.234567890123456789012e+21": 1234567890123456789012,
+    }.items():
+        data = encode_value(Json(number))[5:]
+        assert data[0] & 0xF == 4
+        assert data.endswith(spelt.encode())
+        assert len(data) == len(spelt) + (1 if len(spelt) <= 11 else 2)
+        assert decode_value(Reader(encode_value(Json(number)))) == number
+
+
+def test_a_json_number_past_every_float_is_infinite() -> None:
+    text = b"1e+999999999"
+    data = bytes((39, len(text) + 2, 0, 0, 0, 0xC4, len(text))) + text
+    assert decode_value(Reader(data)) == math.inf
+
+
+def test_the_fields_of_a_json_document_lie_in_one_order() -> None:
+    # The shorter name first, then by the bytes of their UTF-8.
+    lies = b"\xc7\x11\x15a\x13\x03\x15b\x13\x02\x25ab\x00\x25bb\x13\x01"
+    assert laid({"bb": 1, "b": 2, "a": 3, "ab": None}) == lies
+    assert Json({"a": 1, "b": 2}) == Json({"b": 2.0, "a": 1})
+    assert len({Json([1]), Json((1,)), Json([2])}) == 2
+    assert Json([1]) != [1]
+    assert repr(Json((1,))) == "Json([1])"
+
+
+def test_a_long_json_value_lies_after_how_long_it_is() -> None:
+    for head in (
+        b"\xb5",
+        b"\xc5\x0c",
+        b"\xc5\xff",
+        b"\xd5\x00\x01",
+        b"\xe5\x00\x00\x01\x00",
+    ):
+        length = int.from_bytes(head[1:], "little") or 11
+        assert laid("x" * length) == head + b"x" * length
+
+
+def test_what_is_no_json_document_fails() -> None:
+    for value in (math.nan, math.inf):
+        with pytest.raises(ValueError, match="JSON compliant"):
+            Json(value)
+    with pytest.raises(TypeError):
+        Json(object())
+    for held in (b"", b"\x08", b"\x15", b"\xc5", b"\xd5\x01"):
+        with pytest.raises(DecodeError):
+            decode_value(Reader(bytes((39, len(held), 0, 0, 0)) + held))
 
 
 async def test_a_parameter_comes_back_as_the_value_it_was(node: Node) -> None:
@@ -213,6 +291,21 @@ async def test_a_table_refuses_what_it_does_not_hold(node: Node) -> None:
             await db.sql(add, "two", "Bob")
         rows = (await db.sql("SELECT * FROM owners")).rows
         assert rows == [{"id": 1, "name": "Ann"}]
+
+
+async def test_a_column_of_json_keeps_documents(node: Node) -> None:
+    async with opened(node) as db:
+        await db.sql("CREATE TABLE notes (id INTEGER PRIMARY KEY, body JSONB)")
+        add = "INSERT INTO notes (id, body) VALUES ($1, $2)"
+        body = {"tags": ["a", None], "at": {"x": 0.1, "far": 1e300, "all": 1 << 70}}
+        documents = [body, Json(body), Json("a"), '{"n": 1}', Json(None)]
+        for number, document in enumerate(documents):
+            await db.sql(add, number, document)
+        rows = (await db.sql("SELECT body FROM notes ORDER BY id")).rows
+        assert [row["body"] for row in rows] == [body, body, "a", {"n": 1}, None]
+        found = "SELECT id FROM notes WHERE body @> $1 ORDER BY id"
+        same = (await db.sql(found, Json({"at": {"x": 0.1}}))).rows
+        assert same == [{"id": 0}, {"id": 1}]
 
 
 def test_narrow_numbers_are_read_by_their_width() -> None:

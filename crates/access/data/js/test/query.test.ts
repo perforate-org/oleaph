@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   Decimal,
   DecodeError,
+  Json,
   NodeId,
   type QueryParameter,
   t,
@@ -122,6 +123,52 @@ test("a UUID is written as it is read, in lower case", () => {
     assert.throws(() => Uuid.parse(other), RangeError);
   }
   assert.throws(() => Uuid.fromBytes(new Uint8Array(15)), RangeError);
+});
+
+test("a JSON document lies as the server keeps it, and is read as JSON.parse has it", () => {
+  const laid = (value: unknown) => {
+    const { frame } = putRecord(new Writer(), { d: new Json(value) });
+    const read = new Reader(frame);
+    assert.deepEqual(readValue(read), { d: JSON.parse(JSON.stringify(value)) });
+    assert.equal(read.next, undefined);
+    // After the record's tag, its one field's name, the value's tag and its length.
+    assert.equal(frame[10], 39);
+    return [...frame.subarray(15)];
+  };
+  assert.deepEqual(laid(null), [0x00]);
+  assert.deepEqual(laid([true, false, "h\u00e9"]), [0x66, 0x02, 0x01, 0x35, 104, 0xc3, 0xa9]);
+  assert.deepEqual(laid([0, -0, 1, -1, 127, 128, -128, -129]).slice(2), [
+    0x03, 0x03, 0x13, 1, 0x13, 255, 0x13, 127, 0x23, 128, 0, 0x13, 128, 0x23, 127, 255,
+  ]);
+  assert.deepEqual(laid(0.5), [0x34, 48, 46, 53]);
+  assert.deepEqual(laid(-(2 ** 52)), [0x73, 0, 0, 0, 0, 0, 0, 240]);
+  assert.deepEqual(laid(2 ** 63), [0xc4, 19, ...Buffer.from("9223372036854776000")]);
+  assert.deepEqual(laid(1e21), [0x54, ...Buffer.from("1e+21")]);
+  // The shorter key first, then by the bytes of their UTF-8.
+  assert.deepEqual(laid({ bb: 1, b: 2, a: 3, ab: null }), [
+    0xc7, 17, 0x15, 97, 0x13, 3, 0x15, 98, 0x13, 2, 0x25, 97, 98, 0x00, 0x25, 98, 98, 0x13, 1,
+  ]);
+  assert.deepEqual(laid("x".repeat(11)).slice(0, 2), [0xb5, 120]);
+  assert.deepEqual(laid("x".repeat(255)).slice(0, 3), [0xc5, 255, 120]);
+  assert.deepEqual(laid("x".repeat(256)).slice(0, 4), [0xd5, 0, 1, 120]);
+  assert.deepEqual(laid("x".repeat(2 ** 16)).slice(0, 6), [0xe5, 0, 0, 1, 0, 120]);
+  assert.deepEqual(laid(JSON.parse('{"__proto__": 1}')).slice(-1), [1]);
+});
+
+test("a document is given to a query as JSON.stringify keeps it", () => {
+  const at = new Date(0);
+  assert.deepEqual(new Json({ at, none: undefined }).value, { at: "1970-01-01T00:00:00.000Z" });
+  assert.equal(JSON.stringify([new Json({ a: 1 })]), '[{"a":1}]');
+  assert.throws(() => new Json(undefined), TypeError);
+  const typed: readonly string[] = t.json<readonly string[]>().read(["a"]);
+  assert.deepEqual(typed, ["a"]);
+});
+
+test("a JSON document of a kind unknown here or cut short fails", () => {
+  for (const held of [[], [0x08], [0x15], [0xc5], [0xd5, 1]]) {
+    const frame = new Writer().byte(39).bytes(Uint8Array.from(held)).frame;
+    assert.throws(() => readValue(new Reader(frame)), DecodeError);
+  }
 });
 
 test("a date, a time or a duration is written as ISO 8601 has it", () => {

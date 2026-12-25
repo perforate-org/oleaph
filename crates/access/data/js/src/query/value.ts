@@ -7,13 +7,15 @@ import { DecodeError } from "../decode-error.ts";
 import { type Reader, Writer } from "../frame.ts";
 import { TemporalValue } from "./temporal.ts";
 import { Decimal } from "./decimal.ts";
+import { Json, putDocument, readDocument } from "./json.ts";
 import { Uuid } from "./uuid.ts";
 
 /**
  * A value in the result of a query, by its type in GQL: an integer of up to
  * 32 bits and a float are a number, a wider integer a bigint, so that none
  * is rounded and what a column holds does not hang on how large it is; a
- * list is an array, and a record an object.
+ * list is an array, and a record an object. A JSON document is what
+ * `JSON.parse` makes of it, so its numbers are numbers, however large.
  */
 export type QueryValue =
   | null
@@ -44,6 +46,7 @@ export type QueryParameter =
   | Decimal
   | TemporalValue
   | Uuid
+  | Json
   | readonly QueryParameter[]
   | { readonly [field: string]: QueryParameter };
 
@@ -83,6 +86,7 @@ const Tag = {
   localDatetime: 36,
   zonedDatetime: 37,
   uuid: 38,
+  json: 39,
 } as const;
 
 /** The integers a bigint may lie as, the narrower first. */
@@ -130,6 +134,9 @@ function putObject(out: Writer, value: Extract<QueryParameter, object>): Writer 
   }
   if (value instanceof Uuid) {
     return value.toBytes().reduce<Writer>((laid, byte) => laid.byte(byte), out.byte(Tag.uuid));
+  }
+  if (value instanceof Json) {
+    return putDocument(out.byte(Tag.json), value.value);
   }
   if (isList(value)) {
     return value.reduce<Writer>(putParameter, out.byte(Tag.list).unsigned(value.length));
@@ -281,6 +288,8 @@ export function readValue(read: Reader): QueryValue {
       return read.bytes().slice();
     case Tag.uuid:
       return Uuid.fromBytes(Uint8Array.from({ length: 16 }, () => read.byte()));
+    case Tag.json:
+      return readDocument(read);
     case Tag.list:
       return Array.from({ length: read.unsigned() }, () => readValue(read));
     case Tag.record:

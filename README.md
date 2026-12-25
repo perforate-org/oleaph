@@ -523,10 +523,14 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
 - 一意の重なり(`23505`)は、取引の中では `COMMIT` のときに分かる。
 - `CREATE TABLE` などの宣言は、取引の中ではできない。
 - `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
-- 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、日付と
-  時刻、`interval` と、それらの配列。
+- 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、
+  `jsonb`、日付と時刻、`interval` と、それらの配列。
+- `json` と `jsonb` は同じ型で、キーの順と余分な空白は残らない。`->`、`->>`、`#>`、`@>`、`?` などの
+  演算子と、`jsonb_set` や `jsonb_agg` などの関数がある。GQL では型を `JSON` と書き、中の値を
+  `n.doc.title` のように読む。`UNIQUE` と `PRIMARY KEY` にはできず、行を返す関数
+  (`jsonb_array_elements` など)と `jsonpath` はまだない。
 - まだ支えていないもの: 認証と TLS、`pg_catalog` と `information_schema`(`psql` の `\d` や ORM の
-  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`、`json` の型。
+  表の読み取りが使う)、`COPY`、`LISTEN`、SQL の `DECLARE CURSOR`。
 
 ### アプリから外へ HTTP で呼ぶ(outcall)
 

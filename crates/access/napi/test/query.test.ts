@@ -7,6 +7,7 @@ import {
   Decimal,
   DecodeError,
   type Graph,
+  Json,
   type Namespace,
   type NodeId,
   OleaphError,
@@ -105,6 +106,19 @@ test("a table refuses what it does not hold", async () => {
   await assert.rejects(db.sql(add, [2, null]), failing("constraint-violation"));
   await assert.rejects(db.sql(add, ["two", "Bob"]), failing("type-mismatch"));
   assert.deepEqual((await db.sql("SELECT * FROM owners")).rows, [{ id: 1, name: "Ann" }]);
+});
+
+test("a column of json keeps documents", async () => {
+  await db.sql("CREATE TABLE notes (id INTEGER PRIMARY KEY, body JSONB)");
+  const add = "INSERT INTO notes (id, body) VALUES ($1, $2)";
+  const body = { tags: ["a", null], at: { x: 0.1, far: 1e300, whole: 2 ** 40 } };
+  const documents = [body, new Json(body), new Json("a"), '{"n": 1}', new Json(null)];
+  for (const [id, document] of documents.entries()) await db.sql(add, [id, document]);
+  const kept = await db.sql("SELECT body FROM notes ORDER BY id");
+  assert.deepEqual(kept.rows.map((row) => row.body), [body, body, "a", { n: 1 }, null]);
+  const found = "SELECT id FROM notes WHERE body @> $1 ORDER BY id";
+  const same = await db.sql(found, [new Json({ at: { x: 0.1 } })]);
+  assert.deepEqual(same.rows, [{ id: 0 }, { id: 1 }]);
 });
 
 for (const kind of ["default", "ledger"]) {

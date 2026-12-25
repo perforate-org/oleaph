@@ -1,3 +1,4 @@
+use leaph_gql::value::json::Json;
 use leaph_gql::value::uuid::Uuid;
 use proptest::prelude::*;
 
@@ -71,6 +72,12 @@ fn values_are_laid_out_as_postgresql_does() {
             Value::ZonedTime(0, 19_800),
             "00:00:00+05:30",
             [&[0; 8][..], &(-19_800_i32).to_be_bytes()].concat(),
+        ),
+        (
+            Scalar::Jsonb,
+            Value::Json("[1,{}]".parse().unwrap()),
+            "[1, {}]",
+            b"\x01[1, {}]".to_vec(),
         ),
     ] {
         let kind = Kind::One(kind);
@@ -167,6 +174,27 @@ fn a_value_is_brought_to_the_type_it_is_used_as() {
 }
 
 #[test]
+fn json_is_a_document_but_where_a_list_or_a_record_is_wanted() {
+    let spelt = br#"["a", {"b": 1.0}]"#;
+    let read = |kind, wanted: Option<Scalar>| {
+        read(Kind::One(kind), Format::Text, spelt, wanted.map(Kind::One)).unwrap()
+    };
+    let whole = Value::Json("[\"a\",{\"b\":1}]".parse().unwrap());
+    for wanted in [None, Some(Scalar::Jsonb), Some(Scalar::Int4)] {
+        assert_eq!(read(Scalar::Json, wanted), whole);
+        assert_eq!(read(Scalar::Jsonb, wanted), whole);
+        let is_text = wanted != Some(Scalar::Jsonb);
+        assert_eq!(read(Scalar::Text, wanted) != whole, is_text);
+    }
+    let parts = Value::List(vec![
+        Value::Text("a".to_owned()),
+        Value::Record(vec![("b".to_owned(), Value::Int64(1))]),
+    ]);
+    assert_eq!(read(Scalar::Json, Some(Scalar::Json)), parts);
+    assert!(meant(Scalar::Jsonb, "{").is_none(), "it is none");
+}
+
+#[test]
 fn a_column_of_text_holds_any_value() {
     let large = Value::Int64(1);
     let text = Value::Text(String::new());
@@ -185,8 +213,9 @@ fn a_column_of_text_holds_any_value() {
 }
 
 /// The numbers of the types that are no arrays.
-const ONES: [u32; 18] = [
+const ONES: [u32; 19] = [
     16, 17, 20, 21, 23, 25, 114, 700, 701, 1043, 1082, 1083, 1114, 1184, 1186, 1266, 1700, 2950,
+    3802,
 ];
 
 /// A type, and a value of it.
@@ -227,6 +256,12 @@ fn of_a_type() -> impl Strategy<Value = (Scalar, Value)> {
                 Scalar::Interval,
                 Value::Duration(months, micros.saturating_mul(1000))
             )),
+        any::<(i64, String, f64)>().prop_map(|(number, text, float)| {
+            let all = [Value::Int64(number), Value::Text(text), Value::Null];
+            let float = Json::number(&float.to_string()).unwrap_or_else(Json::null);
+            let whole = Json::of(&Value::List([&all[..], &[Value::Json(float)]].concat()));
+            (Scalar::Jsonb, Value::Json(whole.unwrap()))
+        }),
         any::<[u8; 16]>().prop_map(|bytes| (Scalar::Uuid, Value::Uuid(Uuid::from_bytes(bytes)))),
     ]
 }

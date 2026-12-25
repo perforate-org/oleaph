@@ -8,7 +8,7 @@ mod text;
 use oleaph_gql::{Value, json, store};
 
 use crate::frame::Format;
-use crate::kind::Kind;
+use crate::kind::{Kind, Scalar};
 use crate::refusal::{Refusal, State};
 
 /// Whether a value of a row was written.
@@ -42,6 +42,10 @@ pub(crate) fn read(
     })?;
     // Many clients write a text for whatever the type is.
     Ok(match wanted {
+        // A list or a record, which is told of as JSON.
+        Some(Kind::One(Scalar::Json)) if matches!(value, Value::Json(_)) => {
+            json::read(&json::written(&value))
+        }
         Some(Kind::One(wanted)) if kind != Kind::One(wanted) => {
             store(value.clone(), &wanted.declared()).unwrap_or(value)
         }
@@ -80,14 +84,15 @@ pub(crate) fn write(
 
 /// `value` as JSON.
 fn to_json(value: &Value) -> String {
+    if let Value::Json(whole) = value {
+        return whole.to_string();
+    }
     json::written(value).to_string()
 }
 
-/// The value that `spelt` is as JSON.
+/// The document that `spelt` is.
 fn from_json(spelt: &str) -> Option<Value> {
-    serde_json::from_str(spelt)
-        .ok()
-        .map(|json| json::read(&json))
+    spelt.parse().ok().map(Value::Json)
 }
 
 #[cfg(test)]

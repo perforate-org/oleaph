@@ -634,3 +634,115 @@ fn no_row_is_changed_twice_by_what_conflicts() {
     let numbers = numbers(&asked, "MATCH (i:item) RETURN i.at ORDER BY i.at");
     assert_eq!(numbers, [1, 2], "a row that conflicts takes no number");
 }
+
+fn json(spelt: &str) -> Value {
+    Value::Json(spelt.parse().unwrap())
+}
+
+#[test]
+fn a_document_is_kept_and_asked_of_in_either_language() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE post (no INTEGER PRIMARY KEY, doc JSONB NOT NULL, tags JSON)");
+    asked.changes(
+        r#"INSERT INTO post VALUES
+            (1, '{"title": "a", "by": {"name": "Ann"}, "n": 2}', '["x", "y"]'),
+            (2, jsonb_build_object('title', 'b', 'n', 1.5), NULL)"#,
+    );
+    asked.writes("INSERT (:post {no: 3, doc: {title: 'c', n: 3}, tags: ['y']})");
+    for (query, rows) in [
+        (
+            "SELECT doc ->> 'title', doc -> 'n' FROM post ORDER BY no",
+            vec![
+                vec![text("a"), json("2")],
+                vec![text("b"), json("1.5")],
+                vec![text("c"), json("3")],
+            ],
+        ),
+        (
+            "SELECT no FROM post WHERE doc @> '{\"by\": {\"name\": \"Ann\"}}'",
+            vec![vec![Value::Int32(1)]],
+        ),
+        (
+            "SELECT no FROM post WHERE tags ? 'y' AND (doc -> 'n')::int4 > 2",
+            vec![vec![Value::Int32(3)]],
+        ),
+        (
+            "SELECT no FROM post ORDER BY doc -> 'n' DESC",
+            vec![
+                vec![Value::Int32(3)],
+                vec![Value::Int32(1)],
+                vec![Value::Int32(2)],
+            ],
+        ),
+        (
+            "SELECT doc #>> '{by,name}', doc - 'by' FROM post WHERE no = 1",
+            vec![vec![text("Ann"), json(r#"{"n": 2, "title": "a"}"#)]],
+        ),
+        (
+            "SELECT jsonb_agg(tags -> 5), jsonb_object_agg(doc ->> 'title', no) FROM post",
+            vec![vec![
+                json("[null, null, null]"),
+                json(r#"{"a": 1, "b": 2, "c": 3}"#),
+            ]],
+        ),
+        (
+            "SELECT jsonb_agg(no) FROM post WHERE no > 9",
+            vec![vec![Value::Null]],
+        ),
+        (
+            "SELECT count(*) FROM post GROUP BY tags -> 5 = tags -> 6",
+            vec![vec![Value::Int64(3)]],
+        ),
+    ] {
+        assert_eq!(asked.sql(query), rows, "{query}");
+    }
+    let rows = asked.gql(
+        "MATCH (p:post) WHERE p.doc.by.name = 'Ann' OR p.doc.n = 3 \
+         RETURN p.no, p.doc.title AS title, CAST(p.doc.n AS INT32) + 1 AS n ORDER BY p.no",
+    );
+    assert_eq!(
+        rows,
+        [
+            [Value::Int32(1), json("\"a\""), Value::Int64(3)],
+            [Value::Int32(3), json("\"c\""), Value::Int64(4)]
+        ]
+    );
+    asked.changes("UPDATE post SET doc = jsonb_set(doc, '{by,name}', '\"Bo\"') || '{\"n\": 7}'");
+    assert_eq!(
+        asked.sql("SELECT doc FROM post WHERE no = 1"),
+        [[json(r#"{"title": "a", "by": {"name": "Bo"}, "n": 7}"#)]]
+    );
+    asked.change_fails(
+        "INSERT INTO post VALUES (4, '{')",
+        "a value for doc of the table post",
+    );
+}
+
+#[test]
+fn an_index_has_no_place_for_a_document() {
+    let mut asked = Asked::default();
+    for (columns, why) in [
+        ("doc JSONB PRIMARY KEY", "a key of this type"),
+        (
+            "no INTEGER, doc JSON UNIQUE",
+            "a unique column of this type",
+        ),
+        (
+            "no INTEGER, doc JSON[] UNIQUE",
+            "a unique column of this type",
+        ),
+    ] {
+        asked.sql_fails(&format!("CREATE TABLE post ({columns})"), why);
+    }
+    asked.does("CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT)");
+    asked.changes("INSERT INTO item VALUES (1, 'a'), (2, 'b')");
+    for (condition, rows) in [
+        ("no = CAST('1' AS JSON)", 1),
+        ("no = CAST('[1]' AS JSON)", 0),
+        ("no < CAST('2' AS JSON)", 1),
+        ("name = CAST('\"b\"' AS JSON)", 1),
+    ] {
+        let found = asked.gql(&format!("MATCH (i:item) WHERE i.{condition} RETURN i.name"));
+        assert_eq!(found.len(), rows, "{condition}");
+    }
+}

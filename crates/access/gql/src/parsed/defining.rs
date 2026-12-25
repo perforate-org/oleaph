@@ -214,6 +214,15 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
     let unnamed = || refused("a table whose name has no number");
     let label = name(table.name())?;
     let node = |text| catalog.node_label(&name(text)?).ok_or_else(unnamed);
+    let is_key = |column: &&Written| table.primary_key() == Some(column.name());
+    if table
+        .columns()
+        .iter()
+        .find(is_key)
+        .is_some_and(|key| has_documents(key.value_type()))
+    {
+        return Err(refused("a key of this type"));
+    }
     let columns = table
         .columns()
         .iter()
@@ -273,12 +282,29 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
         _ => Need::Optional,
     };
     let sharing = match written.uniqueness() {
+        Uniqueness::Unique if has_documents(written.value_type()) => {
+            return Err(refused("a unique column of this type"));
+        }
         Uniqueness::Unique => Sharing::One,
         _ => Sharing::Many,
     };
     let property = property.ok_or_else(|| refused("a column whose name has no number"))?;
     let column = Column::new(property, kind).needed(need).shared(sharing);
     Ok(column.preset_to(preset))
+}
+
+/// Whether values of `kind` are JSON documents or lists of them, which no index
+/// has a place for.
+fn has_documents(kind: &ValueType) -> bool {
+    if let ValueType::NotNull(inner)
+    | ValueType::List {
+        element_type: inner,
+        ..
+    } = kind
+    {
+        return has_documents(inner);
+    }
+    *kind == ValueType::Json
 }
 
 /// New `uuids` as the default of a column that keeps values of `kind`: UUIDs,

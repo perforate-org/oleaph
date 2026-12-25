@@ -35,7 +35,7 @@ on.
 `QueryResult` holds the rows a query answers, each an object of its columns.
 `as` checks and types them, by the same `t` and a few types that only a query's
 values have: `t.number`, `t.bigint`, `t.decimal`, `t.temporal`, `t.date`,
-`t.uuid`, `t.node`, `t.edge`, `t.path`, `t.list(...)`, `t.record(...)`,
+`t.uuid`, `t.json<T>()`, `t.node`, `t.edge`, `t.path`, `t.list(...)`, `t.record(...)`,
 `t.nullable(...)` and `t.any`. A value of another type fails as a `DecodeError`.
 
 `@oleaph/data/wire` holds how queries and results lie as bytes, for the two

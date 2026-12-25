@@ -9,6 +9,7 @@ use leaph_gql::ast::{
     self, AggregateFunc, ExprKind, Keyword, ListQuantifier, OrderByClause, StringFoldKind,
     TrimSpec, ValueType, WhenClause,
 };
+use leaph_gql::json::JsonFunction;
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_planner::plan::AggregateSpec;
@@ -635,6 +636,16 @@ fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
         ExprKind::AllDifferent(of) => (F::AllDifferent, of.iter().collect()),
         ExprKind::Same(of) => (F::Same, of.iter().collect()),
         ExprKind::Concat(left, right) => (F::Concat, vec![left, right]),
+        ExprKind::FunctionCall {
+            name,
+            args,
+            distinct: false,
+        } => {
+            let [name] = name.parts.as_slice() else {
+                return None;
+            };
+            (F::Json(JsonFunction::named(name)?), args.iter().collect())
+        }
         ExprKind::NullIf(value, null) => (F::NullIf, vec![value, null]),
         ExprKind::ListLiteral(of) | ExprKind::ListConstructor { items: of, .. } => {
             (F::List, of.iter().collect())

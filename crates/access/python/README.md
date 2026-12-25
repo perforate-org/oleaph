@@ -98,7 +98,8 @@ result.into(Followed)  # [Followed(b=Node(id=bob, ...), n=1)]
 `result.rows` holds the values as they came. `result.into` makes each row a
 dataclass, and checks every value against the type of its field. Dates and
 times come to the nanosecond, as `oleaph.temporal` has them, and `into` gives
-`datetime`'s where a field asks for one.
+`datetime`'s where a field asks for one. A JSON document is what `json.loads`
+makes of it, and is given to a query as `Json(value)`.
 
 Queries change the graph too, each making all of its changes or none:
 

@@ -13,6 +13,7 @@ export { whole } from "./integer.ts";
 export { NodeId } from "./node.ts";
 export { IntegerLayout } from "./value.ts";
 export { Decimal } from "./query/decimal.ts";
+export { Json, type JsonValue } from "./query/json.ts";
 export { QueryResult } from "./query/result.ts";
 export { TemporalValue, type TemporalParts } from "./query/temporal.ts";
 export { Uuid } from "./query/uuid.ts";

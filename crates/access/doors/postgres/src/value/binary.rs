@@ -13,6 +13,9 @@ const EPOCH: i32 = 10_957;
 /// The same in microseconds.
 const EPOCH_MICROS: i64 = 10_957 * DAY_MICROS;
 
+/// The version of how a `jsonb` lies, a byte before its text.
+const JSONB: u8 = 1;
+
 const DAY_MICROS: i64 = 86_400 * SECOND_MICROS;
 const SECOND_MICROS: i64 = 1_000_000;
 
@@ -49,7 +52,10 @@ pub(super) fn write(kind: Kind, value: &Value, out: &mut Vec<u8>) -> Option<()> 
 }
 
 fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
-    if scalar == Scalar::Json {
+    if matches!(scalar, Scalar::Json | Scalar::Jsonb) {
+        if scalar == Scalar::Jsonb {
+            out.push(JSONB);
+        }
         out.extend_from_slice(to_json(value).as_bytes());
         return Some(());
     }
@@ -144,6 +150,10 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
         Scalar::Text | Scalar::Varchar => Value::Text(text()?),
         Scalar::Uuid => Value::Uuid(Uuid::from_bytes(bytes.try_into().ok()?)),
         Scalar::Json => from_json(&text()?)?,
+        Scalar::Jsonb => match bytes.split_first()? {
+            (&JSONB, spelt) => from_json(str::from_utf8(spelt).ok()?)?,
+            _ => return None,
+        },
         Scalar::Date => {
             let days = i32::from_be_bytes(bytes.try_into().ok()?);
             Value::Date(days.checked_add(EPOCH)?)

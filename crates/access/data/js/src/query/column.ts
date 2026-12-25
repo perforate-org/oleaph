@@ -118,6 +118,15 @@ export const uuid: ColumnType<Uuid> = type("a UUID", (value) =>
   value instanceof Uuid ? value : undefined,
 );
 
+/**
+ * What a program knows to be a `T`, as `JSON.parse` would give it: a part of a
+ * JSON document, or the whole of one. It is not checked.
+ */
+export const json = <T>(): data.ValueType<T> & ColumnType<T> => ({
+  ...data.json<T>(),
+  read: (value) => value as T,
+});
+
 /** A date, a time or a duration. */
 export const temporal: ColumnType<TemporalValue> = type("a date, a time or a duration", (value) =>
   value instanceof TemporalValue ? value : undefined,
