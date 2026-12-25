@@ -1,6 +1,7 @@
 //! Namespaces that share a shard, opened and erased from the console.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use super::{Console, alone, awaited, client, key_of, once, principal_of};
 
@@ -302,8 +303,11 @@ fn a_steward_who_moves_a_namespace_brings_it_there_at_once() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// What makes a shard busy is counted a minute at a time, so this takes one
-/// or two.
+/// How long a node may take to see that a shard is busy, which it counts a
+/// minute at a time: one that never does fails the test well before a
+/// mutation test's clock runs out.
+const SEES_BUSY: Duration = Duration::from_secs(200);
+
 #[test]
 fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -317,10 +321,9 @@ fn a_node_moves_a_namespace_off_a_busy_shard_by_itself() {
 
     // Both write as much as the shard lets them, and more.
     let busy = |shown: &str| shown.matches("s91 open").count() == names.len();
-    for _ in 0..10_000 {
-        if !busy(&console.ask("tenants 90", names.len())) {
-            break;
-        }
+    let began = Instant::now();
+    while busy(&console.ask("tenants 90", names.len())) {
+        assert!(began.elapsed() < SEES_BUSY, "nobody moves either");
         for name in names {
             let _busy = ask(ann.path(), &charters, (name, &["put", "a", "apple"]));
         }
