@@ -9,8 +9,8 @@ use futures_util::future::{Either, join, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, IndexChange, Mark, Parsed, Query, Refused,
-    Unfit, Unplaced, Value,
+    Answer, Answered, Catalog, Changes, Draft, Edit, IndexChange, Mark, Named, Parsed, Query,
+    Refused, Text, Unfit, Unplaced, Value, numbered,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
@@ -100,6 +100,39 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: &str,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
+        self.ask(namespace, Text::gql(text), parameters).await
+    }
+
+    /// The answer of `namespace` to the statement `text` in SQL, whose
+    /// parameter `$1` is the first of `parameters`: as [`Self::gql`], over a
+    /// table for each label, whose rows are the vertices or the edges that
+    /// carry it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`].
+    pub async fn sql(
+        &self,
+        namespace: NamespaceId,
+        text: &str,
+        parameters: &[Value],
+    ) -> Result<Answer, Unanswered> {
+        let parameters = numbered(parameters.iter().cloned());
+        self.ask(namespace, Text::sql(text), &parameters).await
+    }
+
+    /// The answer of `namespace` to `text`, in the language that it is in:
+    /// as [`Self::gql`], also of [`numbered`] parameters.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`].
+    pub async fn ask(
+        &self,
+        namespace: NamespaceId,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
         let parsed = match Parsed::of(text) {
             Err(Unfit::Indexing(changes)) => {
                 return Box::pin(self.index(namespace, changes)).await;
@@ -114,7 +147,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
     }
 
-    /// The answers of `namespace` to several GQL queries, each a text and its
+    /// The answers of `namespace` to several queries, each a text and its
     /// parameters, as one transaction: they run one after another at one
     /// moment, each on what those before it changed, and all of their
     /// changes are made or none.
@@ -125,11 +158,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     pub async fn all(
         &self,
         namespace: NamespaceId,
-        queries: &[(&str, &BTreeMap<String, Value>)],
+        queries: &[(Text, &BTreeMap<String, Value>)],
     ) -> Result<Vec<Answer>, Unanswered> {
         let parsed = queries
             .iter()
-            .map(|(text, parameters)| Ok((Parsed::of(text)?, *parameters)));
+            .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, *parameters)));
         let parsed: Vec<_> = parsed.collect::<Result<_, Unfit>>()?;
         Box::pin(self.edit(namespace, &parsed)).await
     }
@@ -143,7 +176,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     pub async fn read(
         &self,
         namespace: NamespaceId,
-        text: &str,
+        text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
@@ -161,7 +194,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     pub async fn read_at(
         &self,
         (namespace, moment): (NamespaceId, Deadline),
-        text: &str,
+        text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = Parsed::of(text)?;
@@ -311,12 +344,19 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<(Vec<Edit>, Arc<Catalog>), Unanswered> {
         let mut catalog = self.known.get(namespace);
         let mut edits = edits(asked, &catalog);
-        if let Err(Unfit::Refused(Refused::Unlearned(names))) = &edits {
+        let is_behind = match &edits {
+            Ok(edits) => has_unknown(edits),
+            Err(unfit) => unlearned(unfit).is_some(),
+        };
+        // Names are learned only once the newest catalog lacks them: SQL
+        // means a label that is there already, whatever its case.
+        if is_behind {
+            catalog = self.catalog(namespace).await?;
+            edits = self::edits(asked, &catalog);
+        }
+        if let Some(names) = edits.as_ref().err().and_then(unlearned) {
             catalog = Arc::new(Catalogs::new(self.shards).learn(namespace, names).await?);
             self.known.keep(namespace, &catalog);
-            edits = self::edits(asked, &catalog);
-        } else if edits.as_ref().is_ok_and(|edits| has_unknown(edits)) {
-            catalog = self.catalog(namespace).await?;
             edits = self::edits(asked, &catalog);
         }
         Ok((edits?, catalog))
@@ -375,7 +415,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let (errand, texts) = sent::decode(queries).ok()?;
         let asked = texts
             .iter()
-            .map(|(text, parameters)| Ok((Parsed::of(text)?, parameters)));
+            .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, parameters)));
         let asked: Vec<_> = asked.collect::<Result<_, Unfit>>().ok()?;
         let namespace = errand.namespace();
         let basis = Basis::now(self.shards, namespace);
@@ -519,6 +559,15 @@ fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
         Ok(edits)
     } else {
         Err(Refused::Unlearned(unlearned).into())
+    }
+}
+
+/// The names that `unfit` says are to be learned.
+const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
+    if let Unfit::Refused(Refused::Unlearned(names)) = unfit {
+        Some(names)
+    } else {
+        None
     }
 }
 

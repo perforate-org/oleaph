@@ -2,14 +2,11 @@
 
 use std::sync::Arc;
 
+use leaph_gql_planner::plan::is_made_up;
+
 use super::Refused;
 use crate::plan::expr::Fold;
 use crate::plan::{Landing, Slot, Step};
-
-/// Whether the planner made `name` up, for what the query gives none.
-fn is_hidden(name: &str) -> bool {
-    name.starts_with("__")
-}
 
 /// The variables in sight, in the order they were bound, and the folds of
 /// the groups that the rows stand for, if they stand for any.
@@ -70,7 +67,7 @@ impl Scope {
     /// another pattern.
     pub(super) fn land(&mut self, name: &str) -> Landing {
         match self.slot(name) {
-            Some(slot) if !is_hidden(name) => Landing::Meet(slot),
+            Some(slot) if !is_made_up(name) => Landing::Meet(slot),
             Some(_) | None => Landing::Fill(self.bind(name)),
         }
     }
@@ -102,7 +99,7 @@ impl Scope {
 
     /// The names a query gave, and their places.
     pub(super) fn visible(&self) -> Vec<(String, Slot)> {
-        let given = self.names.iter().filter(|(name, _)| !is_hidden(name));
+        let given = self.names.iter().filter(|(name, _)| !is_made_up(name));
         given
             .map(|(name, slot)| (name.to_string(), *slot))
             .collect()
@@ -121,7 +118,7 @@ impl Scope {
             if outer.slot(name) == Some(*slot) {
                 continue;
             }
-            if !is_hidden(name) && self.slot(name).is_some() {
+            if !is_made_up(name) && self.slot(name).is_some() {
                 let twice = format!("a second variable {name}");
                 return Err(Refused::unsupported(twice));
             }
