@@ -7,7 +7,7 @@ use std::path::Path;
 
 use oleaph_codec as _;
 use oleaph_crypto::merkle::{Digest, Leaves, Plot, Tree};
-use oleaph_field::{Bounds, Field, FieldError, FieldId, Naming};
+use oleaph_field::{Bounds, Field, FieldError, FieldId, Fields, Naming};
 use proptest::prelude::*;
 use {crc32c as _, thiserror as _};
 
@@ -282,6 +282,12 @@ fn the_tree_names_contents_as_the_field_does() {
     // Named another way, what lies apart is not what its page says.
     let (other, _) = Field::open(&dir.path().join("f"), FieldId::new(1), Naming::WHOLE).unwrap();
     assert!(other.get(b"b").is_err());
+    let _numbered = write("00000001.field", &model).unwrap();
+    let one = [FieldId::new(1)];
+    let fields = Fields::open(dir.path(), Bounds::ALL, &one, naming).unwrap();
+    assert_eq!(fields.get(b"b").unwrap().as_ref(), model.get(&b"b"[..]));
+    let beside = fields.beside(&one, Naming::WHOLE).unwrap();
+    assert!(beside.get(b"b").is_err());
     let refused = write("g", &rest).map(drop);
     assert!(matches!(refused, Err(FieldError::Unnamed)), "{refused:?}");
 }
