@@ -29,6 +29,19 @@ pub(crate) enum Preset {
     Uuid(Uuids),
 }
 
+/// What a row has in a column that it says nothing of, for whoever tells what
+/// a table is like.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(clippy::exhaustive_enums, reason = "whoever tells has to tell of all")]
+pub enum Filling<'c> {
+    /// What this comes to when the row is written.
+    Written(&'c Expr),
+    /// The next number of the column's own.
+    Number(Giving),
+    /// A new UUID, by how it is made.
+    Uuid(Uuids),
+}
+
 /// Something that is made for each row that lacks it, and never twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Mint {
@@ -53,7 +66,8 @@ pub enum Uuids {
 
 /// Whether a row may say what is to be in a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Giving {
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Giving {
     /// It may, and has that then.
     Free,
     /// It has the number that the column gives, for good.
@@ -66,6 +80,15 @@ impl Preset {
         Self::Number {
             giving,
             since: Mark::NONE,
+        }
+    }
+
+    /// It as it is told.
+    pub(super) const fn filling(&self) -> Filling<'_> {
+        match self {
+            Self::Source(source) => Filling::Written(source.says()),
+            Self::Number { giving, .. } => Filling::Number(*giving),
+            Self::Uuid(uuids) => Filling::Uuid(*uuids),
         }
     }
 

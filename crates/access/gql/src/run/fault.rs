@@ -6,6 +6,7 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::sort_order::Incomparable;
 
 use crate::catalog::index::entry::Unordered;
+use crate::catalog::system::Untold;
 use crate::catalog::table::rules::Breach;
 
 /// Why something could not be computed.
@@ -84,6 +85,9 @@ pub enum Fault {
     /// catalog the query goes by.
     #[error("an edge has its properties with it in a way that the catalog does not say")]
     Unlaid,
+    /// What the system has nothing to tell of.
+    #[error("{0}")]
+    Untold(Untold),
     /// Something that does not keep to what is declared of its label.
     #[error("{0}")]
     Breach(Breach),
@@ -110,6 +114,15 @@ impl From<Incomparable> for Fault {
 impl From<ValueBinaryError> for Fault {
     fn from(error: ValueBinaryError) -> Self {
         Self::Malformed(error)
+    }
+}
+
+impl From<Untold> for Fault {
+    fn from(untold: Untold) -> Self {
+        match untold {
+            Untold::Value(error) => Self::Value(error),
+            other @ (Untold::Missing(..) | Untold::Elsewhere) => Self::Untold(other),
+        }
     }
 }
 

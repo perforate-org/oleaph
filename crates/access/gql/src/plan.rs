@@ -400,10 +400,11 @@ impl Step {
             | Self::Page(_, lookup, _) => lookup.by.iter_mut().map(|(_, value)| value).collect(),
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
-                let folds = folds
-                    .iter_mut()
-                    .flat_map(|(_, fold)| [&mut fold.value, &mut fold.fraction, &mut fold.filter]);
-                by.iter_mut().chain(folds.flatten()).collect()
+                let mut exprs: Vec<_> = by.iter_mut().collect();
+                for (_, fold) in folds {
+                    exprs.extend(fold.exprs());
+                }
+                exprs
             }
             Self::Project(columns, _) => columns.iter_mut().map(|(_, value)| value).collect(),
             Self::Sort(keys) => keys.iter_mut().map(|(key, _)| key).collect(),

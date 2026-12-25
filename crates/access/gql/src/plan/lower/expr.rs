@@ -10,6 +10,7 @@ use leaph_gql::ast::{
     TrimSpec, ValueType, WhenClause,
 };
 use leaph_gql::json::JsonFunction;
+use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_planner::plan::AggregateSpec;
@@ -228,10 +229,7 @@ impl<'q> Terms<'q> {
         aggregate: &Aggregate<'_>,
         scope: &mut Scope,
     ) -> Result<Fold, Refused> {
-        // GQL has no way to write one yet.
-        if aggregate.order.is_some() {
-            return Err(Refused::unsupported("an order within an aggregate"));
-        }
+        let order = aggregate.order.map(|clause| self.order(clause, scope));
         let mut operand =
             |expr: Option<&ast::Expr>| expr.map(|expr| self.expr(expr, scope)).transpose();
         let value = operand(aggregate.value)?;
@@ -243,6 +241,7 @@ impl<'q> Terms<'q> {
             fraction,
             repeats: aggregate.repeats,
             filter,
+            order: order.transpose()?.unwrap_or_default(),
         })
     }
 
@@ -619,6 +618,13 @@ fn refused(kind: &ExprKind) -> Refused {
     })
 }
 
+/// The function that is called by `name` in a plain call.
+fn function(name: &str) -> Option<Function> {
+    let json = JsonFunction::named(name).map(Function::Json);
+    json.or_else(|| PostgresFunction::named(name).map(Function::Postgres))
+        .or_else(|| CatalogFunction::named(name).map(Function::System))
+}
+
 /// The function that `kind` calls, and what of.
 #[expect(
     clippy::wildcard_enum_match_arm,
@@ -644,7 +650,7 @@ fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
             let [name] = name.parts.as_slice() else {
                 return None;
             };
-            (F::Json(JsonFunction::named(name)?), args.iter().collect())
+            (function(name)?, args.iter().collect())
         }
         ExprKind::NullIf(value, null) => (F::NullIf, vec![value, null]),
         ExprKind::ListLiteral(of) | ExprKind::ListConstructor { items: of, .. } => {

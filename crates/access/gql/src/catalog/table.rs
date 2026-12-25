@@ -19,7 +19,7 @@ use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
-use self::preset::{Giving, Mint, Preset, Sequence};
+use self::preset::{Filling, Giving, Mint, Preset, Sequence};
 use self::source::Source;
 use super::index::{Carriers, Sharing};
 use super::layout::{Fixed, Layout, Unlaid};
@@ -178,8 +178,24 @@ impl Column {
     }
 
     /// The type of the values.
-    pub(crate) const fn kind(&self) -> &ValueType {
+    #[must_use]
+    pub const fn kind(&self) -> &ValueType {
         self.kind.says()
+    }
+
+    /// Whether each row has a value.
+    #[must_use]
+    pub const fn need(&self) -> Need {
+        self.need
+    }
+
+    /// What a row has that says nothing of it.
+    #[must_use]
+    pub const fn filling(&self) -> Option<Filling<'_>> {
+        match &self.preset {
+            Some(preset) => Some(preset.filling()),
+            None => None,
+        }
     }
 
     /// How its values would lie with an edge; `None` for those that take more
@@ -376,8 +392,21 @@ impl Table {
     }
 
     /// The labels that an edge goes from and to, one pair of these.
-    pub(crate) fn ends(&self) -> &[(NodeLabel, NodeLabel)] {
+    #[must_use]
+    pub fn ends(&self) -> &[(NodeLabel, NodeLabel)] {
         &self.ends
+    }
+
+    /// What becomes of an edge when an end of it leaves.
+    #[must_use]
+    pub const fn orphan(&self) -> Orphan {
+        self.orphan
+    }
+
+    /// Whether what it says holds, but for a column that is only coming, and
+    /// it is not on its way out.
+    const fn is_standing(&self) -> bool {
+        matches!(self.stage, Stage::Settled | Stage::Widened(_))
     }
 
     /// The column for `property`.
@@ -571,6 +600,11 @@ impl Tables {
     /// Each table.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Rows, &Table)> {
         self.held.iter().map(|(rows, table)| (*rows, table))
+    }
+
+    /// Each that holds.
+    pub(super) fn standing(&self) -> impl Iterator<Item = (Rows, &Table)> {
+        self.iter().filter(|(_, table)| table.is_standing())
     }
 
     /// Whether whoever changes a vertex is to know all of it. Edges with ends

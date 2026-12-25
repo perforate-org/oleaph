@@ -6,6 +6,7 @@ pub(crate) mod layout;
 pub(crate) mod mark;
 pub(crate) mod name;
 pub(crate) mod numbers;
+pub(crate) mod system;
 pub(crate) mod table;
 
 use std::collections::BTreeSet;
@@ -302,6 +303,11 @@ impl Catalog {
     /// What is declared of the graph.
     pub(crate) const fn tables(&self) -> &Tables {
         &self.tables
+    }
+
+    /// The tables that there are, but for those on their way in or out.
+    pub fn standing(&self) -> impl Iterator<Item = (Rows, &Table)> {
+        self.tables.standing()
     }
 
     /// What is declared of `rows`.

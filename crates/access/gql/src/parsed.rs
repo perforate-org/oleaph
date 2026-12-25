@@ -17,14 +17,16 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, Shape, SqlError, Verb};
+use leaph_sql::{Effect, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
 use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
+use crate::catalog::system::System;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
+use crate::query::system::SystemQuery;
 
 /// Why a text cannot be asked. Nothing was read for it.
 #[derive(Debug, thiserror::Error)]
@@ -50,6 +52,10 @@ pub enum Unfit {
     /// [index](Self::Indexing) is made or dropped.
     #[error("a text that changes a table goes by itself, from one who may write")]
     Defining(Defining),
+    /// It reads no graph, but what the system tells of the tables that there
+    /// are. That is no part of a transaction, nor of several queries at once.
+    #[error("a text that asks the system goes by itself")]
+    System(SystemQuery),
 }
 
 /// The queries that were asked last. A panic leaves it whole.
@@ -190,12 +196,20 @@ impl Parsed {
                 lower::lower(&plan, purpose, catalog, parameters)?
             }
             Body::Sql(sql) => {
-                let (plan, names) = tables::plan(sql, catalog)?;
-                let mut lowered = lower::lower(&plan, purpose, catalog, parameters)?;
-                for ((called, _), name) in lowered.plan.columns.iter_mut().zip(names) {
+                let planned = tables::plan(sql, catalog)?;
+                let (purpose, catalog) = match planned.source {
+                    Source::Own => (purpose, catalog),
+                    Source::System => (Purpose::Read, System::get().catalog()),
+                };
+                let mut lowered = lower::lower(&planned.plan, purpose, catalog, parameters)?;
+                let columns = lowered.plan.columns.iter_mut();
+                for ((called, _), name) in columns.zip(planned.columns) {
                     *called = name;
                 }
                 lowered.plan = lowered.plan.enlisting();
+                if planned.source == Source::System {
+                    return Err(Unfit::System(SystemQuery::new(lowered.plan)));
+                }
                 lowered
             }
         })

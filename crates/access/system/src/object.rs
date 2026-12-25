@@ -1,0 +1,125 @@
+//! The numbers that objects are known by.
+//!
+//! What a catalog declares has a number of its own there, and is known by
+//! that: whoever asks, and whenever, is told the same.
+
+use oleaph_gql::{IndexId, Rows, Value};
+
+use crate::cell::Cell;
+
+/// An `oid`, by which `PostgreSQL` knows an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Oid(u32);
+
+/// What is declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sort {
+    /// A table.
+    Table,
+    /// The type of the rows of a table, and that of arrays of them.
+    Row,
+    /// What sees to it that no two rows have the same in a column.
+    Constraint,
+    /// What a column has where a row says nothing of it.
+    Filling,
+    /// What numbers the rows of a table.
+    Sequence,
+    /// What has the ends of an edge be rows of other tables.
+    Reference,
+}
+
+impl Sort {
+    /// What the numbers of the sort begin with: 3 is for indexes, which are
+    /// known by their own numbers.
+    const fn tag(self) -> u32 {
+        match self {
+            Self::Table => 1,
+            Self::Row => 2,
+            Self::Constraint => 4,
+            Self::Filling => 5,
+            Self::Sequence => 6,
+            Self::Reference => 7,
+        }
+    }
+}
+
+/// What indexes begin with.
+const INDEX: u32 = 3;
+
+impl Oid {
+    /// None.
+    pub(crate) const NONE: Self = Self(0);
+
+    /// The one that `PostgreSQL` knows something by itself.
+    pub(crate) const fn new(number: u32) -> Self {
+        Self(number)
+    }
+
+    /// That of the `nth` of `sort` that the table of `rows` has: four bits
+    /// that say the sort, 17 for the table and 11 for which it is. `None`
+    /// when there are more than that.
+    pub(crate) fn of(sort: Sort, rows: Rows, nth: usize) -> Option<Self> {
+        let nth = u32::try_from(nth).ok().filter(|nth| *nth < 1 << 11)?;
+        let table = match rows {
+            Rows::Nodes(label) => u32::from(label.id()),
+            Rows::Edges(label) => 1 << 16 | u32::from(label.id()),
+        };
+        Some(Self(sort.tag() << 28 | table << 11 | nth))
+    }
+
+    /// That of the index `id`; `None` when there have been too many.
+    pub(crate) fn of_index(id: IndexId) -> Option<Self> {
+        (id.get() < 1 << 28).then(|| Self(INDEX << 28 | id.get()))
+    }
+
+    /// It as a number.
+    pub(crate) const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl Cell for Oid {
+    fn cell(self) -> Value {
+        Value::Uint32(self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use lara_graph::{EdgeLabel, NodeLabel};
+    use oleaph_gql::Rows;
+
+    use super::{Oid, Sort};
+
+    #[test]
+    fn no_two_objects_have_the_same_number() {
+        let sorts = [
+            Sort::Table,
+            Sort::Row,
+            Sort::Constraint,
+            Sort::Filling,
+            Sort::Sequence,
+            Sort::Reference,
+        ];
+        let tables = [0, 1, u16::MAX].map(|label| {
+            [
+                Rows::Nodes(NodeLabel::new(label)),
+                Rows::Edges(EdgeLabel::new(label)),
+            ]
+        });
+        let tables = tables.as_flattened();
+        let each = sorts.iter().flat_map(|sort| {
+            let tables = tables.iter();
+            tables.flat_map(move |rows| [0, 1, 2047].map(|nth| Oid::of(*sort, *rows, nth)))
+        });
+        let all: Vec<_> = each.map(Option::unwrap).collect();
+        // Clients read it as a number that has a sign, too.
+        assert!(all.iter().all(|oid| i32::try_from(oid.get()).is_ok()));
+        assert!(all.iter().all(|oid| oid.get() >> 28 != super::INDEX));
+        let own: BTreeSet<_> = all.iter().collect();
+        assert_eq!(own.len(), all.len());
+        assert_eq!(Oid::of(Sort::Table, tables[0], 2048), None);
+    }
+}

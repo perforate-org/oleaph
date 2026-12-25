@@ -145,7 +145,7 @@ impl Lifted {
     fn lift_folds<'a>(&mut self, folds: impl IntoIterator<Item = &'a mut Fold>) {
         let all = folds.into_iter().filter(|fold| fold.filter.is_none());
         for fold in all {
-            self.lift_all([&mut fold.value, &mut fold.fraction].into_iter().flatten());
+            self.lift_all(fold.exprs());
         }
     }
 

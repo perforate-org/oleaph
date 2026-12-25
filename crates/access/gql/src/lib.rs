@@ -35,14 +35,17 @@ pub use catalog::index::{
 pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
-pub use catalog::table::preset::{Sequence, Uuids};
+pub use catalog::system::{Lore, Missed, Sheet, Untold};
+pub use catalog::table::preset::{Filling, Giving, Sequence, Uuids};
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::{
     Column, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
 };
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
+pub use leaph_gql::postgres::CatalogFunction;
 pub use leaph_gql_eval::store::{NotStored, store};
+pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use leaph_sql::{Shape, Verb};
 pub use parsed::defining::{Defining, Definition, TableChange};
 pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
@@ -56,6 +59,7 @@ pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
+pub use query::system::SystemQuery;
 pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::change::adapt::{Adapted, Part, adapt, ends_from};

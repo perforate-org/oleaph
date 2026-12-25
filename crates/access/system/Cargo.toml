@@ -1,0 +1,24 @@
+[package]
+name = "oleaph-system"
+description = "What PostgreSQL's clients read of the tables there are: pg_catalog and information_schema, made of a catalog of names"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+lara-graph.workspace = true
+leaph-gql = { workspace = true }
+leaph-gql-eval.workspace = true
+leaph-sql.workspace = true
+oleaph-gql.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+
+[lints]
+workspace = true

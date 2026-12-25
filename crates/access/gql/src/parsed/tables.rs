@@ -10,25 +10,45 @@ use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{
     PhysicalPlan, PlannerError, build_block_plan_with_schema, build_statement_plan_with_schema,
 };
-use leaph_sql::{Lowered, Shape, SqlError};
+use leaph_sql::catalog::SystemSchema;
+use leaph_sql::{Lowered, Shape, Source, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::{Rows, Table};
 
-/// The plan of `sql` over the tables that `catalog` names, and what SQL calls
-/// each column of its answer: some the same, which the plan names apart.
-pub(super) fn plan(
-    sql: &leaph_sql::Parsed,
-    catalog: &Catalog,
-) -> Result<(PhysicalPlan, Vec<String>), Unfit> {
+/// The plan of a statement in SQL.
+pub(super) struct Planned {
+    /// The plan.
+    pub plan: PhysicalPlan,
+    /// What SQL calls each column of its answer: some the same, which the plan
+    /// names apart.
+    pub columns: Vec<String>,
+    /// Whose tables it reads.
+    pub source: Source,
+}
+
+/// The plan of `sql` over the tables that `catalog` names, or the system's.
+pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned, Unfit> {
     let tables = &Named(catalog);
-    let Lowered::Gql { statement, columns } = sql.lower(tables)? else {
+    let Lowered::Gql {
+        statement,
+        columns,
+        source,
+    } = sql.lower(tables)?
+    else {
         return Err(SqlError::SchemaStatement.into());
     };
-    let plan = build_statement_plan_with_schema(&statement, None, tables)?;
-    Ok((plan, columns))
+    let plan = match source {
+        Source::Own => build_statement_plan_with_schema(&statement, None, tables),
+        Source::System => build_statement_plan_with_schema(&statement, None, &SystemSchema),
+    }?;
+    Ok(Planned {
+        plan,
+        columns,
+        source,
+    })
 }
 
 /// The plan of `block`, which is GQL, where `catalog` says what is unique. As
