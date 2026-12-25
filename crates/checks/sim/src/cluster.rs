@@ -15,7 +15,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_consensus::{FastId, GivenUp};
-use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey};
+use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_meta::{
     Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
     Reported, allocate,
@@ -1431,6 +1431,17 @@ pub(crate) fn signing_key(id: NodeId, purpose: KeyPurpose) -> SigningKey {
 /// The secret of node `id`, derived from its id.
 pub(crate) fn secret(id: NodeId) -> NodeSecret {
     NodeSecret::from_seed([u8::try_from(id.get()).unwrap_or(u8::MAX); 32])
+}
+
+/// The `nth` secret the node `id` draws to vote in a committee with: one no
+/// other node draws, in a run of any seed.
+pub(crate) fn drawn(id: NodeId, nth: u64) -> [u8; VoteSecret::LEN] {
+    let mut bytes = [0; VoteSecret::LEN];
+    let words = id.get().to_le_bytes().into_iter().chain(nth.to_le_bytes());
+    for (byte, drawn) in bytes.iter_mut().zip(words) {
+        *byte = drawn;
+    }
+    bytes
 }
 
 /// The member `id`, with its [`secret`].

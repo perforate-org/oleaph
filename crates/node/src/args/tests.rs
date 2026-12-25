@@ -4,6 +4,7 @@ use std::time::Duration;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::Installation;
 use crate::args::platform::Platform;
+use crate::args::seating::Seating;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Waiting};
@@ -11,7 +12,7 @@ use oleaph_raft::{NodeId, Waiting};
 use std::num::NonZeroU64;
 
 use oleaph_raft::Rate;
-use oleaph_shard::{Ceiling, Reading, ShardState};
+use oleaph_shard::{Ceiling, Reading, ShardId, ShardState};
 
 use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
 use oleaph_storage::{End, Span};
@@ -971,15 +972,32 @@ fn bad_lines_say_what_is_wrong() {
     ] {
         assert_eq!(parse(args(line)), Err(error), "{line:?}");
     }
+}
+
+#[test]
+fn a_line_names_the_key_to_show() {
     assert_eq!(
         parse(args("key n1")),
         Ok(Invocation::Key("n1".into(), KeyPurpose::Transport)),
         "key"
     );
     assert_eq!(
-        parse(args("key n1 --consensus")),
-        Ok(Invocation::Key("n1".into(), KeyPurpose::Consensus)),
-        "consensus key"
+        parse(args("key n1 --enrolment")),
+        Ok(Invocation::Key("n1".into(), KeyPurpose::Enrolment)),
+        "enrolment key"
+    );
+    assert_eq!(
+        parse(args("key n1 --vote 40")),
+        Ok(Invocation::Vote(
+            "n1".into(),
+            Seating::Charter(ShardId::new(40))
+        )),
+        "vote key"
+    );
+    assert_eq!(
+        parse(args("key n1 --vote")),
+        Err(UsageError::Missing("--vote")),
+        "no seat"
     );
     assert_eq!(
         parse(args("key n1 --caller")),
@@ -997,7 +1015,7 @@ fn bad_lines_say_what_is_wrong() {
         "no other key"
     );
     assert_eq!(
-        parse(args("key n1 --consensus more")),
+        parse(args("key n1 --enrolment more")),
         Err(UsageError::Option("more".to_owned())),
         "nothing after"
     );

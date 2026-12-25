@@ -223,8 +223,8 @@ mod tests {
     use oleaph_wal::Options;
 
     use super::{Foresight, SHARE, cores, threads};
-    use crate::dag::{Config, Member};
-    use crate::fixture::{caller, ingress, key, shard, vouchers};
+    use crate::dag::{Config, Member, Voter};
+    use crate::fixture::{caller, ingress, key, keyring, shard, vouchers};
     use crate::order::callers::Callers;
     use crate::order::{Docket, Ingress, Order, SignedBatch, SignedIngress};
     use crate::replica::Ledger;
@@ -304,9 +304,9 @@ mod tests {
         let good = |ledger: Ledger| {
             let dir = tempfile::tempdir().unwrap();
             let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+            let voter = Voter::new(config, keyring(dir.path(), 1));
             let beat = Duration::from_millis(1);
-            let member =
-                Member::open(dir.path(), Options::default(), config, ledger, beat).unwrap();
+            let member = Member::open(dir.path(), Options::default(), voter, ledger, beat).unwrap();
             let foresight = Foresight::of(&member);
             let order = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
             let docket = Docket::new(Order::Command(order).encode());

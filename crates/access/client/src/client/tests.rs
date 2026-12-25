@@ -587,9 +587,9 @@ fn a_client_names_the_writes_it_gave_up_on_until_one_after_applied() {
     assert!(seqs(&fifth).is_empty(), "a write that named them applied");
     client.finished(&fifth, Ended::GaveUp);
     // The fifth write was number 5: skip to the last write within its window.
-    let _skipped = client
-        .fasts
-        .fetch_add(FastId::WINDOW - 2, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..FastId::WINDOW - 2 {
+        drop(client.fast(fast.id()));
+    }
     let within = client.fast(fast.id()).unwrap();
     assert_eq!(within.id().seq(), FastId::WINDOW + 4);
     assert_eq!(seqs(&within), [5], "the window still holds it");

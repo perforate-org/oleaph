@@ -4,7 +4,7 @@
 //! and the moment it is to have changed hands by, and each has its node
 //! consent to it through the blocks of the shard it is a member of
 //! ([`consent`]). Once a quorum of either did, a member of the registry's
-//! committee registers it ([`record::reshape`](super::record::reshape)),
+//! committee registers it ([`attend`](super::attend)),
 //! and both shards learn of it as they follow the registry. Then anyone who
 //! may write to them carries the keys ([`carry`]), while both go on
 //! serving.

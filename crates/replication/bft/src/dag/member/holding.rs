@@ -14,14 +14,17 @@ use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request};
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use super::Config;
+use super::archive::Offered;
 use super::consents::{Consent, Consents};
 use super::runner::{By, Due, Executed, Leap, Reached, Rehearsal, Rehearsing, Runner};
-use crate::checkpoint::{Height, Milestone};
+use crate::checkpoint::Height;
+use crate::dag::Message;
+use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
 use crate::rejection::Fault;
 use crate::replica::{
-    Claim, Disallowed, Handler, Haul, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting,
-    Terms, Turn, Unbrought, Unlisted, Whole, moment,
+    Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting, Terms,
+    Turn, Unbrought, Unlisted, moment,
 };
 use crate::view::Time;
 
@@ -71,15 +74,15 @@ impl Holding {
         self.runner.read().rehearsing()
     }
 
-    /// Moves on to a state of the others', as [`Runner::leap`] does, and
+    /// Moves on to `taken`, a state of the others', as [`Runner::leap`] does, and
     /// tells where the ledger stands then.
     ///
     /// # Errors
     ///
     /// As [`Runner::leap`].
-    pub(super) fn leap(&self, state: Milestone, haul: &Haul) -> io::Result<(Leap, Reached)> {
+    pub(super) fn leap(&self, taken: &Taken) -> io::Result<(Leap, Reached)> {
         let mut runner = self.runner.write();
-        let leap = runner.leap(state, haul)?;
+        let leap = runner.leap(taken)?;
         let reached = Reached::by(runner.ledger());
         drop(runner);
         Ok((leap, reached))
@@ -90,9 +93,24 @@ impl Holding {
         self.runner.write().enter(config, consents);
     }
 
-    /// The last state it holds whole.
-    pub(super) fn whole(&self) -> Option<Whole> {
-        self.runner.read().whole()
+    /// Settles on the newest state it has, as [`Runner::settle`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::settle`].
+    pub(super) fn settle(&self, shown: Message) -> io::Result<()> {
+        self.runner.write().settle(shown)
+    }
+
+    /// The state the member settled on.
+    pub(super) fn offered(&self) -> Option<Offered> {
+        self.runner.read().archive().offered().cloned()
+    }
+
+    /// What `look` makes of the ledger and the states kept of it: no height
+    /// applies meanwhile.
+    pub(super) fn look<T>(&self, look: impl FnOnce(&Runner) -> T) -> T {
+        look(&self.runner.read())
     }
 
     /// The ledger, once nothing applies to it any more: a copy, if someone

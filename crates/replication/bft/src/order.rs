@@ -10,7 +10,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Broken, Chain, Derived, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
-use crate::committee::{Change, ChangeCertificate, Endorsement, Reshaping};
+use crate::committee::{Change, ChangeCertificate, Endorsement, NextKey, Reshaping};
 use crate::view::Time;
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
@@ -86,6 +86,11 @@ pub enum Order {
     /// record of a shard nobody writes to shows that nothing is missing. A
     /// member asks for it; it changes nothing, and nobody need sign it.
     Tick,
+    /// The key a member votes with in the next epoch, or in the shard a
+    /// split makes. The core gathers them, each member's first for either,
+    /// for the change or the split to name; one member's post has every
+    /// other post its own.
+    Next(NextKey),
 }
 
 const COMMAND: u8 = 0;
@@ -96,9 +101,11 @@ const LIST: u8 = 4;
 const ENDORSE: u8 = 5;
 const RESHAPE: u8 = 6;
 const IMPORT: u8 = 7;
+const NEXT: u8 = 8;
 const BATCH: u8 = 10;
 const ANSWER: u8 = 11;
 const CARRY: u8 = 12;
+// 14 is an abridged order's (`callers`).
 const TICK: u8 = 13;
 
 impl Order {
@@ -122,6 +129,7 @@ impl Order {
             | Self::Reshape(..)
             | Self::Answer(..)
             | Self::Carry(_)
+            | Self::Next(_)
             | Self::Tick => None,
         }
     }
@@ -173,6 +181,12 @@ impl Order {
             Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
             Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
             Self::Tick => vec![TICK],
+            Self::Next(next) => {
+                let mut out = vec![NEXT];
+                // Writing to a vector does not fail.
+                let _written = next.encode(&mut out);
+                out
+            }
             Self::Carry(carried) => [&[CARRY], carried.as_slice()].concat(),
             Self::Endorse(change, endorsement) => {
                 let mut out = vec![ENDORSE];
@@ -233,6 +247,11 @@ impl Order {
             TICK => {
                 reader.finish()?;
                 Ok(Self::Tick)
+            }
+            NEXT => {
+                let next = NextKey::decode(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::Next(next))
             }
             ENDORSE => {
                 let change = Change::decode(&mut reader)?;
@@ -875,7 +894,7 @@ mod orders {
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
-    use crate::committee::Endorsement;
+    use crate::committee::{Endorsement, NextKey, Tenure};
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::view::Time;
 
@@ -1100,16 +1119,21 @@ mod orders {
         assert!(Order::names_change(&change.encode()));
         assert!(!Order::names_change(&Order::Tick.encode()));
         assert!(!Order::names_change(&[]));
-        let mut longer = change.encode();
-        longer.push(0);
+        let next = NextKey::sign(&key(1), DOMAIN, NodeId::new(1), (Tenure::Next, &key(5)));
+        let next = Order::Next(next);
+        assert_eq!(Order::decode(&next.encode()), Ok(next.clone()), "next key");
+        for order in [change, next] {
+            let mut longer = order.encode();
+            longer.push(0);
+            assert_eq!(
+                Order::decode(&longer),
+                Err(DecodeError::Trailing),
+                "trailing"
+            );
+        }
         assert_eq!(
-            Order::decode(&longer),
-            Err(DecodeError::Trailing),
-            "trailing"
-        );
-        assert_eq!(
-            Order::decode(&[14, 1]),
-            Err(DecodeError::Tag(14)),
+            Order::decode(&[15, 1]),
+            Err(DecodeError::Tag(15)),
             "unknown"
         );
         assert_eq!(

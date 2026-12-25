@@ -12,7 +12,7 @@ use crate::Docket;
 use crate::checkpoint::Height;
 use crate::dag::{
     Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
-    Payload, Quota, Round, Scores, Slot, Subdag,
+    Payload, Quota, Round, Scores, Slot, Subdag, Weight,
 };
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
@@ -55,6 +55,7 @@ struct Seat {
     /// The commands of those, in the order they run.
     ran: Vec<Vec<u8>>,
     certified: Vec<Certificate>,
+    settled: Vec<Certificate>,
     /// How many of the sub-DAGs it committed its node has applied.
     applied: usize,
 }
@@ -332,6 +333,7 @@ impl Seat {
             committed: Vec::new(),
             ran: Vec::new(),
             certified: Vec::new(),
+            settled: Vec::new(),
             applied: 0,
         }
     }
@@ -360,7 +362,10 @@ impl Seat {
             self.ran
                 .extend(ran.map(|docket| docket.as_bytes().to_vec()));
         }
-        self.certified.extend(step.certified().cloned());
+        self.certified
+            .extend(step.certified().of(Weight::OneHonest).cloned());
+        self.settled
+            .extend(step.certified().of(Weight::Quorum).cloned());
     }
 }
 
@@ -558,9 +563,10 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
         Some(super::Unfit::OtherEpoch(Epoch::new(1))),
         "another epoch"
     );
-    let stolen = Config::new(NodeId::new(1), key(3), vouchers(), Epoch::FIRST);
-    let mut forger = Core::new(stolen.restless());
-    let unsigned = forger.handle(Event::Start).made()[0].clone();
+    let mut first = Core::new(config(1));
+    let made = first.handle(Event::Start).made()[0].clone();
+    let domain = vouchers().domain();
+    let unsigned = Block::sign(&key(3), domain, *made.header(), made.cited().clone());
     let refused = member.handle(Event::Received(Box::new(unsigned)));
     assert!(
         matches!(refused.unfit(), Some(super::Unfit::Unsound(_))),
@@ -568,6 +574,24 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
         refused.unfit()
     );
     assert_eq!(member.round(), Round::new(1), "it made its own block");
+}
+
+#[test]
+fn a_member_without_the_key_its_committee_knows_it_by_makes_no_block() {
+    let other = Config::new(NodeId::new(1), key(3), vouchers(), Epoch::FIRST);
+    let none = Config::follower(NodeId::new(1), vouchers(), Epoch::FIRST);
+    for config in [other, none] {
+        assert_eq!(config.key(), None);
+        assert_eq!(config.present(Time::ZERO), None, "nor says it sits there");
+        assert_eq!(config.sign(|_| Vec::new()), None, "nor signs anything");
+        let mut mute = Core::new(config.restless());
+        assert!(mute.handle(Event::Start).made().is_empty());
+        let mut second = Core::new(self::config(2));
+        let made = second.handle(Event::Start).made()[0].clone();
+        let step = mute.handle(Event::Received(Box::new(made.clone())));
+        assert_eq!(step.unfit(), None, "it follows the others");
+        assert!(mute.block(made.header().id()).is_some());
+    }
 }
 
 #[test]
@@ -937,12 +961,21 @@ fn the_members_certify_the_ledger_that_two_of_them_say_they_applied() {
             .collect();
         assert_eq!(heights, [1, 2], "member {}", seat.core.node());
         for certificate in &seat.certified {
-            assert_eq!(
-                certificate.verify(committee.committee(), committee.domain()),
-                Ok(())
-            );
+            assert_eq!(certificate.verify(&committee, Weight::OneHonest), Ok(()));
         }
         assert_eq!(seat.certified[0].applied(), ledger(1));
+        assert!(seat.settled.is_empty(), "no quorum says either");
+    }
+    // Then a third member says what those two do.
+    network.act(0, Event::Applied(says(2)));
+    network.run(11);
+    for seat in &network.seats {
+        assert_eq!(seat.certified.len(), 2, "nothing new to f + 1");
+        let [settled] = seat.settled.as_slice() else {
+            panic!("a quorum says one ledger");
+        };
+        assert_eq!(settled.applied(), ledger(2));
+        assert_eq!(settled.verify(&committee, Weight::Quorum), Ok(()));
     }
 }
 
@@ -1744,186 +1777,6 @@ fn a_node_the_committee_does_not_hold_decides_what_the_members_do() {
     assert_eq!(decided, network.agreed()[..decided.len()]);
 }
 
-/// A member of a committee all of whose members lead every round, that
-/// waits `brief` nanoseconds for the last leaders once one's block came
-/// and holds an empty block back as long, and rests `linger` after its
-/// last command.
-fn brisk(node: u64, brief: u64, linger: u64) -> Config {
-    let brief = Duration::from_nanos(brief);
-    let cadence = Cadence::new(brief, brief, Duration::from_nanos(linger));
-    config(node).led_by_all().paced(cadence)
-}
-
-/// The first blocks of `nodes`, each as a member of its own makes it.
-fn firsts(nodes: &[u64]) -> Vec<Block> {
-    nodes
-        .iter()
-        .map(|node| Core::new(config(*node)).handle(Event::Start).made()[0].clone())
-        .collect()
-}
-
-#[test]
-fn a_member_waits_for_the_last_leaders_briefly_once_one_came() {
-    let mut member = Core::new(brisk(2, 3, 0));
-    let _first = member.handle(Event::Start);
-    let mut steps: Vec<Step> = firsts(&[1, 3])
-        .into_iter()
-        .map(|block| member.handle(Event::Received(Box::new(block))))
-        .collect();
-    // Member 4 leads round 1 too: its block has not come.
-    let waited = steps.pop().unwrap();
-    assert!(waited.made().is_empty(), "it waits");
-    let wait = waited.timer().unwrap();
-    assert_eq!(wait.round(), Round::new(1));
-    assert_eq!(wait.patience(), Patience::Brief(Duration::from_nanos(3)));
-    // A member that waits for every leader asks for the long wait.
-    let mut strict = Core::new(config(2).led_by_all());
-    let _start = strict.handle(Event::Start);
-    let long = firsts(&[1, 3])
-        .into_iter()
-        .map(|block| strict.handle(Event::Received(Box::new(block))))
-        .last()
-        .unwrap();
-    assert_eq!(long.timer().unwrap().patience(), Patience::Leaders);
-    // The brief wait runs out: it goes on, and counts no lapse of the
-    // leaders.
-    let after = member.handle(Event::Expired(Round::new(1)));
-    assert_eq!(after.made().len(), 1, "its block of round 2");
-    assert_eq!(member.lapses(), 0);
-    assert!(member.brief.is_empty(), "it waits briefly after no round");
-    // Without one leader's block, it waits for the leaders as long as
-    // its timer runs: member 1 alone leads round 1 here.
-    let mut one = Core::new(config(2).paced(Cadence::new(
-        Duration::from_nanos(3),
-        Duration::ZERO,
-        Duration::ZERO,
-    )));
-    let _begin = one.handle(Event::Start);
-    let unled = firsts(&[3, 4])
-        .into_iter()
-        .map(|block| one.handle(Event::Received(Box::new(block))))
-        .last()
-        .unwrap();
-    assert_eq!(unled.timer().unwrap().patience(), Patience::Leaders);
-}
-
-/// A member led by all that waits 3 ns at least for the last leaders,
-/// and holds no block back.
-fn quick(node: u64) -> Config {
-    let brief = Duration::from_nanos(3);
-    let cadence = Cadence::new(brief, Duration::ZERO, Duration::ZERO);
-    config(node).led_by_all().paced(cadence)
-}
-
-#[test]
-fn a_wait_for_the_last_leaders_stretches_as_they_come_late() {
-    // Each step on the network takes a nanosecond: leaders' blocks come
-    // tens of steps apart.
-    let mut network = Network::of(CALM, &[], quick);
-    network.run(20);
-    let briefs: Vec<Duration> = network.seats[0]
-        .waits
-        .iter()
-        .filter_map(|one| match one.patience() {
-            Patience::Brief(brief) => Some(brief),
-            Patience::Leaders => None,
-        })
-        .collect();
-    assert_eq!(briefs.first(), Some(&Duration::from_nanos(3)), "at first");
-    assert!(
-        briefs.iter().any(|brief| *brief > Duration::from_nanos(3)),
-        "{briefs:?}"
-    );
-}
-
-#[test]
-fn a_member_waits_briefly_for_no_leader_that_made_no_block_of_late() {
-    // Member 1 is silent, and leads every round with the others.
-    let mut network = Network::of(CALM, &[1], quick);
-    network.run(10);
-    let waits = &network.seats[0].waits;
-    let rounds: BTreeSet<u64> = waits.iter().map(|one| one.round().get()).collect();
-    assert!(
-        rounds.iter().all(|round| *round <= 2),
-        "it waits for it in the first rounds alone: {rounds:?}"
-    );
-    assert!(network.seats[0].core.round() > Round::new(5), "it goes on");
-}
-
-#[test]
-fn a_member_holds_an_empty_block_back_for_a_command_to_go_with() {
-    let held = |member: &mut Core| {
-        let _first = member.handle(Event::Start);
-        let steps: Vec<Step> = firsts(&[1, 3, 4])
-            .into_iter()
-            .map(|block| member.handle(Event::Received(Box::new(block))))
-            .collect();
-        steps
-            .into_iter()
-            .filter_map(|step| step.timer())
-            .next_back()
-    };
-    let mut member = Core::new(brisk(2, 3, 0));
-    let wait = held(&mut member).unwrap();
-    assert_eq!(wait.patience(), Patience::Brief(Duration::from_nanos(3)));
-    assert_eq!(member.round(), Round::new(1), "no block of round 2 yet");
-    let given = member.handle(Event::given(command(7, 3)));
-    assert_eq!(given.made().len(), 1, "a command makes it at once");
-    assert_eq!(given.made()[0].batch().commands(), [command(7, 3)]);
-    assert!(member.brief.is_empty(), "it forgets the hold");
-    // The hold runs out with no command: the block carries none.
-    let mut idle = Core::new(brisk(2, 3, 0));
-    let _wait = held(&mut idle).unwrap();
-    let after = idle.handle(Event::Expired(Round::new(1)));
-    assert_eq!(after.made().len(), 1);
-    assert_eq!(after.made()[0].batch().commands(), []);
-    // Nor is a block held back that says a ledger the last did not.
-    let mut saying = Core::new(brisk(2, 3, 0));
-    let _held = held(&mut saying).unwrap();
-    let applied = Applied::new(Height::ZERO, Digest::new([5; 32]));
-    let said = saying.handle(Event::Applied(Attested::new(applied, Applied::NONE)));
-    assert_eq!(said.made().len(), 1, "it says so at once");
-    // A member that holds nothing back makes it with the last block.
-    let mut eager = Core::new(config(2).led_by_all());
-    let _waits = held(&mut eager);
-    assert_eq!(eager.round(), Round::new(2));
-}
-
-/// A member of a committee all of whose members lead every round, that
-/// rests 5000 nanoseconds after its last command.
-fn lingering(node: u64) -> Config {
-    resting(node).led_by_all().paced(Cadence::new(
-        Duration::from_nanos(1),
-        Duration::from_nanos(1),
-        Duration::from_micros(5),
-    ))
-}
-
-#[test]
-fn a_member_that_lingers_carries_a_command_with_its_next_block_and_rests_later() {
-    // With `brief`, the round after the one a member is in when given a
-    // second command: its block of that round carries it.
-    let second = |member: fn(u64) -> Config| {
-        let mut network = Network::of(CALM, &[], member);
-        network.act(0, Event::given(command(1, 3)));
-        let _rests = network.rest_within(300);
-        let round = network.seats[0].core.round().get();
-        network.act(0, Event::given(command(2, 3)));
-        network.run(round + 1);
-        let block = made(&network, 1, round + 1);
-        let carried = block.batch().commands().to_vec();
-        network.rest();
-        (carried, network.clock)
-    };
-    // Resting at once, the first block after carries nothing.
-    let (rested, _) = second(resting);
-    assert_eq!(rested, []);
-    let (lingered, clock) = second(lingering);
-    assert_eq!(lingered, [command(2, 3)]);
-    // And it rests in the end.
-    assert!(clock > 5_000, "{clock}");
-}
-
 #[test]
 fn a_late_member_takes_in_the_blocks_it_is_sent_latest_first() {
     let mut network = Network::new(Weather { seed: 7, lost: 0 }, &[4]);
@@ -1974,7 +1827,18 @@ fn a_block_that_waits_is_let_go_once_its_round_is_kept_no_more() {
     assert!(!network.seats[0].core.waiting.contains(id), "let go");
 }
 
+/// A member of a committee all of whose members lead every round, that
+/// waits `brief` nanoseconds for the last leaders once one's block came
+/// and holds an empty block back as long, and rests `linger` after its
+/// last command.
+fn brisk(node: u64, brief: u64, linger: u64) -> Config {
+    let brief = Duration::from_nanos(brief);
+    let cadence = Cadence::new(brief, brief, Duration::from_nanos(linger));
+    config(node).led_by_all().paced(cadence)
+}
+
 mod foreseen;
+mod pace;
 mod parcels;
 mod resting;
 mod standing;

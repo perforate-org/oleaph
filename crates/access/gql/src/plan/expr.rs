@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
-use leaph_gql::ast::{AggregateFunc, BinaryOp, CmpOp, TrimSpec, TruthValue, UnaryOp, ValueType};
+use leaph_gql::ast::{
+    AggregateFunc, BinaryOp, CmpOp, StringPredicateKind, TrimSpec, TruthValue, UnaryOp, ValueType,
+};
 use oleaph_data::PropertyId;
 
 use super::Slot;
@@ -81,6 +83,11 @@ pub(crate) enum Function {
     AllDifferent,
     /// `SAME`.
     Same,
+    /// `IN`: whether the first is equal to one of the others.
+    In,
+    /// `LIKE`, `STARTS WITH` and so on: whether a text is like another, whose
+    /// escape character may follow.
+    IsLike(StringPredicateKind),
     /// `IS SOURCE OF`.
     IsSource,
     /// `IS DESTINATION OF`.

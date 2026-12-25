@@ -1,0 +1,125 @@
+//! What becomes of the shard s40, a ledger, whose committee is the node of
+//! the console alone: it splits, goes on under other keys and is handed over.
+
+use std::path::Path;
+
+use super::{Console, amend, awaited, conveying};
+
+/// Has s40, which the node `console` runs alone with its files in `dir`,
+/// follow the registry s90, whose committee sets a ceiling of one byte
+/// through the registration `file`, so that s40 splits: at `half`, the
+/// later of its two keys.
+pub(super) fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
+    assert_eq!(
+        console.ask("divide 40", 1),
+        "error: s40 follows no registry",
+        "not yet"
+    );
+    let vouchers = console.ask("vouchers", 4);
+    let peer = vouchers
+        .lines()
+        .skip_while(|line| !line.starts_with("peer 90 "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    amend(console, dir, 0, &peer);
+    amend(console, dir, 1, "follow 90");
+    let followed = awaited(console, "follow", ("terms", 2), |terms| {
+        terms.contains("follow s90")
+    });
+    assert!(followed.contains("follow s90"), "{followed}");
+    assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
+    // The node endorses splits on its own, too, every ten seconds: right
+    // after such a round, so that this one does not find it done.
+    console.after("endorse");
+    require_of_shards(console, file, (1, "1B"));
+    // The ceiling counts once the committee attested to the state that
+    // holds it, which it does a little after it applied it.
+    let mut divided = String::new();
+    let _done = console.rounds_until("reap", |console| {
+        divided = console.ask("divide 40", 1);
+        divided != "none to split"
+    });
+    assert_eq!(
+        divided,
+        format!("ok: endorsed splitting s40 at {half}"),
+        "at the key that halves it"
+    );
+    assert_eq!(
+        console.ask("divide 40", 1),
+        "none to split",
+        "endorsed already"
+    );
+    // The node, a member of the registry's committee, records the split
+    // on its own, and starts the new shard's replica once s40 follows.
+    let born = awaited(console, "follow", ("divide 91", 1), |shown| {
+        shown == "none to split"
+    });
+    assert_eq!(born, "none to split", "s91 runs here, with one key");
+    let recorded = console.ask("registry 90", 3);
+    assert!(recorded.contains("\ns91 epoch 0 "), "{recorded}");
+}
+
+/// Has the registry s90 let a committee go on for a second under the same
+/// keys, so that s40, which the node `console` runs alone with its files in
+/// `dir`, goes on under others by itself, again and again.
+pub(super) fn renew_ledger(console: &mut Console, dir: &Path, file: &str) {
+    let before = std::fs::read(dir.join("votes").join("40")).unwrap();
+    require_of_shards(console, file, (3, "64MiB 1s"));
+    let renewed = |terms: &str| !terms.contains("s40 epoch 0 ");
+    let recorded = awaited(console, "follow", ("registry 90", 3), renewed);
+    assert!(renewed(&recorded), "{recorded}");
+    let after = std::fs::read(dir.join("votes").join("40")).unwrap();
+    assert_ne!(before, after, "the key before is gone");
+}
+
+/// Has the registry s90 require `words` of its shards, a ceiling and, if
+/// they say one, a term, through the registration `file`, the `serial`th
+/// that says so.
+fn require_of_shards(console: &mut Console, file: &str, (serial, words): (u64, &str)) {
+    let requirements = format!("registry 90\nrequirements {serial} 0 0 0 any any 50 8 3 {words}\n");
+    std::fs::write(file, &requirements).unwrap();
+    let vouch = console.ask(&format!("vouch {file}"), 1);
+    std::fs::write(file, format!("{requirements}{vouch}\n")).unwrap();
+    let set = console.ask(&format!("register {file}"), 1);
+    assert!(set.starts_with("ok: the registry is at version "), "{set}");
+}
+
+/// Has s40 hand its keys from `a` to `m` over to s91, both of which the
+/// node `console` runs alone, and then a handover back pass uncarried.
+pub(super) fn hand_ledger_over(console: &mut Console, file: &str) {
+    // So that s91 does not split what it takes.
+    require_of_shards(console, file, (2, "64MiB"));
+    assert_eq!(
+        console.ask("carry ledger 40", 1),
+        "error: s40 is to hand over nothing",
+        "not yet"
+    );
+    let convey = |from, to, by: &str| format!("convey {from} {to} a..m {by}");
+    assert_eq!(
+        console.ask(&convey(91, 40, "within 300000"), 1),
+        "error: s91 cannot hand that over to s40",
+        "which it does not hold"
+    );
+    let consented = console.ask(&convey(40, 91, "within 300000"), 1);
+    let until = consented.strip_prefix("ok: consented as a member of s40 and s91 ");
+    let until = until.unwrap_or_else(|| panic!("{consented}"));
+    let again = console.ask(&convey(40, 91, until), 1);
+    assert_eq!(again, "none to consent to", "{consented}");
+    // The node, a member of the registry's committee, opens it on its own.
+    conveying(console, 2);
+    let carried = console.ask("carry ledger 40", 1);
+    assert!(
+        carried.starts_with("ok: handed over [a, m) from s40 at e1 to s91 at e1 "),
+        "{carried}"
+    );
+    conveying(console, 0);
+
+    let back = console.ask(&convey(91, 40, "within 30000"), 1);
+    assert!(
+        back.starts_with("ok: consented as a member of s91 and s40 until "),
+        "{back}"
+    );
+    conveying(console, 2);
+    // No one carries it.
+    conveying(console, 0);
+}

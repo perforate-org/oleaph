@@ -401,7 +401,11 @@ fn a_query_says_the_newest_mark_that_it_met() {
     let held = indexed().ready();
     let newer = held.catalog().mark();
     let text = "MATCH (a:Person) RETURN a.name";
-    let query = Query::new(&Parsed::of(text).unwrap(), held.catalog(), &BTreeMap::new());
+    let query = Query::new(
+        &Parsed::gql(text).unwrap(),
+        held.catalog(),
+        &BTreeMap::new(),
+    );
     let query = query.unwrap();
     let found = query.run(&held).now_or_never().unwrap().unwrap();
     assert_eq!(found.mark(), Some(newer));

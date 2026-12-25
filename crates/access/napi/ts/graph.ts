@@ -183,4 +183,9 @@ export class Snapshot extends GraphReads {
   gql(query: string, parameters: Properties = {}): Promise<QueryResult> {
     return this.ask(asks.gql(query, parameters));
   }
+
+  /** The same in SQL, as {@link Namespace.sql} has it. */
+  sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
+    return this.ask(asks.sql(query, parameters));
+  }
 }

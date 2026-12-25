@@ -7,8 +7,14 @@
 //! with BLAKE3's key derivation, so an operator keeps one file. Each
 //! [`KeyPurpose`] has its own derivation context for each algorithm, and
 //! contexts never change: changing one changes the key.
+//!
+//! A key that is to be gone one day cannot be derived so, for the secret it
+//! derives from stays: a committee's vote keys are each a [`VoteSecret`] of
+//! their own.
 
 use std::fmt;
+
+use zeroize::Zeroizing;
 
 use crate::{Algorithm, SigningKey, VerifyingKey};
 
@@ -33,10 +39,12 @@ pub enum KeyPurpose {
     /// hold when it is made, and the charter or registry that lists the
     /// key is signed with composites.
     Transport,
-    /// Signs the node's proposals, votes and timeouts in Byzantine fault
-    /// tolerant shards (`oleaph_bft`). Its public half is what the
-    /// committee checks them with.
-    Consensus,
+    /// Signs which keys the node is to vote with in Byzantine fault
+    /// tolerant shards, for the global registry (`oleaph_meta::global`).
+    /// Its public half is the key the node's operator enrols it under. It
+    /// votes nowhere itself: each key a node votes with is a
+    /// [`VoteSecret`], which this node secret gives no hint of.
+    Enrolment,
     /// Signs the requests the node makes of Byzantine fault tolerant
     /// shards on its own behalf, as a caller: its principal is the one
     /// their write permissions name.
@@ -54,7 +62,7 @@ impl KeyPurpose {
     pub const fn algorithm(self) -> Algorithm {
         match self {
             Self::Transport => Algorithm::MlDsa65,
-            Self::WalSigning | Self::Consensus | Self::Caller => Algorithm::MlDsa65Ed25519,
+            Self::WalSigning | Self::Enrolment | Self::Caller => Algorithm::MlDsa65Ed25519,
         }
     }
 
@@ -65,7 +73,7 @@ impl KeyPurpose {
         let purpose = match self {
             Self::WalSigning => "oleaph 2026-11 replica WAL signing key",
             Self::Transport => "oleaph 2026-11 replica transport key",
-            Self::Consensus => "oleaph 2026-11 replica consensus key",
+            Self::Enrolment => "oleaph 2026-12 node enrolment key",
             Self::Caller => "oleaph 2026-11 node caller key",
         };
         match algorithm {
@@ -128,9 +136,55 @@ impl fmt::Debug for NodeSecret {
     }
 }
 
+/// The secret of a key a node votes with in one epoch of a shard, drawn at
+/// random and derived from nothing, so that the key is gone once its bytes
+/// are.
+///
+/// They are held in one place and zeroed when it is dropped. `Debug` shows
+/// nothing of them.
+pub struct VoteSecret(Box<Zeroizing<[u8; Self::LEN]>>);
+
+impl VoteSecret {
+    /// How many bytes it is.
+    pub const LEN: usize = 32;
+
+    /// The algorithm of the keys nodes vote with.
+    const ALGORITHM: Algorithm = Algorithm::MlDsa65Ed25519;
+
+    /// A secret `fill` fills, which must do so from a cryptographically
+    /// secure source.
+    ///
+    /// # Errors
+    ///
+    /// As `fill`.
+    pub fn draw<E>(fill: impl FnOnce(&mut [u8; Self::LEN]) -> Result<(), E>) -> Result<Self, E> {
+        let mut bytes = Box::new(Zeroizing::new([0; Self::LEN]));
+        fill(&mut bytes)?;
+        Ok(Self(bytes))
+    }
+
+    /// The secret bytes, to store them.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; Self::LEN] {
+        &self.0
+    }
+
+    /// The key.
+    #[must_use]
+    pub fn signing_key(&self) -> SigningKey {
+        SigningKey::from_seed(Self::ALGORITHM, **self.0)
+    }
+}
+
+impl fmt::Debug for VoteSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VoteSecret(..)")
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{KeyPurpose, NodeSecret};
+    use super::{KeyPurpose, NodeSecret, VoteSecret};
     use crate::{Algorithm, SigningKey};
 
     #[test]
@@ -138,17 +192,17 @@ mod tests {
         let secret = NodeSecret::from_seed([7; 32]);
         let wal = secret.public_key(KeyPurpose::WalSigning);
         let transport = secret.public_key(KeyPurpose::Transport);
-        let consensus = secret.public_key(KeyPurpose::Consensus);
+        let enrolment = secret.public_key(KeyPurpose::Enrolment);
         let caller = secret.public_key(KeyPurpose::Caller);
         assert!(
-            [wal.clone(), transport.clone(), consensus.clone()]
+            [wal.clone(), transport.clone(), enrolment.clone()]
                 .iter()
                 .all(|other| *other != caller),
             "caller is none of the others"
         );
         assert_ne!(wal, transport, "one key per purpose");
-        assert_ne!(consensus, transport, "consensus is not transport");
-        assert_ne!(consensus, wal, "consensus is not WAL");
+        assert_ne!(enrolment, transport, "enrolment is not transport");
+        assert_ne!(enrolment, wal, "enrolment is not WAL");
         assert_ne!(
             transport,
             SigningKey::from_seed(Algorithm::MlDsa65, [7; 32]).verifying_key(),
@@ -168,12 +222,29 @@ mod tests {
     }
 
     #[test]
+    fn a_vote_secret_is_what_was_drawn_and_stays_hidden() {
+        let drawn = |byte| {
+            VoteSecret::draw(|bytes| {
+                *bytes = [byte; 32];
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+        };
+        let secret = drawn(7);
+        assert_eq!(secret.as_bytes(), &[7; 32]);
+        assert_eq!(secret.signing_key(), drawn(7).signing_key());
+        assert_ne!(secret.signing_key(), drawn(8).signing_key());
+        assert!(VoteSecret::draw(|_| Err(())).is_err(), "no randomness");
+        assert_eq!(format!("{secret:?}"), "VoteSecret(..)");
+    }
+
+    #[test]
     fn keys_use_their_purposes_algorithm() {
         let secret = NodeSecret::from_seed([7; 32]);
         for purpose in [
             KeyPurpose::WalSigning,
             KeyPurpose::Transport,
-            KeyPurpose::Consensus,
+            KeyPurpose::Enrolment,
             KeyPurpose::Caller,
         ] {
             assert_eq!(
@@ -198,9 +269,9 @@ mod tests {
         );
         assert_eq!(ed25519(KeyPurpose::WalSigning), WAL_KEY_OF_ZERO_SEED, "WAL");
         assert_eq!(
-            ed25519(KeyPurpose::Consensus),
-            CONSENSUS_KEY_OF_ZERO_SEED,
-            "consensus"
+            ed25519(KeyPurpose::Enrolment),
+            ENROLMENT_KEY_OF_ZERO_SEED,
+            "enrolment"
         );
     }
 
@@ -218,9 +289,9 @@ mod tests {
                 "oleaph 2026-11 replica transport key ecdsa-p256",
             ),
             (
-                KeyPurpose::Consensus,
+                KeyPurpose::Enrolment,
                 Algorithm::EcdsaSecp256k1,
-                "oleaph 2026-11 replica consensus key ecdsa-secp256k1",
+                "oleaph 2026-12 node enrolment key ecdsa-secp256k1",
             ),
             (
                 KeyPurpose::Caller,
@@ -228,9 +299,9 @@ mod tests {
                 "oleaph 2026-11 node caller key ml-dsa-65",
             ),
             (
-                KeyPurpose::Consensus,
+                KeyPurpose::Enrolment,
                 Algorithm::MlDsa65Ed25519,
-                "oleaph 2026-11 replica consensus key ml-dsa-65-ed25519",
+                "oleaph 2026-12 node enrolment key ml-dsa-65-ed25519",
             ),
         ];
         for (purpose, algorithm, context) in fixed {
@@ -246,6 +317,6 @@ mod tests {
         "ed25519:1773822247ce58520144ecc85a4190bde926a8bd25c7e17048912c4fa8d83fca";
     const WAL_KEY_OF_ZERO_SEED: &str =
         "ed25519:670dd6f300a52516da98edd757e4f313381f35dc8ef36e4885673358a1a19f69";
-    const CONSENSUS_KEY_OF_ZERO_SEED: &str =
-        "ed25519:dd4d6c3b29e46b13c462729d70ae3741246c0877c71ffec9fb93803f850dd2bd";
+    const ENROLMENT_KEY_OF_ZERO_SEED: &str =
+        "ed25519:94f036274b6ea27b7b060bf910bd01a4f85554297f058d8e7c9903931b22a01d";
 }

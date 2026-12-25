@@ -107,6 +107,14 @@ await db.gql("INSERT (:Person {name: $name})", name="Carol")
 await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", name="Carol")
 ```
 
+The same graph answers SQL, in which each label is a table. The parameters are
+`$1`, `$2` and so on:
+
+```python
+await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", "Dan", 41)
+older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
+```
+
 - `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers
   `u8` to `u128` and `i8` to `i128`, `json` for values, and `tuple`, `node_id`
   and `raw` for keys.

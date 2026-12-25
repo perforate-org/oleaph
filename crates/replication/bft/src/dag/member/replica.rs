@@ -7,6 +7,7 @@
 //! applied.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -28,13 +29,15 @@ use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Waiter};
 use self::listeners::Listeners;
 pub use self::listeners::Parting;
-use super::Track;
-use super::{Applying, Done, Holding, Member, Told};
+use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
-    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Vouchers,
+    Change, ChangeCertificate, Consented, Division, Domain, Endorsement, Reshaping, Tenure,
+    Vouchers,
 };
-use crate::dag::{Certificate, Given, Message, Picture, Presence, Round, Standing, Trailed, Wait};
+use crate::dag::{
+    Certificate, Given, Message, Picture, Presence, Round, Standing, Trailed, Wait, Weight, Words,
+};
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
@@ -114,7 +117,7 @@ fn refused(rejection: Rejection) -> Error {
 }
 
 /// The failure an order that does not encode is.
-fn unwritten(error: std::io::Error) -> Error {
+fn unwritten(error: io::Error) -> Error {
     Error::Failed(error.into())
 }
 
@@ -133,9 +136,9 @@ struct Inner {
     /// Where it learned the members of the committees it followed
     /// are.
     peers: BTreeMap<NodeId, Peer>,
-    /// The highest ledger it knows a committee certified, the last
+    /// The highest ledgers it knows a committee certified, the last
     /// it learned of.
-    attested: Option<Certificate>,
+    attested: Words,
     /// The round whose leaders it waits for, or after which it waits
     /// briefly, with a timer of the host.
     timed: Option<Wait>,
@@ -151,7 +154,7 @@ struct Inner {
 type Seen = (
     Epoch,
     crate::vertex::Applied,
-    Option<crate::vertex::Applied>,
+    [Option<crate::vertex::Applied>; 2],
 );
 
 impl Inner {
@@ -185,7 +188,7 @@ impl Inner {
         (
             self.member.epoch(),
             self.member.applied(),
-            self.attested.as_ref().map(Certificate::applied),
+            self.attested.applied(),
         )
     }
 
@@ -247,7 +250,7 @@ impl<H: Host> Replica<H> {
         let inner = Inner {
             member,
             peers,
-            attested: None,
+            attested: Words::default(),
             timed: None,
             health: Health::Running,
             moving: Vec::new(),
@@ -382,12 +385,22 @@ impl<H: Host> Replica<H> {
         self.inner.lock().member.leading()
     }
 
+    /// How the epoch the replica follows goes, by its node's clock.
+    #[must_use]
+    pub fn course(&self) -> Course {
+        let now = self.host.now();
+        self.inner.lock().member.course(now)
+    }
+
     /// How each epoch after `epoch` began, as far as the replica knows:
     /// for a client that believes the committee of `epoch` to learn who
-    /// decides now.
-    #[must_use]
-    pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
-        self.inner.lock().member.successions(epoch)
+    /// decides now. It tells `most` of them at the most.
+    ///
+    /// # Errors
+    ///
+    /// As [`Member::successions`].
+    pub fn successions(&self, epoch: Epoch, most: usize) -> io::Result<Vec<Succession>> {
+        self.inner.lock().member.successions(epoch, most)
     }
 
     /// The replica's word, by its node's clock, that it sits in the epoch
@@ -467,6 +480,36 @@ impl<H: Host> Replica<H> {
         self.endorsed(&Order::Endorse(change, endorsement)).await
     }
 
+    /// Posts the key this replica votes with in `tenure` through the
+    /// shard's blocks, unless a height holds it, and waits until one does.
+    /// Every other member that sees it posts its own: the change that ends
+    /// the epoch ([`Replica::renewed`]), or the split
+    /// ([`Replica::division`]), is to name them.
+    ///
+    /// # Errors
+    ///
+    /// When the key cannot be drawn or kept, the committee does not hold
+    /// this replica, or as [`Replica::offer`].
+    pub async fn renew(&self, tenure: Tenure) -> Result<()> {
+        let renewal = {
+            let mut inner = self.inner.lock();
+            if self.holding.consent(|consent| consent.renewed_for(tenure)) {
+                return Ok(());
+            }
+            inner.member.renewal(tenure)
+        };
+        let order = renewal.map_err(|error| Error::Failed(error.into()))?;
+        self.endorsed(&order.map_err(refused)?).await
+    }
+
+    /// `change` with the members of the committee of now under the keys
+    /// they posted: what a replica is to endorse
+    /// ([`Consent::renewed`](crate::dag::Consent::renewed)).
+    #[must_use]
+    pub fn renewed(&self, change: &Change) -> Option<Change> {
+        self.holding.consent(|consent| consent.renewed(change))
+    }
+
     /// Whether the heights this replica applied in its epoch hold its
     /// own endorsement of `reshaping`, through [`Replica::reshape`], as
     /// its latest of a split, or of a handover, whichever it is.
@@ -485,17 +528,25 @@ impl<H: Host> Replica<H> {
         self.holding.consent(|consent| consent.reshaped(&shard))
     }
 
+    /// Whether the shard, as this replica applied it, is to split: an
+    /// import's sender asked so, or its state is above `ceiling`.
+    #[must_use]
+    pub fn outgrows(&self, ceiling: Ceiling) -> bool {
+        let point = self.holding.split_point(ceiling);
+        matches!(point, Ok(Some(_)))
+    }
+
     /// The split of the shard to endorse, as this replica applied it,
     /// if an import's sender asked one or its state is above `ceiling`:
     /// the one the most members endorse already, if any does, so that
     /// the members' endorsements gather into one, or else at the key
-    /// the sender asked, or else at the key that halves the state.
+    /// the sender asked, or else at the key that halves the state. `None`
+    /// also until enough members posted the keys they vote with in the new
+    /// shard ([`Replica::renew`]).
     #[must_use]
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
         let (at, shard) = self.holding.split_point(ceiling).ok()??;
-        let ours = || Division::new(shard.id(), shard.epoch(), at);
-        let endorsed = self.holding.consent(|consent| consent.division(&shard));
-        Some(endorsed.unwrap_or_else(ours))
+        self.holding.consent(|consent| consent.division(&shard, at))
     }
 
     /// The members that seem to have stopped, whose turns come last.
@@ -543,7 +594,7 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn sent(&self, among: BTreeSet<OutcallId>) -> Option<(BTreeSet<OutcallId>, Vec<u8>)> {
         let claim = Claim::Sent(among);
-        let certified = self.certify(&claim)?;
+        let certified = self.certify(&claim, Weight::Quorum)?;
         let Claim::Sent(mut ids) = claim else {
             return None;
         };
@@ -749,37 +800,58 @@ impl<H: Host> Replica<H> {
         }
     }
 
-    /// The highest ledger the replica knows more than `f` members of
-    /// a committee say they applied, with their word: of the committee
-    /// of its epoch, or of the one before until that one certifies.
+    /// The highest ledger the replica knows as many members of a
+    /// committee as `weight` asks for say they applied, with their word: of
+    /// the committee of its epoch, or of the one before until that one
+    /// certifies.
     #[must_use]
-    pub fn attested(&self) -> Option<Certificate> {
-        self.inner.lock().attested.clone()
+    pub fn attested(&self, weight: Weight) -> Option<Certificate> {
+        self.inner.lock().attested.of(weight).cloned()
     }
 
     /// A proof of `claim` and the committee's certificate of the state
-    /// it shows, if more than `f` members say they applied the ledger
-    /// the replica is at.
+    /// it shows, if as many members as `weight` asks for say they applied
+    /// one of the last few ledgers of the replica. Another shard takes only
+    /// a quorum's.
     #[must_use]
-    pub fn certify(&self, claim: &Claim) -> Option<Certified> {
-        self.certify_each(std::slice::from_ref(claim))?.pop()
+    pub fn certify(&self, claim: &Claim, weight: Weight) -> Option<Certified> {
+        self.certify_each(std::slice::from_ref(claim), weight)?
+            .pop()
+    }
+
+    /// The proof that [`Replica::certify`] gives, once it `shows` what is
+    /// asked of it: `None` when the replica stops before.
+    pub async fn certify_once(
+        &self,
+        claim: &Claim,
+        weight: Weight,
+        shows: impl Fn(&Certified) -> bool + Send,
+    ) -> Option<Certified> {
+        loop {
+            // The wait begins before the look, so that it misses no move.
+            let moved = self.moves();
+            if let Some(certified) = self.certify(claim, weight).filter(&shows) {
+                return Some(certified);
+            }
+            moved.await.ok()?;
+        }
     }
 
     /// Proofs of the keys in each of `spans`, all of one state the
     /// committee certified, for a shard that follows this one as its
-    /// registry: if more than `f` members say they applied the ledger
-    /// the replica is at, and there are at most 16 spans.
+    /// registry: if a quorum says it applied one of the last few ledgers
+    /// of the replica, and there are at most 16 spans.
     #[must_use]
     pub fn listed(&self, spans: &[Span]) -> Option<Listed> {
         let claims: Vec<_> = spans.iter().cloned().map(Claim::Keys).collect();
-        Listed::new(self.certify_each(&claims)?)
+        Listed::new(self.certify_each(&claims, Weight::Quorum)?)
     }
 
-    /// A proof of each of `claims`, all of the ledger the replica is
-    /// at, with the committee's certificate of it, if more than `f`
-    /// members say they applied it.
-    fn certify_each(&self, claims: &[Claim]) -> Option<Vec<Certified>> {
-        let certificate = self.attested()?;
+    /// A proof of each of `claims`, all of one ledger, with the
+    /// committee's certificate of it, if as many members as `weight` asks
+    /// for say they applied it.
+    fn certify_each(&self, claims: &[Claim], weight: Weight) -> Option<Vec<Certified>> {
+        let certificate = self.attested(weight)?;
         // The ledger may have moved on since the certificate: it proves
         // against the state of the certificate's height, which it keeps
         // for a few heights.
@@ -1140,9 +1212,7 @@ impl<H: Host> Replica<H> {
                 wait.lasts(first, first.saturating_mul(LONGEST_WAIT)),
             );
         }
-        if let Some(certificate) = done.certified() {
-            inner.attested = Some(certificate.clone());
-        }
+        inner.attested.learn(done.certified());
         if done.succeeded().is_some() {
             // The rounds of the next epoch count from the first again.
             inner.timed = done.timer();

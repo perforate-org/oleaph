@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use oleaph_bft::dag::Weight;
 use oleaph_bft::{
     Certified, Claim, Conveyance, Division, Reshaping, Settled, Signatures, Succession,
 };
@@ -36,7 +37,7 @@ use crate::client;
 /// changes.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum Unrecorded {
+pub(super) enum Unrecorded {
     /// The node keeps no replica of the registry.
     #[error("no replica of {0} here")]
     NoReplica(ShardId),
@@ -59,6 +60,10 @@ pub enum Unrecorded {
     Failed(#[from] oleaph_consensus::Error),
 }
 
+/// How many changes of one shard a round records at the most: the next goes
+/// on.
+const AT_ONCE: usize = 64;
+
 /// Has this node's replica of `registry` record the committee changes of
 /// every shard the registry records past the epoch it records them in,
 /// and returns each shard and the change's epoch it recorded.
@@ -71,7 +76,7 @@ pub enum Unrecorded {
 /// # Errors
 ///
 /// [`Unrecorded`]; what it recorded before stays recorded.
-pub async fn record(
+pub(super) async fn record(
     store: &Store,
     committees: &Committees,
     quic: &Quic,
@@ -91,7 +96,7 @@ pub async fn record(
     for (shard, standing) in shards {
         let own = committees
             .get(&shard)
-            .map(|kept| kept.successions(standing.epoch()))
+            .and_then(|kept| kept.successions(standing.epoch(), AT_ONCE).ok())
             .filter(|own| Succession::chain(standing.vouchers(), standing.epoch(), own).is_ok());
         let successions = match own {
             Some(own) => own,
@@ -126,7 +131,7 @@ pub async fn record(
 /// # Errors
 ///
 /// [`Unrecorded`]; what it recorded before stays recorded.
-pub async fn reshape(
+pub(super) async fn reshape(
     store: &Store,
     committees: &Committees,
     quic: &Quic,
@@ -234,7 +239,7 @@ async fn settling(
     };
     let id = conveyance.id();
     let proof = match own {
-        Some(own) => own.certify(&Claim::Txn(id)),
+        Some(own) => own.certify(&Claim::Txn(id), Weight::Quorum),
         None => client.stands(shard, standing, id).await,
     };
     let Some(proof) = proof else {
@@ -247,7 +252,7 @@ async fn settling(
 }
 
 /// Has `registry` make `mutation`, of `shard`.
-async fn enter(
+pub(super) async fn enter(
     registry: &BftReplica,
     shard: ShardId,
     mutation: &Mutation,
