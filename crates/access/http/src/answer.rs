@@ -7,7 +7,7 @@ use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_query::{Broken, Unanswered};
-use oleaph_storage::{Abort, Barred, Header, Interpreted};
+use oleaph_storage::{Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE};
 use oleaph_web::Unasked;
 
 use crate::signed::Forged;
@@ -30,7 +30,7 @@ enum Body {
     /// Why there is no reply, for a person to read.
     Why(String),
     /// What an app's HTTP handler responded: its headers, and its body.
-    Visited(Vec<Header>, Vec<u8>),
+    Visited(Vec<Header>, Bytes),
     /// An object, or what describes it: the headers the server chose, and
     /// the bytes.
     Object(Vec<Header>, Vec<u8>),
@@ -83,7 +83,7 @@ impl Answer {
                     },
                     |status| Self {
                         status,
-                        body: Body::Visited(headers, body),
+                        body: Body::Visited(headers, body.into()),
                     },
                 )
             }
@@ -93,6 +93,33 @@ impl Answer {
             }
             Ok(other) => Self::reply(StatusCode::INTERNAL_SERVER_ERROR, other.into_bytes()),
             Err(error) => Self::why(status(&error), error.to_string()),
+        }
+    }
+
+    /// What an app's handler responded of `status`, with `headers` and
+    /// `body`.
+    pub(crate) fn responded(
+        status: StatusCode,
+        headers: Vec<Header>,
+        body: impl Into<Bytes>,
+    ) -> Self {
+        Self {
+            status,
+            body: Body::Visited(headers, body.into()),
+        }
+    }
+
+    /// The status, headers and body an app's handler responded.
+    ///
+    /// # Errors
+    ///
+    /// The answer, when it is no handler's.
+    pub(crate) fn into_visited(self) -> Result<(StatusCode, Vec<Header>, Bytes), Self> {
+        match self.body {
+            Body::Visited(headers, body) => Ok((self.status, headers, body)),
+            body @ (Body::Reply(_) | Body::Found(_) | Body::Why(_) | Body::Object(..)) => {
+                Err(Self { body, ..self })
+            }
         }
     }
 
@@ -260,16 +287,17 @@ impl Answer {
 }
 
 /// The response of `status` with `headers` and `body` that an app's
-/// handler gave, but for the headers of its connection and those HTTP
-/// does not allow.
-fn responded(status: StatusCode, headers: Vec<Header>, body: Vec<u8>) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::from(body)));
+/// handler gave, but for the headers of its connection, those that speak to
+/// the node, and those HTTP does not allow.
+fn responded(status: StatusCode, headers: Vec<Header>, body: Bytes) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(body));
     *response.status_mut() = status;
     for (name, value) in headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_bytes(&value),
         ) && !HOP_BY_HOP.contains(&name.as_str())
+            && ![CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY].contains(&name.as_str())
         {
             let _appended = response.headers_mut().append(name, value);
         }
@@ -291,6 +319,20 @@ fn headed(status: StatusCode, headers: Vec<Header>, body: Vec<u8>) -> Response<F
         }
     }
     response
+}
+
+/// `tag` without what says that it is weak: what a request has is compared
+/// so.
+fn strong(tag: &str) -> &str {
+    let tag = tag.trim();
+    tag.strip_prefix("W/").unwrap_or(tag)
+}
+
+/// Whether `unless`, a request's `If-None-Match`, names the `ETag` `tag`.
+pub(crate) fn names(unless: &str, tag: &str) -> bool {
+    let tag = strong(tag);
+    let mut named = unless.split(',').map(strong);
+    named.any(|named| named == "*" || named == tag)
 }
 
 /// The status of a call the database could not run, for `error`.

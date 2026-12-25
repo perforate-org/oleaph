@@ -10,9 +10,14 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# A catalog in memory, for the tests of what reads one.
+memory = []
+
 [dependencies]
 base64.workspace = true
 blake3.workspace = true
+futures-util.workspace = true
 hmac.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -21,7 +26,9 @@ hyper-util = { workspace = true, features = ["client-legacy", "http1"] }
 md5.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
+oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
+oleaph-doors.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 rustls.workspace = true
@@ -31,6 +38,7 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 webpki-roots.workspace = true
 
 [dev-dependencies]
+oleaph-meta.workspace = true
 oleaph-raft.workspace = true
 oleaph-sim.workspace = true
 openraft-rt-sim.workspace = true

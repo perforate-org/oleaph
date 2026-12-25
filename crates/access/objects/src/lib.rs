@@ -23,32 +23,35 @@
 //! ```
 
 mod catalog;
-mod depot;
+mod chunks;
 mod entry;
-mod keys;
-mod marking;
-mod multipart;
 mod name;
 pub mod s3;
+mod store;
 mod upload;
+mod view;
 mod voucher;
-mod vouching;
 
-pub use catalog::{
-    Catalog, Failed, Filling, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store,
-    When,
+pub use catalog::{Catalog, Filling, Listed, Listing, MOST_LISTED, Refused, Resume};
+pub use chunks::depot::{Depot, Leaving};
+pub use chunks::following::Following;
+pub use chunks::marking::{GRACE, Marking, Marks};
+pub use chunks::mending::{Mended, Mending, Unmended};
+pub use entry::{
+    Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, NotATag, Upload,
 };
-pub use depot::Depot;
-pub use entry::{Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, Upload};
-pub use keys::Keys;
-pub use marking::{GRACE, Marking, Marks};
-pub use multipart::Uploads;
-pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey};
+pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey, PlaceName};
+pub use store::keys::Keys;
+#[cfg(any(test, feature = "memory"))]
+pub use store::memory::Memory;
+pub use store::{Failed, Found, Put, Store, When};
 pub use upload::{LEAST_PART, MOST_PARTS, NotAnUpload, Parts, UploadId};
+pub use view::copying::{Copied, Copying};
+pub use view::multipart::Uploads;
+pub use view::vouching::{Vouched, Vouchers};
 pub use voucher::{
     Access, Holder, LEAST_SECRET, NotASecret, PrefixTooLong, Secret, Voucher, VoucherId,
 };
-pub use vouching::{Vouched, Vouchers};
 
 #[cfg(test)]
 mod tests;

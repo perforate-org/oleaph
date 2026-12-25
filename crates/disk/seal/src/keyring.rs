@@ -17,15 +17,15 @@ use crate::recovery::{Closing, Copy};
 use crate::{COPIES, RECOVERY, SECRET, Unopened, Unsealable, hex};
 
 /// What every sealed file starts with: `OLSE`, version 1.
-const HEAD: [u8; 6] = *b"OLSE\x01\x00";
+pub(crate) const HEAD: [u8; 6] = *b"OLSE\x01\x00";
 
 /// What each derivation is for. Never changed: doing so changes the keys.
 const FILE: &[u8] = b"oleaph 2026-12 sealed file";
 const NAME: &[u8] = b"oleaph 2026-12 sealed name";
 const ID: &[u8] = b"oleaph 2026-12 sealed id";
 
-const SALT: usize = 32;
-const COMMITMENT: usize = 32;
+pub(crate) const SALT: usize = 32;
+pub(crate) const COMMITMENT: usize = 32;
 
 /// A hash, sealed.
 pub type Hidden = [u8; 40];
@@ -315,7 +315,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{COPIES, HEAD, Keyring, Malformed, new_key};
-    use crate::{RecoveryKey, Unopened};
+    use crate::{OVERHEAD, RecoveryKey, Unopened};
 
     #[test]
     fn copies_are_left_once() {
@@ -342,6 +342,14 @@ mod tests {
     fn ring(secrets: &[&str]) -> Keyring {
         let lines: Vec<String> = secrets.iter().map(|digits| digits.repeat(32)).collect();
         lines.join("\n").parse().unwrap()
+    }
+
+    #[test]
+    fn a_sealed_file_is_as_much_longer_as_said() {
+        for len in [0, 1, 1000] {
+            let sealed = ring(&["01"]).seal("here", &vec![0; len]).unwrap();
+            assert_eq!(sealed.len(), len + OVERHEAD);
+        }
     }
 
     #[test]

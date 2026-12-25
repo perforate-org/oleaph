@@ -16,6 +16,8 @@ mod apps;
 mod archive;
 #[path = "console/daemon.rs"]
 mod daemon;
+#[path = "console/kept.rs"]
+mod kept;
 #[path = "console/ledger.rs"]
 mod ledger;
 #[path = "console/objects.rs"]
@@ -954,6 +956,10 @@ fn a_node_serves_its_metrics() {
         .find_map(|line| line.strip_prefix("oleaph_commit_seconds_count{shard=\"1\"} "))
         .and_then(|count| count.parse::<u64>().ok());
     assert!(commits.is_some_and(|count| count > 0), "commits: {page}");
+    assert!(
+        page.contains("oleaph_chunks_lacking 0\n"),
+        "of its large objects: {page}"
+    );
     assert!(
         !page.contains("oleaph_archive"),
         "it has no archive: {page}"

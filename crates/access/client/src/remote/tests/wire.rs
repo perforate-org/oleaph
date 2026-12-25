@@ -348,8 +348,17 @@ fn call() -> impl Strategy<Value = Call> {
             id: FastId::new(gate, seq),
             batch: WriteBatch::new().delete(key),
         }),
+        keeping(),
+    ]
+}
+
+/// Asks of what a node keeps in chunks.
+fn keeping() -> impl Strategy<Value = Call> {
+    let name = any::<[u8; 32]>().prop_map(ChunkName::from_bytes);
+    prop_oneof![
         chunk().prop_map(Call::Hold),
-        any::<[u8; 32]>().prop_map(|hash| Call::Chunk(ChunkName::from_bytes(hash))),
+        name.clone().prop_map(Call::Chunk),
+        name.prop_map(Call::Affirm),
     ]
 }
 
@@ -444,11 +453,14 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
-        prop_oneof![
-            Just(oleaph_storage::Face::Procedures),
-            Just(oleaph_storage::Face::Handler)
-        ]
-        .prop_map(Reply::Face),
+        (
+            any::<[u8; 20]>().prop_map(oleaph_storage::Digest::new),
+            prop_oneof![
+                Just(oleaph_storage::Face::Procedures),
+                Just(oleaph_storage::Face::Handler)
+            ]
+        )
+            .prop_map(|(digest, face)| Reply::Face(digest, face)),
         proptest::option::of(prop_oneof![
             Just(oleaph_storage::Readiness::Ready),
             Just(oleaph_storage::Readiness::Preparing),

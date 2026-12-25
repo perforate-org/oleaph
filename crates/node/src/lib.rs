@@ -117,6 +117,14 @@ pub enum NodeError {
     /// that holds something already.
     #[error("--archive names an archive in use: a restored cluster needs a new one")]
     Archived,
+    /// The buckets of a namespace, or their copies, could not be read or
+    /// written.
+    #[error(transparent)]
+    Kept(#[from] oleaph_keeper::Trouble),
+    /// Some buckets are not copied to all places they are to be copied to:
+    /// how each of them fared.
+    #[error("not all is copied\n{0}")]
+    Uncopied(String),
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),
@@ -381,6 +389,8 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
     reason = "the node's one loop: an arm per chore, which reads best in one place"
 )]
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
+    // A node that serves no clients itself opens many files all the same.
+    let _files = oleaph_doors::widen();
     let (secret, _) = secret::load_or_create(settings.dir())?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
@@ -496,7 +506,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             connection = scrapes.accept() => {
                 // A scraper that failed asks again on its next scrape.
                 if let Ok(stream) = connection {
-                    drop(metrics::answer(&store, archiving.as_ref(), stream).await);
+                    drop(metrics::answer(&store, (&chunks, archiving.as_ref()), stream).await);
                 }
                 continue;
             }
@@ -649,9 +659,9 @@ struct Serving {
     redis: Option<client::Inside>,
     http: Option<client::Web>,
     s3: Option<client::Buckets>,
-    /// Sweeps the chunks it keeps that no catalog names.
-    #[expect(dead_code, reason = "held for its drop, which stops the sweeps")]
-    tidying: client::Tidying,
+    /// Keeps its chunks whole, and where their shards are.
+    #[expect(dead_code, reason = "held for its drop, which stops the mending")]
+    tidying: client::chunks::Tidying,
     /// Keeps what its shards' apps publish spreading to the other nodes.
     #[expect(dead_code, reason = "held for its drop, which stops the aiming")]
     aiming: client::Aiming,
@@ -1001,7 +1011,7 @@ struct Opened {
     shared: BTreeMap<ShardId, Keeps>,
     anchors: Anchors,
     /// The chunks it keeps beside its replicas.
-    chunks: Arc<client::Chunks>,
+    chunks: Arc<client::chunks::Chunks>,
     /// What to say of what it was restored from.
     said: Vec<String>,
 }
@@ -1066,9 +1076,14 @@ async fn open(
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
-    let chunks = Arc::new(client::Chunks::open(&settings.dir().join(bodies::CHUNKS))?);
-    server.hold_with(Arc::<client::Chunks>::clone(&chunks));
-    let tidying = Arc::clone(&chunks).tidy(inside(settings, me.clone(), &server, &anchors)?);
+    let chunks = Arc::new(client::chunks::Chunks::open(
+        &settings.dir().join(bodies::CHUNKS),
+    )?);
+    server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
+    let tidying = Arc::clone(&chunks).tidy(
+        settings.id(),
+        inside(settings, me.clone(), &server, &anchors)?,
+    );
     let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, &anchors)?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
