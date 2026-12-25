@@ -157,28 +157,32 @@ impl Bringing<'_> {
     async fn landings(&self) -> Result<usize, Unbrought> {
         let read = self.replica.read(|state| Awaited::all(state.kv())).await?;
         let mut brought: usize = 0;
+        let mut steps = 0..MOST;
         for tenant in read.map_err(unread)? {
-            while brought < MOST && self.land(tenant).await? {
+            for _ in steps.by_ref() {
+                let Some(()) = self.land(tenant).await? else {
+                    break;
+                };
                 brought = brought.saturating_add(1);
             }
         }
         Ok(brought)
     }
 
-    /// Brings the shard the next chunk of `tenant`: whether it took one.
-    async fn land(&self, tenant: Tenant) -> Result<bool, Unbrought> {
+    /// Brings the shard the next chunk of `tenant`, if it takes one.
+    async fn land(&self, tenant: Tenant) -> Result<Option<()>, Unbrought> {
         let read = self
             .replica
             .read(move |state| Residence::of(state.kv(), tenant));
         let Some(Residence::Awaited(awaited)) = read.await?.map_err(unread)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let giver = awaited.by().other();
         let Some(window) = awaited.chunk(tenant) else {
-            return Ok(false);
+            return Ok(None);
         };
         let (grounds, _entries) = self.proven(giver, window).await?;
-        Ok(self.bring(tenant.landing(), &grounds).await.is_ok())
+        Ok(self.bring(tenant.landing(), &grounds).await.ok())
     }
 
     /// Brings the directory the proofs of what it waits for of its

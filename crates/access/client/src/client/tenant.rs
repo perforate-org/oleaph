@@ -689,8 +689,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 Some(ran) => self.bring(directory, (shard, ran)).await,
                 None => None,
             };
-            if at.is_none() && !self.waited(&mut pauses).await {
-                break;
+            if at.is_none() {
+                self.waited(&mut pauses).await?;
             }
         }
         Err(Unopened::Pending)
@@ -711,8 +711,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 }
                 _ => None,
             };
-            if at.is_none() && !self.waited(&mut pauses).await {
-                break;
+            if at.is_none() {
+                self.waited(&mut pauses).await?;
             }
         }
         Err(Unopened::Pending)
@@ -760,9 +760,7 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             if now.is_none_or(|now| now.phase() != listed.phase()) {
                 return Ok(());
             }
-            if !self.waited(&mut pauses).await {
-                return Err(Unopened::Pending);
-            }
+            self.waited(&mut pauses).await?;
         }
     }
 
@@ -779,15 +777,12 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         committed(&reply.await?)
     }
 
-    /// Waits as long as the next of `pauses` says; whether there was one.
-    async fn waited(&self, pauses: &mut Pauses) -> bool {
-        match pauses.next() {
-            Some(pause) => {
-                self.client.pause(pause).await;
-                true
-            }
-            None => false,
-        }
+    /// Waits as long as the next of `pauses` says: once there is none,
+    /// what it waits for is told pending.
+    async fn waited(&self, pauses: &mut Pauses) -> Result<(), Unopened> {
+        let pause = pauses.next().ok_or(Unopened::Pending)?;
+        self.client.pause(pause).await;
+        Ok(())
     }
 
     /// How many errands `shard` ran, at version `at` or now; `None` when its

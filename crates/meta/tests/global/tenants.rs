@@ -404,6 +404,10 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
         let one = WriteBatch::new().put(SHOP.key(b"a"), "1");
         assert!(refusal(&write(side, one)).contains("is not on the shard"));
     }
+    let once = Side {
+        ledger: east.ledger.clone(),
+        nonce: 0,
+    };
     done(&land(&east, &mut west));
     let unproved = refusal(&learn(&mut directory, &west));
     assert!(unproved.contains("no proof shows t1 moved"), "{unproved}");
@@ -449,6 +453,13 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
         (0..9).filter_map(move |place| Tenants::errand(kv, shard, place).unwrap())
     });
     assert_eq!(left.count(), 1, "the one that brought it");
+
+    // What it gave the first time is not what it gives the next.
+    done(&shift(&mut directory, WEST));
+    run(&directory, &mut west, 3);
+    assert!(refusal(&land(&once, &mut west)).contains(unshown));
+    run(&directory, &mut east, 4);
+    done(&land(&east, &mut west));
 }
 
 #[test]
