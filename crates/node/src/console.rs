@@ -80,6 +80,8 @@
 //! promote <id>             make a learner that caught up a voter in every shard
 //! remove <id>              take a node out of every shard
 //! committees               the epoch and committee of each BFT shard this node holds a replica of
+//! renew <id>               have the members of BFT shard <id> post the keys they vote with in the epoch after;
+//!                          prints a proposal under those posted so far, to put the operators in
 //! endorse <proposal>       sign the committee change the file proposes; prints a line to add to it
 //! change <proposal>        submit the change with the endorsements the file holds
 //! terms                    the terms each BFT shard this node holds decides transactions across shards on
@@ -127,7 +129,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::dag::Track;
-use oleaph_bft::{Committee, Settled};
+use oleaph_bft::{Committee, Settled, Tenure};
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
@@ -150,8 +152,9 @@ use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::directory::Asking;
-use crate::charter::proposal::Proposal;
+use crate::charter::proposal::{self, Proposal};
 use crate::charter::registration::Registration;
+use crate::charter::votes::Credentials;
 use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
@@ -272,6 +275,9 @@ pub enum Command {
     /// Carries the keys of the handover a registry holds open for a BFT
     /// shard of the namespace of a name.
     Carry(NamespaceName, ShardId),
+    /// Has the members of a BFT shard's committee post the keys they vote
+    /// with in the epoch after, and shows a proposal under them.
+    Renew(ShardId),
     /// Endorses the committee change a proposal file names.
     Endorse(PathBuf),
     /// Submits the committee change a proposal file names, with its
@@ -336,7 +342,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
-                    | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | endorse <proposal> | change <proposal> \
+                    | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | renew <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> | tenants <id> \
@@ -394,6 +400,7 @@ impl Command {
             ["divide", id] => Self::Divide(ShardId::new(id.parse().ok()?)),
             ["convey", words @ ..] => Self::Convey(Wanted::read(words)?),
             ["carry", name, id] => Self::Carry(name.parse().ok()?, ShardId::new(id.parse().ok()?)),
+            ["renew", id] => Self::Renew(ShardId::new(id.parse().ok()?)),
             ["endorse", file] => Self::Endorse(PathBuf::from(file)),
             ["change", file] => Self::Change(PathBuf::from(file)),
             ["terms"] => Self::Terms,
@@ -423,17 +430,19 @@ impl Command {
 }
 
 /// Runs one line against `store` and `committees`, asking other nodes
-/// through `ask`, as clients that start from `anchors`.
+/// through `ask`, as clients that start from `anchors`, for the node of
+/// `credentials`.
 pub async fn execute(
     (store, indexes): (&Store, &Indexes),
     committees: &Committees,
     (ask, anchors): (&Quic, &Anchors),
-    caller: &SigningKey,
+    credentials: &Credentials,
     line: &str,
 ) -> Reply {
     let Some(command) = Command::parse(line) else {
         return Reply::Show(HELP.to_owned());
     };
+    let caller = credentials.caller();
     let shown = match command {
         Command::Put { key, value } => match holder(store, ask, &key).await {
             Ok(replica) => logged(replica.write(WriteBatch::new().put(key.key, value)).await),
@@ -475,21 +484,9 @@ pub async fn execute(
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => add(store, id, &peer).await,
-        Command::Promote(id) => {
-            let mut outcomes = Vec::new();
-            for replica in held(store) {
-                outcomes.push((replica.shard_id(), replica.promote(id).await));
-            }
-            everywhere(outcomes)
-        }
+        Command::Promote(id) => promote(store, id).await,
         Command::Lead(shard, to) => lead(store, shard, to).await,
-        Command::Remove(id) => {
-            let mut outcomes = Vec::new();
-            for replica in held(store) {
-                outcomes.push((replica.shard_id(), replica.remove(id).await));
-            }
-            everywhere(outcomes)
-        }
+        Command::Remove(id) => remove(store, id).await,
         Command::Committees => each_committee(committees, |shard, replica| {
             format!("{shard} {}{}", replica.epoch(), members(&replica.members()))
         }),
@@ -501,6 +498,7 @@ pub async fn execute(
         Command::Carry(name, shard) => {
             carry((store, committees), (ask, anchors, caller), (&name, shard)).await
         }
+        Command::Renew(shard) => renew(committees, shard).await,
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
         Command::Terms => each_committee(committees, |shard, replica| {
@@ -512,7 +510,7 @@ pub async fn execute(
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,
         Command::List(shard) => list(store, committees, ask, shard).await,
-        Command::Vouch(file) => vouch(committees, &file),
+        Command::Vouch(file) => vouch(committees, credentials, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
         Command::Tenants(asking) => asking.run(committees).await,
@@ -527,6 +525,24 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Makes `id` a voter of every shard this node holds.
+async fn promote(store: &Store, id: NodeId) -> String {
+    let mut outcomes = Vec::new();
+    for replica in held(store) {
+        outcomes.push((replica.shard_id(), replica.promote(id).await));
+    }
+    everywhere(outcomes)
+}
+
+/// Removes `id` from every shard this node holds.
+async fn remove(store: &Store, id: NodeId) -> String {
+    let mut outcomes = Vec::new();
+    for replica in held(store) {
+        outcomes.push((replica.shard_id(), replica.remove(id).await));
+    }
+    everywhere(outcomes)
 }
 
 /// Removes the expired values among the first keys of each shard this node
@@ -602,6 +618,19 @@ fn proposed(committees: &Committees, file: &Path) -> Result<(Proposal, Arc<BftRe
         .get(&proposal.shard())
         .ok_or_else(|| format!("error: no replica of {} here", proposal.shard()))?;
     Ok((proposal, Arc::clone(replica)))
+}
+
+/// Has the members of `shard` post the keys they vote with in the epoch
+/// after, this node first, and the proposal that hands the shard on to the
+/// same members under those posted so far.
+async fn renew(committees: &Committees, shard: ShardId) -> String {
+    let Some(replica) = committees.get(&shard) else {
+        return format!("error: no replica of {shard} here");
+    };
+    if let Err(error) = replica.renew(Tenure::Next).await {
+        return format!("error: {error}");
+    }
+    proposal::renewing(replica).unwrap_or_else(|| "error: two members share a key".to_owned())
 }
 
 /// This node's endorsement of the change proposed in `file`, as the line
@@ -680,7 +709,7 @@ fn registration(file: &Path) -> Result<Registration, String> {
 
 /// The lines this node signs of the registration in `file`: as a member
 /// of the shard's committee, and of the registry's.
-fn vouch(committees: &Committees, file: &Path) -> String {
+fn vouch(committees: &Committees, credentials: &Credentials, file: &Path) -> String {
     let registration = match registration(file) {
         Ok(registration) => registration,
         Err(error) => return error,
@@ -688,14 +717,13 @@ fn vouch(committees: &Committees, file: &Path) -> String {
     let endorsed = registration
         .shard()
         .and_then(|shard| committees.get(&shard))
-        .and_then(|replica| registration.endorse(replica));
+        .and_then(|replica| registration.endorse(replica, credentials))
+        .map(|signed| signed.unwrap_or_else(|error| format!("error: {error}")));
     let registry = committees.get(&registration.registry());
     let vouched = registry.and_then(|replica| registration.vouch(replica));
-    let mut lines: Vec<String> = [endorsed, vouched]
-        .into_iter()
-        .flatten()
-        .map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")))
-        .collect();
+    let vouched =
+        vouched.map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")));
+    let mut lines: Vec<String> = [endorsed, vouched].into_iter().flatten().collect();
     let domain = |shard| {
         committees
             .get(&shard)
@@ -1481,7 +1509,7 @@ mod tests {
     fn a_member_that_stopped_is_shown_with_its_replacement() {
         let keys = (1..=4)
             .map(|id| {
-                let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Consensus);
+                let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Enrolment);
                 (NodeId::new(u64::from(id)), key)
             })
             .collect();
@@ -1789,7 +1817,30 @@ mod tests {
             ),
             ("promote 4", Some(Command::Promote(NodeId::new(4)))),
             ("remove 2", Some(Command::Remove(NodeId::new(2)))),
+            ("moves", Some(Command::Region(Region::Moves))),
+            ("flush 3", Some(Command::Region(Region::Flush(3)))),
+            ("stop 3", Some(Command::Region(Region::Stop(3)))),
+            ("quit", Some(Command::Quit)),
+            ("backup b", Some(Command::Backup("b".into()))),
+            ("backup", None),
+            ("put k", None),
+            ("promote four", None),
+            ("add 4 nowhere key", None),
+            ("", None),
+        ] {
+            assert_eq!(Command::parse(line), command, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn lines_on_committees_parse_into_commands() {
+        for (line, command) in [
             ("committees", Some(Command::Committees)),
+            (
+                "renew 40",
+                Some(Command::Renew(oleaph_shard::ShardId::new(40))),
+            ),
+            ("renew", None),
             ("endorse p", Some(Command::Endorse("p".into()))),
             ("change p", Some(Command::Change("p".into()))),
             ("endorse", None),
@@ -1804,16 +1855,6 @@ mod tests {
                 Some(Command::List(oleaph_shard::ShardId::new(40))),
             ),
             ("list x", None),
-            ("moves", Some(Command::Region(Region::Moves))),
-            ("flush 3", Some(Command::Region(Region::Flush(3)))),
-            ("stop 3", Some(Command::Region(Region::Stop(3)))),
-            ("quit", Some(Command::Quit)),
-            ("backup b", Some(Command::Backup("b".into()))),
-            ("backup", None),
-            ("put k", None),
-            ("promote four", None),
-            ("add 4 nowhere key", None),
-            ("", None),
         ] {
             assert_eq!(Command::parse(line), command, "{line:?}");
         }

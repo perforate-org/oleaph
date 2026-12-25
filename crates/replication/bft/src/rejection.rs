@@ -35,6 +35,19 @@ pub enum Rejection {
     /// which is not the one before it.
     #[error("a change to {0} from {1}")]
     OtherEpoch(Epoch, Epoch),
+    /// A committee change that lets more seats keep a key of the committee
+    /// before than may be faulty.
+    #[error("{have} seats keep an old key where at most {most} may")]
+    Carried {
+        /// Seats that keep one.
+        have: usize,
+        /// Seats that may.
+        most: usize,
+    },
+    /// A key said to be a member's next that it posted in no block, or
+    /// that is in use.
+    #[error("{0} posted no such next key")]
+    Unposted(NodeId),
     /// A proposal in an epoch the replica decided the end of: it votes no
     /// more until the next committee starts.
     #[error("{0} has ended")]

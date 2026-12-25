@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Console, awaited, client, consensus_key_of, key_of, once, principal_of};
+use super::{Console, alone, awaited, client, key_of, once, principal_of};
 
 /// Has s`shard` believe the committee of its peer, whose lines are `peer`.
 fn believe(console: &mut Console, dir: &Path, shard: u64, peer: &str) {
@@ -24,18 +24,17 @@ fn believe(console: &mut Console, dir: &Path, shard: u64, peer: &str) {
 /// namespaces, shard 90, and shard 91, which they share, each believing the
 /// other's committee. The charters of the two come with it.
 fn landlord(dir: &Path, clients: &[String]) -> (Console, [String; 2]) {
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let listen = socket.local_addr().unwrap().to_string();
-    let charter = |name: &str, lines: &str| {
+    let charter = |name: &str, shard: u64, lines: &str| {
         let file = dir.join(name);
-        let member = format!("member 1 {listen} {transport} {consensus} alice");
-        std::fs::write(&file, format!("{lines}\n{member}\n")).unwrap();
+        let member = alone(dir, shard, &listen);
+        std::fs::write(&file, format!("shard {shard}\n{lines}\n{member}")).unwrap();
         file.to_str().unwrap().to_owned()
     };
-    let steward = format!("shard 90\nsteward {}", principal_of(dir));
-    let directory = charter("directory", &steward);
-    let shared = charter("shared", "shard 91\nshared 90");
+    let steward = format!("steward {}", principal_of(dir));
+    let directory = charter("directory", 90, &steward);
+    let shared = charter("shared", 91, "shared 90");
     let mut args = vec!["--id", "1", "--listen", &listen];
     args.extend(["--bft", &directory, "--bft", &shared]);
     args.extend(clients.iter().flat_map(|key| ["--client", key]));

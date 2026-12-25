@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 use super::{Ahead, Applier, Applying, Audience, QUEUED, Until};
 use crate::checkpoint::{Height, Interval};
+use crate::dag::member::archive::Archive;
 use crate::dag::member::consents::Consents;
 use crate::dag::member::runner::{By, Due, Load, Naming, Runner};
 use crate::dag::member::{Holding, Ran};
@@ -70,7 +71,12 @@ impl Stand {
             Ledger::new(ShardState::default()).every(Interval::new(every.try_into().unwrap()));
         let ledger = ledger.housed(&depot.keys()).unwrap();
         let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
-        let runner = Runner::new(ledger, depot, Consents::default(), config);
+        let runner = Runner::new(
+            ledger,
+            Archive::new(depot, None),
+            Consents::default(),
+            config,
+        );
         let (sender, heard) = mpsc::channel();
         let audience = Arc::new(Told(Mutex::new(sender)));
         let when = (applying, NodeId::new(1));
@@ -383,7 +389,12 @@ fn a_height_tells_what_fuel_its_calls_burned() {
     let dir = TempDir::new().unwrap();
     let depot = Depot::open(dir.path().join("states")).unwrap();
     let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
-    let holding = Holding::new(Runner::new(installed(), depot, Consents::default(), config));
+    let holding = Holding::new(Runner::new(
+        installed(),
+        Archive::new(depot, None),
+        Consents::default(),
+        config,
+    ));
     let burned = |fuels: &[&str]| {
         let calls = fuels.iter().zip(1..).map(|(fuel, nonce)| {
             let call = called("tells", fuel).encode().unwrap();

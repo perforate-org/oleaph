@@ -42,7 +42,7 @@ fn a_shard_is_put_together_from_its_files_its_head_and_its_pages() {
     let last = state.shelving().unwrap().write().unwrap();
     state.shelved(&last);
     let before = files();
-    state.tidy(last.shelf()).unwrap();
+    state.tidy(&[last.shelf()]).unwrap();
     assert!(files() < before, "what no layer needs goes");
 
     let label = |key: u8| Fielded::label(&[key]);
@@ -56,7 +56,7 @@ fn a_shard_is_put_together_from_its_files_its_head_and_its_pages() {
     assert!(bytes(0..=9) > 1, "are some");
 
     let newest = Version::new(u64::MAX);
-    let keys = || Fielded::open(dir.path(), last.shelf(), newest).unwrap();
+    let keys = || Fielded::open(dir.path(), last.shelf(), &[], newest).unwrap();
     let head = state.head().unwrap();
     let pages: Vec<_> = state.pages().collect();
     assert!(!pages.is_empty(), "it has a graph");

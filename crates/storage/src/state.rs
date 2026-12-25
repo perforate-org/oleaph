@@ -171,8 +171,8 @@ impl<M: Housing> Housing for KvStateOn<M> {
         self.keys.shelved(shelved);
     }
 
-    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
-        self.keys.tidy(last)
+    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
+        self.keys.tidy(kept)
     }
 }
 

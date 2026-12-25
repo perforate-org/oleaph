@@ -218,7 +218,7 @@ pub(crate) fn proving() -> Terms {
 /// `proof` of what `ledger`, of shard `id`, holds, which nodes 1 and 2 say
 /// they applied.
 pub(crate) fn vouched(ledger: &Ledger, id: u64, proof: Proof) -> Certified {
-    let certificate = certificate(ledger, &[1, 2], domain(id), Time::new(1));
+    let certificate = certificate(ledger, &[1, 2, 3], domain(id), Time::new(1));
     Certified::new(proof, certificate)
 }
 
