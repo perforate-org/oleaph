@@ -34,6 +34,7 @@ pub(crate) mod ahead;
 pub(crate) mod collect;
 pub(crate) mod glance;
 mod handover;
+mod listing;
 mod passing;
 mod pieces;
 pub(crate) mod resolve;
@@ -59,10 +60,11 @@ use oleaph_storage::{
 
 use self::ahead::too_many;
 use self::glance::glance;
+use self::listing::listed_at;
 use self::pieces::{Entries, Valued, entries_at, value_at};
 use self::resolve::{clear, decide, decision, grounded, proving};
 use self::telling::{Telling, caught_up, caught_up_on};
-use crate::remote::{AsOf, Call, Look, Progress, Reply, Sight, bounds};
+use crate::remote::{Call, Progress, Reply, bounds};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
@@ -799,19 +801,9 @@ impl<S: Shards> Across<'_, S> {
                 page,
             ));
         }
-        let asked = held.into_iter().map(|(shard, page)| async move {
-            let look = AsOf::new(shards.now(), vec![Look::Vertices(page)]);
-            let reply = shards.call(shard, Call::AsOf(look)).await;
-            let reply = reply.ok_or(Error::Unanswered)?;
-            let Reply::AsOf(mut sights) = reply else {
-                return Err(Error::of(reply));
-            };
-            if let Some(Sight::Vertices(listed)) = sights.pop() {
-                Ok((page, listed))
-            } else {
-                Err(Error::Failed("a page of vertices is not one".to_owned()))
-            }
-        });
+        let asked = held
+            .into_iter()
+            .map(|(shard, page)| listed_at(shards, shard, page));
         try_join_all(asked).await
     }
 
