@@ -90,8 +90,8 @@ fn the_shape_of_what_is_known_is_told_without_asking() {
         let cluster = cluster(94).await;
         let [early, other] = [(); 2].map(|()| Queries::new(&cluster));
         let parsed = Parsed::sql("SELECT k FROM t").unwrap();
-        let told = async |queries: &Queries<'_, oleaph_sim::Cluster>, parsed: &Parsed| {
-            let shape = queries.shape(HERE, parsed).await.unwrap();
+        let told = async |queries: &Queries<'_, oleaph_sim::Cluster>, of: &Parsed| {
+            let shape = queries.shape(HERE, of).await.unwrap();
             format!("{:?}", shape.columns)
         };
         let shape = async |queries| told(queries, &parsed).await;
@@ -107,7 +107,7 @@ fn the_shape_of_what_is_known_is_told_without_asking() {
 
         let bare = Parsed::sql("SELECT k FROM bare").unwrap();
         let unknown = told(&early, &bare).await;
-        let _made = sql(&other, "CREATE TABLE bare (k INT)").await;
+        let _declared = sql(&other, "CREATE TABLE bare (k INT)").await;
         assert_eq!(told(&early, &bare).await, unknown, "it asked once");
         assert_ne!(told(&other, &bare).await, unknown);
     });

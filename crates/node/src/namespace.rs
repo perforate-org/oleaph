@@ -74,6 +74,7 @@ use oleaph_meta::{
     Registry, Stage, Unhanded, Unordered,
 };
 use oleaph_net::{Quic, Replica, Store, Wall};
+use oleaph_objects::{Following, Refused};
 use oleaph_raft::{Flush, NodeId, Peer, Protection};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Footprint, Restrata, Span, Spans};
@@ -370,6 +371,9 @@ enum Unran {
     /// The round stopped.
     #[error(transparent)]
     Flush(#[from] Unflushed),
+    /// The chunks of the large objects it carries were not all copied.
+    #[error("the chunks of large objects did not follow: {0}")]
+    Unfollowed(#[from] Refused),
     /// The round ran, but the meta shard did not record it.
     #[error("flushed, but not recorded: {0}")]
     Unrecorded(MetaError),
@@ -394,7 +398,11 @@ async fn run(
             .namespace(name)
             .ok_or_else(|| Unran::Unknown(name.clone()))
     };
-    let round = oleaph_client::flush(client, (id(from)?, id(into)?), flushing).await?;
+    let (from, into) = (id(from)?, id(into)?);
+    // The chunks of large objects go before the entries that name them.
+    let mut following = Following::begin(client, (from, into), flushing.source().1).await?;
+    let round = oleaph_client::flush(client, (from, into), flushing).await?;
+    let _copied = following.finish().await?;
     let noted = meta
         .note(round.note().clone())
         .await
@@ -790,6 +798,9 @@ enum Carrying {
     Moved { landed: u64, cleared: u64 },
     /// They landed where they went, and are still where they were.
     Landed(u64),
+    /// They got to this stage, but not all chunks of the large objects put
+    /// while they moved followed them, and why.
+    Trailing { stage: Stage, why: String },
     /// They did not move.
     Stopped(String),
 }
@@ -799,6 +810,7 @@ impl From<Carrying> for Stage {
         match carrying {
             Carrying::Moved { landed, cleared } => Self::Moved { landed, cleared },
             Carrying::Landed(at) => Self::Landed(at),
+            Carrying::Trailing { stage, .. } => stage,
             Carrying::Stopped(_) => Self::Stopped,
         }
     }
@@ -820,21 +832,51 @@ async fn carry(
     if client.unanchored(into) {
         return Carrying::Stopped(oleaph_join::Error::Unanchored(into.clone()).to_string());
     }
-    match client
-        .carry(&Carriage::new(source, target, span, Landing::Fresh))
-        .await
-    {
+    // The chunks of large objects go before the entries that name them.
+    let mut following = match Following::begin(client, (source, target), &span).await {
+        Ok(following) => following,
+        Err(refused) => return Carrying::Stopped(Unran::from(refused).to_string()),
+    };
+    let carriage = Carriage::new(source, target, span.clone(), Landing::Fresh);
+    match client.carry(&carriage).await {
         Ok(carried) => {
             let landed = carried.at().get();
-            carried
+            let carrying = carried
                 .cleared()
                 .map_or(Carrying::Landed(landed), |cleared| Carrying::Moved {
                     landed,
                     cleared: cleared.get(),
-                })
+                });
+            // The old nodes still keep the chunks put while the keys moved.
+            match insisted(async || following.finish().await).await {
+                Ok(_copied) => carrying,
+                Err(refused) => Carrying::Trailing {
+                    stage: carrying.into(),
+                    why: refused.to_string(),
+                },
+            }
         }
         Err(uncarried) => Carrying::Stopped(uncarried.to_string()),
     }
+}
+
+/// How often the chunks put while keys moved are copied, when that fails.
+const FINISHES: usize = 5;
+
+/// How long to wait before they are copied again.
+const FINISH_AGAIN: Duration = Duration::from_secs(1);
+
+/// What `tried` came to, tried again a few times while it fails.
+async fn insisted<T, E>(mut tried: impl AsyncFnMut() -> Result<T, E>) -> Result<T, E> {
+    let mut came = tried().await;
+    for _ in 1..FINISHES {
+        if came.is_ok() {
+            break;
+        }
+        tokio::time::sleep(FINISH_AGAIN).await;
+        came = tried().await;
+    }
+    came
 }
 
 /// What the console says of the move `shown` that came to `carrying`,
@@ -849,6 +891,10 @@ fn said(shown: &str, carrying: &Carrying, advanced: Result<Advanced, MetaError>)
         Carrying::Stopped(why) => {
             format!("error: {shown}, recorded, but stopped: {why}{unrecorded}")
         }
+        Carrying::Trailing { stage, why } => format!(
+            "error: {shown}, recorded; {stage}{unrecorded}, but not every large object put \
+             meanwhile followed: {why}"
+        ),
         Carrying::Moved { .. } | Carrying::Landed(_) => {
             let stage = Stage::from(carrying.clone());
             format!("ok: {shown}, recorded; {stage}{unrecorded}")
@@ -865,7 +911,25 @@ mod tests {
     use oleaph_raft::Flush;
     use oleaph_storage::{End, Footprint, Span};
 
-    use super::{Asked, Region, flush, ripe};
+    use super::{Asked, Region, flush, insisted, ripe};
+
+    /// Which call was the last of something that fails `fails` times, and
+    /// whether that one went well.
+    async fn insisting(fails: u64) -> Result<u64, u64> {
+        let mut calls = 1..;
+        let trying = async || {
+            let call = calls.next().unwrap_or(0);
+            (call > fails).then_some(call).ok_or(call)
+        };
+        insisted(trying).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_fails_is_tried_a_few_times() {
+        assert_eq!(insisting(0).await, Ok(1), "once");
+        assert_eq!(insisting(4).await, Ok(5), "at last");
+        assert_eq!(insisting(5).await, Err(5), "not for ever");
+    }
 
     #[test]
     fn a_cadence_says_when_a_round_is_due() {

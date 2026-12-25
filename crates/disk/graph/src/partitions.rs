@@ -119,6 +119,11 @@ pub struct Effect {
 }
 
 impl Effect {
+    /// A removal that did not find what it removes.
+    fn absent() -> Self {
+        Applied::Unlinked(Removed::Absent).into()
+    }
+
     /// What it did, as its sender is told.
     #[must_use]
     pub const fn applied(&self) -> Applied {
@@ -554,16 +559,16 @@ impl<M: Memory + Default> Partitions<M> {
             match intent.act() {
                 Act::Link(value) => held.link(intent, value.as_ref()),
                 Act::Unlink(pick) => {
-                    let mut between = held.between(intent)?;
-                    held.unlink(intent.ends(), pick, &mut between)
+                    let mut effects = held.unlink(intent, &[pick])?;
+                    Ok(effects.pop().unwrap_or_else(Effect::absent))
                 }
             }
         })
     }
 
     /// Removes an edge for each of `alike`, all of the same edge, as
-    /// [`Self::carry_out`] does: tells `done` what each did. What the edges
-    /// carry is read once for all of them.
+    /// [`Self::carry_out`] does: tells `done` what each did. They are taken
+    /// from among the edges all at once.
     fn unlink_all(
         &mut self,
         alike: &[&EdgeIntent],
@@ -572,18 +577,18 @@ impl<M: Memory + Default> Partitions<M> {
         let Some(first) = alike.first() else {
             return Ok(());
         };
-        self.holding(first.vgps(), |held| {
+        let (removals, picks): (Vec<_>, Vec<_>) = alike
+            .iter()
+            .filter_map(|of| of.pick().map(|pick| (*of, pick)))
+            .unzip();
+        let effects = self.holding(first.vgps(), |held| {
             held.check_vertices(first)?;
-            let mut between = held.between(first)?;
-            let picks = alike
-                .iter()
-                .filter_map(|of| of.pick().map(|pick| (*of, pick)));
-            for (removal, pick) in picks {
-                let effect = held.unlink(removal.ends(), pick, &mut between)?;
-                done(removal, &effect);
-            }
-            Ok(())
-        })
+            held.unlink(first, &picks)
+        })?;
+        for (removal, effect) in removals.into_iter().zip(&effects) {
+            done(removal, effect);
+        }
+        Ok(())
     }
 
     /// Changes the edges as `part` says, each as [`Self::carry_out`] does,
@@ -644,7 +649,7 @@ impl<M: Memory + Default> Partitions<M> {
         };
         for before in link.vgps().filter(|before| *before < vgp) {
             if let Some(partition) = self.held.get_mut(&before) {
-                let _: Removed = partition.unlink(before, link.ends(), value.as_ref());
+                let _: Removed = partition.unlink(before, link.ends(), &[value]);
             }
         }
     }
@@ -1047,46 +1052,36 @@ impl<M: Memory> Partitions<M> {
         if failed.is_err() {
             // An end that fails takes back the one before it.
             for vgp in linked {
-                let _: Removed = self.partition(vgp)?.unlink(vgp, ends, value);
+                let _: Removed = self.partition(vgp)?.unlink(vgp, ends, &[value.copied()]);
             }
         }
         failed.map(|()| Effect::from(Applied::Linked))
     }
 
-    /// What the edges like that of `intent` carry, in each partition of its
-    /// ends held here.
-    fn between(&mut self, intent: &EdgeIntent) -> Result<Vec<(Vgp, Carried)>, Error> {
-        let carried = |vgp| {
-            let values = self.partition(vgp)?.values(vgp, intent.ends());
-            Ok((vgp, values.into_iter().collect()))
-        };
-        intent.vgps().map(carried).collect()
-    }
-
-    /// Removes one edge `ends` in each partition of `between`: the one that
-    /// `pick` says, so that both ends take the same. Both ends have the same
-    /// edges: one change makes one at each, and one takes it away.
-    fn unlink(
-        &mut self,
-        ends: Ends,
-        pick: Pick,
-        between: &mut [(Vgp, Carried)],
-    ) -> Result<Effect, Error> {
-        let mut effect = Effect::from(Applied::Unlinked(Removed::Absent));
-        for (vgp, carried) in between {
-            let vgp = *vgp;
-            let Ok(took) = carried.take(pick) else {
-                continue;
-            };
+    /// Removes an edge like that of `intent` for each of `picks`, the one it
+    /// says of those the picks before it leave, in each partition of its ends
+    /// held here: what each did. Both ends have the same edges, as one change
+    /// makes one at each and one takes it away, so that both take the same.
+    fn unlink(&mut self, intent: &EdgeIntent, picks: &[Pick]) -> Result<Vec<Effect>, Error> {
+        let ends = intent.ends();
+        let mut effects = vec![Effect::absent(); picks.len()];
+        for vgp in intent.vgps() {
             let partition = self.partition(vgp)?;
-            let removed = partition.unlink(vgp, ends, took.as_ref());
-            effect = Effect {
-                applied: Applied::Unlinked(removed),
-                took,
-                vanished: None,
-            };
+            // What they carry is read once for all of them.
+            let mut carried = Carried::from_iter(partition.values(vgp, ends));
+            let taken: Vec<_> = picks.iter().map(|pick| carried.take(*pick).ok()).collect();
+            let gone: Vec<_> = taken.iter().copied().flatten().collect();
+            let removed = partition.unlink(vgp, ends, &gone);
+            let found = effects.iter_mut().zip(taken);
+            for (effect, took) in found.filter_map(|(effect, took)| Some((effect, took?))) {
+                *effect = Effect {
+                    applied: Applied::Unlinked(removed),
+                    took,
+                    vanished: None,
+                };
+            }
         }
-        Ok(effect)
+        Ok(effects)
     }
 
     /// The removal of `vertex`, whose edges may lead anywhere.
@@ -1367,13 +1362,13 @@ impl<M: Memory> Partition<M> {
         Some((joined, value))
     }
 
-    /// Removes one edge `ends` that carries `value` in this partition,
-    /// `vgp`, if there is one, and the ghost of an end in another with its
-    /// last edge.
-    fn unlink(&mut self, vgp: Vgp, ends: Ends, value: Option<&EdgeValue>) -> Removed {
+    /// Removes one edge `ends` for each of `values`, that carries it, in this
+    /// partition, `vgp`, and the ghost of an end in another with its last
+    /// edge: whether each was there.
+    fn unlink(&mut self, vgp: Vgp, ends: Ends, values: &[Option<EdgeValue>]) -> Removed {
         let gone = self
             .joined(vgp, ends)
-            .is_some_and(|joined| edges::remove(&mut self.graph, joined, value));
+            .is_some_and(|joined| edges::remove(&mut self.graph, joined, values));
         if !gone {
             return Removed::Absent;
         }
