@@ -47,7 +47,7 @@ use std::time::Duration;
 use futures_util::future::{join, join_all, try_join_all};
 use oleaph_codec::Order;
 use oleaph_graph::{
-    EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead, Removal, Roster, Vgp,
+    EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead, Refusal, Removal, Roster, Vgp,
 };
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -986,6 +986,31 @@ impl<S: Shards> Across<'_, S> {
         let ttl = ttl.max().unwrap_or(LOCK_TTL);
         let plan = self.coordinator.plan(shard, primary, ttl);
         self.settle_by(plan).await
+    }
+
+    /// Commits the transaction, which changes a graph alone: that it did, or
+    /// why the graph refused, or else why other work was in the way, to try
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Uncertain`] when it may have committed or not, and
+    /// [`Error::Refused`] when trying again does not help.
+    pub(crate) async fn settle_graph(self) -> Result<Result<Result<(), Refusal>, Error>, Error> {
+        match self.settle().await {
+            Ending::Out(Transacted::Committed(_)) => Ok(Ok(Ok(()))),
+            Ending::Out(Transacted::Unknown) => Err(Error::Uncertain),
+            Ending::Out(Transacted::Barred(why)) | Ending::Refused(Abort::Barred(why)) => {
+                Err(Error::Refused(why.into()))
+            }
+            Ending::Refused(Abort::Graph(refusal)) => Ok(Ok(Err(refusal))),
+            Ending::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
+                Ok(Err(Error::Refused(abort)))
+            }
+            Ending::Out(Transacted::Aborted | Transacted::Rejected) | Ending::Refused(_) => {
+                Ok(Err(Error::Contended))
+            }
+        }
     }
 
     /// As [`Across::settle`], decided where `lock` says and by when, and

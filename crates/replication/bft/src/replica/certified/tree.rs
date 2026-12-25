@@ -157,9 +157,9 @@ impl Notes for Touched {
             Noted::Txn(txn) => self.txn(txn),
             Noted::Moment(version) => self.moment(version),
             Noted::Partition(vgp) => self.partition(vgp),
-            // Keys that change hands keep their versions here, and what an app
-            // burned or published is in no leaf.
-            Noted::Burned(_) | Noted::Published(..) | Noted::Handed(_) | _ => {}
+            // Keys that change hands keep their versions here, and what a key
+            // takes, and an app burned or published, is in no leaf.
+            Noted::Took(..) | Noted::Burned(_) | Noted::Published(..) | Noted::Handed(_) | _ => {}
         }
     }
 
