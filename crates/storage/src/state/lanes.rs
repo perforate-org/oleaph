@@ -279,7 +279,7 @@ impl<M: Lanes> KvStateOn<M> {
                 lookback: self.lookback.clone(),
                 clock: self.clock.clone(),
                 locks: self.locks.aside(),
-                procedures: Procedures::EMPTY,
+                procedures: Procedures::default(),
                 transit: self.transit.aside(),
                 held: self.held,
                 due: Due::none(),
@@ -295,7 +295,7 @@ impl<M: Lanes> KvStateOn<M> {
         let mut made = None;
         for mut lane in ran {
             keys.push(lane.keys);
-            self.due.join(lane.due);
+            self.due.join(&lane.due);
             outcomes.append(&mut lane.outcomes);
             notes.join(lane.notes);
             made = made.max(lane.made);

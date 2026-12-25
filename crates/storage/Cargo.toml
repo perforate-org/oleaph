@@ -16,6 +16,7 @@ blake3.workspace = true
 oleaph-tree.workspace = true
 oleaph-wal.workspace = true
 oleaph-codec.workspace = true
+oleaph-cow.workspace = true
 oleaph-hands.workspace = true
 oleaph-field.workspace = true
 oleaph-graph = { workspace = true, features = ["replica"] }

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Tolerance};
+use oleaph_cow::Sharing;
 
 use super::{Dag, Decision};
 use crate::checkpoint::Height;
@@ -431,8 +432,10 @@ fn names(reader: &mut Reader<'_>) -> Result<BTreeMap<BlockId, Round>, DecodeErro
 pub struct Ledger {
     turns: Turns,
     tolerance: Tolerance,
-    done: BTreeMap<BlockId, Round>,
-    led: BTreeMap<BlockId, Round>,
+    /// A copy shares these: [`Ledger::foresee`] goes on from one at every
+    /// event.
+    done: Sharing<BlockId, Round>,
+    led: Sharing<BlockId, Round>,
     height: Height,
     time: Time,
     scores: Scores,
@@ -449,12 +452,12 @@ impl Ledger {
     /// take `turns` and of whom as many may be faulty as `tolerance`
     /// says.
     #[must_use]
-    pub const fn new(turns: Turns, tolerance: Tolerance) -> Self {
+    pub fn new(turns: Turns, tolerance: Tolerance) -> Self {
         Self {
             turns,
             tolerance,
-            done: BTreeMap::new(),
-            led: BTreeMap::new(),
+            done: Sharing::default(),
+            led: Sharing::default(),
             height: Height::ZERO,
             time: Time::ZERO,
             scores: Scores {
@@ -488,7 +491,7 @@ impl Ledger {
     /// Whether `block` is committed.
     #[must_use]
     pub fn holds(&self, block: BlockId) -> bool {
-        self.done.contains_key(&block)
+        self.done.get(&block).is_some()
     }
 
     /// Forgets that `blocks` are committed: blocks so old that no
@@ -535,9 +538,9 @@ impl Ledger {
         }
         let round = at.slot.round();
         let kept =
-            |(id, of): &(&BlockId, &Round)| !since.contains(*id) && dag.depth().keeps(round, **of);
-        let names = |all: &BTreeMap<BlockId, Round>| {
-            all.iter().filter(kept).map(|(id, of)| (*id, *of)).collect()
+            |(id, of): &(BlockId, &Round)| !since.contains(id) && dag.depth().keeps(round, **of);
+        let names = |all: &Sharing<BlockId, Round>| {
+            all.iter().filter(kept).map(|(id, of)| (id, *of)).collect()
         };
         Some(Base {
             slot: at.slot,
@@ -557,8 +560,10 @@ impl Ledger {
     /// it was at `base`.
     #[must_use]
     pub fn resumed(mut self, base: &Base) -> Self {
-        self.done.clone_from(&base.done);
-        self.led.clone_from(&base.led);
+        let names =
+            |all: &BTreeMap<BlockId, Round>| all.iter().map(|(id, of)| (*id, *of)).collect();
+        self.done = names(&base.done);
+        self.led = names(&base.led);
         self.height = base.height;
         self.time = base.time;
         self.scores.clone_from(&base.scores);
@@ -621,7 +626,7 @@ impl Ledger {
         // higher than this one: the walk passes neither.
         let floor = dag.depth();
         let open = |cited: Cited| {
-            floor.reaches(slot.round(), cited.round()) && !self.done.contains_key(&cited.id())
+            floor.reaches(slot.round(), cited.round()) && self.done.get(&cited.id()).is_none()
         };
         let reached = dag
             .cite(leader)
@@ -644,7 +649,7 @@ impl Ledger {
             .iter()
             .filter_map(|block| self.voter(dag, *block))
             .collect();
-        let _fresh = self.led.insert(leader, slot.round());
+        let _fresh = self.led.insert(&leader, slot.round());
         let entry = (self.opens() || blocks.iter().any(|block| held.laden(*block)))
             .then(|| self.enter(dag, held, leader))
             .flatten();
@@ -668,7 +673,7 @@ impl Ledger {
         let before = header.round().before()?;
         header
             .refs()
-            .filter(|led| self.led.contains_key(led))
+            .filter(|led| self.led.get(led).is_some())
             .filter_map(|led| dag.get(led))
             .any(|led| led.round().eq(&before) && led.author().ne(&author))
             .then_some(author)
