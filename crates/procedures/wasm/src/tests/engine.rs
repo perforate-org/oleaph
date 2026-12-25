@@ -131,7 +131,10 @@ fn an_app_that_carries_no_engine_is_told_so_when_it_asks() {
         assert_eq!(text(&command(&mut state, first, Command::Call(silent))), "");
         let asked = asking_of(app, &[b"one".to_vec()]);
         let outcome = command(&mut state, next, Command::Call(asked));
-        assert_eq!(text(&outcome), "the app carries no engine that answers GQL");
+        assert_eq!(
+            text(&outcome),
+            "the app carries no engine that answers GQL or SQL"
+        );
     }
 }
 

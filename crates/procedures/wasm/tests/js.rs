@@ -733,6 +733,19 @@ fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
 }
 
 #[test]
+fn a_js_app_asks_sql_of_the_engine_it_carries() {
+    let mut state = granted();
+    let call = Call::app(js(), "tables".into(), Vec::new(), Vec::new());
+    let wanted = concat!(
+        r#"{"columns":["name","since"],"#,
+        r#""rows":[{"name":"north","since":"2020n"},{"name":"south","since":"2020n"}],"#,
+        r#""asked":[{"many":"2n"}],"refused":"invalid-argument"}"#,
+    );
+    let said = replied(&mut state, 3, Access::Write, call);
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
+}
+
+#[test]
 fn a_js_app_has_temporal_and_gives_it_to_a_query() {
     let mut state = granted();
     let call = Call::app(js(), "dated".into(), Vec::new(), Vec::new());

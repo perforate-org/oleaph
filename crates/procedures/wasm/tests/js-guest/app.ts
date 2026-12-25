@@ -154,6 +154,20 @@ export const { call, catalog } = procedures(
       const { columns, rows } = db.gql(call.text(0), { name: call.text(1), at: 7n });
       return shown({ columns, rows });
     },
+    /** What SQL makes of a table, a row of which it changes, in turn. */
+    tables() {
+      db.sql("INSERT INTO shop (name, since) VALUES ($1, $2), ('south', 2020)", ["north", 2019n]);
+      db.sql("UPDATE shop SET since = since + 1 WHERE name = $1", ["north"]);
+      const { columns, rows } = db.sql("SELECT name, since FROM shop ORDER BY since, name");
+      const asked = db.gql("MATCH (s:shop) RETURN count(*) AS many").rows;
+      let refused;
+      try {
+        db.sql("CREATE TABLE more (name TEXT)");
+      } catch (error) {
+        refused = (error as GraphError).code;
+      }
+      return shown({ columns, rows, asked, refused });
+    },
     /** What the graph's methods make of two nodes, which it adds, in turn. */
     graph() {
       const { graph } = db;
