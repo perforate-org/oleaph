@@ -1001,7 +1001,12 @@ fn a_controller_installs_on_a_bft_namespace() {
     );
     // Of no controller's.
     let stranger = stranger_dir.path();
-    refused("apps", stranger, &["writers", "apps"], "did not apply");
+    refused(
+        "apps",
+        stranger,
+        &["writers", "apps"],
+        "does not let the sender",
+    );
     let (wrote, shown) = ledger("client", ours, &["put", "a", "1"]);
     assert!(wrote, "nothing changed: {shown}");
     assert_eq!(ledger("apps", ours, &["writers", "apps"]), installed);

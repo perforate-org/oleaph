@@ -101,7 +101,7 @@ pub use oleaph_codec::DecodeError;
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
-pub use outcome::{Abort, Answer, Failure, Interpreted, Outcome, Stale, Unhanded};
+pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
 
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;

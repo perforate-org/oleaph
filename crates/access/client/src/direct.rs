@@ -1244,6 +1244,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         match across.settle().await {
             Ending::Out(Transacted::Committed(_)) => Ok(Ok(Ok(()))),
             Ending::Out(Transacted::Unknown) => Err(Error::Uncertain),
+            Ending::Out(Transacted::Barred(why)) | Ending::Refused(Abort::Barred(why)) => {
+                Err(Error::Refused(why.into()))
+            }
             Ending::Refused(Abort::Graph(refusal)) => Ok(Ok(Err(refusal))),
             Ending::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
                 Ok(Err(Error::Refused(abort)))
@@ -1463,6 +1466,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
                 Ok(Ok((_, Ending::Out(Transacted::Rejected)))) => {
                     return Err(Error::Failed("the transaction is too large".to_owned()));
+                }
+                Ok(Ok((_, Ending::Out(Transacted::Barred(why))))) => {
+                    return Err(Error::Refused(why.into()));
                 }
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
                 Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
@@ -1785,6 +1791,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             match txn.commit().await {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::Unanswered),
+                Transacted::Barred(why) => return Err(Error::Refused(why.into())),
                 Transacted::Aborted => {}
                 Transacted::Unknown => return Err(Error::Uncertain),
             }

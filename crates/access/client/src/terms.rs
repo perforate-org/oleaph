@@ -94,6 +94,7 @@ pub(crate) fn told(settled: Settled) -> Status {
     match settled {
         Settled::Applied(Applied::Data(outcome)) => Status::Applied(outcome),
         Settled::Applied(Applied::Misrouted(shard)) => Status::Misrouted(shard),
+        Settled::Disallowed(why) => Status::Applied(why.outcome()),
         Settled::Repeated(receipt) => receipted(receipt),
         Settled::Forbidden(_) => Status::Forbidden,
         Settled::Ungrounded(_) => Status::Ungrounded,
@@ -102,7 +103,6 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Unimported(unimported) => Status::Unimported(unimported),
         Settled::Applied(_)
         | Settled::Garbled
-        | Settled::Disallowed(_)
         | Settled::Exhausted
         | Settled::Change(_)
         | Settled::Endorsed
@@ -128,8 +128,8 @@ mod tests {
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
     use oleaph_storage::{
-        Command, End, Limit, MessageId, Outcome, PartDigest, Span, TxnId, Version, Window,
-        WriteBatch,
+        Abort, Barred, Command, End, Limit, MessageId, Outcome, PartDigest, Span, TxnId, Version,
+        Window, WriteBatch,
     };
 
     use super::{claim, one, status, told};
@@ -218,7 +218,7 @@ mod tests {
             (Settled::Garbled, Status::Unapplied),
             (
                 Settled::Disallowed(Disallowed::new("not by these rules")),
-                Status::Unapplied,
+                Status::Applied(Outcome::Aborted(Abort::Barred(Barred::Unallowed))),
             ),
             (Settled::Imported(ImportId::new(4)), Status::Imported),
             (Settled::Asked(b"k".to_vec()), Status::Imported),

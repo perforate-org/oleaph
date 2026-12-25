@@ -379,6 +379,7 @@ const fn decided(transacted: Transacted) -> Result<Wrote, Unflushed> {
     match transacted {
         Transacted::Committed(_) => Ok(Wrote::Written),
         Transacted::Aborted => Ok(Wrote::Aborted),
+        Transacted::Barred(why) => Err(Unflushed::Step(Error::Refused(Abort::Barred(why)))),
         Transacted::Rejected | Transacted::Unknown => Err(Unflushed::Undecided),
     }
 }

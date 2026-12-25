@@ -1492,6 +1492,25 @@ mod window_tests {
     }
 
     #[test]
+    fn a_span_goes_on_beyond_its_first_piece() {
+        let whole = span("b", "f");
+        let beyond = |order, piece: Span| piece.beyond(&whole, order);
+        assert_eq!(
+            beyond(Order::Ascending, span("b", "d")),
+            Some(span("d", "f"))
+        );
+        assert_eq!(
+            beyond(Order::Descending, span("d", "f")),
+            Some(span("b", "d"))
+        );
+        for order in [Order::Ascending, Order::Descending] {
+            assert_eq!(beyond(order, whole.clone()), None, "all of it");
+        }
+        let open = Span::FULL.beyond(&Span::FULL, Order::Ascending);
+        assert_eq!(open, None, "without an end");
+    }
+
+    #[test]
     fn a_window_is_full_with_as_much_as_it_asks_for() {
         let full = |limit, found: &[(&str, &str)]| {
             Window::new(Span::FULL, Order::Ascending, limit).full(found)

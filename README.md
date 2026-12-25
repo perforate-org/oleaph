@@ -553,6 +553,11 @@ member 1 127.0.0.1:7001 <通信鍵> <投票鍵> alice
 行を書く。2 つの委員会は、互いの `vouchers` を `amend` で信じておく。steward が台帳のノードの
 コンソールで `tenant 90 share 91` を打つと、シャード 91 に載せられるようになる。
 
+1 つの名前空間が書きすぎて、ほかを待たせることはない。名前空間ごとに毎秒 100 単位の枠があり、
+超えた分は全員で分ける毎秒 1000 単位の余りから出る。余りも尽きると、その書き込みは断られ、
+次の秒にまた書ける。書き込み 1 件が 1 単位で、長さ 1 KiB ごとに 1 単位増える。枠の大きさは
+`shared <台帳のシャード> <名前空間ごと> <余り>` と書いて変えられる(全メンバーで同じにする)。
+
 ```sh
 oleaph namespace --dir me --charter directory --charter shared open shop
 oleaph client --dir me --charter directory --charter shared --namespace shop put apple red

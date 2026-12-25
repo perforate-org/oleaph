@@ -143,7 +143,8 @@ impl Prefix {
             | Abort::Skewed(_)
             | Abort::Crowded
             | Abort::Graph(_)
-            | Abort::Unhanded(_) => return Some(abort),
+            | Abort::Unhanded(_)
+            | Abort::Barred(_) => return Some(abort),
         };
         *key = self.strip(key)?.to_vec();
         Some(abort)
