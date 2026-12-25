@@ -192,6 +192,8 @@ mod tests {
     use super::{Named, PropertySchema};
     use crate::catalog::Catalog;
     use crate::catalog::table::tests::done;
+    use crate::parsed::Parsed;
+    use crate::{Text, Verb};
 
     #[test]
     fn sql_is_told_what_is_declared() {
@@ -218,5 +220,22 @@ mod tests {
         assert_eq!(named.edge_endpoint_types("knows"), [ends]);
         assert_eq!(named.node_key("person").as_deref(), Some("id"));
         assert_eq!(named.node_key("knows"), None);
+    }
+
+    #[test]
+    fn a_statement_tells_what_it_is() {
+        let (catalog, _) = done(&Catalog::default(), "CREATE TABLE person (id INTEGER)");
+        for (sql, verb, is_edit) in [
+            ("SELECT id FROM person", Verb::Select, false),
+            ("DELETE FROM person", Verb::Delete, true),
+        ] {
+            let parsed = Parsed::of(Text::sql(sql)).unwrap();
+            assert_eq!(parsed.verb(), Some(verb), "{sql}");
+            assert_eq!(parsed.is_edit(), is_edit, "{sql}");
+            let shape = parsed.shape(&catalog).unwrap();
+            assert_eq!(shape.columns.is_empty(), is_edit, "{sql}");
+        }
+        let gql = Parsed::of(Text::gql("MATCH (p:person) RETURN p.id")).unwrap();
+        assert_eq!((gql.verb(), gql.is_edit()), (None, false));
     }
 }

@@ -40,15 +40,13 @@ pub(crate) fn read(
         let said = format!("invalid input for the type {}", kind.oid());
         Refusal::new(State::Unreadable, said)
     })?;
+    // A list or a record, which is told of as JSON.
+    if wanted == Some(Kind::One(Scalar::Json)) && matches!(value, Value::Json(_)) {
+        return Ok(json::read(&json::written(&value)));
+    }
     // Many clients write a text for whatever the type is.
-    Ok(match wanted {
-        // A list or a record, which is told of as JSON.
-        Some(Kind::One(Scalar::Json)) if matches!(value, Value::Json(_)) => {
-            json::read(&json::written(&value))
-        }
-        Some(Kind::One(wanted)) if kind != Kind::One(wanted) => {
-            store(value.clone(), &declared(wanted)).unwrap_or(value)
-        }
+    Ok(match wanted.filter(|wanted| *wanted != kind) {
+        Some(Kind::One(wanted)) => store(value.clone(), &declared(wanted)).unwrap_or(value),
         _ => value,
     })
 }
