@@ -293,6 +293,17 @@ impl Stretch {
         (is_indexed && !stretch.is_empty()).then_some(stretch)
     }
 
+    /// That from `start` up to `end`; `None` unless there are keys in it, all
+    /// of them of indexes beside the vertices of `partition`.
+    #[must_use]
+    pub fn beside(partition: Vgp, start: Vec<u8>, end: Vec<u8>) -> Option<Self> {
+        let of = |index| edge_index_partition(partition.get(), index);
+        let (first, past) = (of(0), after(&of(u32::MAX))?);
+        let stretch = Self { start, end };
+        let is_beside = stretch.start >= first && stretch.end <= past;
+        (is_beside && !stretch.is_empty()).then_some(stretch)
+    }
+
     /// What is in both, which may be nothing.
     pub(crate) fn and(self, other: Self) -> Self {
         Self {
@@ -444,15 +455,16 @@ mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::CmpOp;
     use leaph_gql_eval::scalar::compare_property_values;
-    use oleaph_data::{PropertyId, Record};
+    use oleaph_data::{PropertyId, Record, edge_index_partition};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
     use proptest::prelude::*;
 
     use super::{
         End, IndexId, Layout, Numbered, Place, Seen, Sharing, Shelf, Sought, Stretch, Unordered,
-        Upkeep, as_told, is_cut,
+        Upkeep, after, as_told, is_cut,
     };
     use crate::catalog::index::{Carriers, Indexes, Phase};
+    use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::catalog::numbers::with_properties;
 
@@ -470,6 +482,34 @@ mod tests {
             (past, key(b"Z")),
         ] {
             assert_eq!(Stretch::new(start.clone(), end), None, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn a_stretch_beside_a_partition_is_of_its_indexes_alone() {
+        let of = |partition| {
+            let area = |index| edge_index_partition(partition, index);
+            (area(0), after(&area(u32::MAX)).unwrap())
+        };
+        let (first, past) = of(3);
+        let beside = |start: &[u8], end: &[u8]| {
+            let stretch = Stretch::beside(Vgp::new(3), start.to_vec(), end.to_vec());
+            stretch.map(|stretch| (stretch.start, stretch.end))
+        };
+        let all = Some((first.clone(), past.clone()));
+        assert_eq!(beside(&first, &past), all);
+        let further = [&past[..], b"\0"].concat();
+        let mark = Mark::key(Vgp::new(3));
+        for (start, end) in [
+            (&first, &further),
+            (&past, &further),
+            (&first, &first),
+            (&past, &first),
+            (&mark, &past),
+            (&of(2).0, &past),
+            (&first, &of(4).1),
+        ] {
+            assert_eq!(beside(start, end), None, "{start:?} {end:?}");
         }
     }
 

@@ -229,6 +229,39 @@ interface engine {
   /// than 65536. What lies on other shards is read at once.
   entries: func(stretches: list<tuple<list<u8>, list<u8>>>) -> result<listing, refusal>;
 
+  /// From which end on entries are told.
+  enum order {
+    /// From the first key on.
+    ascending,
+    /// From the last.
+    descending,
+  }
+  /// Some of the entries that an index has beside the nodes of a partition: a
+  /// `Page` of `oleaph-gql`.
+  record page {
+    /// The partition.
+    partition: u16,
+    /// The first key, among those of the partition's indexes.
+    start: list<u8>,
+    /// The first key after them.
+    end: list<u8>,
+    order: order,
+    /// How many there are at most.
+    most: u32,
+  }
+  /// What the graph has where a `page` is.
+  record paged {
+    /// Which indexes the partition has to go by, as in a `listing`.
+    mark: option<list<u8>>,
+    /// The entries, their keys and what they keep, in the order asked for:
+    /// fewer than asked for are all there are.
+    entries: list<tuple<list<u8>, list<u8>>>,
+  }
+  /// What there is of each of `pages`: `crowded` when it is more than 65536
+  /// entries. What lies on other shards is read at once, and no more than
+  /// asked for.
+  pages: func(pages: list<page>) -> result<list<paged>, refusal>;
+
   /// A label of nodes or of edges, or a property, by its name.
   variant named {
     node-label(string),

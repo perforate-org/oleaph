@@ -23,7 +23,7 @@ use crate::command::script::{Holding as _, Lives, Op, When};
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Outcome};
-use crate::span::{End, Span, Spans};
+use crate::span::{End, Span, Spans, Window};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -830,9 +830,9 @@ fn a_call_reads_stretches_that_it_does_not_declare() {
     let span = Span::new("d", End::Before(b"f".to_vec())).unwrap();
     let entry = |key: &str, value: &str| (key.into(), value.into());
     let found = vec![entry("d", "1"), entry("e", "2")];
-    let spans = [span];
-    assert_eq!(declared.stretches(&spans, 2), Ok(Some(vec![found])));
-    assert_eq!(declared.stretches(&spans, 1), Ok(None), "too many");
+    let windows = [Window::from(span)];
+    assert_eq!(declared.windows(&windows, 2), Ok(Some(vec![found])));
+    assert_eq!(declared.windows(&windows, 1), Ok(None), "too many");
 }
 
 /// Run away from its shards, a call that fails leaves the graph as it was.

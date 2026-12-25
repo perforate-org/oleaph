@@ -7,15 +7,17 @@
 
 mod edit;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use lara_graph::NodeLabel;
-use oleaph_codec::Reader;
+use oleaph_codec::{Order, Reader};
 use oleaph_gql::{Mark, Outline, RecordOf, Stretch};
-use oleaph_graph::{GlobalVertexId, GraphRead, found};
-use oleaph_storage::{Calling, End, Span, Unread, group};
+use oleaph_graph::{GlobalVertexId, GraphRead, Vgp, found};
+use oleaph_storage::{Calling, End, Limit, Span, Unread, Window, group};
 
 use super::graph::{MOST_READ, on, vertex};
 use crate::host::Host;
-use crate::host::oleaph::db::engine::{self, Listing, Named};
+use crate::host::oleaph::db::engine::{self, Listing, Named, Page, Paged};
 use crate::host::oleaph::db::graph::Refusal;
 
 /// What a host call answers, once the session could reach the graph.
@@ -64,27 +66,34 @@ fn keys(of: &[(u64, Option<u64>)]) -> Result<Vec<Vec<u8>>, Refusal> {
     of.iter().map(key).collect()
 }
 
-/// The spans of `stretches`, after that of the mark alone.
-fn spans(stretches: Vec<(Vec<u8>, Vec<u8>)>) -> Result<Vec<Span>, Refusal> {
+/// The span of `stretch`.
+fn span(stretch: Stretch) -> Option<Span> {
+    Span::new(stretch.start, End::Before(stretch.end))
+}
+
+/// The one key `key`.
+fn only(key: Vec<u8>) -> Option<Window> {
+    let after = [key.as_slice(), &[0]].concat();
+    Span::new(key, End::Before(after)).map(Window::from)
+}
+
+/// All of `stretches`, after the mark alone.
+fn windows(stretches: Vec<(Vec<u8>, Vec<u8>)>) -> Result<Vec<Window>, Refusal> {
     if stretches.len() > MOST_READ {
         return Err(Refusal::Crowded);
     }
-    let mark = Mark::read_key();
-    let after = [mark.as_slice(), &[0]].concat();
-    let stretches = stretches.into_iter().map(|(start, end)| {
-        let Stretch { start, end, .. } = Stretch::new(start, end)?;
-        Span::new(start, End::Before(end))
-    });
-    let mark = Span::new(mark, End::Before(after));
-    let spans = std::iter::once(mark).chain(stretches);
-    spans.collect::<Option<_>>().ok_or(Refusal::Declined)
+    let stretches = stretches.into_iter();
+    let stretches =
+        stretches.map(|(start, end)| Stretch::new(start, end).and_then(span).map(Window::from));
+    let windows = std::iter::once(only(Mark::read_key())).chain(stretches);
+    windows.collect::<Option<_>>().ok_or(Refusal::Declined)
 }
 
-/// What the keys of `spans` hold: those of the first, a mark, and those of the
-/// others, entries of indexes.
-fn listed(session: &mut Calling<'_, '_>, spans: &[Span]) -> Served<Listing> {
+/// What the keys of `windows` hold: that of the first, a mark, and those of
+/// the others, entries of indexes.
+fn listed(session: &mut Calling<'_, '_>, windows: &[Window]) -> Served<Listing> {
     let most = MOST_READ.saturating_add(1);
-    let Some(held) = session.stretches_beside(spans, most)? else {
+    let Some(held) = session.windows_beside(windows, most)? else {
         return Ok(Err(Refusal::Crowded));
     };
     let mut held = held.into_iter();
@@ -93,6 +102,62 @@ fn listed(session: &mut Calling<'_, '_>, spans: &[Span]) -> Served<Listing> {
         mark: mark.map(|(_key, mark)| mark),
         entries: held.collect(),
     }))
+}
+
+/// Pages of entries, and the mark beside each.
+struct Pages {
+    /// The partition of each page.
+    partitions: Vec<Vgp>,
+    /// Those partitions, each once: the mark of each comes first.
+    marked: BTreeSet<Vgp>,
+    /// The keys of the marks, and then of the pages.
+    windows: Vec<Window>,
+}
+
+impl Pages {
+    /// Those `asked` for.
+    fn of(asked: Vec<Page>) -> Result<Self, Refusal> {
+        if asked.len() > MOST_READ {
+            return Err(Refusal::Crowded);
+        }
+        let partitions: Vec<_> = asked.iter().map(|page| Vgp::new(page.partition)).collect();
+        let marked: BTreeSet<_> = partitions.iter().copied().collect();
+        let marks = marked.iter().map(|partition| only(Mark::key(*partition)));
+        let pages = asked.into_iter().map(|page| {
+            let stretch = Stretch::beside(Vgp::new(page.partition), page.start, page.end)?;
+            let order = match page.order {
+                engine::Order::Ascending => Order::Ascending,
+                engine::Order::Descending => Order::Descending,
+            };
+            let limit = Limit::entries(page.most.into());
+            Some(Window::new(span(stretch)?, order, limit))
+        });
+        let windows = marks.chain(pages).collect::<Option<_>>();
+        Ok(Self {
+            windows: windows.ok_or(Refusal::Declined)?,
+            partitions,
+            marked,
+        })
+    }
+
+    /// What there is of each.
+    fn told(self, session: &mut Calling<'_, '_>) -> Served<Vec<Paged>> {
+        let most = MOST_READ.saturating_add(self.marked.len());
+        let Some(held) = session.windows_beside(&self.windows, most)? else {
+            return Ok(Err(Refusal::Crowded));
+        };
+        let mut held = held.into_iter();
+        let marks = self.marked.into_iter().zip(held.by_ref());
+        let marks: BTreeMap<_, _> = marks
+            .filter_map(|(partition, mark)| Some((partition, mark.into_iter().next()?.1)))
+            .collect();
+        let pages = self.partitions.into_iter().zip(held);
+        let told = pages.map(|(partition, entries)| Paged {
+            mark: marks.get(&partition).cloned(),
+            entries,
+        });
+        Ok(Ok(told.collect()))
+    }
 }
 
 impl engine::Host for Host {
@@ -131,8 +196,13 @@ impl engine::Host for Host {
     }
 
     async fn entries(&mut self, stretches: Vec<(Vec<u8>, Vec<u8>)>) -> Result<Listing, Refusal> {
-        let spans = spans(stretches)?;
-        on(self.mailbox(), move |session, _| listed(session, &spans)).await
+        let windows = windows(stretches)?;
+        on(self.mailbox(), move |session, _| listed(session, &windows)).await
+    }
+
+    async fn pages(&mut self, pages: Vec<Page>) -> Result<Vec<Paged>, Refusal> {
+        let pages = Pages::of(pages)?;
+        on(self.mailbox(), move |session, _| pages.told(session)).await
     }
 
     async fn learn(&mut self, names: Vec<Named>) -> Result<(), Refusal> {

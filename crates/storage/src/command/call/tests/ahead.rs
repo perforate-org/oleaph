@@ -101,9 +101,10 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
                     scout.read(key, value);
                 }
             }
-            Err(Missing::Spans(spans)) => {
-                for span in spans.iter() {
-                    scout.scanned(&span, within(states, &span));
+            Err(Missing::Windows(windows)) => {
+                for window in windows {
+                    let span = window.span();
+                    scout.scanned(span, within(states, span));
                 }
             }
             Err(missing @ (Missing::Graph(_) | Missing::Listed(_))) => {

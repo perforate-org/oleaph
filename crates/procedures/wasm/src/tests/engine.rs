@@ -2,7 +2,8 @@
 //! which tells what the host answered it.
 
 use lara_graph::NodeLabel;
-use oleaph_codec::Reader;
+use oleaph_codec::{Order, Reader};
+use oleaph_data::edge_index_partition;
 use oleaph_gql::{Mark, RecordOf};
 use oleaph_graph::{Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Vgp, found};
 use oleaph_shard::ShardState;
@@ -216,6 +217,64 @@ fn entries(stretches: &[[&[u8]; 2]]) -> Vec<u8> {
         std::iter::once(long).chain(key.iter().copied())
     });
     b"i".iter().copied().chain(keys).collect()
+}
+
+/// The query for so many entries in each of `pages` of partition 1, from the
+/// last if so.
+fn pages(pages: &[(u8, Order, [&[u8]; 2])]) -> Vec<u8> {
+    let asked = pages.iter().flat_map(|(most, order, stretch)| {
+        let last = if *order == Order::Descending { 0x80 } else { 0 };
+        let keys = entries(&[*stretch]);
+        std::iter::once(most | last).chain(keys.into_iter().skip(1))
+    });
+    b"p".iter().copied().chain(asked).collect()
+}
+
+#[test]
+fn an_engine_reads_pages_of_the_indexes_of_a_partition_and_nothing_else() {
+    let mut state = ShardState::default();
+    let one = Vgp::new(1);
+    let [first, second, third, past] = [1, 2, 3, 4].map(|index| edge_index_partition(1, index));
+    let batch = WriteBatch::new()
+        .put(first.clone(), "\x01")
+        .put(second.clone(), "\x02")
+        .put(third.clone(), "\x03");
+    let _put = command(&mut state, 1, Command::Kv(batch));
+    let told_of = |key: &[u8], value: u8| format!("({key:?}, [{value}])");
+    let [a, b, c] = [(&first, 1), (&second, 2), (&third, 3)].map(|(key, n)| told_of(key, n));
+    let all: [&[u8]; 2] = [&first, &past];
+    let (up, down) = (Order::Ascending, Order::Descending);
+    let asked = [(2, up, all), (2, down, all), (9, up, all), (0, up, all)];
+    let wanted = |mark: &str| {
+        let found = [
+            format!("{a}, {b}"),
+            format!("{c}, {b}"),
+            format!("{a}, {b}, {c}"),
+            String::new(),
+        ];
+        let each = found.map(|found| format!("({mark}, [{found}])"));
+        format!("[{}]", each.join(", "))
+    };
+    let unmarked = told(&mut state, 2, pages(&asked));
+    assert_eq!(String::from_utf8_lossy(&unmarked), wanted("None"));
+    let mark = WriteBatch::new()
+        .put(Mark::key(one), "\x07")
+        .put(Mark::read_key(), "\x08");
+    let marked = command(&mut state, 3, Command::Kv(mark));
+    assert_eq!(marked, Outcome::Committed(Version::new(3)));
+    let marked = told(&mut state, 4, pages(&asked));
+    assert_eq!(String::from_utf8_lossy(&marked), wanted("Some([7])"));
+    assert_eq!(told(&mut state, 5, pages(&[])), b"[]");
+    let elsewhere = edge_index_partition(2, 1);
+    let outside = pages(&[(1, up, all), (1, up, [&first, &elsewhere])]);
+    assert_eq!(told(&mut state, 6, outside), b"declined");
+    let more = told(&mut state, 7, pages(&[(9, up, all); 6]));
+    assert_eq!(more, b"crowded", "eighteen of them");
+    let most = told(&mut state, 8, pages(&[(9, up, all); 5]));
+    assert_ne!(most, b"crowded", "the mark is none of the fifteen");
+    let nothing = (0, up, all);
+    assert_ne!(told(&mut state, 9, pages(&[nothing; 16])), b"crowded");
+    assert_eq!(told(&mut state, 10, pages(&[nothing; 17])), b"crowded");
 }
 
 #[test]

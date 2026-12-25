@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
-use oleaph_codec::Reader;
+use oleaph_codec::{Order, Reader};
 use oleaph_gql::{
     Answered, Broken, Catalog, Changes, Draft, Edit, Graph, Listing, Mark, Named, Outline, Page,
     Paged, Parsed, RecordOf, Stretch, Unnamed,
@@ -123,9 +123,13 @@ fn ask(
 
 /// The answer to the query `text`, which only reads, for `parameters`.
 fn find_out(text: &str, parameters: &Parameters) -> Result<Answer, Error> {
-    let parsed = Parsed::of(text)?;
+    found(&Parsed::of(text)?, parameters)
+}
+
+/// What the query `parsed` finds, for `parameters`.
+fn found(parsed: &Parsed, parameters: &Parameters) -> Result<Answer, Error> {
     let catalog = names()?;
-    let query = oleaph_gql::Query::new(&parsed, &catalog, parameters)?;
+    let query = oleaph_gql::Query::new(parsed, &catalog, parameters)?;
     let answered = async { query.run(&Beside).await?.answer(&catalog).await };
     let answered = answered.now_or_never().ok_or(Refusal::Declined)??;
     // A label without a name is one that a program numbered.
@@ -137,6 +141,11 @@ fn find_out(text: &str, parameters: &Parameters) -> Result<Answer, Error> {
 /// `parameters`.
 fn carry_out(text: &str, parameters: &Parameters) -> Result<Answer, Error> {
     let parsed = Parsed::of(text)?;
+    if !parsed.is_edit() {
+        // It has better ways to read what none of its parts changes; the host
+        // tells of what the call changed before.
+        return found(&parsed, parameters);
+    }
     let mut catalog = names()?;
     let edit = match Edit::new(&parsed, &catalog, parameters) {
         Err(Unfit::Refused(Refused::Unlearned(unlearned))) => {
@@ -257,6 +266,20 @@ fn find(reads: &[GraphRead]) -> Result<Vec<Finding>, Refusal> {
         .map_err(|_malformed| Refusal::Declined)
 }
 
+/// `page`, as the host is asked for it.
+fn page(page: &Page) -> host::Page {
+    host::Page {
+        partition: page.partition.get(),
+        start: page.stretch.start.clone(),
+        end: page.stretch.end.clone(),
+        order: match page.order {
+            Order::Ascending => host::Order::Ascending,
+            Order::Descending => host::Order::Descending,
+        },
+        most: page.most,
+    }
+}
+
 /// What each of `records` holds.
 fn held(records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Refusal> {
     let of: Vec<_> = records.iter().map(RecordOf::parts).collect();
@@ -310,13 +333,18 @@ impl Graph for Beside {
         })
     }
 
-    /// Nothing: the host reads no page of an index beside a vertex yet, and a
-    /// mark older than every index has a query walk the edges instead.
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Refusal> {
-        let nothing = Paged {
-            mark: Mark::default(),
-            entries: Vec::new(),
-        };
-        Ok(vec![nothing; pages.len()])
+        in_parts(pages, &|part: &[Page]| {
+            let asked: Vec<_> = part.iter().map(page).collect();
+            let told = host::pages(&asked)?.into_iter();
+            let each = told.map(|paged| {
+                let mark = Mark::decode(paged.mark.as_deref());
+                Ok(Paged {
+                    mark: mark.map_err(|_malformed| Refusal::Declined)?,
+                    entries: paged.entries,
+                })
+            });
+            each.collect()
+        })
     }
 }

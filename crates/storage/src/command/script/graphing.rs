@@ -14,7 +14,7 @@ use oleaph_graph::{
 use super::holding::Unread;
 use crate::command::body::Access;
 use crate::outcome::Abort;
-use crate::span::{Span, Spans};
+use crate::span::{Spans, Window};
 
 /// The most vertices a call lists at once.
 pub const MOST_LISTED: usize = 1 << 16;
@@ -211,12 +211,12 @@ impl<'held> Bounded<'held> {
         self.reach(Access::Read, |graph| held_beside(graph, all_of(keys)))
     }
 
-    /// Whether the call may read the keys of `spans`, as [`Bounded::beside`]
-    /// says of one by one.
-    pub(super) fn stretches(&mut self, spans: &[Span]) -> Result<(), Unread> {
+    /// Whether the call may read what `windows` ask for, as
+    /// [`Bounded::beside`] says of keys one by one.
+    pub(super) fn windows(&mut self, windows: &[Window]) -> Result<(), Unread> {
         self.reach(Access::Read, |graph| {
             let within = |held: &Spans| {
-                let mut spans = spans.iter();
+                let mut spans = windows.iter().map(Window::span);
                 spans.all(|span| held.holds(Bound::Included(span.start()), span.end().bound()))
             };
             held_beside(graph, within)

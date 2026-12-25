@@ -49,15 +49,6 @@ use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
-/// What of `span` lies beyond `piece`, its first part in `order`.
-fn beyond(span: &Span, piece: &Span, order: Order) -> Option<Span> {
-    match (order, piece.end()) {
-        (Order::Ascending, End::Before(end)) => span.split_at(end).map(|(_, after)| after),
-        (Order::Ascending, _) => None,
-        (Order::Descending, _) => span.split_at(piece.start()).map(|(before, _)| before),
-    }
-}
-
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -586,7 +577,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                         .iter()
                         .fold(limit, |room, (key, value)| room.after(key, value));
                     entries.extend(found);
-                    rest = beyond(&left, &piece, order);
+                    rest = piece.beyond(&left, order);
                     continue;
                 }
                 Err(error) => misrouted(error)?,

@@ -27,12 +27,12 @@ use oleaph_shard::Look;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Graphing as _, Holding, Interpreted, KvOp, KvStateOn,
-    Leaving, Lifetime, Medium, Missing, Outcome, Scout, Scouting, Span, Spans, Stamp, Version,
-    View, run_apart,
+    Leaving, Lifetime, Limit, Medium, Missing, Outcome, Scout, Scouting, Spans, Stamp, Version,
+    View, Window, run_apart,
 };
 
 use super::held;
-use crate::remote::{REHEARSE, REHEARSED, Reply, bounds, put_count};
+use crate::remote::{REHEARSE, REHEARSED, Reply, put_count};
 
 /// The most bytes of keys and values a call across shards reads on the
 /// shard that runs it ahead: with what it reads elsewhere, all goes to
@@ -43,7 +43,7 @@ const MOST_READ: usize = 2 << 20;
 const MOST_DRAWN: usize = 1 << 20;
 
 const LACKS_KEYS: u8 = 0;
-const LACKS_SPANS: u8 = 1;
+const LACKS_WINDOWS: u8 = 1;
 const RAN: u8 = 2;
 const LACKS_GRAPH: u8 = 3;
 const LACKS_LISTED: u8 = 4;
@@ -269,9 +269,10 @@ impl Rehearsed {
                 put_count(out, keys.len())?;
                 keys.iter().try_for_each(|key| put_bytes(out, key))
             }
-            Self::Lacks(Missing::Spans(spans)) => {
-                out.push(LACKS_SPANS);
-                spans.encode(out)
+            Self::Lacks(Missing::Windows(windows)) => {
+                out.push(LACKS_WINDOWS);
+                put_count(out, windows.len())?;
+                windows.iter().try_for_each(|window| window.encode(out))
             }
             Self::Lacks(Missing::Graph(reads)) => {
                 out.push(LACKS_GRAPH);
@@ -317,12 +318,15 @@ impl Rehearsed {
                 }
                 Self::Lacks(Missing::Keys(keys))
             }
-            LACKS_SPANS => {
-                let spans = Spans::decode(reader)?;
-                if spans.is_empty() {
+            LACKS_WINDOWS => {
+                let mut windows = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    windows.push(Window::decode(reader)?);
+                }
+                if windows.is_empty() {
                     return Err(DecodeError::Invalid);
                 }
-                Self::Lacks(Missing::Spans(spans))
+                Self::Lacks(Missing::Windows(windows))
             }
             LACKS_GRAPH => {
                 let mut reads = Vec::new();
@@ -425,27 +429,28 @@ impl<'state, M: Medium> Home<'state, M> {
                     Err(Stopped::Lacks(Missing::Keys(others)))
                 }
             }
-            Missing::Spans(asked) => {
-                let held = asked.within(self.keys);
+            Missing::Windows(asked) => {
+                let held: Vec<_> = asked.iter().flat_map(|of| own(self.keys, of)).collect();
                 if held.is_empty() {
-                    return Err(Stopped::Lacks(Missing::Spans(asked)));
+                    return Err(Stopped::Lacks(Missing::Windows(asked)));
                 }
-                held.iter().try_for_each(|own| self.scan(&own))
+                held.iter().try_for_each(|own| self.scan(own))
             }
             missing @ (Missing::Graph(_) | Missing::Listed(_)) => Err(Stopped::Lacks(missing)),
         }
     }
 
-    /// Reads the keys of `own`, all of which the shard holds.
-    fn scan(&mut self, own: &Span) -> Result<(), Stopped<M::Error>> {
-        let (start, end) = bounds(own);
+    /// Reads what `own` asks for, all of which the shard holds.
+    fn scan(&mut self, own: &Window) -> Result<(), Stopped<M::Error>> {
         let mut entries = Vec::new();
-        for entry in self.view.range(start, end) {
+        for entry in self.view.window(own) {
             let (key, value) = entry.map_err(Stopped::Medium)?;
             self.spend((&key, &value))?;
             entries.push((key.into_owned(), value.into_owned()));
         }
-        self.read.scanned(own, entries);
+        if let Some(covered) = own.covered(&entries) {
+            self.read.scanned(&covered, entries);
+        }
         Ok(())
     }
 
@@ -461,16 +466,27 @@ impl<'state, M: Medium> Home<'state, M> {
         &mut self,
         mut ask: impl FnMut(&mut Scout) -> Result<T, Missing>,
     ) -> Result<T, Stopped<M::Error>> {
-        // Each time it reads a key, or all that is asked for of one of the
-        // spans the shard holds: what is missing after is not to be had here.
-        for _span in self.keys.iter() {
+        // Each time it reads more of what the shard holds, and in the end all
+        // that is asked for, or stops where nothing missing is to be had here.
+        loop {
             match ask(&mut self.read) {
                 Ok(found) => return Ok(found),
                 Err(missing) => self.fill(missing)?,
             }
         }
-        ask(&mut self.read).map_err(Stopped::Lacks)
     }
+}
+
+/// What to read of `keys`, those a shard holds, for `window`: all of them it
+/// asks for, or, with a limit, those that come first of it, if they are held.
+fn own(keys: &Spans, window: &Window) -> Vec<Window> {
+    let of = |span| Window::new(span, window.order(), window.limit());
+    if window.limit() == Limit::NONE {
+        let asked = Spans::from(window.span());
+        return asked.within(keys).iter().map(of).collect();
+    }
+    let first = keys.leading(window.span(), window.order());
+    first.map(of).into_iter().collect()
 }
 
 impl<M: Medium> Scouting for Home<'_, M> {
@@ -497,6 +513,14 @@ impl<M: Medium> Holding for Home<'_, M> {
         keys: &[Vec<u8>],
     ) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Self::Error> {
         self.answered(|read| read.beside(keys))
+    }
+
+    fn windows(
+        &mut self,
+        windows: &[Window],
+        most: usize,
+    ) -> Result<Option<Vec<Vec<(Vec<u8>, Vec<u8>)>>>, Self::Error> {
+        self.answered(|read| read.windows(windows, most))
     }
 
     fn keys_between(
@@ -533,11 +557,12 @@ mod tests {
     use oleaph_consensus::{Replicated as _, Route};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
-        Abort, Call, Command, Deadline, Delivery, Digest, End, Holding as _, Interpreted,
-        MessageId, Missing, Outcome, Scout, Span, Spans, Version, WriteBatch,
+        Abort, Call, Command, Deadline, Delivery, Digest, End, Holding as _, Interpreted, Limit,
+        MessageId, Missing, Outcome, Scout, Span, Version, Window, WriteBatch,
     };
 
     use lara_graph::NodeLabel;
+    use oleaph_codec::Order;
     use oleaph_graph::{Answer, Applied, Change, Found, GraphRead, Vgp, found};
 
     use super::{Home, MOST_READ, Near, Rehearsal, Rehearse, Rehearsed, Stopped};
@@ -614,7 +639,7 @@ mod tests {
         let past = Span::new("app/shop/m", End::past_prefix(b"app/shop/")).unwrap();
         assert_eq!(
             rehearsed(&replica, ("all", &[]), Scout::default()),
-            lacks(Missing::Spans(Spans::from(&past))),
+            lacks(Missing::Windows(vec![past.clone().into()])),
             "what lies past the shard"
         );
         let entry = |key: &str, value: &str| (key.as_bytes().to_vec(), value.as_bytes().to_vec());
@@ -640,13 +665,71 @@ mod tests {
                 span("app/shop/a", "app/shop/b"),
                 span("app/shop/y", "app/shop/z"),
             ];
-            home.stretches(&spans, 9)
+            home.windows(&spans.map(Window::from), 9)
         });
-        let Err(Stopped::Lacks(Missing::Spans(lacks))) = read.now_or_never().unwrap().unwrap()
+        let Err(Stopped::Lacks(Missing::Windows(lacks))) = read.now_or_never().unwrap().unwrap()
         else {
             panic!("one is another shard's")
         };
-        assert_eq!(lacks, Spans::from(&span("app/shop/y", "app/shop/z")));
+        assert_eq!(lacks, [span("app/shop/y", "app/shop/z").into()]);
+    }
+
+    #[test]
+    fn a_window_reads_no_more_of_the_shard_than_it_asks_for() {
+        let held = Span::new("", End::Before(b"app/shop/m".to_vec())).unwrap();
+        let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(5), held, Epoch::new(1));
+        let replica = Fake::of(shard, Route::Here);
+        let batch = ["a", "b", "c", "d"]
+            .into_iter()
+            .fold(WriteBatch::new(), |batch, key| {
+                batch.put(format!("app/shop/{key}"), "1")
+            });
+        let put = replica.apply(Command::Kv(batch));
+        assert!(matches!(put, Outcome::Committed(_)), "{put:?}");
+        let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
+        let entry = |key: &str| (format!("app/shop/{key}").into_bytes(), b"1".to_vec());
+        let read = |of: &Span, order, most| {
+            let window = Window::new(of.clone(), order, Limit::entries(most));
+            let read = replica.read(|state| {
+                let view = state.kv().latest();
+                let mut home = Home::new(view, state.shard().keys(), Scout::default());
+                let found = home.windows(&[window], 9);
+                (
+                    found.map_err(|stopped| matches!(stopped, Stopped::Lacks(_))),
+                    home.read,
+                )
+            });
+            read.now_or_never().unwrap().unwrap()
+        };
+        let (own, past) = (
+            span("app/shop/", "app/shop/m"),
+            span("app/shop/b", "app/shop/z"),
+        );
+        for (order, keys, covered) in [
+            (
+                Order::Ascending,
+                ["a", "b"],
+                span("app/shop/", "app/shop/b\0"),
+            ),
+            (
+                Order::Descending,
+                ["d", "c"],
+                span("app/shop/c", "app/shop/m"),
+            ),
+        ] {
+            let entries = keys.map(entry).to_vec();
+            let mut scout = Scout::default();
+            scout.scanned(&covered, entries.clone());
+            assert_eq!(read(&own, order, 2), (Ok(Some(vec![entries])), scout));
+        }
+        let first = read(&past, Order::Ascending, 2).0;
+        assert_eq!(first, Ok(Some(vec![vec![entry("b"), entry("c")]])));
+        let last = read(&past, Order::Descending, 2);
+        assert_eq!(
+            last,
+            (Err(true), Scout::default()),
+            "another shard's come first"
+        );
     }
 
     #[test]

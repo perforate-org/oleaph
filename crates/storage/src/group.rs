@@ -63,8 +63,9 @@ const CATALOG: &[u8] = b"catalog";
 
 /// What the keys that a partition's slot keeps beside the graph begin with
 /// past it, as `oleaph-data` lays them out: the records of nodes and of
-/// edges, and the mark of the indexes.
-const BESIDE: [u8; 3] = *b"REI";
+/// edges, the mark of the indexes, and the entries of those of each node's
+/// edges.
+const BESIDE: [u8; 4] = *b"REIX";
 
 /// What the entries of indexes begin with, past the last slot.
 const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
@@ -482,14 +483,14 @@ mod tests {
     #[test]
     fn only_records_marks_names_and_indexes_lie_beside_the_graph() {
         let own = |rest: &[u8]| super::reserved(Slot::new(7).unwrap(), rest);
-        for rest in [b"R\0".as_slice(), b"E\0", b"I"] {
+        for rest in [b"R\0".as_slice(), b"E\0", b"I", b"X\0"] {
             assert!(super::is_beside_graph(&own(rest)), "{rest:?}");
         }
         assert!(super::is_beside_graph(&super::catalog()));
         assert!(super::is_beside_graph(&[MARK, 0xFF, b'X', 1]));
         let past = [MARK, 0xFE, 0xFF, 0, 0, b'R'];
         for key in [
-            own(b"X"),
+            own(b"Y"),
             own(b""),
             own(b"catalog"),
             key(b"R", b"R"),

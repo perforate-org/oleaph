@@ -1350,7 +1350,6 @@ fn a_state_on_pages_sweeps_and_splits_many_keys() {
 /// A state fits a span only when every key it keeps is in it.
 #[test]
 fn a_state_fits_a_span_only_with_every_key_in_it() {
-    use crate::span::{End, Span, Spans};
     let mut state = KvState::default();
     let _put = state
         .apply(

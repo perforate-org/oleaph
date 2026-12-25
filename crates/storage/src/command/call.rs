@@ -38,7 +38,7 @@ use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Reach, Span, Spans};
+use crate::span::{End, Reach, Span, Spans, Window};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -1430,8 +1430,8 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
     }
 
     /// The session let the call at them.
-    fn stretches(&mut self, spans: &[Span], most: usize) -> Result<Option<Vec<Entries>>, Unread> {
-        let read = self.holding.stretches(spans, most);
+    fn windows(&mut self, windows: &[Window], most: usize) -> Result<Option<Vec<Entries>>, Unread> {
+        let read = self.holding.windows(windows, most);
         self.kept(read)
     }
 

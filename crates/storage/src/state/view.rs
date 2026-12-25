@@ -7,10 +7,10 @@ use oleaph_codec::Order;
 
 use super::clock::Seen;
 use super::medium::is_ordered;
-use super::window::Window;
 use super::{History, Keys, Memory};
 use crate::across::Deadline;
 use crate::lifetime::{Lifetime, Stored, alive};
+use crate::span::Window;
 use crate::version::Version;
 
 /// The state as it was at one version.

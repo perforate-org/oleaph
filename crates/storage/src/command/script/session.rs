@@ -18,7 +18,7 @@ use crate::command::body::Access;
 use crate::command::outcall::Outcall;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch};
 use crate::outcome::{Abort, Answer, Failure};
-use crate::span::Span;
+use crate::span::Window;
 
 /// What a session leaves: what it wrote, what else it asked for, what it did
 /// beside the graph, and why it cannot go on, if it cannot.
@@ -160,27 +160,29 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         Ok(self.beside.over(keys, held))
     }
 
-    /// The keys of each of `spans` that hold a value, with it, in key order:
-    /// keys as those of [`Session::read_beside`], read as they are. `None`
-    /// when more than `most` held one before the session.
+    /// The entries that each of `windows` asks for, in its order: keys as
+    /// those of [`Session::read_beside`], read as they are. `None` when it
+    /// takes more than `most` that there were before the session.
     ///
     /// # Errors
     ///
     /// As [`Session::read_beside`].
-    pub fn stretches_beside(
+    pub fn windows_beside(
         &mut self,
-        spans: &[Span],
+        windows: &[Window],
         most: usize,
     ) -> Result<Option<Vec<Entries>>, H::Error>
     where
         H::Error: From<Unread>,
     {
-        self.graphed()?.stretches(spans)?;
-        let Some(held) = self.keys.stretches(spans, most)? else {
+        self.graphed()?.windows(windows)?;
+        let asked: Vec<_> = windows.iter().map(|of| self.beside.widened(of)).collect();
+        let Some(held) = self.keys.windows(&asked, most)? else {
             return Ok(None);
         };
-        let each = spans.iter().zip(held);
-        let over = each.map(|(span, entries)| self.beside.over_span(span, entries));
+        let each = windows.iter().zip(&asked).zip(held);
+        let over = each
+            .map(|((window, widened), before)| self.beside.over_window(window, widened, before));
         Ok(Some(over.collect()))
     }
 

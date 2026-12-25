@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::ops::Bound;
 
 use lara_graph::NodeLabel;
+use oleaph_codec::Order;
 use oleaph_graph::{
     Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place, Refusal, Touched,
 };
@@ -17,7 +18,7 @@ use crate::command::script::{Bounds, Lives, Op, Session, When};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Answer, Failure};
-use crate::span::{End, Span, Spans};
+use crate::span::{End, Limit, Span, Spans, Window};
 
 fn set(key: &str, value: &str) -> Op {
     Op::Put {
@@ -297,7 +298,7 @@ fn keys_beside_the_graph_are_read_as_the_session_left_them() {
 }
 
 #[test]
-fn stretches_beside_the_graph_are_read_as_the_session_left_them() {
+fn windows_beside_the_graph_are_read_as_the_session_left_them() {
     let span = |start: &str, end: &str| Span::new(start, End::Before(end.into())).unwrap();
     let lasting = |key: &str| (key.into(), (key.into(), Lifetime::Lasting));
     let mut held = Fallible(["a", "b", "c", "d"].map(lasting).into());
@@ -305,16 +306,31 @@ fn stretches_beside_the_graph_are_read_as_the_session_left_them() {
     let session = Session::new(Deadline::new(0), &mut held);
     let mut session = session.beside(&mut graph, Some(Access::Write));
     let entry = |key: &str| (key.as_bytes().to_vec(), key.as_bytes().to_vec());
-    let spans = [span("a", "c"), span("d", "f")];
+    let both = [span("a", "c"), span("d", "f")].map(Window::from);
     let before = vec![vec![entry("a"), entry("b")], vec![entry("d")]];
-    assert_eq!(session.stretches_beside(&spans, 3), Ok(Some(before)));
-    assert_eq!(session.stretches_beside(&spans, 2), Ok(None));
+    assert_eq!(session.windows_beside(&both, 3), Ok(Some(before)));
+    assert_eq!(session.windows_beside(&both, 2), Ok(None));
     let writes = [("b", None), ("e", Some(b"e".to_vec()))];
     let writes = writes.map(|(key, value)| (key.as_bytes().to_vec(), value));
     assert_eq!(session.write_beside(writes), Ok(()));
     let after = vec![vec![entry("a")], vec![entry("d"), entry("e")]];
-    assert_eq!(session.stretches_beside(&spans, 3), Ok(Some(after)));
-    let past = session.stretches_beside(&[span("l", "n")], 9);
+    assert_eq!(session.windows_beside(&both, 3), Ok(Some(after)));
+    let first = |order, most| {
+        let limit = Limit::entries(most);
+        [Window::new(span("a", "f"), order, limit)]
+    };
+    for (order, most, wanted) in [
+        (Order::Ascending, 1, vec!["a"]),
+        (Order::Ascending, 2, vec!["a", "c"]),
+        (Order::Descending, 1, vec!["e"]),
+        (Order::Descending, 3, vec!["e", "d", "c"]),
+        (Order::Descending, 9, vec!["e", "d", "c", "a"]),
+    ] {
+        let wanted: Vec<_> = wanted.into_iter().map(entry).collect();
+        let found = session.windows_beside(&first(order, most), 9);
+        assert_eq!(found, Ok(Some(vec![wanted])), "{order:?} {most}");
+    }
+    let past = session.windows_beside(&[span("l", "n").into()], 9);
     assert_eq!(past, Err(Unread::Ungraphed), "it is not all here");
     let (_batch, _asked, _beside, stopped) = session.into_parts();
     assert_eq!(stopped, Some(Abort::Ungraphed));
