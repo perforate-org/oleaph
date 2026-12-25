@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds an Oleaph app written in JS into a Wasm component:
 //
-//   oleaph-js build <entry.js|ts> <out.wasm> [--files <dir>]...
+//   oleaph-js build <entry.js|ts> <out.wasm> [--files <dir>]... [--locales <tag>,...]
 //
 // It bundles the entry and what it imports into one module, then
 // componentizes it as the `oleaph:app/app` world: the `oleaph:db`
@@ -18,7 +18,10 @@
 // Node's builtins are bundled as an app has them: unenv's, with node/
 // in their place where an app needs more (an HTTP server, hashes) or
 // less (a process, compression, encodings past what TextDecoder knows).
-// `Temporal`, which the app's engine has not either, is a polyfill's.
+// So are `Temporal` and `Intl`, which the app's engine has not either, and
+// the small parts of the language and the web it lacks (node/globals.mjs,
+// node/normalize.mjs). `Intl` formats in the languages `--locales` names,
+// the first of them where an app names none: English (`en`) unless given.
 
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -31,12 +34,23 @@ import { defineEnv } from "unenv";
 import { engineCompatPlugin } from "@bytecodealliance/jco/bundle";
 import { componentize } from "@bytecodealliance/componentize-js";
 
+import { localesModule } from "./intl-data.js";
+import { normalModule } from "./normal-data.js";
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const wit = join(root, "wit");
 const sdk = createRequire(import.meta.url);
 const MIME_DB_UNPACKED = join(root, "node", "mime-db.cjs");
 const FILES = join(root, "node", "files.cjs");
+const TEMPORAL_INTL = join(root, "node", "temporal-intl.mjs");
 const INTL = join(root, "node", "intl.mjs");
+const LOCALES = join(root, "node", "locales.mjs");
+const NORMAL = join(root, "node", "normal.mjs");
+const GLOBALS = join(root, "node", "globals.mjs");
+const NORMALIZE = join(root, "node", "normalize.mjs");
+
+/** Where an app's module says it lies: in the working directory, `/`. */
+const APP_URL = "file:///app.js";
 
 /** What an app that asks GQL imports, and the engine that answers it. */
 const GQL = "oleaph:db/gql@0.1.0";
@@ -96,14 +110,63 @@ const mimeDb = {
   },
 };
 
-/** The polyfill of `Temporal`, with node/intl.mjs for the `Intl` it reads. */
+/** The polyfill of `Temporal`, with node/temporal-intl.mjs for the `Intl` it reads. */
 const temporal = {
   name: "oleaph-temporal",
   transform: {
     filter: { id: /[\\/]temporal-polyfill[\\/].*\.js$/, code: /\bIntl\b/ },
-    handler: (code) => ({ code: `import { Intl } from ${JSON.stringify(INTL)};\n${code}` }),
+    handler: (code) => ({ code: `import { Intl } from ${JSON.stringify(TEMPORAL_INTL)};\n${code}` }),
   },
 };
+
+/** The module that `make` writes, in place of the one of node/ at `path`. */
+function generated(path, make) {
+  return {
+    name: "oleaph-generated",
+    load: {
+      filter: { id: /[\\/]node[\\/]\w+\.mjs$/ },
+      handler: (id) => (id === path ? { code: make(), moduleType: "js" } : null),
+    },
+  };
+}
+
+/**
+ * `module`, which gives the language's own objects the methods that `named`
+ * finds, for each module that names one: an app that does not is not to
+ * carry it. A name the module computes is missed.
+ */
+function methods(name, named, module) {
+  const start = JSON.stringify(module);
+  return {
+    name: `oleaph-${name}`,
+    transform: {
+      filter: { code: named },
+      handler(code, id) {
+        if (id.startsWith(join(root, "node") + sep)) return null;
+        // `require` stands in a module of either kind.
+        return { code: `require(${start});${code}` };
+      },
+    },
+  };
+}
+
+const normalize = methods("normalize", /\.normalize\??\.?\(\s*(?:\)|["'`]NF)/, NORMALIZE);
+const localized = methods("localized", /\.toLocale(?:Date|Time)?String\b/, INTL);
+
+/** The module that is bundled: `entry`, after what the engine lacks is there. */
+function started(entry) {
+  const START = "\0oleaph-start";
+  return {
+    name: "oleaph-start",
+    resolveId: (source) => (source === START ? { id: START, moduleSideEffects: true } : null),
+    load(id) {
+      if (id !== START) return null;
+      const from = JSON.stringify(resolve(entry));
+      return { code: `import ${JSON.stringify(GLOBALS)};\nexport * from ${from};`, moduleType: "js" };
+    },
+    input: START,
+  };
+}
 
 /** Every file under `directory`, following links, as absolute paths. */
 async function walked(directory) {
@@ -221,12 +284,14 @@ async function engine() {
   }
 }
 
-async function build(entry, out, directories) {
+async function build({ entry, out, directories, languages }) {
   const asked = new Set();
+  const locales = localesModule(languages);
   const scratch = await mkdtemp(join(tmpdir(), "oleaph-js-"));
   try {
+    const { input, ...start } = started(entry);
     const bundle = await rolldown({
-      input: entry,
+      input,
       platform: "neutral",
       resolve: { mainFields: ["module", "main"], alias: aliases() },
       transform: {
@@ -234,15 +299,17 @@ async function build(entry, out, directories) {
           ...unenv.inject,
           process: join(root, "node", "process.cjs"),
           Temporal: [join(root, "node", "temporal.mjs"), "Temporal"],
+          Intl: [INTL, "Intl"],
         },
+        define: { "import.meta.url": JSON.stringify(APP_URL) },
       },
       external: [/^oleaph:/, /^wasi:/],
       // An app that never asks GQL is not to carry the engine.
       treeshake: { moduleSideEffects: [{ test: /^oleaph:db\/gql@/, sideEffects: false }] },
-      plugins: [engineCompatPlugin(), mimeDb, temporal, files(await gathered(directories)), nativeAddons(asked)],
+      plugins: [start, engineCompatPlugin(), mimeDb, temporal, normalize, localized, generated(LOCALES, () => locales), generated(NORMAL, normalModule), files(await gathered(directories)), nativeAddons(asked)],
     });
     const bundled = join(scratch, "app.js");
-    const { output } = await bundle.write({ file: bundled, format: "esm", minify: true });
+    const { output } = await bundle.write({ file: bundled, format: "esm", minify: true, codeSplitting: false });
     await bundle.close();
     const asks = output.some((chunk) => chunk.type === "chunk" && chunk.imports.includes(GQL));
     for (const addon of asked) {
@@ -263,21 +330,25 @@ async function build(entry, out, directories) {
   }
 }
 
-/** The command line: `build <entry> <out.wasm> [--files <dir>]...`. */
+/** The command line: `build <entry> <out.wasm> [--files <dir>]... [--locales <tag>,...]`. */
 function parsed(args) {
   const [command, entry, out, ...rest] = args;
   if (command !== "build" || entry === undefined || out === undefined) return undefined;
   const directories = [];
+  let languages = ["en"];
   for (let at = 0; at < rest.length; at += 2) {
-    if (rest[at] !== "--files" || rest[at + 1] === undefined) return undefined;
-    directories.push(rest[at + 1]);
+    const value = rest[at + 1];
+    if (value === undefined) return undefined;
+    if (rest[at] === "--files") directories.push(value);
+    else if (rest[at] === "--locales") languages = value.split(",");
+    else return undefined;
   }
-  return { entry, out, directories };
+  return { entry, out, directories, languages };
 }
 
 const asked = parsed(process.argv.slice(2));
 if (asked === undefined) {
-  console.error("usage: oleaph-js build <entry> <out.wasm> [--files <dir>]...");
+  console.error("usage: oleaph-js build <entry> <out.wasm> [--files <dir>]... [--locales <tag>,...]");
   process.exit(2);
 }
-await build(asked.entry, asked.out, asked.directories);
+await build(asked);
