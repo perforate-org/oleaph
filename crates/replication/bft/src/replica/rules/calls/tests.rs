@@ -230,6 +230,20 @@ fn what_calls_reply_counts_as_burned_at_their_height() {
 }
 
 #[test]
+fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
+    let mut ledger = installed();
+    let version = Command::Install(Install::Version {
+        app: shop(),
+        digest: Digest::component(b"nowhere"),
+    });
+    let ended = settled(&mut ledger, 1, vec![version]);
+    assert!(
+        matches!(ended.as_slice(), [Settled::Disallowed(_)]),
+        "{ended:?}"
+    );
+}
+
+#[test]
 fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
     let mut burned = Burned::new();
     burned.reply(1023);
