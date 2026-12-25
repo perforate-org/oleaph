@@ -11,8 +11,9 @@ use crate::page::{Object, Page, Placement};
 use crate::place::Shelf;
 use crate::state::State;
 
-/// How long a copy of a bucket that does not change goes without a page.
-const QUIET: u64 = 24 * 60 * 60 * 1000;
+/// How long a copy of a bucket that does not change goes without a page: a
+/// day, in milliseconds.
+const QUIET: u64 = 86_400_000;
 
 /// How many pages follow one that says it all, at most.
 const FOLLOWING: u32 = 1000;

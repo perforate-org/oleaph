@@ -488,8 +488,7 @@ async fn a_damaged_bundle_is_as_good_as_gone() {
     let damage = |place| {
         let bundle = world.files(place, "bundle").remove(0);
         let mut bytes = fs::read(&bundle).unwrap();
-        let middle = bytes.len() / 2;
-        bytes[middle] ^= 1;
+        bytes[MIB >> 1] ^= 1;
         fs::write(&bundle, bytes).unwrap();
     };
     damage("here");
@@ -507,7 +506,7 @@ async fn a_bundle_that_cannot_be_read_may_be_whole() {
     let hide = |place| {
         let bundle = world.files(place, "bundle").remove(0);
         fs::remove_file(&bundle).unwrap();
-        fs::create_dir(&bundle).unwrap();
+        fs::create_dir_all(&bundle).unwrap();
     };
     hide("here");
     world.assert_same(&world.bring(None).await.0).await;
@@ -515,4 +514,69 @@ async fn a_bundle_that_cannot_be_read_may_be_whole() {
     let catalog = Catalog::new(Memory::default());
     let brought = world.bring_to(&catalog, None).await;
     assert!(brought.is_err(), "it is not said to be lost: {brought:?}");
+}
+
+#[tokio::test]
+async fn a_damaged_page_leaves_the_one_before() {
+    let world = World::copied_to(&["here"]).await;
+    world.put("a", body(1, 10), 1).await;
+    let mut keeper = world.keeper();
+    let _first = round(&mut keeper, 10).await;
+    let first = world.files("here", "page");
+    world.put("b", body(2, 10), 11).await;
+    let _second = round(&mut keeper, 20).await;
+    let mut pages = world.files("here", "page");
+    pages.retain(|page| !first.contains(page));
+    let [last] = &pages[..] else {
+        panic!("a page more: {pages:?}");
+    };
+    fs::write(last, b"damaged").unwrap();
+    let kept = world.list(None).await.remove(0);
+    assert_eq!(kept.holds.unwrap().through, Moment::of(at(10)));
+
+    fs::remove_file(last).unwrap();
+    fs::create_dir_all(last).unwrap();
+    let unread = world.list(None).await.remove(0);
+    let kind = unread.holds.unwrap_err().kind();
+    assert_ne!(kind, std::io::ErrorKind::InvalidData, "it may be whole");
+}
+
+#[tokio::test]
+async fn a_keeper_goes_on_from_what_another_put() {
+    let world = World::copied_to(&["here", "there"]).await;
+    let [mut one, mut other] = [world.keeper(), world.keeper()];
+    world.put("a", body(1, 10), 1).await;
+    drop(copied(&mut one, 10).await);
+    world.put("b", body(2, 10), 11).await;
+    drop(copied(&mut other, 20).await);
+    let pages = world.files("here", "page");
+    let [here, _] = copied(&mut one, 30).await;
+    assert_eq!(here.objects, 2);
+    assert_eq!(world.files("here", "page"), pages, "the other put it all");
+}
+
+#[tokio::test]
+async fn a_damaged_bundle_of_a_copy_cut_short_is_passed_over() {
+    let world = World::copied_to(&["here", "there"]).await;
+    world.put("a", body(1, MIB), 1).await;
+    drop(copied(&mut world.keeper(), 10).await);
+    for place in ["here", "there"] {
+        fs::remove_file(&world.files(place, "page")[0]).unwrap();
+        fs::write(&world.files(place, "bundle")[0], b"damaged").unwrap();
+    }
+    drop(copied(&mut world.keeper(), 20).await);
+    assert_eq!(world.files("here", "bundle").len(), 2);
+    world.assert_same(&world.bring(None).await.0).await;
+
+    fs::remove_file(&world.files("here", "page")[0]).unwrap();
+    for bundle in world.files("here", "bundle") {
+        fs::remove_file(&bundle).unwrap();
+        fs::create_dir_all(&bundle).unwrap();
+    }
+    world.put("b", body(2, MIB), 21).await;
+    let places = round(&mut world.keeper(), 30).await;
+    for (place, copied) in places {
+        let is_here = place.to_string() == "here";
+        assert_eq!(copied.is_err(), is_here, "{place}: {copied:?}");
+    }
 }

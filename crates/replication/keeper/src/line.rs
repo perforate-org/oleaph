@@ -20,15 +20,15 @@ use crate::trouble::Trouble;
 
 /// How long after it looked at a place a keeper puts files there: whoever
 /// removes files waits as long after it marked the place, and sees them.
-pub(crate) const ROUND: Duration = Duration::from_secs(2 * 60 * 60);
+pub(crate) const ROUND: Duration = Duration::from_secs(7_200);
 
 /// How long after it looked it looks again before it puts more, to leave time
 /// for the longest file to arrive.
-const FRESH: Duration = Duration::from_secs(60 * 60);
+const FRESH: Duration = Duration::from_secs(3_600);
 
 /// How long a mark holds off those who put files: whoever put it stops
 /// removing before.
-const LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+const LIMIT: Duration = Duration::from_secs(86_400);
 
 /// Whether what a keeper saw at a place still holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,14 +86,13 @@ impl Line {
         self.shelf.place.name()
     }
 
-    /// Looks whether files may still be put.
-    fn stand(&mut self) -> Result<(), Trouble> {
-        match Standing::after(self.looked.elapsed()) {
+    /// Looks whether files may still be put `now`.
+    fn stand(&mut self, now: Instant) -> Result<(), Trouble> {
+        match Standing::after(now.saturating_duration_since(self.looked)) {
             Standing::Holds => Ok(()),
             Standing::Asks => {
-                let looked = Instant::now();
                 unmarked(&self.shelf.place, &self.shelf.folder)?;
-                self.looked = looked;
+                self.looked = now;
                 Ok(())
             }
             Standing::Over => Err(Trouble::Slow),
@@ -105,7 +104,7 @@ impl Line {
         if self.shelf.bundles.contains(&name) {
             return Ok(());
         }
-        self.stand()?;
+        self.stand(Instant::now())?;
         let folder = Kind::Bundle.within(&self.shelf.folder);
         self.shelf.place.put(&folder, &name.to_string(), bytes)?;
         self.shelf.bundles.extend([name]);
@@ -118,7 +117,7 @@ impl Line {
         let Some(page) = Head::next(self.head.as_deref(), state) else {
             return Ok(());
         };
-        self.stand()?;
+        self.stand(Instant::now())?;
         let folder = Kind::Page.within(&self.shelf.folder);
         let mut writing = Writing::new(&folder)?;
         writing.push(self.shelf.place.ring(), &page.encode()?)?;
@@ -205,11 +204,16 @@ impl Line {
 fn unmarked(place: &Place, folder: &str) -> Result<(), Trouble> {
     let now = SystemTime::now();
     let marks = place.vault().dated(&Kind::Mark.within(folder))?;
-    let holds = |put: SystemTime| now.duration_since(put).map_or(true, |age| age < LIMIT);
-    if marks.into_iter().any(|(_, put)| holds(put)) {
+    if marks.into_iter().any(|(_, put)| holds_off(put, now)) {
         return Err(Trouble::Marked);
     }
     Ok(())
+}
+
+/// Whether a mark `put` then holds off those who put files `now`.
+fn holds_off(put: SystemTime, now: SystemTime) -> bool {
+    // One of a clock that runs ahead was put a moment ago.
+    now.duration_since(put).map_or(true, |age| age < LIMIT)
 }
 
 /// The copies of a bucket once it was read.
@@ -342,13 +346,21 @@ impl Lines {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
 
-    use super::{FRESH, ROUND, Standing};
+    use oleaph_vault::{Directory, Vault as _};
+
+    use super::{FRESH, LIMIT, Line, ROUND, Standing, holds_off};
+    use crate::place::Place;
+    use crate::trouble::Trouble;
+
+    fn before(age: Duration) -> Duration {
+        age.saturating_sub(Duration::from_nanos(1))
+    }
 
     #[test]
     fn what_was_seen_holds_for_a_while() {
-        let before = |age: Duration| age.saturating_sub(Duration::from_nanos(1));
         for (age, standing) in [
             (Duration::ZERO, Standing::Holds),
             (before(FRESH), Standing::Holds),
@@ -358,5 +370,38 @@ mod tests {
         ] {
             assert_eq!(Standing::after(age), standing, "{age:?}");
         }
+    }
+
+    #[test]
+    fn a_mark_holds_off_for_a_day() {
+        let put = SystemTime::UNIX_EPOCH + LIMIT;
+        for (now, holds) in [
+            (SystemTime::UNIX_EPOCH, true),
+            (put, true),
+            (put + before(LIMIT), true),
+            (put + LIMIT, false),
+        ] {
+            assert_eq!(holds_off(put, now), holds, "{now:?}");
+        }
+    }
+
+    #[test]
+    fn who_took_long_looks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Directory::new(dir.path().to_owned());
+        let ring = Arc::new("01".repeat(32).parse().unwrap());
+        let place = Place::new("here".parse().unwrap(), Arc::new(vault.clone()), ring);
+        let mut line = Line::open(place, "bucket/copy".to_owned(), None).unwrap();
+        let opened = line.looked;
+        line.stand(opened + before(FRESH)).unwrap();
+        assert_eq!(line.looked, opened, "there was no need");
+        line.stand(opened + FRESH).unwrap();
+        assert_eq!(line.looked, opened + FRESH);
+        let marked = opened + (FRESH + FRESH);
+        vault.put("bucket/copy/mark", "00", &[]).unwrap();
+        let refused = line.stand(marked);
+        assert!(matches!(refused, Err(Trouble::Marked)), "{refused:?}");
+        let late = line.stand(opened + (FRESH + ROUND));
+        assert!(matches!(late, Err(Trouble::Slow)), "{late:?}");
     }
 }
