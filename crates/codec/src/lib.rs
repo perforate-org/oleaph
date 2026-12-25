@@ -1,4 +1,4 @@
-//! Little-endian, length-prefixed binary encoding shared by OleaphDB's log
+//! Little-endian, length-prefixed binary encoding shared by Oleaph DB's log
 //! records, snapshots and messages.
 //!
 //! Writers append fixed-width little-endian integers and [`put_bytes`]
@@ -45,7 +45,7 @@ pub enum DecodeError {
     #[error("checksum does not match")]
     Checksum,
     /// The input does not start with the expected magic bytes.
-    #[error("not an OleaphDB file")]
+    #[error("not an Oleaph DB file")]
     Magic,
     /// The format version is not one this build reads.
     #[error("unknown format version {0}")]

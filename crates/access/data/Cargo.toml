@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-data"
-description = "How typed keys and values lie in OleaphDB: the layout clients and Wasm procedures share"
+description = "How typed keys and values lie in Oleaph DB: the layout clients and Wasm procedures share"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

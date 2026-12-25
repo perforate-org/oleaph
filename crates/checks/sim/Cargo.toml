@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-sim"
-description = "Deterministic simulation of OleaphDB clusters: a seeded network with partitions, loss and delay, crashes and restarts"
+description = "Deterministic simulation of Oleaph DB clusters: a seeded network with partitions, loss and delay, crashes and restarts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

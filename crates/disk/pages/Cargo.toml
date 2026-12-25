@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-pages"
-description = "OleaphDB's page store: a page space kept on disk in immutable checkpoint files, with the pages changed since in memory"
+description = "Oleaph DB's page store: a page space kept on disk in immutable checkpoint files, with the pages changed since in memory"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

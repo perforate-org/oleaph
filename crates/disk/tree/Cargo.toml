@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-tree"
-description = "OleaphDB's B+tree over the page store: byte keys to byte values, kept in 4 KiB pages"
+description = "Oleaph DB's B+tree over the page store: byte keys to byte values, kept in 4 KiB pages"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

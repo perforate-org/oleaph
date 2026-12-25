@@ -1,4 +1,4 @@
-//! Byzantine fault tolerant consensus for OleaphDB's shards.
+//! Byzantine fault tolerant consensus for Oleaph DB's shards.
 //!
 //! A shard whose replicas are run by independent operators cannot trust
 //! any one of them, as Raft trusts its leader. Here, as on the Internet

@@ -27,5 +27,5 @@ client.on(Events.MessageCreate, async (message) => {
   await answer.edit(`${content} done`);
 });
 
-// `oleaph worker` puts the real token in.
+// `oleaph daemon` puts the real token in.
 client.login('placeholder');
