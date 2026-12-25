@@ -16,7 +16,7 @@ import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
-export { gql, GraphError } from "./gql.ts";
+export { gql, GraphError, sql } from "./gql.ts";
 export * as graph from "./graph.ts";
 
 /** Why the host refused a read or a write. */

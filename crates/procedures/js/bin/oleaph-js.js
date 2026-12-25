@@ -11,7 +11,7 @@
 // read: each at its path under the directory the build runs in, which is
 // the app's working directory, `/`.
 //
-// An app that asks GQL (`db.gql`) carries the engine that answers it,
+// An app that asks GQL or SQL (`db.gql`, `db.sql`) carries the engine that answers it,
 // engine.wasm beside this package's package.json: the repository builds it with
 // `crates/procedures/engine/build.sh crates/procedures/js/engine.wasm`.
 //
@@ -38,7 +38,7 @@ const MIME_DB_UNPACKED = join(root, "node", "mime-db.cjs");
 const FILES = join(root, "node", "files.cjs");
 const INTL = join(root, "node", "intl.mjs");
 
-/** What an app that asks GQL imports, and the engine that answers it. */
+/** What an app that asks GQL or SQL imports, and the engine that answers it. */
 const GQL = "oleaph:db/gql@0.1.0";
 const ENGINE = join(root, "engine.wasm");
 /** The custom section of an app's component that carries its engine. */
@@ -212,12 +212,12 @@ function withSection(component, name, data) {
   return Buffer.concat([component, Uint8Array.of(0), size, length, named, data]);
 }
 
-/** The engine an app that asks GQL carries. */
+/** The engine an app that asks GQL or SQL carries. */
 async function engine() {
   try {
     return await readFile(ENGINE);
   } catch (cause) {
-    throw new Error(`the app asks GQL, and ${ENGINE} is not built`, { cause });
+    throw new Error(`the app asks the graph, and ${ENGINE} is not built`, { cause });
   }
 }
 
@@ -237,7 +237,7 @@ async function build(entry, out, directories) {
         },
       },
       external: [/^oleaph:/, /^wasi:/],
-      // An app that never asks GQL is not to carry the engine.
+      // An app that never asks the graph is not to carry the engine.
       treeshake: { moduleSideEffects: [{ test: /^oleaph:db\/gql@/, sideEffects: false }] },
       plugins: [engineCompatPlugin(), mimeDb, temporal, files(await gathered(directories)), nativeAddons(asked)],
     });
