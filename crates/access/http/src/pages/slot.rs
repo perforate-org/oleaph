@@ -20,8 +20,28 @@ pub(crate) type Checked = Option<(Arc<Page>, Holds)>;
 /// with, or that it is to look again.
 pub(crate) type Answered = Option<(Arc<Page>, Served)>;
 
-/// The page to check, if one is kept, and those who asked.
-pub(crate) type Group = (Option<Arc<Page>>, Vec<Sender<Checked>>);
+/// The requests that one check answers, and the page to check, if one is
+/// kept.
+#[derive(Debug)]
+pub(crate) struct Group {
+    page: Option<Arc<Page>>,
+    asked: Vec<Sender<Checked>>,
+}
+
+impl Group {
+    /// The page to check, if one is kept.
+    pub(super) const fn page(&self) -> Option<&Arc<Page>> {
+        self.page.as_ref()
+    }
+
+    /// Tells all of them what the check came to.
+    pub(super) fn tell(self, checked: &Checked) {
+        for asker in self.asked {
+            // One who left asks no more.
+            let _left = asker.send(checked.clone());
+        }
+    }
+}
 
 /// The page kept of one address, if any.
 #[derive(Debug, Default)]
@@ -167,9 +187,10 @@ impl State {
     }
 
     fn group(&mut self) -> Option<Group> {
-        let group = self.checking.take().filter(|group| !group.is_empty())?;
+        let asked = self.checking.take().filter(|asked| !asked.is_empty())?;
         self.checking = Some(Vec::new());
-        Some((self.page.clone(), group))
+        let page = self.page.clone();
+        Some(Group { page, asked })
     }
 
     fn renew(&mut self, came: Came, page: &Arc<Page>) -> Option<(Receiver<Answered>, Turn)> {

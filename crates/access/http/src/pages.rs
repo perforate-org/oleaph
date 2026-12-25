@@ -146,18 +146,15 @@ impl<A: Apps> Viewed<A> {
     /// Checks the page for all who ask, group after group, until nobody
     /// does.
     async fn check(self) {
-        while let Some((page, group)) = self.slot.group() {
-            let checked = match page {
+        while let Some(group) = self.slot.group() {
+            let checked = match group.page() {
                 Some(page) => {
                     let holds = page.check(self.apps.as_ref(), &self.address).await;
-                    Some((page, holds))
+                    Some((Arc::clone(page), holds))
                 }
                 None => None,
             };
-            for asker in group {
-                // One who left asks no more.
-                let _left = asker.send(checked.clone());
-            }
+            group.tell(&checked);
         }
     }
 
