@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -76,18 +75,18 @@ func (a Assurance) home(key string) []string {
 
 func (c *Cluster) charter(namespace string) string { return filepath.Join(c.Dir, namespace+".charter") }
 
-// charters writes the files that name the committees: every node in both.
+// charters writes the files that name the committees: every node in both,
+// under a key of its own to vote with in each.
 func (c *Cluster) charters() error {
-	var members strings.Builder
-	for _, n := range c.Nodes {
-		consensus, err := c.keyOf(n.disk.Dir, "--consensus")
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&members, "member %d %s %s %s operator%d\n", n.ID, n.public(), n.key, consensus, n.ID)
-	}
 	for _, one := range committees {
-		text := fmt.Sprintf("shard %d\nnamespace %d %s\n%s", one.shard, one.namespace, one.name, members.String())
+		text := fmt.Sprintf("shard %d\nnamespace %d %s\n", one.shard, one.namespace, one.name)
+		for _, n := range c.Nodes {
+			vote, err := c.keyOf(n.disk.Dir, "--vote", fmt.Sprint(one.shard))
+			if err != nil {
+				return err
+			}
+			text += fmt.Sprintf("member %d %s %s %s operator%d\n", n.ID, n.public(), n.key, vote, n.ID)
+		}
 		if err := os.WriteFile(c.charter(one.name), []byte(text), 0o644); err != nil {
 			return err
 		}
