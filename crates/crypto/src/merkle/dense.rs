@@ -34,6 +34,7 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
+use crate::merkle::block::Derived;
 #[cfg(verus_keep_ghost)]
 use crate::merkle::dense::climb::shown;
 use crate::merkle::dense::climb::{climb, fork, rooted, void};
@@ -43,8 +44,7 @@ mod climb;
 
 /// The context of a leaf's hash: its number and its content.
 const LEAF: &str = "oleaph-crypto 2026-12 dense leaf";
-static LEAF_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(LEAF));
+static LEAF_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(LEAF));
 
 /// How many levels a tree of `u32` leaves has at most, the leaves' own
 /// among them.
@@ -81,9 +81,7 @@ impl Dense {
     /// The hash of leaf `number`, which holds `content`.
     #[must_use]
     pub fn leaf(number: u32, content: &[u8]) -> Digest {
-        let mut hasher = blake3::Hasher::clone(&LEAF_HASHER);
-        let _hasher = hasher.update(&number.to_le_bytes()).update(content);
-        Digest::new(*hasher.finalize().as_bytes())
+        Digest::new(LEAF_KEY.hash([&number.to_le_bytes(), content]))
     }
 
     /// How many leaves it has.

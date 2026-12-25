@@ -118,8 +118,11 @@ fn bytes() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn deliver() -> impl Strategy<Value = Call> {
-    (any::<[u8; 20]>(), bytes())
-        .prop_map(|(id, proof)| Call::Deliver(oleaph_storage::MessageId::new(id), proof))
+    let ids = proptest::collection::btree_set(any::<[u8; 20]>(), 0..4);
+    (ids, bytes()).prop_map(|(ids, proof)| {
+        let ids = ids.into_iter().map(oleaph_storage::MessageId::new);
+        Call::Deliver(ids.collect(), proof)
+    })
 }
 
 fn txn() -> impl Strategy<Value = Call> {
@@ -182,7 +185,8 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
         });
     prop_oneof![
         ran,
-        bytes().prop_map(|key| Rehearsed::Lacks(oleaph_storage::Missing::Key(key))),
+        proptest::collection::vec(bytes(), 1..3)
+            .prop_map(|keys| Rehearsed::Lacks(oleaph_storage::Missing::Keys(keys))),
         (1..4_u32).prop_map(|nodes| {
             let labels = |node| {
                 oleaph_graph::GraphRead::Labels(oleaph_graph::GlobalVertexId::new(
@@ -192,6 +196,10 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
             };
             let reads = (0..nodes).map(labels).collect();
             Rehearsed::Lacks(oleaph_storage::Missing::Graph(reads))
+        }),
+        any::<Option<u16>>().prop_map(|label| {
+            let roster = oleaph_storage::group::roster(label.map(lara_graph::NodeLabel::new));
+            Rehearsed::Lacks(oleaph_storage::Missing::Listed(roster))
         }),
         Just(Rehearsed::Lacks(oleaph_storage::Missing::Span(
             left().keys().iter().next().unwrap()

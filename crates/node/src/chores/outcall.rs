@@ -18,8 +18,9 @@
 //!
 //! A BFT shard has no leader its members would take the word of. Its
 //! members fire its timers and deliver its messages themselves, several
-//! send each request, and one after another carries a message for keys of
-//! another shard there, and the reply back, each with its shard's proof. A
+//! send each request, and one after another carries the messages for keys of
+//! another shard there, and the replies back, each time with one proof of its
+//! shard for many. A
 //! handler whose keys lie on several shards one after another runs across
 //! them, with the answer the members agreed on or the message they were
 //! shown. So that a message waits for no more than its shard's word, they
@@ -33,11 +34,11 @@ use oleaph_bft::{Due, Letter, Turn};
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_http::Sender;
-use oleaph_net::{BftReplica, Inbox, Near, Replica, Wall};
+use oleaph_net::{Inbox, Near, Replica, Wall};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{
-    Abort, Call, Command, Deadline, Destinations, Interpreted, Message, OutcallId, Outcalled,
-    Outcome, Recipient, Replied, Request, Sent, Unanswered,
+    Abort, Call, Command, Deadline, Destinations, Interpreted, OutcallId, Outcalled, Outcome,
+    Recipient, Replied, Request, Sent, Unanswered,
 };
 
 use crate::charter::Committees;
@@ -88,12 +89,13 @@ impl Sending {
                 (state.shard().namespace(), kv.destinations().clone(), outbox)
             });
             let shard = replica.shard_id();
-            for (id, sent, awaited) in outbox
-                .into_iter()
-                .filter(|(id, ..)| self.flying.take_off(shard, Due::Answer(*id)))
-            {
+            let starts = outbox.into_iter().filter_map(|(id, sent, awaited)| {
+                let flight = self.flying.take_off(shard, Due::Answer(id))?;
+                Some((flight, id, sent, awaited))
+            });
+            for (flight, id, sent, awaited) in starts {
                 self.start(
-                    Arc::clone(&replica),
+                    (Arc::clone(&replica), flight),
                     (namespace, id),
                     (sent, awaited),
                     &destinations,
@@ -127,15 +129,27 @@ impl Sending {
                 .map(move |(due, turn, asked)| (*shard, replica, due, turn, asked))
         });
         let mut awaited = BTreeSet::new();
+        let mut bags = shared::Bags::default();
         for (shard, replica, due, turn, asked) in work {
             let _new = awaited.insert((shard, due));
             let has = (&mut self.late, &self.flying);
-            if begins(has, (shard, due), turn, now) {
-                let with = (self.sender.clone(), Arc::clone(&self.client));
-                let sending = asked.go(with, Arc::clone(replica));
-                self.flying.land_after((shard, due), sending);
+            let Some(flight) = begins(has, (shard, due), turn, now) else {
+                continue;
+            };
+            match asked {
+                Asked::Web(id, request) => {
+                    let sending =
+                        shared::fetch(self.sender.clone(), Arc::clone(replica), id, request);
+                    flight.lasts(sending);
+                }
+                Asked::App(letter) => bags.add(&*self.client, replica, (letter, flight)),
+                Asked::Handler(call) => {
+                    let namespace = replica.shard().namespace();
+                    flight.lasts(shared::run(Arc::clone(&self.client), namespace, call));
+                }
             }
         }
+        bags.send(&self.client);
         self.late
             .clear_but(&awaited, |shard| committees.contains_key(&shard));
     }
@@ -144,13 +158,11 @@ impl Sending {
     /// `namespace`, whose apps may call the places `allowed`, to `awaited`.
     fn start(
         &self,
-        replica: Arc<Replica>,
+        (replica, flight): (Arc<Replica>, Flight),
         (namespace, id): (NamespaceId, OutcallId),
         (sent, awaited): (Sent, Recipient),
         allowed: &Destinations,
     ) {
-        let flying = self.flying.clone();
-        let landing = (replica.shard_id(), Due::Answer(id));
         let replied = if let Recipient::Web(request) = awaited {
             let sender = self.sender.clone();
             let allowed = allowed.clone();
@@ -161,10 +173,11 @@ impl Sending {
                 ))
                 .map(|answer| (answer, None))
             })
-        } else if let Recipient::App(message) = awaited {
+        } else if let Recipient::App(_) = awaited {
             let client = Arc::clone(&self.client);
+            let call = Call::delivered(&sent);
             tokio::spawn(async move {
-                let (reply, at) = deliver(&client, namespace, &message).await?;
+                let (reply, at) = deliver(&client, namespace, &call?).await?;
                 Some((Outcalled::replied(id, reply), at))
             })
         } else {
@@ -172,15 +185,14 @@ impl Sending {
             tokio::spawn(async move { Some((Outcalled::fired(id), None)) })
         };
         let client = Arc::clone(&self.client);
-        drop(tokio::spawn(async move {
+        flight.lasts(async move {
             if let Ok(Some((outcalled, at))) = replied.await {
                 // An answer that does not apply is sent again, or the
                 // message delivered again and answered alike, on a later
                 // look.
                 hand(&client, (&replica, namespace), (sent, outcalled), at).await;
             }
-            flying.land(landing);
-        }));
+        });
     }
 }
 
@@ -194,69 +206,58 @@ enum Asked {
     Handler(Call),
 }
 
-impl Asked {
-    /// Does it for an app of `replica`'s shard, and brings the shard what came
-    /// back.
-    async fn go(
-        self,
-        (sender, client): (Sender, Arc<Client<Near, Wall>>),
-        replica: Arc<BftReplica>,
-    ) {
-        match self {
-            Self::Web(id, request) => shared::fetch(sender, replica, id, request).await,
-            Self::App(letter) => shared::carry(&client, &replica, &letter).await,
-            Self::Handler(call) => {
-                shared::run(&client, replica.shard().namespace(), &call).await;
-            }
-        }
-    }
-}
-
 /// The outcalls this node is sending, by shard.
 #[derive(Debug, Clone, Default)]
 struct Flying(Arc<Mutex<BTreeSet<(ShardId, Due)>>>);
 
 impl Flying {
-    /// Marks what is `due` on `shard` as in flight: whether it was not already.
-    fn take_off(&self, shard: ShardId, due: Due) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((shard, due))
+    /// Marks what is `due` on `shard` as in flight until the [`Flight`] is
+    /// dropped: `None` when it is already.
+    fn take_off(&self, shard: ShardId, due: Due) -> Option<Flight> {
+        let flown = (shard, due);
+        let mut flying = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        flying.insert(flown).then(|| Flight {
+            flying: self.clone(),
+            flown,
+        })
     }
+}
 
-    /// Does `sending`, then marks `flown` as no longer in flight.
-    fn land_after(
-        &self,
-        flown: (ShardId, Due),
-        sending: impl Future<Output = ()> + Send + 'static,
-    ) {
-        let flying = self.clone();
+/// An outcall in flight, until this is dropped.
+#[derive(Debug)]
+struct Flight {
+    flying: Flying,
+    flown: (ShardId, Due),
+}
+
+impl Flight {
+    /// Does `sending`, and lasts as long.
+    fn lasts(self, sending: impl Future<Output = ()> + Send + 'static) {
         drop(tokio::spawn(async move {
             sending.await;
-            flying.land(flown);
+            drop(self);
         }));
     }
+}
 
-    /// Marks `landed` as no longer in flight.
-    fn land(&self, landed: (ShardId, Due)) {
-        let _flew = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&landed);
+impl Drop for Flight {
+    fn drop(&mut self) {
+        let flying = &self.flying.0;
+        let mut flying = flying.lock().unwrap_or_else(PoisonError::into_inner);
+        let _flew = flying.remove(&self.flown);
     }
 }
 
 /// Marks `asked` as in flight if a member whose turn is `turn` sends it at
-/// `now`: whether it does, and was not sending it already.
+/// `now`: `None` when it does not, or is sending it already.
 fn begins(
     (late, flying): (&mut shared::Late, &Flying),
     asked: (ShardId, Due),
     turn: Turn,
     now: Deadline,
-) -> bool {
-    late.sends(asked, turn, now) && flying.take_off(asked.0, asked.1)
+) -> Option<Flight> {
+    let sends = late.sends(asked, turn, now);
+    sends.then(|| flying.take_off(asked.0, asked.1)).flatten()
 }
 
 /// What came of handing an answer to its handler.
@@ -356,18 +357,17 @@ const fn ran_across(ran: &Result<Interpreted, Error>) -> Handed {
     }
 }
 
-/// Delivers `message`, kept by a shard of `namespace`, through `client`:
-/// what it came to, and what the clock of the shard that took it showed, or
+/// Delivers a message that a shard of `namespace` keeps through `client`,
+/// by making `call`: what it came to, and what the clock of the shard that took it showed, or
 /// `None` when it is to be delivered again.
 async fn deliver(
     client: &Client<Near, Wall>,
     namespace: NamespaceId,
-    message: &Message,
+    call: &Call,
 ) -> Option<(Replied, Option<Deadline>)> {
-    let call = Call::delivered(message)?;
     // A client that learned nothing new routes as it knew.
     let _learned = client.learn().await;
-    let ran = Direct::new(client).run_seen(namespace, &call).await;
+    let ran = Direct::new(client).run_seen(namespace, call).await;
     let at = ran.as_ref().ok().map(|(_, at)| *at);
     Some((replied(ran.map(|(reply, _)| reply))?, at))
 }
@@ -422,9 +422,10 @@ mod tests {
         );
         let now = Deadline::new(10);
         let mut starts = |turn| begins((&mut late, &flying), asked, turn, now);
-        assert!(!starts(Turn::Later), "others go first");
-        assert!(starts(Turn::Now), "not in flight before");
-        assert!(!starts(Turn::Now), "in flight");
+        assert!(starts(Turn::Later).is_none(), "others go first");
+        let flight = starts(Turn::Now);
+        assert!(flight.is_some(), "not in flight before");
+        assert!(starts(Turn::Now).is_none(), "in flight");
     }
 
     #[test]
@@ -495,10 +496,12 @@ mod tests {
         let flying = Flying::default();
         let shard = ShardId::new(3);
         let id = Due::Answer(OutcallId::new(Version::new(5), 0));
-        assert!(flying.take_off(shard, id), "first");
-        assert!(!flying.take_off(shard, id), "already flying");
-        assert!(flying.take_off(ShardId::new(4), id), "another shard's");
-        flying.land((shard, id));
-        assert!(flying.take_off(shard, id), "landed");
+        let first = flying.take_off(shard, id);
+        assert!(first.is_some(), "first");
+        assert!(flying.take_off(shard, id).is_none(), "already flying");
+        let other = flying.take_off(ShardId::new(4), id);
+        assert!(other.is_some(), "another shard's");
+        drop(first);
+        assert!(flying.take_off(shard, id).is_some(), "landed");
     }
 }

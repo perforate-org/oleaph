@@ -162,9 +162,9 @@ fn told(chronicle: &Chronicle) -> Result<Option<String>, Broken> {
     Ok(covered.map(|covered| {
         let since = covered.since().map_or_else(
             || "its beginning".to_owned(),
-            |since| Moment::of(since).to_string(),
+            |since| Moment::from(since).to_string(),
         );
-        let until = Moment::of(covered.until());
+        let until = Moment::before(covered.until());
         format!("{} (bft): {since} to {until}", chronicle.shard())
     }))
 }
@@ -242,7 +242,7 @@ mod tests {
             |until: Option<u64>| super::between(Deadline::new(60_000), until.map(Deadline::new));
         assert_eq!(between(None), "nothing yet");
         assert_eq!(between(Some(59_999)), "nothing yet");
-        let one = "1970-01-01T00:01:00.000Z to 1970-01-01T00:01:00.000Z";
+        let one = "1970-01-01T00:01:00.000000Z to 1970-01-01T00:01:00.000000Z";
         assert_eq!(between(Some(60_000)), one);
     }
 
@@ -254,8 +254,8 @@ mod tests {
         };
         assert_eq!(said(Verdict::Sound), None);
         let told = said(Verdict::Unsound("a gap".to_owned())).unwrap();
-        let wanted = "s1 does not restore between 1970-01-01T00:00:00.000Z \
-                      and 1970-01-01T00:01:00.000Z: a gap";
+        let wanted = "s1 does not restore between 1970-01-01T00:00:00.000000Z \
+                      and 1970-01-01T00:01:00.000000Z: a gap";
         assert_eq!(told, wanted);
     }
 

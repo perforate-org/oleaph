@@ -73,6 +73,21 @@ impl GraphRead {
         }
     }
 
+    /// The read of how many edges it finds, if it finds all of a kind that a
+    /// vertex has.
+    #[must_use]
+    pub const fn degree(&self) -> Option<Self> {
+        match self {
+            Self::Neighbors(of) | Self::Edges(of) => Some(Self::Degree(*of)),
+            Self::Degree(_)
+            | Self::Between(_)
+            | Self::Property(..)
+            | Self::Labels(_)
+            | Self::Incident(..)
+            | Self::Room(_) => None,
+        }
+    }
+
     /// The partition, or the one that holds the vertex: where the read goes.
     #[must_use]
     pub const fn vgp(&self) -> Vgp {
@@ -264,6 +279,49 @@ impl Roster {
         (from.vgp() <= self.through).then_some(Self { from, ..*self })
     }
 
+    /// All that it finds and what it leaves for more of its kind, as `page`
+    /// finds each: `None` when that is more than `limit`.
+    ///
+    /// # Errors
+    ///
+    /// Why a page was not found.
+    pub fn whole<E>(
+        self,
+        limit: usize,
+        mut page: impl FnMut(&Self) -> Result<Vec<GlobalVertexId>, E>,
+    ) -> Result<Option<Vec<GlobalVertexId>>, E> {
+        let mut listed = Vec::new();
+        let mut next = Some(self);
+        while let Some(roster) = next {
+            let found = page(&roster)?;
+            next = roster.rest(&found);
+            listed.extend(found);
+            if listed.len() > limit {
+                return Ok(None);
+            }
+        }
+        Ok(Some(listed))
+    }
+
+    /// The label and the vertex it starts with, which tell it from others of
+    /// its kind.
+    pub(crate) fn start(&self) -> (Option<u16>, GlobalVertexId) {
+        (self.label.map(NodeLabel::id), self.from)
+    }
+
+    /// What is left to read once `page`, which starts where it does and may
+    /// end before it, found `listed`: `None` when that was all.
+    pub(crate) fn after(&self, page: &Self, listed: &[GlobalVertexId]) -> Option<Self> {
+        if let Some(rest) = page.rest(listed) {
+            return Some(Self {
+                from: rest.from,
+                ..*self
+            });
+        }
+        let from = Vgp::new(page.through.get().checked_add(1)?).first();
+        (from.vgp() <= self.through).then_some(Self { from, ..*self })
+    }
+
     /// The vertices it may find.
     pub(crate) fn vertices(&self) -> RangeInclusive<GlobalVertexId> {
         self.from..=GlobalVertexId::new(self.through, NodeId::new(u32::MAX))
@@ -390,6 +448,17 @@ mod tests {
     }
 
     #[test]
+    fn a_read_of_all_edges_of_a_kind_has_a_degree() {
+        let of = Neighbors::new(vertex(1, 2), EdgeLabel::new(3), Direction::Outgoing);
+        for whole in [GraphRead::Neighbors(of), GraphRead::Edges(of)] {
+            assert_eq!(whole.degree(), Some(GraphRead::Degree(of)), "{whole:?}");
+        }
+        for other in [GraphRead::Degree(of), GraphRead::Labels(vertex(1, 2))] {
+            assert_eq!(other.degree(), None, "{other:?}");
+        }
+    }
+
+    #[test]
     fn unknown_tags_are_refused() {
         let decode = |bytes: &[u8]| GraphRead::decode(&mut Reader::new(bytes));
         assert_eq!(decode(&[9]), Err(DecodeError::Tag(9)), "of a read");
@@ -445,6 +514,40 @@ mod tests {
         let end = Roster::new(None, partitions(3, u16::MAX), 1);
         assert_eq!(end.rest(&[vertex(u16::MAX, LAST)]), None, "none past it");
         assert_eq!(Roster::new(None, partitions(3, 4), 0).rest(&[]), None);
+    }
+
+    #[test]
+    fn a_whole_roster_is_found_a_page_at_a_time() {
+        let all = [(3, 0), (3, 4), (4, 1), (4, 2), (4, 7)].map(|(vgp, node)| vertex(vgp, node));
+        let two = Roster::new(None, partitions(3, 4), 2);
+        let mut pages = 0_usize;
+        let mut whole = |limit| {
+            pages = 0;
+            two.whole(limit, |page| {
+                pages = pages.saturating_add(1);
+                let found = all.iter().filter(|of| page.vertices().contains(of));
+                Ok::<_, ()>(found.take(2).copied().collect())
+            })
+        };
+        assert_eq!(whole(5), Ok(Some(all.to_vec())), "as many as it may");
+        assert_eq!(whole(4), Ok(None), "one more");
+        assert_eq!(whole(1), Ok(None));
+        assert_eq!(pages, 1, "no more is read then");
+        assert_eq!(two.whole(5, |_| Err("no")), Err("no"));
+    }
+
+    #[test]
+    fn what_is_left_past_a_page_begins_where_that_ended() {
+        let two = Roster::new(None, partitions(3, 9), 2);
+        let page = Roster::new(None, partitions(3, 4), 2);
+        let full = two.after(&page, &[vertex(3, 1), vertex(3, 7)]);
+        let past = full.map(|rest| rest.vertices());
+        assert_eq!(past, Some(vertex(3, 8)..=vertex(9, LAST)));
+        let next = two.after(&page, &[vertex(3, 1)]);
+        assert_eq!(next, Some(Roster::new(None, partitions(5, 9), 2)));
+        assert_eq!(two.after(&two, &[vertex(3, 1)]), None, "the last page");
+        let end = Roster::new(None, partitions(3, u16::MAX), 2);
+        assert_eq!(end.after(&end, &[]), None, "none past it");
     }
 
     #[test]

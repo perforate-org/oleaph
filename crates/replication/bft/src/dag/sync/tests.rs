@@ -772,6 +772,25 @@ fn a_member_asks_for_the_blocks_of_a_round_that_do_not_come() {
     assert_eq!(held.late(&whole.cores[0], at(1), at(2)), []);
 }
 
+#[test]
+fn a_member_whose_blocks_stop_is_silent_once_the_others_are_well_ahead() {
+    let mut table = Table::new();
+    let silent = |at: &Table| at.cores[0].silent().into_iter().collect::<Vec<_>>();
+    assert_eq!(silent(&table), [], "nobody made a block");
+    table.run(&[0, 1, 2, 3], 5);
+    assert_eq!(silent(&table), []);
+    let newest = |at: &Table| at.cores[0].holds().into_values().max().unwrap();
+    let mut ahead = 0;
+    while ahead < 10 {
+        let next = table.cores[0].round().get() + 1;
+        table.run(&[0, 1, 2], next);
+        let left = table.cores[0].holds()[&node(3)];
+        ahead = newest(&table).get() - left.get();
+        let expected = if ahead < 8 { vec![] } else { vec![node(3)] };
+        assert_eq!(silent(&table), expected, "{ahead} rounds");
+    }
+}
+
 proptest! {
     #[test]
     fn what_a_member_asks_and_says_reads_as_written(

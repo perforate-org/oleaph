@@ -12,7 +12,7 @@ import {
   type TemporalParts,
   TemporalValue,
 } from "../src/index.ts";
-import { putQuery, putRecord, Reader, readResult, readValue, Writer } from "../src/wire.ts";
+import { asks, putRecord, Reader, readResult, readValue, Writer } from "../src/wire.ts";
 
 const bytes = (...held: number[]) => Uint8Array.from(held);
 
@@ -52,8 +52,17 @@ test("a value is read as it was laid out", () => {
 });
 
 test("a query lies as its text, then a record of its parameters", () => {
-  const { frame } = putQuery("", {});
-  assert.deepEqual([...frame], [0, 0, 0, 0, 30, 0, 0, 0, 0]);
+  const { frame } = asks.gql("", {});
+  assert.deepEqual([...frame], [0, 0, 0, 0, 0, 30, 0, 0, 0, 0]);
+});
+
+test("edges are taken one of three ways", () => {
+  const node = NodeId.at(0, 7);
+  const ways = (["out", "in", "both"] as const).map(
+    (direction) => asks.degree(node, { direction }).frame[13],
+  );
+  assert.deepEqual(ways, [0, 1, 2]);
+  assert.throws(() => asks.degree(node, { direction: "outgoing" as never }), TypeError);
 });
 
 test("narrow numbers are read by their width", () => {
@@ -120,6 +129,32 @@ test("a date, a time or a duration is written as ISO 8601 has it", () => {
   }
   const moment = new Date(-1500);
   assert.equal(String(TemporalValue.from(moment)), "1969-12-31T23:59:58.5Z");
+});
+
+test("a datetime is laid in 8 bytes, or in 12 where they do not reach it", () => {
+  for (const [seconds, nanos, bytes] of [
+    [0n, 0, 8],
+    [-1n, 999_999_999, 8],
+    [9_223_372_036n, 854_775_807, 8],
+    [9_223_372_036n, 854_775_808, 12],
+    [-9_223_372_037n, 145_224_192, 8],
+    [-9_223_372_037n, 145_224_191, 12],
+    [253_402_300_799n, 999_999_999, 12],
+  ] as const) {
+    for (const [parts, near, far, zone] of [
+      [{ kind: "datetime", seconds, nanos }, 35, 23, 0],
+      [{ kind: "local-datetime", seconds, nanos }, 36, 24, 0],
+      [{ kind: "zoned-datetime", seconds, nanos, offset: -3600 }, 37, 25, 4],
+    ] satisfies Array<[TemporalParts, number, number, number]>) {
+      const value = new TemporalValue(parts);
+      // Past the record's tag, count and one name.
+      const laid = putRecord(new Writer(), { t: value }).frame.subarray(10);
+      assert.deepEqual([laid[0], laid.length], [bytes === 8 ? near : far, 1 + bytes + zone]);
+      assert.deepEqual(readValue(new Reader(laid)), value);
+    }
+  }
+  const whole = new TemporalValue({ kind: "datetime", seconds: 0n, nanos: 1_000_000_000 });
+  assert.throws(() => putRecord(new Writer(), { t: whole }), RangeError);
 });
 
 test("a row is read as the shape it is given, or fails naming the column", () => {

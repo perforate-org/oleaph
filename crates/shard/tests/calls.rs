@@ -10,19 +10,19 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use blake3 as _;
-use lara_graph::{Direction, EdgeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec as _;
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, Finding, Found,
     GlobalVertexId, GraphRead, Neighbors, Place, Vgp,
 };
 use oleaph_shard::{Applied, NamespaceId, Reading, Shard, ShardId, ShardState, Split};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::{Slot, reserved};
 use oleaph_storage::{
     Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft,
     Graphing as _, Hand, Install, Interpret, Interpreted, KvState, Language, Library, Memory,
-    Noted, Outcome, Passage, Prepare, Primary, Span, Stamp, Sure as _, TxnId, Unread, Unreadable,
-    Version, interpret_with,
+    Noted, Outcome, Passage, Prepare, Primary, Span, Spans, Stamp, Sure as _, TxnId, Unread,
+    Unreadable, Version, WriteBatch, interpret_with,
 };
 use proptest as _;
 use tempfile as _;
@@ -396,7 +396,136 @@ fn a_call_that_reaches_past_its_shard_stops() {
         Ok(done())
     }));
     assert_eq!(linked, ungraphed, "nor halfway");
+    let listed = side.call(call(|session| {
+        let _listed = session.list_graph(None)?;
+        Ok(done())
+    }));
+    assert_eq!(listed, ungraphed, "nor the vertices of all");
+    let beside = [1, 9000].map(|vgp| reserved(Slot::new(vgp).unwrap(), b"R"));
+    let records = side.call(call(move |session| {
+        let _values = session.read_beside(&beside)?;
+        Ok(done())
+    }));
+    assert_eq!(records, ungraphed, "nor what is beside them");
     assert_eq!(side.followed(a), Ok(found(Vec::new())));
+}
+
+/// What a graph has beside its edges: the vertices, and the keys beside them.
+#[test]
+fn an_app_lists_vertices_and_reads_beside_them_as_it_is_granted() {
+    let beside = reserved(Slot::new(1).unwrap(), b"R");
+    let put = |value: &str| Command::Kv(WriteBatch::new().put(beside.as_slice(), value));
+    for (grants, may) in [("read:users/", false), ("read-graph", true)] {
+        let mut side = Side::new();
+        let (a, b) = (side.vertex(1), side.vertex(2));
+        assert!(matches!(side.apply(put("1")), Outcome::Committed(_)));
+        let app: AppName = "notes".parse().unwrap();
+        install(&mut side, &app, grants);
+        let run = |name| Call::app(app.clone(), name, Vec::new(), Vec::new());
+        let listing = run(procedure(move |session| {
+            assert_eq!(session.list_graph(None)?, Some(vec![a, b]));
+            Ok(done())
+        }));
+        let keys = [beside.clone()];
+        let reading = run(procedure(move |session| {
+            assert_eq!(session.read_beside(&keys)?, [Some(b"1".to_vec())]);
+            Ok(done())
+        }));
+        for call in [listing, reading] {
+            let outcome = side.call(call);
+            let ungranted = Outcome::Aborted(Abort::Ungranted);
+            let expected = if may { side.replied() } else { ungranted };
+            assert_eq!(outcome, expected, "{grants}");
+        }
+    }
+}
+
+/// A transaction not decided yet holds back a call that lists what it adds,
+/// or reads beside a vertex what it writes.
+#[test]
+fn a_call_waits_for_what_is_beside_edges_not_decided_yet() {
+    let mut side = Side::new();
+    let (a, _) = (side.vertex(1), side.vertex(2));
+    let [one, two] = [1, 2].map(|vgp| reserved(Slot::new(vgp).unwrap(), b"R"));
+    let mut draft = Draft::new(side.state.kv().version());
+    draft.put(one.clone(), "1");
+    let tag = NodeLabel::new(2);
+    let label = Change::AddNodeLabel {
+        vertex: a,
+        label: tag,
+    };
+    let part = draft.into_part(SPACE);
+    let part = part.changing(EdgeIntents::of(&label).unwrap());
+    let primary = Primary::new(SPACE, Vec::new());
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(1_000_000), part);
+    let prepared = side.apply(Command::Prepare(prepare.unwrap()));
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    let mut reads = |key: Vec<u8>| {
+        side.call(call(move |session| {
+            let _value = session.read_beside(std::slice::from_ref(&key))?;
+            Ok(done())
+        }))
+    };
+    let locked = reads(one);
+    assert!(
+        matches!(locked, Outcome::Aborted(Abort::Locked { .. })),
+        "{locked:?}"
+    );
+    let another = reads(two);
+    assert_eq!(another, side.replied(), "another key");
+    let mut lists = |of| {
+        side.call(call(move |session| {
+            let _listed = session.list_graph(Some(of))?;
+            Ok(done())
+        }))
+    };
+    let held = lists(tag);
+    assert!(
+        matches!(held, Outcome::Aborted(Abort::Held { .. })),
+        "{held:?}"
+    );
+    let other = lists(NodeLabel::new(3));
+    assert_eq!(other, side.replied(), "another label");
+}
+
+/// The edges of several vertices are read if they are no more than so many
+/// between them.
+#[test]
+fn a_call_reads_as_many_edges_as_it_says() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(2));
+    for (from, to) in [(a, b), (a, a), (b, a)] {
+        let _linked = side.apply(Command::Graph(Change::AddEdge(Ends::new(
+            from, FOLLOWS, to,
+        ))));
+    }
+    let read = side.call(call(move |session| {
+        let reads = [leaving(a), leaving(b)];
+        let mut within = |most| session.read_graph_within(&reads, most);
+        assert_eq!(within(2)?, None);
+        assert_eq!(within(1)?, None, "of the first alone");
+        let found = within(3)?.map(|found| found.len());
+        assert_eq!(found, Some(2));
+        let between = [GraphRead::Between(Ends::new(a, FOLLOWS, b))];
+        assert_eq!(session.read_graph_within(&between, 0)?, None);
+        assert!(session.read_graph_within(&between, 1)?.is_some());
+        Ok(done())
+    }));
+    assert_eq!(read, side.replied());
+}
+
+#[test]
+fn a_look_lists_the_vertices_there_were() {
+    let mut side = Side::new();
+    let a = side.vertex(1);
+    let before = side.state.kv().version();
+    let b = side.vertex(2);
+    let listed = |at| Reading::from(&side.state).look(at).list(None);
+    assert_eq!(listed(before), Ok(Some(vec![a])));
+    assert_eq!(listed(side.state.kv().version()), Ok(Some(vec![a, b])));
+    let look = Reading::from(&side.state).look(before);
+    let holds = |keys: &Spans| keys.contains(b"a");
+    assert!(look.keys().is_some_and(holds), "it says whose graph it is");
 }
 
 /// Adds a vertex near `near`: where it went.
