@@ -135,7 +135,9 @@ impl From<ClientError> for Failure {
                 Held::Overflow(_) | Held::OutOfBounds(_) => Code::OutOfRange,
                 Held::NotANumber(_) | _ => Code::Rejected,
             },
-            ClientError::Refused(Abort::Full | Abort::Barred(Barred::Full)) => Code::LimitExceeded,
+            ClientError::Refused(Abort::Full | Abort::Barred(Barred::Full | Barred::Unpaid)) => {
+                Code::LimitExceeded
+            }
             ClientError::Refused(_) => Code::Rejected,
             ClientError::Uncertain => Code::UnknownResult,
             ClientError::Scattered => Code::CrossShard,
@@ -401,6 +403,10 @@ mod tests {
             (ClientError::Refused(Barred::Spent.into()), Code::Rejected),
             (
                 ClientError::Refused(Barred::Full.into()),
+                Code::LimitExceeded,
+            ),
+            (
+                ClientError::Refused(Barred::Unpaid.into()),
                 Code::LimitExceeded,
             ),
             (ClientError::Refused(Abort::Full), Code::LimitExceeded),

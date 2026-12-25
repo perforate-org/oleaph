@@ -11,6 +11,7 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_graph::Vgp;
 use oleaph_meta::{
@@ -41,15 +42,17 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
+use crate::remote::{Call, ChunkName, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request};
 use crate::shards::untold::Untold;
-use crate::shards::{Ended, Shards, Witnesses};
+use crate::shards::{Ended, Shards, Sought, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, Signer, moment};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Certified, Grounds, Listed, Onward, Succession, Vouched, dag::Weight};
+use oleaph_bft::{
+    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Vouched, dag::Weight,
+};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
@@ -89,6 +92,9 @@ const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 /// How long a client waits for one member of a committee before it asks
 /// another in its place.
 const ASK_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How many nodes are asked at once for a chunk that no holder has.
+const SOUGHT_AT_ONCE: usize = 4;
 
 /// How many times a client asks a committee whether it sits still before
 /// it gives up on a call, [`STATUS_PAUSE`] apart.
@@ -250,6 +256,20 @@ impl Known {
         #[cfg(feature = "bft")]
         let peer = peer.or_else(|| self.anchors.values().find_map(|anchor| anchor.peer(id)));
         peer
+    }
+
+    /// Every node [`Known::peer`] knows.
+    fn everyone(&self) -> BTreeMap<NodeId, Peer> {
+        #[cfg(feature = "bft")]
+        let mut everyone: BTreeMap<_, _> = self
+            .anchors
+            .values()
+            .flat_map(|anchor| anchor.standing().peers().clone())
+            .collect();
+        #[cfg(not(feature = "bft"))]
+        let mut everyone = BTreeMap::new();
+        everyone.extend(self.peers.clone());
+        everyone
     }
 
     /// Routes the Byzantine fault tolerant namespace `map` maps, named
@@ -626,6 +646,30 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn rehouse(&self, name: &NamespaceName, to: ShardId) -> Result<(), Unopened> {
         Lodging::new(self).rehouse(name, to).await
+    }
+
+    /// Tells the shard of the namespace named `name`, whose namespaces pay
+    /// this client's signer, that `paid` was paid for it in all since it was
+    /// opened. Telling it the same again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    #[cfg(feature = "bft")]
+    pub async fn pay(&self, name: &NamespaceName, paid: Credits) -> Result<(), Unopened> {
+        Lodging::new(self).pay(name, paid).await
+    }
+
+    /// What the shard of the namespace named `name`, which others share,
+    /// keeps of it: what it used, what it holds and what was paid for it. And
+    /// which shard that is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    #[cfg(feature = "bft")]
+    pub async fn tenancy(&self, name: &NamespaceName) -> Result<(ShardId, Tenancy), Unopened> {
+        Lodging::new(self).tenancy(name).await
     }
 
     /// The client, routing the Byzantine fault tolerant namespace
@@ -1325,6 +1369,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Rehearse(_)
             | Call::Hold(_)
             | Call::Chunk(_)
+            | Call::Affirm(_)
             | Call::Await { .. }
             | Call::Scan { .. }
             | Call::Submit(_)
@@ -1784,6 +1829,33 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         let (id, peer) = self.keeper(shard, node)?;
         self.ask_member(id, peer, &Request::Shard(shard, call))
             .await
+    }
+
+    async fn elsewhere(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+        asked: &BTreeSet<NodeId>,
+    ) -> Sought {
+        let mut others = self.known.lock().everyone();
+        others.retain(|id, _| !asked.contains(id));
+        let request = Request::Kept(namespace, name);
+        let mut answers = futures_util::stream::iter(others)
+            .map(|(id, peer)| self.ask_member(id, peer, &request))
+            .buffer_unordered(SOUGHT_AT_ONCE);
+        let mut sought = Sought::Nowhere;
+        while let Some(answer) = answers.next().await {
+            match answer {
+                Some(Reply::Chunk(Some(chunk))) if chunk.name() == name => {
+                    return Sought::Found(chunk);
+                }
+                // One that keeps no chunks says so; one that did not
+                // answer may be the one that has it.
+                Some(Reply::Chunk(_) | Reply::NoReplica) => {}
+                Some(_) | None => sought = Sought::Unanswered,
+            }
+        }
+        sought
     }
 
     fn installed(&self, namespace: NamespaceId, app: &AppName) -> Option<(Digest, Fuel)> {

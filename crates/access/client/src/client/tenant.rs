@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
-use oleaph_bft::{Errand, Grounds, Residence, Tenant};
+use oleaph_bft::{Credits, Deposit, Errand, Grounds, Residence, Tenancy, Tenant};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
@@ -298,6 +298,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Rehearse(_)
         | Call::Hold(_)
         | Call::Chunk(_)
+        | Call::Affirm(_)
         | Call::Digests(_)
         | Call::Accept { .. }
         | Call::Witness { .. }
@@ -385,6 +386,10 @@ pub enum Unopened {
     /// The directory did not do it.
     #[error("the directory refused")]
     Refused,
+    /// The shard of the namespace takes no word of this client on what was
+    /// paid: it is not whom its namespaces pay.
+    #[error("the shard's namespaces do not pay this client")]
+    Unentrusted,
     /// The directory lists the namespace, but its shard has not run the
     /// errands before it yet, or not taken it over: it will, without this
     /// client.
@@ -650,6 +655,58 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             let _at = erased.ok_or(Unopened::Refused)?;
         }
         Ok(())
+    }
+
+    /// Tells the shard of the namespace named `name` that `paid` was paid for
+    /// it in all, as the client's own `pay` tells.
+    pub(super) async fn pay(&self, name: &NamespaceName, paid: Credits) -> Result<(), Unopened> {
+        let _signs = self.client.writer().ok_or(Unopened::Unsigned)?;
+        for pause in pauses() {
+            let (tenant, shard) = self.placed(name).await?;
+            let deposit = Deposit::new(tenant, paid).to_bytes();
+            let reply = self.client.submit(shard, deposit, None).await;
+            if reply.as_ref().and_then(committed).is_some() {
+                return Ok(());
+            }
+            // Told before, or the namespace is on its way to another shard.
+            match self.resides(shard, tenant, None).await? {
+                Some(Residence::Here { tenancy, .. }) if tenancy.account().paid() >= paid => {
+                    return Ok(());
+                }
+                Some(Residence::Here { .. }) if reply.is_some() => {
+                    return Err(Unopened::Unentrusted);
+                }
+                _ => self.client.pause(pause).await,
+            }
+        }
+        Err(Unopened::Pending)
+    }
+
+    /// The shard of the namespace named `name`, and what that keeps of it, as
+    /// the client's own `tenancy` tells.
+    pub(super) async fn tenancy(
+        &self,
+        name: &NamespaceName,
+    ) -> Result<(ShardId, Tenancy), Unopened> {
+        for pause in pauses() {
+            let (tenant, shard) = self.placed(name).await?;
+            match self.resides(shard, tenant, None).await? {
+                Some(Residence::Here { tenancy, .. } | Residence::Given(_, tenancy)) => {
+                    return Ok((shard, tenancy));
+                }
+                _ => self.client.pause(pause).await,
+            }
+        }
+        Err(Unopened::Pending)
+    }
+
+    /// The number of the namespace named `name`, and the shard that the
+    /// directory says holds it.
+    async fn placed(&self, name: &NamespaceName) -> Result<(Tenant, ShardId), Unopened> {
+        let _directory = self.client.directory().ok_or(Unopened::Unanchored)?;
+        let listed = self.looked_up(name, None).await?;
+        let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
+        Ok((tenant, listed.shard()))
     }
 
     /// The directory, and whose what this client opens there is.

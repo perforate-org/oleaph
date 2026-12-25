@@ -100,6 +100,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/disk/wal` | 追記型 WAL。チェックサム版と署名版 |
 | `crates/disk/pages` | 4 KiB ページの記憶域: 書き換えたページをメモリに溜め、チェックポイントごとに不変の overlay ファイルへ書き、溜まった overlay を裏でベースへ畳む。読みはメモリ、overlay(新しい順)、ベースの順に探す |
 | `crates/disk/field` | 状態の木の葉をディスクに置くファイル: 鍵の範囲ごとに、値とハッシュを木の一部(数 KiB)ずつまとめて書き、書いた後は変えない。木の根は切り分け方に依らない |
+| `crates/disk/vault` | ファイルを丸ごと置いて読む場所の境界 `Vault`(復元用の記録やバケットの写しの置き場)と、ディレクトリの実装 |
 | `crates/storage` | 版付きの状態、トランザクション(二相コミットの準備と決定を含む)、キー範囲 `Span`、group commit、スナップショット、`Db` |
 | `crates/shard` | シャード記述子(ID・範囲・エポック)、分割、`ShardMap`、シャードの状態 |
 | `crates/consensus` | 合意層の境界(BFT 委員会で何台が揃えばよいかを数える `Tolerance` を含む。Verus がすべての委員会の大きさについて証明する): `Replicated`・`Transaction`(上位層が見るレプリカ)、`NodeId`・`Peer`・`Role`・`Members`。今は Raft が実装し、将来は BFT に差し替える |
@@ -116,7 +117,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/access/query` | 名前空間への問い合わせ(`oleaph-query`)。`Queries::gql` と `Queries::sql` は、どのシャードにあるグラフにも、1 つの時点の答えを返し、変更は、読んだものが確定のときにも同じなら全部のシャードで一度に確定する。`Queries::all` は、いくつかの問い合わせを順に実行して 1 つの取引にする。GQL を書かないプログラムには、名前でグラフを読み書きする文を `Statement` が組み立てる(頂点と辺の追加・削除・変更、隣・数・多段の辿り)。`Queries::read_at` は過去の時点で読む。CFT の名前空間を変える問い合わせは、読むもののあるシャードのリーダーのノードに送り、そこで実行して確定するので、呼び手からは 1 往復で済む。返事を失ったときは、取引の決着を確かめてからやり直すので、変更が 2 度起きることはない。`Catalog` は名前空間の中の 1 つのキーにある(`Catalogs`)。型つきグラフの番号にも後から名前を付けられる。索引を作る・消す文もここで進める。みなが読み書きしている間に、小さい取引に分けて埋める(`specs/indexes`)。表の宣言・変更・削除も同じように進める(`Tabling`、`specs/tables`) |
 | `crates/access/lenticel` | 常駐プログラム(Discord bot など)の状態の置き場(`oleaph-lenticel`): [Lenticel](https://github.com/wiyota/lenticel) の `PlotStore` を 1 つのスロットのキーで実装する。どの書き込みも、今の持ち主の世代かを適用時に確かめるスクリプト 1 つなので、別のノードの runner が引き継いだあとに古い runner の書き込みは通らない。どの runner が動かすかは、同じスロットの期限つきのキー(`Lease`)で決める |
 | `crates/procedures/lua` | Redis 互換の Lua スクリプト(`EVAL`・`FUNCTION`、Lua 5.1): シャードが呼び出しを適用するときに全レプリカで同じように実行する |
-| `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ。アプリが持ち歩く GQL の実行器は、中身ごとに 1 度だけコンパイルし、問い合わせた呼び出しの中で、その燃料で動かす。グラフを変える問い合わせでは、実行器が言うのは何を書くかだけで、辺の番号、索引の項、ほかと重なってはいけない値の確認は、ホストが今のグラフから決める |
+| `crates/procedures/wasm` | Wasm の手続き: WIT の `oleaph:db` world(`wit/db.wit`)のコンポーネントを、呼び出しごとに新しいインスタンスで、シャードが適用するときに全レプリカで実行する。燃料で命令を数え、NaN は正規化、時計はシャードのもの。宣言したキー接頭辞の下だけを読み書きでき、本体はシャードがキーの外に持つ。アプリが持ち歩く GQL と SQL の実行器は、中身ごとに 1 度だけコンパイルし、問い合わせた呼び出しの中で、その燃料で動かす。グラフを変える問い合わせでは、実行器が言うのは何を書くかだけで、辺の番号、索引の項、ほかと重なってはいけない値の確認は、ホストが今のグラフから決める |
 | `crates/procedures/web` | HTTP の要求がアプリのどの呼び出しになるか(`oleaph-web`)と、要求に署名した本人がその呼び出しを頼んだかの検査。要求を受けたノードと、BFT 委員会のメンバーが同じ読み方をするための定義 |
 | `crates/procedures/guest` | Rust で手続きを書くための crate(`oleaph-procedure`): クライアントと同じ並びの `Map` を `Query`(読むだけ)と `Update`(書きもする)で扱い、`procedures!` で Wasm コンポーネントとして書き出す。機能 `gql` を付けると、`Query::gql` で名前空間のグラフに GQL で問い合わせ、`Update::gql` で変えることもできる。索引があれば、アプリからの問い合わせも索引で探す。実行器は手続きと同じ Wasm の中で動くので、どのレプリカでも同じ答えになり、呼び出しの燃料で数える |
 | `crates/procedures/engine` | GQL の実行器を 1 つの Wasm コンポーネントにしたもの(`oleaph-engine`)。実行器を自分の中に組み込めない言語のアプリが、自分のコンポーネントのカスタムセクション `oleaph:gql` に入れて持ち歩く。`build.sh` で作る |
@@ -271,17 +272,20 @@ $K client --dir client --peer $P1 get apple get melon
 ### 常駐プログラムを動かす
 
 Oleaph Daemons のコマンド `oleaph daemon` は、書き換えていない Discord bot・Slack アプリ・
-Telegram bot・Twitch bot を動かし(Node.js か Python)、その状態を CFT の名前空間に置く。
+Telegram bot・Twitch bot を動かし(Node.js・Bun・Python)、その状態を CFT の名前空間に置く。
 動かしてよい機械のそれぞれで同じ名前(ここでは `support-bot`)を付けて起動しておくと、
 1 つだけが bot を動かし、ほかは待つ。動かしている機械が落ちると、数秒でほかの機械が
 続きから動かす。発言の処理は、途中で落ちても最後まで行われる。Discord では返信は二重にならない。
 
 ```sh
 $K daemon support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js
-$K daemon support-app --dir client --peer $P1 --slack-tokens tokens.txt -- node app.js
+$K daemon support-app --dir client --peer $P1 --slack-tokens tokens.txt -- bun app.ts
 $K daemon telegram-bot --dir client --peer $P1 --telegram-token token.txt -- python3 bot.py
 $K daemon twitch-bot --dir client --peer $P1 --twitch-credentials credentials.txt -- node bot.js
 ```
+
+Bun は 1.5 以上に限る。`bun build --compile` で作った実行ファイルと、`Bun.fetch`・`Bun.connect` を直接呼ぶ
+プログラムは動かせない(ふつうの `fetch` は使える)。
 
 Slack アプリは Socket Mode を使うものに限る。`tokens.txt` には、1 行目に `xapp-`、2 行目に `xoxb-` で
 始まるトークンを書く。Telegram bot は `getUpdates` で更新を取りに行くもの(ライブラリの既定の動かし方)に
@@ -701,6 +705,21 @@ member 1 127.0.0.1:7001 <通信鍵> <投票鍵> alice
 
 1 つの名前空間が置けるのは 32 MiB まで。いっぱいになると書き込みは断られ、読むのと消すのは
 できる。消して空けば、また書ける。大きさは余りの後ろに `64MiB` のように書いて変えられる。
+
+載せるシャードの charter に `prepaid <principal> <単価> <単価> <日数>` 行を足すと、使った分を前払いで
+もらえる。単価は、1 単位あたりと、1 GiB を 1 秒置くあたり。その principal だけが、いくら
+払われたかをシャードに伝えられる。1 兆 credit を 1 ドルとすれば、`prepaid <principal> 270000 54000 43`
+で、書き込み 100 万件が 0.27 ドル、1 GB を 1 か月置くのがおよそ 0.13 ドルになる。
+
+```sh
+oleaph namespace --dir cashier --charter directory --charter shared pay shop 5000000000000
+oleaph namespace --dir me --charter directory --charter shared balance shop
+```
+
+`pay` に書くのは、これまでに払われた合計。同じ合計を何度伝えても二重にはならない。残りが、
+置いている分を `<日数>` だけ置き続ける費用まで減ると、書き込みは断られる。読むのと消すのは
+できるので、その間に中身を取り出すか、また払えばよい。まだ 1 度も払われていない名前空間には
+書けない。単価は、同じ台帳が載せるシャードの間でそろえる。
 
 ```sh
 oleaph namespace --dir me --charter directory --charter shared open shop
