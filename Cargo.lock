@@ -1965,7 +1965,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=d0975405f18c6ef49a0fccad200a14b5d6d96f28#d0975405f18c6ef49a0fccad200a14b5d6d96f28"
+source = "git+https://github.com/perforate-org/lara?rev=70dcd669474db2799c9dba1c7e242a5dc05c13dd#70dcd669474db2799c9dba1c7e242a5dc05c13dd"
 dependencies = [
  "vstd",
 ]
@@ -2038,6 +2038,16 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-traits",
  "rust_decimal",
+ "thiserror",
+]
+
+[[package]]
+name = "leaph-sql"
+version = "0.0.1"
+source = "git+https://github.com/perforate-org/leaph?rev=da725f889308eab96d509b8f238c313e035d77c1#da725f889308eab96d509b8f238c313e035d77c1"
+dependencies = [
+ "leaph-gql",
+ "leaph-gql-planner",
  "thiserror",
 ]
 
@@ -2661,6 +2671,7 @@ dependencies = [
  "proptest",
  "tempfile",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -2842,6 +2853,7 @@ dependencies = [
  "leaph-gql",
  "leaph-gql-eval",
  "leaph-gql-planner",
+ "leaph-sql",
  "oleaph-codec",
  "oleaph-data",
  "oleaph-graph",
@@ -3103,6 +3115,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "futures-util",
+ "getrandom 0.4.3",
  "hmac",
  "lenticel-core",
  "lenticel-runner",

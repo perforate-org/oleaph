@@ -168,11 +168,11 @@ fn a_shard_burns_the_fuel_installed_last() {
 #[test]
 fn messages_taken_split_with_the_keys_of_their_calls() {
     let mut low = Procedures::default();
-    let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(9));
+    let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(9));
     let reply = Interpreted::Replied(b"ok".to_vec());
     for (id, home) in [(1, b"a"), (2, b"z")] {
         let took = Took::new(delivery(id), home.to_vec(), reply.clone());
-        low.received.took(took, (Version::new(3), Deadline::new(0)));
+        low.received.took(took, (Version::new(3), Deadline::ZERO));
     }
     let high = low.split_off(b"m", Usage::EMPTY);
     let taken = Some((Version::new(3), reply));
@@ -192,11 +192,11 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         .with_prefixes(vec![prefix.to_vec()])
     };
     procedures.send(
-        (Version::new(3), Deadline::new(0)),
+        (Version::new(3), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a"), asked(b"m")]),
     );
     procedures.send(
-        (Version::new(4), Deadline::new(0)),
+        (Version::new(4), Deadline::ZERO),
         sent_by(
             "cart",
             vec![Outcall::to(
@@ -228,7 +228,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     );
     assert_eq!(awaited(&high), [second]);
     let sent = Sent::new("shop".parse().unwrap(), asked(b"m"));
-    let now = Deadline::new(0);
+    let now = Deadline::ZERO;
     let mut joined = low;
     joined.join(high, Version::new(9));
     let came = OutcallId::new(Version::new(9), 0);
@@ -243,7 +243,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     );
     let mut one = Procedures::default();
     one.send(
-        (Version::new(1), Deadline::new(0)),
+        (Version::new(1), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a")]),
     );
     let mut bytes = Vec::new();
@@ -321,19 +321,26 @@ fn grants_decode_once_each_in_order_and_never_empty() {
 fn a_timer_stays_in_the_outbox_until_it_is_due() {
     let mut procedures = Procedures::default();
     procedures.send(
-        (Version::new(2), Deadline::new(0)),
+        (Version::new(2), Deadline::ZERO),
         sent_by(
             "shop",
-            vec![Outcall::to(Recipient::Later(Deadline::new(50)), b"rang")],
+            vec![Outcall::to(
+                Recipient::Later(Deadline::from_millis(50)),
+                b"rang",
+            )],
         ),
     );
     let id = OutcallId::new(Version::new(2), 0);
     assert_eq!(
-        procedures.awaiting(id, Deadline::new(49)),
+        procedures.awaiting(id, Deadline::from_millis(49)),
         Err(Abort::Early)
     );
-    let fired = procedures.awaiting(id, Deadline::new(50)).unwrap();
-    assert_eq!(fired.outcall().due(), Some(Deadline::new(50)), "due then");
+    let fired = procedures.awaiting(id, Deadline::from_millis(50)).unwrap();
+    assert_eq!(
+        fired.outcall().due(),
+        Some(Deadline::from_millis(50)),
+        "due then"
+    );
     assert_eq!(procedures.outbox().count(), 1, "until its handler ran");
     procedures.forget(id);
     assert_eq!(procedures.outbox().count(), 0);

@@ -32,7 +32,7 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
     };
     let done = || {
         Reply::Applied(Outcome::Called {
-            at: Stamp::new(Version::new(7), Deadline::new(0)),
+            at: Stamp::new(Version::new(7), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
         })
     };
@@ -68,7 +68,7 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
     let call = crate::fixture::call("get", &["a"]).with_access(oleaph_storage::Access::Read);
     let done = || {
         Reply::Applied(Outcome::Called {
-            at: Stamp::new(Version::new(9), Deadline::new(0)),
+            at: Stamp::new(Version::new(9), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
         })
     };

@@ -55,7 +55,10 @@ fn wheel(count: usize) -> (Halves, GlobalVertexId, Vec<GlobalVertexId>) {
 
 /// What the first shard of `halves` answers of `walk`.
 fn first(halves: &Halves, walk: Walk) -> Reply {
-    let call = Call::AsOf(AsOf::new(Deadline::new(100), vec![Look::Walk(walk)]));
+    let call = Call::AsOf(AsOf::new(
+        Deadline::from_millis(100),
+        vec![Look::Walk(walk)],
+    ));
     halves.first(call)
 }
 

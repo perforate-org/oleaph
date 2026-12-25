@@ -84,7 +84,7 @@ mod tests {
         }
         let part = draft.into_part(NamespaceId::DEFAULT);
         let primary = Primary::new(NamespaceId::DEFAULT, "0000");
-        let (id, deadline) = (TxnId::new(7), Deadline::new(1_000));
+        let (id, deadline) = (TxnId::new(7), Deadline::from_millis(1_000));
         let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
         let _prepared = replica.apply(Command::Prepare(prepare));
         let named = |start: &str, end: End| {

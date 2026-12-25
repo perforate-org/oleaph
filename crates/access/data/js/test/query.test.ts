@@ -6,15 +6,22 @@ import { test } from "node:test";
 import {
   Decimal,
   DecodeError,
+  Float,
   NodeId,
   type QueryParameter,
   t,
-  type TemporalParts,
-  TemporalValue,
+  Temporal,
+  ZonedTime,
 } from "../src/index.ts";
 import { asks, putRecord, Reader, readResult, readValue, Writer } from "../src/wire.ts";
 
 const bytes = (...held: number[]) => Uint8Array.from(held);
+
+/** `value` as a parameter lies, past the record's tag, count and one empty name. */
+const laid = (value: QueryParameter) => putRecord(new Writer(), { "": value }).frame.subarray(9);
+const reread = (value: QueryParameter) => readValue(new Reader(laid(value)));
+/** Its type and text: `deepEqual` sees nothing of what a `Temporal` holds. */
+const told = (value: unknown) => [Object.prototype.toString.call(value), String(value)];
 
 test("bytes lie after their length, however many there are", () => {
   const long = new Uint8Array(1000).fill(7);
@@ -44,7 +51,6 @@ test("a value is read as it was laid out", () => {
     price: new Decimal(-1250n, 2),
     list: [1n, "two", [false]],
     record: { a: 1n, b: { c: null } },
-    zoned: new TemporalValue({ kind: "zoned-datetime", seconds: 5n, nanos: 1, offset: -3600 }),
   };
   const read = new Reader(putRecord(new Writer(), given).frame);
   assert.deepEqual(readValue(read), given);
@@ -54,6 +60,7 @@ test("a value is read as it was laid out", () => {
 test("a query lies as its text, then a record of its parameters", () => {
   const { frame } = asks.gql("", {});
   assert.deepEqual([...frame], [0, 0, 0, 0, 0, 30, 0, 0, 0, 0]);
+  assert.deepEqual([...asks.sql("", []).frame], [14, 0, 0, 0, 0, 28, 0, 0, 0, 0]);
 });
 
 test("edges are taken one of three ways", () => {
@@ -104,57 +111,139 @@ test("a decimal is written as it is read", () => {
   assert.throws(() => new Decimal(1n, 29), RangeError);
 });
 
-test("a date, a time or a duration is written as ISO 8601 has it", () => {
-  const [seconds, offset] = [1_798_104_600n, 32_400];
-  for (const [text, parts] of [
-    ["1969-12-31", { kind: "date", days: -1 }],
-    ["2024-02-29", { kind: "date", days: 19_782 }],
-    ["0000-03-01", { kind: "date", days: -719_468 }],
-    ["-000001-12-31", { kind: "date", days: -719_529 }],
-    ["+010000-01-01", { kind: "date", days: 2_932_897 }],
-    ["+5881580-07-11", { kind: "date", days: 2 ** 31 - 1 }],
-    ["00:00:00.000000001Z", { kind: "time", nanos: 1n }],
-    ["23:59:59.9", { kind: "local-time", nanos: 86_399_900_000_000n }],
-    ["01:02:03-03:30", { kind: "zoned-time", nanos: 3_723_000_000_000n, offset: -12_600 }],
-    ["1969-12-31T23:59:59.5Z", { kind: "datetime", seconds: -1n, nanos: 500_000_000 }],
-    ["2026-12-24T09:30:00", { kind: "local-datetime", seconds, nanos: 0 }],
-    ["2026-12-24T18:30:00+09:00", { kind: "zoned-datetime", seconds, nanos: 0, offset }],
-    ["1970-01-01T00:00:01+00:00:01", { kind: "zoned-datetime", seconds: 0n, nanos: 0, offset: 1 }],
-    ["PT0S", { kind: "duration", months: 0, nanos: 0n }],
-    ["P14M", { kind: "duration", months: 14, nanos: 0n }],
-    ["-P1MT1.5S", { kind: "duration", months: -1, nanos: -1_500_000_000n }],
-    ["P1MT-0.5S", { kind: "duration", months: 1, nanos: -500_000_000n }],
-  ] satisfies Array<[string, TemporalParts]>) {
-    assert.equal(String(new TemporalValue(parts)), text);
+test("a Float is a float whichever number it holds, and a plain number may be an integer", () => {
+  assert.deepEqual([5, 5.5, new Float(5), new Float(5.5)].map((value) => laid(value)[0]), [5, 16, 16, 16]);
+  assert.deepEqual([new Float(5), new Float(5.5)].map(reread), [5, 5.5]);
+});
+
+test("a date, a time or a duration is read as the type of Temporal it was", () => {
+  for (const value of [
+    Temporal.PlainDate.from("1969-12-31"),
+    Temporal.PlainDate.from("2024-02-29"),
+    Temporal.PlainDate.from("-271821-04-19"),
+    Temporal.PlainDate.from("+275760-09-13"),
+    Temporal.PlainTime.from("23:59:59.123456789"),
+    Temporal.PlainDateTime.from("1969-12-31T23:59:59.999999999"),
+    Temporal.PlainDateTime.from("9999-12-31T23:59:59.999999999"),
+    Temporal.PlainDateTime.from("-271821-04-19T00:00:00.000000001"),
+    Temporal.Instant.from("1969-12-31T23:59:59.5Z"),
+    Temporal.Instant.from("-271821-04-20T00:00Z"),
+    Temporal.Instant.from("+275760-09-13T00:00Z"),
+    Temporal.ZonedDateTime.from("2026-12-24T18:30:00.000000001+09:00[+09:00]"),
+    Temporal.ZonedDateTime.from("0001-01-01T00:00:00-03:30[-03:30]"),
+    ZonedTime.from("01:02:03Z"),
+    ZonedTime.from("01:02:03+00:00"),
+    ZonedTime.from("01:02:03.5-03:30"),
+    ZonedTime.from("23:59:59+00:00:01"),
+    Temporal.Duration.from("PT0S"),
+    Temporal.Duration.from("P14M"),
+    Temporal.Duration.from("-P1MT25H1M1.001002003S"),
+  ]) {
+    assert.deepEqual(told(reread(value)), told(value));
   }
-  const moment = new Date(-1500);
-  assert.equal(String(TemporalValue.from(moment)), "1969-12-31T23:59:58.5Z");
+});
+
+test("a query is given what it can keep of a date, a time or a duration", () => {
+  const { from } = Temporal.ZonedDateTime;
+  for (const [given, read] of [
+    [new Date(-1500), "1969-12-31T23:59:58.5Z"],
+    // The zone's offset then, but not its name.
+    [from("2026-07-01T12:00[America/New_York]"), "2026-07-01T12:00:00-04:00[-04:00]"],
+    [from("2026-07-01T12:00[UTC]"), "2026-07-01T12:00:00+00:00[+00:00]"],
+    [Temporal.PlainDate.from("2026-12-25").withCalendar("gregory"), "2026-12-25"],
+    [Temporal.Duration.from("P1Y2W3DT4H"), "P12MT412H"],
+  ] as const) {
+    assert.equal(String(reread(given)), read);
+  }
+  for (const value of [
+    new Date(NaN),
+    from("1900-01-01T00:00[Europe/Paris]"),
+    Temporal.Duration.from({ years: 2 ** 31 }),
+    Temporal.Duration.from({ hours: 2_562_048 }),
+  ]) {
+    assert.throws(() => laid(value), RangeError, String(value));
+  }
+  const month = Temporal.PlainYearMonth.from("2026-12") as never;
+  assert.throws(() => laid(month), TypeError);
+});
+
+test("a Temporal of another making is taken too", () => {
+  const { epochNanoseconds } = Temporal.Instant.from("2026-12-25T00:00Z");
+  const other = { epochNanoseconds, [Symbol.toStringTag]: "Temporal.Instant" };
+  assert.equal(String(reread(other as never)), "2026-12-25T00:00:00Z");
+});
+
+test("what Temporal does not hold fails as it is read", () => {
+  const long = (value: bigint) => new Writer().signed(value).frame;
+  for (const [tag, ...rest] of [
+    // The last day of 32 bits, and the first a PlainDate does not reach.
+    [20, 255, 255, 255, 127],
+    [20, ...new Writer().unsigned(100_000_001).frame],
+    [23, ...long(8_640_000_000_001n), 0, 0, 0, 0],
+    [24, ...long(8_640_000_086_400n), 0, 0, 0, 0],
+    // A zone a second ahead of UTC, and a month less a nanosecond.
+    [37, ...long(0n), 1, 0, 0, 0],
+    [27, 1, 0, 0, 0, ...long(-1n)],
+  ]) {
+    assert.throws(() => readValue(new Reader(bytes(tag as number, ...rest))), DecodeError, `${tag}`);
+  }
+});
+
+test("a ZonedTime is written as it is read, or is none", () => {
+  for (const text of ["01:02:03Z", "01:02:03.5+23:59", "00:00:00-00:30"]) {
+    assert.equal(JSON.stringify(ZonedTime.from(text)), JSON.stringify(text));
+  }
+  for (const text of ["", "Z", "01:02:03", "01:02:03+9", "01:02:03+24:00", "25:00:00Z", "01:02:03+01:60"]) {
+    assert.throws(() => ZonedTime.from(text), RangeError, text);
+  }
 });
 
 test("a datetime is laid in 8 bytes, or in 12 where they do not reach it", () => {
-  for (const [seconds, nanos, bytes] of [
-    [0n, 0, 8],
-    [-1n, 999_999_999, 8],
-    [9_223_372_036n, 854_775_807, 8],
-    [9_223_372_036n, 854_775_808, 12],
-    [-9_223_372_037n, 145_224_192, 8],
-    [-9_223_372_037n, 145_224_191, 12],
-    [253_402_300_799n, 999_999_999, 12],
+  for (const [nanos, size] of [
+    [0n, 8],
+    [-1n, 8],
+    [2n ** 63n - 1n, 8],
+    [2n ** 63n, 12],
+    [-(2n ** 63n), 8],
+    [-(2n ** 63n) - 1n, 12],
   ] as const) {
-    for (const [parts, near, far, zone] of [
-      [{ kind: "datetime", seconds, nanos }, 35, 23, 0],
-      [{ kind: "local-datetime", seconds, nanos }, 36, 24, 0],
-      [{ kind: "zoned-datetime", seconds, nanos, offset: -3600 }, 37, 25, 4],
-    ] satisfies Array<[TemporalParts, number, number, number]>) {
-      const value = new TemporalValue(parts);
-      // Past the record's tag, count and one name.
-      const laid = putRecord(new Writer(), { t: value }).frame.subarray(10);
-      assert.deepEqual([laid[0], laid.length], [bytes === 8 ? near : far, 1 + bytes + zone]);
-      assert.deepEqual(readValue(new Reader(laid)), value);
+    const instant = Temporal.Instant.fromEpochNanoseconds(nanos);
+    const zoned = instant.toZonedDateTimeISO("-01:00");
+    const local = instant.toZonedDateTimeISO("UTC").toPlainDateTime();
+    for (const [value, near, far, zone] of [
+      [instant, 35, 23, 0],
+      [local, 36, 24, 0],
+      [zoned, 37, 25, 4],
+    ] as const) {
+      const lies = laid(value);
+      assert.deepEqual([lies[0], lies.length], [size === 8 ? near : far, 1 + size + zone]);
+      assert.deepEqual(told(readValue(new Reader(lies))), told(value));
     }
   }
-  const whole = new TemporalValue({ kind: "datetime", seconds: 0n, nanos: 1_000_000_000 });
-  assert.throws(() => putRecord(new Writer(), { t: whole }), RangeError);
+});
+
+test("a column is read as the one type it is said to be of", () => {
+  const moment = "2026-12-25T09:30:00.123456789";
+  const values = {
+    plainDate: Temporal.PlainDate.from(moment),
+    plainTime: Temporal.PlainTime.from(moment),
+    plainDateTime: Temporal.PlainDateTime.from(moment),
+    instant: Temporal.Instant.from(`${moment}Z`),
+    zonedDateTime: Temporal.ZonedDateTime.from(`${moment}+09:00[+09:00]`),
+    duration: Temporal.Duration.from("P1M"),
+    zonedTime: ZonedTime.from("09:30:00Z"),
+  };
+  const kinds = Object.keys(values) as Array<keyof typeof values>;
+  for (const kind of kinds) {
+    assert.equal(t[kind].read(values[kind]), values[kind]);
+    for (const other of [...kinds.filter((one) => one !== kind).map((one) => values[one]), 5, null]) {
+      assert.throws(() => t[kind].read(other), DecodeError);
+    }
+  }
+  assert.deepEqual(t.date.read(values.instant), new Date("2026-12-25T09:30:00.123Z"));
+  assert.deepEqual(t.date.read(values.zonedDateTime), new Date("2026-12-25T00:30:00.123Z"));
+  assert.throws(() => t.date.read(values.plainDate), DecodeError);
+  assert.throws(() => t.record({}).read(values.instant), DecodeError);
 });
 
 test("a row is read as the shape it is given, or fails naming the column", () => {

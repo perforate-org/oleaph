@@ -17,10 +17,10 @@ use oleaph_storage::{
 use proptest::prelude::*;
 use tempfile as _;
 
-const DEADLINE: Deadline = Deadline::new(1_000_000);
+const DEADLINE: Deadline = Deadline::from_millis(1_000_000);
 
-const fn moment(micros: u64) -> Deadline {
-    Deadline::from_micros(micros)
+const fn moment(nanos: u64) -> Deadline {
+    Deadline::from_nanos(nanos)
 }
 
 /// A shard, the versions its commands applied at and the time they carry.
@@ -110,7 +110,7 @@ impl Across {
 
 fn stamped(outcome: &Outcome) -> u64 {
     match outcome {
-        Outcome::Prepared(at) | Outcome::Decided(at) => at.moment().micros(),
+        Outcome::Prepared(at) | Outcome::Decided(at) => at.moment().nanos(),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => {
             panic!("neither prepared nor committed: {other:?}")
         }
@@ -236,8 +236,8 @@ fn a_read_as_of_a_moment_judges_deadlines_at_it() {
 
 #[test]
 fn a_commit_far_past_the_clock_is_refused_and_stays_prepared() {
-    // Ten seconds, in microseconds, past a clock at one.
-    let furthest = 10_000_001;
+    // Ten seconds, in nanoseconds, past a clock at one.
+    let furthest = 10_000_000_001;
     let skewed = |id| Outcome::Aborted(Abort::Skewed(TxnId::new(id)));
     let across = Across::new(1, "a");
     for far in [Decision::Commit, Decision::Committed] {
@@ -323,7 +323,7 @@ proptest! {
             match (step, &mut running) {
                 (Step::Put(shard, key), _) => {
                     let value = format!("p{index}");
-                    let now = shards[shard].now.max(shards[shard].state.now().micros());
+                    let now = shards[shard].now.max(shards[shard].state.now().nanos());
                     if matches!(shards[shard].put(KEYS[key], &value), Outcome::Committed(_)) {
                         commits.push((now, (shard, key), value));
                     }
@@ -355,7 +355,7 @@ proptest! {
                 }
                 (Step::Read(behind), _) => {
                     for (on, shard) in shards.iter().enumerate() {
-                        let at = shard.state.closed().micros().saturating_sub(behind);
+                        let at = shard.state.closed().nanos().saturating_sub(behind);
                         for (key, name) in KEYS.iter().enumerate() {
                             reads.push((at, on, key, shard.as_of(at, name)));
                         }
@@ -365,7 +365,7 @@ proptest! {
             }
         }
         for (on, shard) in shards.iter().enumerate() {
-            for at in 0..=shard.state.closed().micros() {
+            for at in 0..=shard.state.closed().nanos() {
                 for (key, name) in KEYS.iter().enumerate() {
                     reads.push((at, on, key, shard.as_of(at, name)));
                 }

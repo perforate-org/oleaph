@@ -274,7 +274,7 @@ fn an_edit_is_headed_for_the_first_node_it_knows() {
     let wanted = GlobalVertexId::from_bits(bob);
     let headed = headed.map(|text| (text, wanted));
     for (text, heading) in headed.into_iter().chain(nowhere.map(|text| (text, None))) {
-        let edit = Edit::new(&Parsed::of(text).unwrap(), held.catalog(), &parameters).unwrap();
+        let edit = Edit::new(&Parsed::gql(text).unwrap(), held.catalog(), &parameters).unwrap();
         assert_eq!(edit.heading(), heading, "{text}");
     }
 }

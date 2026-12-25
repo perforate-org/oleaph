@@ -28,6 +28,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cow::{Lasting, Lasts};
@@ -47,8 +48,8 @@ use crate::replica::terms::{Taking, Terms};
 use crate::wire::{put_count, read_count};
 
 /// How long after a message may be delivered no longer the shard keeps what
-/// it came to, in milliseconds: an hour.
-const KEEPS: u64 = 3_600_000;
+/// it came to: an hour.
+const KEEPS: Duration = Duration::from_secs(3_600);
 
 /// How many messages, or replies, one proof brings at most.
 pub(crate) const MOST: usize = 64;
@@ -368,7 +369,7 @@ impl Came {
 
 impl Lasts for Came {
     fn until(&self) -> u64 {
-        self.until.micros()
+        self.until.nanos()
     }
 }
 
@@ -393,7 +394,7 @@ impl Letters {
     /// and tells which.
     pub(super) fn advance(&mut self, now: Deadline) -> Vec<MessageId> {
         let mut forgotten = Vec::new();
-        let passed = |until| Deadline::from_micros(until).has_passed(now);
+        let passed = |until| Deadline::from_nanos(until).has_passed(now);
         self.0.forget(passed, |id| forgotten.push(id));
         forgotten
     }
@@ -445,9 +446,9 @@ impl Letters {
             return false;
         };
         let message = incoming.message();
-        let from = incoming.delivery.until().max(now).millis();
+        let from = incoming.delivery.until().max(now);
         let came = Came {
-            until: Deadline::new(from.saturating_add(KEEPS)),
+            until: from.after(KEEPS),
             home: incoming.home,
             to: Outcalled::replied(incoming.sent, reply),
             handed: Handed::default(),
@@ -476,7 +477,7 @@ impl Letters {
         put_count(out, self.0.len())?;
         for (id, came) in self.0.iter() {
             out.extend_from_slice(id.bytes());
-            out.extend_from_slice(&came.until.micros().to_le_bytes());
+            out.extend_from_slice(&came.until.nanos().to_le_bytes());
             put_bytes(out, &came.home)?;
         }
         let hand = |came: &mut Came| {
@@ -505,7 +506,7 @@ impl Letters {
         let mut last: Option<MessageId> = None;
         for _ in 0..read_count(reader)? {
             let id = MessageId::new(reader.read()?);
-            let until = Deadline::from_micros(reader.read()?);
+            let until = Deadline::from_nanos(reader.read()?);
             let home = reader.bytes()?.to_vec();
             if last.replace(id).is_some_and(|last| last >= id) {
                 return Err(DecodeError::Invalid);

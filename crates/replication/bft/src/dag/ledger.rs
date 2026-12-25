@@ -270,6 +270,8 @@ pub struct Base {
     led_by: Scores,
     /// The height the epoch began at.
     began: Height,
+    /// When the epoch began, as [`Ledger::since`] tells it.
+    since: Time,
 }
 
 impl Base {
@@ -286,6 +288,7 @@ impl Base {
             epoch: Epoch::FIRST,
             led_by: Scores::default(),
             began: Height::ZERO,
+            since: Time::ZERO,
         }
     }
 
@@ -340,6 +343,7 @@ impl Base {
             epoch,
             led_by: self.scores.clone(),
             began: self.height,
+            since: self.time,
         }
     }
 
@@ -347,7 +351,8 @@ impl Base {
     /// time, the names of the blocks committed and of the leader
     /// blocks among them, each count before its names and each name
     /// before its block's round, the members' votes, the epoch, the
-    /// votes of the epoch before, and the height the epoch began at.
+    /// votes of the epoch before, and the height and the time the epoch
+    /// began at.
     ///
     /// # Errors
     ///
@@ -368,7 +373,8 @@ impl Base {
         self.scores.encode(out)?;
         out.write_all(&self.epoch.get().to_le_bytes())?;
         self.led_by.encode(out)?;
-        out.write_all(&self.began.get().to_le_bytes())
+        out.write_all(&self.began.get().to_le_bytes())?;
+        out.write_all(&self.since.get().to_le_bytes())
     }
 
     /// Reads a base written by [`Base::encode`].
@@ -388,6 +394,7 @@ impl Base {
         let epoch = Epoch::new(reader.read()?);
         let led_by = Scores::decode(reader)?;
         let began = Height::new(reader.read()?);
+        let since = Time::new(reader.read()?);
         Ok(Self {
             slot: Slot::new(round, rank),
             height,
@@ -398,6 +405,7 @@ impl Base {
             epoch,
             led_by,
             began,
+            since,
         })
     }
 }
@@ -435,6 +443,8 @@ pub struct Ledger {
     led_by: Scores,
     /// The height the epoch began at.
     began: Height,
+    /// When the epoch began, as [`Ledger::since`] tells it.
+    since: Time,
 }
 
 impl Ledger {
@@ -458,6 +468,7 @@ impl Ledger {
                 votes: BTreeMap::new(),
             },
             began: Height::ZERO,
+            since: Time::ZERO,
         }
     }
 
@@ -498,6 +509,14 @@ impl Ledger {
         self.height
     }
 
+    /// When its epoch began, by the time its heights tell: at the last
+    /// height of the epoch before, or, for the first epoch, at the first
+    /// height there is, and not before that.
+    #[must_use]
+    pub fn since(&self) -> Option<Time> {
+        (self.height > Height::ZERO).then_some(self.since)
+    }
+
     /// The ledger as it was once `at` was committed, a sub-DAG with
     /// commands, where `later` are those committed since: of the blocks
     /// committed by then, those of the rounds a holder of `dag` that
@@ -533,6 +552,7 @@ impl Ledger {
             epoch: self.epoch,
             led_by: self.led_by.clone(),
             began: self.began,
+            since: self.since,
         })
     }
 
@@ -548,6 +568,7 @@ impl Ledger {
         self.time = base.time;
         self.scores.clone_from(&base.scores);
         self.began = base.began;
+        self.since = base.since;
         self
     }
 
@@ -670,6 +691,9 @@ impl Ledger {
             .filter_map(|block| held.made_at(block));
         self.time = stamp(self.time, proposed, self.tolerance);
         // A ledger with as many heights as a `u64` counts takes no more.
+        if self.height == Height::ZERO {
+            self.since = self.time;
+        }
         self.height = self.height.next()?;
         Some(Entry {
             height: self.height,

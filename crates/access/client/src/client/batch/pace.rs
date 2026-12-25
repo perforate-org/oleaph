@@ -36,44 +36,42 @@ impl Gather {
     }
 }
 
-/// Writes, and how long they took together, in microseconds.
+/// Writes, and how long they took together, in nanoseconds.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Settled {
     writes: u64,
-    micros: u64,
+    nanos: u64,
 }
 
 impl Settled {
-    /// One write, that took `micros`.
-    pub(super) const fn once(micros: u64) -> Self {
-        Self { writes: 1, micros }
+    /// One write, that took `nanos`.
+    pub(super) const fn once(nanos: u64) -> Self {
+        Self { writes: 1, nanos }
     }
 
     /// These and `others`.
     pub(super) const fn and(self, others: Self) -> Self {
         Self {
             writes: self.writes.saturating_add(others.writes),
-            micros: self.micros.saturating_add(others.micros),
+            nanos: self.nanos.saturating_add(others.nanos),
         }
     }
 
-    /// These, had each taken `micros` more.
-    const fn later(self, micros: u64) -> Self {
+    /// These, had each taken `nanos` more.
+    const fn later(self, nanos: u64) -> Self {
         Self {
             writes: self.writes,
-            micros: self
-                .micros
-                .saturating_add(micros.saturating_mul(self.writes)),
+            nanos: self.nanos.saturating_add(nanos.saturating_mul(self.writes)),
         }
     }
 
     /// How long each took: `None` of none.
     const fn mean(self) -> Option<u64> {
-        self.micros.checked_div(self.writes)
+        self.nanos.checked_div(self.writes)
     }
 }
 
-/// A batch that landed. Times are in microseconds.
+/// A batch that landed. Times are in nanoseconds.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Landed {
     /// When it took off.
@@ -92,7 +90,7 @@ impl Landed {
     }
 }
 
-/// How long a shard's batches take to land, in microseconds, and how its
+/// How long a shard's batches take to land, in nanoseconds, and how its
 /// writes gather for them.
 ///
 /// It is of one committee: another may be farther away.

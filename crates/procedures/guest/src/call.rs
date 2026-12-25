@@ -203,7 +203,7 @@ impl Query<'_> {
     ) -> Result<gql::Answer, gql::Error> {
         let parameters = parameters.into_iter();
         let parameters = parameters.map(|(name, value)| (name.into(), value));
-        gql::read(text, &parameters.collect())
+        gql::read(gql::Text::gql(text), &parameters.collect())
     }
 
     /// The moment the call runs at, in milliseconds since the Unix epoch:

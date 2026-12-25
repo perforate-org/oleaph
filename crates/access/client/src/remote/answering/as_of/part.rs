@@ -133,8 +133,11 @@ mod tests {
         let mut state = ShardState::new(whole, KvState::default());
         let batch = ["a", "b", "c", "d"].into_iter();
         let batch = batch.fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
-        let now = Deadline::new(10);
-        for (at, moment, some) in [(1, now, batch), (2, Deadline::new(20), WriteBatch::new())] {
+        let now = Deadline::from_millis(10);
+        for (at, moment, some) in [
+            (1, now, batch),
+            (2, Deadline::from_millis(20), WriteBatch::new()),
+        ] {
             let command = Command::Kv(some);
             let _put = state
                 .apply_noting(Version::new(at), moment, command, |_| {})

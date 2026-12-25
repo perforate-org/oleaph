@@ -29,7 +29,7 @@ use super::rules::apps::Apps;
 use super::rules::grounds::Grounds;
 use super::terms::{Granted, Peers, Terms};
 use crate::checkpoint::Framed;
-use crate::committee::Vouchers;
+use crate::committee::{Vouchers, Weight};
 use crate::order::Order;
 use crate::rejection::{Rejection, Undone};
 use crate::wire::{put_count, read_count};
@@ -290,7 +290,9 @@ impl Listed {
             if certified.claimed() != registry {
                 return Err(Unlisted::Stranger(certified.claimed()));
             }
-            let vouched = certified.open(vouchers).map_err(Unlisted::Uncertified)?;
+            let vouched = certified
+                .open(vouchers, Weight::Quorum)
+                .map_err(Unlisted::Uncertified)?;
             let version = vouched.state().map_err(Unlisted::Unproved)?.version();
             if *at.get_or_insert(version) != version {
                 return Err(Unlisted::Partial);
@@ -601,7 +603,7 @@ mod tests {
 
     /// The proofs of the toy's span of `ledger`, which nodes `by` say
     /// they applied, in `domain`.
-    fn listed(ledger: &Ledger, by: [u64; 2], domain: Domain) -> Listed {
+    fn listed(ledger: &Ledger, by: [u64; 3], domain: Domain) -> Listed {
         let certificate = certificate(ledger, &by, domain, Time::new(1));
         let span = Toy.spans(ShardId::new(7)).remove(0);
         Listed::new(vec![Certified::new(
@@ -639,7 +641,7 @@ mod tests {
     fn a_follower_takes_what_the_registry_lists_at_a_later_version() {
         let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
         assert_eq!(ledger.terms().following(), Some((ShardId::new(1), 0)));
-        let first = listed(&registry(&["dir/mix/3"]), [1, 2], DOMAIN);
+        let first = listed(&registry(&["dir/mix/3"]), [1, 2, 3], DOMAIN);
         assert_eq!(take(&mut ledger, &first), Settled::Listed(1, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
@@ -651,7 +653,7 @@ mod tests {
             Settled::Unlisted(Unlisted::Stale(1)),
             "once"
         );
-        let later = listed(&registry(&["dir/mix/4", "dir/mix/5"]), [3, 4], DOMAIN);
+        let later = listed(&registry(&["dir/mix/4", "dir/mix/5"]), [2, 3, 4], DOMAIN);
         assert_eq!(take(&mut ledger, &later), Settled::Listed(2, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
@@ -695,7 +697,8 @@ mod tests {
         // The new shard was mixed after the split, the shard it split
         // from never was.
         let mixed = registry(&["dir/born/5", "dir/mix/3", "dir/split/0/m"]);
-        let Settled::Listed(3, parted) = take(&mut ledger, &listed(&mixed, [1, 2], DOMAIN)) else {
+        let Settled::Listed(3, parted) = take(&mut ledger, &listed(&mixed, [1, 2, 3], DOMAIN))
+        else {
             panic!("not listed");
         };
         assert_eq!(
@@ -736,7 +739,8 @@ mod tests {
         // A partition's keys sort after every other key: the right half
         // takes it.
         let once = registry(&["dir/split/0/m"]);
-        let Settled::Listed(1, _parted) = take(&mut ledger, &listed(&once, [1, 2], DOMAIN)) else {
+        let Settled::Listed(1, _parted) = take(&mut ledger, &listed(&once, [1, 2, 3], DOMAIN))
+        else {
             panic!("not listed");
         };
         assert_ne!(ledger.attested(), before, "the graph went");
@@ -747,7 +751,8 @@ mod tests {
     fn a_follower_splits_its_span_as_the_registry_records() {
         let mut ledger = holding(&["a", "g", "m", "z"], 0);
         let twice = registry(&["dir/split/0/m", "dir/split/1/g"]);
-        let Settled::Listed(2, parted) = take(&mut ledger, &listed(&twice, [1, 2], DOMAIN)) else {
+        let Settled::Listed(2, parted) = take(&mut ledger, &listed(&twice, [1, 2, 3], DOMAIN))
+        else {
             panic!("not listed");
         };
         assert_eq!(
@@ -786,7 +791,8 @@ mod tests {
             "each new shard's keys, earliest first"
         );
         let later = registry(&["dir/split/0/m", "dir/split/1/g", "dir/split/2/c"]);
-        let Settled::Listed(3, again) = take(&mut ledger, &listed(&later, [1, 2], DOMAIN)) else {
+        let Settled::Listed(3, again) = take(&mut ledger, &listed(&later, [1, 2, 3], DOMAIN))
+        else {
             panic!("not listed");
         };
         assert_eq!(
@@ -803,16 +809,16 @@ mod tests {
         };
         let (eight, nine) = (ShardId::new(8), ShardId::new(9));
         assert_eq!(
-            rights(&listed(&twice, [1, 2], DOMAIN)),
+            rights(&listed(&twice, [1, 2, 3], DOMAIN)),
             Ok(vec![eight, nine])
         );
         assert_eq!(
-            rights(&listed(&later, [1, 2], DOMAIN)),
+            rights(&listed(&later, [1, 2, 3], DOMAIN)),
             Ok(vec![eight, nine, ShardId::new(10)])
         );
         let unfollowing = follower(believing());
         assert_eq!(
-            unfollowing.splits(&listed(&later, [1, 2], DOMAIN)),
+            unfollowing.splits(&listed(&later, [1, 2, 3], DOMAIN)),
             Err(Unlisted::Unfollowed),
             "a shard that follows no registry"
         );
@@ -826,7 +832,7 @@ mod tests {
         let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "z"),
-            Deadline::new(0),
+            Deadline::ZERO,
             draft.into_part(NamespaceId::DEFAULT),
         );
         let _outcome = kv
@@ -838,7 +844,7 @@ mod tests {
             .listed(Arc::new(Toy));
         let once = registry(&["dir/split/0/m"]);
         assert_eq!(
-            take(&mut ledger, &listed(&once, [1, 2], DOMAIN)),
+            take(&mut ledger, &listed(&once, [1, 2, 3], DOMAIN)),
             Settled::Unlisted(Unlisted::Locked)
         );
         assert_eq!(ledger.shard(), &shard, "unsplit");
@@ -866,7 +872,7 @@ mod tests {
         );
         let once = registry(&["dir/split/0/m"]);
         assert_eq!(
-            take(&mut ledger, &listed(&once, [1, 2], DOMAIN)),
+            take(&mut ledger, &listed(&once, [1, 2, 3], DOMAIN)),
             Settled::Unlisted(Unlisted::Importing)
         );
         assert_eq!(ledger.shard(), &shard, "unsplit");
@@ -875,7 +881,7 @@ mod tests {
         let _abandoned = ledger.apply(&closing, &vouchers());
         assert!(
             matches!(
-                take(&mut ledger, &listed(&once, [1, 2], DOMAIN)),
+                take(&mut ledger, &listed(&once, [1, 2, 3], DOMAIN)),
                 Settled::Listed(..)
             ),
             "once it is closed"
@@ -885,7 +891,7 @@ mod tests {
     #[test]
     fn a_member_sees_whether_the_shard_would_take_a_listing() {
         let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
-        let first = listed(&registry(&["dir/mix/3"]), [1, 2], DOMAIN);
+        let first = listed(&registry(&["dir/mix/3"]), [1, 2, 3], DOMAIN);
         assert_eq!(ledger.listing(&first), Ok(1), "a later version");
         assert_eq!(
             ledger.terms().following(),
@@ -909,7 +915,7 @@ mod tests {
 
     #[test]
     fn a_listing_has_a_fixed_encoding() {
-        let listed = listed(&registry(&["dir/mix/3"]), [1, 2], DOMAIN);
+        let listed = listed(&registry(&["dir/mix/3"]), [1, 2, 3], DOMAIN);
         let mut bytes = Vec::new();
         listed.encode(&mut bytes).unwrap();
         assert_eq!(Listed::decode(&bytes), Ok(listed), "round trip");
@@ -925,12 +931,12 @@ mod tests {
         let registry = registry(&["dir/mix/3"]);
         let mut unfollowing = follower(believing());
         assert_eq!(
-            take(&mut unfollowing, &listed(&registry, [1, 2], DOMAIN)),
+            take(&mut unfollowing, &listed(&registry, [1, 2, 3], DOMAIN)),
             Settled::Unlisted(Unlisted::Unfollowed),
             "terms that follow nothing"
         );
         let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
-        let elsewhere = listed(&registry, [1, 2], Domain::new([2; 32]));
+        let elsewhere = listed(&registry, [1, 2, 3], Domain::new([2; 32]));
         assert!(
             matches!(
                 take(&mut ledger, &elsewhere),
@@ -938,7 +944,7 @@ mod tests {
             ),
             "certified in another domain"
         );
-        let own = listed(&follower(Terms::first()), [1, 2], DOMAIN);
+        let own = listed(&follower(Terms::first()), [1, 2, 3], DOMAIN);
         assert_eq!(
             take(&mut ledger, &own),
             Settled::Unlisted(Unlisted::Stranger(ShardId::new(7))),
@@ -951,7 +957,7 @@ mod tests {
         );
         let mut strange = follower(Terms::first().with(Setting::Follow(ShardId::new(1))));
         assert_eq!(
-            take(&mut strange, &listed(&registry, [1, 2], DOMAIN)),
+            take(&mut strange, &listed(&registry, [1, 2, 3], DOMAIN)),
             Settled::Unlisted(Unlisted::Unknown(ShardId::new(1))),
             "no committee of the registry"
         );
@@ -965,7 +971,7 @@ mod tests {
             matches!(
                 take(
                     &mut ledger,
-                    &listed(&registry(&["dir/what"]), [1, 2], DOMAIN)
+                    &listed(&registry(&["dir/what"]), [1, 2, 3], DOMAIN)
                 ),
                 Settled::Unlisted(Unlisted::Disallowed(_))
             ),
@@ -974,7 +980,7 @@ mod tests {
         assert_eq!(
             take(
                 &mut ledger,
-                &listed(&registry(&["dir/peer"]), [1, 2], DOMAIN)
+                &listed(&registry(&["dir/peer"]), [1, 2, 3], DOMAIN)
             ),
             Settled::Listed(1, Vec::new()),
         );
@@ -1012,7 +1018,7 @@ mod tests {
     #[test]
     fn listed_orders_hold_a_bounded_count_of_proofs() {
         let registry = registry(&[]);
-        let one = listed(&registry, [1, 2], DOMAIN);
+        let one = listed(&registry, [1, 2, 3], DOMAIN);
         let proofs = vec![one.proofs[0].clone(); super::MAX_PROOFS.checked_add(1).unwrap()];
         assert_eq!(Listed::new(proofs.clone()), None, "too many");
         let mut many = Vec::new();

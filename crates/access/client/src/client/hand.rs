@@ -7,9 +7,14 @@ use std::collections::BTreeSet;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 
+pub(super) use self::absent::Absent;
+pub(super) use self::budget::Budget;
 use super::agree::Tally;
 use crate::remote::{Call, Reply};
 use crate::signed::settled;
+
+mod absent;
+mod budget;
 
 /// How many members more than the first a write that did not settle has
 /// been handed to once the client hands it on in the `round`-th round of

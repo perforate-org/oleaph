@@ -1189,7 +1189,7 @@ impl Id for TxnId {
 
 impl Lasts for Record {
     fn until(&self) -> u64 {
-        self.deadline.micros()
+        self.deadline.nanos()
     }
 }
 
@@ -1197,7 +1197,7 @@ impl Decisions {
     /// None at all.
     pub(crate) fn none() -> Self {
         Self {
-            forgotten: Deadline::new(0),
+            forgotten: Deadline::ZERO,
             decided: Lasting::default(),
         }
     }
@@ -1278,8 +1278,7 @@ impl Decisions {
     /// telling `forgot` of each.
     pub(crate) fn forget(&mut self, horizon: Deadline, forgot: impl FnMut(TxnId)) {
         self.forgotten = self.forgotten.max(horizon);
-        self.decided
-            .forget(|until| until < horizon.micros(), forgot);
+        self.decided.forget(|until| until < horizon.nanos(), forgot);
     }
 
     /// Moves those on transactions whose primary key is at or after `at`
@@ -1300,7 +1299,7 @@ impl Decisions {
     ///
     /// When there are too many or a key is too long for its prefix.
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.forgotten.micros().to_le_bytes())?;
+        out.write_all(&self.forgotten.nanos().to_le_bytes())?;
         let count = u32::try_from(self.decided.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         for (id, record) in self.decided.iter() {
@@ -1382,7 +1381,7 @@ mod whole {
     use crate::version::Version;
 
     const SPACE: NamespaceId = NamespaceId::DEFAULT;
-    const EXPIRES: Deadline = Deadline::new(100);
+    const EXPIRES: Deadline = Deadline::from_millis(100);
 
     /// A state, and the version it applied last.
     #[derive(Default)]
@@ -1545,9 +1544,9 @@ mod tests {
         let mut decisions = Decisions::none();
         for (id, key, deadline) in those {
             let primary = Primary::new(NamespaceId::DEFAULT, *key);
-            let at = Stamp::new(Version::new(9), Deadline::new(1));
+            let at = Stamp::new(Version::new(9), Deadline::from_millis(1));
             let committed = Decided::Committed(at);
-            let record = Record::new(primary, Deadline::new(*deadline), None, committed);
+            let record = Record::new(primary, Deadline::from_millis(*deadline), None, committed);
             decisions.record(TxnId::new(*id), record);
         }
         decisions
@@ -1568,12 +1567,16 @@ mod tests {
     fn a_decision_is_forgotten_once_the_horizon_passed_its_deadline() {
         let mut decisions = made(&[(1, "a", 7), (2, "a", 5), (3, "a", 6)]);
         let mut forgot = Vec::new();
-        decisions.forget(Deadline::new(6), |id| forgot.push(id.get()));
+        decisions.forget(Deadline::from_millis(6), |id| forgot.push(id.get()));
         assert_eq!(forgot, [2], "not the one at the horizon");
         assert_eq!(versions(&decisions), [(1, 9), (3, 9)]);
-        assert_eq!(decisions.forgotten(), Deadline::new(6));
-        decisions.forget(Deadline::new(2), |id| forgot.push(id.get()));
-        assert_eq!(decisions.forgotten(), Deadline::new(6), "it moves on only");
+        assert_eq!(decisions.forgotten(), Deadline::from_millis(6));
+        decisions.forget(Deadline::from_millis(2), |id| forgot.push(id.get()));
+        assert_eq!(
+            decisions.forgotten(),
+            Deadline::from_millis(6),
+            "it moves on only"
+        );
     }
 
     #[test]
@@ -1592,8 +1595,8 @@ mod tests {
     fn decisions_that_join_are_those_wanted_and_not_known() {
         let mut decisions = made(&[(1, "a", 5)]);
         let mut others = made(&[(1, "m", 5), (2, "m", 5), (3, "m", 5)]);
-        others.forget(Deadline::new(4), drop);
-        let (fence, version) = (Deadline::new(3), Version::new(12));
+        others.forget(Deadline::from_millis(4), drop);
+        let (fence, version) = (Deadline::from_millis(3), Version::new(12));
         decisions.join(&others, version, fence, |id| id != TxnId::new(3));
         assert_eq!(versions(&decisions), [(1, 9), (2, 12)]);
         assert_eq!(decisions.forgotten(), fence, "no further than the fence");
@@ -1618,7 +1621,7 @@ mod tests {
             let part = Part::new(NamespaceId::DEFAULT, transaction)
                 .changing(EdgeIntents::default().adding(vertex));
             let primary = Primary::new(NamespaceId::DEFAULT, decided);
-            let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(1), part);
+            let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(1), part);
             prepare.unwrap().touches(&span)
         };
         assert!(touches(&within, b"a", 1), "decided there");

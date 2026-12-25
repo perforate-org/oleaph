@@ -32,7 +32,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::checkpoint::{Height, Milestone, Succession};
 use crate::committee::Vouchers;
-use crate::dag::Certificate;
+use crate::dag::{Certificate, Weight};
 use crate::rejection::Rejection;
 use crate::view::{Epoch, Time};
 use crate::wire::{put_count, read_count};
@@ -256,7 +256,7 @@ impl Lineage {
     /// committee's, or the next one's: the height that ends an epoch leaves
     /// the state the next starts from, and its members say so.
     fn vouched(&self, epoch: Epoch, certificate: &Certificate) -> Result<(), Unfounded> {
-        let verify = |by: &Vouchers| Ok(certificate.verify(by.committee(), by.domain())?);
+        let verify = |by: &Vouchers| Ok(certificate.verify(by, Weight::Quorum)?);
         let next = epoch.next().and_then(|next| self.each.get(&next));
         verify(self.of(epoch)?).or_else(|error| next.map_or(Err(error), verify))
     }

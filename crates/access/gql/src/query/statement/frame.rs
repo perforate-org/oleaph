@@ -1,7 +1,7 @@
 //! A statement as a program in another language asks for it.
 //!
 //! ```text
-//! frame  = 0 text record                  a query and its parameters
+//! frame  = 0 text record                  a query in GQL and its parameters
 //!        | 1 names ids record             add a node: labels, near, properties
 //!        | 2 id                           remove a node
 //!        | 3 id id text record            add an edge: from, to, label, properties
@@ -12,12 +12,14 @@
 //!        | 9 ids hop | 10 ids hop | 11 ids hop  neighbors, edges, degrees
 //!        | 12 id id text                  whether there is an edge
 //!        | 13 ids count u32 hop*          follow
+//!        | 14 text list                  a query in SQL and its parameters
 //! text   = len u32 UTF-8
 //! names  = count u32 text*
 //! ids    = count u32 id*
 //! id     = u64
 //! hop    = 0 out | 1 in | 2 either, then names
 //! record = a record as `Value::to_binary_bytes` has it, to the end
+//! list   = a list as that has it, to the end
 //! ```
 //!
 //! `crates/access/data/js/src/query/ask.ts` and
@@ -31,6 +33,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::{Hop, Statement, Way};
 use crate::catalog::name::{BadName, Name};
+use crate::parsed::text::{Text, numbered};
 
 /// Why a frame says no statement.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -58,12 +61,14 @@ const EDGES: u8 = 10;
 const DEGREES: u8 = 11;
 const LINKED: u8 = 12;
 const FOLLOW: u8 = 13;
+const SQL: u8 = 14;
 
 /// The statement that `frame` asks for.
 pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
     let mut reader = Reader::new(frame);
     let statement = match reader.read::<u8>()? {
-        GQL => Statement::new(text(&mut reader)?.to_owned(), record(&mut reader)?),
+        GQL => Statement::new(Text::gql(text(&mut reader)?), record(&mut reader)?),
+        SQL => Statement::new(Text::sql(text(&mut reader)?), list(&mut reader)?),
         ADD_NODE => {
             let labels = many(&mut reader, name)?;
             let near = many(&mut reader, id)?;
@@ -134,6 +139,14 @@ fn record(reader: &mut Reader<'_>) -> Result<BTreeMap<String, Value>, DecodeErro
     }
 }
 
+/// The parameters in the list that is the rest of `reader`.
+fn list(reader: &mut Reader<'_>) -> Result<BTreeMap<String, Value>, DecodeError> {
+    match Value::from_binary_bytes(reader.rest()) {
+        Ok(Value::List(values)) => Ok(numbered(values)),
+        _ => Err(DecodeError::Invalid),
+    }
+}
+
 fn properties(reader: &mut Reader<'_>) -> Result<BTreeMap<Name, Value>, Misread> {
     let fields = record(reader)?.into_iter();
     let fields = fields.map(|(name, value)| Ok((Name::new(&name)?, value)));
@@ -151,7 +164,7 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::{any, proptest};
 
-    use super::{BadName, Hop, Misread, Name, Statement, Way};
+    use super::{BadName, Hop, Misread, Name, Statement, Text, Way};
 
     fn text(text: &str) -> Vec<u8> {
         let mut out = Vec::new();
@@ -183,11 +196,13 @@ mod tests {
         let age = BTreeMap::from([(name("age"), Value::Int64(1))]);
         let given = BTreeMap::from([("age".to_owned(), Value::Int64(1))]);
         let [knows, likes] = ["KNOWS", "LIKES"].map(name);
+        let one_seven = Value::List(vec![Value::Int64(7)]);
+        let one_seven = one_seven.to_binary_bytes().unwrap();
         for (tag, rest, statement) in [
             (
                 0,
                 vec![text("RETURN $age"), ages()],
-                Statement::new("RETURN $age".to_owned(), given),
+                Statement::new(Text::gql("RETURN $age"), given),
             ),
             (
                 1,
@@ -242,6 +257,14 @@ mod tests {
                 vec![ids(7), one(), hop(0, "KNOWS")],
                 Statement::follow(&[node(7)], &[along(Way::Out, "KNOWS")]),
             ),
+            (
+                14,
+                vec![text("SELECT $1"), one_seven],
+                Statement::new(
+                    Text::sql("SELECT $1"),
+                    BTreeMap::from([("1".to_owned(), Value::Int64(7))]),
+                ),
+            ),
         ] {
             let mut frame = vec![tag];
             frame.extend(rest.concat());
@@ -256,10 +279,14 @@ mod tests {
         let null = Value::Null.to_binary_bytes().unwrap();
         for (frame, why) in [
             (vec![], DecodeError::Truncated.into()),
-            (vec![14], DecodeError::Tag(14).into()),
+            (vec![15], DecodeError::Tag(15).into()),
             (vec![2, 0], DecodeError::Truncated.into()),
             (
-                [vec![0], text("RETURN 1"), null].concat(),
+                [vec![0], text("RETURN 1"), null.clone()].concat(),
+                DecodeError::Invalid.into(),
+            ),
+            (
+                [vec![14], text("SELECT 1"), null].concat(),
                 DecodeError::Invalid.into(),
             ),
             (vec![0, 1, 0, 0, 0, 0xff], DecodeError::Invalid.into()),

@@ -76,7 +76,7 @@ impl Clock {
     /// A clock at its start, without marks.
     pub(super) const fn new() -> Self {
         Self {
-            now: Deadline::new(0),
+            now: Deadline::ZERO,
             marks: VecDeque::new(),
             late: Vec::new(),
         }
@@ -105,7 +105,7 @@ impl Clock {
         after
             .checked_sub(1)
             .and_then(|last| self.marks.get(last))
-            .map_or(Deadline::new(0), |&(_, moment)| moment)
+            .map_or(Deadline::ZERO, |&(_, moment)| moment)
     }
 
     /// Notes that `version`, the newest, applies writes that committed at
@@ -165,7 +165,7 @@ impl Clock {
         mut noted: impl FnMut(Version),
     ) -> Marked {
         let last = self.marks.back().map(|&(_, moment)| moment);
-        let marked = if last.is_none_or(|last| self.now > last) && self.now > Deadline::new(0) {
+        let marked = if last.is_none_or(|last| self.now > last) && self.now > Deadline::ZERO {
             self.marks.push_back((version, self.now));
             noted(version);
             Marked::Marked
@@ -188,7 +188,7 @@ impl Clock {
     /// Whether a command at `moment` finds the clock as it is, marked
     /// already: commands at that moment then only forget marks.
     pub(super) fn is_settled(&self, moment: Deadline) -> bool {
-        let marked = self.marks.back().map_or(Deadline::new(0), |&(_, at)| at);
+        let marked = self.marks.back().map_or(Deadline::ZERO, |&(_, at)| at);
         moment <= self.now && marked == self.now
     }
 
@@ -210,7 +210,7 @@ impl Clock {
     /// | (version u64 | moment u64)*`, marks and late versions oldest
     /// first.
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.now.micros().to_le_bytes())?;
+        out.write_all(&self.now.nanos().to_le_bytes())?;
         put_moments(out, self.marks.iter())?;
         put_moments(out, self.late.iter())
     }
@@ -224,16 +224,16 @@ impl Clock {
     /// grow, a moment is past the clock's or zero, a version is past
     /// `newest`, or a late version is not late.
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
-        let now = Deadline::from_micros(reader.read()?);
+        let now = Deadline::from_nanos(reader.read()?);
         let mut marks = VecDeque::new();
         let mut last: Option<(Version, Deadline)> = None;
         for _ in 0..reader.read::<u32>()? {
             let mark = (
                 Version::new(reader.read()?),
-                Deadline::from_micros(reader.read()?),
+                Deadline::from_nanos(reader.read()?),
             );
             let grows = last.map_or_else(
-                || mark.1 > Deadline::new(0),
+                || mark.1 > Deadline::ZERO,
                 |last| last.0 < mark.0 && last.1 < mark.1,
             );
             if !grows || mark.0 > newest || mark.1 > now {
@@ -246,7 +246,7 @@ impl Clock {
         for _ in 0..reader.read::<u32>()? {
             let (version, moment) = (
                 Version::new(reader.read()?),
-                Deadline::from_micros(reader.read()?),
+                Deadline::from_nanos(reader.read()?),
             );
             let grows = late.last().is_none_or(|&(before, _)| before < version);
             if !grows || version > newest || moment >= now {
@@ -313,7 +313,7 @@ fn put_moments<'m>(
     out.write_all(&count.to_le_bytes())?;
     for &(version, moment) in moments {
         out.write_all(&version.get().to_le_bytes())?;
-        out.write_all(&moment.micros().to_le_bytes())?;
+        out.write_all(&moment.nanos().to_le_bytes())?;
     }
     Ok(())
 }
@@ -339,7 +339,7 @@ mod tests {
         moment: u64,
         horizon: u64,
     ) -> (Stamped, Marked, Vec<u64>) {
-        let stamped = clock.stamp(Deadline::new(moment));
+        let stamped = clock.stamp(Deadline::from_millis(moment));
         let mut noted = Vec::new();
         let marked = clock.mark(Version::new(version), Version::new(horizon), |version| {
             noted.push(version.get());
@@ -350,9 +350,9 @@ mod tests {
     #[test]
     fn a_clock_is_settled_once_its_moment_is_marked() {
         let mut clock = Clock::default();
-        let settled = |now: &Clock| [0, 5, 6].map(|at| now.is_settled(Deadline::new(at)));
+        let settled = |now: &Clock| [0, 5, 6].map(|at| now.is_settled(Deadline::from_millis(at)));
         assert_eq!(settled(&clock), [true, false, false]);
-        let _moved = clock.stamp(Deadline::new(5));
+        let _moved = clock.stamp(Deadline::from_millis(5));
         assert_eq!(settled(&clock), [false; 3], "not marked yet");
         let _made = make(&mut clock, 1, 5, 0);
         assert_eq!(settled(&clock), [true, true, false]);
@@ -361,7 +361,7 @@ mod tests {
     #[test]
     fn versions_read_the_moment_they_were_made_at() {
         let mut clock = Clock::default();
-        assert_eq!(clock.now(), Deadline::new(0), "the start");
+        assert_eq!(clock.now(), Deadline::ZERO, "the start");
         assert_eq!(
             make(&mut clock, 1, 0, 0),
             (Stamped::Behind, Marked::Same, vec![]),
@@ -380,15 +380,22 @@ mod tests {
             (Stamped::Behind, Marked::Same, vec![]),
             "never back"
         );
-        assert_eq!(clock.stamp(Deadline::new(15)), Stamped::Ahead, "unmade");
+        assert_eq!(
+            clock.stamp(Deadline::from_millis(15)),
+            Stamped::Ahead,
+            "unmade"
+        );
         assert_eq!(
             make(&mut clock, 6, 20, 0),
             (Stamped::Ahead, Marked::Marked, vec![6])
         );
-        assert_eq!(clock.now(), Deadline::new(20));
+        assert_eq!(clock.now(), Deadline::from_millis(20));
         let moments: Vec<u64> = (0..8).map(|version| at(&clock, version)).collect();
         assert_eq!(moments, [0, 0, 10, 10, 10, 10, 20, 20]);
-        assert_eq!(clock.mark_of(Version::new(6)), Some(Deadline::new(20)));
+        assert_eq!(
+            clock.mark_of(Version::new(6)),
+            Some(Deadline::from_millis(20))
+        );
         assert_eq!(clock.mark_of(Version::new(5)), None);
     }
 
@@ -446,17 +453,25 @@ mod tests {
     fn late_versions_are_forgotten_behind_the_horizon() {
         let mut clock = Clock::default();
         let _made = make(&mut clock, 1, 10, 0);
-        clock.commit(Version::new(2), Deadline::new(10));
+        clock.commit(Version::new(2), Deadline::from_millis(10));
         assert_eq!(clock.late, [], "at the clock's moment");
-        clock.commit(Version::new(3), Deadline::new(4));
-        assert_eq!(clock.late, [(Version::new(3), Deadline::new(4))]);
-        assert_eq!(clock.now(), Deadline::new(10), "it does not go back");
+        clock.commit(Version::new(3), Deadline::from_millis(4));
+        assert_eq!(clock.late, [(Version::new(3), Deadline::from_millis(4))]);
+        assert_eq!(
+            clock.now(),
+            Deadline::from_millis(10),
+            "it does not go back"
+        );
         let _newer = make(&mut clock, 4, 10, 2);
         assert_eq!(clock.late.len(), 1, "past the horizon");
         let _newest = make(&mut clock, 5, 10, 3);
         assert_eq!(clock.late, [], "at the horizon");
-        clock.commit(Version::new(6), Deadline::new(12));
-        assert_eq!(clock.now(), Deadline::new(12), "it moves up to a commit");
+        clock.commit(Version::new(6), Deadline::from_millis(12));
+        assert_eq!(
+            clock.now(),
+            Deadline::from_millis(12),
+            "it moves up to a commit"
+        );
     }
 
     proptest! {

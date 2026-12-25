@@ -4,6 +4,7 @@
 //! is delivered exactly once.
 
 use std::io;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cow::{Id, Lasting, Lasts};
@@ -47,19 +48,19 @@ struct Taken {
 
 impl Lasts for Taken {
     fn until(&self) -> u64 {
-        self.until.micros()
+        self.until.nanos()
     }
 }
 
 /// How long after a message's moment its receiving shard remembers taking
 /// it: a delivery that comes later is answered as forgotten, since the
 /// shard cannot tell whether it took the message.
-const MEMORY: u64 = 60 * 60 * 1000;
+const MEMORY: Duration = Duration::from_secs(3_600);
 
 /// The moment after which a shard no longer remembers whether it took a
 /// message that may be taken until `until`.
-const fn remembered(until: Deadline) -> Deadline {
-    Deadline::new(until.millis().saturating_add(MEMORY))
+fn remembered(until: Deadline) -> Deadline {
+    until.after(MEMORY)
 }
 
 impl Received {
@@ -110,7 +111,7 @@ impl Received {
     /// message, as `took` says, and forgets each message whose memory passed
     /// by then.
     pub(crate) fn took(&mut self, took: Took, (at, now): (Version, Deadline)) {
-        let passed = |until| remembered(Deadline::from_micros(until)).has_passed(now);
+        let passed = |until| remembered(Deadline::from_nanos(until)).has_passed(now);
         self.taken.forget(passed, drop);
         let delivery = took.delivery();
         let (home, reply) = took.into_parts();
@@ -193,14 +194,14 @@ mod tests {
     #[test]
     fn messages_taken_split_by_their_calls_and_round_trip() {
         let mut received = Received::default();
-        let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(9));
+        let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(9));
         received.took(
             Took::new(
                 delivery(2),
                 b"z".to_vec(),
                 Interpreted::Failed(b"no".to_vec()),
             ),
-            (Version::new(4), Deadline::new(0)),
+            (Version::new(4), Deadline::ZERO),
         );
         received.took(
             Took::new(
@@ -208,7 +209,7 @@ mod tests {
                 b"a".to_vec(),
                 Interpreted::Replied(b"ok".to_vec()),
             ),
-            (Version::new(3), Deadline::new(0)),
+            (Version::new(3), Deadline::ZERO),
         );
         let mut out = Vec::new();
         received.encode(&mut out).unwrap();
@@ -223,7 +224,7 @@ mod tests {
                 b"a".to_vec(),
                 Interpreted::Replied(b"ok".to_vec()),
             ),
-            (Version::new(3), Deadline::new(0)),
+            (Version::new(3), Deadline::ZERO),
         );
         let mut single = Vec::new();
         one.encode(&mut single).unwrap();
@@ -241,31 +242,31 @@ mod tests {
         joined.join(&high);
         assert_eq!(joined, received, "and come back");
         let replied = Some((Version::new(3), Interpreted::Replied(b"ok".to_vec())));
-        assert_eq!(low.admit(delivery(1), Deadline::new(0)), Ok(replied));
-        assert_eq!(low.admit(delivery(2), Deadline::new(0)), Ok(None));
+        assert_eq!(low.admit(delivery(1), Deadline::ZERO), Ok(replied));
+        assert_eq!(low.admit(delivery(2), Deadline::ZERO), Ok(None));
         assert_eq!(
-            high.admit(delivery(2), Deadline::new(9)),
+            high.admit(delivery(2), Deadline::from_millis(9)),
             Ok(Some((Version::new(4), Interpreted::Failed(b"no".to_vec()))))
         );
         let taken = Ok(Some((Version::new(4), Interpreted::Failed(b"no".to_vec()))));
         assert_eq!(
-            high.admit(delivery(2), Deadline::new(10)),
+            high.admit(delivery(2), Deadline::from_millis(10)),
             taken,
             "remembered after its moment"
         );
         assert_eq!(
-            high.admit(delivery(3), Deadline::new(10)),
+            high.admit(delivery(3), Deadline::from_millis(10)),
             Err(Abort::Expired)
         );
         // An hour past its moment, written out so that the hour is checked.
-        let last = Deadline::new(9 + 3_600_000);
+        let last = Deadline::from_millis(9 + 3_600_000);
         assert_eq!(
             high.admit(delivery(2), last),
             taken,
             "until its memory passes"
         );
         assert_eq!(high.admit(delivery(3), last), Err(Abort::Expired));
-        let past = Deadline::new(10 + 3_600_000);
+        let past = Deadline::from_millis(10 + 3_600_000);
         assert_eq!(high.admit(delivery(3), past), Err(Abort::Unrecalled));
         assert_eq!(
             high.admit(delivery(2), past),
@@ -275,7 +276,7 @@ mod tests {
         // Taking another drops what is remembered no more, and nothing sooner.
         let mut later = high;
         let another = |id: u8, until: u64| {
-            let longer = Delivery::new(MessageId::new([id; 20]), Deadline::new(until));
+            let longer = Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(until));
             Took::new(longer, b"z".to_vec(), Interpreted::Replied(Vec::new()))
         };
         later.took(another(4, 9_000_000), (Version::new(5), last));
@@ -287,20 +288,20 @@ mod tests {
     #[test]
     fn a_message_taken_again_is_remembered_by_its_later_moment() {
         let took = |id: u8, until: u64| {
-            let delivery = Delivery::new(MessageId::new([id; 20]), Deadline::new(until));
+            let delivery = Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(until));
             Took::new(delivery, b"a".to_vec(), Interpreted::Replied(Vec::new()))
         };
-        let of = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(0));
+        let of = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::ZERO);
         let mut received = Received::default();
-        received.took(took(1, 9), (Version::new(1), Deadline::new(0)));
-        received.took(took(2, 5), (Version::new(2), Deadline::new(0)));
-        received.took(took(1, 20), (Version::new(3), Deadline::new(0)));
+        received.took(took(1, 9), (Version::new(1), Deadline::ZERO));
+        received.took(took(2, 5), (Version::new(2), Deadline::ZERO));
+        received.took(took(1, 20), (Version::new(3), Deadline::ZERO));
         // Past the first moment of 1 and the only one of 2.
-        let past = Deadline::new(10 + 3_600_000);
+        let past = Deadline::from_millis(10 + 3_600_000);
         received.took(took(3, 9_000_000), (Version::new(4), past));
         assert!(received.recall(of(1)).is_some());
         assert_eq!(received.recall(of(2)), None);
-        let last = Deadline::new(21 + 3_600_000);
+        let last = Deadline::from_millis(21 + 3_600_000);
         received.took(took(4, 9_000_000), (Version::new(5), last));
         assert_eq!(received.recall(of(1)), None);
         assert_eq!(received.taken.len(), 2);

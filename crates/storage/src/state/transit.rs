@@ -691,7 +691,7 @@ mod tests {
         let passage = Passage::new(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "z"),
-            Deadline::new(9),
+            Deadline::from_millis(9),
             span("m", "p"),
         );
         let mut left = Transit {
@@ -719,9 +719,14 @@ mod tests {
         let id = TxnId::new(1);
         let primary = Primary::new(NamespaceId::DEFAULT, "n");
         let mut decisions = Decisions::none();
-        let record = Record::new(primary.clone(), Deadline::new(9), None, Decided::Aborted);
+        let record = Record::new(
+            primary.clone(),
+            Deadline::from_millis(9),
+            None,
+            Decided::Aborted,
+        );
         decisions.record(TxnId::new(7), record);
-        let passage = Passage::new(id, primary, Deadline::new(9), span("m", "p"));
+        let passage = Passage::new(id, primary, Deadline::from_millis(9), span("m", "p"));
         let mut transit = Transit {
             arrival: Some(Arrival { passage, decisions }),
             ..Transit::EMPTY
@@ -753,7 +758,12 @@ mod tests {
         let state = state(&[]);
         let passage = |id| {
             let primary = Primary::new(NamespaceId::DEFAULT, "z");
-            Passage::new(TxnId::new(id), primary, Deadline::new(9), span("m", "p"))
+            Passage::new(
+                TxnId::new(id),
+                primary,
+                Deadline::from_millis(9),
+                span("m", "p"),
+            )
         };
         let mut transit = Transit {
             litter: Spans::from(span("m", "z")),
@@ -762,7 +772,7 @@ mod tests {
         let mut locks = Locks::none();
         let mut open = |arriving| {
             let kept = Kept::new(&state.keys, Version::ZERO);
-            let mut mover = Mover::new(kept, &mut transit, &mut locks, Deadline::new(1));
+            let mut mover = Mover::new(kept, &mut transit, &mut locks, Deadline::from_millis(1));
             mover.hand(Hand::Open(arriving)).sure()
         };
         assert_eq!(open(passage(1)), Ok(WriteBatch::new()));
@@ -852,10 +862,10 @@ mod tests {
         let shop = "shop".parse().unwrap();
         let call = Call::app(shop, b"p".to_vec(), Vec::new(), Vec::new());
         let home = call.home();
-        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(9));
+        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(9));
         let mut procedures = Procedures::default();
         let took = procedures.ran(
-            (Version::new(1), Deadline::new(1)),
+            (Version::new(1), Deadline::from_millis(1)),
             &call.delivering(delivery),
             (
                 &Interpreted::Replied(Vec::new()),
@@ -871,12 +881,12 @@ mod tests {
             let prepare = Prepare::alone(
                 TxnId::new(1),
                 Primary::new(NamespaceId::DEFAULT, "z"),
-                Deadline::new(9),
+                Deadline::from_millis(9),
                 nothing.handing(handing),
             );
             let kept = Kept::new(&state.keys, Version::ZERO);
             let beside = (&state.transit, &state.locks);
-            let moving = Moving::new(kept, beside, &procedures, Deadline::new(now));
+            let moving = Moving::new(kept, beside, &procedures, Deadline::from_millis(now));
             moving.passes(&prepare.unwrap())
         };
         let next = [home.as_slice(), &[0]].concat();

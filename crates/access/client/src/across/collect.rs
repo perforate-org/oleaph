@@ -52,8 +52,7 @@ impl<'shards, S: Shards> Collector<'shards, S> {
     /// make meanwhile among them, resolving the transactions they hold
     /// prepared from before the fence; only then does any shard forget.
     pub async fn collect(self, grace: Duration) -> Collected {
-        let grace = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX);
-        let horizon = Deadline::new(self.shards.now().millis().saturating_sub(grace));
+        let horizon = self.shards.now().ago(grace);
         let Some(fenced) = self.fence_all(horizon).await else {
             return Collected::Unfinished;
         };
@@ -209,7 +208,7 @@ mod tests {
                     let held = Abort::Held {
                         by: TxnId::new(4),
                         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-                        deadline: Deadline::new(1),
+                        deadline: Deadline::from_millis(1),
                     };
                     (
                         Step::Fence(at.millis()),
@@ -240,7 +239,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(10_000)
+            Deadline::from_millis(10_000)
         }
 
         fn next_txn(&self) -> TxnId {

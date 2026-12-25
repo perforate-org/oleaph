@@ -10,7 +10,7 @@ use oleaph_shard::ShardId;
 use super::anchor::AnchorCertificate;
 use super::conveying::ConveyanceCertificate;
 use super::division::DivisionCertificate;
-use super::enrolment::{NodeCertificate, OperatorCertificate};
+use super::enrolment::{NodeCertificate, OperatorCertificate, PledgeCertificate};
 use super::feeding::FeedingCertificate;
 use super::listening::ListeningCertificate;
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
@@ -48,6 +48,8 @@ const ANCHOR_TAG: u8 = 11;
 const CONVEY_TAG: u8 = 12;
 /// The tag of a proof that settles one.
 const SETTLE_TAG: u8 = 13;
+/// The tag of the key a node pledges to vote with.
+const PLEDGE_TAG: u8 = 14;
 
 /// The flag of a charter that keeps no namespace.
 const UNNAMED: u8 = 0;
@@ -157,8 +159,9 @@ impl Charter {
 /// A [`Charter`] with the consent of both sides that bear its risk.
 ///
 /// They are a quorum of the meta shard's committee of today, which
-/// vouches for the shard to everyone who follows the registry, and a
-/// quorum of the first committee, which is to decide it.
+/// vouches for the shard to everyone who follows the registry, and all of
+/// the first committee, which is to decide it: each member says itself, by
+/// the key it is enrolled under, which key it votes with there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CharterCertificate {
     charter: Charter,
@@ -168,8 +171,8 @@ pub struct CharterCertificate {
 
 impl CharterCertificate {
     /// `charter`, with the signatures of members of the meta shard's
-    /// committee in its domain, and of the first committee in the new
-    /// shard's.
+    /// committee in its domain, and of all of the first committee, by the
+    /// keys they are enrolled under, in the new shard's.
     #[must_use]
     pub const fn new(charter: Charter, by_meta: Signatures, by_members: Signatures) -> Self {
         Self {
@@ -261,6 +264,9 @@ pub enum Mutation {
     /// Settles the open handover a shard is to give keys by, as this proof
     /// of the shard's state shows: made, or never to be.
     Settle(Box<Certified>),
+    /// Records the key a node votes with where it is seated next, as the
+    /// node says.
+    Pledge(PledgeCertificate),
 }
 
 impl Mutation {
@@ -329,6 +335,10 @@ impl Mutation {
                 out.push(SETTLE_TAG);
                 giver.encode(&mut out)?;
             }
+            Self::Pledge(certificate) => {
+                out.push(PLEDGE_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -359,6 +369,7 @@ impl Mutation {
             ANCHOR_TAG => Self::Anchor(AnchorCertificate::decode(&mut reader)?),
             CONVEY_TAG => Self::Convey(ConveyanceCertificate::decode(&mut reader)?),
             SETTLE_TAG => Self::Settle(Box::new(Certified::decode(&mut reader)?)),
+            PLEDGE_TAG => Self::Pledge(PledgeCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

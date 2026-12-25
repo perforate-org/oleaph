@@ -2,13 +2,14 @@
 //! [`oleaph_field`].
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::Order;
 use oleaph_cow::{Weigh as _, Weight};
 use oleaph_crypto::merkle::Digest;
-use oleaph_field::{Bounds, FieldError, Fields, Written};
+use oleaph_field::{Bounds, FieldError, FieldId, Fields, Written};
 
 pub use self::gathering::{Gathered, Gathering, Gathers};
 pub use self::housing::Housing;
@@ -180,15 +181,26 @@ impl Fielded {
     }
 
     /// The keys that `shelf` names in the directory `dir`, no version newer
-    /// than `newest`. It takes every other file out of the directory.
+    /// than `newest`. It takes every other file out of the directory but
+    /// those `beside` name, what else is kept there: they go as
+    /// [`Housing::tidy`] says.
     ///
     /// # Errors
     ///
     /// When a file is missing or cannot be read.
-    pub fn open(dir: &Path, shelf: &Shelf, newest: Version) -> Result<Self, PagedError> {
+    pub fn open(
+        dir: &Path,
+        shelf: &Shelf,
+        beside: &[&Shelf],
+        newest: Version,
+    ) -> Result<Self, PagedError> {
         let fields = Fields::open(dir, labels(), shelf.fields())?;
-        let (layers, changed) = Layers::open(&fields, shelf, newest)?;
-        fields.sweep(&shelf.ids().collect::<Vec<_>>())?;
+        let (mut layers, changed) = Layers::open(&fields, shelf, newest)?;
+        let own: BTreeSet<FieldId> = shelf.ids().collect();
+        let others = beside.iter().flat_map(|other| other.ids());
+        let others: BTreeSet<FieldId> = others.filter(|id| !own.contains(id)).collect();
+        fields.sweep(&own.union(&others).copied().collect::<Vec<_>>())?;
+        layers.leave(others);
         Ok(Self {
             changed: Memory(changed),
             kept: Some(Kept {
@@ -260,11 +272,11 @@ impl Housing for Fielded {
         }
     }
 
-    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
-        let Some(kept) = &mut self.kept else {
+    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
+        let Some(own) = &mut self.kept else {
             return Ok(());
         };
-        Ok(kept.layers.clear(&kept.fields, last)?)
+        Ok(own.layers.clear(&own.fields, kept)?)
     }
 }
 

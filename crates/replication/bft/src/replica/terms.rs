@@ -980,7 +980,7 @@ mod tests {
         let halves = whole.split(&Split::new("m", ShardId::new(2), whole.epoch()));
         let halves = halves.unwrap();
         let span = Span::new("a", End::Before(b"c".to_vec())).unwrap();
-        let until = Deadline::new(9);
+        let until = Deadline::from_millis(9);
         let conveyance = Conveyance::new(span, halves.left(), halves.right(), until).unwrap();
         let granted = Granted::new(BTreeSet::new(), Feeds::none());
         let mut terms = Terms::first().with(Setting::Follow(ShardId::new(4)));

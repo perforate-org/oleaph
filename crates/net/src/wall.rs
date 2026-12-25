@@ -8,7 +8,7 @@ use oleaph_client::{Task, Time};
 use oleaph_storage::Deadline;
 use tokio::runtime::Handle;
 
-/// The wall clock, in milliseconds since the Unix epoch, and Tokio's
+/// The wall clock, in nanoseconds since the Unix epoch, and Tokio's
 /// timers.
 ///
 /// Coordinators on different machines share this clock as well as their

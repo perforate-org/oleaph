@@ -151,7 +151,22 @@ class Namespace:
         ``InvalidArgumentError``, and one that fails over the values it finds as
         ``QueryFailedError``.
         """
-        asked = _ask.gql(query, parameters)
+        return await self._query(_ask.gql(query, parameters))
+
+    async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
+        """What the namespace's graph answers ``query``, in SQL.
+
+        The query's parameters ``$1``, ``$2``, … are ``parameters`` in order::
+
+            result = await db.sql("SELECT name FROM person WHERE age > $1", 30)
+
+        Each label is a table: one of nodes has their properties as its
+        columns, and one of edges has ``id``, ``src`` and ``dst`` too. It
+        answers, changes the graph and fails as :meth:`gql` does.
+        """
+        return await self._query(_ask.sql(query, parameters))
+
+    async def _query(self, asked: bytes) -> QueryResult:
         return decode_result(Reader(await self._inner.query(asked)))
 
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:

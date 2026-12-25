@@ -4,49 +4,71 @@
 //! keeps up, for the committee to tell which to replace.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
+use std::ops::Bound;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
+use oleaph_wal::{Lsn, LsnFiles, disk};
 
 use crate::checkpoint::Succession;
 use crate::view::Epoch;
-use crate::wire::{put_count, read_count};
 
-/// How many successions a member keeps: the newest.
-const KEPT: usize = 64;
+/// The files of a member's successions, each named by the epoch it began.
+const FILES: LsnFiles = LsnFiles::new(".era");
 
-/// How the epochs a member sat in began, the newest [`KEPT`] of them,
-/// in a file it writes anew for each.
+/// What the names of files yet to be moved into place start with.
+const TEMP_PREFIX: &str = ".tmp";
+
+/// How the epochs a member sat in began, or it learned of: each in a file
+/// of its own, and none let go. A client that starts from the shard's
+/// charter follows them all, as none but the committee of an epoch says who
+/// decides the next, and its keys are gone.
 #[derive(Debug)]
 pub(super) struct Eras {
-    path: PathBuf,
-    known: Vec<Succession>,
+    dir: PathBuf,
+    /// The epochs whose succession a file holds.
+    kept: BTreeSet<Lsn>,
 }
 
 impl Eras {
-    /// Those the file at `path` holds: none when there is no file.
+    /// Those the files in `dir` hold: none when it is not there, which it
+    /// is once this returns.
     ///
     /// # Errors
     ///
-    /// When the file cannot be read, or does not hold what
-    /// [`Eras::entered`] wrote.
-    pub(super) fn open(path: PathBuf) -> io::Result<Self> {
-        let known = match fs::read(&path) {
-            Ok(bytes) => read(&bytes).map_err(io::Error::other)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(error),
-        };
-        Ok(Self { path, known })
+    /// When the directory cannot be made or read.
+    pub(super) fn open(dir: PathBuf) -> io::Result<Self> {
+        disk::create_dir_all(&dir)?;
+        let mut kept = BTreeSet::new();
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with(TEMP_PREFIX) {
+                disk::remove_file(&entry.path())?;
+            }
+            kept.extend(FILES.parse(name));
+        }
+        Ok(Self { dir, kept })
     }
 
-    /// How each epoch after `epoch` began, in order, as far as the
-    /// member knows.
-    pub(super) fn since(&self, epoch: Epoch) -> Vec<Succession> {
-        let later = self.known.iter();
-        later.filter(|era| era.epoch() > epoch).cloned().collect()
+    /// How each epoch after `epoch` began, in order, as far as the member
+    /// knows, `most` of them at the most.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read, or does not hold what [`Eras::entered`]
+    /// wrote.
+    pub(super) fn since(&self, epoch: Epoch, most: usize) -> io::Result<Vec<Succession>> {
+        let after = Bound::Excluded(Lsn::new(epoch.get()));
+        let later = self.kept.range((after, Bound::Unbounded));
+        later.take(most).map(|kept| self.read(*kept)).collect()
     }
 
     /// Notes how an epoch began, which the committee before shows with
@@ -56,44 +78,90 @@ impl Eras {
     /// # Errors
     ///
     /// When the file cannot be written.
-    pub(super) fn entered(&mut self, succession: Succession) -> io::Result<()> {
-        let last = self.known.last().map(Succession::epoch);
-        if last.is_some_and(|last| last >= succession.epoch()) {
+    pub(super) fn entered(&mut self, succession: &Succession) -> io::Result<()> {
+        let epoch = Lsn::new(succession.epoch().get());
+        if self.kept.last().is_some_and(|last| *last >= epoch) {
             return Ok(());
         }
-        self.known.push(succession);
-        let surplus = self.known.len().saturating_sub(KEPT);
-        drop(self.known.drain(..surplus));
-        self.write()
+        let path = self.dir.join(FILES.name(epoch));
+        disk::replace(&self.dir, &path, TEMP_PREFIX, |file| {
+            succession.encode(file)
+        })?;
+        let _new = self.kept.insert(epoch);
+        Ok(())
     }
 
-    /// Writes the file anew: in full beside it, then in its place.
-    fn write(&self) -> io::Result<()> {
-        let mut bytes = Vec::new();
-        put_count(&mut bytes, self.known.len())?;
-        for era in &self.known {
-            era.encode(&mut bytes)?;
-        }
-        let beside = self.path.with_extension("new");
-        let mut file = File::create(&beside)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&beside, &self.path)?;
-        match self.path.parent() {
-            Some(dir) => File::open(dir)?.sync_all(),
-            None => Ok(()),
-        }
+    /// What the file of `epoch` holds.
+    fn read(&self, epoch: Lsn) -> io::Result<Succession> {
+        let bytes = fs::read(self.dir.join(FILES.name(epoch)))?;
+        let mut reader = Reader::new(&bytes);
+        let read = Succession::decode(&mut reader);
+        let whole = read.and_then(|era| reader.finish().map(|()| era));
+        whole.map_err(io::Error::other)
     }
 }
 
-/// What [`Eras::write`] wrote.
-fn read(bytes: &[u8]) -> Result<Vec<Succession>, oleaph_codec::DecodeError> {
-    let mut reader = Reader::new(bytes);
-    let count = read_count(&mut reader)?;
-    let known = (0..count).map(|_| Succession::decode(&mut reader));
-    let known = known.collect::<Result<_, _>>()?;
-    reader.finish()?;
-    Ok(known)
+/// How an epoch goes, as one of its members sees it: what tells the
+/// committee whether to hand its shard on, and to whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Course {
+    epoch: Epoch,
+    age: Duration,
+    tracks: BTreeMap<NodeId, Track>,
+    leading: BTreeSet<NodeId>,
+}
+
+impl Course {
+    /// The course of `epoch`, which has just begun, whose members kept up
+    /// as `tracks` say, and none of whom leads.
+    #[must_use]
+    pub const fn new(epoch: Epoch, tracks: BTreeMap<NodeId, Track>) -> Self {
+        Self {
+            epoch,
+            age: Duration::ZERO,
+            tracks,
+            leading: BTreeSet::new(),
+        }
+    }
+
+    /// The same, whose rounds `leading` lead in turn.
+    #[must_use]
+    pub fn led_by(mut self, leading: BTreeSet<NodeId>) -> Self {
+        self.leading = leading;
+        self
+    }
+
+    /// The same, which began `age` ago.
+    #[must_use]
+    pub const fn lasting(mut self, age: Duration) -> Self {
+        self.age = age;
+        self
+    }
+
+    /// The epoch.
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    /// How long ago it began: not at all, as long as the shard decided
+    /// nothing.
+    #[must_use]
+    pub const fn age(&self) -> Duration {
+        self.age
+    }
+
+    /// Each member's last turns.
+    #[must_use]
+    pub const fn tracks(&self) -> &BTreeMap<NodeId, Track> {
+        &self.tracks
+    }
+
+    /// The members that lead its rounds in turn.
+    #[must_use]
+    pub const fn leading(&self) -> &BTreeSet<NodeId> {
+        &self.leading
+    }
 }
 
 /// How each member of a committee kept up in the sub-DAGs its epoch
@@ -236,11 +304,12 @@ mod tests {
 
     use oleaph_consensus::NodeId;
 
-    use super::{Eras, KEPT, OWN_TURNS, Track, Tracks};
+    use super::{Eras, FILES, OWN_TURNS, Track, Tracks};
     use crate::checkpoint::Succession;
     use crate::dag::{Config, Handover, Scores};
     use crate::fixture::{closed_in, key, vouchers};
     use crate::view::Epoch;
+    use oleaph_wal::Lsn;
 
     #[test]
     fn a_track_holds_its_last_turns_and_no_more() {
@@ -275,8 +344,8 @@ mod tests {
         let mut member = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
         let began = (1..=count).map(|epoch| {
             let change = closed_in(member.vouchers().domain(), epoch, &[1, 2, 3, 4], &[1, 2, 3]);
-            let handover = Handover::after(&member, &change, Scores::default()).unwrap();
-            member = handover.seat(member.clone());
+            let handover = Handover::after(&member, &[], &change, Scores::default()).unwrap();
+            member = handover.seat(member.clone(), None);
             handover
         });
         began.collect()
@@ -288,57 +357,67 @@ mod tests {
 
     #[test]
     fn a_member_keeps_how_each_epoch_began_once_it_is_shown() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("eras");
-        let mut eras = Eras::open(path.clone()).unwrap();
-        assert!(eras.since(Epoch::FIRST).is_empty(), "no file");
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("eras");
+        let all = usize::MAX;
+        let mut eras = Eras::open(dir.clone()).unwrap();
+        assert!(eras.since(Epoch::FIRST, all).unwrap().is_empty(), "none");
         let began = handovers(3);
-        eras.entered(began[0].succession()).unwrap();
-        eras.entered(began[1].succession()).unwrap();
-        let written = fs::read(&path).unwrap();
+        eras.entered(&began[0].succession()).unwrap();
+        eras.entered(&began[1].succession()).unwrap();
         // What it noted already, it does not note or write again.
-        eras.entered(began[1].succession()).unwrap();
-        eras.entered(began[0].succession()).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), written);
-        assert_eq!(epochs(&eras.since(Epoch::FIRST)), [1, 2]);
-        assert_eq!(epochs(&eras.since(Epoch::new(1))), [2], "those after");
-        assert!(eras.since(Epoch::new(2)).is_empty());
+        let first = dir.join(FILES.name(Lsn::new(1)));
+        let written = fs::read(&first).unwrap();
+        fs::write(&first, b"").unwrap();
+        eras.entered(&began[0].succession()).unwrap();
+        assert!(fs::read(&first).unwrap().is_empty());
+        fs::write(&first, &written).unwrap();
+        assert_eq!(epochs(&eras.since(Epoch::FIRST, all).unwrap()), [1, 2]);
+        assert_eq!(epochs(&eras.since(Epoch::FIRST, 1).unwrap()), [1], "a few");
+        let later = eras.since(Epoch::new(1), all).unwrap();
+        assert_eq!(epochs(&later), [2], "those after");
+        assert!(eras.since(Epoch::new(2), all).unwrap().is_empty());
+        assert!(eras.since(Epoch::new(u64::MAX), all).unwrap().is_empty());
         assert_eq!(
-            eras.since(Epoch::FIRST)[0],
+            eras.since(Epoch::FIRST, 1).unwrap()[0],
             began[0].succession(),
             "the change, and what shows it"
         );
 
-        // A member that starts again holds them.
-        let mut again = Eras::open(path.clone()).unwrap();
-        assert_eq!(again.since(Epoch::FIRST), eras.since(Epoch::FIRST));
-        again.entered(began[2].succession()).unwrap();
-        assert_eq!(epochs(&again.since(Epoch::FIRST)), [1, 2, 3]);
-        assert!(!path.with_extension("new").exists(), "moved into place");
+        // A member that starts again holds them, and no file it was yet to
+        // move into place.
+        let half = dir.join(".tmp7");
+        fs::write(&half, b"half").unwrap();
+        let mut again = Eras::open(dir).unwrap();
+        assert!(!half.exists());
+        assert_eq!(
+            again.since(Epoch::FIRST, all).unwrap(),
+            eras.since(Epoch::FIRST, all).unwrap()
+        );
+        again.entered(&began[2].succession()).unwrap();
+        let three = again.since(Epoch::FIRST, all).unwrap();
+        assert_eq!(epochs(&three), [1, 2, 3]);
 
-        // A file that holds anything else is not read as none.
-        let mut torn = fs::read(&path).unwrap();
-        let _last = torn.pop();
-        fs::write(&path, &torn).unwrap();
-        assert!(Eras::open(path.clone()).is_err(), "cut short");
-        torn.extend([0, 0]);
-        fs::write(&path, &torn).unwrap();
-        assert!(Eras::open(path).is_err(), "more than it wrote");
+        // A file that holds anything else is not read as one.
+        for torn in [
+            &written[..written.len() - 1],
+            &[&written[..], &[0]].concat(),
+        ] {
+            fs::write(&first, torn).unwrap();
+            assert!(again.since(Epoch::FIRST, all).is_err());
+        }
     }
 
     #[test]
-    fn a_member_keeps_the_newest_epochs_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("eras");
-        let mut eras = Eras::open(path.clone()).unwrap();
-        let most = u64::try_from(KEPT).unwrap();
-        for handover in handovers(most.saturating_add(2)) {
-            eras.entered(handover.succession()).unwrap();
+    fn a_member_lets_go_of_no_epoch() {
+        let root = tempfile::tempdir().unwrap();
+        let mut eras = Eras::open(root.path().to_owned()).unwrap();
+        for handover in handovers(70) {
+            eras.entered(&handover.succession()).unwrap();
         }
-        let kept: Vec<u64> = (3..=most.saturating_add(2)).collect();
-        assert_eq!(epochs(&eras.since(Epoch::FIRST)), kept);
-        let again = Eras::open(path).unwrap();
-        assert_eq!(epochs(&again.since(Epoch::FIRST)), kept);
+        let every: Vec<u64> = (1..=70).collect();
+        let kept = eras.since(Epoch::FIRST, usize::MAX).unwrap();
+        assert_eq!(epochs(&kept), every);
     }
 
     fn nodes(nodes: &[u64]) -> BTreeSet<NodeId> {

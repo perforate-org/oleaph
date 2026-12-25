@@ -211,15 +211,16 @@ impl Apps for Echo {
     }
 
     /// The query and its parameters, or why there is no answer.
-    async fn gql(&self, _namespace: NamespaceId, query: Query) -> Result<Answer, Unanswered> {
-        match query.query() {
+    async fn query(&self, _namespace: NamespaceId, query: Query) -> Result<Answer, Unanswered> {
+        match query.text().as_str() {
             "down" => Err(Broken::Unread(Error::Unanswered).into()),
             "lost" => Err(oleaph_query::Error::Client(Error::Unanswered).into()),
             "fault" => Err(Broken::Fault(Fault::NotAList).into()),
             "large" => Err(Broken::TooMany.into()),
             "refused" => Err(Unfit::from(Refused::Unsupported("a change".to_owned())).into()),
             text => {
-                let (names, mut values): (Vec<_>, Vec<_>) = query.parameters().into_iter().unzip();
+                let (names, mut values): (Vec<_>, Vec<_>) =
+                    query.parameters().clone().into_iter().unzip();
                 values.push(Value::Text(text.to_owned()));
                 let columns = names.into_iter().chain(["query".to_owned()]).collect();
                 Ok(Answer::new(columns, vec![values]))
@@ -346,7 +347,7 @@ async fn a_post_to_ask_answers_the_question() {
 }
 
 #[tokio::test]
-async fn a_post_to_gql_answers_the_query_of_an_open_namespace() {
+async fn a_post_answers_the_query_of_an_open_namespace() {
     let apps = Arc::new(Echo::default());
     let body = r#"{"query": "RETURN $a", "parameters": {"a": 1}}"#;
     let response = exchange(&apps, &request("POST", "/open/_gql", body)).await;
@@ -355,7 +356,13 @@ async fn a_post_to_gql_answers_the_query_of_an_open_namespace() {
         response.ends_with(r#"{"columns":["a","query"],"rows":[[1,"RETURN $a"]]}"#),
         "{response}"
     );
-    let closed = exchange(&apps, &request("POST", "/games/_gql", body)).await;
+    let sql = r#"{"query": "SELECT $1", "parameters": [1]}"#;
+    let same = exchange(&apps, &request("POST", "/open/_sql", sql)).await;
+    assert!(
+        same.ends_with(r#"{"columns":["1","query"],"rows":[[1,"SELECT $1"]]}"#),
+        "{same}"
+    );
+    let closed = exchange(&apps, &request("POST", "/games/_sql", sql)).await;
     assert!(closed.starts_with("HTTP/1.1 403 "), "{closed}");
     assert!(
         closed.ends_with("games is not open to queries here"),
@@ -370,6 +377,9 @@ async fn a_post_to_gql_answers_the_query_of_an_open_namespace() {
         ("POST", "/open/_gql?most=3", "RETURN 1", "400"),
         ("POST", "/other/_gql", "RETURN 1", "404"),
         ("GET", "/open/_gql", "RETURN 1", "405"),
+        ("POST", "/open/_sql", "refused", "400"),
+        ("POST", "/open/_sql?most=3", "SELECT 1", "400"),
+        ("GET", "/open/_sql", "SELECT 1", "405"),
     ] {
         let asking = format!(r#"{{"query": "{query}"}}"#);
         let failed = exchange(&apps, &request(method, target, &asking)).await;
@@ -527,7 +537,7 @@ fn request_with(method: &str, target: &str, body: &str, headers: &hyper::HeaderM
 
 /// A moment a minute after [`NOW`].
 const fn soon() -> oleaph_storage::Deadline {
-    oleaph_storage::Deadline::new(NOW + 60_000)
+    oleaph_storage::Deadline::from_millis(NOW + 60_000)
 }
 
 #[tokio::test]
@@ -596,9 +606,10 @@ async fn a_request_whose_signature_does_not_check_out_is_unauthorized() {
         .unwrap();
     let mut partial = headers.clone();
     let _expiry = partial.remove("oleaph-expiry");
-    let past = oleaph_storage::Deadline::new(NOW - 1000);
-    let far =
-        oleaph_storage::Deadline::new(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap() + 1);
+    let past = oleaph_storage::Deadline::from_millis(NOW - 1000);
+    let far = oleaph_storage::Deadline::from_millis(
+        NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap() + 1,
+    );
     let mut garbled = headers.clone();
     let _chain = garbled.insert(
         "oleaph-chain",
@@ -653,7 +664,7 @@ async fn a_request_may_expire_as_far_ahead_as_the_most_and_through_a_live_delega
     let apps = Arc::new(Echo::default());
     let target = "/games/shop/buy?arg=7";
     let latest =
-        oleaph_storage::Deadline::new(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap());
+        oleaph_storage::Deadline::from_millis(NOW + u64::try_from(MOST_AHEAD.as_millis()).unwrap());
     let (signer, _) = signer_of(1);
     let at_most = signer
         .headers((&Method::POST, "x", target), b"", latest)
