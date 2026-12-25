@@ -325,6 +325,79 @@ fn an_app_the_operator_installs_answers_http_requests() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+#[test]
+fn a_controller_installs_the_apps_of_a_cft_namespace_from_afar() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (node_key, client_key) = (key_of(dir.path()), key_of(afar.path()));
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--http",
+        "127.0.0.1:0",
+    ];
+    let args = [args.as_slice(), &["--client", &client_key, "--found"]].concat();
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let web = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"));
+    // The meta shard elects its leader a moment after the node starts.
+    drop(ask_for(
+        &mut console,
+        "controllers default",
+        1,
+        "ok: ns0 cft's controllers are none",
+    ));
+    let members = console.ask("members", 4);
+    let addr = members
+        .lines()
+        .nth(1)
+        .and_then(|voter| voter.split_whitespace().nth(2))
+        .unwrap_or_else(|| panic!("an address: {members}"));
+    let peer = format!("1={addr},{node_key}");
+    let afar = afar.path().to_str().unwrap();
+    let installs = |change: &[&str]| {
+        once(
+            "apps",
+            &[["--dir", afar, "--peer", &peer].as_slice(), change].concat(),
+        )
+    };
+    let install = ["install", "shop", GUEST];
+    let (early, stranger) = installs(&install);
+    assert!(!early, "no controller yet: {stranger}");
+    assert!(stranger.contains("no controller of default"), "{stranger}");
+    drop(ask_for(
+        &mut console,
+        &format!("controllers default {client_key}"),
+        1,
+        &format!("ok: ns0 cft's controllers are {client_key}"),
+    ));
+    let (installed, shown) = installs(&install);
+    assert!(installed, "{shown}");
+    assert!(
+        shown.starts_with("ok: default's shards install it"),
+        "{shown}"
+    );
+    let echoed = http_until(
+        &mut console,
+        (web, "GET", "/default/shop/echo?arg=a"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(echoed.ends_with("\r\n\r\na"), "{echoed}");
+    let (told, reserved) = installs(&["fuel", "1"]);
+    assert!(!told, "the operator's to say: {reserved}");
+    assert!(
+        reserved.contains("only default's operator says that"),
+        "{reserved}"
+    );
+    drop(ask_for(&mut console, "controllers default none", 1, "ok"));
+    let (removed, past) = installs(&["uninstall", "shop"]);
+    assert!(!removed, "a controller no more: {past}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// A server on this machine that answers one request with `price`, and
 /// hands back the request it read.
 fn price_server() -> (u16, std::thread::JoinHandle<String>) {

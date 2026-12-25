@@ -30,7 +30,7 @@ use std::sync::Arc;
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
-use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Model};
+use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{Birth, Endpoint, NetError, Quic, Replicas, Server, Store, Tidings};
 
 use crate::client::Publishing;
@@ -49,6 +49,7 @@ use crate::charter::lineage::{self, Lineage};
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{self, errand, follow};
+use crate::chores::install::Unrecorded;
 use crate::chores::{Chore, archive, balance, index, install, outcall, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
@@ -81,6 +82,12 @@ pub enum NodeError {
     /// erased.
     #[error(transparent)]
     Unopened(#[from] oleaph_client::Unopened),
+    /// The meta shard was not reached, or failed.
+    #[error(transparent)]
+    Meta(#[from] MetaError),
+    /// The meta shard did not record what a namespace was to install.
+    #[error(transparent)]
+    Unrecorded(#[from] Unrecorded),
     /// A charter of a shard this node keeps could not be read, or is
     /// wrong.
     #[error(transparent)]

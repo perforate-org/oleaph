@@ -33,12 +33,15 @@
 //! `<key> #<passage> <text>`, as each shard's leader finds them in the
 //! index its node keeps.
 //!
-//! `oleaph apps` changes what a BFT namespace installs, `--namespace` or
-//! else `default`, as one of the controllers its
-//! [charter](oleaph_charter) names: it signs with its caller key. The
-//! change is a line of the [console](crate::console)'s without the
-//! namespace, such as `install <app> <file>`, `uninstall <app>` or
-//! `writers apps`. A CFT namespace's are told at the console instead.
+//! `oleaph apps` changes what a namespace installs, `--namespace` or else
+//! `default`, as one of its controllers. The change is a line of the
+//! [console](crate::console)'s without the namespace, such as
+//! `install <app> <file>`, `uninstall <app>` or `writers apps`. A BFT
+//! namespace's controllers are those its [charter](oleaph_charter) names:
+//! one signs with its caller key. A CFT namespace's are the clients its
+//! operator names with the console's `controllers`, by the keys they join
+//! with; they change its apps, their grants and who writes it, and the
+//! console the rest.
 //!
 //! `oleaph namespace` opens a namespace that shares its shard with others,
 //! or erases one with all it holds, as whoever owns it: it signs with its
@@ -299,7 +302,7 @@ pub enum Invocation {
     Run(Box<Settings>),
     /// Run operations on a cluster as a client.
     Client(Session),
-    /// Change what a BFT namespace installs, as one of its controllers.
+    /// Change what a namespace installs, as one of its controllers.
     Apps(Installing),
     /// Open or erase a namespace that shares its shard with others.
     Namespace(Lodger),

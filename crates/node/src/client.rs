@@ -29,7 +29,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_http::{Channels, Door};
 use oleaph_join::resolve;
 use oleaph_meta::Gateway as Served;
-use oleaph_meta::{Assurance, NamespaceName};
+use oleaph_meta::{Assurance, NamespaceName, Outside};
 use oleaph_net::{
     Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
@@ -50,6 +50,7 @@ use tokio::sync::mpsc;
 use self::faces::{Faces, Named};
 use crate::NodeError;
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
+use crate::chores::install::told;
 
 /// Runs `session` as one transaction and says what it read and how it
 /// came out.
@@ -87,14 +88,16 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
     Ok(shown)
 }
 
-/// Has a BFT namespace install what `installing` names, as one of its
-/// controllers, and says so.
+/// Has a namespace install what `installing` names, as one of its
+/// controllers, and says so: each shard of a BFT one is told, and the meta
+/// shard of a CFT one records it.
 ///
 /// # Errors
 ///
 /// When it cannot join the cluster, the cluster has no such namespace,
 /// the file of an app cannot be read or holds none, or a shard refuses
-/// it, as one does whose terms name this client no controller.
+/// it, as one does whose terms name this client no controller, or the
+/// meta shard records it not.
 pub async fn install(installing: Installing) -> Result<String, NodeError> {
     let (joining, installation) = installing.into_parts();
     let install = installation.read()?;
@@ -102,8 +105,16 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
         // Its members compile it, and say whether it runs.
         crate::weigh_app(body)?;
     }
-    let (_endpoint, client) = joining.entry().join().await?;
+    let (endpoint, client) = joining.entry().join().await?;
     let namespace = resolve(&client, joining.namespace()).await?;
+    if client.assurance(namespace) == Some(Assurance::Cft) {
+        let name = joining.namespace();
+        let (nodes, ask) = (client.peers(), endpoint.transport());
+        let recorded = Outside::new(&nodes, &ask)
+            .install(name.clone(), install)
+            .await?;
+        return Ok(told(name, recorded)?);
+    }
     Controller::new(&client)
         .install(namespace, &install)
         .await?;

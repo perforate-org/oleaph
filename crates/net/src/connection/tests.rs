@@ -141,3 +141,13 @@ fn a_link_waits_until_a_whole_redial_passed() {
     assert!(resting(Some(almost)), "not quite a while later");
     assert!(!resting(Some(REDIAL)), "a while later");
 }
+
+#[test]
+fn a_request_is_given_time_by_its_length() {
+    assert_eq!(super::travel(0), Duration::ZERO, "none");
+    assert_eq!(
+        super::travel(1_000_000),
+        Duration::from_secs(8),
+        "a megabyte"
+    );
+}
