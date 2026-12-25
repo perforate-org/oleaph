@@ -150,7 +150,6 @@ impl From<&Fault> for State {
             Fault::NotACount => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Taken => Self::Unique,
-            Fault::Breach(breach) => Self::from(breach.why()),
             Fault::Clash => Self::DuplicateColumn,
             Fault::NoMatch => Self::NullValue,
             Fault::NoId | Fault::EdgeLabels | Fault::EdgeProperties => Self::Unsupported,

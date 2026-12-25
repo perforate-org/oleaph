@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
-use oleaph_gql::{Answer, Catalog, Draft, Parsed, Text, Unfit, Value, Written};
+use oleaph_gql::{Answer, Catalog, Draft, Parsed, Text, Unfit, Unplaced, Value, Written};
 use oleaph_shard::NamespaceId;
 
 use crate::queries::Queries;
@@ -104,18 +104,28 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         }
         let mut written = draft.into_written();
         let answer = match answer {
-            Some(unplaced) if unplaced.is_awaiting() => {
-                let changes = written.changes().map_err(Broken::from)?;
-                let numbers = Box::pin(self.basis.number(&changes, &self.tries)).await;
-                let numbers = numbers.map_err(Broken::Unread)?;
-                written.number(numbers.clone());
-                unplaced.placed(&numbers)
-            }
-            Some(unplaced) => unplaced.placed(&BTreeMap::new()),
+            Some(unplaced) => self.placed(unplaced, &mut written).await?,
             None => Answer::default(),
         };
         self.so_far = Some(SoFar(Some(Edits { written, catalog })));
         Ok(answer)
+    }
+
+    /// `unplaced` with the ids that the new vertices are to have, as they have
+    /// in what is `written` from here on, if it tells of any.
+    async fn placed(
+        &self,
+        unplaced: Unplaced,
+        written: &mut Written,
+    ) -> Result<Answer, Unanswered> {
+        if !unplaced.is_awaiting() {
+            return Ok(unplaced.placed(&BTreeMap::new()));
+        }
+        let changes = written.changes().map_err(Broken::from)?;
+        let numbers = Box::pin(self.basis.number(&changes, &self.tries)).await;
+        let numbers = numbers.map_err(Broken::Unread)?;
+        written.number(numbers.clone());
+        Ok(unplaced.placed(&numbers))
     }
 
     /// Where it is now, to go [back](Self::back) to.
