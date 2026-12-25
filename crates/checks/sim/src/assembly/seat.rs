@@ -16,6 +16,10 @@ use oleaph_crypto::merkle::Digest;
 use super::Discord;
 use super::record::{self, Record};
 
+/// What a member did when told of events: the blocks it made, and those it
+/// asks for.
+pub(super) type Did = (Vec<Block>, Vec<BlockId>);
+
 /// Whether a member went on to the next epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Went {
@@ -347,7 +351,7 @@ impl Seat {
         now: u64,
         patience: u64,
         record: &mut Record,
-    ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
+    ) -> Result<Did, Discord> {
         let _new = self.seen.insert(block.header().id());
         let received = Event::Received(Box::new(block.clone()));
         self.told(received, now, patience, record)
@@ -371,16 +375,46 @@ impl Seat {
         now: u64,
         patience: u64,
         record: &mut Record,
-    ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
+    ) -> Result<Did, Discord> {
+        // What its node applied since the last event, it says first.
+        let applied = self.due.take().into_iter().flat_map(Self::applied);
+        let events = applied.chain([event]).collect();
+        self.hears(events, now, patience, record)
+    }
+
+    /// Tells the member at `now` what its node applied since the last event,
+    /// if it did anything: see [`Self::told`].
+    pub(super) fn caught_up(
+        &mut self,
+        now: u64,
+        patience: u64,
+        record: &mut Record,
+    ) -> Result<Option<Did>, Discord> {
+        let Some(due) = self.due.take() else {
+            return Ok(None);
+        };
+        let events = Self::applied(due).into();
+        self.hears(events, now, patience, record).map(Some)
+    }
+
+    /// What its node has to say once it applied `due`: it holds the state
+    /// there from then on.
+    const fn applied(due: Applied) -> [Event; 2] {
+        let applied = Event::Applied(Attested::new(due, Applied::NONE));
+        [applied, Event::Saved(due.height())]
+    }
+
+    /// Tells the member of `events`, one after another: see [`Self::told`].
+    fn hears(
+        &mut self,
+        mut events: VecDeque<Event>,
+        now: u64,
+        patience: u64,
+        record: &mut Record,
+    ) -> Result<Did, Discord> {
         self.core.tick(Time::new(now));
-        // What its node applied since the last event, it says first:
-        // its node holds the state there from then on.
-        let due = self.due.take();
-        let applied = due.map(|applied| Event::Applied(Attested::new(applied, Applied::NONE)));
-        let saved = due.map(|ledger| Event::Saved(ledger.height()));
         let mut made = Vec::new();
         let mut asked = Vec::new();
-        let mut events: VecDeque<Event> = applied.into_iter().chain(saved).chain([event]).collect();
         while let Some(told) = events.pop_front() {
             let received = matches!(told, Event::Received(_));
             let step = self.core.handle(told);
