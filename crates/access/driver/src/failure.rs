@@ -167,6 +167,7 @@ impl From<Refusal> for Failure {
             },
             Refusal::Held(_)
             | Refusal::Absent
+            | Refusal::Present
             | Refusal::Scattered(_)
             | Refusal::Crowded(_)
             | _ => Code::Rejected,
