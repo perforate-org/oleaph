@@ -15,10 +15,15 @@ fn a_span_expected_gives_way_to_another_once_its_deadline_passed() {
     let mut open = |moment, id, deadline| {
         version += 1;
         let primary = Primary::new(NamespaceId::DEFAULT, "k");
-        let passage = Passage::new(TxnId::new(id), primary, Deadline::new(deadline), Span::FULL);
+        let passage = Passage::new(
+            TxnId::new(id),
+            primary,
+            Deadline::from_millis(deadline),
+            Span::FULL,
+        );
         let open = Command::Hand(Hand::Open(passage));
         state
-            .apply_at(Version::new(version), Deadline::new(moment), open)
+            .apply_at(Version::new(version), Deadline::from_millis(moment), open)
             .sure()
     };
     let expected = |outcome: &Outcome| !matches!(outcome, Outcome::Aborted(_));
