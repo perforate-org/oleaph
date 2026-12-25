@@ -354,3 +354,17 @@ fn a_zone_at_no_offset_is_east_of_greenwich() {
     assert_eq!(at(0), "00:00:00+00");
     assert_eq!(at(-19_800), "00:00:00-05:30");
 }
+
+#[test]
+fn a_value_becomes_what_it_is_used_as() {
+    let used = |kind, spelt: &str, wanted| {
+        let (kind, wanted) = (Kind::One(kind), Some(Kind::One(wanted)));
+        read(kind, Format::Text, spelt.as_bytes(), wanted).unwrap()
+    };
+    let day = Value::Date(10_958);
+    assert_eq!(used(Scalar::Text, "2000-01-02", Scalar::Date), day);
+    let two = Value::List(vec![Value::Int64(1), Value::Int64(2)]);
+    assert_eq!(used(Scalar::Jsonb, "[1, 2]", Scalar::Json), two);
+    // What may be anything stays what it is.
+    assert_eq!(used(Scalar::Date, "2000-01-02", Scalar::Json), day);
+}

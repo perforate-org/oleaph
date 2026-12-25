@@ -262,6 +262,7 @@ mod tests {
             (Unfit::Unplanned(planned()), State::Unsupported),
             (Refused::Parameter(some()).into(), State::Protocol),
             (Refused::Unbound(some()).into(), State::UndefinedColumn),
+            (Refused::Given(some()).into(), State::Generated),
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),
@@ -346,6 +347,7 @@ mod tests {
             (Fault::NoRow, State::ForeignKey),
             (Fault::Taken, State::Unique),
             (Fault::Clash, State::DuplicateColumn),
+            (Fault::Twice, State::Twice),
             (Fault::NoMatch, State::NullValue),
             (Fault::NoId, State::Unsupported),
             (Fault::EdgeLabels, State::Unsupported),
@@ -368,6 +370,7 @@ mod tests {
         for (why, state) in [
             (Why::Null(property), State::NullValue),
             (Why::Undeclared(property), State::UndefinedColumn),
+            (Why::Fixed(property), State::Generated),
             (Why::Ends, State::ForeignKey),
             (Why::Leaving, State::ForeignKey),
             (Why::Value(property, NotStored::Null), State::NullValue),
