@@ -11,7 +11,7 @@ import { SessionKey, Signer, principalOf } from "../src/index.ts";
 import { signerOf } from "../src/internet-identity.ts";
 import { challengeOf } from "../src/passkey.ts";
 import { ofSpki, spki } from "../src/public.ts";
-import { lineOf } from "../src/signer.ts";
+import { lineOf, signedLineOf } from "../src/signer.ts";
 import { Frames } from "../src/socket.ts";
 
 interface Signed {
@@ -143,4 +143,38 @@ test("Internet Identity may let only this page's key speak, for anything", () =>
 test("a key's length is checked", () => {
   assert.throws(() => ofSpki("ecdsa-p256", spki(key.public)), TypeError);
   assert.match(principalOf(key.public), /^([a-z2-7]{5}-){10}[a-z2-7]{3}$/);
+});
+
+test("at a domain of the app's own, a request is signed for the app's origin", async () => {
+  const at = (origin: string): void => {
+    Object.defineProperty(globalThis, "location", { configurable: true, value: new URL(origin) });
+  };
+  const answers: (Response | Error)[] = [];
+  const asked = mock.method(globalThis, "fetch", async () => {
+    const answer = answers.shift();
+    if (answer instanceof Response) {
+      return answer;
+    }
+    throw answer;
+  });
+  const host = async (url: string): Promise<string> => (await signedLineOf(new URL(url)))[0];
+  try {
+    at("https://shop.example");
+    answers.push(new TypeError("offline"), new Response("site.games.apps.example:8443"));
+    await assert.rejects(host("https://shop.example/a"));
+    assert.equal(await host("https://shop.example/a"), "site.games.apps.example:8443");
+    assert.equal(await host("wss://shop.example/room"), "site.games.apps.example:8443");
+    assert.equal(asked.mock.callCount(), 2, "told once");
+    assert.equal(String(asked.mock.calls[0]?.arguments[0]), "https://shop.example/.well-known/oleaph-host");
+    assert.equal(await host("https://else.example/a"), "else.example");
+    at("https://page.example");
+    answers.push(new Response("<!doctype html>"));
+    assert.equal(await host("https://page.example/a"), "page.example");
+    at("https://none.example");
+    answers.push(new Response("no such page", { status: 404 }));
+    assert.equal(await host("https://none.example/a"), "none.example");
+  } finally {
+    asked.mock.restore();
+    Reflect.deleteProperty(globalThis, "location");
+  }
 });

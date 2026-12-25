@@ -1,7 +1,7 @@
 /** WebSockets each message of which its sender signs: the subprotocol `oleaph.signed`. */
 
 import { type Bytes, concat, hex, u64, utf8 } from "./bytes.ts";
-import { type Line, type Signer, lineOf } from "./signer.ts";
+import { type Line, type Signer, signedLineOf } from "./signer.ts";
 
 /** The subprotocol whose frames are signed. */
 const SIGNED = "oleaph.signed";
@@ -16,12 +16,12 @@ function event(kind: string, content: Uint8Array): Bytes {
 /** The frames of a connection, in turn: what signs each, and counts them. */
 export class Frames {
   readonly #signer: Signer;
-  readonly #line: Line;
+  readonly #line: Line | Promise<Line>;
   readonly #nonce: Bytes;
   #next = 0;
 
   /** Of a connection to `line`, which `nonce`, 16 random bytes, tells from the signer's others. */
-  constructor(signer: Signer, line: Line, nonce: Bytes) {
+  constructor(signer: Signer, line: Line | Promise<Line>, nonce: Bytes) {
     this.#signer = signer;
     this.#line = line;
     this.#nonce = nonce;
@@ -57,7 +57,7 @@ export class Frames {
     this.#next += 1;
     const [expiry, signature] = await this.#signer.sign({
       method: "POST",
-      line: this.#line,
+      line: await this.#line,
       headers: [
         ["connection-id", this.id],
         ["connection-message", String(number)],
@@ -104,7 +104,7 @@ export class SignedSocket {
     to.hash = "";
     this.#socket = new WebSocket(to, SIGNED);
     this.#socket.binaryType = "arraybuffer";
-    this.#frames = new Frames(signer, lineOf(to), crypto.getRandomValues(new Uint8Array(16)));
+    this.#frames = new Frames(signer, signedLineOf(to), crypto.getRandomValues(new Uint8Array(16)));
     const opened = new Promise<void>((resolve) => {
       this.#socket.addEventListener("open", () => resolve(), { once: true });
     });

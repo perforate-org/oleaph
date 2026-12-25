@@ -19,6 +19,7 @@ pub struct Http {
     addr: SocketAddr,
     trust: Trust,
     apps: Option<Hosting>,
+    domains: Option<SocketAddr>,
     open: BTreeSet<(Door, NamespaceName)>,
 }
 
@@ -39,6 +40,13 @@ impl Http {
     #[must_use]
     pub const fn apps(&self) -> Option<&Hosting> {
         self.apps.as_ref()
+    }
+
+    /// The name server that tells it which app a domain is of, if it serves
+    /// apps at domains of their own.
+    #[must_use]
+    pub const fn domains(&self) -> Option<SocketAddr> {
+        self.domains
     }
 
     /// The namespaces that anyone who reaches it may read, and how.
@@ -63,6 +71,7 @@ pub(super) struct Asked {
     callers: Option<Callers>,
     root_key: Option<RootKey>,
     apps: Option<Hosting>,
+    domains: Option<SocketAddr>,
     open: BTreeSet<(Door, NamespaceName)>,
 }
 
@@ -94,6 +103,13 @@ impl Asked {
         Ok(())
     }
 
+    /// Takes the name server `--http-domains` has say which app a domain is
+    /// of.
+    pub(super) fn domains(&mut self, text: &str) -> Result<(), UsageError> {
+        self.domains = Some(read("--http-domains", text, addr)?);
+        Ok(())
+    }
+
     /// Takes one more namespace that the option of a `door` opens.
     pub(super) fn open(&mut self, door: Door, text: &str) -> Result<(), UsageError> {
         let named = read(opening(door), text, |text| text.parse().ok())?;
@@ -105,13 +121,21 @@ impl Asked {
     /// others mean something.
     pub(super) fn settled(self) -> Result<Option<Http>, UsageError> {
         let Some(addr) = self.addr else {
-            let callers = self.callers.map(|_| "--http-callers");
-            let root_key = self.root_key.map(|_| ROOT_KEY);
-            let apps = self.apps.map(|_| "--http-apps");
-            let mut opened = self.open.iter().map(|(door, _)| opening(*door));
-            let given = callers.or(root_key).or(apps).or_else(|| opened.next());
-            return given.map_or(Ok(None), |flag| Err(UsageError::Without(flag, "--http")));
+            let given = [
+                ("--http-callers", self.callers.is_some()),
+                (ROOT_KEY, self.root_key.is_some()),
+                ("--http-apps", self.apps.is_some()),
+                ("--http-domains", self.domains.is_some()),
+            ];
+            let given = given.into_iter().filter(|(_, is_given)| *is_given);
+            let opened = self.open.iter().map(|(door, _)| opening(*door));
+            let first = given.map(|(flag, _)| flag).chain(opened).next();
+            return first.map_or(Ok(None), |flag| Err(UsageError::Without(flag, "--http")));
         };
+        // A domain stands for the origin of its app.
+        if self.domains.is_some() && self.apps.is_none() {
+            return Err(UsageError::Without("--http-domains", "--http-apps"));
+        }
         let trust = match (self.callers.unwrap_or_default(), self.root_key) {
             (Callers::AnyAlgorithm, Some(root)) => Trust::internet_computer(root),
             (_, Some(_)) => {
@@ -123,6 +147,7 @@ impl Asked {
             addr,
             trust,
             apps: self.apps,
+            domains: self.domains,
             open: self.open,
         }))
     }
@@ -248,5 +273,19 @@ mod tests {
             http("--http 127.0.0.1:8080 --http-apps apps.example"),
             Err(UsageError::Value { .. })
         ));
+    }
+    #[test]
+    fn a_node_serves_domains_beside_the_origins_of_apps() {
+        let both = answered("--http-apps https://apps.example --http-domains 127.0.0.53:53");
+        assert_eq!(both.domains(), "127.0.0.53:53".parse().ok());
+        assert!(answered("").domains().is_none(), "none unless asked");
+        assert_eq!(
+            http("--http-domains 127.0.0.53:53"),
+            Err(UsageError::Without("--http-domains", "--http"))
+        );
+        assert_eq!(
+            http("--http 127.0.0.1:8080 --http-domains 127.0.0.53:53"),
+            Err(UsageError::Without("--http-domains", "--http-apps"))
+        );
     }
 }

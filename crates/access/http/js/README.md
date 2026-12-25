@@ -40,6 +40,11 @@ room.send("hello");
 The page and the app share an origin. A node answers no cross-origin
 preflight, which signed requests to another origin need.
 
+At a domain of the app's own, a request is signed for the app's origin,
+`<app>.<namespace>.<base>`, as the shard's members know the app by no other
+host. The signer asks the node for that host once a page, at
+`/.well-known/oleaph-host`.
+
 ## Passkeys
 
 A key made in one browser is one caller, lost with the browser's data. A

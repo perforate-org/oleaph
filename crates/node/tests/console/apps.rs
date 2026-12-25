@@ -793,6 +793,71 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Answers, until the test ends, whoever asks for a `TXT` record at the
+/// address it returns: that `_oleaph.site.example` says `site.default`, and
+/// that there is no other name.
+fn name_server() -> std::net::SocketAddr {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(std::thread::spawn(move || {
+        let mut asked = [0; 512];
+        while let Ok((_, from)) = socket.recv_from(&mut asked) {
+            let (id, rest) = asked.split_first_chunk::<2>().unwrap();
+            // Past the counts, the name asked for ends with the root's label.
+            let (_, rest) = rest.split_first_chunk::<10>().unwrap();
+            let name = rest.split(|byte| *byte == 0).next().unwrap();
+            let is_known = name.eq_ignore_ascii_case(b"\x07_oleaph\x04site\x07example");
+            let mut answer = id.to_vec();
+            // An answer to a recursive question, of one record or `NXDOMAIN`.
+            answer.extend([0x81, if is_known { 0x80 } else { 0x83 }]);
+            answer.extend([0, 1, 0, u8::from(is_known), 0, 0, 0, 0]);
+            answer.extend([name, b"\0\0\x10\0\x01"].concat());
+            if is_known {
+                answer.extend(b"\xc0\x0c\0\x10\0\x01\0\0\0\x3c\0\x0d\x0csite.default");
+            }
+            let _sent = socket.send_to(&answer, from).unwrap();
+        }
+    }));
+    addr
+}
+
+#[test]
+fn an_app_answers_at_a_domain_that_names_it_and_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let names = name_server().to_string();
+    let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    args.extend(["--http", "127.0.0.1:0", "--http-apps", "http://apps.test"]);
+    args.extend(["--http-domains", &names]);
+    let mut console = Console::start(&args, dir.path());
+    let calling = console.read(1);
+    let addr = calling
+        .strip_prefix("calling apps over HTTP at http://")
+        .unwrap_or_else(|| panic!("calling: {calling:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_for(
+        &mut console,
+        &format!("install default site {WEB_GUEST}"),
+        1,
+        "ok: default's shards install it",
+    ));
+    let mut origin = String::new();
+    assert!(
+        console.rounds_until("keep", |_| {
+            origin = http_to(addr, "site.default.apps.test", ("GET", "/domain"), "");
+            origin.ends_with("\r\n\r\nnone")
+        }),
+        "{origin}"
+    );
+    let own = http_to(addr, "Site.example", ("GET", "/domain"), "");
+    assert!(own.ends_with("\r\n\r\nsite.example"), "{own}");
+    let served = http(addr, "GET", "/_domains?domain=site.example", "");
+    assert!(served.starts_with("HTTP/1.1 200 "), "{served}");
+    let unserved = http(addr, "GET", "/_domains?domain=else.example", "");
+    assert!(unserved.starts_with("HTTP/1.1 404 "), "{unserved}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
     let asked = |flags: &[&str], (path, query): (&str, &str), wanted: &str| {

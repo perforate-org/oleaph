@@ -9,6 +9,7 @@ pub mod chunks;
 pub mod daemon;
 mod faces;
 pub mod keeping;
+mod names;
 pub mod tending;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +49,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use self::faces::{Faces, Named};
+use self::names::Names;
 use crate::NodeError;
 use crate::args::{Gateway, Installing, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::chores::install::told;
@@ -446,25 +448,32 @@ pub struct Serving {
     trust: oleaph_crypto::Trust,
     /// Where each app has an origin of its own, if anywhere.
     hosting: Option<oleaph_http::Hosting>,
+    /// What tells which app a domain is of, if it serves any.
+    names: Option<Names>,
     /// The namespaces that anyone who reaches it may read, and how.
     open: BTreeSet<(Door, NamespaceName)>,
 }
 
 impl Serving {
     /// It checks the chains of callers with `trust`, serves apps at their
-    /// own origins under `hosting` if given, and lets anyone read the
+    /// own origins under `hosting` if given, and at the domains that the name
+    /// server at `domains` says are theirs, if given, and lets anyone read the
     /// namespaces `open` as it says.
-    #[must_use]
-    pub const fn new(
+    ///
+    /// # Errors
+    ///
+    /// When what asks the name server cannot be made.
+    pub fn new(
         trust: oleaph_crypto::Trust,
-        hosting: Option<oleaph_http::Hosting>,
+        (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, NamespaceName)>,
-    ) -> Self {
-        Self {
+    ) -> std::io::Result<Self> {
+        Ok(Self {
             trust,
             hosting,
+            names: domains.map(Names::told_by).transpose()?,
             open,
-        }
+        })
     }
 }
 
@@ -616,6 +625,13 @@ impl oleaph_http::Apps for Apps {
 
     async fn namespace(&self, name: &str) -> Option<NamespaceId> {
         named(&self.client, name).await
+    }
+
+    async fn texts(&self, name: &str) -> Result<Vec<String>, oleaph_http::Untold> {
+        match &self.serving.names {
+            Some(names) => names.texts(name).await,
+            None => Ok(Vec::new()),
+        }
     }
 
     async fn face(&self, namespace: NamespaceId, app: &AppName) -> Faced {
