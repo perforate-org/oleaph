@@ -29,7 +29,6 @@
 //! [`Attesting::WINDOW`] of the ledger's time, until the next: more
 //! than `f` say the same, and that ledger is certified.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::iter;
@@ -639,6 +638,11 @@ impl Member {
     /// What it checks its callers' chains of delegations with.
     pub(crate) const fn trust(&self) -> &Trust {
         &self.trust
+    }
+
+    /// The name of the shard's namespace, if it has one.
+    pub(super) const fn name(&self) -> Option<&Arc<str>> {
+        self.reached.name()
     }
 
     /// The chains of keys its ledger's writers sent lately.
@@ -1310,8 +1314,8 @@ impl Member {
         let Self { core, applier, .. } = self;
         applier.foretell(self.handed.0, core.foreseen(), |subdag| {
             let at = subdag.height().zip(subdag.time())?;
-            let commands = core.commands(subdag).map(Cow::into_owned);
-            Some(Load::new(at, commands.collect()))
+            let commands = core.commands(subdag);
+            Some(Load::new(at, commands))
         });
     }
 
@@ -1358,8 +1362,8 @@ impl Member {
                 continue;
             }
             self.handed = (height, time);
-            let commands = self.core.commands(subdag).map(Cow::into_owned);
-            let load = Load::new((height, time), commands.collect());
+            let commands = self.core.commands(subdag);
+            let load = Load::new((height, time), commands);
             let changes = load.changes();
             let due = Due::new(load, named(height));
             let based = changes || self.course.falls(height);
@@ -1529,7 +1533,7 @@ impl Member {
         }
         self.core
             .commands(subdag)
-            .find_map(|command| match Order::decode(&command) {
+            .find_map(|command| match Order::decode(command.as_bytes()) {
                 Ok(Order::Change(change)) => {
                     let admits = self.holding.consent(|consent| consent.admits(&change));
                     admits.ok().map(|()| change.change().clone())

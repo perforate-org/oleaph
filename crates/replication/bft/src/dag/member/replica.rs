@@ -37,10 +37,10 @@ use crate::committee::{
     Vouchers,
 };
 use crate::dag::{
-    Certificate, Given, Laned, Message, Picture, Presence, Round, Standing, Trailed, Wait, Weight,
-    Words,
+    Certificate, Given, Lane, Laned, Message, Picture, Presence, Round, Standing, Trailed, Wait,
+    Weight, Words,
 };
-use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+use crate::order::{Docket, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
@@ -1138,21 +1138,27 @@ impl<H: Host> Replica<H> {
         })
     }
 
+    /// The order of `bytes`, handed in at `now`, as a block is to carry it,
+    /// with the lane it waits in.
+    fn abridged(&self, bytes: Vec<u8>, now: Time) -> (Docket, Lane) {
+        let foresight = self.intake.foresight();
+        foresight.abridged(bytes, now, |gist| {
+            let good = || foresight.good(gist, now);
+            self.usher.lane(&self.holding, (gist, now), good)
+        })
+    }
+
     /// Gives `command`, which `waiter` waits for, to the member, with
     /// those that others give meanwhile: a step takes long, as it signs a
     /// block and writes it down, and is the same work for one command as
     /// for many.
     fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
-        let (foresight, now) = (self.intake.foresight(), self.host.now());
-        let (command, lane) = foresight.abridged(command, now, |order| {
-            self.usher.lane(&self.holding, (order, now), |order| {
-                foresight.good(order, now)
-            })
-        });
-        let given = Given::new(command.clone());
+        let (docket, lane) = self.abridged(command, self.host.now());
+        let bytes = docket.as_bytes().to_vec();
+        let given = Given::of(docket);
         let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
         let given = Laned::new(lane, given);
-        match self.intake.put(Handed::new(command, given, waiter)) {
+        match self.intake.put(Handed::new(bytes, given, waiter)) {
             Charge::First => self.take_in(&mut self.inner.lock()),
             // Who put the first is yet to take them all in.
             Charge::After => {}

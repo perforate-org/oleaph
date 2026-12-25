@@ -548,7 +548,7 @@ impl Seat {
         let (command, succession) = record.ending()?;
         let height = subdag.height()?;
         let mut run = self.core.commands(subdag);
-        if !run.any(|one| one == command.as_bytes()) {
+        if !run.any(|one| one.as_bytes() == command.as_bytes()) {
             return None;
         }
         let base = self.core.base(height)?;
