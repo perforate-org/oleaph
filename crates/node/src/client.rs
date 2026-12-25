@@ -5,8 +5,8 @@
 //! or serves one namespace to Redis clients, answering RESP over TCP
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
+pub mod daemon;
 mod faces;
-pub mod worker;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

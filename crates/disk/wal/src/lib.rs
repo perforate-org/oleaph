@@ -1,4 +1,4 @@
-//! Append-only write-ahead log for OleaphDB.
+//! Append-only write-ahead log for Oleaph DB.
 //!
 //! A log is a directory of segment files. Every record gets a [`Lsn`], one
 //! higher than the record before it, and [`Wal::append_batch`] makes a whole

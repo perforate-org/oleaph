@@ -136,6 +136,42 @@ fn a_hono_app_answers_its_routes() {
 }
 
 #[test]
+fn a_hono_app_answers_with_a_stream_whole() {
+    let mut state = installed();
+    let streamed = get(&mut state, 2, "/stream");
+    assert_eq!(streamed, (200, "one two three".to_owned()));
+}
+
+#[test]
+fn a_js_app_says_numbers_and_dates_in_its_languages() {
+    let mut state = installed();
+    for (version, target, said) in [
+        (2, "/said", "¥1,980 January 1, 1970 1,234.5"),
+        (3, "/said?in=ja-JP", "￥1,980 1970年1月1日 1,234.5"),
+        (4, "/said?in=fr", "¥1,980 January 1, 1970 1,234.5"),
+    ] {
+        assert_eq!(get(&mut state, version, target), (200, said.to_owned()));
+    }
+}
+
+#[test]
+fn a_js_app_has_what_its_engine_lacks_of_the_web() {
+    let mut state = installed();
+    let standard = r#"[true,false,"set",true,"imported"]"#;
+    assert_eq!(get(&mut state, 2, "/standard").1, standard);
+}
+
+#[test]
+fn a_js_app_asks_the_host_in_its_calls_and_not_while_it_is_built() {
+    let mut state = installed();
+    let refused = "crypto.randomUUID asks the host, and there is none while the app is built: use it in a call";
+    assert_eq!(
+        get(&mut state, 2, "/built").1,
+        format!(r#"["{refused}",36]"#)
+    );
+}
+
+#[test]
 fn an_app_answers_head_as_get_without_the_body() {
     for app in [js_guest(), js_node()] {
         let mut state = installed_as(app);

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-web"
-description = "What a request over HTTP asks of an app of OleaphDB, and whether the caller who signed it asked it"
+description = "What a request over HTTP asks of an Oleaph app, and whether the caller who signed it asked it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

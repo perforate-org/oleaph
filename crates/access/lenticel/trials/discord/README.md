@@ -1,7 +1,7 @@
-# Trial of `oleaph worker` at Discord
+# Trial of `oleaph daemon` at Discord
 
-Starts three nodes and three `oleaph worker` on this machine, all for one bot that keeps its data in
-Redis. At random moments it kills the worker that runs the bot, together with the node that leads the
+Starts three nodes and three `oleaph daemon` on this machine, all for one bot that keeps its data in
+Redis. At random moments it kills the daemon that runs the bot, together with the node that leads the
 shard, and then counts: each message has to get one answer, one edit of it and one reaction, and each
 of the bot's own counts has to equal the number of messages.
 
@@ -20,8 +20,8 @@ DISCORD_TOKEN_FILE=~/.config/lenticel/discord-token node trial.mjs
 | --- | --- | --- |
 | `COUNT` | messages sent | `30` |
 | `PACE` | milliseconds between two messages (Discord takes 30 a minute from a channel's webhooks) | `2100` |
-| `LIFE` | how long a worker runs the bot before the next blow, in milliseconds | `4000-10000` |
-| `MODE` | `kill` (worker and node), `stop` (SIGTERM to the worker), `pause` (SIGSTOP until replaced), or, on separate machines, `cut` (from the network) or `crash` (reset of the machine) | `kill` |
+| `LIFE` | how long a daemon runs the bot before the next blow, in milliseconds | `4000-10000` |
+| `MODE` | `kill` (daemon and node), `stop` (SIGTERM to the daemon), `pause` (SIGSTOP until replaced), or, on separate machines, `cut` (from the network) or `crash` (reset of the machine) | `kill` |
 | `CUT` | what `cut` keeps the machine from: `cluster` (the other machines), `discord` or `all` | `cluster` |
 | `HOLD` | how long `cut` lasts, in milliseconds | `12000` |
 | `PORT` | the nodes listen on the three ports after it, or on it on separate machines | `7100` |
@@ -33,7 +33,7 @@ temporary directory, whose path is printed.
 
 ## On separate machines
 
-With `HOSTS`, each node and its worker run on a Linux machine of their own (Ubuntu 24.04, x86-64),
+With `HOSTS`, each node and its daemon run on a Linux machine of their own (Ubuntu 24.04, x86-64),
 reached as root over SSH from the one that runs `trial.mjs`. `machines.sh` puts Node.js, the bot and
 a Linux build of `oleaph` there. Use machines that serve nothing else: the trial kills every
 `oleaph` it finds, `cut` drops their traffic other than SSH, and `crash` resets them through
@@ -47,7 +47,7 @@ MODE=crash LIFE=8000-15000 node trial.mjs
 
 ## Results
 
-At the real Discord on 2026-12-24: three nodes and three workers on one Mac, debug build, one run each.
+At the real Discord on 2026-12-24: three nodes and three daemons on one Mac, debug build, one run each.
 
 | `MODE` | Handled once | Bot's own counts | Strikes | Takeover, median (range) |
 | --- | --- | --- | --- | --- |
@@ -55,11 +55,11 @@ At the real Discord on 2026-12-24: three nodes and three workers on one Mac, deb
 | `stop` | 30 of 30 | all 30 | 9 | 1.4 s (0.4–1.5) |
 | `pause` | 30 of 30 | all 30 | 6 | 6.0 s (5.0–6.7) |
 
-Takeover is from the strike until the bot of the next worker is ready.
+Takeover is from the strike until the bot of the next daemon is ready.
 
 A network that splits was tried at a simulated Discord on the same day: three network namespaces of
-one Linux machine, each with a node and a worker, and `iptables` that dropped every packet of the
-machine that ran the bot for 12 s. The worker there goes on running, which a killed one does not.
+one Linux machine, each with a node and a daemon, and `iptables` that dropped every packet of the
+machine that ran the bot for 12 s. The daemon there goes on running, which a killed one does not.
 
 | Cut off from | Handled once | Bot's own counts | Cuts | Takeover, median (range) |
 | --- | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ machine that ran the bot for 12 s. The worker there goes on running, which a kil
 
 In 8 of the 15 cuts from the other nodes the machine also led the shard.
 
-Since then a worker offers its lease when its machine no longer reaches Discord, and only a worker whose
+Since then a daemon offers its lease when its machine no longer reaches Discord, and only a daemon whose
 machine does takes it. With cuts of 20 s from Discord only:
 
 | Cut off from Discord | Handled once | Bot's own counts | Cuts | Takeover, range |
