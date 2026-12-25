@@ -15,7 +15,7 @@
 //! the parts take long, so both go on beside the rounds ([`Tidying`]), and
 //! searches wait for none of it.
 //!
-//! What the indexes hold is saved every [`SAVE_EVERY`] and as the node stops,
+//! What the indexes hold is saved every minute and as the node stops,
 //! each in the directory `<dir>/index/<namespace>/<shard>`. A node that
 //! starts again opens them, and the first round makes up for what changed
 //! since. A shard this node no longer holds, or that is no longer
@@ -314,7 +314,7 @@ pub struct Tidying {
 }
 
 impl Tidying {
-    /// Tidies and saves `indexes`; the first save comes [`SAVE_EVERY`] from
+    /// Tidies and saves `indexes`; the first save comes a minute from
     /// now.
     #[must_use]
     pub fn new(indexes: Indexes) -> Self {
