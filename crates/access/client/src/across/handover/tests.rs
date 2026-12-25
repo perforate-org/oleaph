@@ -117,7 +117,7 @@ impl Two {
 
     /// Applies `command` on `shard`: `None` when it holds not all of it.
     fn apply(&self, shard: ShardId, command: Command) -> Option<Outcome> {
-        let now = Deadline::new(*self.clock.lock());
+        let now = Deadline::from_millis(*self.clock.lock());
         let applied = self.with(shard, |state| {
             let next = state.kv().version().get().checked_add(1);
             let version = Version::new(next.unwrap());
@@ -211,7 +211,7 @@ impl Shards for Two {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(*self.clock.lock())
+        Deadline::from_millis(*self.clock.lock())
     }
 
     async fn pause(&self, length: std::time::Duration) {
@@ -260,7 +260,7 @@ fn prepared_until(deadline: u64) -> Command {
     let part = draft.into_part(SPACE);
     let outline = Outline::of([part.digest().unwrap()]).unwrap();
     let primary = Primary::new(SPACE, "a");
-    let (id, deadline) = (TxnId::new(7), Deadline::new(deadline));
+    let (id, deadline) = (TxnId::new(7), Deadline::from_millis(deadline));
     Command::Prepare(Prepare::new(id, primary, deadline, outline, part))
 }
 
@@ -455,7 +455,7 @@ mod conveying {
 
     /// The span, until `until`, between the shards as they are.
     fn conveyance(two: &Two, until: u64) -> Conveyance {
-        let until = Deadline::new(until);
+        let until = Deadline::from_millis(until);
         Conveyance::new(span(), &shard(two, GIVER), &shard(two, TAKER), until).unwrap()
     }
 

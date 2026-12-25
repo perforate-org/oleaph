@@ -1,6 +1,8 @@
 //! Reading commands from a request's words: the command each asks, or
 //! why the words ask nothing.
 
+use std::time::Duration;
+
 use oleaph_storage::Deadline;
 
 mod channel;
@@ -116,8 +118,8 @@ fn millis(name: &'static str, word: &[u8], unit: Unit) -> Result<i64, Refusal> {
 /// When a value ends `millis` counted from `counted`, a positive span.
 const fn ending(counted: Counted, millis: u64) -> Ends {
     match counted {
-        Counted::After => Ends::After(millis),
-        Counted::At => Ends::At(Deadline::new(millis)),
+        Counted::After => Ends::After(Duration::from_millis(millis)),
+        Counted::At => Ends::At(Deadline::from_millis(millis)),
     }
 }
 
@@ -578,7 +580,7 @@ fn expire(mut words: Words, (unit, counted): (Unit, Counted)) -> Result<Command,
     let ends = u64::try_from(millis)
         .ok()
         .filter(|millis| *millis > 0)
-        .map_or(Ends::At(Deadline::new(0)), |millis| ending(counted, millis));
+        .map_or(Ends::At(Deadline::ZERO), |millis| ending(counted, millis));
     let mut flags = Flags::default();
     for option in words.words {
         flags.add(&option)?;
@@ -689,6 +691,8 @@ fn scan(mut words: Words) -> Result<Command, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use oleaph_storage::Deadline;
 
     use crate::command::{
@@ -750,10 +754,19 @@ mod tests {
     #[test]
     fn set_takes_an_expiry() {
         let cases = [
-            ("EX 10", Lives::Ending(Ends::After(10_000))),
-            ("PX 10", Lives::Ending(Ends::After(10))),
-            ("EXAT 10", Lives::Ending(Ends::At(Deadline::new(10_000)))),
-            ("pxat 10", Lives::Ending(Ends::At(Deadline::new(10)))),
+            ("EX 10", Lives::Ending(Ends::After(Duration::from_secs(10)))),
+            (
+                "PX 10",
+                Lives::Ending(Ends::After(Duration::from_millis(10))),
+            ),
+            (
+                "EXAT 10",
+                Lives::Ending(Ends::At(Deadline::from_millis(10_000))),
+            ),
+            (
+                "pxat 10",
+                Lives::Ending(Ends::At(Deadline::from_millis(10))),
+            ),
             ("KEEPTTL", Lives::AsBefore),
             ("NX KEEPTTL GET", Lives::AsBefore),
         ];
@@ -786,12 +799,12 @@ mod tests {
         };
         assert_eq!(
             read("SETEX k 2 v"),
-            Ok(set(Lives::Ending(Ends::After(2000)))),
+            Ok(set(Lives::Ending(Ends::After(Duration::from_secs(2))))),
             "setex"
         );
         assert_eq!(
             read("PSETEX k 2 v"),
-            Ok(set(Lives::Ending(Ends::After(2)))),
+            Ok(set(Lives::Ending(Ends::After(Duration::from_millis(2))))),
             "psetex"
         );
         assert_eq!(read("SETEX k 0 v"), Err(Refusal::Expiry("setex")), "zero");
@@ -804,8 +817,8 @@ mod tests {
         let cases = [
             ("GETEX k", None),
             ("GETEX k PERSIST", Some(Ends::Never)),
-            ("GETEX k EX 3", Some(Ends::After(3000))),
-            ("GETEX k PXAT 3", Some(Ends::At(Deadline::new(3)))),
+            ("GETEX k EX 3", Some(Ends::After(Duration::from_secs(3)))),
+            ("GETEX k PXAT 3", Some(Ends::At(Deadline::from_millis(3)))),
         ];
         for (line, ends) in cases {
             assert_eq!(read(line), Ok(Command::GetEx(bytes("k"), ends)), "{line}");
@@ -824,29 +837,41 @@ mod tests {
             when,
         };
         let cases = [
-            ("EXPIRE k 2", expire(Ends::After(2000), Renew::Always)),
-            ("PEXPIRE k 2 nx", expire(Ends::After(2), Renew::Lasting)),
+            (
+                "EXPIRE k 2",
+                expire(Ends::After(Duration::from_secs(2)), Renew::Always),
+            ),
+            (
+                "PEXPIRE k 2 nx",
+                expire(Ends::After(Duration::from_millis(2)), Renew::Lasting),
+            ),
             (
                 "EXPIREAT k 2 XX",
-                expire(Ends::At(Deadline::new(2000)), Renew::Expiring),
+                expire(Ends::At(Deadline::from_millis(2000)), Renew::Expiring),
             ),
             (
                 "PEXPIREAT k 2 GT",
-                expire(Ends::At(Deadline::new(2)), Renew::Later),
+                expire(Ends::At(Deadline::from_millis(2)), Renew::Later),
             ),
-            ("EXPIRE k 2 XX GT", expire(Ends::After(2000), Renew::Later)),
-            ("EXPIRE k 2 LT", expire(Ends::After(2000), Renew::Sooner)),
+            (
+                "EXPIRE k 2 XX GT",
+                expire(Ends::After(Duration::from_secs(2)), Renew::Later),
+            ),
+            (
+                "EXPIRE k 2 LT",
+                expire(Ends::After(Duration::from_secs(2)), Renew::Sooner),
+            ),
             (
                 "EXPIRE k 2 LT XX",
-                expire(Ends::After(2000), Renew::ExpiringSooner),
+                expire(Ends::After(Duration::from_secs(2)), Renew::ExpiringSooner),
             ),
             (
                 "EXPIRE k 0",
-                expire(Ends::At(Deadline::new(0)), Renew::Always),
+                expire(Ends::At(Deadline::ZERO), Renew::Always),
             ),
             (
                 "PEXPIRE k -5",
-                expire(Ends::At(Deadline::new(0)), Renew::Always),
+                expire(Ends::At(Deadline::ZERO), Renew::Always),
             ),
             ("PERSIST k", expire(Ends::Never, Renew::Expiring)),
         ];

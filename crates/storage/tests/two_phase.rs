@@ -35,13 +35,13 @@ fn state() -> KvState {
 }
 
 /// When the coordinator of every transaction here means to decide it.
-const DEADLINE: Deadline = Deadline::new(1_000);
+const DEADLINE: Deadline = Deadline::from_millis(1_000);
 
 /// The start of the clock, which the commands here apply at.
-const START: Deadline = Deadline::new(0);
+const START: Deadline = Deadline::ZERO;
 
 /// When a transaction prepared at the start commits at the earliest.
-const PAST: Deadline = Deadline::from_micros(1);
+const PAST: Deadline = Deadline::from_nanos(1);
 
 /// The part of the transaction `id` that reads `a` and writes `b`, with
 /// `a` as its primary key.
@@ -386,7 +386,7 @@ fn commands_of_both_phases_roundtrip() {
             Prepare::alone(
                 TxnId::new(1),
                 primary(""),
-                Deadline::new(u64::MAX),
+                Deadline::MAX,
                 Draft::new(state.version()).into_part(NamespaceId::DEFAULT),
             )
             .unwrap(),
@@ -402,11 +402,11 @@ fn commands_of_both_phases_roundtrip() {
 
 /// A step of collecting at `horizon` milliseconds.
 const fn fence(horizon: u64) -> Command {
-    Command::Collect(Collect::Fence(Deadline::new(horizon)))
+    Command::Collect(Collect::Fence(Deadline::from_millis(horizon)))
 }
 
 const fn forget(horizon: u64) -> Command {
-    Command::Collect(Collect::Forget(Deadline::new(horizon)))
+    Command::Collect(Collect::Forget(Deadline::from_millis(horizon)))
 }
 
 #[test]
@@ -493,7 +493,7 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         Prepare::alone(
             TxnId::new(id),
             primary("c"),
-            Deadline::new(2_000),
+            Deadline::from_millis(2_000),
             draft.into_part(NamespaceId::DEFAULT),
         )
         .unwrap()
@@ -588,11 +588,11 @@ fn the_fence_and_what_it_kept_survive_encoding() {
 
 #[test]
 fn a_deadline_passes_after_its_moment() {
-    assert!(!DEADLINE.has_passed(Deadline::new(999)), "before");
+    assert!(!DEADLINE.has_passed(Deadline::from_millis(999)), "before");
     assert!(!DEADLINE.has_passed(DEADLINE), "at");
-    assert!(DEADLINE.has_passed(Deadline::new(1_001)), "after");
+    assert!(DEADLINE.has_passed(Deadline::from_millis(1_001)), "after");
     assert_eq!(DEADLINE.millis(), 1_000, "millis");
-    assert_eq!(DEADLINE.to_string(), "1000000us", "display");
+    assert_eq!(DEADLINE.to_string(), "1000000000ns", "display");
 }
 
 #[test]
@@ -674,7 +674,7 @@ fn a_shard_shows_where_each_transaction_stands() {
     let _prepared = state
         .apply_noting(
             Version::new(2),
-            Deadline::new(0),
+            Deadline::ZERO,
             Command::Prepare(prepare),
             |change| {
                 noted.push(format!("{change:?}"));
@@ -713,7 +713,7 @@ fn a_shard_shows_where_each_transaction_stands() {
     let _committed = state
         .apply_noting(
             Version::new(4),
-            Deadline::new(0),
+            Deadline::ZERO,
             decide(7, Decision::Commit(START)),
             |change| {
                 noted.push(if let Noted::Key(key, holds) = change {
@@ -744,7 +744,7 @@ fn a_shard_shows_where_each_transaction_stands() {
         Some(committed),
         "with the outline it was prepared with"
     );
-    let horizon = Deadline::new(DEADLINE.millis() + 1);
+    let horizon = Deadline::from_millis(DEADLINE.millis() + 1);
     let _fenced = state
         .apply(Version::new(5), Command::Collect(Collect::Fence(horizon)))
         .sure();
@@ -752,7 +752,7 @@ fn a_shard_shows_where_each_transaction_stands() {
     let _forgot = state
         .apply_noting(
             Version::new(6),
-            Deadline::new(0),
+            Deadline::ZERO,
             Command::Collect(Collect::Forget(horizon)),
             |change| {
                 noted.push(format!("{change:?}"));
@@ -825,7 +825,7 @@ fn a_primary_tells_what_became_of_a_transaction() {
         let _collected = state.apply(Version::new(version), step).sure();
     }
     assert_eq!(state.fate(&lock(7)), Ok(Fate::Forgotten), "forgotten");
-    let later = Lock::new(TxnId::new(9), primary("a"), Deadline::new(2_000));
+    let later = Lock::new(TxnId::new(9), primary("a"), Deadline::from_millis(2_000));
     assert_eq!(state.fate(&later), Ok(Fate::Open), "past what it forgot");
 }
 

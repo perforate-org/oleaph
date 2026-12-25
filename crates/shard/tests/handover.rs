@@ -33,9 +33,9 @@ use thiserror as _;
 const SPACE: NamespaceId = NamespaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
 /// The deadline of every handover.
-const EXPIRES: Deadline = Deadline::new(1_000);
+const EXPIRES: Deadline = Deadline::from_millis(1_000);
 /// One before any other transaction expires.
-const NEVER: Deadline = Deadline::new(1_000_000);
+const NEVER: Deadline = Deadline::from_millis(1_000_000);
 
 /// Key `rest` of slot `slot`.
 fn key(slot: u16, rest: &[u8]) -> Vec<u8> {
@@ -71,7 +71,7 @@ impl Side {
         let logged = Command::decode(encoded.payload()).unwrap();
         assert_eq!(&logged, encoded.command(), "as the log has it");
         let version = Version::new(self.state.kv().version().get() + 1);
-        let moment = Deadline::new(self.clock);
+        let moment = Deadline::from_millis(self.clock);
         let applied = self.state.apply_noting(version, moment, logged, |_| {});
         let chunks: Vec<Vec<u8>> = self
             .state
@@ -395,7 +395,7 @@ fn a_span_that_changes_hands_is_told_of() {
         let mut handed = Vec::new();
         let applied = side.state.apply_noting(
             version,
-            Deadline::new(side.clock),
+            Deadline::from_millis(side.clock),
             Command::Decide(decide),
             |noted| {
                 if let Noted::Handed(span) = noted {
@@ -593,7 +593,8 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     let before = giver.manifest().contents();
     let locked = giver.prepare(1, Way::Give, before);
     assert!(matches!(locked, Outcome::Aborted(Abort::Held { by, .. }) if by == TxnId::new(7)));
-    let Outcome::Decided(at) = giver.apply(decide(7, Decision::Commit(Deadline::new(3)))) else {
+    let Outcome::Decided(at) = giver.apply(decide(7, Decision::Commit(Deadline::from_millis(3))))
+    else {
         panic!("7 commits");
     };
     let _dropped = giver.apply(decide(8, Decision::Abort));
@@ -621,7 +622,7 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     assert_eq!(decided(8), Some(Decided::Aborted));
     assert!(!taker.state.kv().is_locked(), "the part of 8 is dropped");
     assert_eq!(nodes(&taker), (1, 0), "and the number it kept given up");
-    let told = taker.apply(decide(8, Decision::Commit(Deadline::new(3))));
+    let told = taker.apply(decide(8, Decision::Commit(Deadline::from_millis(3))));
     assert_eq!(told, Outcome::Aborted(Abort::RolledBack(TxnId::new(8))));
 }
 
@@ -767,7 +768,7 @@ proptest! {
                     if let [Some(give), Some(take)] = ready
                         && give.outline() == take.outline()
                     {
-                        let commit = giver.decide(1, Decision::Commit(Deadline::new(2)));
+                        let commit = giver.decide(1, Decision::Commit(Deadline::from_millis(2)));
                         let Outcome::Decided(at) = commit else {
                             panic!("{commit:?}");
                         };

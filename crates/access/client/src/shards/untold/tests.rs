@@ -66,7 +66,7 @@ fn a_call_that_reads_or_writes_a_changed_key_meets_it() {
     ] {
         assert!(!k.meets_any(&call), "{call:?}");
     }
-    let shown = Call::AsOf(AsOf::new(Deadline::new(1), Vec::new()));
+    let shown = Call::AsOf(AsOf::new(Deadline::from_millis(1), Vec::new()));
     assert!(other.meets_any(&shown), "any lock holds a moment back");
 }
 

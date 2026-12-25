@@ -67,7 +67,7 @@ fn called(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Int
     let outcome = state
         .apply_at(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Call(call),
         )
         .unwrap_or_else(|never| match never {});
@@ -220,7 +220,7 @@ fn a_hono_app_sets_a_timer_whose_firing_its_procedure_takes() {
     let outcome = state
         .apply_at(
             Version::new(3),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -249,7 +249,7 @@ fn fire(
     let outcome = state
         .apply_at(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -371,7 +371,7 @@ fn published(state: &mut KvState, version: u64, command: Command) -> Vec<(String
     let _outcome = state
         .apply_noting(
             Version::new(version),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             command,
             |noted| {
                 if let Noted::Published(_, published) = noted {
@@ -619,10 +619,9 @@ fn asked(state: &mut KvState, version: u64, text: &str) -> Interpreted {
     called(state, (version, 1_000), call)
 }
 
-#[test]
-fn a_js_app_asks_gql_of_the_engine_it_carries() {
+/// A state with the JS app, which may read the graph.
+fn reads_graph() -> KvState {
     let mut state = installed();
-    let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";
     let grants = Command::Install(Install::Grants {
         app: js(),
         grants: "read-graph".parse().unwrap(),
@@ -631,6 +630,25 @@ fn a_js_app_asks_gql_of_the_engine_it_carries() {
         .apply(Version::new(2), grants)
         .unwrap_or_else(|never| match never {});
     assert_eq!(granted, Outcome::Committed(Version::new(2)));
+    state
+}
+
+#[test]
+fn a_js_app_has_temporal_and_gives_it_to_a_query() {
+    let mut state = reads_graph();
+    let call = Call::app(js(), "dated".into(), Vec::new(), Vec::new()).with_access(Access::Read);
+    let said = called(&mut state, (3, 1_000), call);
+    let wanted = concat!(
+        r#"[[{"day":"2027-02-28","zoned":"2026-12-25T09:30:00+09:00[+09:00]"}],"#,
+        r#"["UTC",true],["RangeError","RangeError"]]"#
+    );
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
+}
+
+#[test]
+fn a_js_app_asks_gql_of_the_engine_it_carries() {
+    let mut state = reads_graph();
+    let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";
     let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
     assert_eq!(
         asked(&mut state, 3, text),

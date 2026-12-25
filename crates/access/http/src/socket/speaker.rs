@@ -249,6 +249,6 @@ impl Speaker {
 
 /// `expiry | signature` off the front of `reader`.
 fn signature(reader: &mut Reader<'_>) -> Result<(Deadline, Signature), DecodeError> {
-    let expiry = Deadline::new(reader.read::<u64>()?);
+    let expiry = Deadline::from_millis(reader.read::<u64>()?);
     Ok((expiry, Signature::decode(reader)?))
 }

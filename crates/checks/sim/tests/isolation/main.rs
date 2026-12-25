@@ -234,7 +234,7 @@ async fn stranded(cluster: &Cluster, steps: &[Step]) -> (Txn, Fate) {
         return (seen, Fate::Aborted);
     };
     let id = cluster.next_txn();
-    let deadline = Deadline::new(cluster.now().millis().saturating_add(5_000));
+    let deadline = Deadline::from_millis(cluster.now().millis().saturating_add(5_000));
     let parts: Vec<(ShardId, Part)> = parts
         .into_iter()
         .map(|(shard, draft)| (shard, draft.into_part(NamespaceId::DEFAULT)))
@@ -245,7 +245,7 @@ async fn stranded(cluster: &Cluster, steps: &[Step]) -> (Txn, Fate) {
             .map(|(_, part)| part.digest().expect("a small part")),
     )
     .expect("some parts");
-    let mut past = Deadline::new(0);
+    let mut past = Deadline::ZERO;
     for (shard, part) in parts {
         let prepare = Prepare::new(id, primary_key.clone(), deadline, outline.clone(), part);
         let reply = cluster

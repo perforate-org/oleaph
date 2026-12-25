@@ -68,7 +68,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=7a1a0fed18f2a86abdabaad2cc865b0f1c11e3da#7a1a0fed18f2a86abdabaad2cc865b0f1c11e3da"
+source = "git+https://github.com/perforate-org/lara?rev=70dcd669474db2799c9dba1c7e242a5dc05c13dd#70dcd669474db2799c9dba1c7e242a5dc05c13dd"
 
 [[package]]
 name = "leb128fmt"

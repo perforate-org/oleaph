@@ -27,7 +27,7 @@ fn asking(by: &SigningKey) -> Ingress {
     let request = RequestHead::new(
         ("POST", "node", "/games/shop/buy"),
         Vec::new(),
-        Deadline::new(9),
+        Deadline::from_millis(9),
     )
     .sign(b"", Chain::direct(key(1).verifying_key()), by)
     .unwrap();
@@ -137,7 +137,8 @@ fn whether_an_order_speaks_is_asked_of_the_time_and_the_shard_each_time() {
 fn a_user_s_request_is_asked_of_the_time_the_name_and_the_face_each_time() {
     let asked = Asked::of(&asking(&key(1)));
     let call = asked.request().unwrap();
-    let on = |name, face, now| asked.is_by_user(call, (name, face), (Deadline::new(now), &KEYS));
+    let on =
+        |name, face, now| asked.is_by_user(call, (name, face), (Deadline::from_millis(now), &KEYS));
     let late = Err(Unproven::Forged(Forged::Expiry));
     assert_eq!(on("games", Face::Procedures, 10), late);
     assert_eq!(on("games", Face::Procedures, 9), Ok(()));
@@ -149,7 +150,7 @@ fn a_user_s_request_is_asked_of_the_time_the_name_and_the_face_each_time() {
     let theirs = stolen.is_by_user(
         stolen.request().unwrap(),
         ("games", Face::Procedures),
-        (Deadline::new(9), &KEYS),
+        (Deadline::from_millis(9), &KEYS),
     );
     assert_eq!(theirs, Err(Unproven::Forged(Forged::Signature)));
 }

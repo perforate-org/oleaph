@@ -185,7 +185,7 @@ mod tests {
             draft.put(key, "both");
             let primary = Primary::new(NamespaceId::DEFAULT, "a");
             let part = draft.into_part(NamespaceId::DEFAULT);
-            let prepare = Prepare::alone(TxnId::new(id), primary, Deadline::new(0), part);
+            let prepare = Prepare::alone(TxnId::new(id), primary, Deadline::ZERO, part);
             apply(state, Command::Prepare(prepare.unwrap()));
         };
         for id in [1, 2] {
@@ -193,8 +193,8 @@ mod tests {
             prepare(&mut high, id, &format!("x{id}"));
         }
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let commit = Decision::Commit(Deadline::new(0));
-        let decide = Decide::new(TxnId::new(1), primary, Deadline::new(0), commit);
+        let commit = Decision::Commit(Deadline::ZERO);
+        let decide = Decide::new(TxnId::new(1), primary, Deadline::ZERO, commit);
         apply(&mut low, Command::Decide(decide));
         let ledgers = || [high.clone(), low.clone()].map(at_work);
         let parted = reunite(ledgers()).unwrap();
@@ -244,7 +244,7 @@ mod tests {
         let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "z"),
-            Deadline::new(0),
+            Deadline::ZERO,
             draft.into_part(NamespaceId::DEFAULT),
         );
         let _held = kv

@@ -117,11 +117,11 @@ impl Draw {
     /// The command, given the version it applies at.
     fn command(self, version: u64) -> Command {
         let read_at = |behind| Version::new(version.saturating_sub(behind));
-        let deadline = Deadline::new(u64::MAX);
+        let deadline = Deadline::MAX;
         match self {
             Self::Put(writes) => Command::Kv(batch(&writes)),
             Self::Expiring(key, at) => {
-                let lifetime = Lifetime::Until(Deadline::new(at));
+                let lifetime = Lifetime::Until(Deadline::from_millis(at));
                 Command::Kv(WriteBatch::new().put_for([key], "7", lifetime))
             }
             Self::Txn(behind, reads, scan, writes) => {
@@ -258,7 +258,7 @@ impl Notes for Shares {
 fn lanes_take_alike() {
     let mut state = KvState::new(retention(1));
     let hands = NonZeroUsize::new(4).unwrap();
-    let moment = Deadline::new(0);
+    let moment = Deadline::ZERO;
     let mut version = 0;
     for _height in 0..2 {
         // The first time it learns when each key is due.
@@ -290,7 +290,7 @@ fn few_commands_take_no_lane() {
     let commands = stamped(puts.collect(), &mut 0);
     let mut told = Shares::default();
     let hands = NonZeroUsize::new(4).unwrap();
-    let applied = state.apply_apart(Deadline::new(0), commands, hands, &mut told);
+    let applied = state.apply_apart(Deadline::ZERO, commands, hands, &mut told);
     assert_eq!(applied.unwrap().len(), 31);
     assert_eq!((told.own, told.others), (31, Vec::new()));
 }
@@ -307,7 +307,7 @@ fn a_state_with_a_limit_forgets_the_same() {
     for _height in 0..3 {
         let puts = (0..KEYS).map(|key| Draw::Put(vec![(key, Some(key))]));
         let commands = stamped(puts.collect(), &mut version);
-        let _told = apply_both((&mut serial, &mut laned), Deadline::new(0), commands, hands);
+        let _told = apply_both((&mut serial, &mut laned), Deadline::ZERO, commands, hands);
         assert_eq!(laned, serial);
         assert_eq!(encoded(&laned), encoded(&serial));
     }
@@ -328,7 +328,7 @@ fn a_read_ahead_of_the_last_version_aborts() {
     let mut laned = serial.clone();
     let hands = NonZeroUsize::new(4).unwrap();
     let both = (&mut serial, &mut laned);
-    let _told = apply_both(both, Deadline::new(0), commands, hands);
+    let _told = apply_both(both, Deadline::ZERO, commands, hands);
     assert_eq!(laned, serial);
 }
 
@@ -355,7 +355,7 @@ proptest! {
         let (mut version, mut now) = (0, 0_u64);
         for (later, draws, gathers) in heights {
             now = now.checked_add(later).unwrap();
-            let moment = Deadline::new(now);
+            let moment = Deadline::from_millis(now);
             let commands = stamped(draws, &mut version);
             let told = apply_both((&mut serial, &mut laned), moment, commands.clone(), hands);
             prop_assert!(apply_both((&mut other, &mut fielded), moment, commands, hands) == told);

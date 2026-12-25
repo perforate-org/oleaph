@@ -57,7 +57,7 @@ async fn a_namespace_that_believes_only_callers_is_handed_their_requests() {
         let call = only(&apps);
         assert_eq!(call.caller(), Caller::Principal(signer));
         let trust = Trust::keys_only();
-        let told = vouched(&call, ("games", face), (Deadline::new(NOW), &trust));
+        let told = vouched(&call, ("games", face), (Deadline::from_millis(NOW), &trust));
         assert_eq!(told, Ok(()), "{target}");
     }
 }

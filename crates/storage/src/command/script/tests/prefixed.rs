@@ -2,6 +2,7 @@
 //! there what they do to its keys.
 
 use std::ops::Bound;
+use std::time::Duration;
 
 use proptest::prelude::*;
 
@@ -107,7 +108,7 @@ fn every_kind() -> Vec<Op> {
         },
         Op::ExpireMembers {
             members: hash.clone(),
-            ends: Ends::After(9),
+            ends: Ends::After(Duration::from_millis(9)),
             when: Renew::Always,
         },
         Op::Pick {
@@ -224,7 +225,7 @@ fn a_transaction_decided_in_one_command_moves_as_one_the_shard_keeps_no_decision
     let part = Part::new(NamespaceId::DEFAULT, transaction.clone());
     let whole = |piece| {
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let whole = Whole::new(TxnId::new(1), primary, Deadline::new(9), piece);
+        let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), piece);
         Command::Whole(whole.unwrap().unwrap())
     };
     let moved = space().command(whole(part.clone()));
