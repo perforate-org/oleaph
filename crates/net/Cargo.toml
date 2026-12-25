@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-net"
-description = "QUIC transport for OleaphDB replicas: persistent connections, binary RPC, Ed25519 raw-public-key authentication"
+description = "QUIC transport for Oleaph DB replicas: persistent connections, binary RPC, Ed25519 raw-public-key authentication"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
