@@ -11,12 +11,14 @@ mod faces;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
-use oleaph_bft::Posted;
+use oleaph_bft::{Credits, Posted, Prices, Tenancy, Till};
+use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Shards as _, Time as _, Transacted,
 };
@@ -35,7 +37,7 @@ use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{AppName, Body, Digest, Face, Install, Language, Published};
+use oleaph_storage::{AppName, Body, Deadline, Digest, Face, Install, Language, Published};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -103,8 +105,8 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
     Ok(format!("ok: {}'s shards installed it", joining.namespace()))
 }
 
-/// Opens, moves or erases the namespace `lodger` names, which shares its
-/// shard with others, and says so.
+/// Opens, moves, pays for or erases the namespace `lodger` names, which shares
+/// its shard with others, and says so; or tells what is left of what was paid.
 ///
 /// # Errors
 ///
@@ -123,11 +125,66 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
             client.rehouse(name, to).await?;
             Ok(format!("ok: {name} is on {to}"))
         }
+        Lodges::Pay(paid) => {
+            client.pay(name, paid).await?;
+            Ok(format!("ok: {paid} credits were paid for {name} in all"))
+        }
+        Lodges::Balance => {
+            let (shard, tenancy) = client.tenancy(name).await?;
+            let prices = prices(joining.entry().charters(), shard)?;
+            let now = Deadline::of(SystemTime::now()).millis();
+            let second = Duration::from_millis(now).as_secs();
+            Ok(balance(prices, &tenancy, second))
+        }
         Lodges::Erase => {
             client.erase(name).await?;
             Ok(format!("ok: {name} is erased"))
         }
     }
+}
+
+/// What the namespaces of `shard` pay there, as the one of `charters` that
+/// charters it says; `None` when it says nothing.
+fn prices(charters: &[PathBuf], shard: ShardId) -> Result<Option<Prices>, NodeError> {
+    for path in charters {
+        let charter = Charter::read(path)?;
+        if let Keeps::Shared(shared) = charter.keeps()
+            && charter.shard() == shard
+        {
+            return Ok(shared.till().map(Till::prices));
+        }
+    }
+    Ok(None)
+}
+
+/// What a namespace of `tenancy` has left in `second`, at `prices`, and for
+/// how long it may write; or that it pays nothing.
+fn balance(prices: Option<Prices>, tenancy: &Tenancy, second: u64) -> String {
+    let bytes = tenancy.usage().stored().bytes();
+    let Some(prices) = prices else {
+        return format!("holds {bytes} bytes, for free");
+    };
+    let paid = tenancy.account().paid();
+    let (left, kept) = (tenancy.left(prices, second), prices.reserve(bytes));
+    let writes = writes((left, kept), tenancy.lasts(prices, second));
+    format!(
+        "{left} credits left of {paid} paid, {kept} of them kept to hold its {bytes} bytes: {writes}"
+    )
+}
+
+/// Whether a namespace takes writes that has so many credits `left` and keeps
+/// so many, and for how long if it makes none: that `lasts`.
+fn writes((left, kept): (Credits, Credits), lasts: Option<Duration>) -> String {
+    if left <= kept {
+        return "takes no writes until more is paid".to_owned();
+    }
+    lasts.map_or_else(
+        || "takes writes until it used the rest".to_owned(),
+        |lasts| {
+            let days = lasts.as_secs().div_euclid(24 * 60 * 60);
+            format!("takes writes for {days} days if it makes none")
+        },
+    )
 }
 
 /// Serves `joining`'s namespace to an AI as an MCP server, over standard
@@ -370,7 +427,7 @@ impl Chunks {
             return;
         };
         for namespace in namespaces {
-            let now = std::time::SystemTime::now();
+            let now = SystemTime::now();
             let catalog = oleaph_objects::Catalog::new(Keys::of(client, namespace));
             let Ok(marks) = oleaph_objects::Marking::of(&catalog).mark(now).await else {
                 continue;
@@ -1188,9 +1245,26 @@ mod tests {
     use oleaph_storage::{End, Span};
 
     use super::{
-        Aiming, Broadcasting, Buckets, Channels, Duration, Hearers, Inside, Notice, Plane,
-        Published, Spread, Tidying, Web, mpsc, seen, stays,
+        Aiming, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice, Plane,
+        Published, Spread, Tidying, Web, mpsc, seen, stays, writes,
     };
+
+    #[test]
+    fn a_balance_says_for_how_long_it_lasts() {
+        let says = |left, lasts: Option<u64>| {
+            let credits = (Credits::new(left), Credits::new(5));
+            writes(credits, lasts.map(Duration::from_secs))
+        };
+        let none = "takes no writes until more is paid";
+        for left in [4, 5] {
+            assert_eq!(says(left, Some(0)), none, "{left}");
+        }
+        assert_eq!(says(6, None), "takes writes until it used the rest");
+        for (seconds, days) in [(172_799, 1), (172_800, 2)] {
+            let wanted = format!("takes writes for {days} days if it makes none");
+            assert_eq!(says(6, Some(seconds)), wanted);
+        }
+    }
 
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
