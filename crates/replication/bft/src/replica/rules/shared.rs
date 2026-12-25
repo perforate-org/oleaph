@@ -50,6 +50,12 @@ impl Tenancy {
         self.writers.iter().copied()
     }
 
+    /// Whether `writer` may write to it.
+    #[must_use]
+    pub fn admits(&self, writer: Principal) -> bool {
+        self.writers.contains(&writer)
+    }
+
     /// What it used of the shard.
     #[must_use]
     pub const fn usage(&self) -> Usage {
@@ -163,7 +169,7 @@ impl Rules for Shared {
             .ok_or_else(|| Disallowed::new("it is not of the keys of one namespace"))?;
         let tenancy = Tenancy::of(kv, tenant)?
             .ok_or_else(|| Disallowed::new(format_args!("{tenant} is not on the shard")))?;
-        if !tenancy.writers.contains(&sender) {
+        if !tenancy.admits(sender) {
             return Err(Disallowed::new(format_args!("{sender} may not write to {tenant}")).into());
         }
         Ok(command)
