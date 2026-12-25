@@ -90,6 +90,7 @@ fn a_filter_is_true_false_or_unknown_as_in_sql() {
     let foo = || Filter::starts_with("brand", "foo");
     has(&cheap().and(!foo()), &[1]);
     has(&cheap().or(foo()), &[0, 1, 2, 4]);
+    has(&foo().or(Filter::exists("brand")), &[0, 1, 2, 3]);
     has(&!cheap().or(foo()), &[]);
     has(&!cheap().and(foo()), &[0, 1]);
 }

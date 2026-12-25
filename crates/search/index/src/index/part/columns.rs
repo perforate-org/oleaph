@@ -155,17 +155,23 @@ impl Columns {
 
     /// How many docids are of terms before `term`.
     fn before(&self, term: &[u8]) -> Result<u64, IndexError> {
-        let past = self
+        let start = |at: usize| self.blocks.get(at).map_or(0, |block| block.before);
+        let past = match self
             .blocks
-            .partition_point(|block| block.first.as_slice() < term);
+            .binary_search_by(|block| block.first.as_slice().cmp(term))
+        {
+            Ok(at) => return Ok(start(at)),
+            Err(past) => past,
+        };
         let Some(at) = past.checked_sub(1) else {
             return Ok(0);
         };
-        let start = self.blocks.get(at).map_or(0, |block| block.before);
         let terms = self.block(at)?.into_iter();
         Ok(terms
             .take_while(|(each, _)| each.as_slice() < term)
-            .fold(start, |sum, (_, docids)| sum.saturating_add(docids.into())))
+            .fold(start(at), |sum, (_, docids)| {
+                sum.saturating_add(docids.into())
+            }))
     }
 
     /// The terms of block `at`, each with how many docids it has.
