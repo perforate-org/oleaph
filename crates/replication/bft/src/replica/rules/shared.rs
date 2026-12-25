@@ -114,19 +114,39 @@ impl Tenancy {
 /// of one [`Tenant`] alone, under the keys the shard holds them by: so its
 /// signature covers which tenant it is for, and it does nothing to another.
 ///
+/// What the namespaces use counts against a [`Quota`], so that a busy one
+/// leaves the others their shares: a command past it changes nothing.
+///
 /// An empty command that comes with a proof of the shard's next [`Errand`],
 /// as the directory of namespaces holds it, runs a step of that errand.
 /// Anyone may bring one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shared {
     directory: ShardId,
+    quota: Quota,
 }
 
 impl Shared {
-    /// The rules of a shard whose errands the shard `directory` gives.
+    /// The rules of a shard whose errands the shard `directory` gives, on
+    /// [`Quota::DEFAULT`].
     #[must_use]
     pub const fn new(directory: ShardId) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            quota: Quota::DEFAULT,
+        }
+    }
+
+    /// The same, on `quota`.
+    #[must_use]
+    pub const fn on(self, quota: Quota) -> Self {
+        Self { quota, ..self }
+    }
+
+    /// The shard that gives its errands.
+    #[must_use]
+    pub const fn directory(self) -> ShardId {
+        self.directory
     }
 }
 
@@ -169,6 +189,10 @@ impl Rules for Shared {
         errand.step(kv)
     }
 
+    fn quota(&self) -> Option<Quota> {
+        Some(self.quota)
+    }
+
     /// The records of the namespaces, which only errands change: a
     /// [`Tenant`]'s command reaches no record.
     fn sight(&self) -> Sight {
@@ -183,21 +207,26 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
     use oleaph_shard::{ShardId, ShardState};
-    use oleaph_storage::{Command, End, FieldedState, KvState, Span, Version, WriteBatch};
+    use oleaph_storage::{
+        Barred, Command, End, FieldedState, KvState, Outcome, Span, Version, WriteBatch,
+    };
     use proptest::prelude::*;
 
-    use super::{Errand, Shared, Tenancy, Tenant};
+    use super::{Errand, Quota, Shared, Tenancy, Tenant};
+    use crate::Docket;
     use crate::fixture::{Tick, caller, ingress, order, vouchers};
     use crate::order::SignedIngress;
     use crate::rejection::Undone;
     use crate::replica::rules::fixture::{apply, proving, side, vouched};
-    use crate::replica::{Grounds, Ledger, Rules as _, Settled};
+    use crate::replica::{Grounds, Ledger, Rehearsing, Rules as _, Settled};
     use crate::view::Time;
 
     /// The rules of a shard whose errands shard 2 gives.
     const RULES: Shared = Shared::new(ShardId::new(2));
     const SHOP: Tenant = Tenant::new(7);
     const GAME: Tenant = Tenant::new(8);
+    /// A second, on a ledger's clock.
+    const SECOND: u64 = 1_000_000_000;
 
     fn principal(name: &str) -> Principal {
         Principal::from_bytes(name.as_bytes()).unwrap()
@@ -312,6 +341,55 @@ mod tests {
         );
         let held = |tenant: Tenant| ledger.kv().get(&tenant.key(b"a")).unwrap().is_some();
         assert_eq!((held(SHOP), held(GAME)), (true, false), "applied");
+    }
+
+    /// What the sender of a refused write is told.
+    fn refused_with(settled: &Settled) -> Option<Outcome> {
+        if let Settled::Disallowed(why) = settled {
+            Some(why.outcome())
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn a_ledger_counts_what_a_tenant_uses_from_height_to_height() {
+        let caller = Principal::of(&caller().verifying_key());
+        let record = WriteBatch::new().put(SHOP.record(), encoded(&Tenancy::new([caller])));
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), Command::Kv(record)).unwrap();
+        // Two writes this short in a second, and none past them.
+        let rules = RULES.on(Quota::new(2, 0));
+        let mut ledger = Ledger::new(state).ruled(Arc::new(rules));
+        let mut nonces = 0..;
+        // How many writes of `count` at `second` the shard takes.
+        let mut takes = |second: u64, count: usize| {
+            let writes = nonces.by_ref().take(count).map(|nonce| {
+                let batch = WriteBatch::new().put(SHOP.key(b"a"), "v");
+                let command = Command::Kv(batch).encode().unwrap();
+                order(&ingress(2 * SECOND, nonce, command.payload().to_vec()))
+            });
+            let block = Tick::at(Time::new(second * SECOND), writes.collect());
+            let copy = Rehearsing::of(&ledger).unwrap();
+            let dockets: Vec<Docket> = block.commands().map(Docket::from).collect();
+            let ran = copy.run(block.time(), &dockets, &vouchers());
+            let mut other = ledger.clone();
+            let mut watching = ledger.clone().watching(Time::new(u64::MAX));
+            let settled = ledger.apply(&block, &vouchers());
+            assert_eq!(watching.apply(&block, &vouchers()), settled, "one by one");
+            let foretold = ran.unwrap().adopted_by(&mut other);
+            assert_eq!(foretold.as_ref(), Some(&settled), "as a copy of it says");
+            other.name().unwrap();
+            assert!(other == ledger, "a copy counts the same");
+            let refused: Vec<_> = settled.iter().filter_map(refused_with).collect();
+            let spent = Outcome::Aborted(Barred::Spent.into());
+            assert!(refused.iter().all(|why| *why == spent), "{refused:?}");
+            count - refused.len()
+        };
+        assert_eq!(takes(0, 1), 1, "the first");
+        assert_eq!(takes(0, 2), 1, "one more, a height later");
+        assert_eq!(takes(0, 1), 0, "none in that second");
+        assert_eq!(takes(1, 3), 2, "its share of the next");
     }
 
     /// The directory, shard 2, which holds `errands` for shard 1.

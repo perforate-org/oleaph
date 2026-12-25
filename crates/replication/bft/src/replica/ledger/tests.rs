@@ -9,7 +9,7 @@ mod threads;
 
 use crate::rejection::Faulty as _;
 use oleaph_shard::{Applied, ShardState};
-use oleaph_storage::{Command, Draft, Finished, Outcome, Version, WriteBatch};
+use oleaph_storage::{Barred, Command, Draft, Finished, Outcome, Version, WriteBatch};
 
 use super::super::receipts::{Lookup, Receipt};
 use std::collections::BTreeSet;
@@ -343,7 +343,7 @@ fn ruled_commands_apply_as_the_rules_read_them_or_not_at_all() {
     );
     assert_eq!(
         ledger.lookup(&ingress(6, 0, b"a".to_vec())),
-        Lookup::Settled(Receipt::Unapplied),
+        Lookup::Settled(Receipt::Data(Outcome::Aborted(Barred::Unallowed.into()))),
         "refused once, for good"
     );
     let plain = Ledger::new(ShardState::default());
@@ -524,7 +524,7 @@ fn a_stranger_does_not_change_who_may_write() {
     );
     assert_eq!(
         ledger.lookup(&sent),
-        Lookup::Settled(Receipt::Unapplied),
+        Lookup::Settled(Receipt::Data(Outcome::Aborted(Barred::Unallowed.into()))),
         "its receipt"
     );
     assert_eq!(
