@@ -15,6 +15,7 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
+use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
 
@@ -727,7 +728,7 @@ impl Call {
             }
         };
         let burned = session.burned();
-        let (batch, mut asked, stopped) = session.into_parts();
+        let (batch, mut asked, beside_graph, stopped) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -758,6 +759,7 @@ impl Call {
             stopped: strayed.or(undeclared).map(Abort::Undeclared).or(stopped),
             asked,
             burned,
+            beside: beside_graph,
         }))
     }
 
@@ -911,6 +913,8 @@ pub struct Ran {
     stopped: Option<Abort>,
     asked: Asked,
     burned: u64,
+    /// The keys it read that lie beside the graph.
+    beside: BTreeSet<Vec<u8>>,
 }
 
 impl Ran {
@@ -920,9 +924,15 @@ impl Ran {
         self.burned
     }
 
-    /// What it replied.
-    pub(crate) const fn reply(&self) -> &Interpreted {
-        &self.reply
+    /// Adds to `reads`, those of its call, what it read beside the graph: a
+    /// transaction that holds any of it holds the call back.
+    pub(crate) fn add_reads(&self, reads: &mut ReadSet) {
+        self.beside.iter().for_each(|key| reads.add_key(key));
+    }
+
+    /// Whether what it did is done: one that failed changes nothing.
+    pub(crate) const fn is_done(&self) -> bool {
+        matches!(self.reply, Interpreted::Replied(_))
     }
 
     /// What it replied, what it writes, what else it asked for, nothing
@@ -1398,6 +1408,12 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
             return self.stray(Bound::Included(key));
         }
         let read = self.holding.held(key);
+        self.kept(read)
+    }
+
+    /// The session let the call at them.
+    fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Unread> {
+        let read = self.holding.beside(keys);
         self.kept(read)
     }
 

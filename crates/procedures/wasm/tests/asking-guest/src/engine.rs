@@ -1,0 +1,56 @@
+//! The engine: the first byte of a query says what it asks of the host, and
+//! its answer is what the host told, as it prints.
+//!
+//! `c` asks for the names, `r` makes the reads that follow, `v` asks for the
+//! record of the node, and of its edge if it is not all ones, in each 16
+//! bytes that follow, and `n` lists the nodes, of the label that follows if
+//! one does. Anything else asks nothing: how many queries the instance was
+//! asked, this one included, and the query.
+
+use std::cell::Cell;
+
+wit_bindgen::generate!({
+    path: "../../wit",
+    world: "querying",
+    generate_all,
+});
+
+use oleaph::db::engine as host;
+
+struct Engine;
+
+thread_local! {
+    static ASKED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The number `bytes` are.
+fn number(bytes: &[u8]) -> u64 {
+    bytes.iter().rev().fold(0, |sum, byte| sum << 8 | u64::from(*byte))
+}
+
+impl exports::oleaph::db::gql::Guest for Engine {
+    fn query(asked: Vec<u8>) -> Result<Vec<u8>, String> {
+        ASKED.set(ASKED.get() + 1);
+        let (kind, rest) = asked.split_first().ok_or("nothing asked")?;
+        let told = match kind {
+            b'c' => host::catalog().map(|held| format!("{held:?}")),
+            b'r' => return host::read(rest).map_err(|refusal| refusal.name().to_owned()),
+            b'v' => {
+                let of = rest.chunks(16).map(|of| {
+                    let (node, edge) = of.split_at(8);
+                    let edge = Some(number(edge)).filter(|edge| *edge != u64::MAX);
+                    (number(node), edge)
+                });
+                host::records(&of.collect::<Vec<_>>()).map(|held| format!("{held:?}"))
+            }
+            b'n' => {
+                let label = (!rest.is_empty()).then(|| number(rest) as u16);
+                host::nodes(label).map(|listed| format!("{listed:?}"))
+            }
+            _ => Ok(format!("{} {}", ASKED.get(), String::from_utf8_lossy(&asked))),
+        };
+        told.map(String::into_bytes).map_err(|refusal| refusal.name().to_owned())
+    }
+}
+
+export!(Engine);

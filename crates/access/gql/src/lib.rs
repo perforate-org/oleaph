@@ -48,6 +48,7 @@ pub use plan::given::{NOW, USER};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::edit::{Draft, Edit, Edited, Written};
+pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};

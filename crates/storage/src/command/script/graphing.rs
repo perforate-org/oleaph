@@ -4,14 +4,18 @@
 //! the call the graph as it runs. What the call changes there applies with
 //! its writes, or not at all.
 
+use lara_graph::NodeLabel;
 use oleaph_graph::{
-    Answer, Change, EdgeIntents, Finding, GlobalVertexId, GraphRead, Place, Touched,
+    Answer, Change, EdgeIntents, Finding, Found, GlobalVertexId, GraphRead, Place, Touched,
 };
 
 use super::holding::Unread;
 use crate::command::body::Access;
 use crate::outcome::Abort;
 use crate::span::Spans;
+
+/// The most vertices a call lists at once.
+pub const MOST_LISTED: usize = 1 << 16;
 
 /// The graph of the shard a call runs on, as the call's own changes left it.
 ///
@@ -36,6 +40,55 @@ pub trait Graphing {
     fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Abort> {
         reads.iter().map(|read| self.read(read)).collect()
     }
+
+    /// What `read`, of how many edges a vertex has, finds, where that is
+    /// known here: `None` where another shard would have to be asked.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graphing::read`].
+    fn degree(&mut self, read: &GraphRead) -> Result<Option<Finding>, Abort> {
+        self.read(read).map(Some)
+    }
+
+    /// Runs each of `reads`, as [`Graphing::read_each`] does: `None` when
+    /// they find more than `most` edges between them. Where a vertex has
+    /// more, its edges are not read, unless they are another shard's: to ask
+    /// that for their number first would be one wait more.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graphing::read`].
+    fn read_within(
+        &mut self,
+        reads: &[GraphRead],
+        most: usize,
+    ) -> Result<Option<Vec<Finding>>, Abort> {
+        let mut left = most;
+        for degree in reads.iter().filter_map(GraphRead::degree) {
+            if let Some(Ok(Found::Degree(edges))) = self.degree(&degree)? {
+                let edges = usize::try_from(edges).unwrap_or(usize::MAX);
+                match left.checked_sub(edges) {
+                    Some(rest) => left = rest,
+                    None => return Ok(None),
+                }
+            }
+        }
+        let found = self.read_each(reads)?;
+        let edges = found.iter().flatten().map(Found::edges);
+        let is_within = edges.fold(0, usize::saturating_add) <= most;
+        Ok(is_within.then_some(found))
+    }
+
+    /// The vertices of the namespace, ascending: those that carry `label`,
+    /// or all of them without one. `None` when they are more than
+    /// [`MOST_LISTED`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Graphing::read`]: a shard that holds not every partition finds
+    /// none.
+    fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort>;
 
     /// Makes `change`: what the graph answers.
     ///
@@ -90,6 +143,10 @@ impl Graphing for Graphless {
         Err(Abort::Ungraphed)
     }
 
+    fn list(&mut self, _label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+        Err(Abort::Ungraphed)
+    }
+
     fn make(&mut self, _change: Change) -> Result<Answer, Abort> {
         Err(Abort::Ungraphed)
     }
@@ -136,6 +193,37 @@ impl<'held> Bounded<'held> {
         self.reach(Access::Read, |graph| graph.read_each(reads))
     }
 
+    /// Runs each of `reads`, unless they find more than `most` edges.
+    pub(super) fn read_within(
+        &mut self,
+        reads: &[GraphRead],
+        most: usize,
+    ) -> Result<Option<Vec<Finding>>, Unread> {
+        self.reach(Access::Read, |graph| graph.read_within(reads, most))
+    }
+
+    /// Whether the call may read `keys`, which lie beside the graph. It
+    /// stops where the shard it runs on does not hold them all, as for a
+    /// vertex it does not hold.
+    pub(super) fn beside(&mut self, keys: &[Vec<u8>]) -> Result<(), Unread> {
+        self.reach(Access::Read, |graph| {
+            let held = |all: &Spans| keys.iter().all(|key| all.contains(key));
+            if graph.keys().is_none_or(held) {
+                Ok(())
+            } else {
+                Err(Abort::Ungraphed)
+            }
+        })
+    }
+
+    /// The vertices that carry `label`, or all.
+    pub(super) fn list(
+        &mut self,
+        label: Option<NodeLabel>,
+    ) -> Result<Option<Vec<GlobalVertexId>>, Unread> {
+        self.reach(Access::Read, |graph| graph.list(label))
+    }
+
     /// Makes `change`.
     pub(super) fn make(&mut self, change: Change) -> Result<Answer, Unread> {
         self.reach(Access::Write, |graph| graph.make(change))
@@ -170,8 +258,8 @@ impl<'held> Bounded<'held> {
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::{EdgeLabel, NodeId};
-    use oleaph_graph::{EdgeIntent, Ends, Vgp};
+    use lara_graph::{Direction, EdgeLabel, NodeId};
+    use oleaph_graph::{EdgeIntent, Ends, Neighbors, Vgp};
 
     use super::*;
 
@@ -184,5 +272,50 @@ mod tests {
         assert_eq!(Graphless.takes(&part), Err(Abort::Ungraphed));
         let read = GraphRead::Labels(vertex(0));
         assert_eq!(Graphless.read_each(&[read]), Err(Abort::Ungraphed));
+        assert_eq!(Graphless.list(None), Err(Abort::Ungraphed));
+    }
+
+    /// A graph each of whose vertices has three edges, and what was read of
+    /// it.
+    struct Counted(Vec<GraphRead>);
+
+    impl Graphing for Counted {
+        fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
+            self.0.push(*read);
+            Ok(Ok(Found::Degree(3)))
+        }
+
+        fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+            Graphless.list(label)
+        }
+
+        fn make(&mut self, change: Change) -> Result<Answer, Abort> {
+            Graphless.make(change)
+        }
+
+        fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort> {
+            Graphless.place(near)
+        }
+
+        fn touched(&self) -> &Touched {
+            static NOTHING: Touched = Touched::NONE;
+            &NOTHING
+        }
+    }
+
+    #[test]
+    fn edges_past_the_most_are_counted_and_not_read() {
+        let vertex = GlobalVertexId::new(Vgp::new(1), NodeId::new(0));
+        let of = Neighbors::new(vertex, EdgeLabel::new(2), Direction::Outgoing);
+        let reads = [GraphRead::Edges(of), GraphRead::Edges(of)];
+        let mut graph = Counted(Vec::new());
+        assert_eq!(graph.read_within(&reads, 5), Ok(None));
+        let degree = GraphRead::Degree(of);
+        assert_eq!(graph.0, [degree, degree]);
+        graph.0.clear();
+        let found = graph.read_within(&reads, 6);
+        assert!(matches!(found, Ok(Some(_))), "{found:?}");
+        let [one, other] = reads;
+        assert_eq!(graph.0, [degree, degree, one, other]);
     }
 }

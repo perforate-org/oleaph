@@ -22,7 +22,7 @@ pub use known::Known;
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
     Answer, BadName, Catalog, Fault, Hop, Misread, Missing, Name, Named, NotStored, Refused,
-    Statement, Text, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, numbered,
+    Statement, Text, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, frame, numbered,
 };
 pub use queries::Queries;
 pub use transaction::{Saved, Transaction};

@@ -4,7 +4,7 @@ use oleaph_client::{Direct, Next, Shards};
 use oleaph_codec::DecodeError;
 use oleaph_gql::{Catalog, Named, Undeclared, Unindexed, Unnamed};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::group::{self, Slot};
+use oleaph_storage::group;
 
 /// The catalogs of the namespaces on some shards.
 ///
@@ -61,7 +61,9 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
     ///
     /// [`Error::Client`] as [`Direct::get`], and [`Error::Malformed`].
     pub async fn read(self, namespace: NamespaceId) -> Result<Catalog, Error> {
-        let held = Direct::new(self.shards).get(namespace, &key()).await?;
+        let held = Direct::new(self.shards)
+            .get(namespace, &group::catalog())
+            .await?;
         Ok(kept(held.as_deref())?)
     }
 
@@ -139,17 +141,12 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
             Ok((write, next))
         };
         Direct::new(self.shards)
-            .change(namespace, &key(), |held| match next(held) {
+            .change(namespace, &group::catalog(), |held| match next(held) {
                 Ok((write, next)) => (write, Ok(next)),
                 Err(error) => (Next::Keep, Err(error)),
             })
             .await?
     }
-}
-
-/// The key a namespace keeps its catalog under.
-fn key() -> Vec<u8> {
-    group::reserved(Slot::of(b"catalog"), b"catalog")
 }
 
 /// The catalog `held` keeps; the empty one when a namespace keeps none.
@@ -163,7 +160,7 @@ mod tests {
 
     #[test]
     fn a_catalog_lies_in_a_slot_and_belongs_to_no_name() {
-        let key = super::key();
+        let key = group::catalog();
         assert_eq!(group::slot(&key), Some(Slot::of(b"catalog")));
         assert_eq!(group::split(&key), None, "no Redis key's");
         assert!(key.ends_with(b"\0\0catalog"), "no other's of the slot");
