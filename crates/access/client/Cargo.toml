@@ -42,7 +42,13 @@ parking_lot.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
+# No source names the crate itself.
+[package.metadata.cargo-machete]
+ignored = ["oleaph-client"]
+
 [dev-dependencies]
+# Itself, so that the tests of this crate alone are those of its `bft` too.
+oleaph-client = { path = ".", features = ["bft"] }
 oleaph-crypto.workspace = true
 oleaph-web.workspace = true
 proptest.workspace = true

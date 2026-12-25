@@ -1101,6 +1101,26 @@ fn a_script_runs_only_while_what_it_watched_stands() {
         },
         "another key was written: the watch stands"
     );
+    let look = |at: u64| {
+        let watch = Watch::new(Version::new(at), [b"gems".to_vec()]);
+        Command::Script(Script::new().watching(watch))
+    };
+    assert_eq!(
+        state.clone().apply(Version::new(4), look(3)).sure(),
+        Outcome::Ran {
+            at: Version::new(4),
+            answers: Vec::new(),
+        },
+        "one that only watches: it stands"
+    );
+    assert_eq!(
+        state.clone().apply(Version::new(4), look(2)).sure(),
+        Outcome::Aborted(Abort::Watched(Stale::Written {
+            key: b"gems".to_vec(),
+            version: Version::new(3),
+        })),
+        "one that only watches: written since"
+    );
     assert_eq!(
         state
             .apply(Version::new(4), Command::Script(spend(2)))

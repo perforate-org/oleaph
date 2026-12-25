@@ -1599,9 +1599,19 @@ fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     });
     assert!(followed.contains("follow s90"), "{followed}");
     assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
+    // The node endorses splits on its own, too, every ten seconds: right
+    // after such a round, so that this one does not find it done.
+    console.after("endorse");
     set_ceiling(console, file, (1, "1B"));
+    // The ceiling counts once the committee attested to the state that
+    // holds it, which it does a little after it applied it.
+    let mut divided = String::new();
+    let _done = console.rounds_until("reap", |console| {
+        divided = console.ask("divide 40", 1);
+        divided != "none to split"
+    });
     assert_eq!(
-        console.ask("divide 40", 1),
+        divided,
         format!("ok: endorsed splitting s40 at {half}"),
         "at the key that halves it"
     );
