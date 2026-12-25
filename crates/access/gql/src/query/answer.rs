@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::io;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
 use crate::plan::Slot;
+use crate::plan::column::ResultColumn;
 use crate::row::element::Element;
 use crate::row::{Row, put_count, put_value, read_value};
 use crate::run::Broken;
@@ -25,20 +26,20 @@ use crate::run::shown::Shown;
 /// it and took it away again.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Answer {
-    columns: Vec<String>,
+    columns: Vec<ResultColumn>,
     rows: Vec<Vec<Value>>,
 }
 
 impl Answer {
-    /// `rows` of as many values as there are `columns`, the names of them.
+    /// `rows` of as many values as there are `columns`.
     #[must_use]
-    pub const fn new(columns: Vec<String>, rows: Vec<Vec<Value>>) -> Self {
+    pub const fn new(columns: Vec<ResultColumn>, rows: Vec<Vec<Value>>) -> Self {
         Self { columns, rows }
     }
 
-    /// What its columns are called. Two may be called the same.
+    /// Its columns. Two may be called the same.
     #[must_use]
-    pub fn columns(&self) -> &[String] {
+    pub fn columns(&self) -> &[ResultColumn] {
         &self.columns
     }
 
@@ -56,7 +57,7 @@ impl Answer {
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.columns.len())?;
         for column in &self.columns {
-            put_bytes(out, column.as_bytes())?;
+            column.encode(out)?;
         }
         put_count(out, self.rows.len())?;
         let mut values = self.rows.iter().flatten();
@@ -69,10 +70,7 @@ impl Answer {
     ///
     /// When it is no answer.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let columns = (0..reader.read::<u32>()?).map(|_| {
-            let column = str::from_utf8(reader.bytes()?);
-            column.map(str::to_owned).map_err(|_| DecodeError::Invalid)
-        });
+        let columns = (0..reader.read::<u32>()?).map(|_| ResultColumn::decode(reader));
         let columns: Vec<_> = columns.collect::<Result<_, _>>()?;
         let count = reader.read::<u32>()?;
         if columns.is_empty() && count > 0 {
@@ -143,11 +141,12 @@ pub enum Answered<A = Answer> {
     Numbered(A),
 }
 
-/// The answer of `rows`, whose `columns` are in these places, by the
+/// The answer of `rows`, whose `columns` are in these `places`, by the
 /// names in `catalog`.
 pub(crate) async fn answer<G: Graph>(
     known: &mut Known<'_, G>,
-    columns: &[(String, Slot)],
+    columns: &[ResultColumn],
+    places: &[(String, Slot)],
     rows: &[Row],
     catalog: &Catalog,
 ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
@@ -155,16 +154,15 @@ pub(crate) async fn answer<G: Graph>(
         .settle(|sight| {
             let shown = Shown::new(sight, catalog);
             let show = |row: &Row| -> Result<Vec<_>, _> {
-                let values = columns.iter().map(|(_, slot)| shown.value(row.get(*slot)));
+                let values = places.iter().map(|(_, slot)| shown.value(row.get(*slot)));
                 values.collect()
             };
             let all: Vec<_> = rows.iter().map(show).collect::<Result<_, _>>()?;
             Ok((all, shown.is_strange()))
         })
         .await?;
-    let columns = columns.iter().map(|(name, _)| name.clone()).collect();
     let answer = Unplaced(Answer {
-        columns,
+        columns: columns.to_vec(),
         rows: shown,
     });
     Ok(if is_strange {
@@ -180,10 +178,12 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
     use super::Answer;
+    use crate::plan::column::ResultColumn;
 
     #[test]
     fn an_answer_comes_back_as_it_was() {
-        let columns = vec!["a".to_owned(), "b".to_owned()];
+        let column = |name: &str| ResultColumn::new(name.to_owned());
+        let columns = vec![column("a"), column("b").scaled(38)];
         let rows = vec![vec![Value::Uint64(1), Value::Null]; 3];
         for answer in [Answer::new(columns, rows), Answer::default()] {
             let mut bytes = Vec::new();

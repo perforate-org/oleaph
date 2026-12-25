@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::thread;
 
-use oleaph_gql::{Answer, Answered, Broken, Catalog, Named, Parsed, Query, Refused, Unfit, Value};
+use oleaph_gql::{
+    Answer, Answered, Broken, Catalog, Named, Parsed, Query, Refused, ResultColumn, Unfit, Value,
+};
 use oleaph_graph::GlobalVertexId;
 
 use crate::graph::{Failed, Held, Link, Node, name};
@@ -832,7 +834,8 @@ fn columns_are_named_as_the_query_says() {
     let (held, _known) = people();
     let text = "MATCH (n:Admin) RETURN n.name, n.age AS age";
     let answer = held.gql(text, &BTreeMap::new()).unwrap();
-    assert_eq!(answer.columns(), ["n.name", "age"]);
+    let names: Vec<_> = answer.columns().iter().map(ResultColumn::name).collect();
+    assert_eq!(names, ["n.name", "age"]);
 }
 
 #[test]

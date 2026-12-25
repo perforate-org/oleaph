@@ -897,3 +897,17 @@ fn an_edit_keeps_the_entries_of_the_edges_it_changes() {
     let failed = since().edit(twice, &BTreeMap::new()).unwrap_err();
     assert!(matches!(failed, Failed::Fault(Fault::Taken)), "{failed}");
 }
+
+#[test]
+fn an_edit_says_whether_it_returns_anything() {
+    let catalog = Catalog::default().learn(&[Named::NodeLabel("Person".parse().unwrap())]);
+    let catalog = catalog.unwrap();
+    for (text, returns) in [
+        ("INSERT (n:Person)", false),
+        ("INSERT (n:Person) RETURN n", true),
+    ] {
+        let parsed = Parsed::gql(text).unwrap();
+        let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
+        assert_eq!(edit.returns(), returns, "{text}");
+    }
+}

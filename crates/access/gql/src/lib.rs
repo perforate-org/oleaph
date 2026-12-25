@@ -42,6 +42,7 @@ pub use parsed::defining::{Defining, Definition, TableChange};
 pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
+pub use plan::column::ResultColumn;
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::cause::Cause;
