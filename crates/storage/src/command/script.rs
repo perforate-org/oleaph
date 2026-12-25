@@ -27,6 +27,7 @@ pub(crate) mod library;
 mod list;
 mod members;
 mod pick;
+pub(crate) mod prefix;
 mod scores;
 pub(crate) mod scout;
 mod session;

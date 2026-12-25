@@ -26,11 +26,10 @@ async fn change(cluster: &Cluster, text: &str) {
     let _made = queries.gql(HERE, text, &BTreeMap::new()).await.unwrap();
 }
 
-/// [`market`], with indexes for [`SOUGHT`].
+/// [`market`], with the other indexes for [`SOUGHT`].
 async fn indexed(cluster: &Cluster) {
     market(cluster).await;
     for text in [
-        "CREATE CONSTRAINT names FOR (p:Person) REQUIRE p.name IS UNIQUE",
         "CREATE INDEX prices FOR (i:Item) ON (i.price)",
         "CREATE INDEX since FOR ()-[f:FOLLOWS]->() ON (f.since)",
     ] {

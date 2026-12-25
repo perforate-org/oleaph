@@ -16,7 +16,7 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
-use crate::merkle::block::Derived;
+use crate::derived::Derived;
 use crate::merkle::{Digest, Invalid};
 
 /// The context of a branch's hash: its two children.
@@ -26,8 +26,8 @@ const ROOT: &str = "oleaph-crypto 2026-12 dense root";
 /// The context of the hash of a place past the last leaf.
 const VOID: &str = "oleaph-crypto 2026-12 dense void";
 
-static FORK_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(FORK));
-static ROOT_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(ROOT));
+static FORK_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(FORK));
+static ROOT_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(ROOT));
 
 /// The hash of a subtree past the last leaf, at each level: a void at
 /// the bottom, and a branch of two of the level below above it.

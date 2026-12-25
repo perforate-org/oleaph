@@ -244,6 +244,25 @@ impl Transaction {
         &self.writes
     }
 
+    /// Whether it does nothing: it neither writes nor checks a read.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.writes.is_empty() && self.reads.is_empty()
+    }
+
+    /// The first key it writes, or else one it reads or a range it scans
+    /// starts at; `None` when it touches nothing, or only scans from the
+    /// first key there is.
+    #[must_use]
+    pub fn first_key(&self) -> Option<&[u8]> {
+        let written = self.writes.ops().first().map(KvOp::key);
+        let read = || self.reads.keys.first().map(Vec::as_slice);
+        let scanned = || match self.reads.ranges.first()?.start() {
+            Bound::Included(start) | Bound::Excluded(start) => Some(start),
+            Bound::Unbounded => None,
+        };
+        written.or_else(read).or_else(scanned)
+    }
+
     /// Whether every key it reads or writes, and every range it scans, is
     /// in `held`.
     #[must_use]

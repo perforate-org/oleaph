@@ -95,6 +95,7 @@ const fn is_widening(step: &Step) -> bool {
             | Step::Lookup(..)
             | Step::Hop(_)
             | Step::Along(..)
+            | Step::Near(..)
             | Step::Unnest { .. }
             | Step::Optional(_)
             | Step::Pair { .. }
@@ -129,7 +130,7 @@ impl Held {
         if matches!(step, Step::Project(..)) {
             *self = Self::default();
             self.apart.extend(step.places());
-        } else if let Step::Hop(hop) = step
+        } else if let Step::Hop(hop) | Step::Near(hop, _) = step
             && hop.reach == Reach::One
         {
             self.edges.extend(hop.edge.and_then(Landing::filled));

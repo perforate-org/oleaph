@@ -37,7 +37,7 @@ pub use across::collect::{Collected, Collector};
 pub use across::resolve::{resolve, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 #[cfg(feature = "bft")]
-pub use client::{Carriage, Carried, Uncarried, Unresolved};
+pub use client::{Carriage, Carried, Uncarried, Unopened, Unresolved};
 pub use client::{Client, Time};
 pub use direct::installs::Controller;
 pub use direct::{
@@ -52,8 +52,8 @@ pub use remote::{
     Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Look, MOST_CHUNK, MOST_HITS, MOST_JUDGED,
     MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, Place, Placed,
     Procedure, Progress, Quality, Query, Ranked, Ranking, Reach, Rehearsal, Rehearse, Rehearsed,
-    Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Sweep,
-    Swept, UnknownQuality, Walk, Walked, answer,
+    Reply, Request, Routed, Search, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept,
+    UnknownQuality, Walk, Walked, answer,
 };
 pub use shards::untold::{Task, Untold};
 pub use shards::{Ended, Error, Shards, Witnesses};

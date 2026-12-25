@@ -25,6 +25,7 @@ use crate::catalog::{Catalog, Named};
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::narrow::narrow;
+use crate::plan::ranked::ranked;
 use crate::plan::seek::seek;
 use crate::plan::{
     Along, Branch, Hop, Landing, Listed, Plan, Reach, Repeats, Step, Taken, Unmatched, Walks,
@@ -116,7 +117,7 @@ pub(crate) fn lower(
     Ok(Lowered {
         plan: Plan {
             steps: match purpose {
-                Purpose::Read => narrow(early(steps, &columns)),
+                Purpose::Read => ranked(narrow(early(steps, &columns)), catalog),
                 // They would keep for later what a change makes untrue.
                 Purpose::Change(_) => steps,
             },

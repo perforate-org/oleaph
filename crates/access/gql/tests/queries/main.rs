@@ -10,6 +10,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+mod beside;
 mod edits;
 mod graph;
 mod lookups;

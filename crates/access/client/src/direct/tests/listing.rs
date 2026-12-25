@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
+use oleaph_codec::Order;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
-    Catalog, Changes, Draft, Edit, Graph as _, Listing, Mark, Name, Named, Parsed, Phase, Sharing,
-    Sought, Stretch, Value,
+    Catalog, Changes, Draft, Edit, Graph as _, Listing, Mark, Name, Named, Page, Paged, Parsed,
+    Phase, Sharing, Sought, Stretch, Value,
 };
 use oleaph_graph::Vgp;
 use oleaph_shard::NamespaceId;
@@ -15,6 +16,7 @@ use oleaph_storage::KeyValue;
 use super::rows::Halves;
 use super::{Reply, Scripted};
 use crate::direct::basis::Unmade;
+use crate::direct::swept::Sweeping;
 use crate::direct::{Basis, Moment, Tries};
 use crate::remote::{Sight, Swept};
 use crate::shards::Error;
@@ -77,6 +79,62 @@ fn stretches_are_read_a_part_after_another_wherever_they_lie() {
         entries: Vec::new(),
     };
     assert_eq!(none, Ok(alone));
+}
+
+#[test]
+fn a_page_beside_a_partition_is_read_from_either_end_and_no_further() {
+    let partition = Vgp::new(3);
+    let place = Mark::key(partition);
+    let (mark, [mut stretch, _]) = index();
+    let first = stretch.start.clone();
+    stretch.start = [&place[..], b"a"].concat();
+    stretch.end = [&place[..], b"b"].concat();
+    let entries = [1, 2, 3, 4, 5].map(|n| entry(&stretch, n, 200_000));
+    let page = |order, most| Page {
+        partition,
+        stretch: stretch.clone(),
+        order,
+        most,
+    };
+    let wanted = [
+        page(Order::Ascending, 3),
+        page(Order::Descending, 3),
+        page(Order::Descending, 9),
+        page(Order::Ascending, 0),
+    ];
+    let up = |most| entries.iter().take(most).cloned().collect::<Vec<_>>();
+    let down = |most| entries.iter().rev().take(most).cloned().collect();
+    let expected = [up(3), down(3), down(5), up(0)].map(|held| Paged {
+        mark,
+        entries: held,
+    });
+    let begin = || {
+        let halves = Halves::cut(first.clone());
+        halves.put(place.clone(), mark.encode());
+        for (key, value) in &entries {
+            halves.put(key.clone(), value.clone());
+        }
+        halves.pass();
+        halves
+    };
+    let halves = begin();
+    let graph = Moment::now(&halves, NamespaceId::DEFAULT);
+    let read = graph.paged(&wanted).now_or_never().unwrap();
+    assert_eq!(read, Ok(expected.to_vec()));
+    // A change stands on what was read, and on nothing beyond.
+    for (n, is_read) in [(0, false), (2, false), (3, true), (9, true)] {
+        let again = begin();
+        let basis = Basis::now(&again, NamespaceId::DEFAULT);
+        let last = basis.paged(&wanted[1..2]).now_or_never().unwrap();
+        assert!(last.is_ok(), "{last:?}");
+        let (key, value) = entry(&stretch, n, 1);
+        again.put(key, value);
+        let changes = Changes::marking(mark, [Vgp::new(4)]);
+        let tries = Tries::default();
+        let made = basis.commit(&changes, &tries);
+        let made = made.now_or_never().unwrap();
+        assert_eq!(made.is_err(), is_read, "{n}: {made:?}");
+    }
 }
 
 #[test]
@@ -154,4 +212,19 @@ fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
     assert!(made.unwrap().is_err(), "no shard answers");
     let asked = format!("{:?}", shards.calls.lock().first());
     assert!(asked.contains("Room("), "{asked}");
+}
+
+#[test]
+fn nothing_is_asked_for_a_page_that_has_nothing() {
+    let (_mark, [some, _other]) = index();
+    let bare = Stretch::default();
+    for (stretch, most, asked) in [(&some, 1, 1), (&some, 0, 0), (&bare, 1, 0)] {
+        let page = Page {
+            partition: Vgp::new(0),
+            stretch: stretch.clone(),
+            order: Order::Descending,
+            most,
+        };
+        assert_eq!(Sweeping::paged(&[page]).looks().len(), asked);
+    }
 }

@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, Fault, Fragment, Graph,
-    Listing, Mark, Name, Named, Numbered, Outline, Parsed, Parted, Phase, Query, RecordOf, Seen,
-    Sharing, Stretch, Unfit, Value,
+    Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, End, Fault, Fragment,
+    Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed, Parted, Phase,
+    Query, RecordOf, Seen, Sharing, Stretch, Unfit, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -293,13 +294,30 @@ impl Held {
 
     /// This graph with an index of the edges of `label`, or else of the
     /// vertices, by `property`.
-    pub(crate) fn indexed(mut self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
-        let named = format!("{label}_{property}").parse().unwrap();
-        let [label, property] = [label, property].map(|name| name.parse().unwrap());
-        let edges = self.catalog.edge_label(&label).map(Carriers::Edges);
-        let nodes = || self.catalog.node_label(&label).map(Carriers::Nodes);
+    pub(crate) fn indexed(self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
+        let called = name(label);
+        let edges = self.catalog.edge_label(&called).map(Carriers::Edges);
+        let nodes = || self.catalog.node_label(&called).map(Carriers::Nodes);
         let of = edges.or_else(nodes).unwrap();
-        let of = (of, self.catalog.property(&property).unwrap());
+        self.indexing(&format!("{label}_{property}"), of, property, sharing)
+    }
+
+    /// This graph with an index of the edges of `label` by `property`, of each
+    /// vertex that is this `end` of them.
+    pub(crate) fn indexed_at(self, end: End, [label, property]: [&str; 2]) -> Self {
+        let edges = self.catalog.edge_label(&name(label)).unwrap();
+        let called = format!("{label}_{property}_{end:?}");
+        self.indexing(
+            &called,
+            Carriers::EdgesAt(end, edges),
+            property,
+            Sharing::Many,
+        )
+    }
+
+    fn indexing(mut self, called: &str, of: Carriers, property: &str, sharing: Sharing) -> Self {
+        let named = called.parse().unwrap();
+        let of = (of, self.catalog.property(&name(property)).unwrap());
         (self.catalog, _) = self.catalog.index(&named, of, sharing).unwrap();
         self.entries = self.wanted_entries();
         self
@@ -362,7 +380,7 @@ impl Held {
         let mut entries = Vec::new();
         let indexes = self.catalog.indexes().iter();
         let labels = indexes.filter_map(|(_, index)| match index.carriers() {
-            Carriers::Edges(label) => Some(label),
+            Carriers::Edges(label) | Carriers::EdgesAt(_, label) => Some(label),
             Carriers::Nodes(_) => None,
         });
         for label in labels {
@@ -454,6 +472,12 @@ impl Graph for Half<'_> {
     async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Apart<Infallible>> {
         Err(Apart::Everywhere)
     }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Apart<Infallible>> {
+        self.holds(pages.iter().map(|page| page.partition))?;
+        let Ok(found) = self.held.paged(pages).await;
+        Ok(found)
+    }
 }
 
 impl Parted for Held {
@@ -524,5 +548,26 @@ impl Graph for Held {
             mark: self.mark,
             entries: entries.collect(),
         })
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
+        // One that wants no entry asks for the mark alone.
+        let looks = pages.iter().filter(|page| page.most > 0).count();
+        let _before = self.looks.fetch_add(looks, Ordering::Relaxed);
+        let found = pages.iter().map(|page| {
+            let Stretch { start, end, .. } = page.stretch.clone();
+            let held = self.entries.range(start..end);
+            let held = held.map(|(key, value)| (key.clone(), value.clone()));
+            let most = usize::try_from(page.most).unwrap();
+            let entries = match page.order {
+                Order::Ascending => held.take(most).collect(),
+                Order::Descending => held.rev().take(most).collect(),
+            };
+            Paged {
+                mark: self.mark,
+                entries,
+            }
+        });
+        Ok(found.collect())
     }
 }

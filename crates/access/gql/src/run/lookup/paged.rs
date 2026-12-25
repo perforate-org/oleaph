@@ -1,0 +1,314 @@
+//! The edges of a vertex a few at a time, in the order that an index beside it
+//! has them in, for as long as the next may be among the first few rows.
+//!
+//! The index has an order for any two values, where a sort refuses to compare
+//! some. Rows that would come after the first few are not looked at, so a
+//! query may have an answer with an index and none without.
+
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+
+use futures_util::future::try_join;
+use leaph_gql::Value;
+use oleaph_codec::Order as Way;
+use oleaph_graph::GlobalVertexId;
+
+use super::near::{held, page};
+use super::{Entries, Where, compared};
+use crate::catalog::index::entry::{Stretch, as_told, is_cut, value_near};
+use crate::catalog::index::readable::Readable;
+use crate::plan::expr::{Expr, Order};
+use crate::plan::{Hop, Lookup, Paging, Slot};
+use crate::row::Row;
+use crate::row::element::{Edge, Element};
+use crate::run::facts::{Edges, Facts};
+use crate::run::graph::Graph;
+use crate::run::known::Known;
+use crate::run::lookup::walk::{self, by_edge};
+use crate::run::{Broken, within_bounds};
+
+/// The most entries of one vertex that are read at once.
+const MOST: u32 = 1 << 10;
+
+/// Where a page of entries ended that others may come after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cursor {
+    /// How many are to be read next.
+    most: u32,
+    /// The key of the last.
+    key: Vec<u8>,
+}
+
+impl Cursor {
+    /// The one that a row keeps as `value`, if it is one.
+    fn of(value: &Value) -> Option<Self> {
+        let Value::Bytes(bytes) = value else {
+            return None;
+        };
+        let (most, key) = bytes.split_first_chunk()?;
+        Some(Self {
+            most: u32::from_le_bytes(*most),
+            key: key.to_vec(),
+        })
+    }
+
+    /// What a row keeps of it.
+    fn into_value(self) -> Value {
+        Value::Bytes([&self.most.to_le_bytes(), self.key.as_slice()].concat())
+    }
+
+    /// Whether a row that comes after it by its value may be before one of
+    /// which `held` are the values that `by` orders rows by.
+    fn may_be_before(&self, by: &[(Expr, Order)], held: &[Value]) -> bool {
+        let (Some((_, order)), Some(last)) = (by.first(), held.first()) else {
+            return true;
+        };
+        let (way, nulls) = direction(*order);
+        if *last == Value::Null {
+            return nulls == Nulls::Last;
+        }
+        let Some(last) = as_told(last) else {
+            return true;
+        };
+        let ordering = match way {
+            Way::Ascending => value_near(&self.key).cmp(&last),
+            Way::Descending => last.as_slice().cmp(value_near(&self.key)),
+        };
+        match ordering {
+            Ordering::Less => true,
+            // The rest of the order, or of the value, may tell them apart.
+            Ordering::Equal => by.len() > 1 || is_cut(&last),
+            Ordering::Greater => false,
+        }
+    }
+}
+
+/// What a row is to have next of the edges of its vertex.
+struct Turn {
+    /// The row, no more than itself.
+    row: Row,
+    vertex: GlobalVertexId,
+    /// Where the entries with a value lie that are left.
+    stretch: Stretch,
+    /// How many of them are to be read.
+    most: u32,
+    nulls: Nulls,
+}
+
+/// When the edges come that have no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Nulls {
+    /// Not at all, or no more.
+    Never,
+    /// Now, however many of the others do.
+    Now,
+    /// After all others.
+    Last,
+}
+
+/// Which way round an index has values in `order`, and when those come that
+/// are none.
+fn direction(order: Order) -> (Way, Nulls) {
+    let is = |ordering, one, other| order.compare(&one, &other) == Ok(ordering);
+    let [less, more] = [Value::Int64(0), Value::Int64(1)];
+    let is_first = is(Ordering::Less, Value::Null, less.clone());
+    let is_down = is(Ordering::Greater, less, more);
+    (
+        if is_down {
+            Way::Descending
+        } else {
+            Way::Ascending
+        },
+        if is_first { Nulls::Now } else { Nulls::Last },
+    )
+}
+
+/// What `row` is to have next as `lookup` and `paging` say, where the row's
+/// `values` are those to look for; `None` when there is nothing.
+fn turn(
+    row: &Row,
+    from: Slot,
+    (lookup, paging): (&Lookup, &Paging),
+    values: Vec<Value>,
+) -> Option<Turn> {
+    let vertex = Element::node(row.get(from))?;
+    let shelf = lookup.index.at(vertex);
+    let (way, nulls) = direction(paging.order);
+    let (mut stretch, mut nulls) = if lookup.by.is_empty() {
+        (shelf.valued()?, nulls)
+    } else {
+        // Nothing compares with a NULL.
+        match Where::of(&shelf, lookup, values) {
+            Where::Nowhere => return None,
+            Where::There(stretch) => (stretch, Nulls::Never),
+            Where::Everywhere => (shelf.valued()?, Nulls::Never),
+        }
+    };
+    let mut most = paging.first;
+    if let Some(cursor) = Cursor::of(row.get(paging.rest)) {
+        most = cursor.most;
+        match way {
+            Way::Ascending => stretch.start = [&cursor.key[..], &[0]].concat(),
+            Way::Descending => stretch.end = cursor.key,
+        }
+        if nulls == Nulls::Now {
+            nulls = Nulls::Never;
+        }
+    }
+    Some(Turn {
+        row: row.with(paging.rest, Value::Null),
+        vertex,
+        stretch,
+        most: most.clamp(1, MOST),
+        nulls,
+    })
+}
+
+impl Turn {
+    /// The cursor at the last of `entries`, if they are as many as were to be
+    /// read, so that others may come.
+    fn rest(&self, entries: &Entries) -> Option<Cursor> {
+        let is_full = u32::try_from(entries.len()).is_ok_and(|read| read >= self.most);
+        let (key, _) = entries.last().filter(|_| is_full)?;
+        Some(Cursor {
+            most: self.most.saturating_mul(2).min(MOST),
+            key: key.clone(),
+        })
+    }
+
+    /// Whether the edges without a value come now, where `entries` were read
+    /// of the others.
+    fn has_nulls(&self, entries: &Entries) -> bool {
+        match self.nulls {
+            Nulls::Never => false,
+            Nulls::Now => true,
+            Nulls::Last => self.rest(entries).is_none(),
+        }
+    }
+}
+
+/// A row for each of the first few edges that `hop` takes from the vertex of
+/// one of `rows`, by the values that an index beside it has, or for those that
+/// come after the ones before. The last with a value says where that is, in
+/// the place that `paging` has for it, if there may be more; those without one
+/// come all at once. So does everything where the index is not to go by.
+///
+/// It is for queries that change nothing.
+pub(in crate::run) async fn paged<G: Graph>(
+    known: &mut Known<'_, G>,
+    hop: &Hop,
+    (lookup, paging): (&Lookup, &Paging),
+    rows: &[Row],
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let index = &lookup.index;
+    let wanted = compared(known, lookup, rows).await?;
+    let turns = rows.iter().zip(wanted);
+    let turns = turns.filter_map(|(row, values)| turn(row, hop.from, (lookup, paging), values));
+    let turns: Vec<_> = turns.collect();
+    let (way, _) = direction(paging.order);
+    let pages = turns
+        .iter()
+        .map(|turn| page(turn.vertex, turn.stretch.clone(), way, turn.most));
+    let Some(held) = held(known, index, pages.collect()).await? else {
+        let is_begun = |row: &Row| Cursor::of(row.get(paging.rest)).is_some();
+        if rows.iter().any(is_begun) {
+            // It was to go by before, and all is of one moment.
+            return Err(Broken::Lost);
+        }
+        let all: Vec<_> = turns.into_iter().map(|turn| turn.row).collect();
+        return walk::hop(known.parts(), hop, &all).await;
+    };
+    let read_of = |turn: &Turn| held.get(&turn.stretch, turn.most);
+    let bare = turns.iter().filter(|turn| turn.has_nulls(read_of(turn)));
+    let bare = bare.map(|turn| turn.vertex).collect();
+    let nulls = nulls(known, hop, index, &bare).await?;
+    let mut found = Vec::new();
+    for turn in &turns {
+        let entries = read_of(turn);
+        let edges = index
+            .edges(entries)
+            .map(|edge| Edge::new(edge.ends, edge.number));
+        found.extend(edges.flat_map(|edge| by_edge(hop, &turn.row, edge)));
+        if let Some(rest) = turn.rest(entries)
+            && let Some(last) = found.last_mut()
+        {
+            last.put(paging.rest, rest.into_value());
+        }
+        if turn.has_nulls(entries) {
+            let others = nulls.get(&turn.vertex).into_iter().flatten();
+            found.extend(others.flat_map(|edge| by_edge(hop, &turn.row, *edge)));
+        }
+        found = within_bounds(found)?;
+    }
+    Ok(found)
+}
+
+/// The edges that `hop` takes from each of `vertices` and that have no value
+/// in `index`: those that it says so of, and those without any property.
+async fn nulls<G: Graph>(
+    known: &Known<'_, G>,
+    hop: &Hop,
+    index: &Readable,
+    vertices: &BTreeSet<GlobalVertexId>,
+) -> Result<Edges, Broken<G::Error>> {
+    if vertices.is_empty() {
+        return Ok(Edges::new());
+    }
+    let (graph, _) = known.parts();
+    let pages = vertices.iter().filter_map(|vertex| {
+        let stretch = index.at(*vertex).nulls()?;
+        Some(page(*vertex, stretch, Way::Ascending, u32::MAX))
+    });
+    let pages: Vec<_> = pages.collect();
+    let read = async { graph.paged(&pages).await.map_err(Broken::Unread) };
+    let (read, mut edges) = try_join(read, Facts::bare_edges(graph, vertices, hop)).await?;
+    for (vertex, page) in vertices.iter().zip(read) {
+        let told = index.edges(&page.entries);
+        let told = told.map(|edge| Edge::new(edge.ends, edge.number));
+        edges.entry(*vertex).or_default().extend(told);
+    }
+    Ok(edges)
+}
+
+/// Rows of a [`Step::Page`](crate::plan::Step::Page) that others may come
+/// after.
+#[derive(Debug)]
+pub(in crate::run) struct Ahead(Vec<(Cursor, Row)>);
+
+impl Ahead {
+    /// Those of `rows`, which keep where that is in `rest` and are to go on
+    /// without it.
+    pub(in crate::run) fn of(rest: Slot, rows: &mut [Row]) -> Self {
+        let mut ahead = Vec::new();
+        for row in rows {
+            if let Some(cursor) = Cursor::of(row.get(rest)) {
+                ahead.push((cursor, row.clone()));
+                row.put(rest, Value::Null);
+            }
+        }
+        Self(ahead)
+    }
+
+    /// Those of which one that comes after may be before a row that has `last`
+    /// for what `by` orders rows by; all when it has not come yet.
+    pub(in crate::run) fn before(self, by: &[(Expr, Order)], last: Option<&[Value]>) -> Vec<Row> {
+        let is_open = |cursor: &Cursor| last.is_none_or(|last| cursor.may_be_before(by, last));
+        let rows = self.0.into_iter();
+        rows.filter(|(cursor, _)| is_open(cursor))
+            .map(|(_, row)| row)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ahead;
+    use crate::plan::Slot;
+    use crate::row::Row;
+
+    #[test]
+    fn nothing_is_ahead_of_rows_that_were_told_of_whole() {
+        let ahead = Ahead::of(Slot::FIRST, &mut [Row::default()]);
+        assert_eq!(ahead.before(&[], None), []);
+    }
+}

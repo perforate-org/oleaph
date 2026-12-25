@@ -11,7 +11,7 @@ use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
     BadName, Broken, Catalog, Changes, Fault, Graph, Listing, Name, Named, Newcomers, Numbers,
-    Outline, RecordOf, Settled, Stretch, Unkept,
+    Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, GlobalVertexId, GraphRead};
 use oleaph_storage::{Abort, Access, Call, Calling, Unread, group};
@@ -274,6 +274,11 @@ impl Graph for Beside<'_, '_, '_> {
 
     /// None, likewise.
     async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Unserved> {
+        Err(Refusal::Declined.into())
+    }
+
+    /// None, likewise.
+    async fn paged(&self, _pages: &[Page]) -> Result<Vec<Paged>, Unserved> {
         Err(Refusal::Declined.into())
     }
 }

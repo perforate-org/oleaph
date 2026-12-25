@@ -2,9 +2,10 @@
 
 use leaph_gql::ast::{CreateIndex, DropIndex, IndexKind, IndexStatement, IndexedElements};
 use leaph_gql::parser;
+use leaph_gql::types::EdgeDirection;
 
 use super::Unfit;
-use crate::catalog::index::{Carriers, Sharing};
+use crate::catalog::index::{Carriers, End, Sharing};
 use crate::catalog::name::{BadName, Name};
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::Refused;
@@ -46,6 +47,8 @@ pub enum Labeled {
     Nodes(Name),
     /// Edges.
     Edges(Name),
+    /// The edges of each vertex that is this end of them, by themselves.
+    EdgesAt(End, Name),
 }
 
 impl Labeled {
@@ -54,7 +57,7 @@ impl Labeled {
     pub fn named(&self) -> Named {
         match self {
             Self::Nodes(label) => Named::NodeLabel(label.clone()),
-            Self::Edges(label) => Named::EdgeLabel(label.clone()),
+            Self::Edges(label) | Self::EdgesAt(_, label) => Named::EdgeLabel(label.clone()),
         }
     }
 
@@ -64,6 +67,10 @@ impl Labeled {
         match self {
             Self::Nodes(label) => catalog.node_label(label).map(Carriers::Nodes),
             Self::Edges(label) => catalog.edge_label(label).map(Carriers::Edges),
+            Self::EdgesAt(end, label) => {
+                let label = catalog.edge_label(label)?;
+                Some(Carriers::EdgesAt(*end, label))
+            }
         }
     }
 }
@@ -103,8 +110,19 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
                 IndexedElements::Nodes { label } => Labeled::Nodes(named(&label)?),
                 // It finds an edge whichever way a query goes along it.
                 IndexedElements::Edges { label, .. } => Labeled::Edges(named(&label)?),
-                IndexedElements::EdgesOfNode { .. } => {
-                    return Err(refuse("an index of the edges of each node"));
+                IndexedElements::EdgesOfNode { label, direction } => {
+                    let end = match direction {
+                        EdgeDirection::PointingRight => End::From,
+                        EdgeDirection::PointingLeft => End::To,
+                        EdgeDirection::Undirected
+                        | EdgeDirection::LeftOrUndirected
+                        | EdgeDirection::UndirectedOrRight
+                        | EdgeDirection::LeftOrRight
+                        | EdgeDirection::AnyDirection => {
+                            return Err(refuse("an index of the edges of each node either way"));
+                        }
+                    };
+                    Labeled::EdgesAt(end, named(&label)?)
                 }
             };
             let [property] = property.as_slice() else {
@@ -152,7 +170,7 @@ const fn sharing(kind: IndexKind) -> Sharing {
 
 #[cfg(test)]
 mod tests {
-    use super::{IndexChange, Labeled, Name, Otherwise, Sharing};
+    use super::{End, IndexChange, Labeled, Name, Otherwise, Sharing};
     use crate::catalog::Catalog;
     use crate::catalog::index::Carriers;
     use crate::parsed::{Parsed, Unfit};
@@ -170,6 +188,8 @@ mod tests {
         let text = "CREATE INDEX i FOR (n:L) ON (n.p) \
                     NEXT CREATE CONSTRAINT c IF NOT EXISTS FOR (n:L) REQUIRE n.q IS UNIQUE \
                     NEXT CREATE INDEX e FOR ()<-[e:L]-() ON (e.p) \
+                    NEXT CREATE INDEX o FOR (u)-[e:L]->() ON (u, e.p) \
+                    NEXT CREATE INDEX t FOR (u)<-[e:L]-() ON (u, e.p) \
                     NEXT DROP INDEX i IF EXISTS NEXT DROP CONSTRAINT c";
         let nodes = Labeled::Nodes(name("L"));
         let make = |called, of: &Labeled, property, sharing, otherwise| IndexChange::Make {
@@ -179,6 +199,7 @@ mod tests {
             sharing,
             otherwise,
         };
+        let edges = |called, of: &Labeled| make(called, of, "p", Sharing::Many, Otherwise::Fails);
         let drop = |called, sharing, otherwise| IndexChange::Drop {
             name: name(called),
             sharing,
@@ -187,13 +208,9 @@ mod tests {
         let wanted = [
             make("i", &nodes, "p", Sharing::Many, Otherwise::Fails),
             make("c", &nodes, "q", Sharing::One, Otherwise::Holds),
-            make(
-                "e",
-                &Labeled::Edges(name("L")),
-                "p",
-                Sharing::Many,
-                Otherwise::Fails,
-            ),
+            edges("e", &Labeled::Edges(name("L"))),
+            edges("o", &Labeled::EdgesAt(End::From, name("L"))),
+            edges("t", &Labeled::EdgesAt(End::To, name("L"))),
             drop("i", Sharing::Many, Otherwise::Holds),
             drop("c", Sharing::One, Otherwise::Fails),
         ];
@@ -220,7 +237,7 @@ mod tests {
     #[test]
     fn some_indexes_are_not_there_yet() {
         for text in [
-            "CREATE INDEX i FOR (n)-[e:L]->() ON (n, e.p)",
+            "CREATE INDEX i FOR (n)-[e:L]->() ON (n, e.p.q)",
             "CREATE INDEX i FOR (n:L) ON (n.p.q)",
         ] {
             let parsed = Parsed::of(text);

@@ -16,7 +16,7 @@ use proptest::prelude::*;
 
 #[cfg(feature = "bft")]
 use super::super::STATUSED;
-use super::super::{AsOf, Look, Sight, Sweep, Swept};
+use super::super::{AsOf, Look, Sight, Swept};
 use super::super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
     Rehearsed, Reply, Request, Status,
@@ -59,10 +59,18 @@ fn look() -> impl Strategy<Value = Look> {
             [vertex(vgp, node), vertex(vgp, 0)],
             step
         ))),
-        (bytes(), 0..9_usize).prop_map(|(start, beside)| Look::Sweep(Sweep::new(
-            Span::new(start, End::Unbounded).unwrap(),
-            beside
-        ))),
+        (bytes(), any::<u64>(), any::<bool>(), any::<u32>()).prop_map(
+            |(start, most, is_back, count)| {
+                let span = Span::new(start, End::Unbounded).unwrap();
+                let order = if is_back {
+                    Order::Descending
+                } else {
+                    Order::Ascending
+                };
+                let limit = Limit::entries(count.into()).within(most);
+                Look::Sweep(Window::new(span, order, limit))
+            }
+        ),
     ]
 }
 

@@ -12,8 +12,8 @@ use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_codec::Reader;
 use oleaph_gql::{
-    Answered, Broken, Catalog, Changes, Draft, Edit, Graph, Listing, Mark, Named, Outline, Parsed,
-    RecordOf, Stretch, Unnamed,
+    Answered, Broken, Catalog, Changes, Draft, Edit, Graph, Listing, Mark, Named, Outline, Page,
+    Paged, Parsed, RecordOf, Stretch, Unnamed,
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
@@ -308,5 +308,15 @@ impl Graph for Beside {
             mark: mark.get(),
             entries,
         })
+    }
+
+    /// Nothing: the host reads no page of an index beside a vertex yet, and a
+    /// mark older than every index has a query walk the edges instead.
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Refusal> {
+        let nothing = Paged {
+            mark: Mark::default(),
+            entries: Vec::new(),
+        };
+        Ok(vec![nothing; pages.len()])
     }
 }
