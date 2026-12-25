@@ -283,6 +283,19 @@ impl Catalog {
         &self.tables
     }
 
+    /// Whether a column gives the numbers of the
+    /// [`Sequence`](crate::Sequence) that is told by `name`.
+    #[must_use]
+    pub fn has_sequence(&self, name: &[u8]) -> bool {
+        self.tables.iter().any(|(rows, table)| {
+            let sequences = table.columns().iter();
+            let sequences = sequences.filter_map(|column| column.sequence(rows));
+            sequences
+                .map(|sequence| sequence.name())
+                .any(|of| of == name)
+        })
+    }
+
     /// What is declared of `rows`.
     #[must_use]
     pub fn table(&self, rows: Rows) -> Option<&Table> {

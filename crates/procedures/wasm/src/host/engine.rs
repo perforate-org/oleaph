@@ -216,14 +216,29 @@ impl engine::Host for Host {
         .await
     }
 
+    async fn numbers(&mut self, sequence: Vec<u8>, count: u32) -> Result<i64, Refusal> {
+        on(self.mailbox(), move |session, call| {
+            edit::numbers(session, call, (&sequence, count))
+        })
+        .await
+    }
+
+    async fn draw(&mut self) -> Result<Vec<u8>, Refusal> {
+        let draw = self.drawn();
+        on(self.mailbox(), move |session, call| {
+            Ok(edit::draw(session, call, draw).map(Vec::from))
+        })
+        .await
+    }
+
     async fn change(&mut self, outline: Vec<u8>) -> Result<Vec<u64>, Refusal> {
         let outline = Outline::decode(&outline).map_err(|_no_outline| Refusal::Declined)?;
         if outline.len() > MOST_READ {
             return Err(Refusal::Crowded);
         }
-        let edits = self.edited();
+        let draw = self.drawn();
         on(self.mailbox(), move |session, call| {
-            edit::change(session, call, (&outline, edits))
+            edit::change(session, call, (&outline, draw))
         })
         .await
     }

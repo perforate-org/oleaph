@@ -14,7 +14,7 @@ use oleaph_gql::{
     Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, GlobalVertexId, GraphRead};
-use oleaph_storage::{Abort, Access, Call, Calling, Unread, group};
+use oleaph_storage::{Abort, Access, Call, Calling, Unread, group, integer};
 
 use super::Served;
 use crate::host::graph::MOST_READ;
@@ -24,6 +24,9 @@ use crate::host::oleaph::db::graph::Refusal;
 /// How often numbers are drawn for new edges until none of them is another's:
 /// there are so many that the second time is one for a caller who tries.
 const DRAWS: u8 = 8;
+
+/// What an engine's draws are derived for.
+const DRAWN: &str = "oleaph 2026-12 draws of an engine";
 
 /// Why a read or a change was not served: the call cannot go on, or it is told
 /// of a refusal.
@@ -69,17 +72,48 @@ pub(super) fn learn(
     }))
 }
 
-/// Makes the changes of `outline`, before which there were `edits` others in
-/// the call: the nodes they add.
+/// Takes the next `count` numbers of `sequence`: the first of them.
+pub(super) fn numbers(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    (sequence, count): (&[u8], u32),
+) -> Served<i64> {
+    told(writes(call).and_then(|()| {
+        if !catalog(session)?.has_sequence(sequence) {
+            return Err(Refusal::Missing.into());
+        }
+        let key = group::numbers(sequence);
+        let held = session.read_beside(std::slice::from_ref(&key))?;
+        let taken = match held.into_iter().flatten().next() {
+            Some(taken) => integer(&taken).ok_or(Refusal::Declined)?,
+            None => 0,
+        };
+        let last = taken.checked_add(count.into()).ok_or(Refusal::Full)?;
+        session.write_beside([(key, Some(last.to_string().into_bytes()))])?;
+        Ok(taken.saturating_add(1))
+    }))
+}
+
+/// What the call draws after `draw` others.
+pub(super) fn draw(session: &Calling<'_, '_>, call: &Call, draw: u64) -> Result<[u8; 32], Refusal> {
+    let drawn = call.draws(session.now());
+    let drawn = drawn.map_err(|_too_large| Refusal::Declined)?;
+    let mut hasher = blake3::Hasher::new_derive_key(DRAWN);
+    let _so_far = hasher.update(drawn.bytes()).update(&draw.to_le_bytes());
+    Ok(hasher.finalize().into())
+}
+
+/// Makes the changes of `outline`, before which the call drew `draws` times:
+/// the nodes they add.
 pub(super) fn change(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    (outline, edits): (&Outline, u64),
+    (outline, draws): (&Outline, u64),
 ) -> Served<Vec<u64>> {
     told(writes(call).and_then(|()| {
         let changes = changes(session, outline)?;
         let unplaced = Numbers::new();
-        let seed = seed(session, call, (&changes, edits))?;
+        let seed = seed(session, call, (&changes, draws))?;
         // What is of another value now is so still when the nodes are there.
         let foreseen = Settled::new(&changes, &unplaced, &seed).indexed();
         let held = held(session, foreseen.doubted())?;
@@ -153,17 +187,12 @@ fn changes(session: &mut Calling<'_, '_>, outline: &Outline) -> Result<Changes, 
 fn seed(
     session: &mut Calling<'_, '_>,
     call: &Call,
-    (changes, edits): (&Changes, u64),
+    (changes, draws): (&Changes, u64),
 ) -> Result<Vec<u8>, Unserved> {
-    let drawn = call.draws(session.now());
-    let mut seed = drawn
-        .map_err(|_too_large| Refusal::Declined)?
-        .bytes()
-        .to_vec();
-    seed.extend_from_slice(&edits.to_le_bytes());
+    let seed = draw(session, call, draws)?.to_vec();
     let nothing = Numbers::new();
-    for draw in 0..DRAWS {
-        let seed = [seed.as_slice(), &[draw]].concat();
+    for again in 0..DRAWS {
+        let seed = [seed.as_slice(), &[again]].concat();
         let edges = Settled::new(changes, &nothing, &seed).numbered();
         let records: Vec<_> = edges.iter().map(RecordOf::key).collect();
         if session.read_beside(&records)?.iter().all(Option::is_none) {

@@ -286,3 +286,24 @@ fn an_app_is_told_what_time_it_is() {
         assert_eq!(rows.rows(), [[Value::Int64(2)]]);
     });
 }
+
+#[test]
+fn the_rows_an_app_adds_get_numbers_and_uuids_of_their_own() {
+    SimRuntime::with_seed(89).block_on(async {
+        let cluster = cluster(89, "write-graph").await;
+        let queries = Queries::new(&cluster);
+        let made = "CREATE TABLE item (n BIGSERIAL PRIMARY KEY, u UUID DEFAULT gen_random_uuid(), v UUID DEFAULT uuidv7())";
+        let _made = queries.sql(HERE, made, &[]).await.unwrap();
+        let _before = queries.sql(HERE, "INSERT INTO item DEFAULT VALUES", &[]).await.unwrap();
+        for engine in ENGINES {
+            let two = ["INSERT (:item), (:item)", "INSERT (:item)"];
+            let added = edit(&cluster, engine, &two).await;
+            assert!(matches!(added, Ok(Interpreted::Replied(_))), "{added:?}");
+        }
+        let _after = queries.sql(HERE, "INSERT INTO item DEFAULT VALUES", &[]).await.unwrap();
+        let query = "SELECT count(*), count(DISTINCT n), count(DISTINCT u), count(DISTINCT v), min(n) FROM item";
+        let rows = queries.sql(HERE, query, &[]).await.unwrap();
+        let [each @ .., least] = [8, 8, 8, 8, 1].map(Value::Int64);
+        assert_eq!(rows.rows(), [[&each[..], &[least]].concat()]);
+    });
+}
