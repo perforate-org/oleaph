@@ -18,9 +18,10 @@ use crate::row::element::Owner;
 use crate::run::Broken;
 use crate::run::changed::Changes;
 use crate::run::eval::{Sight, constant};
-use crate::run::facts::{Facts, Read, Want};
+use crate::run::facts::Facts;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
+use crate::run::held::Want;
 use crate::run::known::Known;
 
 /// Some of what a table may be of.
@@ -89,7 +90,7 @@ pub async fn adapt<G: Graph>(
     let owners = match part {
         Part::Nodes(vertices) => {
             let wants = vertices.iter().map(|vertex| Want::Vertex(*vertex));
-            let read = Read::of(graph, wants.collect(), known.facts()).await?;
+            let read = known.facts().look(graph, wants.collect()).await?;
             known.facts_mut().learn(read)?;
             let owners = vertices.iter().copied().map(Owner::Node);
             owners.collect::<BTreeSet<_>>()

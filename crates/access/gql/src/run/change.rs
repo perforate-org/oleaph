@@ -24,7 +24,7 @@ use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::branch::filled;
 use super::eval::Sight;
-use super::facts::{Facts, Read};
+use super::facts::Facts;
 use super::fault::Fault;
 use super::graph::Graph;
 use super::known::Known;
@@ -405,7 +405,7 @@ impl Doomed {
         let (graph, facts) = known.parts();
         let (beside, read) = try_join(
             facts.edges(graph, &vertices, Along::Either, &every),
-            Read::of(graph, facts.unindexed(&vertices), facts),
+            facts.look(graph, facts.unindexed(&vertices)),
         )
         .await?;
         known.facts_mut().learn(read)?;
@@ -433,7 +433,7 @@ async fn know<G: Graph>(
     edges: &BTreeSet<Edge>,
 ) -> Result<(), Broken<G::Error>> {
     let (graph, facts) = known.parts();
-    let read = Read::of(graph, facts.unindexed_edges(edges), facts).await?;
+    let read = facts.look(graph, facts.unindexed_edges(edges)).await?;
     known.facts_mut().learn(read)
 }
 

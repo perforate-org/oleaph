@@ -209,7 +209,7 @@ fn who_knew_no_column_reads_what_is_in_it() {
         let much = "MATCH (i:item) RETURN i.much ORDER BY i.much";
         for old in [&all, &one, &writes, &sums] {
             let rows = asked(old, Text::gql(much)).await;
-            assert_eq!(rows, [1, 2].map(|much| [Value::Int64(much)]));
+            assert_eq!(rows, [1, 2].map(|int| [Value::Int64(int)]));
         }
         for text in [
             "CREATE TABLE item (no BIGINT, much BIGINT STORAGE INLINE)",
@@ -218,13 +218,38 @@ fn who_knew_no_column_reads_what_is_in_it() {
             does(&queries, Text::sql(text)).await;
         }
         let rows = asked(&all, Text::gql(much)).await;
-        assert_eq!(rows, [11, 12].map(|much| [Value::Int64(much)]));
+        assert_eq!(rows, [11, 12].map(|int| [Value::Int64(int)]));
         let found = "MATCH (i:item {no: 1}) RETURN i.much";
         assert_eq!(asked(&one, Text::gql(found)).await, [[Value::Int64(11)]]);
         let sum = "SELECT max(much) FROM item";
         assert_eq!(asked(&sums, Text::sql(sum)).await, [[Value::Int64(12)]]);
         does(&writes, Text::gql("MATCH (i:item) SET i.much = i.much * 2")).await;
-        let rows = asked(&queries, Text::gql(much)).await;
-        assert_eq!(rows, [22, 24].map(|much| [Value::Int64(much)]));
+        let twice = asked(&queries, Text::gql(much)).await;
+        assert_eq!(twice, [22, 24].map(|int| [Value::Int64(int)]));
+    });
+}
+
+#[test]
+fn what_a_transaction_read_before_there_was_a_column_is_not_lost() {
+    over(406, async |cluster| {
+        let queries = Queries::new(cluster);
+        let towns = "INSERT (:town {no: 1, high: 5, name: 'x'}), (:town {no: 2, high: 6})";
+        does(&queries, Text::gql(towns)).await;
+        let mut transaction = Transaction::new(&queries, HERE);
+        for text in [
+            Text::gql("MATCH (t:town {no: 1}) SET t.high = 7"),
+            Text::gql("MATCH (t:town {no: 2}) SET t.name = 'A'"),
+            Text::sql(
+                "CREATE TABLE town (no BIGINT PRIMARY KEY, high BIGINT STORAGE INLINE, name TEXT)",
+            ),
+            Text::gql("MATCH (t:town) SET t.name = 'B'"),
+        ] {
+            let answer = transaction.ask(text, &BTreeMap::new()).await;
+            assert!(answer.unwrap().rows().is_empty());
+        }
+        transaction.commit().await.unwrap();
+        let all = "MATCH (t:town) RETURN t.high, t.name ORDER BY t.no";
+        let wanted = [7, 6].map(|high| [Value::Int64(high), Value::Text("B".into())]);
+        assert_eq!(asked(&queries, Text::gql(all)).await, wanted);
     });
 }

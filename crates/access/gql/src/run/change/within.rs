@@ -14,7 +14,6 @@ use crate::catalog::table::Rows;
 use crate::catalog::table::preset::Sequence;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
-use crate::run::facts::Read;
 use crate::run::graph::Graph;
 use crate::run::known::Known;
 use crate::run::{Broken, is_within_bounds, lookup};
@@ -75,7 +74,7 @@ async fn owners<G: Graph>(
         Carriers::Nodes(label) => {
             let vertices = vertices(known, label, extent).await?;
             let (graph, facts) = known.parts();
-            let read = Read::of(graph, facts.unindexed(&vertices), facts).await?;
+            let read = facts.look(graph, facts.unindexed(&vertices)).await?;
             known.facts_mut().learn(read)?;
             Ok(vertices.into_iter().map(Owner::Node).collect())
         }

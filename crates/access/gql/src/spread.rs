@@ -7,6 +7,7 @@ pub(crate) mod asked;
 mod details;
 pub(crate) mod fragment;
 pub(crate) mod list;
+pub(crate) mod shown;
 
 use std::collections::BTreeMap;
 use std::error::Error;

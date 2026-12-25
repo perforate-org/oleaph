@@ -27,7 +27,7 @@ fn items() -> Asked {
 fn all(asked: &Asked) -> Vec<Vec<Value>> {
     let rows = asked.sql("SELECT no, name, much FROM item ORDER BY no");
     let query = "MATCH (i:item) RETURN i.no, i.name, i.much ORDER BY i.no";
-    assert_eq!(asked.gql(query), rows);
+    assert_eq!(asked.gql(query), rows, "in the other language");
     rows
 }
 
@@ -41,7 +41,7 @@ fn row(no: i32, name: Option<&str>, much: Option<i64>) -> Vec<Value> {
 }
 
 /// `asked` is told that what it goes by is too old.
-fn is_unlaid<T>(asked: &Result<T, Failed>) -> bool {
+const fn is_unlaid<T>(asked: &Result<T, Failed>) -> bool {
     matches!(
         asked,
         Err(Failed::Fault(Fault::Unlaid) | Failed::Broken(Broken::Fault(Fault::Unlaid)))
@@ -67,12 +67,12 @@ fn a_node_has_in_columns_what_is_stored_inline() {
     asked.changes("UPDATE item SET name = 'milk', much = NULL WHERE no = 2");
     assert_eq!(asked.held().lying(), [2, 4]);
     asked.writes("MATCH (i:item {no: 3}) SET i.much = 5, i.size = 'big'");
-    let there = [
+    let written = [
         row(1, Some("tea"), Some(31)),
         row(2, Some("milk"), None),
         row(3, None, Some(5)),
     ];
-    assert_eq!(all(&asked), there);
+    assert_eq!(all(&asked), written);
     assert_eq!(asked.held().lying(), [3, 5]);
     let whole = asked.gql("MATCH (i:item {no: 3}) RETURN i");
     assert!(
@@ -107,7 +107,7 @@ fn a_value_lies_where_its_type_says_whatever_the_node_is() {
     asked.writes("INSERT (:loner {much: CAST(9 AS INT64)}), (:loner {name: 'x', much: 'nine'})");
     assert_eq!(asked.held().lying(), [4, 7]);
     let much = "MATCH (n) WHERE n.much IS NOT NULL RETURN CAST(n.much AS STRING) AS s ORDER BY s";
-    let wanted = ["20", "30", "7", "9", "nine"].map(|much| [text(much)]);
+    let wanted = ["20", "30", "7", "9", "nine"].map(|said| [text(said)]);
     assert_eq!(asked.gql(much), wanted);
     // It keeps its own as it becomes another, and has another's.
     asked.writes("MATCH (n:loner {name: 'x'}) SET n.much = CAST(10 AS INT64)");
@@ -208,7 +208,7 @@ impl Doing {
     /// It, done to the nodes whose number is `no`.
     fn told(self, no: u8) -> String {
         let int = |int: Option<i8>, kind: &str| {
-            int.map_or("NULL".to_owned(), |int| format!("CAST({int} AS {kind})"))
+            int.map_or_else(|| "NULL".to_owned(), |int| format!("CAST({int} AS {kind})"))
         };
         let set = match self {
             Self::Adding => {
@@ -227,9 +227,10 @@ impl Doing {
             Self::Leaving => "REMOVE n:item SET n:loner".to_owned(),
             Self::Going => "DELETE n".to_owned(),
         };
-        let of = match self {
-            Self::Leaving => "n:item",
-            _ => "n:item|loner",
+        let of = if matches!(self, Self::Leaving) {
+            "n:item"
+        } else {
+            "n:item|loner"
         };
         format!("MATCH ({of} {{no: {no}}}) {set}")
     }

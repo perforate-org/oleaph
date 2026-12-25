@@ -27,8 +27,9 @@ use self::preset::{Filling, Giving, Mint, Preset, Sequence};
 use self::reference::Reference;
 use self::source::Source;
 use super::by::By;
+use super::fixed::Fixed;
 use super::index::Carriers;
-use super::layout::{Fixed, Layout, Unlaid};
+use super::layout::{Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
 

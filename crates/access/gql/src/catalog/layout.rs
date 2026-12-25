@@ -12,224 +12,20 @@
 //!
 //! What vertices have with them is in [`Columns`].
 
-mod columns;
-
 use std::collections::BTreeMap;
 
 use lara_graph::{EdgeLabel, ValueKind};
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
-use leaph_gql::value::moment::Moment;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
-use oleaph_graph::EdgeValue;
+use oleaph_graph::{AnyProperty, EdgeValue};
 
-pub use self::columns::Laying;
-pub(crate) use self::columns::{Cell, Columns};
+use super::columns::{Cell, Columns, Laying};
+use super::fixed::{Fixed, decode_column, encode_column};
 use super::mark::Mark;
 
 /// How many bytes the number of an edge has at most.
 const WIDEST: u8 = 8;
-
-/// The values that take as many bytes whatever they are, by their type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fixed {
-    Bool,
-    Int8,
-    Int16,
-    Int32,
-    Int64,
-    Uint8,
-    Uint16,
-    Uint32,
-    Uint64,
-    Float32,
-    Float64,
-    Date,
-    Time,
-    LocalTime,
-    /// Those that nanoseconds since 1970 reach in 8 bytes, as of the next
-    /// two.
-    DateTime,
-    LocalDateTime,
-    /// Those of no offset, which is what a table keeps.
-    ZonedDateTime,
-}
-
-impl Fixed {
-    /// Each, at the place that is its tag.
-    const ALL: [Self; 17] = [
-        Self::Bool,
-        Self::Int8,
-        Self::Int16,
-        Self::Int32,
-        Self::Int64,
-        Self::Uint8,
-        Self::Uint16,
-        Self::Uint32,
-        Self::Uint64,
-        Self::Float32,
-        Self::Float64,
-        Self::Date,
-        Self::Time,
-        Self::LocalTime,
-        Self::DateTime,
-        Self::LocalDateTime,
-        Self::ZonedDateTime,
-    ];
-
-    /// The values of `kind`, if they are such.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "no other type has values of a fixed width that are worth it"
-    )]
-    pub(super) fn of(kind: &ValueType) -> Option<Self> {
-        Some(match kind {
-            ValueType::NotNull(inner) => return Self::of(inner),
-            ValueType::Bool { .. } => Self::Bool,
-            ValueType::Int8 { .. } => Self::Int8,
-            ValueType::Int16 { .. } => Self::Int16,
-            ValueType::Int32 { .. } => Self::Int32,
-            ValueType::Int64 { .. } => Self::Int64,
-            ValueType::Uint8 { .. } => Self::Uint8,
-            ValueType::Uint16 { .. } => Self::Uint16,
-            ValueType::Uint32 { .. } => Self::Uint32,
-            ValueType::Uint64 { .. } => Self::Uint64,
-            ValueType::Float32 { .. } => Self::Float32,
-            ValueType::Float64 { .. } => Self::Float64,
-            ValueType::Date => Self::Date,
-            ValueType::Time => Self::Time,
-            ValueType::LocalTime { .. } => Self::LocalTime,
-            ValueType::DateTime => Self::DateTime,
-            ValueType::LocalDateTime { .. } | ValueType::Timestamp => Self::LocalDateTime,
-            ValueType::ZonedDateTime { .. } => Self::ZonedDateTime,
-            _ => return None,
-        })
-    }
-
-    /// How many bytes one takes.
-    const fn width(self) -> u8 {
-        match self {
-            Self::Bool | Self::Int8 | Self::Uint8 => 1,
-            Self::Int16 | Self::Uint16 => 2,
-            Self::Int32 | Self::Uint32 | Self::Float32 | Self::Date => 4,
-            // The nanoseconds of a day are fewer than 2^47.
-            Self::Time | Self::LocalTime => 6,
-            Self::Int64
-            | Self::Uint64
-            | Self::Float64
-            | Self::DateTime
-            | Self::LocalDateTime
-            | Self::ZonedDateTime => 8,
-        }
-    }
-
-    /// `value` as a number of that width, in the order of the values; `None`
-    /// for one that is not of these.
-    fn pack(self, value: &Value) -> Option<u64> {
-        Some(match (self, value) {
-            (Self::Bool, Value::Bool(value)) => u64::from(*value),
-            (Self::Int8, Value::Int8(value)) => (value.cast_unsigned() ^ (1 << 7)).into(),
-            (Self::Int16, Value::Int16(value)) => (value.cast_unsigned() ^ (1 << 15)).into(),
-            (Self::Int32, Value::Int32(value)) | (Self::Date, Value::Date(value)) => {
-                (value.cast_unsigned() ^ (1 << 31)).into()
-            }
-            (Self::Int64, Value::Int64(value)) => signed(*value),
-            (Self::Uint8, Value::Uint8(value)) => (*value).into(),
-            (Self::Uint16, Value::Uint16(value)) => (*value).into(),
-            (Self::Uint32, Value::Uint32(value)) => (*value).into(),
-            (Self::Uint64, Value::Uint64(value)) => *value,
-            (Self::Float32, Value::Float32(value)) => {
-                let bits = value.to_bits();
-                (if bits >> 31 == 0 {
-                    bits | 1 << 31
-                } else {
-                    !bits
-                })
-                .into()
-            }
-            (Self::Float64, Value::Float64(value)) => {
-                let bits = value.to_bits();
-                if bits >> 63 == 0 {
-                    bits | 1 << 63
-                } else {
-                    !bits
-                }
-            }
-            (Self::Time, Value::Time(nanos)) | (Self::LocalTime, Value::LocalTime(nanos)) => {
-                (*nanos >> 48 == 0).then_some(*nanos)?
-            }
-            (Self::DateTime, Value::DateTime(seconds, nanos))
-            | (Self::LocalDateTime, Value::LocalDateTime(seconds, nanos))
-            | (Self::ZonedDateTime, Value::ZonedDateTime(seconds, nanos, 0)) => {
-                let Moment::Within(moment) = Moment::of(*seconds, *nanos)? else {
-                    return None;
-                };
-                signed(moment)
-            }
-            _ => return None,
-        })
-    }
-
-    /// The value that [`Self::pack`] made `packed` of.
-    fn unpack(self, packed: u64) -> Option<Value> {
-        let moment = || Moment::Within(unsigned(packed)).parts();
-        let int = || Some((u32::try_from(packed).ok()? ^ (1 << 31)).cast_signed());
-        Some(match self {
-            Self::Bool => Value::Bool(packed != 0),
-            Self::Int8 => Value::Int8((u8::try_from(packed).ok()? ^ (1 << 7)).cast_signed()),
-            Self::Int16 => Value::Int16((u16::try_from(packed).ok()? ^ (1 << 15)).cast_signed()),
-            Self::Int32 => Value::Int32(int()?),
-            Self::Date => Value::Date(int()?),
-            Self::Int64 => Value::Int64(unsigned(packed)),
-            Self::Uint8 => Value::Uint8(packed.try_into().ok()?),
-            Self::Uint16 => Value::Uint16(packed.try_into().ok()?),
-            Self::Uint32 => Value::Uint32(packed.try_into().ok()?),
-            Self::Uint64 => Value::Uint64(packed),
-            Self::Float32 => {
-                let bits = u32::try_from(packed).ok()?;
-                let bits = if bits >> 31 == 0 {
-                    !bits
-                } else {
-                    bits ^ 1 << 31
-                };
-                Value::Float32(f32::from_bits(bits))
-            }
-            Self::Float64 => {
-                let bits = if packed >> 63 == 0 {
-                    !packed
-                } else {
-                    packed ^ 1 << 63
-                };
-                Value::Float64(f64::from_bits(bits))
-            }
-            Self::Time => Value::Time(packed),
-            Self::LocalTime => Value::LocalTime(packed),
-            Self::DateTime => {
-                let (seconds, nanos) = moment();
-                Value::DateTime(seconds, nanos)
-            }
-            Self::LocalDateTime => {
-                let (seconds, nanos) = moment();
-                Value::LocalDateTime(seconds, nanos)
-            }
-            Self::ZonedDateTime => {
-                let (seconds, nanos) = moment();
-                Value::ZonedDateTime(seconds, nanos, 0)
-            }
-        })
-    }
-}
-
-/// `value` so that the order stays as it is.
-const fn signed(value: i64) -> u64 {
-    value.cast_unsigned() ^ (1 << 63)
-}
-
-/// What [`signed`] made `value` of.
-const fn unsigned(value: u64) -> i64 {
-    (value ^ (1 << 63)).cast_signed()
-}
 
 /// Which properties the edges of a label carry in one number, the first in its
 /// highest bytes.
@@ -343,9 +139,41 @@ impl Layouts {
         self.edges.is_empty()
     }
 
-    /// Where vertices have what they have with them.
-    pub(crate) const fn columns(&self) -> &Columns {
-        &self.columns
+    /// Whether vertices have something in columns.
+    pub(crate) const fn have_columns(&self) -> bool {
+        !self.columns.is_empty()
+    }
+
+    /// The columns that a value of `property` may be in.
+    pub(crate) fn columns_of(&self, property: PropertyId) -> impl Iterator<Item = AnyProperty> {
+        self.columns.of(property)
+    }
+
+    /// Whether something in `record` is of a property that a column is for.
+    pub(crate) fn have_columns_for(&self, record: &Record) -> bool {
+        self.columns.are_for_any(record)
+    }
+
+    /// The property that `cell` is of, and its value, if there is such a
+    /// column.
+    pub(crate) fn read(&self, cell: &Cell) -> Option<(PropertyId, Vec<u8>)> {
+        self.columns.read(cell)
+    }
+
+    /// `record` and what `cells` have besides, if there are such columns.
+    pub(crate) fn whole(&self, record: Record, cells: &[Cell]) -> Option<Record> {
+        self.columns.whole(record, cells)
+    }
+
+    /// What is to be written for a new vertex to have `all`.
+    pub(crate) fn laying(&self, all: &Record) -> Laying {
+        self.columns.laying(all)
+    }
+
+    /// What is to be written for a vertex to have `after`, as
+    /// [`Columns::relaying`] says.
+    pub(crate) fn relaying(&self, before: (&Record, Option<&Record>), after: &Record) -> Laying {
+        self.columns.relaying(before, after)
     }
 
     /// Whether vertices of a partition that is marked `mark` may have
@@ -416,61 +244,12 @@ impl Layouts {
     }
 }
 
-/// Appends `property u16 | kind u8`.
-fn encode_column((property, fixed): (PropertyId, Fixed), out: &mut Vec<u8>) {
-    out.extend_from_slice(&property.get().to_le_bytes());
-    let tag = Fixed::ALL.iter().position(|kind| *kind == fixed);
-    let tag = tag.and_then(|tag| u8::try_from(tag).ok());
-    out.push(tag.unwrap_or(u8::MAX));
-}
-
-/// Takes what [`encode_column`] appended off the front of `reader`.
-fn decode_column(reader: &mut Reader<'_>) -> Result<(PropertyId, Fixed), DecodeError> {
-    let property = PropertyId::new(reader.read()?);
-    let fixed = Fixed::ALL.get(usize::from(reader.read::<u8>()?));
-    Ok((property, *fixed.ok_or(DecodeError::Invalid)?))
-}
-
 #[cfg(test)]
 mod tests {
-    use leaph_gql::value::cmp::compare_values;
     use proptest::prelude::*;
 
     use super::*;
-
-    const SECOND: i128 = 1_000_000_000;
-    const DAY: u64 = 86_400_000_000_000;
-
-    fn moment() -> impl Strategy<Value = (i64, u32)> {
-        any::<i64>().prop_map(|nanos| Moment::Within(nanos).parts())
-    }
-
-    /// The values of a type, for a table to keep.
-    fn values(fixed: Fixed) -> BoxedStrategy<Value> {
-        match fixed {
-            Fixed::Bool => any::<bool>().prop_map(Value::Bool).boxed(),
-            Fixed::Int8 => any::<i8>().prop_map(Value::Int8).boxed(),
-            Fixed::Int16 => any::<i16>().prop_map(Value::Int16).boxed(),
-            Fixed::Int32 => any::<i32>().prop_map(Value::Int32).boxed(),
-            Fixed::Int64 => any::<i64>().prop_map(Value::Int64).boxed(),
-            Fixed::Uint8 => any::<u8>().prop_map(Value::Uint8).boxed(),
-            Fixed::Uint16 => any::<u16>().prop_map(Value::Uint16).boxed(),
-            Fixed::Uint32 => any::<u32>().prop_map(Value::Uint32).boxed(),
-            Fixed::Uint64 => any::<u64>().prop_map(Value::Uint64).boxed(),
-            Fixed::Float32 => any::<f32>().prop_map(Value::Float32).boxed(),
-            Fixed::Float64 => any::<f64>().prop_map(Value::Float64).boxed(),
-            Fixed::Date => any::<i32>().prop_map(Value::Date).boxed(),
-            Fixed::Time => (0..DAY).prop_map(Value::Time).boxed(),
-            Fixed::LocalTime => (0..DAY).prop_map(Value::LocalTime).boxed(),
-            Fixed::DateTime => moment().prop_map(|(s, n)| Value::DateTime(s, n)).boxed(),
-            Fixed::LocalDateTime => moment()
-                .prop_map(|(s, n)| Value::LocalDateTime(s, n))
-                .boxed(),
-            Fixed::ZonedDateTime => moment()
-                .prop_map(|(s, n)| Value::ZonedDateTime(s, n, 0))
-                .boxed(),
-        }
-    }
+    use crate::catalog::fixed::tests::values;
 
     /// A layout, and the values of an edge that it is for.
     fn laid() -> impl Strategy<Value = (Layout, Vec<Value>)> {
@@ -509,20 +288,6 @@ mod tests {
         }
 
         #[test]
-        fn numbers_are_in_the_order_of_the_values(
-            (fixed, one, other) in proptest::sample::select(Fixed::ALL.to_vec())
-                .prop_flat_map(|fixed| (Just(fixed), values(fixed), values(fixed)))
-        ) {
-            let numbers = [&one, &other].map(|value| fixed.pack(value).unwrap());
-            let order = match (&one, &other) {
-                (Value::Float32(one), Value::Float32(other)) => one.total_cmp(other),
-                (Value::Float64(one), Value::Float64(other)) => one.total_cmp(other),
-                _ => compare_values(&one, &other).unwrap(),
-            };
-            prop_assert_eq!(numbers[0].cmp(&numbers[1]), order);
-        }
-
-        #[test]
         fn layouts_are_read_as_they_were_written(all in proptest::collection::btree_map(any::<u16>(), laid(), 0..4)) {
             let laid = all.into_iter().map(|(label, (layout, _))| (EdgeLabel::new(label), layout));
             let layouts = Layouts {
@@ -535,43 +300,6 @@ mod tests {
             prop_assert_eq!(Layouts::decode(&mut reader), Ok(layouts));
             prop_assert!(reader.finish().is_ok());
         }
-    }
-
-    #[test]
-    fn a_moment_out_of_reach_has_no_number() {
-        let (last, first) = (i64::MAX, i64::MIN);
-        for (edge, beyond) in [(last, 1), (first, -1)] {
-            let within = Moment::Within(edge).parts();
-            let total = i128::from(within.0) * SECOND + i128::from(within.1);
-            assert_eq!(total, i128::from(edge));
-            let past = total + beyond;
-            let past = (
-                i64::try_from(past.div_euclid(SECOND)).unwrap(),
-                u32::try_from(past.rem_euclid(SECOND)).unwrap(),
-            );
-            for (fixed, (seconds, nanos), number) in [
-                (Fixed::DateTime, within, Some(signed(edge))),
-                (Fixed::DateTime, past, None),
-                (Fixed::LocalDateTime, within, Some(signed(edge))),
-                (Fixed::LocalDateTime, past, None),
-                (Fixed::ZonedDateTime, within, Some(signed(edge))),
-                (Fixed::ZonedDateTime, past, None),
-            ] {
-                let numbers = [
-                    Value::DateTime(seconds, nanos),
-                    Value::LocalDateTime(seconds, nanos),
-                    Value::ZonedDateTime(seconds, nanos, 0),
-                ];
-                let numbers = numbers.iter().filter_map(|value| fixed.pack(value));
-                assert_eq!(
-                    numbers.collect::<Vec<_>>(),
-                    Vec::from_iter(number),
-                    "{fixed:?}"
-                );
-            }
-        }
-        let elsewhere = Value::ZonedDateTime(0, 0, 60);
-        assert_eq!(Fixed::ZonedDateTime.pack(&elsewhere), None);
     }
 
     #[test]

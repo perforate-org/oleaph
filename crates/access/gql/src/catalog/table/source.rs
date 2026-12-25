@@ -10,7 +10,7 @@ use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::store::{NotStored, store};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::catalog::layout::Fixed;
+use crate::catalog::fixed::Fixed;
 
 /// What GQL can say.
 pub(crate) trait Spoken: Sized {

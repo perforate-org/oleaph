@@ -2,6 +2,8 @@
 
 pub(crate) mod bond;
 pub(crate) mod by;
+pub(crate) mod columns;
+mod fixed;
 pub(crate) mod index;
 pub(crate) mod layout;
 pub(crate) mod mark;
@@ -18,12 +20,13 @@ use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
 
 use self::by::By;
+use self::columns::Cell;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
 use self::index::readable::Readable;
 use self::index::{
     Building, Carriers, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
-use self::layout::{Cell, Layouts, packed};
+use self::layout::{Layouts, packed};
 use self::mark::Mark;
 use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
@@ -346,7 +349,7 @@ impl Catalog {
     ) -> Option<Record> {
         let cells = values.into_iter();
         let cells: Vec<_> = cells.map(|(of, value)| Cell::new(of, value)).collect();
-        self.layouts.columns().whole(record, &cells)
+        self.layouts.whole(record, &cells)
     }
 
     /// How edges and vertices have properties with them.

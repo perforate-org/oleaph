@@ -14,9 +14,9 @@ pub(crate) mod fault;
 pub(crate) mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
+pub(crate) mod held;
 pub(crate) mod known;
 mod lookup;
-pub(crate) mod shown;
 pub(crate) mod wanted;
 
 use std::collections::BTreeSet;

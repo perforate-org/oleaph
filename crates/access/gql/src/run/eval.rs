@@ -10,9 +10,10 @@ use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
 
-use super::facts::{Facts, Want};
+use super::facts::Facts;
 use super::fault::Fault;
 use super::function;
+use super::held::Want;
 use crate::plan::Slot;
 use crate::plan::expr::{Expr, Function, Labels, Property};
 use crate::row::Row;

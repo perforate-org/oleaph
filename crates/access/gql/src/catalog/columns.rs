@@ -11,13 +11,12 @@
 //! of fewer than whoever wrote is told so by the mark of the vertex's
 //! partition ([`Mark`](crate::Mark)).
 
-use lara_graph::ValueKind;
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, Change, FIRST_NAMED, GlobalVertexId, PropertyValue};
 
-use super::Fixed;
+use super::fixed::{Fixed, decode_column, encode_column};
 
 /// The columns, each at the place that its number says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -93,26 +92,6 @@ impl Cell {
     }
 }
 
-impl Fixed {
-    /// What the graph keeps as `packed`, a number that [`Self::pack`] made.
-    fn kept(self, packed: u64) -> Option<PropertyValue> {
-        let bytes = packed.to_be_bytes();
-        let from = bytes.len().checked_sub(self.width().into())?;
-        PropertyValue::kept(ValueKind::RawBytes, bytes.get(from..)?).ok()
-    }
-
-    /// The value that the graph keeps as `kept`; `None` when it is none of
-    /// these.
-    fn read(self, kept: &PropertyValue) -> Option<Value> {
-        let mut bytes = [0; 8];
-        let own = kept.bytes();
-        let from = bytes.len().checked_sub(own.len())?;
-        bytes.get_mut(from..)?.copy_from_slice(own);
-        (own.len() == usize::from(self.width())).then_some(())?;
-        self.unpack(u64::from_be_bytes(bytes))
-    }
-}
-
 impl Columns {
     /// Whether there are none.
     pub(crate) const fn is_empty(&self) -> bool {
@@ -121,7 +100,7 @@ impl Columns {
 
     /// These, and each of `more` that is none of them, as far as there are
     /// numbers.
-    pub(in crate::catalog) fn with(&self, more: impl Iterator<Item = (PropertyId, Fixed)>) -> Self {
+    pub(super) fn with(&self, more: impl Iterator<Item = (PropertyId, Fixed)>) -> Self {
         let mut columns = self.clone();
         for column in more {
             let is_free = number(columns.0.len()).is_some();
@@ -240,7 +219,7 @@ impl Columns {
         let count = u32::try_from(self.0.len()).map_err(std::io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
         for column in &self.0 {
-            super::encode_column(*column, out);
+            encode_column(*column, out);
         }
         Ok(())
     }
@@ -249,7 +228,7 @@ impl Columns {
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut columns = Self::default();
         for _ in 0..reader.read::<u32>()? {
-            let column = super::decode_column(reader)?;
+            let column = decode_column(reader)?;
             let longer = columns.with(std::iter::once(column));
             if longer == columns {
                 return Err(DecodeError::Invalid);
@@ -265,4 +244,158 @@ fn number(place: usize) -> Option<AnyProperty> {
     let number = FIRST_NAMED.checked_add(u16::try_from(place).ok()?)?;
     // The last has no place in the graph.
     (number < u16::MAX).then(|| AnyProperty::new(number))
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::ValueKind;
+
+    use super::*;
+
+    const AGE: PropertyId = PropertyId::new(3);
+    const NAME: PropertyId = PropertyId::new(5);
+
+    /// What a vertex has: each `(property, value)`.
+    fn having<const N: usize>(all: [(PropertyId, Value); N]) -> Record {
+        let all = all.map(|(of, value)| (of, value.to_binary_bytes().unwrap()));
+        Record::of(all).unwrap()
+    }
+
+    /// Two for ages of either width, and one for whether there is a name.
+    fn columns() -> Columns {
+        let all = [
+            (AGE, Fixed::Int16),
+            (AGE, Fixed::Int32),
+            (NAME, Fixed::Bool),
+        ];
+        Columns::default().with(all.into_iter())
+    }
+
+    /// `value` in the column at `place`.
+    fn cell(place: u16, value: &[u8]) -> Cell {
+        let value = PropertyValue::kept(ValueKind::RawBytes, value).unwrap();
+        Cell::new(number(place.into()).unwrap(), value)
+    }
+
+    #[test]
+    fn a_column_keeps_its_number() {
+        let columns = columns();
+        assert_eq!(columns.with(std::iter::once((AGE, Fixed::Int32))), columns);
+        let more = columns.with([(NAME, Fixed::Int16), (AGE, Fixed::Bool)].into_iter());
+        let numbers = |all: &Columns, of| {
+            let numbers = all.of(of).map(|number| number.id() - FIRST_NAMED);
+            numbers.collect::<Vec<_>>()
+        };
+        assert_eq!(numbers(&columns, AGE), [0, 1]);
+        assert_eq!(numbers(&more, AGE), [0, 1, 4]);
+        assert_eq!(numbers(&more, NAME), [2, 3]);
+    }
+
+    #[test]
+    fn there_are_as_many_columns_as_numbers() {
+        let last = usize::from(u16::MAX - FIRST_NAMED);
+        let highest = AnyProperty::new(u16::MAX - 1);
+        assert_eq!(number(last - 1), Some(highest));
+        assert_eq!(number(last), None);
+        let last_but_one = Columns(vec![(AGE, Fixed::Int16); last - 1]);
+        let more = [(AGE, Fixed::Bool), (NAME, Fixed::Bool)];
+        assert_eq!(last_but_one.with(more.into_iter()).0.len(), last);
+    }
+
+    #[test]
+    fn a_value_is_where_its_property_and_type_say() {
+        let columns = columns();
+        for (value, cells) in [
+            (Value::Int16(1), vec![cell(0, &[0x80, 1])]),
+            (Value::Int32(1), vec![cell(1, &[0x80, 0, 0, 1])]),
+            (Value::Int64(1), vec![]),
+        ] {
+            let all = having([(AGE, value), (NAME, Value::Text("Ann".into()))]);
+            let parted = columns.part(&all);
+            let expected = if cells.is_empty() { 2 } else { 1 };
+            assert_eq!(parted.record.iter().count(), expected, "{cells:?}");
+            assert_eq!(parted.cells, cells);
+            assert_eq!(columns.whole(parted.record, &cells), Some(all.clone()));
+            let laid = columns.laying(&all);
+            assert_eq!((laid.set, laid.cleared), (cells, vec![]));
+        }
+        let small = having([(AGE, Value::Int16(1))]);
+        assert_eq!(columns.laying(&small).record(), None, "nothing is left");
+        assert_eq!(Columns::default().laying(&small).record(), Some(&small));
+    }
+
+    #[test]
+    fn a_cell_of_no_column_is_not_read() {
+        let columns = columns();
+        for cell in [
+            cell(3, &[1]),
+            cell(0, &[1]),
+            cell(0, &[0x80, 0, 0, 1]),
+            Cell::new(AnyProperty::new(FIRST_NAMED - 1), cell(2, &[1]).value),
+        ] {
+            assert_eq!(columns.read(&cell), None, "{cell:?}");
+            assert_eq!(columns.whole(Record::default(), &[cell]), None);
+        }
+        assert!(columns.read(&cell(2, &[1])).is_some());
+    }
+
+    #[test]
+    fn only_what_becomes_another_is_written() {
+        let columns = columns();
+        let named = |age| having([(AGE, age), (NAME, Value::Text("Ann".into()))]);
+        let (one, two) = (named(Value::Int16(1)), named(Value::Int16(2)));
+        assert_eq!(columns.relaying((&one, None), &one), Laying::default());
+        let set = vec![cell(0, &[0x80, 2])];
+        let changed = columns.relaying((&one, None), &two);
+        let expected = Laying {
+            set,
+            ..Laying::default()
+        };
+        assert_eq!(changed, expected);
+        // It is in another column then.
+        let wider = columns.relaying((&one, None), &named(Value::Int32(1)));
+        assert_eq!(wider.cleared, [cell(0, &[0x80, 1])]);
+        assert_eq!(wider.set, [cell(1, &[0x80, 0, 0, 1])]);
+        assert_eq!(wider.record(), None);
+        let vertex = GlobalVertexId::from_bits(7).unwrap();
+        let written: Vec<_> = wider.changes(vertex).collect();
+        assert!(
+            matches!(
+                written[..],
+                [
+                    Change::RemoveProperty { .. },
+                    Change::SetProperty { vertex: of, .. }
+                ] if of == vertex
+            ),
+            "{written:?}"
+        );
+    }
+
+    #[test]
+    fn what_was_written_before_its_column_goes_there() {
+        let columns = columns();
+        let all = having([(AGE, Value::Int16(1)), (NAME, Value::Bool(true))]);
+        let age = having([(AGE, Value::Int16(1))]);
+        assert!(columns.are_for_any(&age));
+        assert!(!columns.are_for_any(&having([(PropertyId::new(4), Value::Bool(true))])));
+        assert!(!Columns::default().are_for_any(&age));
+        // The age is in the record still, and the other in its column.
+        let laid = columns.relaying((&all, Some(&age)), &all);
+        assert_eq!(laid.record(), Some(&Record::default()));
+        assert_eq!(laid.set, [cell(0, &[0x80, 1])]);
+        assert_eq!(laid.cleared, []);
+        let gone = columns.relaying((&all, Some(&age)), &Record::default());
+        assert_eq!(gone.record(), Some(&Record::default()));
+        assert_eq!(gone.cleared, [cell(2, &[1])], "the age is in no column");
+    }
+
+    #[test]
+    fn columns_are_read_as_written() {
+        let mut out = Vec::new();
+        columns().encode(&mut out).unwrap();
+        let read = |bytes: &[u8]| Columns::decode(&mut Reader::new(bytes));
+        assert_eq!(read(&out), Ok(columns()));
+        let twice = [&[2, 0, 0, 0][..], &out[4..7], &out[4..7]].concat();
+        assert_eq!(read(&twice), Err(DecodeError::Invalid));
+    }
 }

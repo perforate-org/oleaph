@@ -223,7 +223,7 @@ fn a_ghost_leaves_the_properties_as_few_as_they_were() {
     }
     assert_eq!(kept(&partitions), [0, 1, u16::MAX], "each one further");
     let value = |value: u32| PropertyValue::of(&value).unwrap();
-    let all = |partitions: &Partitions, vertex| partitions.read(&GraphRead::Properties(vertex));
+    let all = |of: &Partitions, vertex| of.read(&GraphRead::Properties(vertex));
     let both = vec![(AGE, value(30)), (last, value(7))];
     assert_eq!(all(&partitions, alice), Ok(Found::Properties(both)));
     let _removed = partitions.apply(&remove::<u32>(alice, AGE)).unwrap();
@@ -253,7 +253,7 @@ fn the_properties_of_many_vertices_are_what_each_has() {
     for (nth, vertex) in (0_u32..).zip(vertices) {
         let _set = partitions.apply(&set(vertex, AGE, &nth)).unwrap();
         if nth % 2 == 1 {
-            let _set = partitions.apply(&set(vertex, other, &true)).unwrap();
+            let _beside = partitions.apply(&set(vertex, other, &true)).unwrap();
         }
     }
     let missing = GlobalVertexId::new(Vgp::new(1), NodeId::new(77));

@@ -20,10 +20,10 @@ use crate::catalog::layout::Layouts;
 use crate::row::element::Element;
 use crate::row::{put_count, put_value, read_value};
 use crate::run::Broken;
-use crate::run::facts::{Facts, Labels, Read, Records, Want};
 use crate::run::graph::Graph;
-use crate::run::shown::shows;
+use crate::run::held::{Labels, Properties, Read, Records, Want};
 use crate::spread::apart::Apart;
+use crate::spread::shown::shows;
 
 /// How many vertices and edges are told of at most, and how many bytes of
 /// properties, but for the last partition's: the trip for the rest is little
@@ -58,10 +58,10 @@ impl Details {
         for want in values.flat_map(shows).take(MOST) {
             let _is_new = parts.entry(want.vgp()).or_default().insert(want);
         }
-        let facts = Facts::laid(layouts);
+        let known = Properties::laid(layouts);
         let mut told = Self::default();
         for wants in parts.into_values() {
-            match told.add(graph, wants, &facts).await {
+            match told.add(graph, wants, &known).await {
                 // What does not fit has no more to tell.
                 Ok(bytes) if MOST_BYTES.checked_sub(bytes).is_none() => break,
                 Ok(_) | Err(Apart::Elsewhere(_) | Apart::Everywhere) => {}
@@ -71,22 +71,22 @@ impl Details {
         Ok(told)
     }
 
-    /// Reads `wants` from `graph` too, of which no more is known than `facts`
-    /// say: how many bytes the records are now.
+    /// Reads `wants` from `graph` too, of which no more is `known`
+    /// than that: how many bytes the records are now.
     async fn add<E, G>(
         &mut self,
         graph: &G,
         wants: BTreeSet<Want>,
-        facts: &Facts,
+        known: &Properties,
     ) -> Result<usize, Apart<E>>
     where
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
         // Whoever asks the graph itself hears why it refused.
-        match Read::of(graph, wants, facts).await {
+        match Read::of(graph, wants, known).await {
             Ok(read) => {
-                let (labels, records) = read.plain(facts.layouts());
+                let (labels, records) = read.plain(known);
                 self.extend(Self { labels, records });
             }
             Err(Broken::Unread(error)) => return Err(error),

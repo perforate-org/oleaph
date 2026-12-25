@@ -122,7 +122,7 @@ impl Shard {
         let each = PROPERTIES.into_iter().zip(&values);
         let each = each.filter_map(|(property, value)| match value {
             Ok(value) => value.map(|value| Ok((property, value))),
-            Err(refusal) => Some(Err(refusal.clone())),
+            Err(refusal) => Some(Err(*refusal)),
         });
         assert_eq!(all, each.collect(), "each that has a value");
         let edges = sorted(self.seen(Incident::new(vertex, u32::MAX), sees));
