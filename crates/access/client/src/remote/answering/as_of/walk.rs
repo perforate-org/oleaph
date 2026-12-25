@@ -19,17 +19,10 @@ pub(super) fn common<M: Keys>(
     if !reads.iter().all(|read| part.holds(read.read().vgp())) {
         return Err(Blind::Elsewhere);
     }
-    let [one, other] = reads.map(|read| neighbors(part, read));
-    Ok(match (one?, other?) {
-        (Ok(one), Ok(other)) => Ok(Common::among(one, other)),
-        (Err(refusal), _) | (_, Err(refusal)) => Err(refusal),
-    })
-}
-
-/// What `read` finds in `part`.
-fn neighbors<M: Keys>(part: &Part<'_, M>, read: Neighbors) -> Result<Reached, Unread<M::Error>> {
-    Ok(match part.vertex(&read.read())? {
-        Ok(found) => Ok(Neighbors::found(found).ok_or(Unread::Unlike)?),
+    let found: Result<Vec<_>, _> = part.answers(&reads)?.into_iter().collect();
+    Ok(match found.map(<[_; 2]>::try_from) {
+        Ok(Ok([one, other])) => Ok(Common::among(one, other)),
+        Ok(Err(_)) => return Err(Unread::Unlike.into()),
         Err(refusal) => Err(refusal),
     })
 }
@@ -119,8 +112,9 @@ fn hop<M: Keys>(
     step: Step,
 ) -> Result<(usize, Reached), Unread<M::Error>> {
     let mut reached = Vec::new();
-    for vertex in from {
-        match neighbors(part, Neighbors::along(*vertex, step))? {
+    let along = from.iter().map(|vertex| Neighbors::along(*vertex, step));
+    for found in part.answers(&along.collect::<Vec<_>>())? {
+        match found {
             Ok(mut found) => reached.append(&mut found),
             Err(refusal) => return Ok((reached.len(), Err(refusal))),
         }

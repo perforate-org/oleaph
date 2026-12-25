@@ -6,18 +6,21 @@ CI runs it. To see what is ours, read the patch.
 
 | Crate | Published version | Ours | What the patch adds |
 | --- | --- | --- | --- |
-| `libcrux-ml-dsa` | 0.0.13 | 0.0.13+oleaph.1 | verification with an expanded key |
+| `libcrux-ml-dsa` | 0.0.13 | 0.0.13+oleaph.2 | verification with an expanded key |
 
 ## `libcrux-ml-dsa`
 
 `oleaph-crypto` signs and verifies ML-DSA with it. Verifying first derives a
-matrix and a hash from the public key, which takes about four times as long as
-the rest. A member of a committee checks many signatures of the same few keys,
+matrix, a hash and a vector from the public key, which takes several times as
+long as the rest. A member of a committee checks many signatures of the same few keys,
 so the patch adds `ExpandedVerificationKey`, which keeps what was derived.
 
 The patch moves code and adds no arithmetic: `verify_internal` becomes
 `expand_verification_key` followed by `verify_expanded_internal`, so the
-published `verify` runs through both. The authors verify the arithmetic below
+published `verify` runs through both. What the key alone determines, the matrix,
+the hash and `t1` shifted and transformed, is computed in the first, and
+`compute_w_approx` multiplies and adds in the same order as before, but a SIMD
+unit at a time, which copies no ring element. The authors verify the arithmetic below
 them formally; nobody but us has reviewed the patch. The crate is under the
 Apache License 2.0 (`LICENSE-APACHE`), and so is the patch.
 

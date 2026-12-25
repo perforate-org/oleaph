@@ -13,6 +13,7 @@ use oleaph_meta::{Answer, Call, Meta};
 use oleaph_raft::{Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{NamespaceId, ShardId};
 use quinn::crypto::rustls::QuicServerConfig;
+use tokio::task::JoinSet;
 
 use crate::Inbox;
 #[cfg(feature = "bft")]
@@ -271,12 +272,29 @@ pub struct Near {
     serving: Serving,
 }
 
+impl Near {
+    /// What this node answers to `request`, as a task of its own, which
+    /// ends with the asking: a client that asks this node and others at once
+    /// would otherwise send the others nothing until this one is through.
+    async fn apart(&self, request: Request) -> io::Result<Reply> {
+        let serving = self.serving.clone();
+        let mut task = JoinSet::new();
+        let _handle = task.spawn(async move { answered(request, &serving).await });
+        let unasked = || Err(io::Error::other("nothing was asked"));
+        let reply = task.join_next().await;
+        reply.map_or_else(unasked, |reply| reply.map_err(io::Error::other))
+    }
+}
+
 impl Reach for Near {
     async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
         if node == self.me {
             // Nothing here waits for a network, so a client that asks again
             // and again lets others have the thread now and then.
             tokio::task::coop::consume_budget().await;
+            if matches!(request, Request::Shard(_, call) if call.runs_an_app()) {
+                return self.apart(request.clone()).await;
+            }
             // Boxed: answering may reach other nodes in turn.
             Ok(Box::pin(answered(request.clone(), &self.serving)).await)
         } else {
