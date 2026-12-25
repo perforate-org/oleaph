@@ -41,19 +41,21 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
     let mut link = stranger.transport().connect(NodeId::new(1), &peer);
     let deadline = Duration::from_secs(2);
-    // What it writes may go out before the peer turns the stream down:
-    // it posts until a post fails, however long a busy machine takes.
-    let turned_down = async {
-        let mut posted = Ok(());
-        while posted.is_ok() {
-            tokio::task::yield_now().await;
-            let post = Post::Bytes(Channel::Raft, b"mail");
-            posted = link.posted(post, deadline).await;
+    // What it writes first may go out before the peer turns it down: then
+    // the next post fails, once the peer closed the connection.
+    let first = link
+        .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
+        .await;
+    let posted = match link.connection.clone() {
+        None => first,
+        Some(open) => {
+            let closed = tokio::time::timeout(Duration::from_secs(30), open.closed()).await;
+            assert!(closed.is_ok(), "the peer turns the link down");
+            link.posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
+                .await
         }
-        posted.map_err(|error| error.kind())
     };
-    let turned_down = tokio::time::timeout(Duration::from_secs(20), turned_down).await;
-    let turned_down = turned_down.unwrap().unwrap_err();
+    let turned_down = posted.map_err(|error| error.kind()).unwrap_err();
     assert_ne!(turned_down, io::ErrorKind::NotConnected, "it tried");
     let resting = link
         .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
