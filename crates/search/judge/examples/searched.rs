@@ -72,7 +72,7 @@ fn document(line: &str) -> Option<(Vec<u8>, Vec<u8>)> {
 
 /// The index of every document in `corpus`.
 fn indexed(corpus: &str, encoder: Encoder) -> Result<Index, Box<dyn std::error::Error>> {
-    let mut index = Index::new(encoder);
+    let index = Index::new(encoder);
     let reader = std::io::BufReader::new(std::fs::File::open(corpus)?);
     let (mut batch, mut at, mut documents) = (Vec::new(), 0_u64, 0_usize);
     let started = Instant::now();
@@ -89,6 +89,7 @@ fn indexed(corpus: &str, encoder: Encoder) -> Result<Index, Box<dyn std::error::
                 .into_iter()
                 .map(|(key, value)| (key, Some(value)));
             let _applied = index.apply(Version::new(at), changes)?;
+            index.tidy()?;
             eprintln!(
                 "indexed {documents} documents, {} passages, {:.0} s",
                 index.len(),

@@ -2,46 +2,40 @@
 
 mod dense;
 mod fuse;
-mod lexical;
+mod part;
+mod snapshot;
+mod tiers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use concorde_segment::{BuildError, CorruptSegment, DuplicateField, MergeError};
 use oleaph_infer::EmbedError;
 use oleaph_storage::Version;
 
-use crate::analyze::terms;
 use crate::passage::passages;
 use crate::text::text_of;
 
-use dense::Dense;
 pub use dense::Encoder;
-use lexical::Lexical;
-
-/// The passages a search looks at in each ranking before fusing them, at
-/// least.
-const CANDIDATES: usize = 50;
+use part::{Cut, Part};
+use snapshot::Snapshot;
 
 /// A replica's search index over the documents of a key range.
 ///
 /// It changes by [`Index::apply`], one batch of changed keys at a version,
-/// in version order, and searches with [`Index::search`].
+/// in version order, and searches with [`Index::search`]. Threads share it:
+/// a search reads the index as the last batch left it, and waits for no
+/// batch that is still being embedded nor for [`Index::tidy`].
 #[derive(Debug)]
 pub struct Index {
     encoder: Encoder,
-    lexical: Lexical,
-    /// Each passage, by its key: the document's key and the passage's
-    /// number (see [`passage_key`]).
-    passages: BTreeMap<Vec<u8>, Passage>,
-    /// How many passages each indexed document has.
-    counts: BTreeMap<Vec<u8>, u16>,
-    watermark: Version,
-}
-
-#[derive(Debug)]
-struct Passage {
-    text: String,
-    dense: Option<Dense>,
+    current: RwLock<Arc<Snapshot>>,
+    /// Held to replace the current snapshot by one made from it.
+    changing: Mutex<()>,
+    /// Held through a batch, so that batches come in version order.
+    applying: Mutex<()>,
+    /// Held through a merge, so that no two take the same parts.
+    tidying: Mutex<()>,
 }
 
 /// What [`Index::apply`] did.
@@ -121,29 +115,29 @@ impl Index {
     pub fn new(encoder: Encoder) -> Self {
         Self {
             encoder,
-            lexical: Lexical::default(),
-            passages: BTreeMap::new(),
-            counts: BTreeMap::new(),
-            watermark: Version::default(),
+            current: RwLock::default(),
+            changing: Mutex::default(),
+            applying: Mutex::default(),
+            tidying: Mutex::default(),
         }
     }
 
     /// The newest version whose changes the index holds.
     #[must_use]
-    pub const fn watermark(&self) -> Version {
-        self.watermark
+    pub fn watermark(&self) -> Version {
+        self.snapshot().watermark()
     }
 
     /// How many passages the index holds.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.passages.len()
+        self.snapshot().len()
     }
 
     /// Whether the index holds no passage.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.passages.is_empty()
+        self.len() == 0
     }
 
     /// Takes in the keys that changed at version `at`: each key with its
@@ -151,66 +145,43 @@ impl Index {
     /// its last value. Versions must come in order: a batch at or below the
     /// watermark changes nothing.
     ///
+    /// Searches see the whole batch once it is in, and none of it before.
+    /// Each batch leaves a part behind; [`Index::tidy`] keeps them few.
+    ///
     /// # Errors
     ///
     /// The model failed on a passage, or a lexical segment could not be
-    /// written or merged. The index is then as it was, except after a
-    /// failed merge, which leaves the changes applied and the segments
-    /// unmerged.
+    /// written or read. The index is then as it was.
     pub fn apply(
-        &mut self,
+        &self,
         at: Version,
         changes: impl IntoIterator<Item = (Vec<u8>, Option<Vec<u8>>)>,
     ) -> Result<Applied, IndexError> {
-        if at <= self.watermark {
+        let _applying = held(&self.applying);
+        if at <= self.watermark() {
             return Ok(Applied::Already);
         }
         let changes: BTreeMap<Vec<u8>, Option<Vec<u8>>> = changes.into_iter().collect();
-        let mut counts = Vec::new();
-        let mut fresh: Vec<(Vec<u8>, String)> = Vec::new();
-        for (key, value) in &changes {
-            let cut = value
-                .as_deref()
-                .and_then(text_of)
-                .map(|text| passages(&text))
-                .unwrap_or_default();
-            let count = u16::try_from(cut.len()).map_err(|_| IndexError::TooManyPassages)?;
-            counts.push((key.clone(), count));
-            fresh.extend(
-                (0..count)
-                    .zip(cut)
-                    .map(|(number, text)| (passage_key(key, number), text)),
-            );
-        }
-        let texts: Vec<&str> = fresh.iter().map(|(_, text)| text.as_str()).collect();
-        let embedded = self.encoder.encode(&texts)?;
-        let analyzed: Vec<(Vec<u8>, Vec<String>)> = fresh
-            .iter()
-            .map(|(key, text)| (key.clone(), terms(text)))
-            .collect();
-        let segment = Lexical::write(analyzed)?;
-        let gone: Vec<Vec<u8>> = changes
-            .keys()
-            .filter_map(|key| self.counts.get(key).map(|&count| (key, count)))
-            .flat_map(|(key, count)| (0..count).map(move |number| passage_key(key, number)))
-            .collect();
-        self.lexical.forget(&gone)?;
-        for key in &gone {
-            let _gone: Option<Passage> = self.passages.remove(key);
-        }
-        for (key, count) in counts {
-            let _was: Option<u16> = if count == 0 {
-                self.counts.remove(&key)
-            } else {
-                self.counts.insert(key, count)
-            };
-        }
-        for ((key, text), dense) in fresh.into_iter().zip(embedded) {
-            let _was: Option<Passage> = self.passages.insert(key, Passage { text, dense });
-        }
-        self.watermark = at;
-        self.lexical.push(segment)?;
+        let part = Part::of(self.cut(&changes)?)?;
+        let keys: BTreeSet<&[u8]> = changes.keys().map(Vec::as_slice).collect();
+        self.change(|current| current.after(at, &keys, part))?;
         Ok(Applied::Indexed)
+    }
+
+    /// Merges the parts that batches left, until there are few for the
+    /// passages they hold. It may take long on a large index: batches and
+    /// searches go on meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// A lexical segment could not be read, merged or written. The index
+    /// then holds what it held, in as many parts as the merges so far left.
+    pub fn tidy(&self) -> Result<(), IndexError> {
+        let _tidying = held(&self.tidying);
+        while let Some(merged) = self.snapshot().merge()? {
+            self.change(|current| Ok(current.with(merged)))?;
+        }
+        Ok(())
     }
 
     /// The `k` passages that best match `query`, best first: the passages
@@ -224,59 +195,71 @@ impl Index {
     /// The model failed on the query or a passage's late-interaction
     /// vectors, or a lexical segment reads back damaged.
     pub fn search(&self, query: &str, k: usize) -> Result<Vec<Hit>, IndexError> {
-        let wanted = CANDIDATES.max(k);
-        let lexical = self.lexical.search(&terms(query), wanted)?;
-        let probe = self.encoder.query(query)?;
-        let nearest = probe.as_ref().map(|probe| {
-            let embedded = self
-                .passages
-                .iter()
-                .filter_map(|(key, passage)| Some((key, passage.dense.as_ref()?)));
-            fuse::nearest(embedded, probe.embedding(), wanted)
-        });
-        let fused = fuse::hybrid(&lexical, nearest.as_deref(), wanted);
-        let mut ranked = match &probe {
-            Some(probe) => {
-                let late = fused
-                    .iter()
-                    .map(|(key, _)| {
-                        let dense = self.passages.get(key).and_then(|p| p.dense.as_ref());
-                        self.encoder.rerank(probe, dense)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                fuse::rerank(fused, &late)
-            }
-            None => fused,
-        };
-        ranked.truncate(k);
-        Ok(ranked
+        self.snapshot().search(&self.encoder, query, k)
+    }
+
+    /// The documents of `changes` that have text, cut into passages and
+    /// embedded.
+    fn cut(&self, changes: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> Result<Vec<Cut>, IndexError> {
+        let texts: Vec<(&Vec<u8>, Vec<String>)> = changes
+            .iter()
+            .filter_map(|(key, value)| Some((key, passages(&text_of(value.as_deref()?)?))))
+            .collect();
+        let all: Vec<&str> = texts
+            .iter()
+            .flat_map(|(_, passages)| passages.iter().map(String::as_str))
+            .collect();
+        let mut embedded = self.encoder.encode(&all)?.into_iter();
+        texts
             .into_iter()
-            .filter_map(|(key, score)| {
-                let passage = self.passages.get(&key)?;
-                let (document, number) = split_passage_key(&key)?;
-                Some(Hit {
-                    key: document.to_vec(),
-                    passage: number,
-                    text: passage.text.clone(),
-                    score: fuse::fixed(score),
-                })
+            .map(|(key, passages)| {
+                let passages = passages.into_iter().zip(embedded.by_ref()).collect();
+                Cut::new(key.clone(), passages)
             })
-            .collect())
+            .collect()
+    }
+
+    /// The index as the last change left it.
+    fn snapshot(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Puts what `next` makes of the current snapshot in its place.
+    fn change(
+        &self,
+        next: impl FnOnce(&Snapshot) -> Result<Snapshot, IndexError>,
+    ) -> Result<(), IndexError> {
+        let _changing = held(&self.changing);
+        let next = Arc::new(next(&self.snapshot())?);
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = next;
+        Ok(())
     }
 }
 
-/// The key of passage `number` of the document at `key`: the document's
-/// key, then the number big-endian, so a document's passages sort together
-/// and in order.
-fn passage_key(key: &[u8], number: u16) -> Vec<u8> {
-    let mut passage = Vec::with_capacity(key.len().saturating_add(2));
-    passage.extend_from_slice(key);
-    passage.extend_from_slice(&number.to_be_bytes());
-    passage
+/// `turn`, taken. It guards no data, so a thread that panicked with it left
+/// nothing half done.
+fn held(turn: &Mutex<()>) -> MutexGuard<'_, ()> {
+    turn.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The document's key and the passage's number in a [`passage_key`].
-fn split_passage_key(passage: &[u8]) -> Option<(&[u8], u16)> {
-    let (document, number) = passage.split_last_chunk::<2>()?;
-    Some((document, u16::from_be_bytes(*number)))
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::Version;
+
+    use super::dense::Encoder;
+    use super::{Applied, Index};
+
+    #[test]
+    fn a_tidy_index_has_nothing_to_merge() {
+        let index = Index::new(Encoder::Lexical);
+        for at in 1..=8 {
+            let change = (vec![at], Some(b"ship".to_vec()));
+            let applied = index.apply(Version::new(at.into()), [change]).unwrap();
+            assert_eq!(applied, Applied::Indexed);
+        }
+        assert!(index.snapshot().merge().unwrap().is_some(), "a full tier");
+        index.tidy().unwrap();
+        assert!(index.snapshot().merge().unwrap().is_none(), "tidied");
+        assert_eq!(index.len(), 8, "with all it held");
+    }
 }

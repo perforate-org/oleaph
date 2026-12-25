@@ -8,6 +8,10 @@
 //! watermark. The first round, and the first after the replica's state was
 //! replaced by an image or split, indexes every key afresh. A shard that is
 //! no longer searchable drops its index.
+//!
+//! Each round leaves a part in the index. Merging them takes long on a large
+//! index, so it goes on beside the rounds ([`Indexes::tidy`]), and searches
+//! wait for neither.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -36,7 +40,7 @@ pub struct Indexes {
 #[derive(Debug, Clone)]
 struct Held {
     namespace: NamespaceId,
-    index: Arc<Mutex<Index>>,
+    index: Arc<Index>,
 }
 
 /// The changes a round takes from a replica: the version it applied, each
@@ -82,6 +86,21 @@ impl Indexes {
         indexed
     }
 
+    /// Merges the parts that rounds left in the indexes. Slow on a large
+    /// index: run it off the node's event loop, beside the rounds.
+    ///
+    /// How many indexes are tidy; one that failed to merge is tried again
+    /// the next time, and answers searches as before.
+    #[must_use]
+    pub fn tidy(&self) -> usize {
+        let indexes: Vec<Arc<Index>> = self
+            .lock()
+            .values()
+            .map(|held| Arc::clone(&held.index))
+            .collect();
+        indexes.iter().filter(|index| index.tidy().is_ok()).count()
+    }
+
     /// The `k` passages of the namespace `namespace` that best match
     /// `query`, as each shard's index ranks them: the best `k` of each, best
     /// first by score within the shard.
@@ -95,7 +114,7 @@ impl Indexes {
         query: &str,
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
-        let shards: Vec<Arc<Mutex<Index>>> = self
+        let shards: Vec<Arc<Index>> = self
             .lock()
             .values()
             .filter(|held| held.namespace == namespace)
@@ -103,14 +122,7 @@ impl Indexes {
             .collect();
         let mut hits = Vec::new();
         for index in shards {
-            hits.extend(
-                index
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .search(query, k)?
-                    .iter()
-                    .map(found),
-            );
+            hits.extend(index.search(query, k)?.iter().map(found));
         }
         hits.sort_by(|a, b| b.score().cmp(&a.score()).then_with(|| a.key().cmp(b.key())));
         hits.truncate(k);
@@ -118,7 +130,7 @@ impl Indexes {
     }
 
     /// The index this node keeps of `shard`, if any.
-    fn of(&self, shard: ShardId) -> Option<Arc<Mutex<Index>>> {
+    fn of(&self, shard: ShardId) -> Option<Arc<Index>> {
         self.lock().get(&shard).map(|held| Arc::clone(&held.index))
     }
 
@@ -138,7 +150,7 @@ impl Indexes {
                     shard,
                     Held {
                         namespace,
-                        index: Arc::new(Mutex::new(Index::new(self.encoder.clone()))),
+                        index: Arc::new(Index::new(self.encoder.clone())),
                     },
                 );
             }
@@ -146,12 +158,7 @@ impl Indexes {
         };
         // Changes with no index to take them: start over from everything.
         let held = held.ok_or(Unkept)?;
-        let _applied = held
-            .index
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .apply(version, changes)
-            .map_err(|_| Unkept)?;
+        let _applied = held.index.apply(version, changes).map_err(|_| Unkept)?;
         Ok(())
     }
 
@@ -216,8 +223,6 @@ impl oleaph_net::Searching for Indexes {
     ) -> Result<Vec<Hit>, Unsearched> {
         let index = self.of(shard).ok_or(Unsearched::Unindexed)?;
         let hits = index
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .search(search.query(), usize::from(search.most()))
             .map_err(|_| Unsearched::Unindexed)?;
         Ok(hits.iter().map(found).collect())

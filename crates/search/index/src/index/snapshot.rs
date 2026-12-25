@@ -1,0 +1,308 @@
+//! The index as of one version: what a search reads, whatever is written
+//! meanwhile.
+
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+
+use concorde_rank::Bm25Params;
+use concorde_segment::{CorruptSegment, View, search};
+use oleaph_storage::Version;
+use sextant_index::F32Row;
+
+use super::dense::Encoder;
+use super::fuse::{self, Scored};
+use super::part::{Held, Merged, Part, Row, TEXT, split_passage_key};
+use super::tiers::{Fill, pick};
+use super::{Hit, IndexError};
+use crate::analyze::terms;
+
+/// The passages a search looks at in each ranking before fusing them, at
+/// least.
+const CANDIDATES: usize = 50;
+
+/// The parts of the index at a version. A document is live in one part at
+/// most.
+#[derive(Debug, Default)]
+pub(super) struct Snapshot {
+    parts: Vec<Held>,
+    watermark: Version,
+}
+
+/// Where a snapshot holds a passage. Passages order by key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Spot {
+    key: Vec<u8>,
+    part: usize,
+    docid: u32,
+}
+
+impl Snapshot {
+    pub(super) const fn watermark(&self) -> Version {
+        self.watermark
+    }
+
+    /// How many passages are live.
+    pub(super) fn len(&self) -> usize {
+        self.parts.iter().map(|held| held.fill().live()).sum()
+    }
+
+    /// The snapshot at `at`: this one without the documents at `changed`,
+    /// and with `part`, which holds them as they are now.
+    pub(super) fn after(
+        &self,
+        at: Version,
+        changed: &BTreeSet<&[u8]>,
+        part: Option<Part>,
+    ) -> Result<Self, IndexError> {
+        let mut parts = self
+            .parts
+            .iter()
+            .map(|held| held.without(changed))
+            .collect::<Result<Vec<_>, _>>()?;
+        parts.extend(part.map(Held::new));
+        Ok(Self {
+            parts,
+            watermark: at,
+        })
+    }
+
+    /// The parts to write as one next, merged; `None` when the snapshot is
+    /// tidy.
+    pub(super) fn merge(&self) -> Result<Option<Merged>, IndexError> {
+        let fills: Vec<Fill> = self.parts.iter().map(Held::fill).collect();
+        pick(&fills)
+            .map(|places| {
+                Merged::of(
+                    places
+                        .into_iter()
+                        .filter_map(|place| self.parts.get(place).cloned())
+                        .collect(),
+                )
+            })
+            .transpose()
+    }
+
+    /// This snapshot with `merged` in place of the parts it was made of.
+    pub(super) fn with(&self, merged: Merged) -> Self {
+        Self {
+            parts: merged.replace(&self.parts),
+            watermark: self.watermark,
+        }
+    }
+
+    /// See [`super::Index::search`].
+    pub(super) fn search(
+        &self,
+        encoder: &Encoder,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<Hit>, IndexError> {
+        let wanted = CANDIDATES.max(k);
+        let lexical = self.lexical(query, wanted)?;
+        let probe = encoder.query(query)?;
+        let nearest = probe
+            .as_ref()
+            .map(|probe| self.nearest(probe.embedding(), wanted))
+            .transpose()?;
+        let fused = fuse::hybrid(&lexical, nearest.as_deref(), wanted);
+        let mut ranked = match &probe {
+            Some(probe) => {
+                let late = fused
+                    .iter()
+                    .map(|(spot, _)| encoder.rerank(probe, self.row(spot).and_then(Row::dense)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                fuse::rerank(fused, &late)
+            }
+            None => fused,
+        };
+        ranked.truncate(k);
+        Ok(ranked
+            .into_iter()
+            .filter_map(|(spot, score)| {
+                let (document, number) = split_passage_key(&spot.key)?;
+                Some(Hit {
+                    key: document.to_vec(),
+                    passage: number,
+                    text: self.row(&spot)?.text().to_owned(),
+                    score: fuse::fixed(score),
+                })
+            })
+            .collect())
+    }
+
+    /// The `wanted` live passages BM25 ranks highest for the words of
+    /// `query`, best first.
+    fn lexical(&self, query: &str, wanted: usize) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
+        let terms = terms(query);
+        let terms: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
+        let views: Vec<View<'_, Vec<u8>>> = self.parts.iter().map(Held::words).collect();
+        let found = search(&views, TEXT, &terms, Bm25Params::default(), wanted)?;
+        Ok(found
+            .into_iter()
+            .map(|found| {
+                let spot = Spot {
+                    key: found.key().to_vec(),
+                    part: found.view(),
+                    docid: found.docid(),
+                };
+                (spot, f64::from(found.score()))
+            })
+            .collect())
+    }
+
+    /// The `wanted` live passages whose embeddings lie nearest `query` by
+    /// dot product, nearest first.
+    fn nearest(&self, query: &[f32], wanted: usize) -> Result<Vec<Scored<Spot>>, CorruptSegment> {
+        let all = self
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(place, held)| {
+                held.live().filter_map(move |docid| {
+                    let dense = held.part().row(docid)?.dense()?;
+                    Some((F32Row::new(dense.row()).dot(query), place, docid))
+                })
+            })
+            .collect();
+        let near = first(all, wanted);
+        let mut spots = Vec::with_capacity(near.len());
+        for (score, place, docid) in near {
+            let Some(held) = self.parts.get(place) else {
+                continue;
+            };
+            if let Some(key) = held.part().key(docid)? {
+                let spot = Spot {
+                    key: key.to_vec(),
+                    part: place,
+                    docid,
+                };
+                spots.push((spot, f64::from(score)));
+            }
+        }
+        Ok(spots)
+    }
+
+    fn row(&self, spot: &Spot) -> Option<&Row> {
+        self.parts.get(spot.part)?.part().row(spot.docid)
+    }
+}
+
+/// A passage's score, its part's place and its docid there.
+type Near = (f32, usize, u32);
+
+/// The `wanted` of `near` that score highest, the highest first.
+fn first(mut near: Vec<Near>, wanted: usize) -> Vec<Near> {
+    let farther = |a: &Near, b: &Near| -> Ordering {
+        b.0.total_cmp(&a.0)
+            .then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
+    };
+    if wanted < near.len() {
+        let _nth = near.select_nth_unstable_by(wanted, farther);
+        near.truncate(wanted);
+    }
+    near.sort_unstable_by(farther);
+    near
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use oleaph_storage::Version;
+
+    use super::{Near, Snapshot, first};
+    use crate::index::dense::Encoder;
+    use crate::index::part::{Cut, Part};
+
+    /// `snapshot` at `at`, with each of `documents` as the passages given
+    /// (none: deleted).
+    fn after(snapshot: &Snapshot, at: u64, documents: &[(&str, &[&str])]) -> Snapshot {
+        let changed: BTreeSet<&[u8]> = documents.iter().map(|(key, _)| key.as_bytes()).collect();
+        let cuts = documents
+            .iter()
+            .map(|(key, passages)| {
+                let passages = passages.iter().map(|&text| (text.to_owned(), None));
+                Cut::new(key.as_bytes().to_vec(), passages.collect()).unwrap()
+            })
+            .collect();
+        let part = Part::of(cuts).unwrap();
+        snapshot.after(Version::new(at), &changed, part).unwrap()
+    }
+
+    fn found(snapshot: &Snapshot, query: &str) -> Vec<String> {
+        let mut found: Vec<String> = snapshot
+            .search(&Encoder::Lexical, query, 100)
+            .unwrap()
+            .iter()
+            .map(|hit| {
+                let key = String::from_utf8_lossy(hit.key()).into_owned();
+                format!("{key}#{} {}", hit.passage(), hit.text())
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Eight documents of two passages each, a part apiece.
+    fn eight() -> Snapshot {
+        (1..=8).fold(Snapshot::default(), |snapshot, n| {
+            after(
+                &snapshot,
+                n,
+                &[(&format!("doc{n}"), &["old one", "old two"])],
+            )
+        })
+    }
+
+    #[test]
+    fn what_changes_during_a_merge_holds_after_it() {
+        let before = eight();
+        let merged = before.merge().unwrap().expect("a full tier");
+        let changed = after(&before, 9, &[("doc3", &["new"]), ("doc5", &[])]);
+        let tidied = changed.with(merged);
+        assert_eq!(tidied.parts.len(), 2, "the merged part and the new one");
+        assert_eq!(tidied.watermark(), Version::new(9));
+        assert_eq!(tidied.len(), 13, "six documents of two, and one of one");
+        assert_eq!(found(&tidied, "new"), ["doc3#0 new"]);
+        let old: Vec<String> = [1, 2, 4, 6, 7, 8]
+            .iter()
+            .flat_map(|n| [format!("doc{n}#0 old one"), format!("doc{n}#1 old two")])
+            .collect();
+        assert_eq!(found(&tidied, "old"), old, "each with its own text");
+        assert!(tidied.merge().unwrap().is_none(), "tidy");
+    }
+
+    #[test]
+    fn the_nearest_come_first_and_no_more_than_wanted() {
+        let near = vec![(0.5, 1, 0), (0.9, 0, 4), (0.5, 0, 7), (-1.0, 0, 1)];
+        let order = [(0.9, 0, 4), (0.5, 0, 7), (0.5, 1, 0), (-1.0, 0, 1)];
+        for wanted in 0..=5 {
+            let expected: Vec<Near> = order.iter().copied().take(wanted).collect();
+            assert_eq!(first(near.clone(), wanted), expected, "{wanted}");
+        }
+    }
+
+    #[test]
+    fn a_part_with_nothing_left_is_dropped() {
+        let snapshot = after(&Snapshot::default(), 1, &[("a", &["x"]), ("b", &["y"])]);
+        let emptied = after(&snapshot, 2, &[("a", &[]), ("b", &[])]);
+        assert_eq!((emptied.parts.len(), emptied.len()), (1, 0));
+        let merged = emptied.merge().unwrap().expect("a hollow part");
+        assert!(emptied.with(merged).parts.is_empty(), "nothing is left");
+    }
+
+    #[test]
+    fn a_document_whose_key_starts_another_is_deleted_alone() {
+        // `a`'s second passage sorts after the first of `a\0\0`.
+        let documents: [(&str, &[&str]); 3] = [
+            ("a", &["x", "x"]),
+            ("a\0\0", &["x", "x"]),
+            ("a\0\0\0", &["x"]),
+        ];
+        let snapshot = after(&Snapshot::default(), 1, &documents);
+        let left = after(&snapshot, 2, &[("a", &[])]);
+        assert_eq!(found(&left, "x"), ["a\0\0\0#0 x", "a\0\0#0 x", "a\0\0#1 x"]);
+        let one = after(&snapshot, 2, &[("a", &[]), ("a\0\0\0", &[])]);
+        assert_eq!(found(&one, "x"), ["a\0\0#0 x", "a\0\0#1 x"]);
+    }
+}

@@ -439,6 +439,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     server.route_with(router);
     let mut indexings = tokio::time::interval(index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
+    let mut tidying: Option<tokio::task::JoinHandle<usize>> = None;
     // The console reads no line while it waits for a chore's round.
     let mut awaited = Awaited::Nothing;
     loop {
@@ -543,6 +544,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     let held = store.replicas();
                     indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
                     awaited.began(Chore::Index);
+                }
+                // Merging takes longer still, so the rounds go on beside it.
+                if tidying.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
+                    let indexes = indexes.clone();
+                    tidying = Some(tokio::task::spawn_blocking(move || indexes.tidy()));
                 }
                 continue;
             }
