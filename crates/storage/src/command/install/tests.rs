@@ -3,8 +3,8 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::{
-    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Curb, Fuel, Grant, Grants, Install, Limits,
-    Searchable, Sizes, Writers, is_label,
+    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Curb, Fuel, Grant, Grants, Heap, Install,
+    Limits, Searchable, Sizes, Writers, is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -18,6 +18,7 @@ fn installs() -> impl Strategy<Value = Install> {
         names().prop_map(Install::Removal),
         prop_oneof![Just(Writers::Anyone), Just(Writers::Apps)].prop_map(Install::Writers),
         any::<u64>().prop_map(|fuel| Install::Fuel(Fuel::new(fuel))),
+        (1..=512_u16).prop_map(|heap| Install::Heap(Heap::new(heap).unwrap())),
         prop_oneof![
             Just(Searchable::Not),
             Just(Searchable::Text),

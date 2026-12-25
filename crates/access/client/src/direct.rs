@@ -1447,9 +1447,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         };
         let kept = || {
             let installed = self.shards.installed(namespace, app);
-            let (digest, fuel) = installed.ok_or(Error::Refused(Abort::Uninstalled))?;
+            let (digest, allowance) = installed.ok_or(Error::Refused(Abort::Uninstalled))?;
             let body = oleaph_storage::module(digest);
-            Ok(oleaph_storage::Kept::installed(body, fuel, digest))
+            Ok(oleaph_storage::Kept::installed(body, allowance, digest))
         };
         let mut settling = Settling::default();
         let mut pauses = pauses();

@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{
-    AppName, Curb, Destinations, Digest, Fuel, Grants, KvStateOn, Limits, Medium, Searchable,
+    Allowance, AppName, Curb, Destinations, Digest, Grants, KvStateOn, Limits, Medium, Searchable,
     Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
@@ -389,11 +389,11 @@ impl Registry {
         self.apps.writers(namespace)
     }
 
-    /// The fuel a call in `namespace` may burn: [`Fuel::DEFAULT`] unless
-    /// the operator said another.
+    /// What a call in `namespace` may use: what [`Allowance::DEFAULT`] says
+    /// but for what the operator said.
     #[must_use]
-    pub fn fuel(&self, namespace: NamespaceId) -> Fuel {
-        self.apps.fuel(namespace)
+    pub fn allowance(&self, namespace: NamespaceId) -> Allowance {
+        self.apps.allowance(namespace)
     }
 
     /// Where the apps of `namespace` may call out to: nowhere unless the
@@ -856,13 +856,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(52);
+            let at = listed.len().saturating_sub(56);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 48]);
+            listed.extend_from_slice(&[0; 52]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -935,14 +935,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(48);
+            let at = listed.len().saturating_sub(52);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 44]);
+            listed.extend_from_slice(&[0; 48]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1027,14 +1027,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(44);
+            let at = listed.len().saturating_sub(48);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 40]);
+            listed.extend_from_slice(&[0; 44]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1160,11 +1160,11 @@ mod tests {
             put_bytes(&mut out, &namespace(*id)).unwrap();
         }
         // No pairs mix, every namespace syncs, none signs, none has apps,
-        // anyone writes each, every call burns the default fuel, no app
-        // calls out, none is searchable, no app is granted keys outside its
+        // anyone writes each, every call may use the default fuel and memory, no
+        // app calls out, none is searchable, no app is granted keys outside its
         // space or spent anything, no node serves Redis clients, and none
         // runs a judge.
-        out.extend_from_slice(&[0; 52]);
+        out.extend_from_slice(&[0; 56]);
         out
     }
 

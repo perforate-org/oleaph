@@ -25,7 +25,7 @@ use oleaph_meta::{Day, Registry, module};
 use oleaph_net::{Replica, Store};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    AppName, Command, Curb, Destinations, Digest, Fuel, Grants, Install, Outcome, Readiness,
+    Allowance, AppName, Command, Curb, Destinations, Digest, Grants, Install, Outcome, Readiness,
     Searchable, Writers,
 };
 
@@ -100,7 +100,7 @@ fn wanted(
                 .map(|(app, digest)| (app.clone(), digest))
                 .collect(),
             writers: kv.writers(),
-            fuel: kv.fuel(),
+            allowance: kv.allowance(),
             destinations: kv.destinations().clone(),
             searchable: kv.searchable(),
             grants: kv
@@ -117,7 +117,7 @@ fn wanted(
             .map(|(app, digest)| (app.clone(), digest))
             .collect(),
         writers: registry.writers(namespace),
-        fuel: registry.fuel(namespace),
+        allowance: registry.allowance(namespace),
         destinations: registry.destinations(namespace),
         searchable: registry.searchable(namespace),
         grants: registry
@@ -140,8 +140,8 @@ struct Shape {
     apps: BTreeMap<AppName, Digest>,
     /// Who may write the shard.
     writers: Writers,
-    /// The fuel a call may burn.
-    fuel: Fuel,
+    /// What a call may use.
+    allowance: Allowance,
     /// Where its apps may call out to.
     destinations: Destinations,
     /// Whether its replicas index its values for search.
@@ -181,8 +181,12 @@ fn changes(
     if recorded.writers != installed.writers {
         changes.push(Install::Writers(recorded.writers));
     }
-    if recorded.fuel != installed.fuel {
-        changes.push(Install::Fuel(recorded.fuel));
+    let (may, might) = (recorded.allowance, installed.allowance);
+    if may.fuel() != might.fuel() {
+        changes.push(Install::Fuel(may.fuel()));
+    }
+    if may.heap() != might.heap() {
+        changes.push(Install::Heap(may.heap()));
     }
     if recorded.destinations != installed.destinations {
         changes.push(Install::Destinations(recorded.destinations));

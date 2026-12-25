@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Access, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fuel, Header, Incoming,
-    Install, Interpreted, KvState, Language, Method, Noted, OutcallId, Outcalled, Outcome,
-    Response, Said, Sure as _, Version,
+    Access, Allowance, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Header,
+    Incoming, Install, Interpreted, KvState, Language, Method, Noted, OutcallId, Outcalled,
+    Outcome, Response, Said, Sure as _, Version,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -425,7 +425,7 @@ fn a_procedure_that_throws_fails_with_what_it_threw() {
 fn a_js_app_meets_the_web_as_one_and_says_its_cards() {
     interpreting();
     let bytes = js_guest();
-    let body = Body::new(Digest::component(&bytes), &bytes, Fuel::DEFAULT);
+    let body = Body::new(Digest::component(&bytes), &bytes, Allowance::DEFAULT);
     assert_eq!(oleaph_storage::face(Language::Wasm, body), Face::Handler);
     let cards = oleaph_storage::catalog(Language::Wasm, body).unwrap();
     let names: Vec<_> = cards.iter().map(oleaph_storage::Card::name).collect();

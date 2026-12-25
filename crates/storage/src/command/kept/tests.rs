@@ -6,7 +6,7 @@ use super::Procedures;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
-use crate::command::install::{AppName, Curb, Fuel, Install, Searchable};
+use crate::command::install::{Allowance, AppName, Curb, Fuel, Heap, Install, Searchable};
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::{Abort, Interpreted};
@@ -145,11 +145,14 @@ fn a_shard_is_searchable_as_installed_last() {
 }
 
 #[test]
-fn a_shard_burns_the_fuel_installed_last() {
+fn a_shard_allows_what_was_installed_last() {
     let mut procedures = Procedures::default();
-    assert_eq!(procedures.fuel(), Fuel::DEFAULT);
+    assert_eq!(procedures.allowance(), Allowance::DEFAULT);
     procedures.install(Install::Fuel(Fuel::new(7)));
-    assert_eq!(procedures.fuel(), Fuel::new(7));
+    let heap = Heap::new(9).unwrap();
+    procedures.install(Install::Heap(heap));
+    let allowance = Allowance::new(Fuel::new(7), heap);
+    assert_eq!(procedures.allowance(), allowance);
     let mut out = Vec::new();
     procedures.encode(&mut out).unwrap();
     let mut reader = Reader::new(&out);
@@ -162,7 +165,7 @@ fn a_shard_burns_the_fuel_installed_last() {
         Vec::new(),
     );
     let kept = procedures.resolve(&call).unwrap();
-    assert_eq!((kept.fuel(), kept.body()), (Fuel::new(7), None));
+    assert_eq!((kept.allowance(), kept.body()), (allowance, None));
 }
 
 #[test]

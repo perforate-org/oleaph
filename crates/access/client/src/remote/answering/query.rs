@@ -164,13 +164,13 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) ->
         .read(|state| {
             let kv = state.kv();
             let digest = kv.apps().find(|(name, _)| *name == app)?.1;
-            Some((digest, kv.procedure(digest), kv.fuel()))
+            Some((digest, kv.procedure(digest), kv.allowance()))
         })
         .await;
     match installed {
-        Ok(Some((digest, Some(body), fuel))) => Reply::Face(oleaph_storage::face(
+        Ok(Some((digest, Some(body), allowance))) => Reply::Face(oleaph_storage::face(
             Language::Wasm,
-            Body::new(digest, &body, fuel),
+            Body::new(digest, &body, allowance),
         )),
         Ok(Some((_, None, _))) => Reply::Refused(Abort::Unscripted),
         Ok(None) => Reply::Refused(Abort::Uninstalled),

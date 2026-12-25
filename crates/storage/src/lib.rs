@@ -60,9 +60,9 @@ pub use command::call::{
 };
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadLimits, BadSearchable,
-    BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel, Grant, Grants,
-    Install, Limits, Measure, Searchable, Sizes, Writers, is_label,
+    Allowance, AppName, BadAppName, BadCurb, BadDestination, BadFuel, BadGrant, BadHeap, BadLimits,
+    BadSearchable, BadSizes, BadWriters, Caller, Curb, Destination, Destinations, Exceeds, Fuel,
+    Grant, Grants, Heap, Install, Limits, Measure, Searchable, Sizes, Writers, is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;

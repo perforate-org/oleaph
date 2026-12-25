@@ -586,7 +586,7 @@ impl oleaph_http::Apps for Apps {
     }
 
     async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
-        let Some((digest, fuel)) = self.client.installed(namespace, app) else {
+        let Some((digest, allowance)) = self.client.installed(namespace, app) else {
             // The registry tells of the apps of crash fault tolerant
             // namespaces: the shards of others tell of theirs.
             let app = (namespace, app.clone());
@@ -609,7 +609,7 @@ impl oleaph_http::Apps for Apps {
             let body = oleaph_storage::module(digest)?;
             Some(oleaph_storage::face(
                 Language::Wasm,
-                Body::new(digest, &body, fuel),
+                Body::new(digest, &body, allowance),
             ))
         })
         .await;

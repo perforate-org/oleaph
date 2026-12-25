@@ -22,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
-use super::install::{AppName, Caller, Exceeds, Fuel, Measure, Sizes};
+use super::install::{Allowance, AppName, Caller, Exceeds, Fuel, Heap, Measure, Sizes};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
@@ -727,7 +727,7 @@ impl Call {
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session =
             Session::new(now, keys).beside(graph, kept.graph.map(|granted| self.within(granted)));
-        let running = Body::new(digest, &script, kept.fuel());
+        let running = Body::new(digest, &script, kept.allowance());
         let interpreted = match self.callee {
             Callee::Web => match self
                 .args
@@ -1035,29 +1035,35 @@ pub enum Language {
 }
 
 /// The body of a script or component a call runs, with its digest, and
-/// how many instructions it may run.
+/// what it may use as it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Body<'body> {
     digest: Digest,
     bytes: &'body [u8],
-    fuel: Fuel,
+    allowance: Allowance,
 }
 
 impl<'body> Body<'body> {
-    /// The body `bytes`, of `digest`, run within `fuel`.
+    /// The body `bytes`, of `digest`, run within `allowance`.
     #[must_use]
-    pub const fn new(digest: Digest, bytes: &'body [u8], fuel: Fuel) -> Self {
+    pub const fn new(digest: Digest, bytes: &'body [u8], allowance: Allowance) -> Self {
         Self {
             digest,
             bytes,
-            fuel,
+            allowance,
         }
     }
 
     /// How many instructions it may run: one that runs out fails.
     #[must_use]
     pub const fn fuel(&self) -> Fuel {
-        self.fuel
+        self.allowance.fuel()
+    }
+
+    /// How much memory it may hold: one that asks for more is refused it.
+    #[must_use]
+    pub const fn heap(&self) -> Heap {
+        self.allowance.heap()
     }
 
     /// Its digest.
@@ -1502,11 +1508,11 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
     }
 }
 /// What a shard keeps that a call runs with: the body of the version
-/// it runs, if the shard has it, and how many instructions it may run.
+/// it runs, if the shard has it, and what it may use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
     body: Option<Arc<[u8]>>,
-    fuel: Fuel,
+    allowance: Allowance,
     /// The digest of the version of the app a call of an app runs.
     digest: Option<Digest>,
     /// What it may do in the graph, if anything.
@@ -1514,12 +1520,12 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// `body`, run within `fuel`.
+    /// `body`, run within `allowance`.
     #[must_use]
-    pub const fn new(body: Option<Arc<[u8]>>, fuel: Fuel) -> Self {
+    pub const fn new(body: Option<Arc<[u8]>>, allowance: Allowance) -> Self {
         Self {
             body,
-            fuel,
+            allowance,
             digest: None,
             graph: None,
         }
@@ -1539,14 +1545,14 @@ impl Kept {
     }
 
     /// What a call of an app runs with: `body`, the version of the app
-    /// of `digest` installed, if it is to be had, run within `fuel`. A
+    /// of `digest` installed, if it is to be had, run within `allowance`. A
     /// transaction across shards runs a call ahead with the body this
     /// process keeps or fetches ([`module`](crate::module)).
     #[must_use]
-    pub const fn installed(body: Option<Arc<[u8]>>, fuel: Fuel, digest: Digest) -> Self {
+    pub const fn installed(body: Option<Arc<[u8]>>, allowance: Allowance, digest: Digest) -> Self {
         Self {
             body,
-            fuel,
+            allowance,
             digest: Some(digest),
             graph: None,
         }
@@ -1565,10 +1571,10 @@ impl Kept {
         self.digest
     }
 
-    /// How many instructions the call may run.
+    /// What the call may use.
     #[must_use]
-    pub const fn fuel(&self) -> Fuel {
-        self.fuel
+    pub const fn allowance(&self) -> Allowance {
+        self.allowance
     }
 }
 

@@ -186,6 +186,40 @@ fn an_app_that_stores_too_much_writes_no_more(console: &mut Console, addr: &str)
     ));
 }
 
+/// A call runs within the fuel and the memory its namespace gives it.
+fn an_app_runs_within_what_its_namespace_gives(console: &mut Console, addr: &str) {
+    // A namespace that gives each call little fuel fails the calls that
+    // burn more, on every shard once it switched, until it gives more.
+    drop(ask_for(console, "fuel default 100", 1, "ok"));
+    let starving = console.ask("apps", 1);
+    assert!(
+        starving.starts_with(
+            "default apps writes 100 fuel 128MiB memory calls none searches none shop "
+        ),
+        "{starving}"
+    );
+    let starved = http_until(
+        console,
+        (addr, "GET", "/default/shop/echo?arg=a"),
+        "HTTP/1.1 422 ",
+    );
+    assert!(starved.contains("ran out of fuel"), "{starved}");
+    drop(ask_for(console, "fuel default 100000000", 1, "ok"));
+    // And one that gives each call little memory fails the calls that ask
+    // for more.
+    drop(ask_for(console, "memory default 32MiB", 1, "ok"));
+    console.after("keep");
+    console.after("keep");
+    let cramped = console.ask("apps", 1);
+    assert!(
+        cramped.starts_with("default apps writes 100000000 fuel 32MiB memory calls "),
+        "{cramped}"
+    );
+    let grown = http(addr, "GET", "/default/shop/grow", "");
+    assert!(grown.contains("the procedure trapped"), "{grown}");
+    drop(ask_for(console, "memory default 128MiB", 1, "ok"));
+}
+
 #[test]
 fn an_app_the_operator_installs_answers_http_requests() {
     let dir = tempfile::tempdir().unwrap();
@@ -233,7 +267,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     a_question_goes_to_the_procedure_that_answers_it(addr);
     let apps = console.ask("apps", 1);
     assert!(
-        apps.starts_with("default anyone writes 100000000 fuel calls none searches none shop "),
+        apps.starts_with(
+            "default anyone writes 100000000 fuel 128MiB memory calls none searches none shop "
+        ),
         "{apps}"
     );
     the_leader_reports_what_the_app_spent(&mut console);
@@ -242,7 +278,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_for(&mut console, "searchable default text", 1, "ok"));
     let indexed = console.ask("apps", 1);
     assert!(
-        indexed.starts_with("default anyone writes 100000000 fuel calls none searches text shop "),
+        indexed.starts_with(
+            "default anyone writes 100000000 fuel 128MiB memory calls none searches text shop "
+        ),
         "{indexed}"
     );
     drop(ask_for(&mut console, "searchable default none", 1, "ok"));
@@ -252,7 +290,9 @@ fn an_app_the_operator_installs_answers_http_requests() {
     drop(ask_for(&mut console, "writers default apps", 1, "ok"));
     let guarding = console.ask("apps", 1);
     assert!(
-        guarding.starts_with("default apps writes 100000000 fuel calls none searches none shop "),
+        guarding.starts_with(
+            "default apps writes 100000000 fuel 128MiB memory calls none searches none shop "
+        ),
         "{guarding}"
     );
     console.after("keep");
@@ -261,21 +301,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
         guarded.ends_with("\r\n\r\nx"),
         "apps still write: {guarded}"
     );
-    // A namespace that gives each call little fuel fails the calls that
-    // burn more, on every shard once it switched, until it gives more.
-    drop(ask_for(&mut console, "fuel default 100", 1, "ok"));
-    let starving = console.ask("apps", 1);
-    assert!(
-        starving.starts_with("default apps writes 100 fuel calls none searches none shop "),
-        "{starving}"
-    );
-    let starved = http_until(
-        &mut console,
-        (addr, "GET", "/default/shop/echo?arg=a"),
-        "HTTP/1.1 422 ",
-    );
-    assert!(starved.contains("ran out of fuel"), "{starved}");
-    drop(ask_for(&mut console, "fuel default 100000000", 1, "ok"));
+    an_app_runs_within_what_its_namespace_gives(&mut console, addr);
     drop(http_until(
         &mut console,
         (addr, "GET", "/default/shop/echo?arg=a"),
@@ -355,7 +381,7 @@ fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(&format!(
-            "default anyone writes 100000000 fuel calls 127.0.0.1:{port} searches none shop "
+            "default anyone writes 100000000 fuel 128MiB memory calls 127.0.0.1:{port} searches none shop "
         )),
         "{apps}"
     );

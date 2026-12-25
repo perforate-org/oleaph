@@ -27,7 +27,7 @@ use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimTxn, each_seed};
 use oleaph_storage::{
-    Abort, Body, Call, Calling, Digest, Fuel, Interpret, Interpreted, Kept, Language, Library,
+    Abort, Allowance, Body, Call, Calling, Digest, Interpret, Interpreted, Kept, Language, Library,
     WriteBatch, interpret_with,
 };
 use openraft_rt_sim::SimRuntime;
@@ -336,7 +336,7 @@ fn a_call_across_two_shards_reads_each_and_writes_both_at_once() {
         assert_eq!(cluster.write(counts).await, Outcome::Acked);
         assert_eq!(cluster.split(b"count/m").await, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
-        let kept = Kept::new(None, Fuel::DEFAULT);
+        let kept = Kept::new(None, Allowance::DEFAULT);
 
         let mut txn = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
         let reply = txn
@@ -392,7 +392,7 @@ fn a_call_that_touches_a_key_it_does_not_declare_writes_nothing() {
         .with_body(b"adding".to_vec());
         let _given = interpret_with(Language::Wasm, Arc::new(Adding));
         let mut txn = Coordinator::new(&cluster).begin(NamespaceId::DEFAULT);
-        let kept = Kept::new(None, Fuel::DEFAULT);
+        let kept = Kept::new(None, Allowance::DEFAULT);
         let reply = txn
             .run_in(NamespaceId::DEFAULT, &narrow, &kept)
             .await

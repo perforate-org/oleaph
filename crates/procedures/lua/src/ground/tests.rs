@@ -2,8 +2,8 @@ use std::ops::Bound;
 
 use oleaph_resp::{Local, Reply};
 use oleaph_storage::{
-    Body, Call, Deadline, Digest, Fuel, Holding, Interpret as _, Interpreted, Lifetime, Session,
-    Unread,
+    Allowance, Body, Call, Deadline, Digest, Fuel, Holding, Interpret as _, Interpreted, Lifetime,
+    Session, Unread,
 };
 
 use super::{DOUBT, Ground, SLACK, Task};
@@ -37,7 +37,11 @@ fn run(ground: &Ground, body: &str) -> (Result<Reply, Reply>, usize) {
     let call = Call::new(Digest::of(body.as_bytes()), Vec::new(), Vec::new());
     let ran = ground.run(
         Task::new(
-            Body::new(Digest::of(body.as_bytes()), body.as_bytes(), Fuel::DEFAULT),
+            Body::new(
+                Digest::of(body.as_bytes()),
+                body.as_bytes(),
+                Allowance::DEFAULT,
+            ),
             &call,
             0,
         ),
@@ -84,7 +88,11 @@ fn a_run_near_the_limit_or_refused_does_not_settle() {
         ground
             .run(
                 Task::new(
-                    Body::new(Digest::of(body.as_bytes()), body.as_bytes(), Fuel::DEFAULT),
+                    Body::new(
+                        Digest::of(body.as_bytes()),
+                        body.as_bytes(),
+                        Allowance::DEFAULT,
+                    ),
                     &call,
                     0,
                 ),
@@ -128,7 +136,11 @@ fn a_script_runs_within_its_shards_budget() {
         let mut session = Session::new(Deadline::ZERO, holding);
         matches!(
             Lua51::new(LIMITS).interpret(
-                Body::new(Digest::of(body.as_bytes()), body.as_bytes(), fuel),
+                Body::new(
+                    Digest::of(body.as_bytes()),
+                    body.as_bytes(),
+                    Allowance::DEFAULT.burning(fuel)
+                ),
                 &call,
                 &mut session
             ),

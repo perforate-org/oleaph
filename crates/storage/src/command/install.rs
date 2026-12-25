@@ -18,6 +18,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::command::body::Digest;
 use crate::error::{Error, Result};
 
+mod allowance;
 mod caller;
 mod curb;
 mod destinations;
@@ -27,6 +28,7 @@ mod searchable;
 mod settings;
 mod sizes;
 
+pub use allowance::{Allowance, BadHeap, Heap};
 pub use caller::Caller;
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
@@ -276,7 +278,7 @@ impl fmt::Display for Fuel {
 }
 
 /// A change to the apps a shard has installed, to who may write it, or
-/// to how much a call may run.
+/// to what a call may use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Install {
@@ -295,6 +297,8 @@ pub enum Install {
     Writers(Writers),
     /// How many instructions each call may run from now on.
     Fuel(Fuel),
+    /// How much memory each call of an app may hold from now on.
+    Heap(Heap),
     /// Where the shard's apps may call out to from now on.
     Destinations(Destinations),
     /// Whether the shard's replicas index its values for search from now
@@ -378,6 +382,8 @@ const PART: u8 = 10;
 const ASSEMBLY: u8 = 11;
 /// The tag of [`Install::Preparation`].
 const PREPARATION: u8 = 12;
+/// The tag of [`Install::Heap`].
+const HEAP: u8 = 13;
 
 impl Install {
     /// The most bytes an [`Install::Part`] holds.
@@ -406,8 +412,9 @@ impl Install {
     /// `7 | name | curb` for what curbs it, `8 | name | stored u64 |
     /// burned u64` for what it may spend, `9 | sizes` for how large
     /// a body may be, `10 | part` for a part of a body,
-    /// `11 | name | count u32 | digest*` for a body put together, or
-    /// `12 | count u32 | digest*` for one to make ready,
+    /// `11 | name | count u32 | digest*` for a body put together,
+    /// `12 | count u32 | digest*` for one to make ready, or `13 | MiB u16`
+    /// for how much memory a call may hold,
     /// the name and the body length prefixed.
     ///
     /// # Errors
@@ -431,6 +438,10 @@ impl Install {
             Self::Fuel(fuel) => {
                 out.push(FUEL);
                 fuel.encode(out);
+            }
+            Self::Heap(heap) => {
+                out.push(HEAP);
+                heap.encode(out);
             }
             Self::Destinations(destinations) => {
                 out.push(DESTINATIONS);
@@ -490,6 +501,7 @@ impl Install {
             REMOVAL => Ok(Self::Removal(AppName::decode(reader)?)),
             WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
             FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
+            HEAP => Ok(Self::Heap(Heap::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
             SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
             GRANTS => Ok(Self::Grants {

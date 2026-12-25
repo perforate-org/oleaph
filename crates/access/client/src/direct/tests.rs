@@ -68,7 +68,7 @@ struct Scripted {
     /// What the replica beside this client applied, if there is one.
     applied: Option<(Shard, Version)>,
     /// The version of each app installed, and the fuel of a call.
-    installed: Option<(oleaph_storage::Digest, oleaph_storage::Fuel)>,
+    installed: Option<(oleaph_storage::Digest, oleaph_storage::Allowance)>,
 }
 
 impl Scripted {
@@ -159,7 +159,7 @@ impl Shards for Scripted {
         &self,
         _namespace: NamespaceId,
         _app: &oleaph_storage::AppName,
-    ) -> Option<(oleaph_storage::Digest, oleaph_storage::Fuel)> {
+    ) -> Option<(oleaph_storage::Digest, oleaph_storage::Allowance)> {
         self.installed
     }
 
@@ -410,7 +410,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         second: Some(b"m"),
         installed: Some((
             oleaph_storage::Digest::component(b"shop 1"),
-            oleaph_storage::Fuel::DEFAULT,
+            oleaph_storage::Allowance::DEFAULT,
         )),
         ..Scripted::new([
             Reply::Misrouted(halves.left().clone()),
