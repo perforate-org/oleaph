@@ -606,6 +606,27 @@ fn a_steward_moves_a_namespace_at_once() {
 }
 
 #[test]
+fn whoever_moves_a_namespace_waits_until_the_directory_knows_from_anyone() {
+    let town = Town::new();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    let ledgers = town.ledgers.lock();
+    let moving = Tenants::listed(ledgers[&DIRECTORY].kv(), SHOP).unwrap();
+    drop(ledgers);
+    let moving = moving.unwrap();
+    let steward = steward(&town);
+    let lodging = Lodging::new(&steward);
+    let learnt = || ready(lodging.learnt(DIRECTORY, (SHOP, &moving)));
+    assert_eq!(learnt(), Err(Unopened::Pending), "it is not there");
+    run_errands(&town);
+    land(&town, SHOP, [EAST, WEST]);
+    learn(&town, SHOP);
+    assert_eq!(learnt(), Ok(()), "another told it");
+}
+
+#[test]
 fn a_move_goes_on_where_it_stopped() {
     for errands in [false, true] {
         let town = Town::new();

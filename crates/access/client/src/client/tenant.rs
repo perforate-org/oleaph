@@ -748,8 +748,7 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let awaited = alone(&key).ok_or(Unopened::Refused)?;
         let learn = Ask::Learn(tenant);
         let learn = learn.to_bytes().map_err(|_| Unopened::Refused)?;
-        let mut pauses = pauses();
-        loop {
+        for pause in pauses() {
             let shown = self.client.proof(shard, awaited.clone()).await;
             if self.show(directory, learn.clone(), shown).await.is_some() {
                 return Ok(());
@@ -760,8 +759,9 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             if now.is_none_or(|now| now.phase() != listed.phase()) {
                 return Ok(());
             }
-            self.waited(&mut pauses).await?;
+            self.client.pause(pause).await;
         }
+        Err(Unopened::Pending)
     }
 
     /// Has `shard` take `command` on what is `shown`, if anything is: the
