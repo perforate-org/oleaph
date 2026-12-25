@@ -5,7 +5,6 @@ import (
 	"math/rand"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Across drives transactions over keys of several shards with `oleaph
@@ -37,9 +36,10 @@ func (c *Client) across(h *History[Act], acts []Act) Outcome {
 		} else {
 			operations = append(operations, "get", act.Key)
 		}
+		operations = append(operations, c.cluster.Stands.home(act.Key)...)
 	}
 	event := Event[Act]{Client: c.ID, Call: now()}
-	out, err := c.cluster.Transact(c.ID, operations, 10*time.Second)
+	out, err := c.cluster.Transact(c.ID, operations, 2*c.cluster.Stands.patience())
 	event.Return = now()
 	event.Outcome = outcome(out, acts)
 	event.Steps = acts

@@ -227,6 +227,14 @@ impl Asked {
         )
     }
 
+    /// How many matches there may be over `drawing` at most, or over part of
+    /// its chain, wherever one begins.
+    pub(crate) fn most_matches(&self, drawing: &Drawing) -> usize {
+        let leaps = self.leaps.iter().chain(&self.optional);
+        let ways = leaps.map(|leap| leap.most_walks(drawing));
+        ways.fold(drawing.spots.len(), usize::saturating_mul)
+    }
+
     /// Its answer over `drawing`.
     pub(crate) fn answer(&self, drawing: &Drawing) -> Vec<Row> {
         let mut matches = Vec::new();
@@ -317,6 +325,22 @@ impl Leap {
             steps.extend((back && !is_taken).then_some((*from, edge)));
         }
         steps
+    }
+
+    /// How many walks there may be from one node at most, or back to one.
+    fn most_walks(&self, drawing: &Drawing) -> usize {
+        let either = Self {
+            way: Way::Either,
+            ..self.clone()
+        };
+        let spots = 0..drawing.spots.len();
+        let steps = spots.map(|here| either.steps(drawing, here).len()).max();
+        let steps = steps.unwrap_or_default().max(1);
+        let (least, most) = self.times.unwrap_or((1, 1));
+        let walks = (0..=most).scan(1_usize, |walks, _| {
+            Some(std::mem::replace(walks, walks.saturating_mul(steps)))
+        });
+        walks.skip(least).fold(0, usize::saturating_add)
     }
 
     /// Where it leads from `start`, and over which edges.

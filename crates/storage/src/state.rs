@@ -46,7 +46,6 @@ pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::versions::{Footprint, Versions};
 pub use self::view::{Entry, View};
-pub use self::window::{Limit, Window};
 
 mod chunks;
 mod clock;
@@ -59,7 +58,13 @@ mod standing;
 mod transit;
 mod versions;
 mod view;
-mod window;
+
+/// How many bytes `key` and its newest `value` take: none with no value.
+fn taken(key: &[u8], value: Option<&[u8]>) -> u64 {
+    value.map_or(0, |value| {
+        u64::try_from(key.len().saturating_add(value.len())).unwrap_or(u64::MAX)
+    })
+}
 
 /// What applying a command changed, as
 /// [`KvState::apply_noting`] tells it.
@@ -72,6 +77,11 @@ pub enum Noted<'key> {
     /// A version of this key, with the value it wrote or none for a removal,
     /// that the state is about to forget: told before the key itself.
     Forgot(&'key [u8], Version, Option<&'key [u8]>),
+    /// This key was written: it and its newest value took the first of these
+    /// many bytes before, and take the second now, none when it holds no
+    /// value. Its older versions, which a read may still see, are not
+    /// counted.
+    Took(&'key [u8], u64, u64),
     /// Every key of this span: the shard gave it to another, or took it
     /// from one. Their versions stay as they are.
     Handed(&'key Span),
@@ -818,6 +828,8 @@ impl<M: Keys> KvStateOn<M> {
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, value.as_deref());
+                let took = taken(&key, held);
+                noted(Noted::Took(&key, took, taken(&key, value.as_deref())));
                 history.write(version, value.map(Vec::into_boxed_slice));
                 let _forgot = forgetting.forget(&key, history, noted);
                 due.moved(&key, before, history.due());
