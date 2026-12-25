@@ -9,10 +9,10 @@ use oleaph_storage::{Abort, Access, Call, Command, Deadline, Outcome, Sure as _,
 
 use super::{at_moment, call, called, failed, interpreting};
 
-const FRIEND: EdgeLabel = EdgeLabel::new(0);
+pub(super) const FRIEND: EdgeLabel = EdgeLabel::new(0);
 
 /// Applies `command` to `state` at `version`, which is its moment too.
-fn command(state: &mut ShardState, version: u64, command: Command) -> Outcome {
+pub(super) fn command(state: &mut ShardState, version: u64, command: Command) -> Outcome {
     interpreting();
     let (at, moment) = (Version::new(version), Deadline::new(version));
     let applied = state.apply_noting(at, moment, command, |_| {}).sure();
@@ -27,7 +27,7 @@ fn apply(state: &mut ShardState, version: u64, call: Call) -> Outcome {
 }
 
 /// The text a call replied with.
-fn text(outcome: &Outcome) -> String {
+pub(super) fn text(outcome: &Outcome) -> String {
     let Outcome::Called { reply, .. } = outcome else {
         panic!("{outcome:?}");
     };

@@ -16,6 +16,7 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
+use crate::merkle::block::Derived;
 use crate::merkle::{Digest, Invalid};
 
 /// The context of a branch's hash: its two children.
@@ -25,10 +26,8 @@ const ROOT: &str = "oleaph-crypto 2026-12 dense root";
 /// The context of the hash of a place past the last leaf.
 const VOID: &str = "oleaph-crypto 2026-12 dense void";
 
-static FORK_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(FORK));
-static ROOT_HASHER: LazyLock<blake3::Hasher> =
-    LazyLock::new(|| blake3::Hasher::new_derive_key(ROOT));
+static FORK_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(FORK));
+static ROOT_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(ROOT));
 
 /// The hash of a subtree past the last leaf, at each level: a void at
 /// the bottom, and a branch of two of the level below above it.
@@ -57,9 +56,7 @@ pub(super) fn fork(left: Digest, right: Digest) -> (hash: Digest)
     ensures
         hash == fork_of(left, right),
 {
-    let mut hasher = blake3::Hasher::clone(&FORK_HASHER);
-    let _hasher = hasher.update(left.as_bytes()).update(right.as_bytes());
-    Digest::new(*hasher.finalize().as_bytes())
+    Digest::new(FORK_KEY.hash([left.as_bytes().as_slice(), right.as_bytes()]))
 }
 
 /// The root of a tree of `count` leaves whose top is `top`. Trusted, as
@@ -69,9 +66,7 @@ pub(super) fn rooted(count: u32, top: Digest) -> (hash: Digest)
     ensures
         hash == rooted_of(count as int, top),
 {
-    let mut hasher = blake3::Hasher::clone(&ROOT_HASHER);
-    let _hasher = hasher.update(&count.to_le_bytes()).update(top.as_bytes());
-    Digest::new(*hasher.finalize().as_bytes())
+    Digest::new(ROOT_KEY.hash([count.to_le_bytes().as_slice(), top.as_bytes()]))
 }
 
 /// The hash of a subtree past the last leaf at `level`. Trusted, as

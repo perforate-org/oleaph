@@ -18,7 +18,7 @@ from oleaph import (
 )
 from oleaph import Node as GraphNode
 from oleaph._frame import Reader
-from oleaph._value import QueryParameter
+from oleaph._value import QueryParameter, decode_value, encode_value
 from oleaph.query import decode_result
 
 from .node import Node, opened
@@ -46,6 +46,9 @@ GIVEN: dict[str, QueryParameter] = {
     "datetime": temporal.DateTime(-5, 999_999_999),
     "local_datetime": temporal.LocalDateTime(5, 1),
     "zoned_datetime": temporal.ZonedDateTime(5, 1, -3600),
+    "far_datetime": temporal.DateTime(253_402_300_799, 999_999_999),
+    "far_local_datetime": temporal.LocalDateTime(-(1 << 40), 1),
+    "far_zoned_datetime": temporal.ZonedDateTime(1 << 40, 1, 3600),
     "zoned_time": temporal.ZonedTime(5, 3600),
     "duration": temporal.Duration(-1, -5),
 }
@@ -94,6 +97,35 @@ async def test_pythons_own_dates_and_times_come_back_as_they_were(node: Node) ->
     assert result.into(Moments)[0].zoned.utcoffset() == dt.timedelta(hours=9)
     utc = temporal.Time(5000).to_python()
     assert utc == dt.time(microsecond=5, tzinfo=dt.UTC)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "nanos", "size"),
+    [
+        (0, 0, 8),
+        (-1, 999_999_999, 8),
+        (9_223_372_036, 854_775_807, 8),
+        (9_223_372_036, 854_775_808, 12),
+        (-9_223_372_037, 145_224_192, 8),
+        (-9_223_372_037, 145_224_191, 12),
+    ],
+)
+def test_a_datetime_is_laid_in_8_bytes_or_in_12_where_they_do_not_reach_it(
+    seconds: int, nanos: int, size: int
+) -> None:
+    for value, near, far, zone in [
+        (temporal.DateTime(seconds, nanos), 35, 23, 0),
+        (temporal.LocalDateTime(seconds, nanos), 36, 24, 0),
+        (temporal.ZonedDateTime(seconds, nanos, -3600), 37, 25, 4),
+    ]:
+        laid = encode_value(value)
+        assert (laid[0], len(laid)) == (near if size == 8 else far, 1 + size + zone)
+        assert decode_value(Reader(laid)) == value
+
+
+def test_a_whole_second_of_nanoseconds_is_no_datetime_s() -> None:
+    with pytest.raises(OverflowError):
+        encode_value(temporal.DateTime(0, 1_000_000_000))
 
 
 @dataclass

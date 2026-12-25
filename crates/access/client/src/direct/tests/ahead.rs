@@ -442,6 +442,40 @@ fn a_call_reads_many_vertices_of_another_shard_in_one_run_more() {
     assert_eq!(runs, [2, 2], "one for the vertices near, one to its end");
 }
 
+/// The vertices are listed, and what lies beside them read, a run more for
+/// each, however many shards hold them. A call whose list has another vertex
+/// by the time it is prepared lists them again.
+#[test]
+fn a_call_lists_vertices_and_reads_beside_them_across_shards() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let (pair, vertices) = graphed(assurance, "write-graph");
+        let shelve = |shelved: &[(&str, &str)]| {
+            let shelved = shelved.iter().map(|(of, value)| format!("{of}={value}"));
+            replied(&shelved.collect::<Vec<_>>().join(" "))
+        };
+        for (at, (vgp, value)) in [(0, (1, "1")), (1, (9000, "3"))] {
+            let key = crate::fixture::beside(Vgp::new(vgp));
+            let replica = pair.shards.get(at).unwrap();
+            let _put = replica.apply(Command::Kv(WriteBatch::new().put(key, value)));
+            // The moment of the last command is not over yet.
+            replica.tick(NOW.checked_add(5).unwrap());
+        }
+        let [a, b, c, d] = vertices.each_ref().map(String::as_str);
+        let shelved = [(a, "1"), (b, ""), (c, "3"), (d, "")];
+        *pair.rehearsals.lock() = 0;
+        assert_eq!(
+            pair.run("shelve", &[]),
+            Ok(shelve(&shelved)),
+            "{assurance:?}"
+        );
+        let runs = *pair.rehearsals.lock();
+        let reads = crate::fixture::call("shelve", &[]).with_access(Access::Read);
+        assert_eq!(pair.run_call(&reads), Ok(shelve(&shelved)), "{assurance:?}");
+        let expected = if assurance == Assurance::Bft { 3 } else { 0 };
+        assert_eq!(runs, expected, "a list, the keys and an answer");
+    }
+}
+
 /// What two vertices have of their own is changed on the shard of each, and
 /// a call run again finds what the one before it left.
 #[test]

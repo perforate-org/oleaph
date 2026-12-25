@@ -49,10 +49,17 @@
 
 use std::ops::RangeInclusive;
 
+use lara_graph::NodeLabel;
+use oleaph_graph::{Roster, Vgp};
+
 use crate::{Span, Spans};
 
 /// The first byte of every grouped key.
 pub const MARK: u8 = 0xFF;
+
+/// What the key of the graph's names holds past its slot, and what that is
+/// the slot of.
+const CATALOG: &[u8] = b"catalog";
 
 /// What the keys of every app's space begin with.
 pub(crate) const APPS: &[u8] = b"app/";
@@ -84,7 +91,7 @@ pub struct Slot(u16);
 
 impl Slot {
     /// How many slots there are: one for each graph partition.
-    pub const COUNT: u16 = oleaph_graph::Vgp::COUNT;
+    pub const COUNT: u16 = Vgp::COUNT;
 
     /// The first slot.
     pub const FIRST: Self = Self(0);
@@ -127,7 +134,7 @@ impl Slot {
 /// Whether a shard of `held` holds graph partition `vgp`: the slot of
 /// the same number, if the slot's keys begin in the span.
 #[must_use]
-pub fn holds_partition(held: &Spans, vgp: oleaph_graph::Vgp) -> bool {
+pub fn holds_partition(held: &Spans, vgp: Vgp) -> bool {
     Slot::new(vgp.get()).is_some_and(|slot| held.contains(&slot.start()))
 }
 
@@ -135,7 +142,7 @@ pub fn holds_partition(held: &Spans, vgp: oleaph_graph::Vgp) -> bool {
 /// another, as [`holds_partition`] says of one: the slots of the same
 /// numbers, in one span.
 #[must_use]
-pub fn holds_partitions(held: &Spans, vgps: &RangeInclusive<oleaph_graph::Vgp>) -> bool {
+pub fn holds_partitions(held: &Spans, vgps: &RangeInclusive<Vgp>) -> bool {
     let [first, last] = [vgps.start(), vgps.end()].map(|vgp| Slot::new(vgp.get()));
     let holds = |(from, to): (Slot, Slot)| {
         let mut spans = held.iter();
@@ -146,7 +153,7 @@ pub fn holds_partitions(held: &Spans, vgps: &RangeInclusive<oleaph_graph::Vgp>) 
 
 /// Whether the slot of any graph partition from one to another begins in
 /// `span`.
-pub(crate) fn meets(span: &Span, vgps: &RangeInclusive<oleaph_graph::Vgp>) -> bool {
+pub(crate) fn meets(span: &Span, vgps: &RangeInclusive<Vgp>) -> bool {
     Slots::of(span).is_some_and(|slots| {
         slots.first().get() <= vgps.end().get() && vgps.start().get() <= slots.last().get()
     })
@@ -313,6 +320,21 @@ pub fn reserved(slot: Slot, rest: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The vertices of a namespace that carry `label`, or all of them without
+/// one: the first page of them.
+#[must_use]
+pub const fn roster(label: Option<NodeLabel>) -> Roster {
+    let all = Vgp::new(Slot::FIRST.0)..=Vgp::new(Slot::LAST.0);
+    Roster::new(label, all, Roster::MOST)
+}
+
+/// The key a namespace keeps the names of its graph's labels and properties
+/// under.
+#[must_use]
+pub fn catalog() -> Vec<u8> {
+    reserved(Slot::of(CATALOG), CATALOG)
+}
+
 /// Where the slot of `key` begins ([`Slot::start`]), the place before
 /// which a shard may split; `None` for a key that belongs to no group.
 #[must_use]
@@ -426,7 +448,7 @@ mod tests {
     fn a_span_meets_the_partitions_whose_slots_begin_in_it() {
         let at = |slot: u16| Slot::new(slot).unwrap().start();
         let span = Span::new(at(10), End::Before(at(20).into())).unwrap();
-        let vgps = |first, last| oleaph_graph::Vgp::new(first)..=oleaph_graph::Vgp::new(last);
+        let vgps = |first, last| super::Vgp::new(first)..=super::Vgp::new(last);
         for (first, last) in [(10, 10), (19, 19), (3, 10), (19, 30), (3, 30), (12, 13)] {
             assert!(super::meets(&span, &vgps(first, last)), "{first} to {last}");
         }
