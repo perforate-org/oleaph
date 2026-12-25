@@ -234,12 +234,12 @@ fn many_changes_to_edges_are_one_transaction() {
     let (refused, _) = change(transacted(Some(missing)));
     assert_eq!(refused, Ok(Err(missing)), "not tried again");
 
-    let stamp = Stamp::new(Version::new(5), Deadline::new(9));
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
     let locked = Abort::Locked {
         key: b"a".to_vec(),
         by: TxnId::new(7),
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-        deadline: Deadline::new(1_000),
+        deadline: Deadline::from_millis(1_000),
     };
     let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
     let begun = transacted(None).into_iter().take(2);
