@@ -20,6 +20,7 @@ oleaph-crypto.workspace = true
 oleaph-metrics.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 openraft-rt.workspace = true
 parking_lot.workspace = true

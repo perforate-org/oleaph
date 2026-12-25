@@ -6,8 +6,17 @@
 import { AttachmentBuilder, Client, Events, GatewayIntentBits } from 'discord.js';
 import Redis from 'ioredis';
 
-const redis = new Redis(process.env.REDIS_URL);
-redis.on('error', (error) => console.log('bot: redis', error.message));
+/** Sends commands to Redis in one go, with ioredis or, in Bun, with the client that is built in. */
+function connect(url) {
+  if (process.versions.bun) {
+    const redis = new Bun.RedisClient(url);
+    return (...commands) => Promise.all(commands.map(([name, ...args]) => redis.send(name, args.map(String))));
+  }
+  const redis = new Redis(url);
+  redis.on('error', (error) => console.log('bot: redis', error.message));
+  return (...commands) => Promise.all(commands.map((command) => redis.call(...command)));
+}
+const redis = connect(process.env.REDIS_URL);
 
 const { Guilds, GuildMessages, MessageContent } = GatewayIntentBits;
 const client = new Client({ intents: [Guilds, GuildMessages, MessageContent] });
@@ -16,14 +25,15 @@ client.on(Events.Error, (error) => console.log('bot: error', error.message));
 client.on(Events.MessageCreate, async (message) => {
   const number = message.webhookId && /^trial (\d+)$/.exec(message.content)?.[1];
   if (!number) return;
-  const content = `answer ${number} ${await redis.incr('total')}`;
+  const [total] = await redis(['INCR', 'total']);
+  const content = `answer ${number} ${total}`;
   const files = number % 5 === 0
     ? [new AttachmentBuilder(Buffer.from(`file ${number}`), { name: 'answer.txt' })]
     : [];
   const answer = await message.channel.send({ content, files });
-  await redis.multi().hincrby('kinds', number % 3, 1).rpush('log', number).exec();
+  await redis(['MULTI'], ['HINCRBY', 'kinds', number % 3, 1], ['RPUSH', 'log', number], ['EXEC']);
   await message.react('✅');
-  await redis.eval("return redis.call('ZINCRBY', KEYS[1], 1, ARGV[1])", 1, 'board', `user${number % 4}`);
+  await redis(['EVAL', "return redis.call('ZINCRBY', KEYS[1], 1, ARGV[1])", 1, 'board', `user${number % 4}`]);
   await answer.edit(`${content} done`);
 });
 

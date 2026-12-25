@@ -61,6 +61,7 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
+use oleaph_vault::{Directory, Vault};
 
 use crate::backup::Backup;
 use crate::backup::rewind::{Played, Rewind, Unplayable};
@@ -70,13 +71,11 @@ use crate::snapshot::SnapshotBytes;
 use crate::types::NodeId;
 
 use self::format::{Digest, Manifest, Mark, Marks, Section, page, sections};
-use self::vault::{Directory, Vault};
 
 pub(crate) mod audit;
 mod format;
 pub(crate) mod held;
 pub(crate) mod trim;
-pub(crate) mod vault;
 
 const LOG: &str = "log";
 const CHUNK: &str = "chunk";

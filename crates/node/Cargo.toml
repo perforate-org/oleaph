@@ -47,6 +47,7 @@ oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
 futures-util.workspace = true
@@ -71,6 +72,7 @@ wasm = ["dep:oleaph-wasm"]
 hmac.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -49,7 +49,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
-use oleaph_shard::{Shard, ShardId};
+use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Digest, End, Face, Fate, KeyValue, Lock, MAX_PARTS,
     MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
@@ -92,6 +92,7 @@ pub use self::swept::Swept;
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
 const JUDGE: u8 = 3;
+const KEPT: u8 = 4;
 
 const BEGIN: u8 = 1;
 const GET: u8 = 2;
@@ -132,6 +133,7 @@ const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
 pub(in crate::remote) const LOCKED: u8 = 40;
+const AFFIRM: u8 = 41;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -244,6 +246,10 @@ pub enum Request {
     /// The passages of a judged search, for this node's judge to order: a
     /// [`Reply::Judged`].
     Judge(Judging),
+    /// The chunk of the namespace that has the name, whether or not the
+    /// node holds a replica of any shard of it: one whose replica left may
+    /// be the only one that has it still. Answered with [`Reply::Chunk`].
+    Kept(NamespaceId, ChunkName),
 }
 
 /// A call on a replica of one shard, which its leader answers.
@@ -446,6 +452,12 @@ pub enum Call {
     /// keeps no chunks, or holds no replica of the shard, answers
     /// [`Reply::NoReplica`].
     Chunk(ChunkName),
+    /// Says that the node keeps the chunk of the shard's namespace named
+    /// so, once it read it whole: a [`Reply::Held`], from when on it keeps
+    /// it as one held now, or a [`Reply::Chunk`] of `None` when it has none,
+    /// or a bad one. A node that keeps no chunks, or holds no replica of
+    /// the shard, answers [`Reply::NoReplica`].
+    Affirm(ChunkName),
     /// The digests of the parcels a shard holds of a span now, in key
     /// order, cut by [`Cut::DEFAULT`](oleaph_storage::Cut::DEFAULT) as [`Call::Parcel`] cuts them: a
     /// [`Reply::Digests`]. A client that imports the span again need not
@@ -603,10 +615,11 @@ pub enum Reply {
     Ran(Vec<u8>),
     /// The answer to [`Call::Rehearse`].
     Rehearsed(Box<Rehearsed>),
-    /// The answer to [`Call::Hold`]: the node holds the chunk so named.
+    /// The answer to [`Call::Hold`] and [`Call::Affirm`]: the node holds
+    /// the chunk so named.
     Held(ChunkName),
-    /// The answer to [`Call::Chunk`]: the chunk, or `None` when the node
-    /// does not keep it.
+    /// The answer to [`Call::Chunk`] and [`Request::Kept`]: the chunk, or
+    /// `None` when the node does not keep it.
     Chunk(Option<Chunk>),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
@@ -667,6 +680,11 @@ impl Request {
                 out.push(JUDGE);
                 judging.encode(&mut out)?;
             }
+            Self::Kept(namespace, name) => {
+                out.push(KEPT);
+                out.extend_from_slice(&namespace.get().to_le_bytes());
+                out.extend_from_slice(name.as_bytes());
+            }
         }
         Ok(out)
     }
@@ -682,6 +700,10 @@ impl Request {
             MAP => Self::Map,
             SHARD => Self::Shard(ShardId::new(reader.read()?), Call::decode(&mut reader)?),
             JUDGE => Self::Judge(Judging::decode(&mut reader)?),
+            KEPT => Self::Kept(
+                NamespaceId::new(reader.read()?),
+                ChunkName::decode(&mut reader)?,
+            ),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -784,6 +806,7 @@ impl Call {
             | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
+            | Self::Affirm(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => None,
         }
@@ -841,6 +864,7 @@ impl Call {
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Hold(chunk) => chunk::put_chunk(out, HOLD, chunk)?,
             Self::Chunk(name) => chunk::put_name(out, CHUNK, *name),
+            Self::Affirm(name) => chunk::put_name(out, AFFIRM, *name),
             Self::Scan { at, window } => {
                 out.push(SCAN);
                 out.extend_from_slice(&at.get().to_le_bytes());
@@ -871,12 +895,7 @@ impl Call {
                 put_bytes(out, proof)?;
             }
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
-            Self::Listed(windows, since) => {
-                out.push(LIST);
-                out.extend_from_slice(&since.nanos().to_le_bytes());
-                put_count(out, windows.len())?;
-                windows.iter().try_for_each(|window| window.encode(out))?;
-            }
+            Self::Listed(windows, since) => put_listed(out, windows, *since)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
@@ -947,6 +966,7 @@ impl Call {
             | Self::Rehearse(_)
             | Self::Hold(_)
             | Self::Chunk(_)
+            | Self::Affirm(_)
             | Self::Digests(_)
             | Self::Accept { .. }
             | Self::Witness { .. } => false,
@@ -984,6 +1004,7 @@ impl Call {
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             HOLD => Ok(Self::Hold(Chunk::decode(reader)?)),
             CHUNK => Ok(Self::Chunk(ChunkName::decode(reader)?)),
+            AFFIRM => Ok(Self::Affirm(ChunkName::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 window: Window::decode(reader)?,
@@ -1321,6 +1342,14 @@ impl Reply {
 fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
     out.push(FATE);
     lock.encode(out)
+}
+
+/// Appends [`Call::Listed`] of `windows`, as of `since` or later.
+fn put_listed(out: &mut Vec<u8>, windows: &[Window], since: Deadline) -> io::Result<()> {
+    out.push(LIST);
+    out.extend_from_slice(&since.nanos().to_le_bytes());
+    put_count(out, windows.len())?;
+    windows.iter().try_for_each(|window| window.encode(out))
 }
 
 /// Appends [`Call::Grounded`] of `command` and `proofs`.

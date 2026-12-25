@@ -207,6 +207,25 @@ impl Query<'_> {
         ))
     }
 
+    /// The same in SQL, whose parameters `$1`, `$2`, … are `parameters` in
+    /// order. Each label is a table: one of nodes has their properties as its
+    /// columns, and one of edges what they join too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    #[cfg(feature = "gql")]
+    pub fn sql(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = gql::Value>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::sql(text),
+            gql::numbered(parameters),
+        ))
+    }
+
     /// The answer to `statement`, as [`Query::gql`] gives it: what may be asked
     /// of the graph without a word of GQL, by the names that queries use.
     ///
@@ -317,6 +336,24 @@ impl Update<'_> {
         self.ask(&gql::Statement::new(
             gql::Text::gql(text),
             parameters.collect(),
+        ))
+    }
+
+    /// The same in SQL, as [`Query::sql`] has it: a statement that may change
+    /// the graph, as [`Update::gql`]'s may.
+    ///
+    /// # Errors
+    ///
+    /// As [`Update::gql`].
+    #[cfg(feature = "gql")]
+    pub fn sql(
+        &mut self,
+        text: &str,
+        parameters: impl IntoIterator<Item = gql::Value>,
+    ) -> Result<gql::Answer, gql::Error> {
+        self.ask(&gql::Statement::new(
+            gql::Text::sql(text),
+            gql::numbered(parameters),
         ))
     }
 

@@ -155,9 +155,13 @@ impl Stored {
     /// added up: one that held 5 bytes for 3 seconds held 15.
     #[must_use]
     pub fn held(self, second: u64) -> u128 {
+        self.held.saturating_add(self.since(second))
+    }
+
+    /// The same, but for the seconds before that was last counted.
+    pub(super) fn since(self, second: u64) -> u128 {
         let seconds = u128::from(second.saturating_sub(self.second));
-        let since = u128::from(self.bytes).saturating_mul(seconds);
-        self.held.saturating_add(since)
+        u128::from(self.bytes).saturating_mul(seconds)
     }
 
     /// The same, once it grew by `growth` in `second`.

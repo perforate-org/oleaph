@@ -6,7 +6,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use oleaph_client::{
     Call as ClientCall, Chunk, ChunkName, Client, Collected, Collector, Coordinator, Direct,
-    Error as ClientError, Hit, Reach as _, Reply, Request as ClientRequest, Search, Transacted,
+    Error as ClientError, Hit, Reach as _, Reply, Request as ClientRequest, Search, Shards as _,
+    Sought, Transacted,
 };
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
@@ -793,6 +794,14 @@ impl oleaph_net::Holding for Kept {
             .map_err(|_| std::io::Error::other("poisoned"))?;
         Ok(kept.get(&(namespace, name)).cloned())
     }
+
+    fn affirm(
+        &self,
+        namespace: NamespaceId,
+        name: ChunkName,
+    ) -> std::io::Result<Option<ChunkName>> {
+        Ok(self.chunk(namespace, name)?.map(|chunk| chunk.name()))
+    }
 }
 
 /// A client hands a chunk to the replicas of the shard that holds a key,
@@ -826,7 +835,9 @@ async fn nodes_keep_chunks_once_given_a_place(
         Err(ClientError::Unheld { held: 1, needed: 2 }),
         "one of three"
     );
-    nodes[&2].server.hold_with(Arc::new(Kept::default()));
+    let second = Arc::new(Kept::default());
+    let also = Arc::clone(&second);
+    nodes[&2].server.hold_with(also);
     assert_eq!(
         direct.hold(NamespaceId::DEFAULT, b"k", &chunk).await,
         Ok(chunk.name()),
@@ -888,9 +899,40 @@ async fn nodes_keep_chunks_once_given_a_place(
             .chunk(NamespaceId::DEFAULT, chunk.name())
             .ok()
             .flatten(),
-        Some(chunk),
+        Some(chunk.clone()),
         "set right"
     );
+    replicas_say_whether_they_have_a_chunk(routed, nodes, (&second, &chunk)).await;
+}
+
+/// Asked whether they have a chunk whole, the replicas that have none say
+/// so, and are handed it; one whose node keeps no chunks at all, as the
+/// third until now, does not say. `second` keeps those of node 2.
+async fn replicas_say_whether_they_have_a_chunk(
+    routed: &Client<Quic, Wall>,
+    nodes: &BTreeMap<u64, Node>,
+    (second, chunk): (&Kept, &Chunk),
+) {
+    second.0.lock().unwrap().clear();
+    let name = chunk.name();
+    let direct = Direct::new(routed);
+    let unsaid = direct.lacking(NamespaceId::DEFAULT, b"k", name).await;
+    assert_eq!(unsaid, Err(ClientError::Unanswered), "the third");
+    nodes[&3].server.hold_with(Arc::new(Kept::default()));
+    let lacking = direct.lacking(NamespaceId::DEFAULT, b"k", name).await;
+    let handed = direct.hand(&lacking.unwrap(), chunk).await;
+    assert_eq!(handed, Ok(()), "handed");
+    let none = direct.lacking(NamespaceId::DEFAULT, b"k", name).await;
+    assert!(none.unwrap().is_empty(), "none lacks it");
+    // Any node gives a chunk of a namespace it holds no shard of, which
+    // is that namespace's alone.
+    let left = NamespaceId::new(9);
+    second.hold(left, chunk).unwrap();
+    let others = BTreeSet::from([NodeId::new(1)]);
+    let sought = routed.elsewhere(left, name, &others).await;
+    assert_eq!(sought, Sought::Found(chunk.clone()), "kept still");
+    let nowhere = routed.elsewhere(NamespaceId::new(10), name, &others);
+    assert_eq!(nowhere.await, Sought::Nowhere, "another's");
 }
 
 async fn client_requests() {

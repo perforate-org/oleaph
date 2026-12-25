@@ -24,16 +24,18 @@ export class Node implements AsyncDisposable {
   /** Where it answers HTTP: passkeys work at `localhost`, not at an address. */
   origin = "";
 
-  private constructor() {
+  private constructor(rootKey: string) {
     const args = ["run", "--id", "1", "--dir", this.#dir, "--listen", "127.0.0.1:0", "--found"];
     args.push("--http", "127.0.0.1:0", "--http-callers", "classical");
+    args.push("--http-ic-root-key", rootKey);
     this.#process = spawn(OLEAPH, args);
     this.#process.stderr.pipe(process.stderr);
     this.#lines = createInterface({ input: this.#process.stdout })[Symbol.asyncIterator]();
   }
 
-  static async start(): Promise<Node> {
-    const node = new Node();
+  /** Starts one that trusts the Internet Computer whose root key is `rootKey`. */
+  static async start(rootKey: string): Promise<Node> {
+    const node = new Node(rootKey);
     const calling = await node.#hear(CALLING);
     node.origin = `http://localhost:${calling.slice(CALLING.length)}`;
     node.#process.stdin.write(`install default web ${APP}\n`);

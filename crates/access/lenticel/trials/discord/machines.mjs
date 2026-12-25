@@ -35,7 +35,7 @@ export class Local {
     this.#out = out;
     this.address = address;
     this.tokenFile = tokenFile;
-    this.node = process.execPath;
+    this.node = process.env.RUNTIME ?? process.execPath;
     this.bot = join(here, 'bot.mjs');
     const target = process.env.CARGO_TARGET_DIR ?? join(here, '../../../../../target');
     this.#oleaph = process.env.OLEAPH ?? join(target, 'debug/oleaph');

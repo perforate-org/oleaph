@@ -63,7 +63,6 @@ mod types;
 pub use backup::archive::audit::{Audit, Check, Checkup, Verdict};
 pub use backup::archive::held::Held;
 pub use backup::archive::trim::{Trim, Trimmed};
-pub use backup::archive::vault::Vault;
 pub use backup::archive::{Archive, Broken, Sent};
 pub use backup::rewind::{Played, Rewind, Unplayable};
 pub use backup::{Backup, Writing};
@@ -75,6 +74,7 @@ pub use oleaph_cft::{Compaction, Waiting};
 pub use oleaph_consensus::Role;
 pub use oleaph_shard::Applied;
 pub use oleaph_storage::Deadline;
+pub use oleaph_vault::Vault;
 pub use oleaph_wal::Protection;
 /// The async runtime abstraction a [`Config`] names.
 pub use openraft_rt as rt;

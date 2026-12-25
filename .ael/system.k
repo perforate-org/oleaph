@@ -73,6 +73,12 @@ ael.Component("seal") {
     statement = "Files encrypted and bound to their place, for what is kept where others may look."
 }
 
+ael.Component("vault") {
+    parent = ref.component("disk")
+    title = "Files elsewhere"
+    statement = "Whole files at a place that whoever needs them reaches, each put whole or not at all: a directory here, or what else is a `Vault`."
+}
+
 # --- State and replication --------------------------------------------------
 
 ael.Component("storage") {
@@ -347,6 +353,7 @@ impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**"
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
+impl.Bind(ref.component("vault")) { owns = [impl.glob("crates/disk/vault/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
 impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }
 impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }
