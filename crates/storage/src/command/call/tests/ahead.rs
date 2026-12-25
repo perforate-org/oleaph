@@ -72,6 +72,15 @@ fn call() -> Call {
     Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new())
 }
 
+/// The keys of `span` on `states`, with what they hold.
+fn within(states: &[KvState; 2], span: &Span) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let (start, end) = (std::ops::Bound::Included(span.start()), span.end().bound());
+    let states = states.iter();
+    let held = states.flat_map(|state| state.range(start, end).map(Result::unwrap));
+    held.map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect()
+}
+
 /// Everything the app of `body` reads on `states`, as a coordinator finds
 /// it.
 fn read(states: &[KvState; 2], body: &str) -> Scout {
@@ -92,13 +101,11 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
                     scout.read(key, value);
                 }
             }
-            Err(Missing::Span(span)) => {
-                let start = std::ops::Bound::Included(span.start());
-                let entries = states.iter().flat_map(|state| {
-                    let held = state.range(start, span.end().bound()).map(Result::unwrap);
-                    held.map(|(key, value)| (key.into_owned(), value.into_owned()))
-                });
-                scout.scanned(&span, entries.collect());
+            Err(Missing::Windows(windows)) => {
+                for window in windows {
+                    let span = window.span();
+                    scout.scanned(span, within(states, span));
+                }
             }
             Err(missing @ (Missing::Graph(_) | Missing::Listed(_))) => {
                 panic!("{missing:?}: it reads no graph")
@@ -894,4 +901,13 @@ fn causes_are_the_same_by_what_brought_them() {
     assert!(answer(0).is_of(answer(0)));
     assert!(!answer(0).is_of(answer(1)));
     assert!(!answer(0).is_of(message(1, 5)) && !message(1, 5).is_of(answer(0)));
+}
+
+#[test]
+fn a_call_draws_the_same_at_the_moment_it_runs_at() {
+    let draws = |call: Call, now| call.draws(Deadline::from_millis(now)).unwrap();
+    assert_eq!(draws(call(), 1), draws(call(), 1));
+    assert_ne!(draws(call(), 1), draws(call(), 2), "another moment");
+    let other = Call::app(shop(), b"q".to_vec(), Vec::new(), Vec::new());
+    assert_ne!(draws(call(), 1), draws(other, 1), "another call");
 }

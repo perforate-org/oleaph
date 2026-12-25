@@ -35,12 +35,12 @@ use crate::partitions::edges::Joined;
 use crate::partitions::ghosts::{Ghosts, View};
 use crate::partitions::memory::SharedMemory;
 use crate::partitions::reads::{Ghost, Unread};
-use crate::partitions::removal::{Lost, MOST_EDGES, Side, Vanished};
+use crate::partitions::removal::{Lost, Side, Vanished};
 use crate::partitions::room::Adding;
 use crate::read::Roster;
 use crate::read::{GraphRead, Neighbors};
 use crate::refusal::Refusal;
-use crate::removal::Removal;
+use crate::removal::{MOST_EDGES, Removal};
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 /// The label of a ghost: a node that stands in its partition for a vertex
@@ -327,6 +327,9 @@ impl<M: Memory + Default> Partitions<M> {
                 return self.carry_out(&EdgeIntent::link_with_value(*ends, *value));
             }
             Change::RemoveEdge(ends) => return self.carry_out(&EdgeIntent::unlink(*ends)),
+            Change::RemoveEdgeWithValue { ends, value } => {
+                return self.carry_out(&EdgeIntent::unlink_with_value(*ends, *value));
+            }
             Change::RemoveNode(vertex) => return self.remove_whole(*vertex),
             Change::AddNode { vgp, labels } => self.add(*vgp, labels),
             Change::PlaceNode { place, labels } => {

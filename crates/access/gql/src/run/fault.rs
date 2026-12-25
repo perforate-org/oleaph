@@ -72,6 +72,9 @@ pub enum Fault {
     /// A value that another vertex or edge has, where only one may.
     #[error("another has this value, and only one may")]
     Taken,
+    /// A label or a property by a number that is to have a name first.
+    #[error("no name goes by the number of a label or a property")]
+    Unnamed,
 }
 
 impl From<ExprEvaluationError> for Fault {

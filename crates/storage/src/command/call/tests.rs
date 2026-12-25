@@ -6,8 +6,8 @@ use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use proptest::prelude::*;
 
 use super::{
-    Body, Call, Callee, Calling, Digest, Fuel, Incoming, Interpret, Interpreted, Kept, Language,
-    Ran, Readiness, Response, Unadmitted, admit, interpret_with,
+    Body, Call, Callee, Calling, Declared, Digest, Fuel, Incoming, Interpret, Interpreted, Kept,
+    Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
@@ -19,11 +19,11 @@ use crate::command::outcall::{Outcall, Recipient};
 use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::library::{Library, Registered, Writes};
 use crate::command::script::scout::Scout;
-use crate::command::script::{Lives, Op, When};
-use crate::command::txn::WriteBatch;
+use crate::command::script::{Holding as _, Lives, Op, When};
+use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Outcome};
-use crate::span::{End, Span, Spans};
+use crate::span::{End, Span, Spans, Window};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -461,7 +461,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
 
     let declaring = call(&["a"], None);
     let mut held = living();
-    let mut keys = super::Declared::new(&declaring, &mut held);
+    let mut keys = Declared::new(&declaring, &mut held);
     let (first, past) = (group::prefix(b"a"), group::end(b"a"));
     let x = group::key(b"a", b"x");
     assert_eq!(
@@ -502,7 +502,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         (Unbounded, Excluded(past.as_slice())),
         (Included(below.as_slice()), Excluded(under.as_slice())),
     ] {
-        let mut outside = super::Declared::new(&declaring, &mut held);
+        let mut outside = Declared::new(&declaring, &mut held);
         assert!(
             outside.keys_between(start, end).is_err(),
             "{start:?}..{end:?}"
@@ -512,7 +512,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         assert!(outside.some_between(start, end, 0, 1).is_err());
         assert!(outside.into_parts().1.is_some(), "strayed");
     }
-    let mut past_it = super::Declared::new(&declaring, &mut held);
+    let mut past_it = Declared::new(&declaring, &mut held);
     assert!(
         past_it.held(&past).is_err(),
         "the first key past the name's"
@@ -798,6 +798,7 @@ fn what_a_call_runs_with_reaches_the_graph_as_it_is_told() {
 /// A transaction that holds what it read beside the graph holds it back.
 #[test]
 fn what_a_call_read_beside_the_graph_is_among_its_reads() {
+    let span = KeyRange::new(Included(b"d"), Excluded(b"e"));
     let ran = Ran {
         reply: Interpreted::Replied(Vec::new()),
         writes: WriteBatch::new(),
@@ -805,14 +806,33 @@ fn what_a_call_read_beside_the_graph_is_among_its_reads() {
         stopped: None,
         asked: Asked::default(),
         burned: 0,
-        beside: [b"b".to_vec(), b"c".to_vec()].into(),
+        beside: ReadSet::new([b"b".to_vec(), b"c".to_vec()].into(), vec![span.clone()]),
     };
     let declared = call(&["a"], None).reads();
     let mut reads = declared.clone();
     ran.add_reads(&mut reads);
     let found: Vec<_> = reads.keys().difference(declared.keys()).collect();
     assert_eq!(found, [b"b", b"c"]);
-    assert_eq!(reads.ranges(), declared.ranges());
+    assert_eq!(reads.ranges(), [declared.ranges(), &[span]].concat());
+}
+
+/// A session tells what stretches beside the graph a call may read, whatever
+/// the call declares.
+#[test]
+fn a_call_reads_stretches_that_it_does_not_declare() {
+    let mut state = KvState::default();
+    let batch = WriteBatch::new().put("d", "1").put("e", "2").put("f", "3");
+    let written = state.apply(Version::new(1), Command::Kv(batch));
+    assert_eq!(written, Ok(Outcome::Committed(Version::new(1))));
+    let call = call(&["a"], None);
+    let mut holding = &state;
+    let mut declared = Declared::new(&call, &mut holding);
+    let span = Span::new("d", End::Before(b"f".to_vec())).unwrap();
+    let entry = |key: &str, value: &str| (key.into(), value.into());
+    let found = vec![entry("d", "1"), entry("e", "2")];
+    let windows = [Window::from(span)];
+    assert_eq!(declared.windows(&windows, 2), Ok(Some(vec![found])));
+    assert_eq!(declared.windows(&windows, 1), Ok(None), "too many");
 }
 
 /// Run away from its shards, a call that fails leaves the graph as it was.

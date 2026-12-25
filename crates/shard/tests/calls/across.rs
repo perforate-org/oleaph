@@ -134,7 +134,7 @@ impl Two {
                 found.for_each(|(key, value)| read.read(key, value));
             }
             Missing::Listed(roster) => self.list(roster, read),
-            missing @ Missing::Span(_) => panic!("{missing:?}: no call here scans keys"),
+            missing @ Missing::Windows(_) => panic!("{missing:?}: no call here scans keys"),
         }
     }
 
