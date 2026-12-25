@@ -222,6 +222,13 @@ fn a_ghost_leaves_the_properties_as_few_as_they_were() {
         assert_eq!(partitions.property(alice, property), Ok(Some(value)));
     }
     assert_eq!(kept(&partitions), [0, 1, u16::MAX], "each one further");
+    let value = |value: u32| PropertyValue::of(&value).unwrap();
+    let all = |partitions: &Partitions, vertex| partitions.read(&GraphRead::Properties(vertex));
+    let both = vec![(AGE, value(30)), (last, value(7))];
+    assert_eq!(all(&partitions, alice), Ok(Found::Properties(both)));
+    let _removed = partitions.apply(&remove::<u32>(alice, AGE)).unwrap();
+    let one = vec![(last, value(7))];
+    assert_eq!(all(&partitions, alice), Ok(Found::Properties(one)));
 }
 
 #[test]
@@ -236,4 +243,33 @@ fn a_partition_tells_the_next_number_and_the_bytes_it_takes() {
         bytes: pages * PAGE_SIZE,
     };
     assert_eq!(partitions.read(&GraphRead::Room(alice.vgp())), Ok(room));
+}
+
+#[test]
+fn the_properties_of_many_vertices_are_what_each_has() {
+    let mut partitions = Partitions::default();
+    let vertices = [1, 1, 2, 1].map(|vgp| vertex(&mut partitions, vgp));
+    let other = AnyProperty::new(9);
+    for (nth, vertex) in (0_u32..).zip(vertices) {
+        let _set = partitions.apply(&set(vertex, AGE, &nth)).unwrap();
+        if nth % 2 == 1 {
+            let _set = partitions.apply(&set(vertex, other, &true)).unwrap();
+        }
+    }
+    let missing = GlobalVertexId::new(Vgp::new(1), NodeId::new(77));
+    let all = vertices.into_iter().chain([missing]);
+    let reads: Vec<_> = all.map(GraphRead::Properties).collect();
+    let each = partitions.read_each(&reads);
+    let one_by_one: Vec<_> = reads
+        .iter()
+        .map(|read| partitions.read_each(&[*read]))
+        .collect();
+    assert_eq!(each, one_by_one.concat());
+    let last = [
+        (AGE, PropertyValue::of(&3_u32)),
+        (other, PropertyValue::of(&true)),
+    ];
+    let last = last.map(|(property, value)| (property, value.unwrap()));
+    assert_eq!(each[3], Ok(Found::Properties(last.to_vec())));
+    assert!(each[4].is_err(), "there is no such vertex");
 }

@@ -53,7 +53,8 @@ mod roots;
 mod value;
 
 pub use ask::{
-    AnyRead, Ask, Degree, EdgesBetween, EdgesDirected, Incident, NodeLabels, PropertyOf,
+    AnyRead, Ask, Degree, EdgesBetween, EdgesDirected, Incident, NodeLabels, PropertiesOf,
+    PropertyOf,
 };
 pub use change::intents::EdgeIntents;
 pub use change::place::Place;

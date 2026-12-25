@@ -335,9 +335,9 @@ impl Catalog {
         layout.unpack(packed(value)?)
     }
 
-    /// How the edges of each label have their properties with them.
+    /// How edges and vertices have properties with them.
     pub(crate) fn layouts(&self) -> Layouts {
-        self.layouts.clone()
+        self.layouts.marked(self.mark())
     }
 
     /// What is declared of the graph.
@@ -509,16 +509,14 @@ impl Catalog {
     /// [`Undeclared::Busy`] when it is at something else by now.
     pub fn settle(&self, rows: Rows, since: Mark) -> Result<Self, Undeclared> {
         let tables = self.after(rows, Step::Settle(since))?;
+        let next = self.tabled(tables, &self.indexes);
         // Before, it might have come to nothing, and edges are in the way of
         // giving the number up.
-        let layouts = match (rows, tables.get(rows)) {
-            (Rows::Edges(label), Some(table)) => self.layouts.with(label, table.layout()?),
-            (Rows::Nodes(_) | Rows::Edges(_), _) => self.layouts.clone(),
+        let layouts = match (rows, next.tables.get(rows)) {
+            (Rows::Edges(label), Some(table)) => next.layouts.with(label, table.layout()?),
+            (Rows::Nodes(_) | Rows::Edges(_), _) => return Ok(next),
         };
-        Ok(Self {
-            layouts,
-            ..self.tabled(tables, &self.indexes)
-        })
+        Ok(Self { layouts, ..next })
     }
 
     /// The next catalog, in which nothing gets the label of the table of
@@ -771,7 +769,8 @@ impl Catalog {
     /// The next catalog, with `tables` and `indexes`: this one, when it has
     /// these tables.
     ///
-    /// Whoever writes by an older one is to hear of it as of an index.
+    /// Whoever writes by an older one is to hear of it as of an index. That is
+    /// why vertices may have something in a new column at once.
     fn tabled(&self, tables: Tables, indexes: &Indexes) -> Self {
         if tables == self.tables {
             return self.clone();
@@ -779,6 +778,7 @@ impl Catalog {
         Self {
             version: self.version.saturating_add(1),
             indexes: Self::serving(indexes, &tables).renewed(),
+            layouts: self.layouts.with_columns(tables.columns_of_nodes()),
             tables,
             ..self.clone()
         }
@@ -1134,8 +1134,9 @@ mod tests {
                 bytes.extend_from_slice(&number.to_le_bytes());
                 oleaph_codec::put_bytes(&mut bytes, name.as_bytes()).unwrap();
             }
-            // No edge labels, no properties, no index was ever made, no tables, no layouts.
-            bytes.extend_from_slice(&[0; 36]);
+            // No edge labels, no properties, no index was ever made, no
+            // tables, no layouts, no columns.
+            bytes.extend_from_slice(&[0; 40]);
             Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
         };
         assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));

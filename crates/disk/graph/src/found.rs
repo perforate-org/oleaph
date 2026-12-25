@@ -10,6 +10,7 @@
 //!         | 7 refusal
 //!         | 8 count u32 | (from u64 | label u16 | to u64) * count
 //!         | 9 next u32 | bytes u64
+//!         | 10 count u32 | (property u16 | value) * count
 //! maybe   = 0 | 1 value
 //! page    = count u32 | vertex u64 * count
 //! ```
@@ -25,7 +26,7 @@ use oleaph_codec::{DecodeError, Reader};
 use crate::id::{Ends, GlobalVertexId};
 use crate::read::GraphRead;
 use crate::refusal::Refusal;
-use crate::value::{EdgeValue, PropertyValue};
+use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
 const NEIGHBORS: u8 = 1;
 const EDGES: u8 = 2;
@@ -36,6 +37,7 @@ const LABELS: u8 = 6;
 const REFUSED: u8 = 7;
 const INCIDENT: u8 = 8;
 const ROOM: u8 = 9;
+const PROPERTIES: u8 = 10;
 
 const NOTHING: u8 = 0;
 const SOMETHING: u8 = 1;
@@ -61,6 +63,9 @@ pub enum Found {
     Between(Vec<Option<EdgeValue>>),
     /// The value, if the vertex has one.
     Property(Option<PropertyValue>),
+    /// The value of each property that the vertex has one of, by the numbers
+    /// of the properties, ascending.
+    Properties(Vec<(AnyProperty, PropertyValue)>),
     /// The labels, ascending.
     Labels(Vec<NodeLabel>),
     /// The edges, each once, in no order.
@@ -84,7 +89,11 @@ impl Found {
             Self::Edges(edges) => edges.len(),
             Self::Between(values) => values.len(),
             Self::Incident(edges) => edges.len(),
-            Self::Degree(_) | Self::Property(_) | Self::Labels(_) | Self::Room { .. } => 0,
+            Self::Degree(_)
+            | Self::Property(_)
+            | Self::Properties(_)
+            | Self::Labels(_)
+            | Self::Room { .. } => 0,
         }
     }
 
@@ -96,6 +105,7 @@ impl Found {
             GraphRead::Degree(_) => Self::Degree(0),
             GraphRead::Between(_) => Self::Between(Vec::new()),
             GraphRead::Property(..) => Self::Property(None),
+            GraphRead::Properties(_) => Self::Properties(Vec::new()),
             GraphRead::Labels(_) => Self::Labels(Vec::new()),
             GraphRead::Incident(..) => Self::Incident(Vec::new()),
             GraphRead::Room(_) => Self::Room { next: 0, bytes: 0 },
@@ -131,6 +141,12 @@ pub fn encode(finding: &Finding, out: &mut Vec<u8>) -> Result<(), TooMany> {
         Ok(Found::Property(value)) => {
             out.push(PROPERTY);
             put_maybe(out, value.as_ref(), PropertyValue::encode);
+        }
+        Ok(Found::Properties(values)) => {
+            put_each(out, PROPERTIES, values, |out, (property, value)| {
+                out.extend_from_slice(&property.id().to_le_bytes());
+                value.encode(out);
+            })?;
         }
         Ok(Found::Labels(labels)) => put_each(out, LABELS, labels, |out, label| {
             out.extend_from_slice(&label.id().to_le_bytes());
@@ -169,6 +185,10 @@ pub fn decode(reader: &mut Reader<'_>) -> Result<Finding, DecodeError> {
         DEGREE => Found::Degree(reader.read::<u32>()?),
         BETWEEN => Found::Between(each(reader, |reader| maybe(reader, EdgeValue::decode))?),
         PROPERTY => Found::Property(maybe(reader, PropertyValue::decode)?),
+        PROPERTIES => Found::Properties(each(reader, |reader| {
+            let property = AnyProperty::new(reader.read::<u16>()?);
+            Ok((property, PropertyValue::decode(reader)?))
+        })?),
         LABELS => Found::Labels(each(reader, |reader| {
             Ok(NodeLabel::new(reader.read::<u16>()?))
         })?),
@@ -288,6 +308,8 @@ mod tests {
             }),
             vec(option::of(carried()), 0..8).prop_map(|found| Ok(Found::Between(found))),
             option::of(values()).prop_map(|found| Ok(Found::Property(found))),
+            vec((any::<u16>().prop_map(AnyProperty::new), values()), 0..8)
+                .prop_map(|found| Ok(Found::Properties(found))),
             vec(any::<u16>().prop_map(NodeLabel::new), 0..8)
                 .prop_map(|found| Ok(Found::Labels(found))),
             any::<u16>().prop_map(|vgp| Err(Refusal::Unheld(Vgp::new(vgp)))),

@@ -323,7 +323,10 @@ impl EdgeIntent {
             }
             GraphRead::Between(between) => leaves && *between == ends,
             GraphRead::Incident(..) => leaves || enters,
-            GraphRead::Property(..) | GraphRead::Labels(_) | GraphRead::Room(_) => false,
+            GraphRead::Property(..)
+            | GraphRead::Properties(_)
+            | GraphRead::Labels(_)
+            | GraphRead::Room(_) => false,
         }
     }
 

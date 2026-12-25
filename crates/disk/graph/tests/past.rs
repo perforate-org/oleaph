@@ -12,7 +12,7 @@ use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
     Failure, Finding, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels, Partitions, Past,
-    PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Vgp,
+    PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -118,6 +118,13 @@ impl Shard {
         let sees = |made| made <= version;
         let labels = self.seen(NodeLabels::new(vertex), sees);
         let values = PROPERTIES.map(|property| self.seen(PropertyOf::new(vertex, property), sees));
+        let all = self.seen(PropertiesOf::new(vertex), sees);
+        let each = PROPERTIES.into_iter().zip(&values);
+        let each = each.filter_map(|(property, value)| match value {
+            Ok(value) => value.map(|value| Ok((property, value))),
+            Err(refusal) => Some(Err(refusal.clone())),
+        });
+        assert_eq!(all, each.collect(), "each that has a value");
         let edges = sorted(self.seen(Incident::new(vertex, u32::MAX), sees));
         (labels, values, edges)
     }

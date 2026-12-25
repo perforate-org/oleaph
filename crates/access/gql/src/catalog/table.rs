@@ -105,7 +105,8 @@ pub enum Need {
 pub enum Storage {
     /// In the record of the row, with its other properties.
     Record,
-    /// With the edge itself, where all that it has fits in there.
+    /// With the vertex itself, or with the edge itself, where all that it has
+    /// fits in there.
     Inline,
 }
 
@@ -209,7 +210,7 @@ impl Column {
         self.preset.as_ref().map(Preset::filling)
     }
 
-    /// How its values would lie with an edge; `None` for those that take more
+    /// How its values would lie with what they are of; `None` for those that take more
     /// bytes or fewer by what they are.
     pub(crate) fn lies(&self) -> Option<(PropertyId, Fixed)> {
         Some((self.property, self.kind.fixed()?))
@@ -752,6 +753,15 @@ impl Tables {
         self.held.iter().map(|(rows, table)| (*rows, table))
     }
 
+    /// What vertices are to have with them, by the columns of their tables.
+    pub(super) fn columns_of_nodes(&self) -> impl Iterator<Item = (PropertyId, Fixed)> {
+        let tables = self.iter();
+        let tables = tables.filter(|(rows, _)| matches!(rows, Rows::Nodes(_)));
+        let columns = tables.flat_map(|(_, table)| &table.columns);
+        let inline = columns.filter(|column| column.storage == Storage::Inline);
+        inline.filter_map(Column::lies)
+    }
+
     /// Each that holds.
     pub(super) fn standing(&self) -> impl Iterator<Item = (Rows, &Table)> {
         self.iter().filter(|(_, table)| table.is_standing())
@@ -950,7 +960,8 @@ impl Tables {
         if is_retyped {
             self.is_unnamed(rows, property)?;
         }
-        if there.storage == Storage::Inline && (is_retyped || after.need != there.need) {
+        let is_with_edge = there.storage == Storage::Inline && matches!(rows, Rows::Edges(_));
+        if is_with_edge && (is_retyped || after.need != there.need) {
             return Err(Undeclared::Laid(table.clone()));
         }
         let is_sure = !is_begun && there.need == Need::Required;

@@ -9,6 +9,10 @@
 //! or as of an earlier moment is to take its number apart as whoever wrote it
 //! put it together. When a table goes, its name is given another number
 //! ([`Catalog::undeclare`](super::Catalog::undeclare)).
+//!
+//! What vertices have with them is in [`Columns`].
+
+mod columns;
 
 use std::collections::BTreeMap;
 
@@ -19,6 +23,10 @@ use leaph_gql::value::moment::Moment;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::EdgeValue;
+
+pub use self::columns::Cell;
+pub(crate) use self::columns::{Columns, Parted};
+use super::mark::Mark;
 
 /// How many bytes the number of an edge has at most.
 const WIDEST: u8 = 8;
@@ -313,68 +321,114 @@ pub(crate) fn packed(value: &EdgeValue) -> Option<u64> {
     Some(u64::from_be_bytes(bytes))
 }
 
-/// The layouts of the labels that have one.
+/// Where properties lie with what they are of, as of a catalog.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Layouts(BTreeMap<EdgeLabel, Layout>);
+pub(crate) struct Layouts {
+    /// How edges have theirs, by those labels where some do.
+    edges: BTreeMap<EdgeLabel, Layout>,
+    /// Where vertices have theirs.
+    columns: Columns,
+    /// That of the catalog, once it is asked for them.
+    mark: Mark,
+}
 
 impl Layouts {
     /// That of the edges of `label`.
     pub(crate) fn get(&self, label: EdgeLabel) -> Option<&Layout> {
-        self.0.get(&label)
+        self.edges.get(&label)
     }
 
-    /// Whether no label has any.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    /// Whether the edges of no label have any.
+    pub(crate) fn are_of_no_edge(&self) -> bool {
+        self.edges.is_empty()
+    }
+
+    /// Where vertices have what they have with them.
+    pub(crate) const fn columns(&self) -> &Columns {
+        &self.columns
+    }
+
+    /// Whether vertices of a partition that is marked `mark` may have
+    /// something in columns that these do not know of.
+    pub(crate) fn are_older(&self, mark: Mark) -> bool {
+        self.mark < mark
+    }
+
+    /// These, which a catalog says that has `mark`.
+    pub(super) fn marked(&self, mark: Mark) -> Self {
+        Self {
+            mark,
+            ..self.clone()
+        }
     }
 
     /// These with `layout` for `label`, unless it has one.
     pub(super) fn with(&self, label: EdgeLabel, layout: Option<Layout>) -> Self {
         let mut layouts = self.clone();
         if let Some(layout) = layout {
-            let _held = layouts.0.entry(label).or_insert(layout);
+            let _held = layouts.edges.entry(label).or_insert(layout);
         }
         layouts
     }
 
+    /// These, where vertices have each of `columns` with them as well.
+    pub(super) fn with_columns(&self, columns: impl Iterator<Item = (PropertyId, Fixed)>) -> Self {
+        Self {
+            columns: self.columns.with(columns),
+            ..self.clone()
+        }
+    }
+
     /// Appends `count u32 | (label u16 | columns u8 | (property u16 | kind
-    /// u8)*)*`, the labels ascending.
+    /// u8)*)*`, the labels ascending, and the columns of vertices.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        let count = u32::try_from(self.0.len()).map_err(std::io::Error::other)?;
+        let count = u32::try_from(self.edges.len()).map_err(std::io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
-        for (label, Layout(columns)) in &self.0 {
+        for (label, Layout(columns)) in &self.edges {
             out.extend_from_slice(&label.id().to_le_bytes());
             out.push(u8::try_from(columns.len()).map_err(std::io::Error::other)?);
-            for (property, fixed) in columns {
-                out.extend_from_slice(&property.get().to_le_bytes());
-                let tag = Fixed::ALL.iter().position(|kind| kind == fixed);
-                let tag = tag.and_then(|tag| u8::try_from(tag).ok());
-                out.push(tag.unwrap_or(u8::MAX));
+            for column in columns {
+                encode_column(*column, out);
             }
         }
-        Ok(())
+        self.columns.encode(out)
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut layouts = BTreeMap::new();
+        let mut edges = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let label = EdgeLabel::new(reader.read()?);
-            let columns = (0..reader.read::<u8>()?).map(|_| {
-                let property = PropertyId::new(reader.read()?);
-                let fixed = Fixed::ALL.get(usize::from(reader.read::<u8>()?));
-                Ok((property, *fixed.ok_or(DecodeError::Invalid)?))
-            });
+            let columns = (0..reader.read::<u8>()?).map(|_| decode_column(reader));
             let layout = Layout::fitting(columns.collect::<Result<_, DecodeError>>()?);
             let layout = layout.ok().flatten().ok_or(DecodeError::Invalid)?;
-            let last = layouts.last_key_value();
+            let last = edges.last_key_value();
             if last.is_some_and(|(last, _)| *last >= label) {
                 return Err(DecodeError::Invalid);
             }
-            let _none = layouts.insert(label, layout);
+            let _none = edges.insert(label, layout);
         }
-        Ok(Self(layouts))
+        Ok(Self {
+            edges,
+            columns: Columns::decode(reader)?,
+            mark: Mark::NONE,
+        })
     }
+}
+
+/// Appends `property u16 | kind u8`.
+fn encode_column((property, fixed): (PropertyId, Fixed), out: &mut Vec<u8>) {
+    out.extend_from_slice(&property.get().to_le_bytes());
+    let tag = Fixed::ALL.iter().position(|kind| *kind == fixed);
+    let tag = tag.and_then(|tag| u8::try_from(tag).ok());
+    out.push(tag.unwrap_or(u8::MAX));
+}
+
+/// Takes what [`encode_column`] appended off the front of `reader`.
+fn decode_column(reader: &mut Reader<'_>) -> Result<(PropertyId, Fixed), DecodeError> {
+    let property = PropertyId::new(reader.read()?);
+    let fixed = Fixed::ALL.get(usize::from(reader.read::<u8>()?));
+    Ok((property, *fixed.ok_or(DecodeError::Invalid)?))
 }
 
 #[cfg(test)]
@@ -471,7 +525,10 @@ mod tests {
         #[test]
         fn layouts_are_read_as_they_were_written(all in proptest::collection::btree_map(any::<u16>(), laid(), 0..4)) {
             let laid = all.into_iter().map(|(label, (layout, _))| (EdgeLabel::new(label), layout));
-            let layouts = Layouts(laid.collect());
+            let layouts = Layouts {
+                edges: laid.collect(),
+                ..Layouts::default()
+            };
             let mut bytes = Vec::new();
             layouts.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);

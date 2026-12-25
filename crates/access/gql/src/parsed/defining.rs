@@ -16,7 +16,7 @@ use self::keys::Keys;
 use self::references::Referring;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
-use crate::catalog::layout::Layout;
+use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::Name;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
@@ -454,13 +454,10 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
 /// Nothing, if rows such as `rows` can have the values of `column` where it is
 /// to keep them.
 fn is_placed(rows: Rows, column: &Column) -> Result<(), Refused> {
-    match (column.storage(), rows) {
+    let placed = match (column.storage(), rows) {
         (Storage::Record, _) => Ok(()),
-        (Storage::Inline, Rows::Nodes(_)) => {
-            Err(refused("a column of nodes that is stored inline"))
-        }
-        (Storage::Inline, Rows::Edges(_)) => Layout::of([column.lies()])
-            .map(|_| ())
-            .map_err(|why| refused(&why.to_string())),
-    }
+        (Storage::Inline, Rows::Nodes(_)) => column.lies().map(|_| ()).ok_or(Unlaid::Loose),
+        (Storage::Inline, Rows::Edges(_)) => Layout::of([column.lies()]).map(|_| ()),
+    };
+    placed.map_err(|why| refused(&why.to_string()))
 }

@@ -10,6 +10,7 @@
 //!      | 5 vertex u64 | property u16 | 6 vertex u64   its value; its labels
 //!      | 7 vertex u64 | most u32   its edges of every label
 //!      | 8 vgp u16                 what room a partition has
+//!      | 9 vertex u64              its value of each property it has one of
 //! roster = labeled u8 (0 any | 1 label u16) | from u64 | through u16 | most u32
 //! ```
 //!
@@ -31,6 +32,7 @@ const PROPERTY: u8 = 5;
 const LABELS: u8 = 6;
 const INCIDENT: u8 = 7;
 const ROOM: u8 = 8;
+const PROPERTIES: u8 = 9;
 
 const ANY: u8 = 0;
 const LABELED: u8 = 1;
@@ -50,6 +52,9 @@ pub enum GraphRead {
     Between(Ends),
     /// What it has under a property: [`PropertyOf`](crate::PropertyOf).
     Property(GlobalVertexId, AnyProperty),
+    /// What it has under each property:
+    /// [`PropertiesOf`](crate::PropertiesOf).
+    Properties(GlobalVertexId),
     /// Its labels: [`NodeLabels`](crate::NodeLabels).
     Labels(GlobalVertexId),
     /// Its edges of every label, no more than so many:
@@ -66,9 +71,10 @@ impl GraphRead {
         match self {
             Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => Some(of.vertex),
             Self::Between(ends) => Some(ends.from()),
-            Self::Property(vertex, _) | Self::Labels(vertex) | Self::Incident(vertex, _) => {
-                Some(*vertex)
-            }
+            Self::Property(vertex, _)
+            | Self::Properties(vertex)
+            | Self::Labels(vertex)
+            | Self::Incident(vertex, _) => Some(*vertex),
             Self::Room(_) => None,
         }
     }
@@ -82,6 +88,7 @@ impl GraphRead {
             Self::Degree(_)
             | Self::Between(_)
             | Self::Property(..)
+            | Self::Properties(_)
             | Self::Labels(_)
             | Self::Incident(..)
             | Self::Room(_) => None,
@@ -94,21 +101,34 @@ impl GraphRead {
         match self {
             Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => of.vertex.vgp(),
             Self::Between(ends) => ends.from().vgp(),
-            Self::Property(vertex, _) | Self::Labels(vertex) | Self::Incident(vertex, _) => {
-                vertex.vgp()
-            }
+            Self::Property(vertex, _)
+            | Self::Properties(vertex)
+            | Self::Labels(vertex)
+            | Self::Incident(vertex, _) => vertex.vgp(),
             Self::Room(vgp) => *vgp,
         }
     }
 
-    /// Whether it and `next` read the neighbors of vertices of one partition
-    /// along one step, or both the edges, which are found faster together.
-    pub(crate) fn goes_with(&self, next: &Self) -> bool {
+    /// Whether it reads what a vertex has of its own, whatever its edges are.
+    pub(crate) const fn is_of_its_own(&self) -> bool {
         matches!(
-            (self, next),
-            (Self::Neighbors(one), Self::Neighbors(other)) | (Self::Edges(one), Self::Edges(other))
-                if one.vertex.vgp() == other.vertex.vgp() && one.step == other.step
+            self,
+            Self::Property(..) | Self::Properties(_) | Self::Labels(_)
         )
+    }
+
+    /// Whether it and `next` read the neighbors of vertices of one partition
+    /// along one step, or both the edges, or both all their properties, which
+    /// are found faster together.
+    pub(crate) fn goes_with(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Neighbors(one), Self::Neighbors(other))
+            | (Self::Edges(one), Self::Edges(other)) => {
+                one.vertex.vgp() == other.vertex.vgp() && one.step == other.step
+            }
+            (Self::Properties(one), Self::Properties(other)) => one.vgp() == other.vgp(),
+            _ => false,
+        }
     }
 
     /// The bytes it travels as, which name it among others.
@@ -132,6 +152,10 @@ impl GraphRead {
                 out.push(PROPERTY);
                 out.extend_from_slice(&vertex.to_bits().to_le_bytes());
                 out.extend_from_slice(&property.id().to_le_bytes());
+            }
+            Self::Properties(vertex) => {
+                out.push(PROPERTIES);
+                out.extend_from_slice(&vertex.to_bits().to_le_bytes());
             }
             Self::Labels(vertex) => {
                 out.push(LABELS);
@@ -166,6 +190,7 @@ impl GraphRead {
                 let vertex = GlobalVertexId::decode(reader)?;
                 Self::Property(vertex, AnyProperty::new(reader.read::<u16>()?))
             }
+            PROPERTIES => Self::Properties(GlobalVertexId::decode(reader)?),
             LABELS => Self::Labels(GlobalVertexId::decode(reader)?),
             INCIDENT => {
                 let vertex = GlobalVertexId::decode(reader)?;
@@ -435,6 +460,7 @@ mod tests {
             ends.prop_map(GraphRead::Between),
             (vertices(), any::<u16>())
                 .prop_map(|(vertex, id)| GraphRead::Property(vertex, AnyProperty::new(id))),
+            vertices().prop_map(GraphRead::Properties),
             vertices().prop_map(GraphRead::Labels),
             (vertices(), any::<u32>()).prop_map(|(vertex, most)| GraphRead::Incident(vertex, most)),
             any::<u16>().prop_map(|vgp| GraphRead::Room(Vgp::new(vgp))),
@@ -492,9 +518,21 @@ mod tests {
     }
 
     #[test]
+    fn reads_of_all_properties_in_one_partition_go_together() {
+        let one = GraphRead::Properties(vertex(1, 2));
+        assert!(one.goes_with(&GraphRead::Properties(vertex(1, 9))));
+        for other in [
+            GraphRead::Properties(vertex(2, 2)),
+            GraphRead::Labels(vertex(1, 2)),
+        ] {
+            assert!(!one.goes_with(&other), "{other:?}");
+        }
+    }
+
+    #[test]
     fn unknown_tags_are_refused() {
         let decode = |bytes: &[u8]| GraphRead::decode(&mut Reader::new(bytes));
-        assert_eq!(decode(&[9]), Err(DecodeError::Tag(9)), "of a read");
+        assert_eq!(decode(&[10]), Err(DecodeError::Tag(10)), "of a read");
         let mut out = vec![NEIGHBORS];
         out.extend_from_slice(&0_u64.to_le_bytes());
         out.extend_from_slice(&0_u16.to_le_bytes());

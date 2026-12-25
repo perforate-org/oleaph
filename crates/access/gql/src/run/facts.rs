@@ -227,7 +227,7 @@ impl Facts {
     pub(super) fn may_go_by_another(&self, taken: &Taken) -> bool {
         match taken {
             Taken::Of(label) => self.layouts.get(*label).is_some(),
-            Taken::Fitting(_) => !self.layouts.is_empty(),
+            Taken::Fitting(_) => !self.layouts.are_of_no_edge(),
             Taken::None => false,
         }
     }
