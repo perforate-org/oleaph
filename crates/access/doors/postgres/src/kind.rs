@@ -135,7 +135,7 @@ fn wider(one: Scalar, other: Scalar) -> Scalar {
         let whole = [Scalar::Int8, Scalar::Int4, Scalar::Int2, Scalar::Object];
         if both.contains(&Scalar::Numeric) {
             Scalar::Numeric
-        } else if !both.iter().all(|one| whole.contains(one)) {
+        } else if !both.iter().all(|each| whole.contains(each)) {
             Scalar::Float8
         } else if both.contains(&Scalar::Object) {
             // It has a number that no shorter integer has room for.
