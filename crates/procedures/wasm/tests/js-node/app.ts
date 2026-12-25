@@ -11,11 +11,17 @@ import { warm } from "@oleaph/app/node";
 /** The count, under the key `count` of the app's space. */
 const counts = defineMap("counts", t.text, t.i64);
 
+/** What a file says while the app is built, whose space no call is there to read. */
+const built = readFileSync("public/hello.txt", "utf8");
+
 const app = express();
 app.use(express.json());
 app.use("/static", express.static("public"));
 app.get("/files", (req, res) => {
   res.type("text").send(readFileSync("public/hello.txt", "utf8"));
+});
+app.get("/built", (req, res) => {
+  res.type("text").send(built);
 });
 app.get("/", (req, res) => {
   res.send("hello from express");

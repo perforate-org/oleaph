@@ -107,6 +107,7 @@ pub(crate) fn answer(
         | Call::Rehearse(_)
         | Call::Hold(_)
         | Call::Chunk(_)
+        | Call::Affirm(_)
         | Call::Await { .. }
         | Call::Watch { .. }
         | Call::Propose(_)

@@ -40,6 +40,7 @@ oleaph-wal = { path = "crates/disk/wal" }
 oleaph-codec = { path = "crates/codec" }
 oleaph-metrics = { path = "crates/host/metrics" }
 oleaph-seal = { path = "crates/disk/seal" }
+oleaph-vault = { path = "crates/disk/vault" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
 oleaph-consensus = { path = "crates/consensus" }
@@ -101,13 +102,13 @@ leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "2c7
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
 leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "2c73371ca5f71bf812bbb20e96f880d332f0fe42", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
-lara-graph = { git = "https://github.com/perforate-org/lara", rev = "26cec2e70597fffbb0344328dc54963cbc284788", default-features = false, features = ["std"] }
+lara-graph = { git = "https://github.com/perforate-org/lara", rev = "b1889aaa69ec95a14fdf28f569705d2f1a3224b9", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
 # Lenticel runs resident programs, such as a Discord bot, and keeps what they
 # need to go on after a crash in a store: `oleaph-lenticel` is that store.
-lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "e8f47c992cee1cc2674e54f717f009413f24afcd" }
-lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "e8f47c992cee1cc2674e54f717f009413f24afcd", features = ["serde"] }
-lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "e8f47c992cee1cc2674e54f717f009413f24afcd" }
+lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a" }
+lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a", features = ["serde"] }
+lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a" }
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
 blake3 = "1.8.7"
@@ -336,6 +337,22 @@ opt-level = 3
 # at every height.
 [profile.dev.package.oleaph-crypto]
 opt-level = 3
+
+# What every simulated shard runs: a little of it makes the tests above several
+# times faster, and hardly slows down their builds.
+[profile.dev.package]
+oleaph-cft.opt-level = 1
+oleaph-client.opt-level = 1
+oleaph-codec.opt-level = 1
+oleaph-consensus.opt-level = 1
+oleaph-cow.opt-level = 1
+oleaph-data.opt-level = 1
+oleaph-graph.opt-level = 1
+oleaph-raft.opt-level = 1
+oleaph-shard.opt-level = 1
+oleaph-sim.opt-level = 1
+oleaph-storage.opt-level = 1
+oleaph-tree.opt-level = 1
 
 # Mutation testing builds every mutant once: its tests only need to fail,
 # so they go without debug info, which makes each build and link faster.
