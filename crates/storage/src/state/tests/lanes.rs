@@ -374,9 +374,9 @@ proptest! {
                 let file = file.unwrap();
                 std::fs::hard_link(file.path(), apart.path().join(file.file_name())).unwrap();
             }
-            let kept = Fielded::open(apart.path(), shelved.shelf(), serial.version()).unwrap();
+            let kept = Fielded::open(apart.path(), shelved.shelf(), &[], serial.version()).unwrap();
             prop_assert!(kept == fielded.keys, "as kept");
-            fielded.tidy(shelved.shelf()).unwrap();
+            fielded.tidy(&[shelved.shelf()]).unwrap();
         }
     }
 }

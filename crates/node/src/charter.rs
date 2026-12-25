@@ -11,16 +11,17 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_bft::dag::{Cadence, Config, Member};
+use oleaph_bft::dag::{Cadence, Config, Member, Voter};
 use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
 use oleaph_charter::{Charter, CharterError, Problem};
-use oleaph_crypto::{KeyPurpose, NodeSecret, Signature, SigningKey, Trust};
+use oleaph_crypto::{Signature, Trust};
 use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Listings;
 use oleaph_net::{BftReplica, Birth, Quic, Tidings, Wiring};
 use oleaph_raft::{NodeId, Peer};
 use oleaph_shard::ShardId;
 
+use self::votes::Credentials;
 use crate::NodeError;
 
 pub mod amendment;
@@ -31,39 +32,33 @@ pub mod lineage;
 pub mod proposal;
 pub mod registration;
 pub mod rewind;
+pub mod votes;
 
 /// This node's replicas of BFT shards, by shard.
 pub type Committees = BTreeMap<ShardId, Arc<BftReplica>>;
 
 /// A node seated in a charter's committee under its own keys.
 #[derive(Debug)]
-pub struct Seat<'secret> {
+pub struct Seat {
     charter: Charter,
-    node: NodeId,
-    secret: &'secret NodeSecret,
+    credentials: Credentials,
     founding: Option<Parted>,
     trail: Option<NonZeroU64>,
 }
 
-impl<'secret> Seat<'secret> {
-    /// Seats node `node`, which `secret` signs for, at the shard of
-    /// `charter`: in the first committee if the charter names it, or else
-    /// as one a later committee holds, or will.
+impl Seat {
+    /// Seats the node of `credentials` at the shard of `charter`: in the
+    /// first committee if the charter names it, or else as one a later
+    /// committee holds, or will.
     ///
     /// # Errors
     ///
-    /// When the charter names the node under other keys than `secret`
-    /// derives.
-    pub fn new(
-        charter: Charter,
-        node: NodeId,
-        secret: &'secret NodeSecret,
-    ) -> Result<Self, CharterError> {
-        charter.check_keys(node, secret)?;
+    /// When the charter names the node under another transport key.
+    pub fn new(charter: Charter, credentials: Credentials) -> Result<Self, CharterError> {
+        charter.check_transport(credentials.node(), credentials.transport())?;
         Ok(Self {
             charter,
-            node,
-            secret,
+            credentials,
             founding: None,
             trail: None,
         })
@@ -95,8 +90,10 @@ impl<'secret> Seat<'secret> {
     ///
     /// # Errors
     ///
-    /// When the journal cannot be opened, or the state it kept does not
-    /// decode, or there is no Tokio runtime.
+    /// When the journal or the keys it votes with cannot be opened, or
+    /// the state it kept does not decode, or the charter names the node
+    /// under a key it is not to vote with there, or there is no Tokio
+    /// runtime.
     pub fn start(
         self,
         dir: &Path,
@@ -107,11 +104,15 @@ impl<'secret> Seat<'secret> {
         let (shard, pace) = (charter.shard(), charter.pace());
         let peers = charter.first().peers().clone();
         let keys_in = charter.keys_in();
-        let key = self.secret.signing_key(KeyPurpose::Consensus);
+        let node = self.credentials.node();
+        let keyring = self.credentials.votes().of(shard)?;
+        if let Some(seat) = charter.first().committee().key(node)
+            && !keyring.fits(Epoch::FIRST, seat)?
+        {
+            return Err(NodeError::Unseated(shard));
+        }
         let kin = Kin {
-            node: self.node,
-            consensus: key.clone(),
-            caller: self.secret.signing_key(KeyPurpose::Caller),
+            credentials: self.credentials,
             writers: charter.writers().clone(),
             trust: charter.trust().clone(),
             name: charter.namespace().map(|(_, name)| name.clone()),
@@ -121,12 +122,15 @@ impl<'secret> Seat<'secret> {
             keys_in,
             trail: self.trail,
         };
-        let config = Config::new(self.node, key, founding::vouchers(&charter), Epoch::FIRST)
+        let config = Config::follower(node, founding::vouchers(&charter), Epoch::FIRST)
             .led_by_all()
             .paced(Cadence::default());
         let ledger = founding::ledger(&charter, self.founding)?.keeping_in(keys_in);
-        let member = trailing(open_member(dir, config, ledger, pace)?, self.trail);
-        let wiring = Wiring::new(quic, shard, kin.caller.clone(), tidings)?;
+        let member = trailing(
+            open_member(dir, Voter::new(config, keyring), ledger, pace)?,
+            self.trail,
+        );
+        let wiring = Wiring::new(quic, shard, kin.credentials.caller().clone(), tidings)?;
         Ok((wiring.start(member, peers, pace), kin))
     }
 }
@@ -159,15 +163,13 @@ pub(crate) fn endorsement(signer: NodeId, signature: &Signature) -> String {
 /// How a node starts its replicas of the shards a chartered shard's
 /// splits make.
 ///
-/// Each runs under the node's own keys, lets the same writers write,
+/// Each votes with keys of its own, lets the same writers write,
 /// trusts the same keys, is of the same namespace and follows the registry, reaches its committee
 /// through the same transport, and hands on the shards its own splits
 /// make in the same way.
 #[derive(Debug, Clone)]
 pub struct Kin {
-    node: NodeId,
-    consensus: SigningKey,
-    caller: SigningKey,
+    credentials: Credentials,
     writers: Writers,
     trust: Trust,
     name: Option<NamespaceName>,
@@ -236,8 +238,8 @@ impl Kin {
         peers: BTreeMap<NodeId, Peer>,
     ) -> Result<Arc<BftReplica>, NodeError> {
         let shard = ledger.shard().id();
-        let key = self.consensus.clone();
-        let config = Config::new(self.node, key, vouchers.clone(), Epoch::FIRST)
+        let keyring = self.credentials.votes().of(shard)?;
+        let config = Config::follower(self.credentials.node(), vouchers.clone(), Epoch::FIRST)
             .led_by_all()
             .paced(Cadence::default());
         let ledger = ledger
@@ -246,30 +248,25 @@ impl Kin {
             .keeping_in(self.keys_in)
             .listed(Arc::new(Listings::new()));
         let ledger = founding::named(ledger, self.name.as_ref());
-        let member = trailing(open_member(dir, config, ledger, self.pace)?, self.trail);
+        let member = open_member(dir, Voter::new(config, keyring), ledger, self.pace)?;
+        let member = trailing(member, self.trail);
         let (quic, tidings) = (self.quic.clone(), self.tidings.clone());
-        let wiring = Wiring::new(quic, shard, self.caller.clone(), tidings)?;
+        let wiring = Wiring::new(quic, shard, self.credentials.caller().clone(), tidings)?;
         Ok(wiring.start(member, peers, self.pace))
     }
 }
 
-/// Opens the member of `config` that keeps its blocks and the states of
-/// `ledger` in `dir`, and asks again for what does not come within
-/// `pace`. A member writes the states of checkpoints behind what it
+/// Opens the member `voter`, which keeps its blocks and the states of
+/// `ledger` in `dir`, and asks again for what does not come within `pace`. A member writes the states of checkpoints behind what it
 /// applies, so that it never stops to; one that ran before goes on from
 /// what it kept, and tells its node again of the shards the heights it
 /// applies anew split off.
-fn open_member(
-    dir: &Path,
-    config: Config,
-    ledger: Ledger,
-    pace: Pace,
-) -> oleaph_wal::Result<Member> {
+fn open_member(dir: &Path, voter: Voter, ledger: Ledger, pace: Pace) -> oleaph_wal::Result<Member> {
     // @ael-label bft-journal-checksummed
     Member::open(
         dir,
         oleaph_wal::Options::default(),
-        config,
+        voter,
         ledger,
         pace.rank(),
     )

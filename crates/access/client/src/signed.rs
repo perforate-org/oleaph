@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Host, Replica};
+use oleaph_bft::dag::{Host, Replica, Weight};
 use oleaph_bft::{
     Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
     Onward, Order, Settled, SignedBatch, SignedIngress, Time,
@@ -357,7 +357,8 @@ async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u
 /// How each epoch after `epoch` succeeded the one before, as `replica`
 /// knows, and its word that it sits in the last of them.
 fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
-    match Onward::new(replica.successions(epoch), replica.presence()).encode() {
+    let told = Onward::of(|most| replica.successions(epoch, most), replica.presence());
+    match told.and_then(|told| told.encode()) {
         Ok(bytes) => Reply::Successions(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }
@@ -400,19 +401,20 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
     let Some(claim) = claim(call) else {
         return Reply::Uncertified;
     };
+    let weight = proved::weight(call);
     let certified = if let Call::Txn(id, progress) = call {
         let shows = |shown: &Certified| {
             let standing = shown.claimed_txn(*id);
             progress.is_reached_at(standing.map(|standing| standing.stage()))
         };
-        once(replica, &claim, shows).await
+        replica.certify_once(&claim, weight, shows).await
     } else if let Call::Deliver(ids, proof) = call {
-        match brought(replica, &claim, (ids, proof)).await {
+        match brought(replica, (&claim, weight), (ids, proof)).await {
             Ok(brought) => brought,
             Err(Astray(held)) => return Reply::Misrouted(held),
         }
     } else {
-        replica.certify(&claim)
+        replica.certify(&claim, weight)
     };
     certified
         .and_then(|certified| {
@@ -423,8 +425,9 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
         .unwrap_or(Reply::Uncertified)
 }
 
-/// The proof of `claim`, of what the messages `ids` came to, which
-/// `replica`'s shard takes on `proof` first, unless it took them all before.
+/// The proof of `claim`, of what the messages `ids` came to, on the word
+/// of `weight`: `replica`'s shard takes them on `proof` first, unless it
+/// took them all before.
 ///
 /// It waits for those that came to something as the shard took them, and
 /// for no other: one whose handler runs across shards, or that the shard
@@ -437,11 +440,11 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
 /// looks for the one that does.
 async fn brought<H: Host>(
     replica: &Replica<H>,
-    claim: &Claim,
+    (claim, weight): (&Claim, Weight),
     (ids, proof): (&BTreeSet<MessageId>, &[u8]),
 ) -> Result<Option<Certified>, Astray> {
     let every = Awaited::Each(ids.clone());
-    let known = replica.certify(claim);
+    let known = replica.certify(claim, weight);
     if let Some(known) = known.filter(|shown| every.is_among(|id| shown.claims_taken(id))) {
         return Ok(Some(known));
     }
@@ -450,7 +453,7 @@ async fn brought<H: Host>(
         return Ok(None);
     };
     let shows = |shown: &Certified| awaited.is_among(|id| shown.claims_taken(id));
-    Ok(once(replica, claim, shows).await)
+    Ok(replica.certify_once(claim, weight, shows).await)
 }
 
 /// The messages that a proof is to show what they came to.
@@ -504,23 +507,6 @@ impl Astray {
             Some(Self(*shard))
         } else {
             None
-        }
-    }
-}
-
-/// The proof of `claim` once `replica`'s committee vouches for a state it
-/// `shows` what is asked of: `None` once the replica stopped.
-async fn once<H: Host>(
-    replica: &Replica<H>,
-    claim: &Claim,
-    shows: impl Fn(&Certified) -> bool,
-) -> Option<Certified> {
-    loop {
-        // The wait begins before the look, so that it misses no move.
-        let moved = replica.moves();
-        let certified = replica.certify(claim).filter(&shows);
-        if certified.is_some() || moved.await.is_err() {
-            return certified;
         }
     }
 }

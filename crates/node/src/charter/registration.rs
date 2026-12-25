@@ -6,10 +6,11 @@
 //! # a comment
 //! registry <id>
 //! shard <id> | operator <key>
-//!   | node <id> <consensus key> <operator> <region> <data center> <cores> <memory GiB> <Mbit/s>
+//!   | node <id> <enrolment key> <operator> <region> <data center> <cores> <memory GiB> <Mbit/s>
 //!   | namespace <id> <name> <operator> | region <operator> <serial>
 //!   | requirements <serial> <cores> <memory GiB> <Mbit/s> <region share>
 //!     <data center share> <margin %> <least turns> <stop turns>
+//!     [<ceiling> [<term>]]
 //!   | listen <node> <serial> <addr> <transport key> <operator>
 //! namespace <id> <name>
 //! leave <namespace id> <operator>
@@ -17,7 +18,7 @@
 //! unfeed <importer> <namespace id>
 //! entry <id> <addr> <transport key>
 //! epoch 0
-//! member <id> <addr> <transport key> <consensus key> <operator>
+//! member <id> <addr> <transport key> <vote key> <operator>
 //! endorsement <id> <signature>
 //! vouch <id> <signature>
 //! signature <signature>
@@ -33,23 +34,28 @@
 //!   It needs a quorum of the registry's committee of today, whose
 //!   `vouch` lines sign it, and the operator's own `signature`, by both
 //!   keys.
-//! - **A node**, `node <id> <consensus key> <operator>` followed by
+//! - **A node**, `node <id> <enrolment key> <operator>` followed by
 //!   `<region> <datacenter> <cores> <memory GiB> <Mbit/s>`: the operator,
 //!   by its principal, vouches for the
 //!   node as its own with a `signature`, and declares where it stands and
-//!   what it runs on. A committee seats only recorded nodes, under the
-//!   keys they are recorded with, one of each operator.
+//!   what it runs on. The key is the one the node is enrolled under for
+//!   good, as `oleaph key <dir> --enrolment` prints it: it votes nowhere,
+//!   but signs which keys the node votes with. A committee seats only
+//!   recorded nodes, one of each operator, and one that takes a member's
+//!   place under a key it pledged to the registry, which it does by
+//!   itself ([`attend`](crate::chores::committees::attend)).
 //! - **A shard**, `shard <id>` with the `member` lines of its committee,
 //!   as its [charter](oleaph_charter) or a [proposal](crate::charter::proposal)
 //!   names them, in its first epoch, which an `epoch 0` line may say. It
-//!   charters the shard in the registry: a quorum of the shard's first committee
-//!   endorses it in the shard's domain, and a quorum of the registry's
+//!   charters the shard in the registry: every member of the shard's first
+//!   committee endorses it in the shard's domain, by the key it is
+//!   enrolled under, and a quorum of the registry's
 //!   committee vouches for it in the registry's. A charter with a
 //!   `namespace <id> <name>` line, as the shard's own charter has, keeps
 //!   that Byzantine fault tolerant namespace, so that clients find it by
 //!   its name. The members of the registry record the committees after the
 //!   first by themselves, on the word of the shard's members that an epoch
-//!   ended ([`record`](crate::chores::committees::record)).
+//!   ended ([`attend`](crate::chores::committees::attend)).
 //! - **A namespace**, `namespace <id> <name> <operator>`: the operator
 //!   claims the crash fault tolerant namespace as its own with a
 //!   `signature`. The registry hands out each id and name once, to a
@@ -88,10 +94,11 @@
 //!   and a member is a candidate for replacement once its missed turns
 //!   as leader, over at least `least turns` of them, run past the
 //!   committee's 75th percentile by more than `margin %`, and has
-//!   plainly stopped after `stop turns` missed in a row. A last word, if
-//!   any, is how large a shard grows before its committee splits it, a
-//!   count and a unit such as `128MiB`, which it is unless given. It
-//!   needs a
+//!   plainly stopped after `stop turns` missed in a row. A word after
+//!   those, if any, is how large a shard grows before its committee splits
+//!   it, a count and a unit such as `128MiB`, which it is unless given; and
+//!   one after that how long a committee goes on under the same keys, such
+//!   as `7d`, which it is unless given. It needs a
 //!   quorum of the registry's committee of today, whose `vouch` lines
 //!   sign it, and each set has a greater serial than the one before it.
 //!
@@ -104,7 +111,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_bft::{Change, Domain, Epoch, Feed, Grant, Rejection, Signatures, Unfit};
+use oleaph_bft::{Change, Domain, Epoch, Feed, Grant, Rejection, Signatures, Succession, Unfit};
 use oleaph_consensus::Peer;
 use oleaph_crypto::{DualKey, DualSignature, Principal, Signature};
 use oleaph_meta::global::{
@@ -118,6 +125,7 @@ use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
 use crate::args::{addr, key, span};
+use crate::charter::votes::Credentials;
 use crate::charter::{endorsement, endorsement_line};
 use oleaph_charter::{Form, Problem, Seats, read_lines, shard_line};
 
@@ -182,6 +190,20 @@ enum Entry {
         requirements: Requirements,
         vouches: BTreeMap<NodeId, Signature>,
     },
+}
+
+/// Why a node does not endorse a registration as a member of the
+/// committee of the shard it registers.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unendorsed {
+    /// The committee does not hold the node.
+    #[error(transparent)]
+    Rejected(#[from] Rejection),
+    /// The charter names another committee than the one the node's replica
+    /// went on from.
+    #[error("the first committee of {0} is another, or its members vote with other keys")]
+    Other(ShardId),
 }
 
 /// What is wrong with a registration.
@@ -539,38 +561,40 @@ impl Registration {
         }
     }
 
-    /// The `endorsement` line of `replica`, a replica of the shard it
-    /// registers: its consent as a member of the shard's committee. None
-    /// when it registers no shard.
+    /// The `endorsement` line of the node of `credentials`, whose replica
+    /// of the shard it registers is `replica`: its consent as a member of
+    /// the shard's committee. None when it registers no shard.
+    ///
+    /// A charter takes the key the node is enrolled under, which vouches
+    /// for the one the charter says it votes with; a leave and a feed take
+    /// the one it votes with today.
     ///
     /// # Errors
     ///
-    /// When the replica is not a member of the committee of the epoch it
-    /// decides in.
-    pub fn endorse(&self, replica: &BftReplica) -> Option<Result<String, Rejection>> {
-        match &self.entry {
-            Entry::Charter { charter, .. } => Some(
-                replica
-                    .countersign(|domain| charter.statement(domain))
-                    .map(|(signer, signature)| endorsement(signer, &signature)),
-            ),
-            Entry::Leave { leave, .. } => Some(
-                replica
-                    .countersign(|domain| leave.statement(domain))
-                    .map(|(signer, signature)| endorsement(signer, &signature)),
-            ),
-            Entry::Feed { feeding, .. } => Some(
-                replica
-                    .countersign(|domain| feeding.statement(domain))
-                    .map(|(signer, signature)| endorsement(signer, &signature)),
-            ),
+    /// When the committee does not hold the node: the first, of a charter,
+    /// or that of the epoch the replica decides in; and when the replica
+    /// does not go on from the committee a charter names.
+    pub fn endorse(
+        &self,
+        replica: &BftReplica,
+        credentials: &Credentials,
+    ) -> Option<Result<String, Unendorsed>> {
+        let countersigned = match &self.entry {
+            Entry::Charter { charter, .. } => {
+                let signature = chartered(charter, replica, credentials);
+                return Some(signature.map(|signed| endorsement(credentials.node(), &signed)));
+            }
+            Entry::Leave { leave, .. } => replica.countersign(|domain| leave.statement(domain)),
+            Entry::Feed { feeding, .. } => replica.countersign(|domain| feeding.statement(domain)),
             Entry::Operator { .. }
             | Entry::Node { .. }
             | Entry::Claim { .. }
             | Entry::Region { .. }
             | Entry::Listen { .. }
-            | Entry::Requirements { .. } => None,
-        }
+            | Entry::Requirements { .. } => return None,
+        };
+        let line = countersigned.map(|(signer, signature)| endorsement(signer, &signature));
+        Some(line.map_err(Into::into))
     }
 
     /// The `vouch` line of `replica`, a replica of the registry: its
@@ -701,6 +725,30 @@ impl Registration {
     }
 }
 
+/// The signature of the node of `credentials` on `charter`, a member of
+/// its first committee whose replica of the shard, `replica`, goes on from
+/// that committee.
+fn chartered(
+    charter: &Charter,
+    replica: &BftReplica,
+    credentials: &Credentials,
+) -> Result<Signature, Unendorsed> {
+    let (node, first) = (credentials.node(), charter.vouchers());
+    if first.committee().key(node).is_none() {
+        return Err(Rejection::Stranger(node).into());
+    }
+    let since = replica.successions(Epoch::FIRST, usize::MAX);
+    let went = since.is_ok_and(|since| {
+        let went = Succession::chain(&first, Epoch::FIRST, &since);
+        went.is_ok_and(|(_, today)| today == replica.vouchers())
+    });
+    if went {
+        Ok(credentials.sign(&charter.statement(first.domain())))
+    } else {
+        Err(Unendorsed::Other(charter.shard()))
+    }
+}
+
 /// The line that adds `signer`'s vouch `signature` to a registration.
 fn vouch(signer: NodeId, signature: &Signature) -> String {
     format!("vouch {} {signature}", signer.get())
@@ -722,12 +770,9 @@ fn declaration(region: &str, datacenter: &str, numbers: [&str; 3]) -> Option<Dec
 /// The `serial`th requirements, from the words after the serial: the
 /// least cores, memory in GiB and bandwidth in Mbit/s, the shares of a
 /// region and a data center, the lapses' margin, least turns and stop,
-/// and, if given, the ceiling a shard splits above.
+/// and, if given, the ceiling a shard splits above and the term of a
+/// committee's keys.
 fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
-    let (words, ceiling) = match words {
-        [words @ .., ceiling] if words.len() == 8 => (words, Some(ceiling.parse().ok()?)),
-        words => (words, None),
-    };
     let [
         cores,
         memory,
@@ -737,6 +782,7 @@ fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
         margin,
         least,
         stop,
+        rest @ ..,
     ] = words
     else {
         return None;
@@ -758,9 +804,13 @@ fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
         datacenter.parse().ok()?,
         lapses,
     );
-    Some(match ceiling {
-        Some(ceiling) => requirements.splitting_above(ceiling),
-        None => requirements,
+    Some(match rest {
+        [] => requirements,
+        [ceiling] => requirements.splitting_above(ceiling.parse().ok()?),
+        [ceiling, term] => requirements
+            .splitting_above(ceiling.parse().ok()?)
+            .renewing_after(term.parse().ok()?),
+        _ => return None,
     })
 }
 
@@ -770,7 +820,7 @@ mod tests {
     use std::sync::OnceLock;
 
     use oleaph_crypto::{DualKey, DualSecret, DualSignature, KeyPurpose, NodeSecret};
-    use oleaph_meta::global::Mutation;
+    use oleaph_meta::global::{Mutation, Term};
     use oleaph_shard::ShardId;
 
     use super::{Registration, RegistrationError, vouch};
@@ -800,13 +850,13 @@ mod tests {
     /// The member line of node `id`, run by `operator`.
     fn member(id: u8, operator: &str) -> String {
         let transport = secret(id).public_key(KeyPurpose::Transport);
-        let consensus = secret(id).public_key(KeyPurpose::Consensus);
+        let consensus = secret(id).public_key(KeyPurpose::Enrolment);
         format!("member {id} 127.0.0.1:700{id} {transport} {consensus} {operator}")
     }
 
     /// A signature line of `kind` by node `id`.
     fn signed(kind: &str, id: u8) -> String {
-        let signature = secret(id).signing_key(KeyPurpose::Consensus).sign(b"x");
+        let signature = secret(id).signing_key(KeyPurpose::Enrolment).sign(b"x");
         format!("{kind} {id} {signature}")
     }
 
@@ -971,8 +1021,9 @@ mod tests {
             oleaph_shard::Ceiling::BFT,
             "the default ceiling"
         );
+        assert_eq!(set.term(), Term::WEEK, "the default term");
         let splitting = format!(
-            "registry 90\nrequirements 2 16 32 1000 faults 1 50 8 3 16MiB\n{}\n",
+            "registry 90\nrequirements 2 16 32 1000 faults 1 50 8 3 16MiB 12h\n{}\n",
             signed("vouch", 1)
         );
         let Mutation::Require(split) = Registration::parse(&splitting).unwrap().mutation().unwrap()
@@ -984,11 +1035,14 @@ mod tests {
             16 << 20,
             "16 MiB"
         );
+        assert_eq!(split.requirements().term(), "12h".parse().unwrap());
         for unreadable in [
             "requirements 2 16 32 1000 faults 1 50 8",
             "requirements 2 16 32 1000 faults 1 50 8 3 0MiB",
             "requirements 2 16 32 1000 faults 1 50 8 3 16",
             "requirements 2 16 32 1000 faults 1 50 8 3 4 5",
+            "requirements 2 16 32 1000 faults 1 50 8 3 16MiB 12",
+            "requirements 2 16 32 1000 faults 1 50 8 3 16MiB 12h 1",
             "requirements two 16 32 1000 faults 1 50 8 3",
             "requirements 2 16 32 1000 some 1 50 8 3",
             "requirements 2 16 32 1000 faults 0 50 8 3",
@@ -1005,7 +1059,7 @@ mod tests {
                 "{unreadable}"
             );
         }
-        let consensus = secret(4).public_key(KeyPurpose::Consensus);
+        let consensus = secret(4).public_key(KeyPurpose::Enrolment);
         let principal = operator_key().principal();
         for (extra, error) in [
             (
@@ -1070,7 +1124,7 @@ mod tests {
 
     #[test]
     fn a_node_s_declaration_must_read() {
-        let consensus = secret(4).public_key(KeyPurpose::Consensus);
+        let consensus = secret(4).public_key(KeyPurpose::Enrolment);
         let principal = operator_key().principal();
         for undeclared in [
             "Tokyo tokyo-1 8 32 1000",
@@ -1120,7 +1174,7 @@ mod tests {
             "without the operator"
         );
 
-        let consensus = secret(4).public_key(KeyPurpose::Consensus);
+        let consensus = secret(4).public_key(KeyPurpose::Enrolment);
         let node = format!(
             "registry 90\nnode 4 {consensus} {principal} tokyo tokyo-1 8 32 1000\nsignature {signature}\n"
         );
