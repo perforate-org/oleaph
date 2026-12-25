@@ -499,7 +499,7 @@ mod tests {
                 (1, Call::Txn(..)) => {
                     let span = Span::new("a", End::Before(b"a\0".to_vec())).unwrap();
                     let kept = ledger(Shard::first());
-                    let proof = certified(&kept, &Claim::Keys(span), ATTESTED);
+                    let proof = certified(&kept, &Claim::Keys(span.into()), ATTESTED);
                     Some(Reply::Certified(encoded(&proof)))
                 }
                 (2, Call::Txn(..)) => Some(Reply::Certified(vec![7])),

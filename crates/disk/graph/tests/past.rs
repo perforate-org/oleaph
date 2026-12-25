@@ -11,8 +11,8 @@ use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
-    Failure, GlobalVertexId, Incident, Neighbors, NodeLabels, Partitions, Past, PropertyOf,
-    PropertyType, PropertyValue, Refusal, Roster, Vgp,
+    Failure, Finding, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels, Partitions, Past,
+    PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -85,6 +85,16 @@ impl Shard {
     fn seen<A: Ask>(&self, ask: A, sees: impl Fn(u64) -> bool) -> Result<A::Found, Refusal> {
         let found = self.past.read(&self.graph, &ask.read(), sees)?;
         Ok(A::found(found).unwrap())
+    }
+
+    /// What each of `reads` finds as of `version`, read one by one, which is
+    /// to be what they find together.
+    fn each_at(&self, version: u64, reads: &[GraphRead]) -> [Vec<Finding>; 2] {
+        let sees = |made| made <= version;
+        let alone = reads.iter();
+        let alone = alone.map(|read| self.past.read(&self.graph, read, sees));
+        let together = self.past.read_each(&self.graph, reads, sees);
+        [alone.collect(), together]
     }
 
     fn at(&self, version: u64, neighbors: Neighbors) -> Neighboring {
@@ -453,6 +463,20 @@ proptest! {
                 let mut listed = shard.listed_at(version, label);
                 listed.extend(right.listed_at(version, label));
                 prop_assert_eq!(listed, there(label), "{:?} at {}", label, version);
+            }
+            // By label and direction, as one hop reads them, and then by
+            // vertex, with reads of other kinds between.
+            let of = || found.iter().map(|(read, ..)| *read);
+            let kinds = of().take(6).enumerate();
+            let mut each: Vec<_> = kinds
+                .flat_map(|(kind, _)| of().skip(kind).step_by(6))
+                .map(GraphRead::Neighbors)
+                .collect();
+            each.extend(of().flat_map(|read| [GraphRead::Neighbors(read), GraphRead::Degree(read)]));
+            each.extend(has.iter().map(|(vertex, _)| GraphRead::Incident(*vertex, 1)));
+            for half in [&shard, &right] {
+                let [alone, together] = half.each_at(version, &each);
+                prop_assert_eq!(alone, together, "at {}", version);
             }
             for (vertex, expected) in has {
                 let half = if vertex.vgp() < first { &shard } else { &right };

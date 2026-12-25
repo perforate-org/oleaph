@@ -231,7 +231,7 @@ impl Seat {
     /// ledger as of the state this one's node holds, which the
     /// committee's word names. A member with two faces has no such word.
     pub(super) fn offers(&self, asked: &Message) -> Option<Base> {
-        let Message::Holds(held) = asked else {
+        let Message::Holds(_, held) = asked else {
             return None;
         };
         let last = held.values().copied().max().unwrap_or(Round::FIRST);

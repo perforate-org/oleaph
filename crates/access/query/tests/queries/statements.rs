@@ -218,6 +218,16 @@ fn edges_are_what_a_program_makes_of_them() {
             let remove = Statement::remove_edges([a, b], &knows);
             assert_eq!(count(&cluster, &remove).await, removed);
         }
+        let again = Statement::add_edge([a, b], &knows, &record([]));
+        for _ in 0..2 {
+            assert_eq!(count(&cluster, &again).await, 1);
+        }
+        let beside = rows(&cluster, &Statement::neighbors(&[b], &any))
+            .await
+            .len();
+        let thinned = count(&cluster, &Statement::thin(b)).await;
+        assert_eq!(usize::try_from(thinned).unwrap(), beside, "all it has");
+        assert_eq!(count(&cluster, &Statement::thin(b)).await, 0);
         assert_eq!(count(&cluster, &Statement::remove_node(c)).await, 1);
         let late = Statement::add_edge([a, c], &knows, &record([]));
         assert_eq!(count(&cluster, &late).await, 0);

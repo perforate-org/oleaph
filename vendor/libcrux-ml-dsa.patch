@@ -5,10 +5,91 @@
  rust-version = "1.88.0"
  name = "libcrux-ml-dsa"
 -version = "0.0.13"
-+version = "0.0.13+oleaph.1"
++version = "0.0.13+oleaph.2"
  authors = ["CE Labs"]
  build = "build.rs"
  exclude = [
+--- a/src/matrix.rs
++++ b/src/matrix.rs
+@@ -3,7 +3,7 @@
+     constants::BITS_IN_LOWER_PART_OF_T,
+     ntt::{invert_ntt_montgomery, ntt, ntt_multiply_montgomery},
+     polynomial::PolynomialRingElement,
+-    simd::traits::Operations,
++    simd::traits::{Operations, SIMD_UNITS_IN_RING_ELEMENT},
+ };
+ 
+ // Not inlining this makes key generation 3x slower for avx2. Only `inline` this
+@@ -96,7 +96,19 @@
+     }
+ }
+ 
++/// Compute NTT(t₁2ᵈ), given t₁.
++#[inline(always)]
++pub(crate) fn shift_t1_into_ntt<SIMDUnit: Operations>(t1: &mut [PolynomialRingElement<SIMDUnit>]) {
++    for i in 0..t1.len() {
++        shift_left_then_reduce::<SIMDUnit, { BITS_IN_LOWER_PART_OF_T as i32 }>(&mut t1[i]);
++        ntt(&mut t1[i]);
++    }
++}
++
+ /// Compute InvertNTT(Â ◦ ẑ - ĉ ◦ NTT(t₁2ᵈ))
++///
++/// It goes through a row by the SIMD unit, so that the products and their
++/// sum stay in registers and no ring element is copied.
+ #[inline(always)]
+ pub(crate) fn compute_w_approx<SIMDUnit: Operations>(
+     rows_in_a: usize,
+@@ -104,26 +116,31 @@
+     matrix: &[PolynomialRingElement<SIMDUnit>],
+     signer_response: &[PolynomialRingElement<SIMDUnit>],
+     verifier_challenge_as_ntt: &PolynomialRingElement<SIMDUnit>,
+-    t1: &mut [PolynomialRingElement<SIMDUnit>],
++    t1_shifted_as_ntt: &[PolynomialRingElement<SIMDUnit>],
++    result: &mut [PolynomialRingElement<SIMDUnit>],
+ ) {
+     for i in 0..rows_in_a {
+-        let mut inner_result = PolynomialRingElement::<SIMDUnit>::zero();
+-        for j in 0..columns_in_a {
+-            let mut product = matrix[i * columns_in_a + j];
+-            ntt_multiply_montgomery(&mut product, &signer_response[j]);
+-            PolynomialRingElement::<SIMDUnit>::add(&mut inner_result, &product);
++        for unit in 0..SIMD_UNITS_IN_RING_ELEMENT {
++            let mut inner_result = SIMDUnit::zero();
++            for j in 0..columns_in_a {
++                let mut product = matrix[i * columns_in_a + j].simd_units[unit];
++                SIMDUnit::montgomery_multiply(&mut product, &signer_response[j].simd_units[unit]);
++                SIMDUnit::add(&mut inner_result, &product);
++            }
++
++            let mut product = t1_shifted_as_ntt[i].simd_units[unit];
++            SIMDUnit::montgomery_multiply(
++                &mut product,
++                &verifier_challenge_as_ntt.simd_units[unit],
++            );
++            SIMDUnit::subtract(&mut inner_result, &product);
++            // We do a Barrett reduction here, since the absolute value of
++            // `columns_in_a` additions might be as large as `columns_in_a
++            // * FIELD_MODULUS`, and `invert_ntt_montgomery` expects
++            // coefficients of size at most `FIELD_MODULUS`.
++            SIMDUnit::barrett_reduce_simd_unit(&mut inner_result);
++            result[i].simd_units[unit] = inner_result;
+         }
+-
+-        shift_left_then_reduce::<SIMDUnit, { BITS_IN_LOWER_PART_OF_T as i32 }>(&mut t1[i]);
+-        ntt(&mut t1[i]);
+-        ntt_multiply_montgomery(&mut t1[i], verifier_challenge_as_ntt);
+-        PolynomialRingElement::<SIMDUnit>::subtract(&mut inner_result, &t1[i]);
+-        t1[i] = inner_result;
+-        // We do a Barrett reduction here, since the absolute value of
+-        // `columns_in_a` additions might be as large as `columns_in_a
+-        // * FIELD_MODULUS`, and `invert_ntt_montgomery` expects
+-        // coefficients of size at most `FIELD_MODULUS`.
+-        t1[i].barrett_reduce();
+-        invert_ntt_montgomery(&mut t1[i]);
++        invert_ntt_montgomery(&mut result[i]);
+     }
+ }
 --- a/src/ml_dsa_44.rs
 +++ b/src/ml_dsa_44.rs
 @@ -155,6 +155,40 @@
@@ -17,8 +98,8 @@
  
 +            /// An ML-DSA-44 verification key, expanded to verify several signatures.
 +            ///
-+            /// [`verify`] derives a matrix and a hash from the key each time, which takes
-+            /// longer than the rest of it. This keeps them, in about 18 KiB.
++            /// [`verify`] derives a matrix, a vector and a hash from the key each time, which takes
++            /// longer than the rest of it. This keeps them, in about 20 KiB.
 +            #[derive(Clone)]
 +            pub struct ExpandedVerificationKey(
 +                crate::ml_dsa_generic::instantiations::$modp::ml_dsa_44::ExpandedVerificationKey,
@@ -58,8 +139,8 @@
  
 +/// An ML-DSA-44 verification key, expanded to verify several signatures.
 +///
-+/// [`verify`] derives a matrix and a hash from the key each time, which takes
-+/// longer than the rest of it. This keeps them, in about 18 KiB.
++/// [`verify`] derives a matrix, a vector and a hash from the key each time, which takes
++/// longer than the rest of it. This keeps them, in about 20 KiB.
 +#[derive(Clone)]
 +#[cfg(not(eurydice))]
 +pub struct ExpandedVerificationKey(
@@ -105,8 +186,8 @@
  
 +            /// An ML-DSA-65 verification key, expanded to verify several signatures.
 +            ///
-+            /// [`verify`] derives a matrix and a hash from the key each time, which takes
-+            /// longer than the rest of it. This keeps them, in about 32 KiB.
++            /// [`verify`] derives a matrix, a vector and a hash from the key each time, which takes
++            /// longer than the rest of it. This keeps them, in about 36 KiB.
 +            #[derive(Clone)]
 +            pub struct ExpandedVerificationKey(
 +                crate::ml_dsa_generic::instantiations::$modp::ml_dsa_65::ExpandedVerificationKey,
@@ -146,8 +227,8 @@
  
 +/// An ML-DSA-65 verification key, expanded to verify several signatures.
 +///
-+/// [`verify`] derives a matrix and a hash from the key each time, which takes
-+/// longer than the rest of it. This keeps them, in about 32 KiB.
++/// [`verify`] derives a matrix, a vector and a hash from the key each time, which takes
++/// longer than the rest of it. This keeps them, in about 36 KiB.
 +#[derive(Clone)]
 +#[cfg(not(eurydice))]
 +pub struct ExpandedVerificationKey(
@@ -193,8 +274,8 @@
  
 +            /// An ML-DSA-87 verification key, expanded to verify several signatures.
 +            ///
-+            /// [`verify`] derives a matrix and a hash from the key each time, which takes
-+            /// longer than the rest of it. This keeps them, in about 59 KiB.
++            /// [`verify`] derives a matrix, a vector and a hash from the key each time, which takes
++            /// longer than the rest of it. This keeps them, in about 64 KiB.
 +            #[derive(Clone)]
 +            pub struct ExpandedVerificationKey(
 +                crate::ml_dsa_generic::instantiations::$modp::ml_dsa_87::ExpandedVerificationKey,
@@ -234,8 +315,8 @@
  
 +/// An ML-DSA-87 verification key, expanded to verify several signatures.
 +///
-+/// [`verify`] derives a matrix and a hash from the key each time, which takes
-+/// longer than the rest of it. This keeps them, in about 59 KiB.
++/// [`verify`] derives a matrix, a vector and a hash from the key each time, which takes
++/// longer than the rest of it. This keeps them, in about 64 KiB.
 +#[derive(Clone)]
 +#[cfg(not(eurydice))]
 +pub struct ExpandedVerificationKey(
@@ -446,7 +527,16 @@
                  message: &[u8],
 --- a/src/ml_dsa_generic.rs
 +++ b/src/ml_dsa_generic.rs
-@@ -413,6 +413,38 @@
+@@ -9,7 +9,7 @@
+     hash_functions::{shake128, shake256},
+     matrix::{
+         add_vectors, compute_as1_plus_s2, compute_matrix_x_mask, compute_w_approx,
+-        subtract_vectors, vector_times_ring_element,
++        shift_t1_into_ntt, subtract_vectors, vector_times_ring_element,
+     },
+     ntt::ntt,
+     polynomial::PolynomialRingElement,
+@@ -413,6 +413,47 @@
          Ok(())
      }
  
@@ -454,7 +544,7 @@
 +    /// key alone. Deriving it takes longer than the rest of a verification.
 +    #[derive(Clone)]
 +    pub(crate) struct ExpandedVerificationKey<SIMDUnit: Operations> {
-+        verification_key: [u8; VERIFICATION_KEY_SIZE],
++        t1_shifted_as_ntt: [PolynomialRingElement<SIMDUnit>; ROWS_IN_A],
 +        matrix: [PolynomialRingElement<SIMDUnit>; ROW_X_COLUMN],
 +        verification_key_hash: [u8; BYTES_FOR_VERIFICATION_KEY_HASH],
 +    }
@@ -468,15 +558,24 @@
 +    >(
 +        verification_key: &[u8; VERIFICATION_KEY_SIZE],
 +    ) -> ExpandedVerificationKey<SIMDUnit> {
-+        let (seed_for_a, _) = verification_key.split_at(SEED_FOR_A_SIZE);
++        let (seed_for_a, t1_serialized) = verification_key.split_at(SEED_FOR_A_SIZE);
 +        let mut matrix = [PolynomialRingElement::<SIMDUnit>::zero(); ROW_X_COLUMN];
 +        Sampler::matrix_flat::<SIMDUnit>(COLUMNS_IN_A, seed_for_a, &mut matrix);
++
++        let mut t1_shifted_as_ntt = [PolynomialRingElement::<SIMDUnit>::zero(); ROWS_IN_A];
++        encoding::verification_key::deserialize::<SIMDUnit>(
++            ROWS_IN_A,
++            VERIFICATION_KEY_SIZE,
++            t1_serialized,
++            &mut t1_shifted_as_ntt,
++        );
++        shift_t1_into_ntt::<SIMDUnit>(&mut t1_shifted_as_ntt);
 +
 +        let mut verification_key_hash = [0; BYTES_FOR_VERIFICATION_KEY_HASH];
 +        Shake256::shake256(verification_key, &mut verification_key_hash);
 +
 +        ExpandedVerificationKey {
-+            verification_key: *verification_key,
++            t1_shifted_as_ntt,
 +            matrix,
 +            verification_key_hash,
 +        }
@@ -485,11 +584,18 @@
      /// The internal verification API.
      ///
      /// If no `domain_separation_context` is supplied, it is assumed that
-@@ -431,7 +463,32 @@
+@@ -431,15 +472,31 @@
          domain_separation_context: Option<DomainSeparationContext>,
          signature_serialized: &[u8; SIGNATURE_SIZE],
      ) -> Result<(), VerificationError> {
 -        let (seed_for_a, t1_serialized) = verification_key.split_at(SEED_FOR_A_SIZE);
+-        let mut t1 = [PolynomialRingElement::<SIMDUnit>::zero(); ROWS_IN_A];
+-        encoding::verification_key::deserialize::<SIMDUnit>(
+-            ROWS_IN_A,
+-            VERIFICATION_KEY_SIZE,
+-            t1_serialized,
+-            &mut t1,
+-        );
 +        let expanded_key = expand_verification_key::<SIMDUnit, Sampler, Shake256>(verification_key);
 +        verify_expanded_internal::<SIMDUnit, Shake256, Shake256Xof>(
 +            &expanded_key,
@@ -498,7 +604,7 @@
 +            signature_serialized,
 +        )
 +    }
-+
+ 
 +    /// The internal verification API, given an expanded key.
 +    ///
 +    /// If no `domain_separation_context` is supplied, it is assumed that
@@ -515,10 +621,9 @@
 +        domain_separation_context: Option<DomainSeparationContext>,
 +        signature_serialized: &[u8; SIGNATURE_SIZE],
 +    ) -> Result<(), VerificationError> {
-+        let (_, t1_serialized) = expanded_key.verification_key.split_at(SEED_FOR_A_SIZE);
-         let mut t1 = [PolynomialRingElement::<SIMDUnit>::zero(); ROWS_IN_A];
-         encoding::verification_key::deserialize::<SIMDUnit>(
-             ROWS_IN_A,
+         let mut deserialized_commitment_hash = [0u8; COMMITMENT_HASH_SIZE];
+         let mut deserialized_signer_response = [PolynomialRingElement::zero(); COLUMNS_IN_A];
+         let mut deserialized_hint = [[0i32; COEFFICIENTS_IN_RING_ELEMENT]; ROWS_IN_A];
 @@ -468,15 +525,10 @@
          ) {
              return Err(VerificationError::SignerResponseExceedsBoundError);
@@ -536,7 +641,11 @@
              &domain_separation_context,
              message,
              &mut message_representative,
-@@ -497,7 +549,7 @@
+@@ -494,23 +546,25 @@
+         for i in 0..deserialized_signer_response.len() {
+             ntt(&mut deserialized_signer_response[i]);
+         }
++        let mut w_approx = [PolynomialRingElement::<SIMDUnit>::zero(); ROWS_IN_A];
          compute_w_approx::<SIMDUnit>(
              ROWS_IN_A,
              COLUMNS_IN_A,
@@ -544,8 +653,25 @@
 +            &expanded_key.matrix,
              &deserialized_signer_response,
              &verifier_challenge,
-             &mut t1,
-@@ -689,6 +741,29 @@
+-            &mut t1,
++            &expanded_key.t1_shifted_as_ntt,
++            &mut w_approx,
+         );
+ 
+         // Compute the commitment hash again to validate the signature.
+         let mut recomputed_commitment_hash = [0; COMMITMENT_HASH_SIZE];
+         {
+-            use_hint::<SIMDUnit>(GAMMA2, &deserialized_hint, &mut t1);
++            use_hint::<SIMDUnit>(GAMMA2, &deserialized_hint, &mut w_approx);
+             let mut commitment_serialized = [0u8; COMMITMENT_VECTOR_SIZE];
+             encoding::commitment::serialize_vector::<SIMDUnit>(
+                 COMMITMENT_RING_ELEMENT_SIZE,
+-                &t1,
++                &w_approx,
+                 &mut commitment_serialized,
+             );
+ 
+@@ -689,6 +743,29 @@
              message,
              Some(domain_separation_context),
              signature_serialized,

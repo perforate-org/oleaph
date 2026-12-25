@@ -464,7 +464,9 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/seen"
           for run in cut power fork lies committee; do
-            sudo tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/seen/$run.tar.gz" --wildcards "$run/*.json" "$run/*.log" || true
+            # Root's own, and there only if the run got that far.
+            sudo find "$RUNNER_TEMP/$run" -maxdepth 1 \( -name '*.json' -o -name '*.log' \) -printf "$run/%f\\0" |
+              sudo tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/seen/$run.tar.gz" --null -T - || true
           done
       - uses: actions/upload-artifact@v4
         if: failure()

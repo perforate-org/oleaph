@@ -877,7 +877,10 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     };
     assert_eq!(shown_to(abreast), 0);
     assert_eq!(
-        shown_to(Message::Holds(std::collections::BTreeMap::new())),
+        shown_to(Message::Holds(
+            Round::FIRST,
+            std::collections::BTreeMap::new()
+        )),
         1
     );
     let namers = [Namer::new(Epoch::FIRST, vouchers(), NodeId::new(1))];
@@ -969,7 +972,7 @@ fn a_member_that_applies_many_heights_together_names_the_last_and_the_last_it_pi
     let reached = table.ledger(0);
     assert_eq!(reached.0, Height::new(5));
     let provable = |held: &Table, seat: usize| -> Vec<u64> {
-        let claim = Claim::Keys(Span::FULL);
+        let claim = Claim::Keys(Span::FULL.into());
         let proves = |height: &u64| {
             let proof = held.members[seat]
                 .holding()

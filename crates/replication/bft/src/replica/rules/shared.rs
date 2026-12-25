@@ -7,12 +7,16 @@
 
 pub use self::errand::Errand;
 pub(crate) use self::meter::Grown;
-pub use self::meter::{Meter, Quota, Stored, Usage};
+pub use self::meter::{Meter, Quota};
+pub use self::residence::{Awaited, Move, Residence};
 pub use self::tenant::Tenant;
+pub use self::usage::{Stored, Usage};
 
 mod errand;
 mod meter;
+mod residence;
 mod tenant;
+mod usage;
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -23,7 +27,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState};
 
 use super::{Disallowed, Proofs, Rules, Sight};
-use crate::rejection::{Faulty as _, Undone};
+use crate::rejection::Undone;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
 /// What a shard keeps of one of the namespaces that share it.
@@ -66,21 +70,6 @@ impl Tenancy {
     /// The same, once it used `usage`.
     fn having_used(self, usage: Usage) -> Self {
         Self { usage, ..self }
-    }
-
-    /// What `kv` keeps of `tenant`; `None` when it is not on the shard.
-    ///
-    /// # Errors
-    ///
-    /// When `kv` cannot be read, or holds something else in its place.
-    pub fn of(kv: &FieldedState, tenant: Tenant) -> Result<Option<Self>, Undone<Disallowed>> {
-        let Some(record) = kv.get(&tenant.record()).faulty()? else {
-            return Ok(None);
-        };
-        let mut reader = Reader::new(&record);
-        Self::decode(&mut reader)
-            .and_then(|tenancy| reader.finish().map(|()| Some(tenancy)))
-            .map_err(|_| Disallowed::new(format_args!("the record of {tenant} is garbled")).into())
     }
 
     /// Writes it as its record holds it.
@@ -127,7 +116,9 @@ impl Tenancy {
 ///
 /// An empty command that comes with a proof of the shard's next [`Errand`],
 /// as the directory of namespaces holds it, runs a step of that errand.
-/// Anyone may bring one.
+/// Anyone may bring one. A command that is the [number](Tenant::landing) of
+/// a namespace on its way to the shard, with a proof of the next
+/// [chunk](Awaited::chunk) of it, brings that: anyone's to send, too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shared {
     directory: ShardId,
@@ -169,7 +160,7 @@ impl Rules for Shared {
             .map_err(|error| Disallowed::new(format_args!("no command: {error}")))?;
         let tenant = Tenant::of(&command)
             .ok_or_else(|| Disallowed::new("it is not of the keys of one namespace"))?;
-        let tenancy = Tenancy::of(kv, tenant)?
+        let tenancy = Residence::tenancy(kv, tenant)?
             .ok_or_else(|| Disallowed::new(format_args!("{tenant} is not on the shard")))?;
         if !tenancy.admits(sender) {
             return Err(Disallowed::new(format_args!("{sender} may not write to {tenant}")).into());
@@ -184,7 +175,9 @@ impl Rules for Shared {
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
         if !command.is_empty() {
-            return Err(Disallowed::new("an errand comes with no command of its own").into());
+            let tenant = Tenant::landed(command)
+                .ok_or_else(|| Disallowed::new("an errand comes with no command of its own"))?;
+            return residence::land(kv, proofs, tenant);
         }
         let place = Errand::ran(kv)?;
         let shown = proofs.value(self.directory, &Errand::key(proofs.here(), place));
@@ -216,11 +209,11 @@ mod tests {
     use oleaph_crypto::Principal;
     use oleaph_shard::{ShardId, ShardState};
     use oleaph_storage::{
-        Barred, Command, End, FieldedState, KvState, Outcome, Span, Version, WriteBatch,
+        Barred, Command, End, FieldedState, KvOp, KvState, Outcome, Span, Version, WriteBatch,
     };
     use proptest::prelude::*;
 
-    use super::{Errand, Quota, Shared, Tenancy, Tenant};
+    use super::{Errand, Quota, Residence, Shared, Tenancy, Tenant};
     use crate::Docket;
     use crate::fixture::{Tick, caller, ingress, order, vouchers};
     use crate::order::SignedIngress;
@@ -246,10 +239,19 @@ mod tests {
         out
     }
 
+    /// The record of a namespace opened with `tenancy`.
+    fn record(tenancy: Tenancy) -> Vec<u8> {
+        let batch = Residence::opened(tenancy).put(SHOP, WriteBatch::new());
+        match batch.unwrap().ops() {
+            [KvOp::Put { value, .. }] => value.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// A shard that `SHOP`, which ann writes to, and `GAME`, which bob
     /// does, share.
     fn shard() -> FieldedState {
-        let of = |name| encoded(&Tenancy::new([principal(name)]));
+        let of = |name| record(Tenancy::new([principal(name)]));
         let records = WriteBatch::new()
             .put(SHOP.record(), of("ann"))
             .put(GAME.record(), of("bob"));
@@ -305,7 +307,7 @@ mod tests {
     #[test]
     fn a_garbled_record_lets_no_one_write() {
         let mut kv = shard();
-        let mut long = encoded(&Tenancy::new([principal("ann")]));
+        let mut long = record(Tenancy::new([principal("ann")]));
         long.push(0);
         let batch = WriteBatch::new().put(SHOP.record(), long);
         let _outcome = kv.apply(Version::new(2), Command::Kv(batch)).unwrap();
@@ -328,8 +330,8 @@ mod tests {
     fn a_ledger_applies_only_what_the_tenants_writer_signed() {
         let caller = Principal::of(&caller().verifying_key());
         let records = WriteBatch::new()
-            .put(SHOP.record(), encoded(&Tenancy::new([caller])))
-            .put(GAME.record(), encoded(&Tenancy::new([principal("bob")])));
+            .put(SHOP.record(), record(Tenancy::new([caller])))
+            .put(GAME.record(), record(Tenancy::new([principal("bob")])));
         let mut state = ShardState::default();
         let _applied = state.apply(Version::new(1), Command::Kv(records)).unwrap();
         let mut ledger = Ledger::new(state).ruled(Arc::new(RULES));
@@ -363,7 +365,7 @@ mod tests {
     #[test]
     fn a_ledger_counts_what_a_tenant_uses_from_height_to_height() {
         let caller = Principal::of(&caller().verifying_key());
-        let record = WriteBatch::new().put(SHOP.record(), encoded(&Tenancy::new([caller])));
+        let record = WriteBatch::new().put(SHOP.record(), record(Tenancy::new([caller])));
         let mut state = ShardState::default();
         let _applied = state.apply(Version::new(1), Command::Kv(record)).unwrap();
         // Two writes this short in a second, and none past them.
@@ -403,7 +405,7 @@ mod tests {
     #[test]
     fn a_ledger_counts_what_a_tenant_holds_and_for_how_long() {
         let caller = Principal::of(&caller().verifying_key());
-        let record = WriteBatch::new().put(SHOP.record(), encoded(&Tenancy::new([caller])));
+        let record = WriteBatch::new().put(SHOP.record(), record(Tenancy::new([caller])));
         let mut state = ShardState::default();
         let _applied = state.apply(Version::new(1), Command::Kv(record)).unwrap();
         let mut ledger = Ledger::new(state).ruled(Arc::new(RULES));
@@ -424,7 +426,7 @@ mod tests {
                     .iter()
                     .all(|each| matches!(each, Settled::Applied(_)))
             );
-            Tenancy::of(ledger.kv(), SHOP)
+            Residence::tenancy(ledger.kv(), SHOP)
                 .unwrap()
                 .unwrap()
                 .usage()
@@ -478,7 +480,10 @@ mod tests {
             .iter()
             .filter(|one| matches!(one, Settled::Applied(_)));
         assert_eq!(ran.count(), 6, "{settled:?}");
-        let usage = Tenancy::of(here.kv(), SHOP).unwrap().unwrap().usage();
+        let usage = Residence::tenancy(here.kv(), SHOP)
+            .unwrap()
+            .unwrap()
+            .usage();
         assert_eq!((usage.total(), usage.stored().bytes()), (1, 10 + 2));
     }
 
@@ -531,7 +536,7 @@ mod tests {
             let signed = SignedIngress::sign(&key, &side(b"m", 1), ingress);
             let settled = apply(&mut here, grounds.order(signed).unwrap().encode());
             let ran = Errand::ran(here.kv()).unwrap();
-            let there = Tenancy::of(here.kv(), SHOP).unwrap().is_some();
+            let there = Residence::tenancy(here.kv(), SHOP).unwrap().is_some();
             match settled {
                 Settled::Applied(_) => (String::new(), ran, there),
                 Settled::Disallowed(why) => (why.to_string(), ran, there),
