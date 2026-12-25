@@ -22,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
-use super::install::{Allowance, AppName, Caller, Exceeds, Fuel, Heap, Measure, Sizes};
+use super::install::{Allowance, AppName, Bodies, Caller, Exceeds, Fuel, Heap, Measure, Sizes};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
@@ -1064,6 +1064,12 @@ impl<'body> Body<'body> {
     #[must_use]
     pub const fn heap(&self) -> Heap {
         self.allowance.heap()
+    }
+
+    /// How large the bodies of its requests and responses may be.
+    #[must_use]
+    pub const fn bodies(&self) -> Bodies {
+        self.allowance.bodies()
     }
 
     /// Its digest.

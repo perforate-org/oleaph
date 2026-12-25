@@ -194,7 +194,7 @@ fn an_app_runs_within_what_its_namespace_gives(console: &mut Console, addr: &str
     let starving = console.ask("apps", 1);
     assert!(
         starving.starts_with(
-            "default apps writes 100 fuel 128MiB memory calls none searches none shop "
+            "default apps writes 100 fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
         ),
         "{starving}"
     );
@@ -204,7 +204,7 @@ fn an_app_runs_within_what_its_namespace_gives(console: &mut Console, addr: &str
         "HTTP/1.1 422 ",
     );
     assert!(starved.contains("ran out of fuel"), "{starved}");
-    drop(ask_for(console, "fuel default 100000000", 1, "ok"));
+    drop(ask_for(console, "fuel default 1000000000", 1, "ok"));
     // And one that gives each call little memory fails the calls that ask
     // for more.
     drop(ask_for(console, "memory default 32MiB", 1, "ok"));
@@ -212,7 +212,8 @@ fn an_app_runs_within_what_its_namespace_gives(console: &mut Console, addr: &str
     console.after("keep");
     let cramped = console.ask("apps", 1);
     assert!(
-        cramped.starts_with("default apps writes 100000000 fuel 32MiB memory calls "),
+        cramped
+            .starts_with("default apps writes 1000000000 fuel 32MiB memory 2MiB 4MiB http calls "),
         "{cramped}"
     );
     let grown = http(addr, "GET", "/default/shop/grow", "");
@@ -268,7 +269,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(
-            "default anyone writes 100000000 fuel 128MiB memory calls none searches none shop "
+            "default anyone writes 1000000000 fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
         ),
         "{apps}"
     );
@@ -279,7 +280,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     let indexed = console.ask("apps", 1);
     assert!(
         indexed.starts_with(
-            "default anyone writes 100000000 fuel 128MiB memory calls none searches text shop "
+            "default anyone writes 1000000000 fuel 128MiB memory 2MiB 4MiB http calls none searches text shop "
         ),
         "{indexed}"
     );
@@ -291,7 +292,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     let guarding = console.ask("apps", 1);
     assert!(
         guarding.starts_with(
-            "default apps writes 100000000 fuel 128MiB memory calls none searches none shop "
+            "default apps writes 1000000000 fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
         ),
         "{guarding}"
     );
@@ -381,7 +382,7 @@ fn an_app_calls_out_where_its_namespace_lets_it_and_takes_the_answer() {
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(&format!(
-            "default anyone writes 100000000 fuel 128MiB memory calls 127.0.0.1:{port} searches none shop "
+            "default anyone writes 1000000000 fuel 128MiB memory 2MiB 4MiB http calls 127.0.0.1:{port} searches none shop "
         )),
         "{apps}"
     );

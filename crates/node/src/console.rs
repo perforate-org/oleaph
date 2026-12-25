@@ -34,9 +34,12 @@
 //! writers <name> apps|anyone
 //!                          have only the namespace's apps write its keys, or anyone (the default)
 //! fuel <name> <n>          let each call of a script or an app in the namespace run at most <n> instructions
-//!                          (a hundred million by default); a call that runs out fails and writes nothing
-//! memory <name> <n>MiB      let each call of an app in the namespace hold at most <n> MiB of memory, 1 to 512
+//!                          (a billion by default, ten at most); a call that runs out fails and writes nothing
+//! memory <name> <n>MiB     let each call of an app in the namespace hold at most <n> MiB of memory, 1 to 512
 //!                          (128 by default); a call that asks for more is refused it, and most then fail
+//! http <name> <n>MiB <m>MiB
+//!                          let the body of an HTTP request to an app in the namespace hold at most <n> MiB (2 by default),
+//!                          and that of its response at most <m> (4 by default), each 1 to 32
 //! outcalls <name> <place>… let the namespace's apps call out to these places: host, host:port or [address]:port;
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
 //! grant <name> <app> <grant>…
@@ -57,7 +60,7 @@
 //! searchable <name> text|judged|none
 //!                          have the namespace's replicas index the text of its values for search, or not (the default)
 //! search <name> <query…>  the passages of the namespace that best match the query, as this node indexed them
-//! apps                     every namespace with who writes it, the fuel and the memory of a call, where its apps call out to,
+//! apps                     every namespace with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
 //!                          what its replicas index, and its apps with the digests of their versions, their grants,
 //!                          the fuel they burned and the bytes their spaces store, as the shards' leaders last reported,
 //!                          their limits and what curbs them: `full` or `exhausted`
@@ -341,7 +344,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | memory <name> <n>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|judged|none | search <name> <query…> | apps \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -1327,10 +1330,11 @@ async fn apps(store: &Store, ask: &Quic) -> String {
                     .collect();
                 let may = registry.allowance(id);
                 std::iter::once(format!(
-                    "{name} {} writes {} fuel {} memory calls {} searches {}",
+                    "{name} {} writes {} fuel {} memory {} http calls {} searches {}",
                     registry.writers(id),
                     may.fuel(),
                     may.heap(),
+                    may.bodies(),
                     registry.destinations(id),
                     registry.searchable(id)
                 ))

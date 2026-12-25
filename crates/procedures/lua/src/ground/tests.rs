@@ -148,6 +148,8 @@ fn a_script_runs_within_its_shards_budget() {
         )
     };
     assert!(interpreted(Fuel::DEFAULT));
-    assert!(!interpreted(Fuel::new(10_000)), "fewer instructions");
+    // A Lua instruction burns ten, and the loop runs 50 000 of them.
+    assert!(!interpreted(Fuel::new(450_000)), "fewer instructions");
+    assert!(interpreted(Fuel::new(550_000)), "enough of them");
     assert!(interpreted(Fuel::DEFAULT), "and as many again");
 }

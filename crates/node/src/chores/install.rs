@@ -188,6 +188,9 @@ fn changes(
     if may.heap() != might.heap() {
         changes.push(Install::Heap(may.heap()));
     }
+    if may.bodies() != might.bodies() {
+        changes.push(Install::Bodies(may.bodies()));
+    }
     if recorded.destinations != installed.destinations {
         changes.push(Install::Destinations(recorded.destinations));
     }

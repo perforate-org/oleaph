@@ -1144,7 +1144,8 @@ fn a_query_asks_for_nothing_and_strays_nowhere() {
 
 #[test]
 fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
-    use oleaph_storage::Face;
+    use crate::Faced;
+    use oleaph_storage::{Bodies, Face};
     // The process knows how to run the app from here on.
     let _known = crate::fixture::call("get", &[]);
     let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop()));
@@ -1152,10 +1153,13 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     assert_eq!(faced(&bare), Reply::Refused(Abort::Uninstalled));
     assert_eq!(
         faced(&with_app(bare, b"procedures")),
-        Reply::Face(Face::Procedures)
+        Reply::Face(Faced::new(Face::Procedures, Bodies::DEFAULT))
     );
     let handler = with_app(Fake::whole(Route::Here), b"handler");
-    assert_eq!(faced(&handler), Reply::Face(Face::Handler));
+    assert_eq!(
+        faced(&handler),
+        Reply::Face(Faced::new(Face::Handler, Bodies::DEFAULT))
+    );
 }
 
 #[test]

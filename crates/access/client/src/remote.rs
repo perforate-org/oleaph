@@ -51,9 +51,9 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, AppName, Command, Deadline, Digest, End, Face, Fate, KeyValue, Lock, MAX_PARTS,
-    MessageId, Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version,
-    Window, WriteBatch,
+    Abort, AppName, Command, Deadline, Digest, End, Fate, KeyValue, Lock, MAX_PARTS, MessageId,
+    Outcome, Parcel, ParcelDigest, Readiness, Span, Stage, TxnId, Unsettled, Version, Window,
+    WriteBatch,
 };
 
 mod answering;
@@ -70,8 +70,8 @@ mod swept;
 
 pub use self::answering::answer;
 use self::answering::query;
-pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
+pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub(crate) use self::as_of::Reached;
 pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
@@ -594,7 +594,7 @@ pub enum Reply {
     /// The answer to [`Call::Procedures`].
     Procedures(Vec<Procedure>),
     /// The answer to [`Call::Face`].
-    Face(Face),
+    Face(Faced),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),

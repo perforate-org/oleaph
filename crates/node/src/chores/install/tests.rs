@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_storage::{
-    Allowance, AppName, Destinations, Digest, Fuel, Heap, Install, Searchable, Writers,
+    Allowance, AppName, Bodies, Destinations, Digest, Fuel, Heap, Install, Searchable, Writers,
 };
 
 use super::{Shape, changes};
@@ -73,7 +73,7 @@ fn other_writers_fuel_destinations_and_search_follow_the_apps() {
     let destinations: Destinations = "api.example.com:443".parse().unwrap();
     let recorded = Shape {
         writers: Writers::Apps,
-        allowance: Allowance::new(Fuel::new(7), Heap::MOST),
+        allowance: Allowance::new(Fuel::new(7), Heap::MOST, Bodies::MOST),
         destinations: destinations.clone(),
         searchable: Searchable::Text,
         ..with(&[("shop", b"shop 1")])
@@ -88,6 +88,7 @@ fn other_writers_fuel_destinations_and_search_follow_the_apps() {
             Install::Writers(Writers::Apps),
             Install::Fuel(Fuel::new(7)),
             Install::Heap(Heap::MOST),
+            Install::Bodies(Bodies::MOST),
             Install::Destinations(destinations),
             Install::Searchable(Searchable::Text),
         ]

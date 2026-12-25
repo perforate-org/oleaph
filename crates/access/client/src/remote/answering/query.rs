@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! query = u64(at) u64(now) bytes(command)
-//! face  = 0 procedures | 1 handler
+//! face  = (0 procedures | 1 handler) bodies
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! ```
 
@@ -13,8 +13,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_shard::Look;
 use oleaph_storage::{
-    Abort, Access, AppName, Body, Caller, Command, Deadline, Digest, Face, KvStateOn, Language,
-    Medium, Outcome, Readiness, Stamp, Unreadable, Version,
+    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, KvStateOn,
+    Language, Medium, Outcome, Readiness, Stamp, Unreadable, Version,
 };
 
 use super::held;
@@ -28,6 +28,34 @@ const UNTOLD: u8 = 0;
 const PREPARING: u8 = 1;
 const READY: u8 = 2;
 const UNFIT: u8 = 3;
+
+/// How an app meets the web where it is installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Faced {
+    face: Face,
+    bodies: Bodies,
+}
+
+impl Faced {
+    /// An app that meets it by `face`, its requests and responses as large
+    /// as `bodies` lets them be.
+    #[must_use]
+    pub const fn new(face: Face, bodies: Bodies) -> Self {
+        Self { face, bodies }
+    }
+
+    /// Whether it has an HTTP handler, or procedures alone.
+    #[must_use]
+    pub const fn face(self) -> Face {
+        self.face
+    }
+
+    /// How large the bodies of its requests and responses may be.
+    #[must_use]
+    pub const fn bodies(self) -> Bodies {
+        self.bodies
+    }
+}
 
 /// A call of an app that only reads, at a version and a moment its client
 /// names: so every member that has the version comes to the same reply.
@@ -168,10 +196,11 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) ->
         })
         .await;
     match installed {
-        Ok(Some((digest, Some(body), allowance))) => Reply::Face(oleaph_storage::face(
-            Language::Wasm,
-            Body::new(digest, &body, allowance),
-        )),
+        Ok(Some((digest, Some(body), allowance))) => {
+            let body = Body::new(digest, &body, allowance);
+            let face = oleaph_storage::face(Language::Wasm, body);
+            Reply::Face(Faced::new(face, allowance.bodies()))
+        }
         Ok(Some((_, None, _))) => Reply::Refused(Abort::Unscripted),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
         Err(error) => failed(error),
@@ -183,15 +212,16 @@ pub(in crate::remote) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, De
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 
-/// Appends `face`, tagged.
-pub(in crate::remote) fn put_face(out: &mut Vec<u8>, face: Face) {
+/// Appends `faced`, tagged.
+pub(in crate::remote) fn put_face(out: &mut Vec<u8>, faced: Faced) {
     out.extend_from_slice(&[
         FACED,
-        match face {
+        match faced.face {
             Face::Handler => HANDLER,
             Face::Procedures | _ => PROCEDURES,
         },
     ]);
+    faced.bodies.encode(out);
 }
 
 /// Appends the question how ready the body of `digest` is, tagged.
@@ -227,12 +257,13 @@ pub(in crate::remote) fn read_readiness(
 }
 
 /// Reads what [`put_face`] wrote past its tag.
-pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<Face, DecodeError> {
-    match reader.read::<u8>()? {
-        PROCEDURES => Ok(Face::Procedures),
-        HANDLER => Ok(Face::Handler),
-        other => Err(DecodeError::Tag(other)),
-    }
+pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<Faced, DecodeError> {
+    let face = match reader.read::<u8>()? {
+        PROCEDURES => Face::Procedures,
+        HANDLER => Face::Handler,
+        other => return Err(DecodeError::Tag(other)),
+    };
+    Ok(Faced::new(face, Bodies::decode(reader)?))
 }
 
 #[cfg(test)]

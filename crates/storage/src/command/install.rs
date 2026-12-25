@@ -19,6 +19,7 @@ use crate::command::body::Digest;
 use crate::error::{Error, Result};
 
 mod allowance;
+mod bodies;
 mod caller;
 mod curb;
 mod destinations;
@@ -29,6 +30,7 @@ mod settings;
 mod sizes;
 
 pub use allowance::{Allowance, BadHeap, Heap};
+pub use bodies::{BadBodies, Bodies};
 pub use caller::Caller;
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
@@ -216,16 +218,22 @@ impl Writers {
 /// How many instructions a call of a script or an app may run on a
 /// shard.
 ///
-/// A unit is about one Wasm instruction or one Lua instruction. A call
-/// that runs out fails, and writes nothing. Every replica runs a call
-/// with the same fuel, its shard's, so all come to the same end.
+/// A unit is about one Wasm instruction, and a Lua instruction burns
+/// several, for as long as it takes. A call that runs out fails, and
+/// writes nothing. Every replica runs a call with the same fuel, its
+/// shard's, so all come to the same end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fuel(u64);
 
 impl Fuel {
-    /// A hundred million, a shard's fuel until its namespace says
-    /// another.
-    pub const DEFAULT: Self = Self(100_000_000);
+    /// A billion, a shard's fuel until its namespace says another: some
+    /// quarter of a second of a processor. An Express app burned 370
+    /// million to read 1 MiB of JSON, and 680 to read 2 MiB.
+    pub const DEFAULT: Self = Self(1_000_000_000);
+
+    /// The most an operator may let a call burn, ten billion: some seconds,
+    /// for which the other writes of its shard wait.
+    pub const MOST: Self = Self(10_000_000_000);
 
     /// `instructions` instructions.
     #[must_use]
@@ -256,17 +264,22 @@ impl Default for Fuel {
     }
 }
 
-/// Text that is not a [`Fuel`]: a whole number of instructions.
+/// Text that is not a [`Fuel`]: a whole number of instructions, up to
+/// [`Fuel::MOST`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("fuel is a whole number of instructions")]
+#[error("fuel is a whole number of instructions, at most {}", Fuel::MOST)]
 pub struct BadFuel;
 
 impl FromStr for Fuel {
     type Err = BadFuel;
 
     fn from_str(text: &str) -> Result<Self, BadFuel> {
-        text.parse().map(Self).map_err(|_| BadFuel)
+        text.parse()
+            .map(Self)
+            .ok()
+            .filter(|fuel| *fuel <= Self::MOST)
+            .ok_or(BadFuel)
     }
 }
 
@@ -299,6 +312,9 @@ pub enum Install {
     Fuel(Fuel),
     /// How much memory each call of an app may hold from now on.
     Heap(Heap),
+    /// How large the bodies of the requests and responses of each app may be
+    /// from now on.
+    Bodies(Bodies),
     /// Where the shard's apps may call out to from now on.
     Destinations(Destinations),
     /// Whether the shard's replicas index its values for search from now
@@ -384,6 +400,8 @@ const ASSEMBLY: u8 = 11;
 const PREPARATION: u8 = 12;
 /// The tag of [`Install::Heap`].
 const HEAP: u8 = 13;
+/// The tag of [`Install::Bodies`].
+const BODIES: u8 = 14;
 
 impl Install {
     /// The most bytes an [`Install::Part`] holds.
@@ -442,6 +460,10 @@ impl Install {
             Self::Heap(heap) => {
                 out.push(HEAP);
                 heap.encode(out);
+            }
+            Self::Bodies(bodies) => {
+                out.push(BODIES);
+                bodies.encode(out);
             }
             Self::Destinations(destinations) => {
                 out.push(DESTINATIONS);
@@ -502,6 +524,7 @@ impl Install {
             WRITERS => Ok(Self::Writers(Writers::decode(reader)?)),
             FUEL => Ok(Self::Fuel(Fuel::decode(reader)?)),
             HEAP => Ok(Self::Heap(Heap::decode(reader)?)),
+            BODIES => Ok(Self::Bodies(Bodies::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
             SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
             GRANTS => Ok(Self::Grants {

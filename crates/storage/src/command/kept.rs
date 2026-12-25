@@ -371,6 +371,7 @@ impl Procedures {
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::Heap(_)
+            | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Searchable(_)) => self.settings.set(setting),
         }

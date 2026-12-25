@@ -13,7 +13,7 @@ use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
 #[cfg(feature = "bft")]
 use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
-    Allowance, AppName, Command, Deadline, Digest, End, Fuel, Heap, Span, TxnId, Version,
+    Allowance, AppName, Bodies, Command, Deadline, Digest, End, Fuel, Heap, Span, TxnId, Version,
     WriteBatch,
 };
 use parking_lot::Mutex;
@@ -147,8 +147,8 @@ fn laid_with(
     }
     // No namespace signs its logs.
     out.extend_from_slice(&0_u32.to_le_bytes());
-    // No namespace but the default has apps or gives a call other fuel
-    // or memory, and none lets only apps write, lets an app call out, is indexed for
+    // No namespace but the default has apps or lets a call use other than
+    // the default, and none lets only apps write, lets an app call out, is indexed for
     // search, grants an app keys outside its space, or records what an
     // app spent.
     if let Some((app, digest, allowance)) = installed {
@@ -165,9 +165,12 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.heap().to_string().as_bytes()).unwrap();
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&default);
+        put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
         out.extend_from_slice(&[0; 20]);
     } else {
-        out.extend_from_slice(&[0; 36]);
+        out.extend_from_slice(&[0; 40]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
@@ -1597,7 +1600,7 @@ fn a_client_asks_the_judges_in_turn_until_one_answers() {
 #[test]
 fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
     let digest = Digest::component(b"shop 1");
-    let allowance = Allowance::new(Fuel::new(7), Heap::MOST);
+    let allowance = Allowance::new(Fuel::new(7), Heap::MOST, Bodies::MOST);
     let registry = laid_with(
         &halves(),
         (&[1, 2, 3], &[]),

@@ -6,7 +6,7 @@ use super::Procedures;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
-use crate::command::install::{Allowance, AppName, Curb, Fuel, Heap, Install, Searchable};
+use crate::command::install::{Allowance, AppName, Bodies, Curb, Fuel, Heap, Install, Searchable};
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::{Abort, Interpreted};
@@ -151,7 +151,8 @@ fn a_shard_allows_what_was_installed_last() {
     procedures.install(Install::Fuel(Fuel::new(7)));
     let heap = Heap::new(9).unwrap();
     procedures.install(Install::Heap(heap));
-    let allowance = Allowance::new(Fuel::new(7), heap);
+    procedures.install(Install::Bodies(Bodies::MOST));
+    let allowance = Allowance::new(Fuel::new(7), heap, Bodies::MOST);
     assert_eq!(procedures.allowance(), allowance);
     let mut out = Vec::new();
     procedures.encode(&mut out).unwrap();

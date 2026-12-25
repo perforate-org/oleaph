@@ -1,12 +1,12 @@
-//! What a call may use as it runs: how many instructions, and how much
-//! memory.
+//! What a call may use as it runs: how many instructions, how much
+//! memory, and how large a request and a response.
 
 use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::Fuel;
+use super::{Bodies, Fuel};
 
 /// How much memory the call of an app may hold, a whole number of MiB from
 /// [`Heap::LEAST`] to [`Heap::MOST`].
@@ -102,7 +102,8 @@ impl fmt::Display for Heap {
 }
 
 /// What a call of a script or an app may use on a shard: the instructions
-/// it may run, and the memory an app's may hold.
+/// it may run, the memory an app's may hold, and how large the bodies of
+/// its requests and responses may be.
 ///
 /// It is its shard's, set by the namespace, so that every replica runs a
 /// call within the same.
@@ -110,17 +111,17 @@ impl fmt::Display for Heap {
 pub struct Allowance {
     fuel: Fuel,
     heap: Heap,
+    bodies: Bodies,
 }
 
 impl Allowance {
-    /// A shard's until its namespace says another: [`Fuel::DEFAULT`] and
-    /// [`Heap::DEFAULT`].
-    pub const DEFAULT: Self = Self::new(Fuel::DEFAULT, Heap::DEFAULT);
+    /// A shard's until its namespace says another: the default of each.
+    pub const DEFAULT: Self = Self::new(Fuel::DEFAULT, Heap::DEFAULT, Bodies::DEFAULT);
 
-    /// `fuel` to run, and `heap` to hold.
+    /// `fuel` to run, `heap` to hold, and `bodies` to take and give.
     #[must_use]
-    pub const fn new(fuel: Fuel, heap: Heap) -> Self {
-        Self { fuel, heap }
+    pub const fn new(fuel: Fuel, heap: Heap, bodies: Bodies) -> Self {
+        Self { fuel, heap, bodies }
     }
 
     /// How many instructions a call may run.
@@ -135,6 +136,12 @@ impl Allowance {
         self.heap
     }
 
+    /// How large the bodies of requests and responses may be.
+    #[must_use]
+    pub const fn bodies(self) -> Bodies {
+        self.bodies
+    }
+
     /// The same, but for `fuel` to run.
     #[must_use]
     pub const fn burning(self, fuel: Fuel) -> Self {
@@ -147,10 +154,17 @@ impl Allowance {
         Self { heap, ..self }
     }
 
-    /// Appends the fuel, then the heap.
+    /// The same, but for `bodies` to take and give.
+    #[must_use]
+    pub const fn exchanging(self, bodies: Bodies) -> Self {
+        Self { bodies, ..self }
+    }
+
+    /// Appends the fuel, the heap, then the bodies.
     pub(super) fn encode(self, out: &mut Vec<u8>) {
         self.fuel.encode(out);
         self.heap.encode(out);
+        self.bodies.encode(out);
     }
 
     /// Reads what [`Allowance::encode`] wrote off the front of `reader`.
@@ -158,6 +172,7 @@ impl Allowance {
         Ok(Self {
             fuel: Fuel::decode(reader)?,
             heap: Heap::decode(reader)?,
+            bodies: Bodies::decode(reader)?,
         })
     }
 }
@@ -167,7 +182,7 @@ mod tests {
     use oleaph_codec::Reader;
 
     use super::{Allowance, BadHeap, Heap};
-    use crate::command::install::Fuel;
+    use crate::command::install::{Bodies, Fuel};
 
     #[test]
     fn a_heap_is_a_whole_number_of_mebibytes_within_bounds() {
@@ -190,8 +205,13 @@ mod tests {
     #[test]
     fn an_allowance_reads_back_and_changes_one_part_at_a_time() {
         let heap = Heap::new(300).unwrap();
-        let allowance = Allowance::DEFAULT.burning(Fuel::new(7)).holding(heap);
-        assert_eq!(allowance, Allowance::new(Fuel::new(7), heap));
+        let bodies = Bodies::new(3, 5).unwrap();
+        let allowance = Allowance::DEFAULT
+            .burning(Fuel::new(7))
+            .holding(heap)
+            .exchanging(bodies);
+        assert_eq!(allowance, Allowance::new(Fuel::new(7), heap, bodies));
+        assert_eq!(allowance.bodies(), bodies);
         assert_eq!((allowance.fuel(), allowance.heap()), (Fuel::new(7), heap));
         assert_eq!(Allowance::default(), Allowance::DEFAULT);
         let mut bytes = Vec::new();
@@ -200,8 +220,8 @@ mod tests {
             Allowance::decode(&mut Reader::new(&bytes)).unwrap(),
             allowance
         );
-        let most = bytes.len() - 2;
-        bytes[most..].copy_from_slice(&513_u16.to_le_bytes());
+        let most = bytes.len() - 6;
+        bytes[most..most + 2].copy_from_slice(&513_u16.to_le_bytes());
         assert!(
             Allowance::decode(&mut Reader::new(&bytes)).is_err(),
             "too much"

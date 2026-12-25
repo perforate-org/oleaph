@@ -2,8 +2,8 @@
 //! axum.
 
 use oleaph_storage::{
-    Allowance, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Incoming, Install,
-    Interpreted, KvState, Language, Method, Outcome, Response, Version,
+    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face, Incoming,
+    Install, Interpreted, KvState, Language, Method, Outcome, Response, Version,
 };
 
 use super::interpreting;
@@ -199,11 +199,18 @@ fn a_response_at_the_limit_is_answered() {
 }
 
 #[test]
-fn a_response_too_large_fails() {
+fn a_response_larger_than_its_namespace_lets_it_be_fails() {
     let mut state = installed();
-    assert_eq!(
-        visit(&mut state, (2, 1_000), (Method::Get, "/big", "")),
-        Interpreted::Failed(b"ERR the handler's response is too large".to_vec())
+    let (code, body) = answered(&visit(&mut state, (2, 1_000), (Method::Get, "/big", "")));
+    assert_eq!((code, body.len()), (200, 2 << 20), "4 MiB unless told");
+    let bodies = Install::Bodies(Bodies::new(1, 1).unwrap());
+    let _installed = state
+        .apply(Version::new(3), Command::Install(bodies))
+        .unwrap_or_else(|never| match never {});
+    assert!(
+        visit(&mut state, (4, 1_000), (Method::Get, "/big", ""))
+            == Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
+        "1 MiB"
     );
 }
 

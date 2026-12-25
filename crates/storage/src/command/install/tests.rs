@@ -3,8 +3,8 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 use super::{
-    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Curb, Fuel, Grant, Grants, Heap, Install,
-    Limits, Searchable, Sizes, Writers, is_label,
+    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Fuel, Grant, Grants, Heap,
+    Install, Limits, Searchable, Sizes, Writers, is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -19,6 +19,9 @@ fn installs() -> impl Strategy<Value = Install> {
         prop_oneof![Just(Writers::Anyone), Just(Writers::Apps)].prop_map(Install::Writers),
         any::<u64>().prop_map(|fuel| Install::Fuel(Fuel::new(fuel))),
         (1..=512_u16).prop_map(|heap| Install::Heap(Heap::new(heap).unwrap())),
+        (1..=32_u16, 1..=32_u16).prop_map(|(request, response)| {
+            Install::Bodies(Bodies::new(request, response).unwrap())
+        }),
         prop_oneof![
             Just(Searchable::Not),
             Just(Searchable::Text),
@@ -161,7 +164,9 @@ fn fuel_reads_and_shows() {
     assert_eq!("lots".parse::<Fuel>(), Err(BadFuel));
     assert_eq!("-1".parse::<Fuel>(), Err(BadFuel));
     assert_eq!(Fuel::default(), Fuel::DEFAULT);
-    assert_eq!(Fuel::DEFAULT.get(), 100_000_000, "a hundred million");
+    assert_eq!(Fuel::DEFAULT.get(), 1_000_000_000, "a billion");
+    assert_eq!("10000000000".parse(), Ok(Fuel::MOST));
+    assert_eq!("10000000001".parse::<Fuel>(), Err(BadFuel), "too much");
 }
 
 #[test]

@@ -20,7 +20,7 @@ use futures_util::future::join_all;
 use oleaph_bft::{Credits, Posted, Prices, Tenancy, Till};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
-    Across, Client, Controller, Coordinator, Direct, Shards as _, Time as _, Transacted,
+    Across, Client, Controller, Coordinator, Direct, Faced, Shards as _, Time as _, Transacted,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_http::Channels;
@@ -37,7 +37,9 @@ use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
-use oleaph_storage::{AppName, Body, Deadline, Digest, Face, Install, Language, Published};
+use oleaph_storage::{
+    Allowance, AppName, Bodies, Body, Deadline, Digest, Face, Install, Language, Published,
+};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -580,12 +582,45 @@ impl Apps {
         }
     }
 
-    /// The face of `app`, which its shards tell of.
-    async fn ask_face(&self, app: Named) -> Option<Face> {
+    /// How `app` meets the web, which its shards tell of.
+    async fn ask_face(&self, app: Named) -> Option<Faced> {
         let now = Wall::default().now();
-        let face = Direct::new(&self.client).face(app.0, &app.1).await.ok()?;
-        self.told.tell(app, face, now);
-        Some(face)
+        let faced = Direct::new(&self.client).face(app.0, &app.1).await.ok()?;
+        self.told.tell(app, faced, now);
+        Some(faced)
+    }
+
+    /// How the body of `digest` meets the web, read with `allowance`: by its
+    /// procedures while the body is not to be had.
+    async fn read_face(&self, digest: Digest, allowance: Allowance) -> Face {
+        let known = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&digest)
+            .copied();
+        if let Some(face) = known {
+            return face;
+        }
+        // Fetching the body, and compiling it, may take a while.
+        let read = tokio::task::spawn_blocking(move || {
+            let body = oleaph_storage::module(digest)?;
+            Some(oleaph_storage::face(
+                Language::Wasm,
+                Body::new(digest, &body, allowance),
+            ))
+        })
+        .await;
+        // A body not to be had yet is read again by the next request.
+        let Ok(Some(face)) = read else {
+            return Face::Procedures;
+        };
+        let _first = self
+            .faces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(digest, face);
+        face
     }
 
     /// Asks the shards of the apps requests come for how they meet the web
@@ -642,44 +677,19 @@ impl oleaph_http::Apps for Apps {
         named(&self.client, name).await
     }
 
-    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Face {
+    async fn face(&self, namespace: NamespaceId, app: &AppName) -> Faced {
         let Some((digest, allowance)) = self.client.installed(namespace, app) else {
             // The registry tells of the apps of crash fault tolerant
             // namespaces: the shards of others tell of theirs.
             let app = (namespace, app.clone());
-            if let Some(face) = self.told.get(&app, Wall::default().now()) {
-                return face;
+            if let Some(faced) = self.told.get(&app, Wall::default().now()) {
+                return faced;
             }
-            return self.ask_face(app).await.unwrap_or(Face::Procedures);
+            let unknown = Faced::new(Face::Procedures, Bodies::DEFAULT);
+            return self.ask_face(app).await.unwrap_or(unknown);
         };
-        let known = self
-            .faces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&digest)
-            .copied();
-        if let Some(face) = known {
-            return face;
-        }
-        // Fetching the body, and compiling it, may take a while.
-        let read = tokio::task::spawn_blocking(move || {
-            let body = oleaph_storage::module(digest)?;
-            Some(oleaph_storage::face(
-                Language::Wasm,
-                Body::new(digest, &body, allowance),
-            ))
-        })
-        .await;
-        // A body not to be had yet is read again by the next request.
-        let Ok(Some(face)) = read else {
-            return Face::Procedures;
-        };
-        let _first = self
-            .faces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(digest, face);
-        face
+        let face = self.read_face(digest, allowance).await;
+        Faced::new(face, allowance.bodies())
     }
 
     fn witness(&self, namespace: NamespaceId) -> oleaph_http::Witness {

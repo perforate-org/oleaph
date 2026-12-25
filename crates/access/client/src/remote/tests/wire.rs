@@ -381,6 +381,17 @@ fn lock(id: u64) -> oleaph_storage::Lock {
     )
 }
 
+fn faced() -> impl Strategy<Value = crate::Faced> {
+    let face = prop_oneof![
+        Just(oleaph_storage::Face::Procedures),
+        Just(oleaph_storage::Face::Handler)
+    ];
+    (face, 1..=32_u16, 1..=32_u16).prop_map(|(face, request, response)| {
+        let bodies = oleaph_storage::Bodies::new(request, response).unwrap();
+        crate::Faced::new(face, bodies)
+    })
+}
+
 fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
@@ -444,11 +455,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
-        prop_oneof![
-            Just(oleaph_storage::Face::Procedures),
-            Just(oleaph_storage::Face::Handler)
-        ]
-        .prop_map(Reply::Face),
+        faced().prop_map(Reply::Face),
         proptest::option::of(prop_oneof![
             Just(oleaph_storage::Readiness::Ready),
             Just(oleaph_storage::Readiness::Preparing),

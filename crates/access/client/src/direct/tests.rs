@@ -498,7 +498,8 @@ fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
         assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone())]);
         face
     };
-    assert_eq!(faced(Reply::Face(Face::Handler)), Ok(Face::Handler));
+    let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);
+    assert_eq!(faced(Reply::Face(handler)), Ok(handler));
     assert_eq!(
         faced(Reply::Refused(Abort::Uninstalled)),
         Err(Error::Refused(Abort::Uninstalled))

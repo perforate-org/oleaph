@@ -530,10 +530,12 @@ fn malformed_states_are_rejected() {
         // No transactions across shards: no fence, none forgotten, none
         // prepared, none decided, no span held
         // still; no procedures, no apps, anyone writes, and a
-        // call burns at most a hundred million fuel and holds 128 MiB.
+        // call burns at most a billion fuel and holds 128 MiB.
         out.extend_from_slice(&[0; 34]);
-        out.extend_from_slice(&100_000_000_u64.to_le_bytes());
+        out.extend_from_slice(&1_000_000_000_u64.to_le_bytes());
         out.extend_from_slice(&128_u16.to_le_bytes());
+        // Requests hold 2 MiB, responses 4.
+        out.extend_from_slice(&[2, 0, 4, 0]);
         // No destinations an app may call, not searchable, no outcalls
         // awaited, no grants, no messages taken, nothing spent, and no app
         // curbed.

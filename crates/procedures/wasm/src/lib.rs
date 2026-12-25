@@ -188,7 +188,7 @@ impl Wasm {
         let visitor = Visitor::new(host, call.args());
         let errands = (&mailbox, call, &mut *session);
         let (served, burned) = metered(self.store_visited(visitor), body.fuel().get(), |store| {
-            web::serve(store, handler, request, errands)
+            web::serve(store, handler, (request, body.bodies()), errands)
         })
         .map_err(Ran::Refused)?;
         // What ran burned, whatever it came to.
@@ -369,7 +369,7 @@ enum Refused {
     /// The handler ended without a response, or with one it could not
     /// finish.
     Unanswered,
-    /// The response's body held more than [`web::MOST_BODY`] bytes.
+    /// The response's body held more than its shard lets it.
     TooLarge,
 }
 
