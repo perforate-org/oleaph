@@ -252,8 +252,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         .await;
         let newer = newer?;
         let again = Query::new(parsed, &newer, parameters)?;
-        let is_declared_anew = parsed.text().is_sql() && newer.mark() > known.mark();
-        if again.unknown() == unknown && !is_declared_anew {
+        if again.unknown() == unknown {
             answer
         } else {
             self.now(namespace, asked, (again, newer)).await
