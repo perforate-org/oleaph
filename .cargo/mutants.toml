@@ -333,8 +333,8 @@ exclude_re = [
     # same node, slower.
     "replace match guard self.memberships.lists\\(id, key\\) with false in Roster::identify_again",
     # What an outline writes names each vertex and edge it is of, so that the
-    # graph it is replayed over never lists any.
-    "edit\\.rs.*replace <impl Graph for Beside<.*>>::vertices",
+    # graph it is replayed over never lists any, nor reads pages of an index.
+    "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
