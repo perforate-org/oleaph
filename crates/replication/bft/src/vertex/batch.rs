@@ -57,7 +57,7 @@ impl Command {
     }
 
     /// How many bytes it takes in a batch.
-    const fn framed(&self) -> usize {
+    pub(super) const fn framed(&self) -> usize {
         self.0.len().saturating_add(PREFIX)
     }
 }
@@ -88,16 +88,19 @@ impl Batch {
     /// takes from there.
     #[must_use]
     pub fn fill(waiting: &mut VecDeque<Command>) -> Self {
+        Self::gather(|room| fitting(waiting, room))
+    }
+
+    /// The batch of the commands `next` gives, one after another until it
+    /// gives none: each time one that takes no more than the bytes left,
+    /// which it is told.
+    pub(super) fn gather(mut next: impl FnMut(usize) -> Option<Command>) -> Self {
         let mut room = Self::LIMIT;
-        let mut count = 0_usize;
-        for command in waiting.iter() {
-            let Some(left) = room.checked_sub(command.framed()) else {
-                break;
-            };
-            room = left;
-            count = count.saturating_add(1);
+        let mut commands = Vec::new();
+        while let Some(command) = next(room) {
+            room = room.saturating_sub(command.framed());
+            commands.push(command);
         }
-        let commands: Vec<Command> = waiting.drain(..count).collect();
         if commands.is_empty() {
             return Self::EMPTY;
         }
@@ -174,6 +177,13 @@ fn plain(commands: &[Command]) -> Vec<u8> {
         out.extend_from_slice(&command.0);
     }
     out
+}
+
+/// The first command of `waiting`, which it takes from there, if a batch
+/// with `room` bytes left has room for it.
+pub(super) fn fitting(waiting: &mut VecDeque<Command>, room: usize) -> Option<Command> {
+    let _fits = waiting.front().filter(|command| command.framed() <= room)?;
+    waiting.pop_front()
 }
 
 /// How long the first command of `bytes` is, after the length before it:

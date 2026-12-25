@@ -29,6 +29,7 @@ use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Waiter};
 use self::listeners::Listeners;
 pub use self::listeners::Parting;
+use self::usher::Usher;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{
@@ -36,7 +37,8 @@ use crate::committee::{
     Vouchers,
 };
 use crate::dag::{
-    Certificate, Given, Message, Picture, Presence, Round, Standing, Trailed, Wait, Weight, Words,
+    Certificate, Given, Laned, Message, Picture, Presence, Round, Standing, Trailed, Wait, Weight,
+    Words,
 };
 use crate::order::{Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection};
@@ -228,6 +230,8 @@ pub struct Replica<H> {
     intake: Intake,
     /// The commands the node issues that wait to be signed.
     desk: Desk,
+    /// Which lane each command handed in waits in.
+    usher: Usher,
     /// Whoever waits for what becomes of a command.
     listeners: Arc<Listeners>,
     /// What the member holds of the shard. Whoever only reads it waits for
@@ -247,6 +251,7 @@ impl<H: Host> Replica<H> {
         let member = member.applying(host.applying(), audience);
         let holding = member.holding().clone();
         let intake = Intake::of(&member);
+        let usher = Usher::of(&holding);
         let inner = Inner {
             member,
             peers,
@@ -261,6 +266,7 @@ impl<H: Host> Replica<H> {
             pace,
             intake,
             desk: Desk::default(),
+            usher,
             listeners,
             holding,
             inner: Mutex::new(inner),
@@ -796,7 +802,7 @@ impl<H: Host> Replica<H> {
             return;
         }
         if let Ok(tick) = Given::new(Order::Tick.encode()) {
-            self.step(inner, Told::Given(vec![tick]));
+            self.step(inner, Told::given(tick));
         }
     }
 
@@ -1137,10 +1143,15 @@ impl<H: Host> Replica<H> {
     /// block and writes it down, and is the same work for one command as
     /// for many.
     fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
-        let foresight = self.intake.foresight();
-        let command = foresight.abridged(command, self.host.now());
+        let (foresight, now) = (self.intake.foresight(), self.host.now());
+        let (command, lane) = foresight.abridged(command, now, |order| {
+            self.usher.lane(&self.holding, (order, now), |order| {
+                foresight.good(order, now)
+            })
+        });
         let given = Given::new(command.clone());
         let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
+        let given = Laned::new(lane, given);
         match self.intake.put(Handed::new(command, given, waiter)) {
             Charge::First => self.take_in(&mut self.inner.lock()),
             // Who put the first is yet to take them all in.
@@ -1435,3 +1446,4 @@ mod intake;
 mod listeners;
 #[cfg(test)]
 mod tests;
+mod usher;

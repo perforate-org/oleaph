@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 
 use super::foresight::Foresight;
 use super::intake::{Charge, Handed, Waiter};
-use crate::dag::Given;
+use crate::dag::{Given, Lane, Laned};
 use crate::order::{Ingress, Order, SignedBatch, SignedIngress};
 use crate::replica::Settled;
 
@@ -96,6 +96,6 @@ fn signed(
 /// so.
 fn hand(order: &Order, waiter: Waiter, foresight: &Foresight) -> Option<Handed> {
     let command = foresight.abridge(order, order.encode());
-    let given = Given::new(command.clone()).ok()?;
+    let given = Laned::new(Lane::Node, Given::new(command.clone()).ok()?);
     Some(Handed::new(command, given, waiter))
 }

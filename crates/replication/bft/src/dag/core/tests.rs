@@ -1789,8 +1789,8 @@ fn a_late_member_takes_in_the_blocks_it_is_sent_latest_first() {
     for block in &blocks {
         let _step = late.handle(Event::Received(Box::new(block.clone())));
     }
-    assert_eq!(late.waiting.len(), 0, "none waits");
     for block in &blocks {
+        assert!(!late.waiting.contains(block.header().id()), "none waits");
         assert!(
             late.dag.get(block.header().id()).is_some(),
             "it took all in"

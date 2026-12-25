@@ -172,13 +172,19 @@ impl Ends {
         self.to
     }
 
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    /// Appends `from u64 | label u16 | to u64`.
+    pub fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.from.to_bits().to_le_bytes());
         out.extend_from_slice(&self.label.to_le_bytes());
         out.extend_from_slice(&self.to.to_bits().to_le_bytes());
     }
 
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// As [`GlobalVertexId::decode`], and when the input ends before.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let from = GlobalVertexId::decode(reader)?;
         let label = reader.read::<u16>()?;
         let to = GlobalVertexId::decode(reader)?;

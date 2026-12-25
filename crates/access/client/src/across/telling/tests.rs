@@ -97,6 +97,13 @@ impl Late {
         *self.turn.lock() = Some((nth, turn));
     }
 
+    /// Sets the shards' clocks to `millis`.
+    pub(in crate::across) fn tick(&self, millis: u64) {
+        for shard in &self.shards {
+            shard.tick(millis);
+        }
+    }
+
     /// How often a client paused.
     pub(in crate::across) fn pauses(&self) -> usize {
         *self.pauses.lock()

@@ -84,8 +84,16 @@
 //! )?;
 //! ```
 //!
-//! It sees the nodes, the edges and the labels that the call changed before,
-//! and the names and the properties as they were before the call.
+//! It sees what the call changed before. A [`Statement`](gql::Statement) asks
+//! or changes one thing without a word of GQL, by the same names:
+//!
+//! ```ignore
+//! let friend = "FRIEND".parse()?;
+//! update.ask(&Statement::add_edge([ann, bob], &friend, &BTreeMap::new()))?;
+//! ```
+//!
+//! [`Update::graph`] keeps no indexes and no properties that queries see, so a
+//! graph that queries ask is changed by queries and statements alone.
 //!
 //! # An HTTP handler
 //!

@@ -43,11 +43,10 @@ use super::{
 use crate::checkpoint::Height;
 use crate::committee::{Domain, Endorsement, Vouchers};
 use crate::dag::{
-    Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload,
-    Unsound, Vertex,
+    Attested, Batch, Block, BlockHeader, Carried, Claims, Origin, Parcel, Payload, Unsound, Vertex,
 };
 use crate::dag::{Certificate, Weight};
-use crate::vertex::Given;
+use crate::vertex::{Given, Lane, Laned, Lanes, Load};
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
@@ -372,9 +371,10 @@ pub enum Event {
     Expired(Round),
     /// Its node has applied these ledgers: its next blocks say so.
     Applied(Attested),
-    /// Clients gave it these commands, in this order: its next block with
-    /// room carries one, or names one too long to travel with a block.
-    Given(Vec<Given>),
+    /// Clients gave it these commands, in this order: its next blocks with
+    /// room carry them, as their lanes' turns come, or name those too long
+    /// to travel with a block.
+    Given(Vec<Laned>),
     /// A parcel came, from this member.
     Delivered(NodeId, Parcel),
     /// Its node holds the state of this height for good, and starts
@@ -385,10 +385,10 @@ pub enum Event {
 }
 
 impl Event {
-    /// A client gave it `command`.
+    /// Its node gave it `command`.
     #[must_use]
     pub fn given(command: impl Into<Given>) -> Self {
-        Self::Given(vec![command.into()])
+        Self::Given(vec![Laned::new(Lane::Node, command)])
     }
 }
 
@@ -640,12 +640,11 @@ pub struct Core {
     drain: Drain,
     /// Whether it has made a block since it last rested.
     wake: Wake,
-    /// The commands it was given that none of its blocks carries yet, in
-    /// the order they came.
-    pending: VecDeque<Command>,
+    /// The commands it was given that none of its blocks carries yet.
+    pending: Lanes,
     /// Its own blocks whose commands no leader block has taken in yet.
     laden: Laden,
-    /// The parcels it holds, was given and waits for.
+    /// The parcels it holds and waits for.
     freight: Freight,
     /// What its next blocks say it has applied.
     attested: Attested,
@@ -693,7 +692,7 @@ impl Core {
             witnesses,
             drain,
             wake: Wake::Rested,
-            pending: VecDeque::new(),
+            pending: Lanes::default(),
             laden: Laden::default(),
             freight: Freight::default(),
             attested: Attested::NONE,
@@ -768,9 +767,7 @@ impl Core {
         }
         // A block it took in because of a leader block it had committed
         // waits until it finds that one committed again.
-        for _ in 0..core.waiting.len() {
-            core.settled(&mut step);
-        }
+        core.settled(&mut step);
         let held = core.blocks.iter().map(|(id, _)| id);
         let done: Vec<BlockId> = held.filter(|id| core.ledger.holds(*id)).collect();
         core.drain.settled(&done);
@@ -825,20 +822,30 @@ impl Core {
     }
 
     /// Notes the last leader block the DAG commits, and takes in the
-    /// blocks that waited for that.
+    /// blocks that waited for that, until none does.
+    ///
+    /// It decides each slot once, and not from the first again for each
+    /// block that waits: a member that starts again has as many of both as
+    /// its node saved no state of.
     fn settled(&mut self, step: &mut Step) {
-        let (open, _) = self.open;
-        let led = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
-            .from(open)
-            .decided(self.round())
-            .into_iter()
-            .filter(|(_, decision)| matches!(decision, Decision::Commit(_)))
-            .map(|(slot, _)| slot.round())
-            .max();
-        if let Some(led) = led {
+        let (mut from, _) = self.open;
+        loop {
+            let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
+                .from(from)
+                .decided(self.round());
+            let commits = decided
+                .iter()
+                .filter(|(_, decision)| matches!(decision, Decision::Commit(_)));
+            let Some(led) = commits.map(|(slot, _)| slot.round()).max() else {
+                return;
+            };
             self.dag.commit(led);
             let taken = self.pass();
+            if taken.is_empty() {
+                return;
+            }
             self.sweep(taken, step);
+            from = led;
         }
     }
 
@@ -1084,10 +1091,7 @@ impl Core {
             Event::Applied(attested) => self.attested = attested,
             Event::Given(commands) => {
                 for command in commands {
-                    match command {
-                        Given::Short(command) => self.pending.push_back(command),
-                        Given::Long(parcel) => self.freight.give(parcel, self.pending.len()),
-                    }
+                    self.pending.give(command);
                 }
             }
             // The blocks that waited for it are offered with the rest.
@@ -1338,16 +1342,16 @@ impl Core {
             .any(|of| self.first.holds(of, leader))
     }
 
-    /// Whether a command it was given waits for its next block.
+    /// Whether a command its node gave it waits for its next block.
     #[must_use]
     pub fn loaded(&self) -> bool {
-        !self.pending.is_empty()
+        self.pending.holds(Lane::Node)
     }
 
     /// Whether it holds no command, and no block it holds waits to
     /// commit any.
     fn unladen(&self) -> bool {
-        self.pending.is_empty() && self.freight.idle() && self.drain.unladen()
+        self.pending.is_empty() && self.drain.unladen()
     }
 
     /// What its last block says it has applied: nothing, its first.
@@ -1405,7 +1409,6 @@ impl Core {
             && self.now >= rested
             && !self.ledger.opens()
             && self.pending.is_empty()
-            && self.freight.idle()
             && said == self.attested
             && ledger.height() == self.ledger.height()
             && self.drain.drained(ledger, self.round())
@@ -1537,24 +1540,20 @@ impl Core {
     }
 
     /// The commands that go with a block with room for `room` bytes, and
-    /// what its header says of them: the first parcel given, if its
-    /// turn has come and it is no longer than that, and else the
-    /// commands that wait, as many as a block carries, if there is room
-    /// for a whole batch, whatever they come to.
+    /// what its header says of them. It holds the parcel the block names,
+    /// if any, from then on.
     fn lade(&mut self, room: u64) -> (Batch, Payload) {
-        if let Some(named) = self.freight.next(room) {
-            return (Batch::EMPTY, Payload::External(named));
+        match self.pending.lade(room) {
+            Load::Along(batch) => {
+                let payload = batch.payload();
+                (batch, payload)
+            }
+            Load::Apart(parcel) => {
+                let payload = parcel.payload();
+                self.freight.keep(parcel);
+                (Batch::EMPTY, payload)
+            }
         }
-        if usize::try_from(room)
-            .unwrap_or(usize::MAX)
-            .lt(&Batch::LIMIT)
-        {
-            return (Batch::EMPTY, Payload::Empty);
-        }
-        let batch = Batch::fill(&mut self.pending);
-        self.freight.drained(batch.commands().len());
-        let payload = batch.payload();
-        (batch, payload)
     }
 
     /// Gives out the decisions of the slots it has not given yet, and
@@ -1624,12 +1623,10 @@ impl Core {
         self.drain.sunk(depth, led);
         let sunk = self.laden.sunk(depth, led);
         for block in sunk.filter_map(|id| self.blocks.whole(id)) {
-            let commands = block.batch().commands();
-            for command in commands.iter().rev() {
-                self.pending.push_front(command.clone());
-            }
-            self.freight
-                .reload(commands.len(), block.header().payload().apart());
+            let named = block.header().payload().apart();
+            let parcel = named.and_then(|named| self.freight.get(named));
+            self.pending
+                .restore(block.batch().commands(), parcel.cloned());
         }
     }
 

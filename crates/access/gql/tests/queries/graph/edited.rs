@@ -1,16 +1,18 @@
 //! Changes of a graph held in memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicUsize;
 
 use futures_util::FutureExt as _;
+use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Value as _;
 use oleaph_gql::{
-    Answer, Answered, Changes, Draft, Edit, Named, Numbered, Parsed, Place, RecordOf, Refused,
-    Text, Unfit, Value,
+    Answer, Answered, Changes, Draft, Edit, Linked, Mark, Named, Outline, Parsed, RecordOf,
+    Refused, Settled, Text, Unfit, Unlinked, Value,
 };
 use oleaph_graph::{
-    Applied, Ask as _, Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId, Incident, Vgp,
+    Applied, Ask as _, Change, EdgeIntents, Ends, GlobalVertexId, Incident, Partitions,
+    SharedMemory, Vgp,
 };
 
 use super::{Failed, Held, PARTITIONS};
@@ -20,7 +22,7 @@ impl Clone for Held {
         Self {
             partitions: self.partitions.clone(),
             records: self.records.clone(),
-            last: self.last,
+            edits: self.edits,
             nodes: self.nodes.clone(),
             catalog: self.catalog.clone(),
             entries: self.entries.clone(),
@@ -70,6 +72,7 @@ pub(super) fn edit(
         changes = edited.changes()?;
         draft = edited.into_draft();
     }
+    agrees(held, &changes);
     let (after, placed) = changed(held, &changes);
     let answers = answers.into_iter().map(|answer| answer.placed(&placed));
     let answers = answers.collect();
@@ -77,174 +80,174 @@ pub(super) fn edit(
     Ok((answers, changes))
 }
 
+/// Checks that a shard makes the same of what a program tells it of
+/// `changes`.
+fn agrees(held: &Held, changes: &Changes) {
+    // What this reads is not the edits'.
+    let retold = retold(&held.clone(), changes);
+    assert_eq!(in_turn(&retold), in_turn(changes), "told of another way");
+}
+
+/// What a shard makes of what a program tells it of `changes`.
+fn retold(held: &Held, changes: &Changes) -> Changes {
+    let mut told = Vec::new();
+    Outline::of(changes).encode(&mut told).unwrap();
+    let outline = Outline::decode(&told).unwrap();
+    now(outline.changes(held, &held.catalog)).unwrap()
+}
+
+/// `changes`, the vertices they add numbered in turn, though some that they
+/// added were taken away again, and the edges they add and take away in
+/// order: one that gets its first properties is taken away before others.
+fn in_turn(changes: &Changes) -> Changes {
+    let first = GlobalVertexId::new(Vgp::new(u16::MAX), NodeId::new(0));
+    let numbers = (0..).map(|nth| GlobalVertexId::new(first.vgp(), NodeId::new(nth)));
+    let vertices = changes.added.iter().map(|added| added.vertex);
+    let numbers: Placed = vertices.zip(numbers).collect();
+    let numbered = |vertex| numbers.get(&vertex).copied().unwrap_or(vertex);
+    let mut changes = changes.clone();
+    for added in &mut changes.added {
+        added.vertex = numbered(added.vertex);
+    }
+    for moved in &mut changes.moved {
+        moved.vertex = numbered(moved.vertex);
+    }
+    for linked in &mut changes.linked {
+        let ends = linked.ends;
+        linked.ends = Ends::new(numbered(ends.from()), ends.label(), numbered(ends.to()));
+    }
+    let added = |linked: &Linked| (linked.ends, linked.record.to_bytes());
+    changes.linked.sort_by_key(added);
+    let gone = |unlinked: &Unlinked| (unlinked.ends, unlinked.number);
+    changes.unlinked.sort_by_key(gone);
+    changes
+}
+
 pub(super) fn learn(held: &mut Held, names: &[Named]) {
     held.catalog = held.catalog.learn(names).unwrap();
 }
 
-/// The graph after `changes`, each made as a shard makes it.
+/// The graph after `changes`, made as a shard makes them.
 pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
     let mut after = held.clone();
-    let partitions = &mut after.partitions;
+    let mut across = after.partitions.clone();
     let mut placed = Placed::new();
     for (added, vgp) in changes.added.iter().zip(PARTITIONS.iter().cycle()) {
-        let add = Change::AddNode {
-            vgp: Vgp::new(*vgp),
-            labels: added.labels.clone(),
-        };
-        let Applied::Added(vertex) = partitions.apply(&add).unwrap() else {
-            panic!("a node is added")
-        };
+        let labels = added.labels.clone();
+        let vertex = add(&mut after.partitions, *vgp, labels);
+        assert_eq!(add(&mut across, *vgp, Vec::new()), vertex, "numbered alike");
         let _none = placed.insert(added.vertex, vertex);
     }
-    let place = |vertex| placed.get(&vertex).copied().unwrap_or(vertex);
-    for unlinked in &changes.unlinked {
-        let intent = match unlinked.number {
-            Some(number) => {
-                let record = RecordOf::edge(unlinked.ends.from(), number);
-                let _was = after.records.remove(&record).unwrap();
-                EdgeIntent::unlink_with_value(unlinked.ends, carried(number))
-            }
-            None => EdgeIntent::unlink(unlinked.ends),
-        };
-        let _effect = partitions.carry_out(&intent).unwrap();
-    }
-    let mut turned = Vec::new();
-    for linked in &changes.linked {
-        let ends = linked.ends;
-        let ends = Ends::new(place(ends.from()), ends.label(), place(ends.to()));
-        let change = if linked.record.is_empty() {
-            Change::AddEdge(ends)
-        } else {
-            after.last += 1;
-            let record = RecordOf::edge(ends.from(), after.last);
-            let _none = after.records.insert(record, linked.record.to_bytes());
-            let edge = Numbered {
-                ends,
-                number: after.last,
-            };
-            turned.extend(turns(&[], &linked.gained, |at| at.edge_entry(edge)));
-            let value = carried(after.last);
-            Change::AddEdgeWithValue { ends, value }
-        };
-        let _applied = partitions.apply(&change).unwrap();
-    }
-    for change in labels(changes) {
-        let _applied = partitions.apply(&change).unwrap();
-    }
-    for (vertex, record) in kept(changes) {
-        let record_of = RecordOf::vertex(place(vertex));
-        let _before = after.records.insert(record_of, record);
-    }
+    after.edits += 1;
+    let seed = after.edits.to_le_bytes();
+    let settled = Settled::new(changes, &placed, &seed);
+    let made = settled.graph().unwrap();
+    doubts_new_numbers(held, &Settled::new(changes, &Placed::new(), &seed), &made);
     for revised in &changes.revised {
-        let record = revised.record.to.to_bytes();
-        let before = after.records.insert(revised.place(), record);
-        assert_eq!(
-            before,
-            Some(revised.record.from.to_bytes()),
-            "it says what was"
-        );
+        // One left without properties keeps its number, but no record.
+        let from = &revised.record.from;
+        let before = (!from.is_empty()).then(|| from.to_bytes());
+        let kept = after.records.get(&revised.place());
+        assert_eq!(kept, before.as_ref(), "it says what was");
     }
     for vertex in &changes.removed {
-        let left = partitions.read(&Incident::new(*vertex, u32::MAX).read());
-        let left = Incident::found(left.unwrap()).unwrap();
-        assert!(left.is_empty(), "it names every edge that goes: {left:?}");
-        let _applied = partitions.apply(&Change::RemoveNode(*vertex)).unwrap();
-        let _was = after.records.remove(&RecordOf::vertex(*vertex));
+        let of_it = |ends: Ends| [ends.from(), ends.to()].contains(vertex);
+        let named = changes.unlinked.iter().filter(|edge| of_it(edge.ends));
+        let there = held
+            .partitions
+            .read(&Incident::new(*vertex, u32::MAX).read());
+        let there = Incident::found(there.unwrap()).unwrap();
+        assert_eq!(named.count(), there.len(), "it names every edge that goes");
     }
-    turned.extend(changes.moved.iter().flat_map(|moved| {
-        let vertex = place(moved.vertex);
-        turns(&moved.upkeep.lost, &moved.upkeep.gained, move |at| {
-            at.entry(vertex)
-        })
-    }));
-    turned.extend(changes.unlinked.iter().flat_map(|unlinked| {
-        // One without a number is in none.
-        let (ends, number) = (unlinked.ends, unlinked.number.unwrap_or_default());
-        turns(&unlinked.lost, &[], move |at| {
-            at.edge_entry(Numbered { ends, number })
-        })
-    }));
-    turned.extend(changes.revised.iter().flat_map(|revised| {
-        let (edge, upkeep) = (revised.edge, &revised.upkeep);
-        turns(&upkeep.lost, &upkeep.gained, move |at| at.edge_entry(edge))
-    }));
-    turn(&mut after.entries, turned);
+    for change in &made {
+        let _applied = after.partitions.apply(change).unwrap();
+    }
+    for (record, kept) in settled.records() {
+        let _before = match kept {
+            Some(kept) => after.records.insert(record, kept),
+            None => after.records.remove(&record),
+        };
+    }
+    let indexed = settled.indexed();
+    let doubted = indexed.doubted().into_iter();
+    let doubted = doubted.map(|key| (key.clone(), after.entries.get(&key).cloned()));
+    let marks: Vec<_> = PARTITIONS.map(|vgp| Mark::key(Vgp::new(vgp))).into();
+    for (key, value) in indexed.writes(&doubted.collect()).unwrap() {
+        let _before = match value {
+            _ if marks.contains(&key) => None,
+            Some(value) => after.entries.insert(key, value),
+            None => after.entries.remove(&key),
+        };
+    }
     after.nodes.extend(placed.values());
     after
         .nodes
         .retain(|vertex| !changes.removed.contains(vertex));
+    carry_out(&mut across, &settled.intents().unwrap(), &placed);
+    for vertex in &after.nodes {
+        let [here, there] = [&after.partitions, &across].map(|of| around(of, *vertex));
+        assert_eq!(here, there, "alike across shards");
+    }
     (after, placed)
 }
 
-/// An entry that comes or goes.
-enum Turn {
-    Lost(Vec<u8>, Vec<u8>),
-    Gained(Vec<u8>, Vec<u8>),
+/// Adds a node with `labels` to the partition `vgp`.
+fn add(
+    partitions: &mut Partitions<SharedMemory>,
+    vgp: u16,
+    labels: Vec<NodeLabel>,
+) -> GlobalVertexId {
+    let vgp = Vgp::new(vgp);
+    let added = partitions.apply(&Change::AddNode { vgp, labels });
+    let Applied::Added(vertex) = added.unwrap() else {
+        panic!("a node is added")
+    };
+    vertex
 }
 
-/// The entries that go from the places `lost`, and that come to those `gained`.
-fn turns(
-    lost: &[Place],
-    gained: &[Place],
-    entry: impl Fn(&Place) -> (Vec<u8>, Vec<u8>),
-) -> Vec<Turn> {
-    let go = lost.iter().map(&entry);
-    let come = gained.iter().map(&entry);
-    let go = go.map(|(key, value)| Turn::Lost(key, value));
-    go.chain(come.map(|(key, value)| Turn::Gained(key, value)))
-        .collect()
-}
-
-/// Has `entries` turn, what goes first.
-fn turn(entries: &mut BTreeMap<Vec<u8>, Vec<u8>>, turned: Vec<Turn>) {
-    let mut come = Vec::new();
-    for one in turned {
-        match one {
-            Turn::Lost(key, value) => assert_eq!(entries.remove(&key), Some(value), "it was there"),
-            Turn::Gained(key, value) => come.push((key, value)),
-        }
-    }
-    for (key, value) in come {
-        assert_eq!(entries.insert(key, value), None, "none was there");
-    }
-}
-
-/// What an edge carries that goes by `number`.
-fn carried(number: u64) -> EdgeValue {
-    EdgeValue::of(&number).unwrap()
-}
-
-/// The changes of the labels of old nodes in `changes`.
-fn labels(changes: &Changes) -> Vec<Change> {
-    let mut all = Vec::new();
-    for rewritten in &changes.rewritten {
-        let vertex = rewritten.vertex;
-        let Some(shift) = &rewritten.labels else {
-            continue;
+/// Checks that whoever makes the changes `made` looks for another edge under
+/// each number they give one of a vertex of `held`: `unplaced` are the same
+/// before the new vertices have their numbers.
+fn doubts_new_numbers(held: &Held, unplaced: &Settled<'_>, made: &[Change]) {
+    let given = made.iter().filter_map(|change| {
+        let Change::AddEdgeWithValue { ends, value } = change else {
+            return None;
         };
-        let given = shift.to.iter().filter(|label| !shift.from.contains(label));
-        all.extend(given.map(|label| Change::AddNodeLabel {
-            vertex,
-            label: *label,
-        }));
-        let taken = shift.from.iter().filter(|label| !shift.to.contains(label));
-        all.extend(taken.map(|label| Change::RemoveNodeLabel {
-            vertex,
-            label: *label,
-        }));
-    }
-    all
+        let from = ends.from();
+        let given = held.nodes.contains(&from);
+        given.then(|| RecordOf::edge(from, value.read().unwrap()))
+    });
+    let given: Vec<_> = given.collect();
+    assert_eq!(unplaced.numbered(), given, "of old vertices alone");
 }
 
-/// What the nodes that `changes` writes something beside keep from now on.
-fn kept(changes: &Changes) -> Vec<(GlobalVertexId, Vec<u8>)> {
-    let added = changes.added.iter();
-    let added = added.map(|added| (added.vertex, added.record.to_bytes()));
-    let rewritten = changes.rewritten.iter().filter_map(|rewritten| {
-        let record = rewritten.record.as_ref()?;
-        Some((rewritten.vertex, record.to.to_bytes()))
-    });
-    added.chain(rewritten).collect()
+/// Does to `partitions` what the shards of a transaction do for `intents`, by
+/// which the vertices `placed` are there.
+fn carry_out(partitions: &mut Partitions<SharedMemory>, intents: &EdgeIntents, placed: &Placed) {
+    let additions: BTreeSet<_> = intents.additions().collect();
+    let placed: BTreeSet<_> = placed.values().copied().collect();
+    assert_eq!(additions, placed, "each new vertex, once");
+    for change in intents.owned() {
+        let _applied = partitions.apply(change).unwrap();
+    }
+    for edge in intents.iter() {
+        let _effect = partitions.carry_out(edge).unwrap();
+    }
+    for removal in intents.removals() {
+        let _effect = partitions.remove(removal).unwrap();
+    }
+}
+
+/// The labels of `vertex` and the edges at it.
+fn around(
+    partitions: &Partitions<SharedMemory>,
+    vertex: GlobalVertexId,
+) -> (Vec<NodeLabel>, Vec<String>) {
+    let edges = partitions.read(&Incident::new(vertex, u32::MAX).read());
+    let edges = Incident::found(edges.unwrap()).unwrap();
+    let mut edges: Vec<_> = edges.iter().map(|edge| format!("{edge:?}")).collect();
+    edges.sort_unstable();
+    (partitions.node_labels(vertex).unwrap(), edges)
 }
 
 /// What `work` comes to, which waits for nothing.

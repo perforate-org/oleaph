@@ -7,6 +7,8 @@
 pub(crate) mod adapt;
 pub(super) mod conform;
 pub(crate) mod fill;
+pub(crate) mod outline;
+pub(crate) mod settled;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -331,7 +333,7 @@ async fn add_edges<G: Graph>(
 
 /// What a step deletes: nothing that is gone already.
 #[derive(Debug, Default)]
-struct Doomed {
+pub(super) struct Doomed {
     /// Vertices that take their edges with them.
     detached: BTreeSet<GlobalVertexId>,
     /// Vertices that may have no edges by then.
@@ -340,6 +342,15 @@ struct Doomed {
 }
 
 impl Doomed {
+    /// `vertices` with all of their edges, and `edges`.
+    pub(super) const fn these(vertices: BTreeSet<GlobalVertexId>, edges: BTreeSet<Edge>) -> Self {
+        Self {
+            detached: vertices,
+            bare: BTreeSet::new(),
+            edges,
+        }
+    }
+
     /// What `rows` have in the places of `all`.
     fn of(facts: &Facts, all: &[(Slot, Leaving)], rows: &[Row]) -> Result<Self, Fault> {
         let mut doomed = Self::default();
@@ -368,7 +379,10 @@ impl Doomed {
     }
 
     /// Deletes it all, unless a vertex would leave an edge behind.
-    async fn delete<G: Graph>(self, known: &mut Known<'_, G>) -> Result<(), Broken<G::Error>> {
+    pub(super) async fn delete<G: Graph>(
+        self,
+        known: &mut Known<'_, G>,
+    ) -> Result<(), Broken<G::Error>> {
         let Self {
             detached,
             bare,
@@ -599,7 +613,7 @@ fn holds_graph(value: &Value) -> bool {
 }
 
 /// `record`, if an edge of `label` can keep it.
-fn of_edge(label: EdgeLabel, record: Record) -> Result<Record, Fault> {
+pub(super) fn of_edge(label: EdgeLabel, record: Record) -> Result<Record, Fault> {
     if record.is_empty() || with_properties(label).is_some() {
         Ok(record)
     } else {

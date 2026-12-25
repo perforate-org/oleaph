@@ -15,7 +15,6 @@ publish = false
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
-oleaph-graph.workspace = true
 oleaph-join.workspace = true
 oleaph-meta.workspace = true
 oleaph-net.workspace = true
@@ -27,6 +26,7 @@ parking_lot.workspace = true
 
 [dev-dependencies]
 oleaph-data.workspace = true
+oleaph-graph.workspace = true
 proptest.workspace = true
 
 [lints]
