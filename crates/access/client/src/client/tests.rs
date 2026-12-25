@@ -1110,11 +1110,7 @@ fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
     assert_eq!(agreed(&client, read()), Some(value(1)));
     assert_eq!(client.reach.calls(), unproved(1, &[1, 2, 3]), "one more");
     client.time.move_on(Duration::from_secs(3));
-    let is_away = |id| {
-        client
-            .absent
-            .all_away([&NodeId::new(id)], client.time.now())
-    };
+    let is_away = |id| client.absent.away(NodeId::new(id), client.time.now());
     assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
 }
 
@@ -1330,6 +1326,39 @@ fn one_member_hints_at_what_is_locked() {
     assert_eq!(ask(), None);
     assert!(ask().is_some());
     assert_eq!(client.reach.calls(), [1, 1, 2]);
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn no_proof_is_asked_of_a_member_that_went_away() {
+    let proves = Node::Proves(proof());
+    let client = committee(&[
+        (1, proves.clone()),
+        (2, proves.clone()),
+        (3, proves.clone()),
+        (4, proves),
+    ]);
+    let now = client.time.now();
+    client.absent.missed(node(1), now);
+    client.absent.missed(node(3), now);
+    client.time.move_on(Duration::from_secs(3));
+    let three = Some(Reply::Value(Some(b"3".to_vec())));
+    assert_eq!(agreed(&client, get_a()), three, "proved");
+    assert_eq!(client.reach.calls(), [2], "by the first that is there");
+    let present = client
+        .absent
+        .present(&(1..=4).map(node).collect(), client.time.now());
+    assert_eq!(present, [node(2), node(4)].into());
+    let shard = ledger().id();
+    client.provers.lock().pass(shard, &present, node(2));
+    assert_eq!(agreed(&client, get_a()), three, "proved");
+    assert_eq!(client.reach.calls(), [2, 4], "and the next that is");
+    for id in [2, 4].map(node) {
+        client.absent.missed(id, client.time.now());
+    }
+    client.time.move_on(Duration::from_secs(3));
+    assert_eq!(agreed(&client, get_a()), three, "with all of them away");
+    assert_eq!(client.reach.calls(), [2, 4, 4], "as if none were");
 }
 
 /// The reply a client passes on is the proof itself, once it shows the

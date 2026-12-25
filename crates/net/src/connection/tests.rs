@@ -91,6 +91,25 @@ async fn a_request_to_a_machine_that_drops_every_packet_gives_up_soon() {
     assert_eq!(kind, Err(io::ErrorKind::NotConnected), "it was never sent");
 }
 
+#[tokio::test]
+async fn a_node_a_request_did_not_wait_for_is_connected_to_all_the_same() {
+    let (store, server, peer, _dir) = alone();
+    let client = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let quic = client.transport();
+    let asked = quic.reach(NodeId::new(1), &peer, &Request::Map);
+    let given_up = tokio::time::timeout(Duration::ZERO, asked).await;
+    assert!(given_up.is_err(), "it shakes hands yet");
+    let connected = async {
+        while quic.kept_connections() == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let connected = tokio::time::timeout(DIAL_TIMEOUT * 2, connected).await;
+    assert!(connected.is_ok(), "for the next request");
+    drop(server);
+    store.shutdown().unwrap();
+}
+
 #[test]
 fn a_link_waits_until_a_whole_redial_passed() {
     assert!(!resting(None), "nothing failed");
