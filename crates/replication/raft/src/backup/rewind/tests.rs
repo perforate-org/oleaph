@@ -101,6 +101,7 @@ impl Cluster {
             .machine
             .read(|state| state.shard().epoch() != Epoch::ZERO);
         if halved {
+            let _planted = self.layout.plant_snapshot(THIRD).unwrap();
             self.open(THIRD, at);
         }
     }

@@ -21,7 +21,7 @@ use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState};
 
-use super::{Disallowed, Proofs, Rules};
+use super::{Disallowed, Proofs, Rules, Sight};
 use crate::rejection::{Faulty as _, Undone};
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
@@ -167,6 +167,12 @@ impl Rules for Shared {
             .and_then(|errand| reader.finish().map(|()| errand))
             .map_err(|_| Disallowed::new(format_args!("errand {place} is garbled")))?;
         errand.step(kv)
+    }
+
+    /// The records of the namespaces, which only errands change: a
+    /// [`Tenant`]'s command reaches no record.
+    fn sight(&self) -> Sight {
+        Sight::Apart
     }
 }
 

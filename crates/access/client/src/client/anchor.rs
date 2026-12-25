@@ -737,6 +737,26 @@ mod tests {
     }
 
     #[test]
+    fn a_read_of_a_committee_that_handed_over_since_it_was_checked_goes_to_the_next() {
+        let next = succession(
+            charter().vouchers().domain(),
+            change(1, &[4, 5, 6, 7]),
+            &[1, 2, 3],
+        );
+        let mut client = client(Members {
+            registry: BTreeMap::from([(b"k".to_vec(), b"v".to_vec())]),
+            ..Members::default()
+        });
+        let value = Some(Reply::Value(Some(b"v".to_vec())));
+        assert_eq!(read_k(&client), value, "of the first, which said it sits");
+        client.reach.successions = BTreeMap::from([(NodeId::new(4), vec![next])]);
+        client.reach.down = (1..=3).map(NodeId::new).collect();
+        assert_eq!(read_k(&client), value, "of the next, in the same call");
+        let epoch = client.standings().get(&GLOBAL).map(Standing::epoch);
+        assert_eq!(epoch, Some(Epoch::new(1)), "followed on");
+    }
+
+    #[test]
     fn a_client_follows_each_shard_it_has_a_charter_of_on_when_asked() {
         let next = succession(
             charter().vouchers().domain(),
