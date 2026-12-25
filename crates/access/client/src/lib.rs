@@ -41,7 +41,8 @@ pub use client::{Carriage, Carried, Uncarried, Unopened, Unresolved};
 pub use client::{Client, Time};
 pub use direct::installs::Controller;
 pub use direct::{
-    Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Snapshot, Tries, Unmade, Watched,
+    Basis, Direct, Errand, Fate, Lacking, Moment, Next, Page, Returned, Snapshot, Tries, Unmade,
+    Watched,
 };
 pub use flush::{Round, Unflushed, flush};
 pub use oleaph_graph::Step;
@@ -56,7 +57,7 @@ pub use remote::{
     Status, Swept, UnknownQuality, Walk, Walked, answer,
 };
 pub use shards::untold::{Task, Untold};
-pub use shards::{Ended, Error, Shards, Witnesses};
+pub use shards::{Ended, Error, Shards, Sought, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Signer, answer_bft, patience};
 

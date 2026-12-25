@@ -28,6 +28,7 @@ use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
 /// Of the writes a client signs and hands to a committee.
+mod kept;
 #[cfg(feature = "bft")]
 mod signed;
 
