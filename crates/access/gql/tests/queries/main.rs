@@ -15,6 +15,7 @@ mod declared;
 mod edits;
 mod graph;
 mod inline;
+mod keys;
 mod lookups;
 mod made_up;
 mod outlines;

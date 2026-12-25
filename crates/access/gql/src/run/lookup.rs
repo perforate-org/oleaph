@@ -42,21 +42,31 @@ enum Where {
 impl Where {
     /// Where `shelf`, which is of its index, tells of what compares with
     /// `values` as `lookup` says.
-    fn of(shelf: &Shelf, lookup: &Lookup, values: Vec<Value>) -> Self {
+    fn of(shelf: Shelf, lookup: &Lookup, mut values: Vec<Value>) -> Self {
         if values.contains(&Value::Null) {
             return Self::Nowhere;
         }
-        let ops = lookup.by.iter().map(|(op, _)| *op);
-        let sought = ops.zip(values);
-        let sought: Vec<_> = sought
-            .map(|(op, value)| Sought::Compared(op, value))
-            .collect();
-        match shelf.both(&sought) {
+        let others = values.split_off(lookup.alike.len().min(values.len()));
+        let Some(shelf) = shelf.alike(&values) else {
+            return Self::Everywhere;
+        };
+        let stretch = shelf.both(&sought(lookup, others));
+        match stretch.or_else(|| shelf.all().filter(|_| !values.is_empty())) {
             Some(stretch) if stretch.is_empty() => Self::Nowhere,
             Some(stretch) => Self::There(stretch),
             None => Self::Everywhere,
         }
     }
+}
+
+/// What `lookup` looks for under the property after those that are alike, where
+/// `values` are what that compares with.
+fn sought(lookup: &Lookup, values: Vec<Value>) -> Vec<Sought> {
+    let ops = lookup.by.iter().map(|(op, _)| *op);
+    let sought = ops.zip(values);
+    sought
+        .map(|(op, value)| Sought::Compared(op, value))
+        .collect()
 }
 
 /// What `lookup` compares with, for each of `rows`.
@@ -67,7 +77,9 @@ async fn compared<G: Graph>(
 ) -> Result<Vec<Vec<Value>>, Broken<G::Error>> {
     let values = known.settle(|sight| {
         let of = |row| {
-            let values = lookup.by.iter().map(|(_, value)| sight.eval(value, row));
+            let by = lookup.by.iter().map(|(_, value)| value);
+            let values = lookup.alike.iter().chain(by);
+            let values = values.map(|value| sight.eval(value, row));
             let values: Vec<_> = values.collect::<Result<_, _>>()?;
             function::known(&values)?;
             Ok(values)
@@ -97,9 +109,8 @@ impl<T> Told<T> {
         read: impl Fn(&Facts, &Entries) -> Vec<T>,
     ) -> Result<Self, Broken<G::Error>> {
         let values = compared(known, lookup, rows).await?.into_iter();
-        let shelf = lookup.index.whole();
         let mut wanted: Vec<_> = values
-            .map(|values| Where::of(&shelf, lookup, values))
+            .map(|values| Where::of(lookup.index.whole(), lookup, values))
             .collect();
         let stretches: BTreeSet<_> = wanted
             .iter()

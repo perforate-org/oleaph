@@ -49,14 +49,9 @@ pub(super) fn rows(view: &str, schema: &Schema, session: &Session) -> Option<She
             let needs = needed(schema).map(|needed| needed.check(database));
             needs.collect()
         }
-        "key_column_usage" => constraints.map(|one| one.key(database)).collect(),
-        "constraint_column_usage" => constraints.map(|one| one.usage(database)).collect(),
-        "constraint_table_usage" => constraints
-            .map(|one| {
-                let usage = one.usage(database).into_iter();
-                usage.filter(|(column, _)| *column != "column_name")
-            })
-            .collect(),
+        "key_column_usage" => constraints.flat_map(|one| one.key(database)).collect(),
+        "constraint_column_usage" => constraints.flat_map(|one| one.usage(database)).collect(),
+        "constraint_table_usage" => constraints.map(|one| one.uses(database)).collect(),
         "referential_constraints" => {
             let references = constraints.filter_map(|one: &Constraint| one.reference(database));
             references.collect()

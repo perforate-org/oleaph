@@ -9,11 +9,10 @@ use std::sync::Arc;
 use futures_util::future::try_join_all;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
-use oleaph_data::PropertyId;
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Fault, Graph as _, IndexChange, IndexId, Labeled, Name, Named,
-    Numbered, Otherwise, Page, Paged, Part, Phase, Rows, Sharing, Stretch, Unindexed, adapt, fill,
-    fill_edges, numbered_edges,
+    By, Carriers, Catalog, Changes, Fault, Graph as _, IndexChange, IndexId, Labeled, Name, Named,
+    Numbered, Otherwise, Page, Paged, Part, Phase, Refused, Rows, Sharing, Stretch, Unfit,
+    Unindexed, Unsorted, Wanted, adapt, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{GlobalVertexId, Roster, Vgp};
 use oleaph_shard::NamespaceId;
@@ -44,8 +43,8 @@ pub(crate) struct Indexing<'shards, S> {
     namespace: NamespaceId,
 }
 
-/// What an index is to be of: what carries a label, by a property.
-type Of<'n> = (&'n Labeled, &'n Name);
+/// What an index is to be of: what carries a label, by some properties.
+type Of<'n> = (&'n Labeled, &'n [Wanted]);
 
 /// What a roster of a shard listed.
 type Listed = (Roster, Vec<GlobalVertexId>);
@@ -86,10 +85,10 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
             IndexChange::Make {
                 name,
                 of,
-                property,
+                by,
                 sharing,
                 otherwise,
-            } => (self.make(name, (of, property), *sharing).await, otherwise),
+            } => (self.make(name, (of, by), *sharing).await, otherwise),
             IndexChange::Drop {
                 name,
                 sharing,
@@ -107,7 +106,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         }
     }
 
-    /// Makes an index `name` of what `of` says by `property`. It holds all of
+    /// Makes an index `name` of what `of` says by `wanted`. It holds all of
     /// that once this is done.
     ///
     /// # Errors
@@ -117,50 +116,50 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     async fn make(
         &self,
         name: &Name,
-        (of, property): Of<'_>,
+        (of, wanted): Of<'_>,
         sharing: Sharing,
     ) -> Result<(), Unanswered> {
         let catalogs = Catalogs::new(self.shards);
-        let names = [of.named(), Named::Property(property.clone())];
+        let properties = wanted
+            .iter()
+            .map(|one| Named::Property(one.property.clone()));
+        let names: Vec<_> = std::iter::once(of.named()).chain(properties).collect();
         let learnt = catalogs.learn(self.namespace, &names).await?;
-        let (Some(carriers), Some(property)) = (of.carriers(&learnt), learnt.property(property))
-        else {
+        let by: Option<Vec<_>> = wanted.iter().map(|one| one.sorted(&learnt)).collect();
+        let (Some(carriers), Some(by)) = (of.carriers(&learnt), by) else {
             return Err(Unindexed::Unknown(name.clone()).into());
         };
-        let by = (carriers, property);
-        self.begin(name, by, sharing).await
+        let refuse = |error: Unsorted| Unfit::Refused(Refused::Unsupported(error.to_string()));
+        let by = By::new(by).map_err(refuse)?;
+        self.begin(name, (carriers, &by), sharing).await
     }
 
-    /// Has only one of what carries a label have each value under a property,
-    /// `by` both, which an index `name` sees to.
+    /// Has only one of what carries a label have the same under some
+    /// properties, `by` both, which an index `name` sees to.
     ///
     /// # Errors
     ///
     /// As [`Self::make`].
-    pub(crate) async fn keep(
-        &self,
-        name: &Name,
-        by: (Carriers, PropertyId),
-    ) -> Result<(), Unanswered> {
+    pub(crate) async fn keep(&self, name: &Name, by: (Carriers, &By)) -> Result<(), Unanswered> {
         let catalog = Catalogs::new(self.shards).read(self.namespace).await?;
-        if catalog.is_unique(by) {
+        if catalog.is_unique(by.0, by.1) {
             return Ok(());
         }
         self.begin(name, by, Sharing::One).await
     }
 
-    /// As [`Self::make`], by the numbers `by`.
+    /// As [`Self::make`], of `carriers`.
     async fn begin(
         &self,
         name: &Name,
-        by: (Carriers, PropertyId),
+        (carriers, by): (Carriers, &By),
         sharing: Sharing,
     ) -> Result<(), Unanswered> {
-        let begin = |catalog: &Catalog| Ok(catalog.index(name, by, sharing)?.0);
+        let begin = |catalog: &Catalog| Ok(catalog.index(name, (carriers, by.clone()), sharing)?.0);
         let catalogs = Catalogs::new(self.shards);
         let catalog = catalogs.index(self.namespace, begin).await?;
-        let id = called(&catalog, name, sharing)?;
-        match self.build(id, by.0, catalog).await {
+        let id = called(&catalog, name, Some(sharing))?;
+        match self.build(id, carriers, catalog).await {
             Err(Unanswered::Broken(Broken::Fault(fault))) => {
                 self.end(id).await?;
                 Err(Broken::Fault(fault).into())
@@ -176,7 +175,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
     /// [`Unanswered`]: with [`Unindexed::Unknown`] when there is none, and
     /// with [`Undeclared::Kept`](oleaph_gql::Undeclared::Kept) when a table
     /// needs it.
-    async fn drop(&self, name: &Name, sharing: Sharing) -> Result<(), Unanswered> {
+    async fn drop(&self, name: &Name, sharing: Option<Sharing>) -> Result<(), Unanswered> {
         let catalog = Catalogs::new(self.shards).read(self.namespace).await?;
         let id = called(&catalog, name, sharing)?;
         catalog.is_free(id)?;
@@ -417,7 +416,7 @@ async fn changes<S: Shards>(
 }
 
 /// The index of `catalog` called `name`.
-fn called(catalog: &Catalog, name: &Name, sharing: Sharing) -> Result<IndexId, Unindexed> {
+fn called(catalog: &Catalog, name: &Name, sharing: Option<Sharing>) -> Result<IndexId, Unindexed> {
     let id = catalog.index_called(name, sharing);
     id.ok_or_else(|| Unindexed::Unknown(name.clone()))
 }

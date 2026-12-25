@@ -1,5 +1,7 @@
 //! The statements that declare tables, change them and drop them.
 
+mod keys;
+
 use std::collections::BTreeMap;
 
 use leaph_gql::Value;
@@ -7,19 +9,21 @@ use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql::value::uuid::Uuid;
 use leaph_gql_eval::store::{is_storable, store};
 use leaph_sql::schema::{
-    Column as Written, ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting,
-    OnMissing, SchemaChange, Shape, Storage as Kept, Table as Declared, Uniqueness,
+    AlterTable, Column as Written, ColumnDefault, Generated, Mode, Nullability, OnDelete,
+    OnExisting, OnMissing, SchemaChange, Shape, Storage as Kept, Table as Declared,
+    TableChange as Altered,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
-use super::indexing::Otherwise;
+use self::keys::Keys;
+use super::indexing::{IndexChange, Otherwise};
 use super::tables::Named as Schema;
-use crate::catalog::index::Sharing;
 use crate::catalog::layout::Layout;
 use crate::catalog::name::Name;
+use crate::catalog::table::key::Key;
 use crate::catalog::table::preset::{Giving, Preset, Uuids};
 use crate::catalog::table::source::Source;
-use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Storage, Table};
+use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Storage, Table, Undeclared};
 use crate::catalog::{Catalog, Named};
 use crate::plan::given::NOW;
 use crate::plan::lower::{self, Refused};
@@ -40,23 +44,20 @@ pub struct Definition(SchemaChange);
 pub enum TableChange {
     /// There is to be one.
     Make(Rows, Table, Otherwise),
-    /// It is to have one more column.
-    Widen(Rows, Column),
+    /// It is to have one more column, and these keys of it.
+    Widen(Rows, Column, Vec<Key>, Otherwise),
     /// It is to have a column less.
-    Narrow {
-        /// The table.
-        rows: Rows,
-        /// The column, by its property; `None` when there is none.
-        column: Option<Column>,
-        /// What the statement calls it.
-        name: Name,
-        /// What if there is none.
-        otherwise: Otherwise,
-    },
+    Narrow(Rows, Column, Otherwise),
+    /// It is to have one more key.
+    Bind(Rows, Key),
+    /// It is to be without the key of this name.
+    Unbind(Rows, Name, Otherwise),
     /// There is to be none any more.
     Drop(Rows, Otherwise),
-    /// It is of a table that is not there.
-    Missing(Name, Otherwise),
+    /// It is an index that comes or goes, of a table or not.
+    Index(IndexChange),
+    /// It is of something that is not there.
+    Astray(Undeclared, Otherwise),
 }
 
 impl Defining {
@@ -113,8 +114,13 @@ impl Definition {
                     names.push(Named::Property(self::name(column.name())?));
                 }
             }
-            SchemaChange::AddColumn(add) => {
-                names.push(Named::Property(name(add.column().name())?));
+            SchemaChange::AlterTable(alter) => {
+                let added = alter.changes().iter().filter_map(|change| match change {
+                    Altered::AddColumn(add) => Some(add.column().name()),
+                    _ => None,
+                });
+                let added = added.map(|added| Ok(Named::Property(name(added)?)));
+                names = added.collect::<Result<_, Refused>>()?;
             }
             _ => {}
         }
@@ -129,52 +135,94 @@ impl Definition {
     pub fn change(&self, catalog: &Catalog) -> Result<TableChange, Refused> {
         match &self.0 {
             SchemaChange::CreateTable(table) => {
-                let otherwise = match table.existing() {
-                    OnExisting::Keep => Otherwise::Holds,
-                    _ => Otherwise::Fails,
-                };
                 let (rows, declared) = declared(table, catalog)?;
+                let otherwise = existing(table.existing());
                 Ok(TableChange::Make(rows, declared, otherwise))
             }
-            SchemaChange::AddColumn(add) => {
-                let table = name(add.table())?;
-                let column = column(add.column(), catalog)?;
-                // The rows that there are would each get their own.
-                let is_timeless = |preset| lower::preset(preset, catalog, &BTreeMap::new()).is_ok();
-                if !column.preset().is_none_or(is_timeless) {
-                    return Err(refused("a new column whose default is the time"));
-                }
-                let Some(rows) = rows(catalog, &table) else {
-                    return Ok(TableChange::Missing(table, Otherwise::Fails));
-                };
-                is_placed(rows, &column)?;
-                Ok(TableChange::Widen(rows, column))
-            }
-            SchemaChange::DropColumn(drop) => {
-                let (of, name) = (name(drop.table())?, name(drop.column())?);
-                let Some(rows) = rows(catalog, &of) else {
-                    return Ok(TableChange::Missing(of, Otherwise::Fails));
-                };
-                let property = catalog.property(&name);
-                let table = catalog.table(rows);
-                let column = property.and_then(|property| table?.column(property).cloned());
-                Ok(TableChange::Narrow {
-                    rows,
-                    column,
-                    name,
-                    otherwise: missing(drop.missing()),
-                })
-            }
+            SchemaChange::AlterTable(alter) => altered(alter, catalog),
             SchemaChange::DropTable(drop) => {
                 let table = name(drop.table())?;
                 let otherwise = missing(drop.missing());
                 let rows = rows(catalog, &table);
-                Ok(rows.map_or(TableChange::Missing(table, otherwise), |rows| {
-                    TableChange::Drop(rows, otherwise)
-                }))
+                Ok(rows.map_or_else(
+                    || TableChange::Astray(Undeclared::Missing(table), otherwise),
+                    |rows| TableChange::Drop(rows, otherwise),
+                ))
             }
+            SchemaChange::CreateIndex(create) => {
+                let table = name(create.table())?;
+                let of = rows(catalog, &table);
+                let Some((rows, of)) = of.and_then(|rows| Some((rows, catalog.table(rows)?)))
+                else {
+                    let missing = Undeclared::Missing(table);
+                    return Ok(TableChange::Astray(missing, Otherwise::Fails));
+                };
+                let index = keys::index(create, (rows, of.columns()), catalog)?;
+                Ok(index.map_or_else(
+                    |why| TableChange::Astray(why, Otherwise::Fails),
+                    TableChange::Index,
+                ))
+            }
+            SchemaChange::DropIndex(drop) => Ok(TableChange::Index(IndexChange::Drop {
+                name: name(drop.name())?,
+                sharing: None,
+                otherwise: missing(drop.missing()),
+            })),
             _ => Err(refused("this change of a table")),
         }
+    }
+}
+
+/// What `alter` makes of a table, by the numbers of `catalog`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
+fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Refused> {
+    let [change] = alter.changes() else {
+        return Err(refused("several changes of a table at once"));
+    };
+    let of = name(alter.table())?;
+    let held = rows(catalog, &of);
+    let Some((rows, table)) = held.and_then(|rows| Some((rows, catalog.table(rows)?))) else {
+        return Ok(TableChange::Astray(
+            Undeclared::Missing(of),
+            Otherwise::Fails,
+        ));
+    };
+    match change {
+        Altered::AddColumn(add) => {
+            let column = column(add.column(), catalog)?;
+            // The rows that there are would each get their own.
+            let is_timeless = |preset| lower::preset(preset, catalog, &BTreeMap::new()).is_ok();
+            if !column.preset().is_none_or(is_timeless) {
+                return Err(refused("a new column whose default is the time"));
+            }
+            is_placed(rows, &column)?;
+            let columns = std::slice::from_ref(&column);
+            let keys = Keys::new(catalog, rows, (columns, table.keys())).all(add.constraints())?;
+            let otherwise = existing(add.existing());
+            Ok(TableChange::Widen(rows, column, keys, otherwise))
+        }
+        Altered::DropColumn(drop) => {
+            let name = name(drop.column())?;
+            let otherwise = missing(drop.missing());
+            let property = catalog.property(&name);
+            let column = property.and_then(|property| table.column(property));
+            Ok(column.map_or_else(
+                || TableChange::Astray(Undeclared::NoColumn(name), otherwise),
+                |column| TableChange::Narrow(rows, column.clone(), otherwise),
+            ))
+        }
+        Altered::AddConstraint(constraint) => {
+            let keys = Keys::new(catalog, rows, (table.columns(), table.keys()));
+            Ok(TableChange::Bind(rows, keys.key(constraint)?))
+        }
+        Altered::DropConstraint(drop) => {
+            let otherwise = missing(drop.missing());
+            Ok(TableChange::Unbind(rows, name(drop.name())?, otherwise))
+        }
+        _ => Err(refused("this change of a table")),
     }
 }
 
@@ -197,6 +245,17 @@ const fn missing(missing: OnMissing) -> Otherwise {
     }
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
+const fn existing(existing: OnExisting) -> Otherwise {
+    match existing {
+        OnExisting::Keep => Otherwise::Holds,
+        _ => Otherwise::Fails,
+    }
+}
+
 /// The rows of the declared table that `catalog` calls `name`.
 fn rows(catalog: &Catalog, name: &Name) -> Option<Rows> {
     let nodes = catalog.node_label(name).map(Rows::Nodes);
@@ -214,32 +273,26 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
     let unnamed = || refused("a table whose name has no number");
     let label = name(table.name())?;
     let node = |text| catalog.node_label(&name(text)?).ok_or_else(unnamed);
-    let is_key = |column: &&Written| table.primary_key() == Some(column.name());
-    if table
-        .columns()
-        .iter()
-        .find(is_key)
-        .is_some_and(|key| has_documents(key.value_type()))
-    {
-        return Err(refused("a key of this type"));
-    }
     let columns = table
         .columns()
         .iter()
         .map(|written| column(written, catalog));
-    let key = table.primary_key().map(name).transpose()?;
-    let key = key.and_then(|key| catalog.property(&key));
+    let columns = columns.collect::<Result<Vec<_>, _>>()?;
+    let having = |rows| {
+        let keys = Keys::new(catalog, rows, (&columns, &[]));
+        keys.all(table.constraints())
+    };
     let openness = match table.mode() {
         Mode::Strict => Openness::Strict,
         _ => Openness::Open,
     };
-    let declared = Table::new(columns.collect::<Result<_, _>>()?, key).opened(openness);
     let Shape::Edge(edge) = table.shape() else {
         let rows = Rows::Nodes(catalog.node_label(&label).ok_or_else(unnamed)?);
-        for column in declared.columns() {
+        for column in &columns {
             is_placed(rows, column)?;
         }
-        return Ok((rows, declared));
+        let keys = having(rows)?;
+        return Ok((rows, Table::new(columns, keys).opened(openness)));
     };
     let pairs = edge.connections().iter();
     let pairs = pairs.map(|pair| Ok((node(pair.from())?, node(pair.to())?)));
@@ -247,10 +300,13 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
         OnDelete::Cascade => Orphan::Goes,
         _ => Orphan::Holds,
     };
-    let _layout = declared.layout().map_err(|why| refused(&why.to_string()))?;
     let rows = catalog.edge_label(&label).map(Rows::Edges);
-    let declared = declared.between(pairs.collect::<Result<_, Refused>>()?, orphan);
-    Ok((rows.ok_or_else(unnamed)?, declared))
+    let rows = rows.ok_or_else(unnamed)?;
+    let keys = having(rows)?;
+    let declared = Table::new(columns, keys).opened(openness);
+    let _layout = declared.layout().map_err(|why| refused(&why.to_string()))?;
+    let pairs = pairs.collect::<Result<_, Refused>>()?;
+    Ok((rows, declared.between(pairs, orphan)))
 }
 
 /// Nothing, if rows such as `rows` can have the values of `column` where it is
@@ -299,19 +355,12 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
         Nullability::NotNull => Need::Required,
         _ => Need::Optional,
     };
-    let sharing = match written.uniqueness() {
-        Uniqueness::Unique if has_documents(written.value_type()) => {
-            return Err(refused("a unique column of this type"));
-        }
-        Uniqueness::Unique => Sharing::One,
-        _ => Sharing::Many,
-    };
     let property = property.ok_or_else(|| refused("a column whose name has no number"))?;
     let storage = match written.storage() {
         Kept::Inline => Storage::Inline,
         _ => Storage::Record,
     };
-    let column = Column::new(property, kind).needed(need).shared(sharing);
+    let column = Column::new(property, kind).needed(need);
     let column = column.stored_in(storage);
     Ok(column.preset_to(preset))
 }

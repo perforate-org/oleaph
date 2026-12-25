@@ -61,13 +61,10 @@ fn declared(catalog: &Catalog, text: &str) -> Catalog {
         panic!("{text} makes no table");
     };
     let mut catalog = catalog.declare(rows, &table).unwrap();
-    for column in table.columns() {
-        if column.sharing() == Sharing::One {
-            let name = catalog.constraint(rows, column.property()).unwrap();
-            let by = (rows.carriers(), column.property());
-            let (indexed, id) = catalog.index(&name, by, Sharing::One).unwrap();
-            catalog = indexed.advance(id, Phase::Ready).unwrap();
-        }
+    for key in table.keys() {
+        let by = (rows.carriers(), key.by().clone());
+        let (indexed, id) = catalog.index(key.name(), by, Sharing::One).unwrap();
+        catalog = indexed.advance(id, Phase::Ready).unwrap();
     }
     let since = catalog.table(rows).unwrap().since();
     catalog.settle(rows, since).unwrap()

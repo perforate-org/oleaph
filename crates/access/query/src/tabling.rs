@@ -13,8 +13,8 @@ use std::sync::Arc;
 use futures_util::future::try_join_all;
 use oleaph_client::{Moment, Shards, Snapshot, Tries};
 use oleaph_gql::{
-    BadName, Catalog, Column, Defining, Mark, Otherwise, Part, Refused, Rows, Sequence, Sharing,
-    Table, TableChange, Undeclared, Unfit, adapt, ends_from,
+    Catalog, Column, Defining, IndexChange, Key, Mark, Otherwise, Part, Rows, Sequence, Sharing,
+    Table, TableChange, Undeclared, Unfit, Unindexed, adapt, ends_from,
 };
 use oleaph_graph::{Ends, GlobalVertexId};
 use oleaph_shard::NamespaceId;
@@ -56,31 +56,24 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         if !names.is_empty() {
             catalog = catalogs.learn(self.namespace, &names).await?;
         }
-        let (done, otherwise) = match definition.change(&catalog).map_err(Unfit::from)? {
-            TableChange::Make(rows, table, otherwise) => (self.make(rows, &table).await, otherwise),
-            TableChange::Widen(rows, column) => (self.widen(rows, &column).await, Otherwise::Fails),
-            TableChange::Narrow {
-                rows,
-                column: Some(column),
-                otherwise,
-                ..
-            } => (self.narrow(rows, &column).await, otherwise),
-            TableChange::Narrow {
-                name, otherwise, ..
-            } => (Err(Undeclared::NoColumn(name).into()), otherwise),
-            TableChange::Drop(rows, otherwise) => (self.drop(rows).await, otherwise),
-            TableChange::Missing(name, otherwise) => {
-                (Err(Undeclared::Missing(name).into()), otherwise)
+        match definition.change(&catalog).map_err(Unfit::from)? {
+            TableChange::Make(rows, table, otherwise) => {
+                held(self.make(rows, &table).await, otherwise)
             }
-        };
-        match (done, otherwise) {
-            (
-                Err(Unanswered::Catalog(Error::Undeclared(
-                    Undeclared::Exists(_) | Undeclared::Missing(_) | Undeclared::NoColumn(_),
-                ))),
-                Otherwise::Holds,
-            ) => Ok(()),
-            (done, _) => done,
+            TableChange::Widen(rows, column, keys, otherwise) => {
+                held(self.widen(rows, &column, &keys).await, otherwise)
+            }
+            TableChange::Narrow(rows, column, otherwise) => {
+                held(self.narrow(rows, &column).await, otherwise)
+            }
+            TableChange::Bind(rows, key) => self.bind(rows, &key).await,
+            TableChange::Unbind(rows, name, otherwise) => {
+                let gone = self.without(rows, |held| held.unbind(rows, &name)).await;
+                held(gone, otherwise)
+            }
+            TableChange::Drop(rows, otherwise) => held(self.drop(rows).await, otherwise),
+            TableChange::Index(change) => self.indexing.change(&change).await,
+            TableChange::Astray(error, otherwise) => held(Err(error.into()), otherwise),
         }
     }
 
@@ -88,17 +81,16 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
     async fn make(&self, rows: Rows, table: &Table) -> Result<(), Unanswered> {
         let catalog = self.with(|held| held.declare(rows, table)).await?;
         let since = since(&catalog, rows);
-        let settled = self.settle(rows, table.columns(), catalog).await;
+        let settled = self.settle(rows, table.keys(), catalog).await;
         let back = |held: &Catalog| held.undeclare(rows, since);
         self.or_back(settled, rows, back).await
     }
 
-    /// Adds `column` to the table of `rows`.
-    async fn widen(&self, rows: Rows, column: &Column) -> Result<(), Unanswered> {
-        let catalog = self.with(|held| held.widen(rows, column)).await?;
+    /// Adds `column` to the table of `rows`, and `keys` of it.
+    async fn widen(&self, rows: Rows, column: &Column, keys: &[Key]) -> Result<(), Unanswered> {
+        let catalog = self.with(|held| held.widen(rows, column, keys)).await?;
         let begun = since(&catalog, rows);
-        let columns = std::slice::from_ref(column);
-        let settled = self.settle(rows, columns, catalog).await;
+        let settled = self.settle(rows, keys, catalog).await;
         let back = |held: &Catalog| {
             if since(held, rows) == begun {
                 held.narrow(rows, column.property())
@@ -107,6 +99,32 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
             }
         };
         self.or_back(settled, rows, back).await
+    }
+
+    /// Has no two of `rows` have the same in the columns of `key` from here
+    /// on. The index comes first, as if someone made it by itself, so that
+    /// the table is told of what holds already.
+    async fn bind(&self, rows: Rows, key: &Key) -> Result<(), Unanswered> {
+        let catalog = Catalogs::new(self.shards).read(self.namespace).await?;
+        match catalog.bind(rows, key) {
+            Ok(_) | Err(Undeclared::Unkept(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let before = catalog.index_called(key.name(), None);
+        self.indexing
+            .keep(key.name(), (rows.carriers(), key.by()))
+            .await?;
+        let bound = self.with(|held| held.bind(rows, key)).await;
+        if bound.is_err() && before.is_none() {
+            // Someone else changed the table meanwhile.
+            let change = IndexChange::Drop {
+                name: key.name().clone(),
+                sharing: Some(Sharing::One),
+                otherwise: Otherwise::Holds,
+            };
+            self.indexing.change(&change).await?;
+        }
+        bound.map(|_| ())
     }
 
     /// `done`, once `back` took back what was begun of the table of `rows`,
@@ -118,7 +136,12 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         rows: Rows,
         back: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
     ) -> Result<(), Unanswered> {
-        if let Err(Unanswered::Broken(Broken::Fault(_)) | Unanswered::Breach { .. }) = &done {
+        if let Err(
+            Unanswered::Broken(Broken::Fault(_))
+            | Unanswered::Breach { .. }
+            | Unanswered::Catalog(Error::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_))),
+        ) = &done
+        {
             match self.without(rows, back).await {
                 // Someone else took it back, and maybe began another.
                 Ok(()) | Err(Unanswered::Catalog(Error::Undeclared(_))) => {}
@@ -128,13 +151,8 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         done
     }
 
-    /// Has the table of `rows` hold, whose `columns` are new in `catalog`.
-    async fn settle(
-        &self,
-        rows: Rows,
-        columns: &[Column],
-        catalog: Catalog,
-    ) -> Result<(), Unanswered> {
+    /// Has the table of `rows` hold, whose `keys` are new in `catalog`.
+    async fn settle(&self, rows: Rows, keys: &[Key], catalog: Catalog) -> Result<(), Unanswered> {
         let since = since(&catalog, rows);
         let catalog = Arc::new(catalog);
         self.indexing.mark(&catalog).await?;
@@ -145,31 +163,13 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
             let of = (self.shards, self.namespace);
             numbers::pass(of, sequence, number).await?;
         }
-        for column in columns {
-            self.index(rows, column, &catalog).await?;
+        for key in keys {
+            let by = (rows.carriers(), key.by());
+            self.indexing.keep(key.name(), by).await?;
         }
         let _greatest = self.each(rows, &catalog, Pass::Adapt).await?;
         let _settled = self.with(|held| held.settle(rows, since)).await?;
         Ok(())
-    }
-
-    /// Makes the index that sees to it that two of `rows` do not have the
-    /// same in `column`, if that is so.
-    async fn index(
-        &self,
-        rows: Rows,
-        column: &Column,
-        catalog: &Catalog,
-    ) -> Result<(), Unanswered> {
-        if column.sharing() == Sharing::Many {
-            return Ok(());
-        }
-        let property = column.property();
-        let name = catalog.constraint(rows, property);
-        let refuse = |error: BadName| Unfit::Refused(Refused::Unsupported(error.to_string()));
-        let name = name.map_err(refuse)?;
-        let by = (rows.carriers(), property);
-        self.indexing.keep(&name, by).await
     }
 
     /// Takes the column `column` off the table of `rows`, with its indexes:
@@ -339,6 +339,24 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
                 Err(other) => return Err(other.into()),
             }
         }
+    }
+}
+
+/// What a change comes to that was `done`, where there may have been nothing
+/// to do.
+fn held(done: Result<(), Unanswered>, otherwise: Otherwise) -> Result<(), Unanswered> {
+    match (done, otherwise) {
+        (
+            Err(Unanswered::Catalog(Error::Undeclared(
+                Undeclared::Exists(_)
+                | Undeclared::Missing(_)
+                | Undeclared::ColumnExists(_)
+                | Undeclared::NoColumn(_)
+                | Undeclared::NoKey(_),
+            ))),
+            Otherwise::Holds,
+        ) => Ok(()),
+        (done, _) => done,
     }
 }
 

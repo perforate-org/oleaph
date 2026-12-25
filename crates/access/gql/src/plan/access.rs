@@ -1,6 +1,7 @@
 //! Ways to find the vertices of a place in a row, by what is true of them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 use lara_graph::NodeLabel;
 use leaph_gql::ast::CmpOp;
@@ -10,6 +11,7 @@ use super::early::reads;
 use super::expr::{Expr, Function, Labels};
 use super::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
 use crate::catalog::Catalog;
+use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, End, Sharing};
 
 /// A way to find vertices.
@@ -61,11 +63,11 @@ impl Access {
 /// How many `lookup` may find.
 pub(super) fn extent(lookup: &Lookup) -> Extent {
     let is = |wanted: &[CmpOp]| lookup.by.iter().any(|(op, _)| wanted.contains(op));
-    if is(&[CmpOp::Eq]) {
-        match lookup.index.sharing() {
-            Sharing::One => Extent::One,
-            Sharing::Many => Extent::Alike,
-        }
+    let is_whole = lookup.alike.len() >= lookup.index.by().sorted().len();
+    if is_whole && lookup.index.sharing() == Sharing::One {
+        Extent::One
+    } else if !lookup.alike.is_empty() {
+        Extent::Alike
     } else if is(&[CmpOp::Lt, CmpOp::Le]) && is(&[CmpOp::Gt, CmpOp::Ge]) {
         Extent::Between
     } else {
@@ -128,17 +130,14 @@ impl Clues<'_> {
 
     /// The best look into an index of `carriers` for what is in `slot`.
     pub(super) fn lookup(&self, slot: Slot, carriers: Carriers) -> Option<Lookup> {
-        let mut by: BTreeMap<PropertyId, Vec<_>> = BTreeMap::new();
-        for (property, op, value) in self.compared(|expr| property_of(expr, slot)) {
-            if op != CmpOp::Ne {
-                by.entry(property).or_default().push((op, value));
-            }
-        }
-        let lookups = by.into_iter().filter_map(|(property, by)| {
-            let index = self.catalog.readable(carriers, property)?;
-            Some(Lookup { index, by })
-        });
-        lookups.min_by_key(extent)
+        let compared = self.compared(|expr| property_of(expr, slot));
+        let indexes = self.catalog.readable(carriers);
+        let lookups = indexes.filter_map(|index| look(index, &compared));
+        lookups.min_by_key(|lookup| {
+            let told = lookup.alike.len().saturating_add(lookup.by.len().min(1));
+            let all = lookup.index.by().sorted().len();
+            (extent(lookup), Reverse(told), all)
+        })
     }
 
     /// The best look into what an index has of the edges of each vertex, for
@@ -179,6 +178,26 @@ impl Clues<'_> {
         }
         facts
     }
+}
+
+/// The look into `index` for what is `compared` so, by the properties that are;
+/// `None` when that says nothing of the first.
+fn look(index: Readable, compared: &[(PropertyId, CmpOp, Expr)]) -> Option<Lookup> {
+    let mut alike = Vec::new();
+    let mut by = Vec::new();
+    for property in index.by().properties() {
+        let said = compared.iter().filter(|(of, ..)| *of == property);
+        by = said.map(|(_, op, value)| (*op, value.clone())).collect();
+        by.retain(|(op, _)| *op != CmpOp::Ne);
+        let Some(at) = by.iter().position(|(op, _)| *op == CmpOp::Eq) else {
+            break;
+        };
+        let (_, value) = by.swap_remove(at);
+        by.clear();
+        alike.push(value);
+    }
+    let is_help = !alike.is_empty() || !by.is_empty();
+    is_help.then_some(Lookup { index, alike, by })
 }
 
 /// The place that `hop` puts the edge in, and what an index of the edges of the

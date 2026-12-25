@@ -2,8 +2,9 @@
 //! keeps a graph on shards takes them.
 
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Column, Mark, Otherwise, Parsed, Part, Phase, Rows, Sharing, Table,
-    TableChange, Text, Undeclared, Unfit, adapt, ends_from, fill, fill_edges, numbered_edges,
+    By, Carriers, Catalog, Changes, Column, IndexChange, Key, Labeled, Mark, Name, Otherwise,
+    Parsed, Part, Phase, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed,
+    Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
 };
 
 use super::edited::{changed, learn, now};
@@ -23,24 +24,44 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
     let change = definition.change(&after.catalog).map_err(Unfit::from)?;
     let (done, otherwise) = match change {
         TableChange::Make(rows, table, otherwise) => (make(&mut after, rows, &table), otherwise),
-        TableChange::Widen(rows, column) => (widen(&mut after, rows, column), Otherwise::Fails),
-        TableChange::Narrow {
-            rows,
-            column: Some(column),
-            otherwise,
-            ..
-        } => (narrow(&mut after, rows, &column), otherwise),
-        TableChange::Narrow {
-            name, otherwise, ..
-        } => (Err(Undeclared::NoColumn(name).into()), otherwise),
+        TableChange::Widen(rows, column, keys, otherwise) => {
+            (widen(&mut after, rows, (&column, &keys)), otherwise)
+        }
+        TableChange::Narrow(rows, column, otherwise) => {
+            (narrow(&mut after, rows, &column), otherwise)
+        }
+        TableChange::Bind(rows, key) => (bind(&mut after, rows, &key), Otherwise::Fails),
+        TableChange::Unbind(rows, name, otherwise) => (unbind(&mut after, rows, &name), otherwise),
         TableChange::Drop(rows, otherwise) => (drop_table(&mut after, rows), otherwise),
-        TableChange::Missing(name, otherwise) => (Err(Undeclared::Missing(name).into()), otherwise),
+        TableChange::Index(IndexChange::Make {
+            name,
+            of,
+            by,
+            sharing,
+            otherwise,
+        }) => {
+            let of = numbered(&after.catalog, &of, &by);
+            (index(&mut after, &name, (of.0, &of.1), sharing), otherwise)
+        }
+        TableChange::Index(IndexChange::Drop {
+            name,
+            sharing,
+            otherwise,
+        }) => (drop_index(&mut after, &name, sharing), otherwise),
+        TableChange::Astray(error, otherwise) => (Err(error.into()), otherwise),
     };
     match (done, otherwise) {
         (
-            Err(Failed::Undeclared(
-                Undeclared::Exists(_) | Undeclared::Missing(_) | Undeclared::NoColumn(_),
-            )),
+            Err(
+                Failed::Undeclared(
+                    Undeclared::Exists(_)
+                    | Undeclared::Missing(_)
+                    | Undeclared::ColumnExists(_)
+                    | Undeclared::NoColumn(_)
+                    | Undeclared::NoKey(_),
+                )
+                | Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_)),
+            ),
             Otherwise::Holds,
         ) => {}
         (done, _) => {
@@ -51,22 +72,58 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
     Ok(())
 }
 
+/// What an index is to be of, by the numbers of `catalog`.
+fn numbered(catalog: &Catalog, of: &Labeled, by: &[Wanted]) -> (Carriers, By) {
+    let by = by.iter().map(|one| one.sorted(catalog).unwrap());
+    (of.carriers(catalog).unwrap(), By::new(by).unwrap())
+}
+
 fn make(held: &mut Held, rows: Rows, table: &Table) -> Result<(), Failed> {
     held.catalog = held.catalog.declare(rows, table)?;
-    settle(held, rows, table.columns())
+    settle(held, rows, table.keys())
 }
 
-fn widen(held: &mut Held, rows: Rows, column: Column) -> Result<(), Failed> {
-    held.catalog = held.catalog.widen(rows, &column)?;
-    settle(held, rows, &[column])
+fn widen(held: &mut Held, rows: Rows, (column, keys): (&Column, &[Key])) -> Result<(), Failed> {
+    held.catalog = held.catalog.widen(rows, column, keys)?;
+    settle(held, rows, keys)
 }
 
-/// Has the table of `rows` hold, whose `columns` are new.
-fn settle(held: &mut Held, rows: Rows, columns: &[Column]) -> Result<(), Failed> {
-    for column in columns {
-        if column.sharing() == Sharing::One {
-            index(held, rows, column)?;
-        }
+fn bind(held: &mut Held, rows: Rows, key: &Key) -> Result<(), Failed> {
+    match held.catalog.bind(rows, key) {
+        Ok(_) | Err(Undeclared::Unkept(_)) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let of = (rows.carriers(), key.by());
+    index(held, key.name(), of, Sharing::One)?;
+    held.catalog = held.catalog.bind(rows, key)?;
+    held.mark = held.catalog.mark();
+    Ok(())
+}
+
+fn unbind(held: &mut Held, rows: Rows, name: &Name) -> Result<(), Failed> {
+    held.catalog = held.catalog.unbind(rows, name)?;
+    unindex(held, rows);
+    Ok(())
+}
+
+fn drop_index(held: &mut Held, name: &Name, sharing: Option<Sharing>) -> Result<(), Failed> {
+    let id = held.catalog.index_called(name, sharing);
+    let id = id.ok_or_else(|| Unindexed::Unknown(name.clone()))?;
+    held.catalog.is_free(id)?;
+    for phase in [Phase::Leaving, Phase::Gone] {
+        held.catalog = held.catalog.advance(id, phase)?;
+    }
+    held.catalog = held.catalog.forget(id)?;
+    held.entries = held.wanted_entries();
+    held.mark = held.catalog.mark();
+    Ok(())
+}
+
+/// Has the table of `rows` hold, whose `keys` are new.
+fn settle(held: &mut Held, rows: Rows, keys: &[Key]) -> Result<(), Failed> {
+    for key in keys {
+        let of = (rows.carriers(), key.by());
+        index(held, key.name(), of, Sharing::One)?;
     }
     let catalog = &held.catalog;
     let adapted = match rows {
@@ -77,31 +134,34 @@ fn settle(held: &mut Held, rows: Rows, columns: &[Column]) -> Result<(), Failed>
             now(adapt(&*held, (catalog, rows), Part::Edges(&ends)))
         }
     };
-    make_true(held, &adapted?.into_changes());
+    make_true(held, &adapted?.into_changes())?;
     held.catalog = held.catalog.settle(rows, since(&held.catalog, rows))?;
     held.mark = held.catalog.mark();
     Ok(())
 }
 
-/// Makes the index that keeps the values of `column` apart.
-fn index(held: &mut Held, rows: Rows, column: &Column) -> Result<(), Failed> {
-    let property = column.property();
-    let called = held.catalog.constraint(rows, property)?;
-    let by = (rows.carriers(), property);
-    let (catalog, id) = held.catalog.index(&called, by, Sharing::One)?;
+/// Makes the index `name` of what `of` carry, by some properties.
+fn index(
+    held: &mut Held,
+    name: &Name,
+    (of, by): (Carriers, &By),
+    sharing: Sharing,
+) -> Result<(), Failed> {
+    let (catalog, id) = held.catalog.index(name, (of, by.clone()), sharing)?;
     let Some(building) = catalog.building(id)? else {
         held.catalog = catalog;
         return Ok(());
     };
-    let changes = match rows.carriers() {
+    let changes = match of {
         Carriers::Nodes(_) => now(fill(&*held, building, &held.nodes))?,
         carriers @ (Carriers::Edges(_) | Carriers::EdgesAt(..)) => {
             let edges = now(numbered_edges(&*held, carriers, &held.nodes))?;
             now(fill_edges(&*held, (&held.catalog, building), &edges))?
         }
     };
-    make_true(held, &changes);
+    make_true(held, &changes)?;
     held.catalog = catalog.advance(id, Phase::Ready)?;
+    held.mark = held.catalog.mark();
     Ok(())
 }
 
@@ -134,8 +194,10 @@ fn unindex(held: &mut Held, rows: Rows) {
     held.mark = held.catalog.mark();
 }
 
-fn make_true(held: &mut Held, changes: &Changes) {
-    *held = changed(held, changes).0;
+fn make_true(held: &mut Held, changes: &Changes) -> Result<(), Failed> {
+    let (after, _, kept) = changed(held, changes);
+    *held = after;
+    Ok(kept?)
 }
 
 /// The mark that tells what the table of `rows` is at.

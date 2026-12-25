@@ -16,13 +16,15 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{EdgeValue, Vgp};
 
+use self::index::by::By;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
 use self::index::readable::Readable;
 use self::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
 use self::layout::{Layouts, packed};
 use self::mark::Mark;
-use self::name::{BadName, Name};
+use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
+use self::table::key::Key;
 use self::table::{Column, Rows, Step, Storage, Table, Tables, Undeclared};
 
 /// Which number each name of a namespace's graph goes by: its node labels,
@@ -226,14 +228,10 @@ impl Catalog {
         index.map_or_else(Vec::new, |index| index.stretches(id))
     }
 
-    /// The index that tells which of `carriers` have a value under
-    /// `property`, if queries read it.
-    pub(crate) fn readable(
-        &self,
-        carriers: impl Into<Carriers>,
-        property: PropertyId,
-    ) -> Option<Readable> {
-        self.indexes.readable(carriers.into(), property)
+    /// The indexes that tell which of `carriers` have which values, if queries
+    /// read them.
+    pub(crate) fn readable(&self, carriers: impl Into<Carriers>) -> impl Iterator<Item = Readable> {
+        self.indexes.readable(carriers.into())
     }
 
     /// The mark of a partition whose vertices are changed by this catalog.
@@ -242,11 +240,13 @@ impl Catalog {
         self.indexes.mark()
     }
 
-    /// The number of the index called `name`, if it is of that `sharing`.
+    /// The number of the index called `name`, if it is of that `sharing`, or
+    /// whichever without one.
     #[must_use]
-    pub fn index_called(&self, name: &Name, sharing: Sharing) -> Option<IndexId> {
+    pub fn index_called(&self, name: &Name, sharing: Option<Sharing>) -> Option<IndexId> {
         let (id, index) = self.indexes.named(name)?;
-        (index.sharing() == sharing).then_some(id)
+        let is_so = sharing.is_none_or(|sharing| index.sharing() == sharing);
+        is_so.then_some(id)
     }
 
     /// Index `id` as it is being built; `None` when it is whole.
@@ -259,7 +259,7 @@ impl Catalog {
     }
 
     /// The next catalog, with an index `name` of what carries a label, `of`, by
-    /// `property`, which is to be built, and its number: this one, when it
+    /// some properties, which is to be built, and its number: this one, when it
     /// has that index and someone left it half built.
     ///
     /// # Errors
@@ -269,14 +269,14 @@ impl Catalog {
     pub fn index(
         &self,
         name: &Name,
-        (of, property): (impl Into<Carriers>, PropertyId),
+        (of, by): (impl Into<Carriers>, impl Into<By>),
         sharing: Sharing,
     ) -> Result<(Self, IndexId), Unindexed> {
         let of = of.into();
         if !is_given(of.number()) {
             return Err(Unindexed::Foreign(of.number()));
         }
-        let (indexes, id) = self.indexes.with(name, (of, property), sharing)?;
+        let (indexes, id) = self.indexes.with(name, (of, by.into()), sharing)?;
         Ok((self.indexed(indexes), id))
     }
 
@@ -382,14 +382,15 @@ impl Catalog {
         Ok(self.tabled(tables, &self.indexes))
     }
 
-    /// The next catalog, with `column` in the table of `rows` as well: this
-    /// one, when someone began to add the same and did not come to an end.
+    /// The next catalog, with `column` and `keys` of it in the table of `rows`
+    /// as well: this one, when someone began to add the same and did not come to
+    /// an end.
     ///
     /// # Errors
     ///
     /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`],
-    /// [`Undeclared::Laid`] and [`Undeclared::Busy`].
-    pub fn widen(&self, rows: Rows, column: &Column) -> Result<Self, Undeclared> {
+    /// [`Undeclared::KeyExists`], [`Undeclared::Laid`] and [`Undeclared::Busy`].
+    pub fn widen(&self, rows: Rows, column: &Column, keys: &[Key]) -> Result<Self, Undeclared> {
         if let (Storage::Inline, Rows::Edges(label)) = (column.storage(), rows)
             && let Some(layout) = self.layouts.get(label)
             && !column.lies().is_some_and(|column| layout.has(column))
@@ -397,7 +398,7 @@ impl Catalog {
             return Err(Undeclared::Laid(self.called(rows)));
         }
         let name = self.property_called(column.property());
-        let tables = self.after(rows, Step::Widen(column, &name))?;
+        let tables = self.after(rows, Step::Widen(column, keys, &name))?;
         Ok(self.tabled(tables, &self.indexes))
     }
 
@@ -412,6 +413,35 @@ impl Catalog {
         let name = self.property_called(property);
         let tables = self.after(rows, Step::Narrow(property, &name))?;
         Ok(self.tabled(tables, &self.left_by(rows, Some(property))))
+    }
+
+    /// The next catalog, with `key` in the table of `rows` as well, which an
+    /// index sees to by now: this one, when it has it.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Unkept`] without such an index, [`Undeclared::Missing`],
+    /// [`Undeclared::KeyExists`], [`Undeclared::Keyed`],
+    /// [`Undeclared::Nullable`] and [`Undeclared::Busy`].
+    pub fn bind(&self, rows: Rows, key: &Key) -> Result<Self, Undeclared> {
+        let tables = self.after(rows, Step::Bind(key))?;
+        if !self.is_unique(rows.carriers(), key.by()) {
+            return Err(Undeclared::Unkept(self.called(rows)));
+        }
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
+    /// The next catalog, without the key `name` of the table of `rows`, whose
+    /// index is on its way out.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::NoKey`] and [`Undeclared::Busy`].
+    pub fn unbind(&self, rows: Rows, name: &Name) -> Result<Self, Undeclared> {
+        let tables = self.after(rows, Step::Unbind(name))?;
+        let is_its = |index: &Index| *index.name() == *name && rows.carriers() == index.carriers();
+        let indexes = self.indexes.left(is_its);
+        Ok(self.tabled(tables, &indexes))
     }
 
     /// The next catalog, in which all rows of the table of `rows` are as it
@@ -453,35 +483,19 @@ impl Catalog {
         Ok(self.tabled(tables, &self.indexes))
     }
 
-    /// What the index is called that sees to it that no two rows of the table
-    /// of `rows` have the same in the column for `property`.
-    ///
-    /// # Errors
-    ///
-    /// [`BadName`] when the names that it is of are too long for one.
-    pub fn constraint(&self, rows: Rows, property: PropertyId) -> Result<Name, BadName> {
-        let table = self.called(rows);
-        let key = self.table(rows).and_then(Table::key);
-        Name::new(&if key == Some(property) {
-            format!("{table}_pkey")
-        } else {
-            format!("{table}_{}_key", self.property_called(property))
-        })
-    }
-
-    /// Whether an index that is ready sees to it that no two of what `by`
-    /// carries have the same under its property.
+    /// Whether an index that is ready sees to it that no two of what `carriers`
+    /// carry have the same under all of `by`.
     #[must_use]
-    pub fn is_unique(&self, (carriers, property): (Carriers, PropertyId)) -> bool {
-        self.unique(carriers).any(|other| other == property)
+    pub fn is_unique(&self, carriers: Carriers, by: &By) -> bool {
+        self.unique(carriers).any(|other| other.is_as(by))
     }
 
     /// The properties that no two of what `carriers` carry have the same
-    /// under, as an index that is ready sees to it.
-    pub(crate) fn unique(&self, carriers: Carriers) -> impl Iterator<Item = PropertyId> {
+    /// under, taken together, as an index that is ready sees to it.
+    pub(crate) fn unique(&self, carriers: Carriers) -> impl Iterator<Item = &By> {
         self.indexes.iter().filter_map(move |(_, index)| {
             let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
-            (is_one && index.carriers() == carriers).then(|| index.property())
+            (is_one && index.carriers() == carriers).then(|| index.by())
         })
     }
 
@@ -501,22 +515,17 @@ impl Catalog {
     fn left_by(&self, rows: Rows, property: Option<PropertyId>) -> Indexes {
         let table = self.table(rows);
         let goes = |index: &Index| {
-            let by = index.property();
             let is_for_it = || {
-                let name = self.constraint(rows, by);
+                let key = table.and_then(|table| table.key(index.name()));
                 let since = table.map(Table::since);
-                name.is_ok_and(|name| name == *index.name()) && Some(index.since()) >= since
+                key.is_some_and(|key| key.by().is_as(index.by())) && Some(index.since()) >= since
             };
-            let is_new = table.is_some_and(|table| table.is_new(by));
+            let is_new = |by| table.is_some_and(|table| table.is_new(by));
             rows.are(index.carriers())
-                && property.is_none_or(|property| property == by)
-                && (!is_new || is_for_it())
+                && property.is_none_or(|property| index.by().has(property))
+                && (!index.by().properties().any(is_new) || is_for_it())
         };
-        let going = self.indexes.iter().filter(|(_, index)| goes(index));
-        going.fold(self.indexes.clone(), |indexes, (id, _)| {
-            let without = indexes.advanced(id, Phase::Leaving);
-            without.unwrap_or(indexes)
-        })
+        self.indexes.left(goes)
     }
 
     /// Nothing, unless a table needs index `id`.
@@ -529,9 +538,8 @@ impl Catalog {
         let index = index.filter(|index| index.sharing() == Sharing::One);
         let needs = |(rows, table): &(Rows, &Table)| {
             index.is_some_and(|index| {
-                let column = table.column(index.property());
-                let is_one = column.is_some_and(|column| column.sharing() == Sharing::One);
-                is_one && rows.carriers() == index.carriers()
+                let is_kept = |key: &Key| key.by().is_as(index.by());
+                rows.carriers() == index.carriers() && table.keys().iter().any(is_kept)
             })
         };
         let table = self.tables.iter().find(needs);
@@ -902,9 +910,10 @@ mod tests {
         let named = Err(Unindexed::Named(i.clone()));
         assert_eq!(begun.index(&i, size, Sharing::Many), named);
         assert_eq!(begun.index(&i, age, Sharing::One), named);
-        assert_eq!(begun.index_called(&i, Sharing::Many), Some(id));
-        assert_eq!(begun.index_called(&i, Sharing::One), None);
-        assert_eq!(begun.index_called(&name("j"), Sharing::Many), None);
+        assert_eq!(begun.index_called(&i, Some(Sharing::Many)), Some(id));
+        assert_eq!(begun.index_called(&i, None), Some(id));
+        assert_eq!(begun.index_called(&i, Some(Sharing::One)), None);
+        assert_eq!(begun.index_called(&name("j"), None), None);
 
         let ready = begun.advance(id, Phase::Ready).unwrap();
         assert!(matches!(ready.building(id), Ok(None)));

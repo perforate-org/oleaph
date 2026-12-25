@@ -634,17 +634,13 @@ fn an_index_has_no_place_for_a_document() {
     let mut asked = Asked::default();
     for (columns, why) in [
         ("doc JSONB PRIMARY KEY", "a key of this type"),
-        (
-            "no INTEGER, doc JSON UNIQUE",
-            "a unique column of this type",
-        ),
-        (
-            "no INTEGER, doc JSON[] UNIQUE",
-            "a unique column of this type",
-        ),
+        ("no INTEGER, doc JSON UNIQUE", "a key of this type"),
+        ("doc JSON[], UNIQUE (doc)", "a key of this type"),
     ] {
         asked.sql_fails(&format!("CREATE TABLE post ({columns})"), why);
     }
+    asked.does("CREATE TABLE note (doc JSON)");
+    asked.sql_fails("CREATE INDEX ON note (doc)", "a column of this type");
     asked.does("CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT)");
     asked.changes("INSERT INTO item VALUES (1, 'a'), (2, 'b')");
     for (condition, rows) in [

@@ -49,7 +49,7 @@ pub(in crate::run) async fn near<G: Graph>(
         let Some(vertex) = Element::node(row.get(hop.from)) else {
             continue;
         };
-        let place = Where::of(&index.at(vertex), lookup, values);
+        let place = Where::of(index.at(vertex), lookup, values);
         // Nothing tells of the edges of a vertex that is not there yet.
         if let Where::There(stretch) = &place
             && !is_new(vertex)

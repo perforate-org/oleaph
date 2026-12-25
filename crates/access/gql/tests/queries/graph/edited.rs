@@ -8,7 +8,7 @@ use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Value as _;
 use oleaph_gql::{
     Answer, Answered, Carrying, Changes, Draft, Edit, Linked, Mark, Named, Outline, Parsed,
-    RecordOf, Refused, Settled, Text, Unfit, Unlinked, Value,
+    RecordOf, Refused, Settled, Text, Unfit, Unkept, Unlinked, Value,
 };
 use oleaph_graph::{
     Applied, Ask as _, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, Incident, Partitions,
@@ -31,6 +31,7 @@ impl Clone for Held {
             fetched: AtomicUsize::new(self.fetched()),
             mark: self.mark,
             looks: AtomicUsize::new(self.looks()),
+            found: AtomicUsize::new(self.looked_at()),
             scans: AtomicUsize::new(self.scans()),
             refusal: self.refusal,
             sides: AtomicUsize::new(self.sides()),
@@ -73,7 +74,8 @@ pub(super) fn edit(
         draft = edited.into_draft();
     }
     agrees(held, &changes);
-    let (after, placed) = changed(held, &changes);
+    let (after, placed, kept) = changed(held, &changes);
+    kept?;
     let answers = answers.into_iter().map(|answer| answer.placed(&placed));
     let answers = answers.collect();
     *held = after;
@@ -128,8 +130,9 @@ pub(super) fn learn(held: &mut Held, names: &[Named]) {
     held.catalog = held.catalog.learn(names).unwrap();
 }
 
-/// The graph after `changes`, made as a shard makes them.
-pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
+/// The graph after `changes`, made as a shard makes them, and whether
+/// each index can have what they give it.
+pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed, Result<(), Unkept>) {
     let mut after = held.clone();
     let mut across = after.partitions.clone();
     let mut placed = Placed::new();
@@ -179,7 +182,9 @@ pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
     let doubted = indexed.doubted().into_iter();
     let doubted = doubted.map(|key| (key.clone(), after.entries.get(&key).cloned()));
     let marks: Vec<_> = PARTITIONS.map(|vgp| Mark::key(Vgp::new(vgp))).into();
-    for (key, value) in indexed.writes(&doubted.collect()).unwrap() {
+    let writes = indexed.writes(&doubted.collect());
+    let kept = writes.as_ref().map(|_| ()).map_err(Clone::clone);
+    for (key, value) in writes.unwrap_or_default() {
         let _before = match value {
             _ if marks.contains(&key) => None,
             Some(value) => after.entries.insert(key, value),
@@ -195,7 +200,7 @@ pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
         let [here, there] = [&after.partitions, &across].map(|of| around(of, *vertex));
         assert_eq!(here, there, "alike across shards");
     }
-    (after, placed)
+    (after, placed, kept)
 }
 
 /// Adds a node with `labels` to the partition `vgp`.

@@ -14,7 +14,7 @@ pub(crate) struct Constraint {
     name: String,
     /// The table, by its name too.
     of: (Oid, String),
-    column: Column,
+    columns: Vec<Column>,
     /// The index that sees to it, of the other table where it refers to one.
     index: Oid,
     rule: Rule,
@@ -23,16 +23,16 @@ pub(crate) struct Constraint {
 /// What a constraint says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Rule {
-    /// The column tells rows apart.
+    /// The columns tell rows apart.
     Primary,
-    /// No two rows have the same in the column.
+    /// No two rows have the same in the columns.
     Unique,
-    /// The column has the key of a row of another table.
+    /// The columns have the key of a row of another table.
     Refers {
         /// That table, by its name too.
         to: (Oid, String),
-        /// The key.
-        key: Column,
+        /// The key, column by column.
+        key: Vec<Column>,
         /// The name of the constraint that has it be one.
         by: String,
         orphan: Orphan,
@@ -51,19 +51,19 @@ impl Rule {
 }
 
 impl Constraint {
-    /// The one known by `id` and called `name`, that says `rule` of `column`
+    /// The one known by `id` and called `name`, that says `rule` of `columns`
     /// of the table that is `of`.
     pub(crate) fn new(
         (id, name): (Oid, String),
         of: (Oid, String),
-        column: Column,
+        columns: Vec<Column>,
         (index, rule): (Oid, Rule),
     ) -> Self {
         Self {
             id,
             name,
             of,
-            column,
+            columns,
             index,
             rule,
         }
@@ -84,10 +84,10 @@ impl Constraint {
 
     /// What a statement says that declares it.
     pub(crate) fn definition(&self) -> String {
-        let column = quoted(self.column.name());
+        let columns = listed(&self.columns);
         match &self.rule {
-            Rule::Primary => format!("PRIMARY KEY ({column})"),
-            Rule::Unique => format!("UNIQUE ({column})"),
+            Rule::Primary => format!("PRIMARY KEY ({columns})"),
+            Rule::Unique => format!("UNIQUE ({columns})"),
             Rule::Refers {
                 to, key, orphan, ..
             } => {
@@ -95,8 +95,8 @@ impl Constraint {
                     Orphan::Holds => "",
                     Orphan::Goes => " ON DELETE CASCADE",
                 };
-                let (table, key) = (quoted(&to.1), quoted(key.name()));
-                format!("FOREIGN KEY ({column}) REFERENCES {table}({key}){goes}")
+                let (table, key) = (quoted(&to.1), listed(key));
+                format!("FOREIGN KEY ({columns}) REFERENCES {table}({key}){goes}")
             }
         }
     }
@@ -111,7 +111,7 @@ impl Constraint {
                     Orphan::Holds => ('a', 'a', 's'),
                     Orphan::Goes => ('a', 'c', 's'),
                 };
-                (to.0, Some(vec![key.number()]), on)
+                (to.0, Some(numbers(key)), on)
             }
             Rule::Primary | Rule::Unique => (Oid::NONE, None, (' ', ' ', ' ')),
         };
@@ -134,7 +134,7 @@ impl Constraint {
             ("conislocal", true.cell()),
             ("coninhcount", 0_i16.cell()),
             ("connoinherit", true.cell()),
-            ("conkey", vec![self.column.number()].cell()),
+            ("conkey", numbers(&self.columns).cell()),
             ("confkey", key.cell()),
         ]
     }
@@ -173,40 +173,61 @@ impl Constraint {
         ])
     }
 
-    /// Its row of `information_schema.key_column_usage`.
+    /// Its rows of `information_schema.key_column_usage`, one for each of its
+    /// columns.
     pub(crate) fn key(
         &self,
         database: &str,
-    ) -> impl Iterator<Item = (&'static str, Value)> + use<> {
+    ) -> impl Iterator<Item = impl Iterator<Item = (&'static str, Value)>> {
         let refers = matches!(self.rule, Rule::Refers { .. });
-        let place = self.place(database);
-        place.chain([
-            ("column_name", self.column.name().cell()),
-            ("ordinal_position", 1_i32.cell()),
-            (
-                "position_in_unique_constraint",
-                refers.then_some(1_i32).cell(),
-            ),
-        ])
+        let columns = (1_i32..).zip(&self.columns);
+        columns.map(move |(nth, column)| {
+            self.place(database).chain([
+                ("column_name", column.name().cell()),
+                ("ordinal_position", nth.cell()),
+                (
+                    "position_in_unique_constraint",
+                    refers.then_some(nth).cell(),
+                ),
+            ])
+        })
     }
 
-    /// Its row of `information_schema.constraint_column_usage`: the column
-    /// that it is about, which is the key where it refers to one.
-    pub(crate) fn usage(&self, database: &str) -> [(&'static str, Value); 7] {
-        let (table, column) = match &self.rule {
+    /// The table that it is about, as `information_schema.constraint_table_usage`
+    /// has it, and the columns there: the key where it refers to one.
+    fn about(&self, database: &str) -> ([(&'static str, Value); 6], &[Column]) {
+        let (table, columns) = match &self.rule {
             Rule::Refers { to, key, .. } => (&to.1, key),
-            Rule::Primary | Rule::Unique => (&self.of.1, &self.column),
+            Rule::Primary | Rule::Unique => (&self.of.1, &self.columns),
         };
         let [catalog, schema, name] = self.called(database);
-        [
+        let table = [
             catalog,
             schema,
             name,
             ("table_catalog", database.cell()),
             ("table_schema", super::Home::Public.name().cell()),
             ("table_name", table.as_str().cell()),
-            ("column_name", column.name().cell()),
-        ]
+        ];
+        (table, columns)
+    }
+
+    /// Its row of `information_schema.constraint_table_usage`.
+    pub(crate) fn uses(&self, database: &str) -> [(&'static str, Value); 6] {
+        self.about(database).0
+    }
+
+    /// Its rows of `information_schema.constraint_column_usage`, one for each
+    /// column that it is about.
+    pub(crate) fn usage(
+        &self,
+        database: &str,
+    ) -> impl Iterator<Item = impl Iterator<Item = (&'static str, Value)>> {
+        let (table, columns) = self.about(database);
+        columns.iter().map(move |column| {
+            let column = [("column_name", column.name().cell())];
+            table.clone().into_iter().chain(column)
+        })
     }
 
     /// Its row of `information_schema.referential_constraints`, if it refers
@@ -235,4 +256,15 @@ impl Constraint {
             ("delete_rule", goes.cell()),
         ])
     }
+}
+
+/// The names of `columns`, as a statement lists them.
+fn listed(columns: &[Column]) -> String {
+    let names: Vec<_> = columns.iter().map(|column| quoted(column.name())).collect();
+    names.join(", ")
+}
+
+/// The numbers of `columns` in their table.
+fn numbers(columns: &[Column]) -> Vec<i16> {
+    columns.iter().map(Column::number).collect()
 }

@@ -336,7 +336,7 @@ mod tests {
     /// STRING)` and `knows(id INT32)`, all begun.
     fn tables() -> Tables {
         let since = (&Name::numbered(0), Mark::default());
-        let of = |columns| Table::new(columns, None);
+        let of = |columns| Table::new(columns, Vec::new());
         let person = of(vec![column(ID, "INT32", Need::Required)]).opened(Openness::Strict);
         let painted = of(vec![column(COLOUR, "STRING", Need::Optional)]);
         let knows = of(vec![column(ID, "INT32", Need::Optional)]);
@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn a_row_of_two_tables_has_one_value_for_both() {
         let since = (&Name::numbered(0), Mark::default());
-        let wide = |kind| Table::new(vec![column(ID, kind, Need::Optional)], None);
+        let wide = |kind| Table::new(vec![column(ID, kind, Need::Optional)], Vec::new());
         let given = record(&[(ID, Value::Int64(7))]);
         let both = Seen::Node(&[PERSON, PAINTED], &given);
         for (kind, is_one) in [("INT32", true), ("INT64", false)] {

@@ -28,6 +28,7 @@ mod run;
 mod spread;
 
 pub use catalog::bond::Bond;
+pub use catalog::index::by::{By, Direction, Nulls, Sorted, Unsorted};
 pub use catalog::index::entry::{Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep};
 pub use catalog::index::{
     Building, Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed,
@@ -36,6 +37,7 @@ pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
+pub use catalog::table::key::{Key, Rank};
 pub use catalog::table::preset::{Filling, Giving, Sequence, Uuids};
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::{
@@ -49,7 +51,7 @@ pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use leaph_sql::{Shape, Verb};
 pub use parsed::defining::{Defining, Definition, TableChange};
-pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
+pub use parsed::indexing::{IndexChange, Labeled, Otherwise, Wanted};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
 pub use plan::SystemQuery;

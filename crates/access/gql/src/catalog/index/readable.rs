@@ -2,6 +2,7 @@
 
 use oleaph_graph::GlobalVertexId;
 
+use super::by::By;
 use super::entry::{Numbered, Shelf};
 use super::{Index, IndexId, Sharing};
 use crate::catalog::mark::Mark;
@@ -26,6 +27,11 @@ impl Readable {
     /// any one, is marked `mark`.
     pub(crate) fn is_whole_by(&self, mark: Mark) -> bool {
         self.index.is_known_by(mark) && mark <= self.by
+    }
+
+    /// What it goes by.
+    pub(crate) const fn by(&self) -> &By {
+        self.index.by()
     }
 
     /// How many may have one value.
@@ -87,7 +93,7 @@ mod tests {
         let leaving = ready.advance(id, Phase::Leaving).unwrap();
         let (other, _) = ready.index(&name("j"), more, Sharing::Many).unwrap();
         let may_read = |by: &Catalog, at: &Catalog| {
-            let index = by.readable(of.0, of.1);
+            let index = by.readable(of.0).next();
             index.is_some_and(|index| index.is_whole_by(at.mark()))
         };
         assert!(may_read(&ready, &ready));
@@ -97,11 +103,13 @@ mod tests {
         assert!(!may_read(&ready, &leaving));
         assert!(!may_read(&leaving, &leaving));
         assert!(!may_read(&building, &building));
-        for (other_label, property) in [more, (NodeLabel::new(0x8009), of.1)] {
-            assert_eq!(ready.readable(other_label, property), None, "there is none");
-        }
+        let of_ready: Vec<_> = ready.readable(label).collect();
+        assert_eq!(of_ready.len(), 1);
+        assert_eq!(of_ready[0].by().alone(), Some(of.1));
+        let other_label = NodeLabel::new(0x8009);
+        assert_eq!(ready.readable(other_label).next(), None, "there is none");
         for not_read in [&building, &leaving] {
-            assert_eq!(not_read.readable(of.0, of.1), None);
+            assert_eq!(not_read.readable(of.0).next(), None);
         }
     }
 }

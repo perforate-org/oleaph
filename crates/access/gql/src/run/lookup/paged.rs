@@ -6,7 +6,7 @@
 //! query may have an answer with an index and none without.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::try_join;
 use leaph_gql::Value;
@@ -14,14 +14,13 @@ use oleaph_codec::{Order as Way, Reader};
 use oleaph_graph::GlobalVertexId;
 
 use super::near::{held, page};
-use super::{Entries, Where, compared};
-use crate::catalog::index::entry::{Stretch, as_told, is_cut, value_near};
-use crate::catalog::index::readable::Readable;
+use super::{Entries, compared, sought};
+use crate::catalog::index::entry::{Shelf, Stretch, as_told, is_cut};
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Hop, Lookup, Paging, Slot};
 use crate::row::Row;
 use crate::row::element::{Edge, Element};
-use crate::run::facts::{Edges, Facts};
+use crate::run::facts::Facts;
 use crate::run::graph::Graph;
 use crate::run::known::Known;
 use crate::run::lookup::walk::{self, by_edge};
@@ -37,7 +36,7 @@ struct Cursor {
     most: u32,
     /// The key of the last.
     key: Vec<u8>,
-    /// The value that it has.
+    /// The value that it has, with what comes after that.
     value: Vec<u8>,
 }
 
@@ -77,9 +76,13 @@ impl Cursor {
         let Some(last) = as_told(last) else {
             return true;
         };
-        let ordering = match way {
-            Way::Ascending => self.value.cmp(&last),
-            Way::Descending => last.cmp(&self.value),
+        let ordering = if self.value.starts_with(&last) {
+            Ordering::Equal
+        } else {
+            match way {
+                Way::Ascending => self.value.cmp(&last),
+                Way::Descending => last.cmp(&self.value),
+            }
         };
         match ordering {
             Ordering::Less => true,
@@ -95,6 +98,8 @@ struct Turn {
     /// The row, no more than itself.
     row: Row,
     vertex: GlobalVertexId,
+    /// Where all entries lie that are alike as is wanted.
+    shelf: Shelf,
     /// Where the entries with a value lie that are left.
     stretch: Stretch,
     /// How many of them are to be read.
@@ -136,21 +141,27 @@ fn turn(
     row: &Row,
     from: Slot,
     (lookup, paging): (&Lookup, &Paging),
-    values: Vec<Value>,
+    mut values: Vec<Value>,
 ) -> Option<Turn> {
     let vertex = Element::node(row.get(from))?;
-    let shelf = lookup.index.at(vertex);
+    if values.contains(&Value::Null) {
+        // Nothing compares with one.
+        return None;
+    }
+    let others = values.split_off(lookup.alike.len().min(values.len()));
+    // Nothing that has an entry is like what can have none.
+    let shelf = lookup.index.at(vertex).alike(&values)?;
     let (way, nulls) = direction(paging.order);
+    let whole = shelf.valued()?;
     let (mut stretch, mut nulls) = if lookup.by.is_empty() {
-        (shelf.valued()?, nulls)
+        (whole, nulls)
     } else {
-        // Nothing compares with a NULL.
-        match Where::of(&shelf, lookup, values) {
-            Where::Nowhere => return None,
-            Where::There(stretch) => (stretch, Nulls::Never),
-            Where::Everywhere => (shelf.valued()?, Nulls::Never),
-        }
+        let sought = shelf.both(&sought(lookup, others));
+        (sought.unwrap_or(whole), Nulls::Never)
     };
+    if stretch.is_empty() {
+        return None;
+    }
     let mut most = paging.first;
     if let Some(cursor) = Cursor::of(row.get(paging.rest)) {
         most = cursor.most;
@@ -165,6 +176,7 @@ fn turn(
     Some(Turn {
         row: row.with(paging.rest, Value::Null),
         vertex,
+        shelf,
         stretch,
         most: most.clamp(1, MOST),
         nulls,
@@ -180,7 +192,7 @@ impl Turn {
         Some(Cursor {
             most: self.most.saturating_mul(2).min(MOST),
             key: key.clone(),
-            value: value_near((key, kept)).to_vec(),
+            value: self.shelf.beyond((key, kept)).to_vec(),
         })
     }
 
@@ -228,8 +240,7 @@ pub(in crate::run) async fn paged<G: Graph>(
     };
     let read_of = |turn: &Turn| held.get(&turn.stretch, turn.most);
     let bare = turns.iter().filter(|turn| turn.has_nulls(read_of(turn)));
-    let bare = bare.map(|turn| turn.vertex).collect();
-    let nulls = nulls(known, hop, index, &bare).await?;
+    let nulls = nulls(known, hop, lookup, bare).await?;
     let mut found = Vec::new();
     for turn in &turns {
         let entries = read_of(turn);
@@ -243,7 +254,8 @@ pub(in crate::run) async fn paged<G: Graph>(
             last.put(paging.rest, rest.into_value());
         }
         if turn.has_nulls(entries) {
-            let others = nulls.get(&turn.vertex).into_iter().flatten();
+            let nulls = turn.shelf.nulls().and_then(|lie| nulls.get(&lie));
+            let others = nulls.into_iter().flatten();
             found.extend(others.flat_map(|edge| by_edge(hop, &turn.row, *edge)));
         }
         found = within_bounds(found)?;
@@ -251,31 +263,36 @@ pub(in crate::run) async fn paged<G: Graph>(
     Ok(found)
 }
 
-/// The edges that `hop` takes from each of `vertices` and that have no value
-/// in `index`: those that it says so of, and those without any property.
-async fn nulls<G: Graph>(
+/// The edges that `hop` takes for each of `turns` and that have no value where
+/// `lookup` has the others in order, by where the entries of those lie: those
+/// that the index says so of and, unless they are to be alike in anything, those
+/// without any property.
+async fn nulls<'t, G: Graph>(
     known: &Known<'_, G>,
     hop: &Hop,
-    index: &Readable,
-    vertices: &BTreeSet<GlobalVertexId>,
-) -> Result<Edges, Broken<G::Error>> {
-    if vertices.is_empty() {
-        return Ok(Edges::new());
+    lookup: &Lookup,
+    turns: impl Iterator<Item = &'t Turn>,
+) -> Result<BTreeMap<Stretch, Vec<Edge>>, Broken<G::Error>> {
+    let lie = turns.filter_map(|turn| Some((turn.shelf.nulls()?, turn.vertex)));
+    let lie: BTreeMap<_, _> = lie.collect();
+    if lie.is_empty() {
+        return Ok(BTreeMap::new());
     }
     let (graph, _) = known.parts();
-    let pages = vertices.iter().filter_map(|vertex| {
-        let stretch = index.at(*vertex).nulls()?;
-        Some(page(*vertex, stretch, Way::Ascending, u32::MAX))
-    });
+    let pages = lie.iter();
+    let pages = pages.map(|(at, vertex)| page(*vertex, at.clone(), Way::Ascending, u32::MAX));
     let pages: Vec<_> = pages.collect();
     let read = async { graph.paged(&pages).await.map_err(Broken::Unread) };
-    let (read, mut edges) = try_join(read, Facts::bare_edges(graph, vertices, hop)).await?;
-    for (vertex, page) in vertices.iter().zip(read) {
-        let told = index.edges(&page.entries);
+    let vertices = lie.values().copied();
+    let vertices: BTreeSet<_> = vertices.filter(|_| lookup.alike.is_empty()).collect();
+    let (read, bare) = try_join(read, Facts::bare_edges(graph, &vertices, hop)).await?;
+    let nulls = lie.into_iter().zip(read).map(|((lie, vertex), page)| {
+        let told = lookup.index.edges(&page.entries);
         let told = told.map(|edge| Edge::new(edge.ends, edge.number));
-        edges.entry(*vertex).or_default().extend(told);
-    }
-    Ok(edges)
+        let bare = bare.get(&vertex).into_iter().flatten().copied();
+        (lie, bare.chain(told).collect())
+    });
+    Ok(nulls.collect())
 }
 
 /// Rows of a [`Step::Page`](crate::plan::Step::Page) that others may come
