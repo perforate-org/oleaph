@@ -69,13 +69,12 @@ pub use partitions::draft::{Draft, Drafted, Touched};
 pub use partitions::gathered::Gathered;
 pub use partitions::memory::{PAGE, SharedMemory};
 pub use partitions::past::Past;
-pub use partitions::removal::MOST_EDGES;
 #[cfg(feature = "replica")]
 pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
 pub use read::{GraphRead, Neighbors, Roster};
 pub use refusal::{Failure, Refusal};
-pub use removal::Removal;
+pub use removal::{MOST_EDGES, Removal};
 #[cfg(feature = "replica")]
 pub use roots::{Paged, Roots, Unpaged};
 pub use value::{

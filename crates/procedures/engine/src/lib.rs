@@ -6,7 +6,7 @@
 //! compiles it once for all the apps that carry the same one, and runs it
 //! within the call that asks. `build.sh` builds it.
 
-use oleaph_gql::{Statement, frame};
+use oleaph_gql::{Cause, Statement, frame};
 use oleaph_procedure::gql;
 
 #[expect(
@@ -29,12 +29,31 @@ mod bindings {
 
 struct Engine;
 
-impl bindings::exports::oleaph::db::gql::Guest for Engine {
-    fn query(asked: Vec<u8>) -> Result<Vec<u8>, String> {
-        let asked = Statement::decode(&asked).map_err(|error| error.to_string())?;
-        let (text, parameters) = asked.query();
-        let answer = gql::read(text, parameters);
-        let answer = answer.map_err(|error| error.to_string())?;
-        frame::answer(&answer).map_err(|error| error.to_string())
+use bindings::exports::oleaph::db::gql::{Code, Failure, Guest};
+
+/// A failure of the kind `cause`, which `why` explains to a person.
+fn failure(cause: Cause, why: &impl ToString) -> Failure {
+    let code = match cause {
+        Cause::Unfit => Code::InvalidArgument,
+        Cause::Taken => Code::AlreadyExists,
+        Cause::Missing => Code::NodeNotFound,
+        Cause::Mistyped => Code::TypeMismatch,
+        Cause::Full => Code::LimitExceeded,
+        Cause::Failed => Code::QueryFailed,
+        Cause::Refused => Code::Rejected,
+        Cause::Damaged | _ => Code::Internal,
+    };
+    Failure {
+        code,
+        message: why.to_string(),
+    }
+}
+
+impl Guest for Engine {
+    fn query(asked: Vec<u8>) -> Result<Vec<u8>, Failure> {
+        let statement = Statement::decode(&asked);
+        let statement = statement.map_err(|error| failure(Cause::from(&error), &error))?;
+        let answer = gql::write(&statement).map_err(|error| failure(error.why(), &error))?;
+        frame::answer(&answer).map_err(|error| failure(Cause::Damaged, &error))
     }
 }

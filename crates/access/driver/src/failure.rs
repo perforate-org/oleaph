@@ -5,11 +5,8 @@ use std::io;
 
 use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
-use oleaph_graph::{Failure as Unapplied, Refusal};
 use oleaph_join::Error as JoinError;
-use oleaph_query::{
-    Broken, Error as CatalogError, Fault, Misread, Missing, Unanswered, Unindexed, Unnamed,
-};
+use oleaph_query::{Broken, Cause, Error as CatalogError, Misread, Missing, Unanswered, Unindexed};
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Failure as Held};
 
@@ -148,25 +145,18 @@ impl From<ClientError> for Failure {
     }
 }
 
-impl From<Refusal> for Failure {
-    fn from(refusal: Refusal) -> Self {
-        let code = match refusal {
-            Refusal::Unheld(_) | Refusal::Ghost(_) => Code::NodeNotFound,
-            Refusal::ReservedLabel | Refusal::ReservedProperty => Code::InvalidArgument,
-            Refusal::Failed { failure, .. } => match failure {
-                Unapplied::Missing => Code::NodeNotFound,
-                Unapplied::Mistyped => Code::TypeMismatch,
-                Unapplied::Full => Code::LimitExceeded,
-                Unapplied::Damaged => Code::Internal,
-                Unapplied::Declined | _ => Code::Rejected,
-            },
-            Refusal::Held(_)
-            | Refusal::Absent
-            | Refusal::Scattered(_)
-            | Refusal::Crowded(_)
-            | _ => Code::Rejected,
-        };
-        Self::new(code, &refusal)
+impl From<Cause> for Code {
+    fn from(cause: Cause) -> Self {
+        match cause {
+            Cause::Unfit => Self::InvalidArgument,
+            Cause::Taken => Self::AlreadyExists,
+            Cause::Missing => Self::NodeNotFound,
+            Cause::Mistyped => Self::TypeMismatch,
+            Cause::Full => Self::LimitExceeded,
+            Cause::Failed => Self::QueryFailed,
+            Cause::Refused => Self::Rejected,
+            Cause::Damaged | _ => Self::Internal,
+        }
     }
 }
 
@@ -175,12 +165,10 @@ impl From<Unanswered> for Failure {
         let code = match unanswered {
             Unanswered::Catalog(error) => return error.into(),
             Unanswered::Broken(Broken::Unread(error)) => return error.into(),
-            Unanswered::Broken(Broken::Graph(refusal)) => return refusal.into(),
-            Unanswered::Broken(Broken::Fault(Fault::Taken)) => Code::AlreadyExists,
-            Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => Code::QueryFailed,
-            Unanswered::Unfit(_) => Code::InvalidArgument,
+            Unanswered::Broken(ref broken) => broken.why(|_unread| Cause::Damaged).into(),
+            Unanswered::Unfit(ref unfit) => Cause::from(unfit).into(),
             Unanswered::Unheard => Code::ResultLost,
-            Unanswered::Broken(_) | _ => Code::Internal,
+            _ => Code::Internal,
         };
         Self::new(code, &unanswered)
     }
@@ -190,17 +178,13 @@ impl From<CatalogError> for Failure {
     fn from(error: CatalogError) -> Self {
         let code = match error {
             CatalogError::Client(error) => return error.into(),
-            CatalogError::Unnamed(Unnamed::Taken { .. })
-            | CatalogError::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_)) => {
+            CatalogError::Unnamed(ref unnamed) => Cause::from(unnamed).into(),
+            CatalogError::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_)) => {
                 Code::AlreadyExists
             }
-            CatalogError::Unnamed(Unnamed::Full) | CatalogError::Unindexed(Unindexed::Full) => {
-                Code::LimitExceeded
-            }
+            CatalogError::Unindexed(Unindexed::Full) => Code::LimitExceeded,
             CatalogError::Unindexed(Unindexed::Untimely(_)) => Code::Conflict,
-            CatalogError::Unnamed(Unnamed::Reserved(_)) | CatalogError::Unindexed(_) => {
-                Code::InvalidArgument
-            }
+            CatalogError::Unindexed(_) => Code::InvalidArgument,
             CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Internal,
         };
         Self::new(code, &error)
@@ -262,10 +246,11 @@ impl From<io::Error> for Failure {
 mod tests {
     use oleaph_client::Error as ClientError;
     use oleaph_codec::DecodeError;
-    use oleaph_graph::{Failure as Unapplied, GlobalVertexId, Refusal, Vgp};
+    use oleaph_graph::{Refusal, Vgp};
     use oleaph_join::Error as JoinError;
     use oleaph_query::{
-        Broken, Error as CatalogError, Fault, Name, Refused, Unanswered, Unfit, Unindexed, Unnamed,
+        Broken, Cause, Error as CatalogError, Fault, Name, Refused, Unanswered, Unfit, Unindexed,
+        Unnamed,
     };
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Failure as Held, Unsettled};
@@ -289,23 +274,18 @@ mod tests {
     }
 
     #[test]
-    fn what_the_graph_refuses_names_its_kind() {
-        let vgp = Vgp::new(1);
-        let vertex = GlobalVertexId::from_bits(1).unwrap();
-        let failed = |failure| Refusal::Failed { vgp, failure };
-        for (refusal, code) in [
-            (Refusal::Unheld(vgp), Code::NodeNotFound),
-            (Refusal::Ghost(vertex), Code::NodeNotFound),
-            (failed(Unapplied::Missing), Code::NodeNotFound),
-            (failed(Unapplied::Mistyped), Code::TypeMismatch),
-            (failed(Unapplied::Full), Code::LimitExceeded),
-            (failed(Unapplied::Damaged), Code::Internal),
-            (failed(Unapplied::Declined), Code::Rejected),
-            (Refusal::ReservedLabel, Code::InvalidArgument),
-            (Refusal::ReservedProperty, Code::InvalidArgument),
-            (Refusal::Crowded(vertex), Code::Rejected),
+    fn a_cause_names_its_kind() {
+        for (cause, code) in [
+            (Cause::Unfit, Code::InvalidArgument),
+            (Cause::Taken, Code::AlreadyExists),
+            (Cause::Missing, Code::NodeNotFound),
+            (Cause::Mistyped, Code::TypeMismatch),
+            (Cause::Full, Code::LimitExceeded),
+            (Cause::Failed, Code::QueryFailed),
+            (Cause::Refused, Code::Rejected),
+            (Cause::Damaged, Code::Internal),
         ] {
-            assert_eq!(Failure::from(refusal), Failure::new(code, &refusal));
+            assert_eq!(Code::from(cause), code);
         }
     }
 

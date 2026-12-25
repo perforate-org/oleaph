@@ -54,6 +54,19 @@ declare module "oleaph:db/caller@0.1.0" {
 }
 
 declare module "oleaph:db/gql@0.1.0" {
+  export type Code =
+    | "invalid-argument"
+    | "already-exists"
+    | "node-not-found"
+    | "type-mismatch"
+    | "limit-exceeded"
+    | "query-failed"
+    | "rejected"
+    | "internal";
+  export interface Failure {
+    code: Code;
+    message: string;
+  }
   export function query(asked: Uint8Array): Uint8Array;
 }
 

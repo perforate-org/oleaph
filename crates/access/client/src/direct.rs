@@ -577,7 +577,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                         .iter()
                         .fold(limit, |room, (key, value)| room.after(key, value));
                     entries.extend(found);
-                    rest = Window::new(left, order, limit).beyond(&piece);
+                    rest = piece.beyond(&left, order);
                     continue;
                 }
                 Err(error) => misrouted(error)?,

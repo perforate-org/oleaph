@@ -44,6 +44,9 @@ pub enum Refusal {
     /// The node has more edges than one operation reads, or removes.
     #[error("the node has too many edges for one operation")]
     Crowded,
+    /// Another node or edge has a value that only one may have.
+    #[error("another has this value, and only one may")]
+    Taken,
     /// The graph refused for another reason.
     #[error("the graph refused")]
     Declined,
@@ -70,6 +73,7 @@ impl From<graph::Refusal> for Refusal {
             graph::Refusal::Unkept => Self::Unkept,
             graph::Refusal::Reserved => Self::Reserved,
             graph::Refusal::Crowded => Self::Crowded,
+            graph::Refusal::Taken => Self::Taken,
             graph::Refusal::Declined => Self::Declined,
         }
     }

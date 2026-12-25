@@ -53,7 +53,7 @@ impl Kind {
 }
 
 /// Whether a catalog gave `number`, and no program chose it.
-pub(super) const fn is_given(number: u16) -> bool {
+pub(crate) const fn is_given(number: u16) -> bool {
     *GIVEN.start() <= number && number <= *GIVEN.end()
 }
 

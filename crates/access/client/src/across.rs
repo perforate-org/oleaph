@@ -34,7 +34,9 @@ pub(crate) mod ahead;
 pub(crate) mod collect;
 pub(crate) mod glance;
 mod handover;
+mod listing;
 mod passing;
+mod pieces;
 pub(crate) mod resolve;
 pub(crate) mod telling;
 
@@ -43,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures_util::future::{join, join_all, try_join_all};
+use oleaph_codec::Order;
 use oleaph_graph::{
     EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead, Refusal, Removal, Roster, Vgp,
 };
@@ -51,15 +54,17 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue,
-    KvOp, Leaving, Lifetime, Lock, Missing, Outcome, Outline, Part as Piece, PartDigest, Prepare,
-    Primary, Scout, Span, TxnId, Version, Whole, WriteBatch, run_apart,
+    KvOp, Leaving, Lifetime, Limit, Lock, Missing, Outcome, Outline, Part as Piece, PartDigest,
+    Prepare, Primary, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
 use self::glance::glance;
+use self::listing::listed_at;
+use self::pieces::{Entries, Valued, entries_at, value_at};
 use self::resolve::{clear, decide, decision, grounded, proving};
 use self::telling::{Telling, caught_up, caught_up_on};
-use crate::remote::{AsOf, Call, Look, Progress, Reply, Sight, bounds};
+use crate::remote::{Call, Progress, Reply, bounds};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
@@ -629,28 +634,68 @@ impl<S: Shards> Across<'_, S> {
         namespace: NamespaceId,
         span: &Span,
     ) -> Result<Vec<KeyValue>, Error> {
+        let pieces = self.scan_each(namespace, vec![span.clone().into()]).await?;
+        Ok(pieces
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect())
+    }
+
+    /// What each of `windows` of `namespace` finds, with what the transaction
+    /// wrote over it, by the pieces of them that lie on a shard each, all
+    /// asked for at once: of one with a limit only the piece that comes first
+    /// in its order, and of that no more than was read.
+    async fn scan_each(
+        &mut self,
+        namespace: NamespaceId,
+        windows: Vec<Window>,
+    ) -> Result<Vec<Entries>, Error> {
         let shards = self.coordinator.shards;
-        let mut entries = Vec::new();
-        let mut rest = Some(span.clone());
-        while let Some(left) = rest.take() {
-            let part = self.part(namespace, left.start()).await?;
-            let Some((piece, after)) = part.shard.keys().head(&left) else {
+        let mut asked = Vec::new();
+        for window in windows {
+            for (from, piece) in self.pieces(namespace, &window).await? {
+                let own = Window::new(piece, window.order(), window.limit());
+                asked.push(entries_at(shards, from, own));
+            }
+        }
+        let found = try_join_all(asked).await?;
+        let mut found: Vec<_> = found.into_iter().flatten().collect();
+        for (piece, entries) in &mut found {
+            let (from, to) = bounds(piece);
+            let part = self.part(namespace, piece.start()).await?;
+            *entries = part.draft.scan(from, to, std::mem::take(entries));
+        }
+        Ok(found)
+    }
+
+    /// The pieces of what `window` asks for that lie on a shard each, with
+    /// where to read each: of one with a limit, the first in its order.
+    async fn pieces(
+        &mut self,
+        namespace: NamespaceId,
+        window: &Window,
+    ) -> Result<Vec<((ShardId, Version), Span)>, Error> {
+        let (all, order) = (window.limit() == Limit::NONE, window.order());
+        let mut left = Some(window.span().clone());
+        if !all && order == Order::Descending {
+            // The last piece, as far as the client knows the shards.
+            let shards = self.coordinator.shards;
+            let known = shards.parts(namespace, window.span()).pop();
+            left = known.map(|(piece, _)| piece).or(left);
+        }
+        let mut pieces = Vec::new();
+        while let Some(span) = left {
+            let part = self.part(namespace, span.start()).await?;
+            let Some((piece, rest)) = part.shard.keys().head(&span) else {
                 return Err(Error::Misrouted(Box::new(part.shard.clone())));
             };
-            let call = Call::Scan {
-                at: part.draft.read_at(),
-                window: piece.clone().into(),
-            };
-            let found = match shards.call(part.shard.id(), call).await {
-                Some(Reply::Entries(found)) => found,
-                Some(other) => return Err(Error::of(other)),
-                None => return Err(Error::Unanswered),
-            };
-            let (from, to) = bounds(&piece);
-            entries.extend(part.draft.scan(from, to, found));
-            rest = after;
+            pieces.push(((part.shard.id(), part.draft.read_at()), piece));
+            left = rest.filter(|_| all || order == Order::Descending);
         }
-        Ok(entries)
+        if !all {
+            pieces = pieces.pop().into_iter().collect();
+        }
+        Ok(pieces)
     }
 
     /// Runs `call` of `namespace` ahead, on the keys the transaction reads,
@@ -725,9 +770,10 @@ impl<S: Shards> Across<'_, S> {
                     read.read(key, value);
                 }
             }
-            Missing::Span(span) => {
-                let entries = self.scan_in(namespace, &span).await?;
-                read.scanned(&span, entries);
+            Missing::Windows(windows) => {
+                for (piece, entries) in self.scan_each(namespace, windows).await? {
+                    read.scanned(&piece, entries);
+                }
             }
             Missing::Graph(reads) => {
                 for (asked, finding) in self.look_each(namespace, reads).await? {
@@ -761,19 +807,9 @@ impl<S: Shards> Across<'_, S> {
                 page,
             ));
         }
-        let asked = held.into_iter().map(|(shard, page)| async move {
-            let look = AsOf::new(shards.now(), vec![Look::Vertices(page)]);
-            let reply = shards.call(shard, Call::AsOf(look)).await;
-            let reply = reply.ok_or(Error::Unanswered)?;
-            let Reply::AsOf(mut sights) = reply else {
-                return Err(Error::of(reply));
-            };
-            if let Some(Sight::Vertices(listed)) = sights.pop() {
-                Ok((page, listed))
-            } else {
-                Err(Error::Failed("a page of vertices is not one".to_owned()))
-            }
-        });
+        let asked = held
+            .into_iter()
+            .map(|(shard, page)| listed_at(shards, shard, page));
         try_join_all(asked).await
     }
 
@@ -1103,26 +1139,6 @@ impl<S: Shards> Across<'_, S> {
             (mixes && !self.mixes.contains(&mix)).then_some(mix)
         });
         unmixed.map_or(Ok(()), |mix| Err(Error::Unmixed(mix)))
-    }
-}
-
-/// A key, and the value it holds.
-type Valued = (Vec<u8>, Option<Vec<u8>>);
-
-/// `key` and what `shard` holds under it as of `at`.
-async fn value_at(
-    shards: &impl Shards,
-    (shard, at): (ShardId, Version),
-    key: Vec<u8>,
-) -> Result<Valued, Error> {
-    let get = Call::Get {
-        at,
-        key: key.clone(),
-    };
-    match shards.call(shard, get).await {
-        Some(Reply::Value(value)) => Ok((key, value)),
-        Some(other) => Err(Error::of(other)),
-        None => Err(Error::Unanswered),
     }
 }
 

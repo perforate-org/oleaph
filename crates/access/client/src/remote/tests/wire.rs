@@ -201,9 +201,8 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
             let roster = oleaph_storage::group::roster(label.map(lara_graph::NodeLabel::new));
             Rehearsed::Lacks(oleaph_storage::Missing::Listed(roster))
         }),
-        Just(Rehearsed::Lacks(oleaph_storage::Missing::Span(
-            left().keys().iter().next().unwrap()
-        ))),
+        proptest::collection::vec(window(), 1..3)
+            .prop_map(|windows| Rehearsed::Lacks(oleaph_storage::Missing::Windows(windows))),
     ]
     .prop_map(|rehearsed| Reply::Rehearsed(Box::new(rehearsed)))
 }
