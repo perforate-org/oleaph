@@ -346,7 +346,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Judged(_)
         | Reply::Routed(_)
         | Reply::Procedures(_)
-        | Reply::Face(_)
+        | Reply::Face(..)
         | Reply::Readiness(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)

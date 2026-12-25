@@ -3,6 +3,7 @@
 use std::fmt;
 use std::io;
 use std::num::NonZeroU16;
+use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use md5::{Digest as _, Md5};
@@ -108,28 +109,6 @@ impl ETag {
         })
     }
 
-    /// The tag `text` writes, as [`fmt::Display`] writes it, with or
-    /// without its quotes.
-    pub(crate) fn read(text: &str) -> Option<Self> {
-        let text = text.trim();
-        let text = text
-            .strip_prefix('"')
-            .and_then(|text| text.strip_suffix('"'))
-            .unwrap_or(text);
-        let (digits, parts) = match text.split_once('-') {
-            Some((digits, parts)) => (digits, Some(parts.parse().ok()?)),
-            None => (text, None),
-        };
-        if digits.len() != 32 {
-            return None;
-        }
-        let mut md5 = [0; 16];
-        for (byte, pair) in md5.iter_mut().zip(digits.as_bytes().chunks_exact(2)) {
-            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-        }
-        Some(Self { md5, parts })
-    }
-
     /// Writes the tag: its MD5, and how many parts, or 0.
     pub(crate) fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.md5);
@@ -142,6 +121,38 @@ impl ETag {
             md5: reader.read()?,
             parts: NonZeroU16::new(reader.read()?),
         })
+    }
+}
+
+/// A text that is no [`ETag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not an entity tag")]
+#[non_exhaustive]
+pub struct NotATag;
+
+/// Read as [`fmt::Display`] writes it, with or without its quotes.
+impl FromStr for ETag {
+    type Err = NotATag;
+
+    fn from_str(text: &str) -> Result<Self, NotATag> {
+        let text = text.trim();
+        let text = text
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .unwrap_or(text);
+        let (digits, parts) = match text.split_once('-') {
+            Some((digits, parts)) => (digits, Some(parts.parse().map_err(|_| NotATag)?)),
+            None => (text, None),
+        };
+        if digits.len() != 32 {
+            return Err(NotATag);
+        }
+        let mut md5 = [0; 16];
+        for (byte, pair) in md5.iter_mut().zip(digits.as_bytes().chunks_exact(2)) {
+            let pair = std::str::from_utf8(pair).map_err(|_| NotATag)?;
+            *byte = u8::from_str_radix(pair, 16).map_err(|_| NotATag)?;
+        }
+        Ok(Self { md5, parts })
     }
 }
 

@@ -6,12 +6,13 @@ use std::fmt::Write as _;
 use hyper::header::{CONTENT_TYPE, HeaderMap, IF_NONE_MATCH, RANGE};
 use hyper::{Method, Uri};
 
-use crate::catalog::{Listing, Resume, When};
+use crate::catalog::{Listing, Resume};
 use crate::entry::Upload;
 use crate::name::{BucketName, ObjectKey};
 use crate::s3::fault::Fault;
 use crate::s3::text::{base64_decode, percent_decode, query_pairs, xml};
 use crate::s3::uploading::{Named, Uploading, named};
+use crate::store::When;
 
 /// The header that names the object a `PUT` copies.
 const COPY_SOURCE: &str = "x-amz-copy-source";

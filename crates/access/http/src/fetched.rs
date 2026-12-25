@@ -13,7 +13,7 @@ use oleaph_storage::Header;
 use oleaph_web::unescaped_text as text;
 
 use crate::Apps;
-use crate::answer::Answer;
+use crate::answer::{Answer, names};
 
 /// The path's part, after the namespace, under which a request fetches
 /// an object: no app is so named, as an app's name starts with a letter.
@@ -261,7 +261,7 @@ async fn read<S: Store>(
     let entry = vouched.get().await?;
     let tag = entry.etag().to_string();
     let mut headers = described(&tag, Some(entry.content_type()));
-    if unless.is_some_and(|unless| unless.split(',').any(|named| named.trim() == tag)) {
+    if unless.is_some_and(|unless| names(unless, &tag)) {
         return Ok(Answer::object(
             StatusCode::NOT_MODIFIED,
             headers,

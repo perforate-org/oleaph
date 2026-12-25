@@ -4,7 +4,7 @@ use oleaph_client::{Chunk, ChunkName, Direct, Error, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Abort, Failure, Op, Script, When as Writing};
 
-use crate::catalog::{Failed, Found, Put, Store, When};
+use crate::store::{Failed, Found, Put, Store, When};
 
 /// The keys of one namespace that a client reaches.
 #[derive(Debug)]

@@ -21,6 +21,7 @@ use oleaph_cow::Id;
 pub(crate) mod cause;
 pub(crate) mod connection;
 pub(crate) mod inbound;
+pub(crate) mod keeping;
 pub(crate) mod message;
 pub(crate) mod signed;
 

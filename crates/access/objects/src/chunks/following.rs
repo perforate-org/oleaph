@@ -13,7 +13,7 @@ use oleaph_storage::{End, Span};
 
 use super::marking::{Marking, Marks};
 use crate::catalog::{Catalog, Refused, past};
-use crate::keys::Keys;
+use crate::store::keys::Keys;
 
 /// Where every key of a catalog starts.
 const CATALOG: &[u8] = b"objects/";
@@ -152,5 +152,5 @@ impl<'a, S: Shards> Following<'a, S> {
 
 /// The failure that `error` of the client is.
 fn unreached(error: &Error) -> Refused {
-    Refused::Store(crate::catalog::Failed::new(error.to_string()))
+    Refused::Store(crate::store::Failed::new(error.to_string()))
 }
