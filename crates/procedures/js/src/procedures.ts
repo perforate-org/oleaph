@@ -7,7 +7,7 @@
  * ```
  */
 
-import { begin } from "./begin.ts";
+import { begin } from "./build.ts";
 import { Call, Failed } from "./call.ts";
 import type { Card, Said } from "./cards.ts";
 

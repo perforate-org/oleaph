@@ -57,7 +57,7 @@ fn landlord(dir: &Path, clients: &[String], agent: Option<&str>) -> (Console, [S
 }
 
 /// The same, where each namespace may use, and all of them past that, what
-/// `quota` says.
+/// `quota` says, with the lines after it: `OWN` is the node's caller.
 fn letting(
     dir: &Path,
     clients: &[String],
@@ -75,7 +75,7 @@ fn letting(
     let stewards = std::iter::once(own.as_str()).chain(agent);
     let stewards: Vec<_> = stewards.map(|who| format!("steward {who}")).collect();
     let directory = charter("directory", 90, &stewards.join("\n"));
-    let shared = format!("shared 90 {quota}");
+    let shared = format!("shared 90 {}", quota.replace("OWN", &own));
     let [east, west] =
         [("east", 91), ("west", 92)].map(|(name, shard)| charter(name, shard, &shared));
     let mut args = vec!["--id", "1", "--listen", &listen];
@@ -139,6 +139,55 @@ fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
     let (found, why) = ask(&ann, "shop", &both);
     assert!(!found, "gone: {why}");
     starts((&bob, "game", &both), "a = axe\nb = (none)\n");
+}
+
+#[test]
+fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    // Two credits a command, and none for what is held, which grows by the
+    // second: a write leaves what holding is to cost for 30 days.
+    let quota = "100 0\nprepaid OWN 2 1 30";
+    let (mut console, charters) = letting(node.path(), &[key_of(ann.path())], (None, quota));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |who: &Path, args: &[&str]| lodge(who, &charters, args);
+    assert!(lodge(ann.path(), &["open", "shop"]).0, "opened");
+    let ask = |ops: &[&str]| ask(ann.path(), &charters, ("shop", ops)).1;
+    let unpaid = "refused: too little is left of what was paid for the namespace";
+    let refused = ask(&["put", "a", "apple"]);
+    assert!(refused.starts_with(unpaid), "{refused}");
+    let broke = "0 credits left of 0 paid, 0 of them kept to hold its 0 bytes: \
+                 takes no writes until more is paid";
+    assert_eq!(
+        lodge(ann.path(), &["balance", "shop"]),
+        (true, broke.to_owned())
+    );
+
+    let hers = lodge(ann.path(), &["pay", "shop", "9"]);
+    assert_eq!(
+        hers,
+        (
+            false,
+            "oleaph: the shard's namespaces do not pay this client".to_owned()
+        )
+    );
+    let paid = lodge(node.path(), &["pay", "shop", "3"]);
+    assert_eq!(
+        paid,
+        (true, "ok: 3 credits were paid for shop in all".to_owned())
+    );
+    let written = ask(&["put", "a", "apple"]);
+    assert!(written.starts_with("committed at"), "{written}");
+    let again = ask(&["put", "a", "pear"]);
+    assert!(again.starts_with(unpaid), "{again}");
+    assert_eq!(ask(&["get", "a"]).lines().next(), Some("a = apple"));
+    // What another shard's charter says is not what this one costs.
+    let west = std::fs::read_to_string(&charters[2]).unwrap();
+    let free = west.lines().filter(|line| !line.starts_with("prepaid"));
+    let free: Vec<_> = free.collect();
+    std::fs::write(&charters[2], free.join("\n")).unwrap();
+    let (told, balance) = lodge(ann.path(), &["balance", "shop"]);
+    assert!(told && balance.contains("left of 3 paid"), "{balance}");
+    assert!(console.quit().is_empty(), "nothing more");
 }
 
 #[test]

@@ -49,7 +49,9 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Certified, Grounds, Listed, Onward, Succession, Vouched, dag::Weight};
+use oleaph_bft::{
+    Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Vouched, dag::Weight,
+};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
@@ -626,6 +628,30 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn rehouse(&self, name: &NamespaceName, to: ShardId) -> Result<(), Unopened> {
         Lodging::new(self).rehouse(name, to).await
+    }
+
+    /// Tells the shard of the namespace named `name`, whose namespaces pay
+    /// this client's signer, that `paid` was paid for it in all since it was
+    /// opened. Telling it the same again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    #[cfg(feature = "bft")]
+    pub async fn pay(&self, name: &NamespaceName, paid: Credits) -> Result<(), Unopened> {
+        Lodging::new(self).pay(name, paid).await
+    }
+
+    /// What the shard of the namespace named `name`, which others share,
+    /// keeps of it: what it used, what it holds and what was paid for it. And
+    /// which shard that is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    #[cfg(feature = "bft")]
+    pub async fn tenancy(&self, name: &NamespaceName) -> Result<(ShardId, Tenancy), Unopened> {
+        Lodging::new(self).tenancy(name).await
     }
 
     /// The client, routing the Byzantine fault tolerant namespace
