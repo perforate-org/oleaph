@@ -16,6 +16,7 @@ pub use self::imports::{
 };
 pub(crate) use self::ledger::Course;
 pub use self::ledger::{KeysIn, Ledger, Settled, Slack, Unwhole, reunite};
+pub(crate) use self::ledger::{Rehearsed, Rehearsing};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::{Carried, Unbrought};
