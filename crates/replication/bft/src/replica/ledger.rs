@@ -1364,6 +1364,7 @@ impl Ledger {
             }
         }
         let wanted = self.commands.wanted(ingress.into_command());
+        let wanted = wanted.apart(self.state.kv(), sender, grounds);
         // One that watches for a moment looks at each command.
         let watches = matches!(self.brink, Brink::Ahead(_));
         match wanted {

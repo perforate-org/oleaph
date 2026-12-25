@@ -12,51 +12,40 @@
 //!
 //! ```text
 //! fragment = asked place count u32 (u16(vgp) step row)*
-//! carried  = mark? count u32 (1 u32(times) | 2 u16(vgp) | 3 | 4) step row
+//! carried  = mark? count u32 ((1 u32(times) | 2 u16(vgp) | 3 | 4) step row)* details
 //! step     = u32
 //! mark?    = 0 | 1 u64
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::io;
 use std::iter::repeat_n;
 use std::num::NonZeroUsize;
 
+use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_graph::Vgp;
 
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark;
 use crate::parsed::Unfit;
-use crate::plan::Step;
+use crate::plan::returned::before;
+use crate::plan::{Slot, Step};
 use crate::row::{Row, put_count};
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
 use crate::run::wanted::Wanted;
 use crate::run::{Broken, Run, is_within_bounds};
+use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
+use crate::spread::details::Details;
 use crate::spread::list::Place;
 
 const DONE: u8 = 1;
 const WANTING: u8 = 2;
 const WHOLE: u8 = 3;
 const LEFT: u8 = 4;
-
-/// Why part of a graph has no answer.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Apart<E> {
-    /// What is read lies in a partition that is not here.
-    #[error("partition {} is not here", .0.get())]
-    Elsewhere(Vgp),
-    /// What is read lies in every partition.
-    #[error("no part of a graph lists all its vertices")]
-    Everywhere,
-    /// It could not be read.
-    #[error(transparent)]
-    Unread(#[from] E),
-}
 
 /// A row and the step it is to take next.
 #[derive(Debug, Clone, PartialEq)]
@@ -182,6 +171,9 @@ pub enum Stage {
     Paused,
 }
 
+/// Of how many rows that go on elsewhere it is told what they show.
+const FEW: usize = 256;
+
 /// Rows on their way through the steps of a plan, one after another.
 #[derive(Debug)]
 struct Way {
@@ -297,6 +289,37 @@ impl Way {
         }
     }
 
+    /// Leaves out those of the rows that wait for the others that `steps` have
+    /// no use for.
+    fn choose(&mut self, steps: &[Step]) {
+        if let Some(first) = self.done.first() {
+            let (step, wanted) = (first.step, first.wanted(steps));
+            let done = std::mem::take(&mut self.done).into_iter();
+            let kept = wanted.of(done.map(|placed| placed.row).collect());
+            let kept = kept.into_iter().map(|row| Placed::new(step, row));
+            self.done.extend(kept);
+        }
+    }
+
+    /// What the rows hold that may be in the places `after` all of `steps`:
+    /// first those that wait for the others, then a few of those that go on
+    /// elsewhere and may never come there.
+    fn returned(&self, steps: &[Step], after: &BTreeSet<Slot>) -> Vec<&Value> {
+        let mut places: BTreeMap<u32, BTreeSet<Slot>> = BTreeMap::new();
+        let mut of = |placed: &'_ Placed| {
+            let at = usize::try_from(placed.step).unwrap_or(usize::MAX);
+            let steps = steps.get(at..).unwrap_or_default();
+            let slots = places.entry(placed.step);
+            slots
+                .or_insert_with(|| before(steps, after.clone()))
+                .clone()
+        };
+        let going = self.came.iter().map(|(_, placed)| placed);
+        let rows = self.done.iter().chain(going.take(FEW));
+        rows.flat_map(|placed| of(placed).into_iter().map(|slot| placed.row.get(slot)))
+            .collect()
+    }
+
     /// Where the rows came to that `steps` have a use for.
     fn finish(self, steps: &[Step]) -> Carried {
         let first = self.done.first();
@@ -314,8 +337,8 @@ impl Way {
         let left = self.ahead.into_iter().rev().chain(alike);
         came.extend(left.map(|placed| (Standing::Left, placed)));
         Carried {
-            indexes: None,
             rows: came,
+            ..Carried::default()
         }
     }
 }
@@ -411,11 +434,16 @@ impl Fragment {
     /// [`Unfit`] when its query cannot be asked.
     pub fn begin(self) -> Result<Going, Unfit> {
         let first = self.partitions().next();
+        let mut plan = self.asked.lowered()?.plan;
+        let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
+        let returned = self.list.returned(&mut plan.steps, columns);
         let rows = self.rows.into_iter().map(|(_, placed)| placed).collect();
         Ok(Going {
             unmarked: first,
             indexes: None,
-            steps: self.list.of(self.asked.lowered()?.plan.steps),
+            steps: self.list.of(plan.steps),
+            returned,
+            details: None,
             way: Way::new(rows, Unmoved::Torn),
         })
     }
@@ -463,6 +491,10 @@ pub struct Going {
     /// What it says of the indexes.
     indexes: Option<mark::Mark>,
     steps: Vec<Step>,
+    /// The places after them whose elements may be in the answer.
+    returned: BTreeSet<Slot>,
+    /// What it shows of the graph, once they all came as far as they can.
+    details: Option<Details>,
     way: Way,
 }
 
@@ -488,7 +520,13 @@ impl Going {
         if let Some(partition) = self.unmarked.take() {
             self.indexes = marked(graph, partition).await?;
         }
-        self.way.go(graph, &self.steps, most).await
+        let stage = self.way.go(graph, &self.steps, most).await?;
+        if stage == Stage::Over {
+            self.way.choose(&self.steps);
+            let returned = self.way.returned(&self.steps, &self.returned);
+            self.details = Some(Details::of(graph, returned.into_iter()).await?);
+        }
+        Ok(stage)
     }
 
     /// Where the rows came to, those that may go on among them.
@@ -496,6 +534,7 @@ impl Going {
     pub fn finish(self) -> Carried {
         Carried {
             indexes: self.indexes,
+            details: self.details.unwrap_or_default(),
             ..self.way.finish(&self.steps)
         }
     }
@@ -529,6 +568,7 @@ impl FromIterator<Self> for Carried {
         for part in iter {
             all.indexes = all.indexes.max(part.indexes);
             all.rows.extend(part.rows);
+            all.details.extend(part.details);
         }
         all
     }
@@ -540,6 +580,8 @@ pub struct Carried {
     /// The newest mark that a part of the graph said it has.
     indexes: Option<mark::Mark>,
     rows: Vec<(Standing, Placed)>,
+    /// What the answer may show of the graph.
+    details: Details,
 }
 
 impl Carried {
@@ -556,6 +598,11 @@ impl Carried {
     /// The newest mark of the graph that they met.
     pub(crate) const fn indexes(&self) -> Option<mark::Mark> {
         self.indexes
+    }
+
+    /// What was told of the graph beside the rows.
+    pub(crate) fn take_details(&mut self) -> Details {
+        std::mem::take(&mut self.details)
     }
 
     /// The rows, and what each waits for.
@@ -598,6 +645,7 @@ impl Carried {
             }
             out.extend_from_slice(&placed);
         }
+        self.details.encode(&mut out)?;
         Ok(out)
     }
 
@@ -628,8 +676,13 @@ impl Carried {
             let placed = Placed::decode(&mut reader)?;
             rows.extend(repeat_n((standing, placed), times));
         }
+        let details = Details::decode(&mut reader)?;
         reader.finish()?;
-        Ok(Self { indexes, rows })
+        Ok(Self {
+            indexes,
+            rows,
+            details,
+        })
     }
 }
 
@@ -643,9 +696,10 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_graph::Vgp;
 
-    use super::{Carried, Placed, Standing, advance};
+    use super::{Carried, Placed, Standing, Unmoved, Way, advance};
     use crate::catalog::mark::Mark;
-    use crate::plan::Slot;
+    use crate::plan::expr::Expr;
+    use crate::plan::{Repeats, Slot, Step};
     use crate::row::Row;
     use crate::spread::Nowhere;
 
@@ -655,8 +709,8 @@ mod tests {
 
     fn carried(rows: Vec<(Standing, Placed)>) -> Carried {
         Carried {
-            indexes: None,
             rows,
+            ..Carried::default()
         }
     }
 
@@ -686,6 +740,17 @@ mod tests {
         let told = Carried::decode(&carried(mixed).encode().unwrap());
         let together = vec![done(2), done(2), wanting.clone(), done(1), wanting];
         assert_eq!(told, Ok(carried(together)));
+    }
+
+    #[test]
+    fn only_rows_that_are_of_use_stay() {
+        let columns = vec![(Slot::FIRST, Expr::Bound(Slot::FIRST))];
+        let steps = [Step::Project(columns, Repeats::Dropped)];
+        let row = |held| Placed::new(0, placed(held).row);
+        let mut way = Way::new(Vec::new(), Unmoved::Sent);
+        way.done = vec![row(1), row(1), row(2), row(1)];
+        way.choose(&steps);
+        assert_eq!(way.done, [row(1), row(2)]);
     }
 
     #[test]

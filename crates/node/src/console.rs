@@ -22,7 +22,7 @@
 //! durability <name> sync   have the namespace's replicas sync each write before they acknowledge it (the default)
 //! durability <name> interval <ms>
 //!                          have a cft namespace's replicas sync acknowledged writes at most <ms> after:
-//!                          a power loss of a quorum within it loses them
+//!                          a crash or a power loss of a quorum within it loses them
 //! durability <name> leader <ms>
 //!                          as interval, and the leader answers a write once its own log holds it
 //! durability <name> fast   as sync, and a write that only sets or removes keys, none for a while,

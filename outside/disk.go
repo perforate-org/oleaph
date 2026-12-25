@@ -1,0 +1,82 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+)
+
+// Medium is what a node keeps its files on.
+type Medium int
+
+const (
+	// Plain is a directory. The system keeps what a killed process wrote,
+	// synced or not, so a power loss cannot be told from a kill.
+	Plain Medium = iota
+	// Image is a file system of the node's own in a file, which can be
+	// taken back to what had reached it. It needs root.
+	Image
+)
+
+// Disk is the directory of one node.
+type Disk struct {
+	Dir    string
+	medium Medium
+	image  string
+}
+
+func run(name string, args ...string) error {
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s %v: %w: %s", name, args, err, out)
+	}
+	return nil
+}
+
+// NewDisk makes an empty disk at dir.
+func NewDisk(dir string, medium Medium) (*Disk, error) {
+	d := &Disk{Dir: dir, medium: medium, image: dir + ".img"}
+	if err := os.MkdirAll(dir, 0o755); err != nil || medium == Plain {
+		return d, err
+	}
+	if err := run("truncate", "-s", "4G", d.image); err != nil {
+		return nil, err
+	}
+	if err := run("mkfs.ext4", "-q", "-F", d.image); err != nil {
+		return nil, err
+	}
+	return d, d.mount()
+}
+
+// The file system writes back what nobody synced only every five minutes,
+// so that a power loss has something to lose.
+func (d *Disk) mount() error {
+	return run("mount", "-o", "loop,commit=300", d.image, d.Dir)
+}
+
+// LosePower puts the disk back to what the file system had handed to the
+// device. What a process wrote and did not sync is still in the system's
+// memory, not in the image, so a copy of the image is what a machine finds
+// when its power comes back.
+func (d *Disk) LosePower() error {
+	if d.medium == Plain {
+		return nil
+	}
+	found := d.image + ".found"
+	if err := run("cp", "--sparse=always", d.image, found); err != nil {
+		return err
+	}
+	if err := run("umount", d.Dir); err != nil {
+		return err
+	}
+	if err := os.Rename(found, d.image); err != nil {
+		return err
+	}
+	return d.mount()
+}
+
+// Close unmounts the disk.
+func (d *Disk) Close() {
+	if d.medium == Image {
+		_ = run("umount", d.Dir)
+	}
+}

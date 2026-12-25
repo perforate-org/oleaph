@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, join, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
@@ -191,15 +191,43 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parsed: &Parsed,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let (query, catalog) = self.query(namespace, parsed, parameters).await?;
+        let catalog = self.known.get(namespace);
+        let query = Query::new(parsed, &catalog, parameters)?;
+        if query.unknown().is_empty() {
+            return self.now(namespace, &query, &catalog).await;
+        }
+        // It may be the field of a record or a name that nothing has, and
+        // then the answer stands.
+        let (answer, newer) = join(
+            self.now(namespace, &query, &catalog),
+            self.catalog(namespace),
+        )
+        .await;
+        let newer = newer?;
+        let again = Query::new(parsed, &newer, parameters)?;
+        if again.unknown() == query.unknown() {
+            answer
+        } else {
+            self.now(namespace, &again, &newer).await
+        }
+    }
+
+    /// The answer of `namespace`, as it is now, to `query`, by the names in
+    /// `catalog` or a newer one.
+    async fn now(
+        &self,
+        namespace: NamespaceId,
+        query: &Query,
+        catalog: &Catalog,
+    ) -> Result<Answer, Unanswered> {
         let now = || (namespace, Moment::now(self.shards, namespace));
         for _ in 1..TRIES {
-            match self.run(now(), &query, &catalog).await {
+            match self.run(now(), query, catalog).await {
                 Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))) => {}
                 answered => return answered,
             }
         }
-        self.run(now(), &query, &catalog).await
+        self.run(now(), query, catalog).await
     }
 
     /// `parsed` by the names of `namespace`, and the names.

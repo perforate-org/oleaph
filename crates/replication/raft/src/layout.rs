@@ -210,15 +210,16 @@ impl Layout {
     /// Moves the snapshot seeded for shard `id` into its home, as its own,
     /// durably, unless the home holds one already: whether it did.
     pub(crate) fn plant_snapshot(&self, id: ShardId) -> Result<Planted> {
-        let home = self.home(id).snapshot();
+        let home = self.home(id);
         // Opening it makes the home's snapshot directory, durably.
-        let _snapshots = SnapshotDir::open(&home)?;
-        if home.join(FILE).is_file() {
+        let _snapshots = SnapshotDir::open(&home.snapshot())?;
+        if home.holds_snapshot() {
             return Ok(Planted::Held);
         }
         let seed = self.seed_dir(id);
-        disk::rename(&seed.join(FILE), &home.join(FILE))?;
-        sync_dir(&home)?;
+        let snapshot = home.snapshot();
+        disk::rename(&seed.join(FILE), &snapshot.join(FILE))?;
+        sync_dir(&snapshot)?;
         sync_dir(&seed)?;
         Ok(Planted::Moved)
     }
@@ -263,6 +264,12 @@ impl Home {
     /// Where the replica's snapshot is.
     pub(crate) fn snapshot(&self) -> PathBuf {
         self.dir.join(SNAPSHOT)
+    }
+
+    /// Whether a snapshot is stored there: a seed planted, or one of the
+    /// replica's own.
+    pub(crate) fn holds_snapshot(&self) -> bool {
+        self.snapshot().join(FILE).is_file()
     }
 
     /// Where the replica keeps its keys in pages, when it keeps them so:
