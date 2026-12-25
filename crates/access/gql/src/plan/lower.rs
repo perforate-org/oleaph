@@ -20,7 +20,7 @@ use leaph_gql_planner::plan::{
 };
 
 use self::expr::Terms;
-pub(crate) use self::expr::{alone, preset};
+pub(crate) use self::expr::preset;
 use self::names::Scope;
 use crate::catalog::name::Name;
 use crate::catalog::{Catalog, Named};

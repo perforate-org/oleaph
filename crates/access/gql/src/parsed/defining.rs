@@ -137,12 +137,7 @@ impl Definition {
                 let table = name(add.table())?;
                 let column = column(add.column(), catalog)?;
                 // The rows that there are would each get their own.
-                let is_timeless = |preset: &Preset| match preset {
-                    Preset::Source(preset) => {
-                        lower::preset(preset, catalog, &BTreeMap::new()).is_ok()
-                    }
-                    Preset::Number { .. } => true,
-                };
+                let is_timeless = |preset| lower::preset(preset, catalog, &BTreeMap::new()).is_ok();
                 if !column.preset().is_none_or(is_timeless) {
                     return Err(refused("a new column whose default is the time"));
                 }
@@ -283,7 +278,7 @@ fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, R
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
     let preset = Source::new(value).ok_or_else(|| refused("a default of this form"))?;
     let some_time = BTreeMap::from([(NOW.to_owned(), Value::ZonedDateTime(0, 0, 0))]);
-    let made = constant(&lower::alone(value, catalog, &some_time)?);
+    let made = constant(&lower::preset(value, catalog, &some_time)?);
     let made = made.map_err(|fault| refuse(&fault))?;
     let kept = leaph_gql_eval::store::store(made, kind);
     kept.map(|_| Preset::Source(preset))

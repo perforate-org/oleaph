@@ -10,7 +10,7 @@ use oleaph_graph::{Ends, GlobalVertexId};
 use super::kept;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
-use crate::catalog::table::preset::{Preset, Sequence};
+use crate::catalog::table::preset::Sequence;
 use crate::catalog::table::{Rows, Table};
 use crate::plan::lower;
 use crate::plan::{Along, Taken};
@@ -185,7 +185,7 @@ fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
     let table = catalog.table(rows);
     let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
     for column in table.into_iter().flat_map(Table::columns) {
-        let Some(Preset::Source(preset)) = column.preset() else {
+        let Some(preset) = column.preset() else {
             continue;
         };
         // It could be computed as it was declared, unless it says what time

@@ -8,6 +8,7 @@ use leaph_gql::Value;
 use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
+use super::preset::Giving;
 use super::{Column, Need, Openness, Rows, Stage, Table, Tables};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
@@ -285,7 +286,10 @@ fn declared(tables: &Tables, seen: Seen<'_>) -> BTreeSet<PropertyId> {
 /// A column of `table` that numbers its rows for good, where a row had
 /// another number `before` than it has `now`.
 fn renumbered(table: &Table, before: &Record, now: &Record) -> Option<PropertyId> {
-    let columns = table.columns.iter().filter(|column| column.is_fixed());
+    let columns = table
+        .columns
+        .iter()
+        .filter(|column| column.giving() == Giving::Refused);
     let mut fixed = columns.map(|column| column.property);
     fixed.find(|property| {
         let was = before.get(*property);

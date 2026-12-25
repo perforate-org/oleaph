@@ -17,8 +17,7 @@ use oleaph_data::PropertyId;
 use super::Refused;
 use super::names::Scope;
 use crate::catalog::name::Name;
-use crate::catalog::table::preset::{Giving, Preset, Sequence};
-use crate::catalog::table::source::Source;
+use crate::catalog::table::preset::{Giving, Sequence};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::Repeats;
@@ -159,14 +158,10 @@ impl<'q> Terms<'q> {
         let columns = table.into_iter().flat_map(Table::columns);
         let mut presets = Vec::new();
         for column in columns {
-            let filler = match (column.preset(), column.sequence(rows)) {
-                (Some(Preset::Number { giving, .. }), Some(sequence)) => {
-                    Filler::Number(sequence, *giving)
-                }
-                (Some(Preset::Source(source)), _) => {
-                    Filler::Value(preset(source, self.catalog, self.parameters)?)
-                }
-                (Some(Preset::Number { .. }) | None, _) => continue,
+            let filler = match (column.sequence(rows), column.preset()) {
+                (Some(sequence), _) => Filler::Number(sequence, column.giving()),
+                (None, Some(value)) => Filler::Value(preset(value, self.catalog, self.parameters)?),
+                (None, None) => continue,
             };
             presets.push((column.property(), filler));
         }
@@ -580,25 +575,15 @@ pub(super) enum Filler {
     Number(Sequence, Giving),
 }
 
-/// What `source`, the default of a column, is for any row, by the names in
+/// What `preset`, the default of a column, is for any row, by the names in
 /// `catalog`. It may ask what of `parameters` is not the query's.
 pub(crate) fn preset(
-    source: &Source<ast::Expr>,
-    catalog: &Catalog,
-    parameters: &BTreeMap<String, Value>,
-) -> Result<Expr, Refused> {
-    alone(source.says(), catalog, parameters)
-}
-
-/// What `expr`, which is of no row, is by the names in `catalog` and
-/// `parameters`.
-pub(crate) fn alone(
-    expr: &ast::Expr,
+    preset: &ast::Expr,
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Expr, Refused> {
     let mut terms = Terms::new(catalog, parameters);
-    terms.expr(expr, &mut Scope::default())
+    terms.expr(preset, &mut Scope::default())
 }
 
 /// Not `expr`.

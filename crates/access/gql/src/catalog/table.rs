@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
@@ -162,9 +162,14 @@ impl Column {
         self.sharing
     }
 
-    /// What a row has that says nothing of it.
-    pub(crate) const fn preset(&self) -> Option<&Preset> {
-        self.preset.as_ref()
+    /// What a row that says nothing of it computes for it, unless that is the
+    /// next of the [numbers](Self::sequence) of the table.
+    pub(crate) const fn preset(&self) -> Option<&Expr> {
+        if let Some(Preset::Source(preset)) = &self.preset {
+            Some(preset.says())
+        } else {
+            None
+        }
     }
 
     /// What numbers the rows of the table of `rows`, if this does.
@@ -191,15 +196,13 @@ impl Column {
         }
     }
 
-    /// Whether a row keeps what it has in it for good.
-    const fn is_fixed(&self) -> bool {
-        matches!(
-            self.preset,
-            Some(Preset::Number {
-                giving: Giving::Refused,
-                ..
-            })
-        )
+    /// Whether a row may say what is to be in it.
+    pub(crate) const fn giving(&self) -> Giving {
+        if let Some(Preset::Number { giving, .. }) = self.preset {
+            giving
+        } else {
+            Giving::Free
+        }
     }
 
     /// It, as it comes with the catalog of `mark`.

@@ -27,12 +27,12 @@ pub(crate) enum Preset {
     },
 }
 
-/// Whether a row may say what is to be in a column that numbers rows.
+/// Whether a row may say what is to be in a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Giving {
-    /// It may, and has that number then.
+    /// It may, and has that then.
     Free,
-    /// It has the one that the column gives.
+    /// It has the number that the column gives, for good.
     Refused,
 }
 

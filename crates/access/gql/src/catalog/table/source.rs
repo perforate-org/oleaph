@@ -73,7 +73,7 @@ impl<T: Spoken> Source<T> {
     }
 
     /// What it says.
-    pub(crate) const fn says(&self) -> &T {
+    pub(super) const fn says(&self) -> &T {
         &self.says
     }
 
