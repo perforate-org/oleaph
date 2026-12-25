@@ -190,6 +190,25 @@ fn a_namespace_that_is_not_paid_for_is_read_and_not_written() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// A credit lasts a byte for a second, and nobody is given time to pay.
+#[test]
+fn a_node_erases_a_namespace_that_nobody_pays_for_by_itself() {
+    let node = tempfile::tempdir().unwrap();
+    let quota = "100 0\nprepaid OWN 1 1073741824 0 0";
+    let (mut console, charters) = letting(node.path(), &[], (None, quota));
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let lodge = |args: &[&str]| lodge(node.path(), &charters, args);
+    assert!(lodge(&["open", "shop"]).0, "opened");
+    assert!(lodge(&["pay", "shop", "100"]).0, "paid");
+    let put = ask(node.path(), &charters, ("shop", &["put", "a", "apple"])).1;
+    assert!(put.starts_with("committed at"), "{put}");
+    let left = awaited(&mut console, "errand", ("tenants 90", 1), |shown| {
+        shown == "no namespace"
+    });
+    assert_eq!(left, "no namespace", "erased");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn the_nodes_carry_what_opens_and_erases_a_namespace() {
     let dir = tempfile::tempdir().unwrap();
