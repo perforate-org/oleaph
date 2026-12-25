@@ -564,6 +564,30 @@ fn an_opened_state_goes_on_from_its_layers() {
     assert_kept(dir.path(), &shelf, &pair.memory);
 }
 
+/// A state opened as it was kept before leaves the files of what was kept
+/// since, until that counts no more.
+#[test]
+fn an_opened_state_keeps_the_files_of_another_while_that_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let shelving = pair.fielded.shelving().unwrap();
+    let before = pair.shelve(shelving);
+    pair.apply(2, put(100..103, 2));
+    let shelved = pair.fielded.shelving().unwrap().write().unwrap();
+    let since = shelved.shelf();
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let both = files();
+    let mut opened = Fielded::open(dir.path(), &before, &[since], Version::new(1)).unwrap();
+    assert_eq!(files(), both, "both are there");
+    opened.tidy(&[&before, since]).unwrap();
+    assert_eq!(files(), both, "both count");
+    opened.tidy(&[&before]).unwrap();
+    assert!(files() < both, "the later went");
+    let again = Fielded::open(dir.path(), &before, &[], Version::new(1));
+    assert_eq!(again.unwrap().count(), 100, "the earlier stayed");
+}
+
 /// The leaves of the keys of `state` from label `first` to `last`.
 fn leaves_of(state: &KvState, (first, last): (&[u8], &[u8])) -> StateLeaves {
     let all = state.all_versions().map(|record| {

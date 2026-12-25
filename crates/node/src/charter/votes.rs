@@ -13,7 +13,7 @@
 //! which signs which keys it votes with, and the caller's.
 
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::args::seating::Seating;
@@ -78,15 +78,11 @@ impl Votes {
     }
 
     /// The files that may hold a key drawn for a shard before it had an
-    /// id: the standby key's, and those beside each shard's.
+    /// id: the standby key's, and those beside each shard's. A ring was
+    /// opened before, which makes the directory.
     fn spares(&self) -> io::Result<Vec<PathBuf>> {
         let mut spares = vec![self.dir.join(Seating::STANDBY)];
-        let entries = match fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(spares),
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
+        for entry in fs::read_dir(&self.dir)? {
             let path = entry?.path();
             // A shard's own file has no extension.
             if path.extension().is_some() {

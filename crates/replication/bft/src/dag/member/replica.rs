@@ -830,10 +830,10 @@ impl<H: Host> Replica<H> {
         loop {
             // The wait begins before the look, so that it misses no move.
             let moved = self.moves();
-            let certified = self.certify(claim, weight).filter(&shows);
-            if certified.is_some() || moved.await.is_err() {
-                return certified;
+            if let Some(certified) = self.certify(claim, weight).filter(&shows) {
+                return Some(certified);
             }
+            moved.await.ok()?;
         }
     }
 

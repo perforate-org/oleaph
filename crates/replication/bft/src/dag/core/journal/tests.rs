@@ -322,6 +322,11 @@ fn a_member_starts_again_in_the_epoch_it_went_on_to() {
     let (_journal, again) = open(&dir);
     assert_eq!(again.handover(), Some(&handover));
     assert_eq!(again.base().map(Base::height), Some(top));
+    // Of where it would start and where its shard kept a state, the later.
+    let newer = again.base().unwrap().clone();
+    assert_eq!(kept.reaching(newer.clone()).base(), Some(&newer));
+    let again = again.reaching(opening);
+    assert_eq!(again.base(), Some(&newer));
     let back = again.recover(next(1));
     assert_eq!(back.round(), seated[0].round());
     let own = back
