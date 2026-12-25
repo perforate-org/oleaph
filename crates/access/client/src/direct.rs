@@ -1251,6 +1251,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             Ending::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
                 Ok(Err(Error::Refused(abort)))
             }
+            Ending::Refused(abort @ Abort::Unheard(_)) => Err(Error::Refused(abort)),
             Ending::Out(Transacted::Aborted | Transacted::Rejected) | Ending::Refused(_) => {
                 Ok(Err(Error::Contended))
             }
@@ -1788,7 +1789,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         loop {
             let mut txn = Coordinator::new(self.shards).begin(namespace);
             stage(&mut txn, namespace, batch).await?;
-            match txn.commit().await {
+            match txn.try_commit().await? {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::Unanswered),
                 Transacted::Barred(why) => return Err(Error::Refused(why.into())),

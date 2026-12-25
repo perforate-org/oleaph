@@ -82,7 +82,8 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 ### txn: 保証しないこと
 
-- **活性**: ロックがいつか解決されることは検査していない。
+- **活性**: ロックがいつか解決されることは検査していない。結末を示されうる部分だけをロックする
+  こと(`endable`)は検査する。
 - **実装の既定と混在**: 台帳が根拠を求めるのは、シャードの `Terms` が委員会の承認した
   修正(`Setting::Prove`)で証明を求めるようになってからだけで、それまでは CFT シャードと
   同じく調整役を信じる。また、プライマリが mix を許した名前空間(CFT シャード)にある
@@ -165,6 +166,7 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 | `byzantine::anotherOutlineTest` | B の部分を outline から外して A だけをコミットさせると、全体の outline で準備した B の部分はアボートする |
 | `byzantine::noCommitOnAnotherOutlineTest` | 別の outline で準備した部分は準備済みの根拠にならない |
 | `byzantine::notCommittedWithAnotherOutlineTest` | 別の outline でのコミットを根拠に、B をコミットさせられない |
+| `strangers::nothingStaysLockedTest` | 互いの証明を信じていない 2 つの BFT シャードは、相手が決めるトランザクションのために何もロックしない |
 | `mixed::onWordTest` | プライマリが CFT シャードにあるとき、mix を許した BFT シャードは調整役の言葉だけで(プライマリの決定前でも)コミットする |
 
 ### txn: 感度分析
@@ -180,6 +182,7 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 | a duplicate prepare is taken for a new one | すでにロックを持つシャードが、写しを新しい準備として扱う |
 | the primary commits on no grounds | プライマリが他の部分の準備の証明なしにコミットする |
 | another shard decides on no grounds | プライマリ以外がプライマリの決定の証明なしに決める |
+| prepares what it never hears the end of | 結末の証明を信じられないトランザクションの部分を準備する |
 | prepares a part its outline leaves out | outline に載っていない部分を準備する |
 | follows a commit of another outline | 別の outline でのプライマリのコミットに従ってコミットする |
 | counts a part prepared with another outline | 別の outline で準備した部分を準備済みに数える |

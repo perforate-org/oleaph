@@ -121,7 +121,7 @@ func (c *Cluster) foundByzantine() error {
 	if err := c.AwaitWrites(c.Doors, 60*time.Second); err != nil {
 		return err
 	}
-	return c.acquaint()
+	return errors.Join(c.estranged(), c.acquaint())
 }
 
 func (s Shape) newNode(id int) (*Node, error) {

@@ -140,6 +140,7 @@ impl Prefix {
             | Abort::Exhausted
             | Abort::Unrecalled
             | Abort::Delivered
+            | Abort::Unheard(_)
             | Abort::Skewed(_)
             | Abort::Crowded
             | Abort::Graph(_)

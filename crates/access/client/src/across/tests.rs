@@ -360,6 +360,23 @@ fn a_shard_whose_rules_bar_a_part_tells_why() {
 }
 
 #[test]
+fn a_transaction_a_shard_could_never_hear_the_end_of_is_not_to_run_again() {
+    let abort = Abort::Unheard(NamespaceId::DEFAULT);
+    let refusal = Reply::Applied(Outcome::Aborted(abort.clone()));
+    let shards = Two::new(Some((ShardId::new(2), refusal)));
+    let ended = async {
+        let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
+        txn.put(b"a", "1").await?;
+        txn.put(b"z", "2").await?;
+        txn.try_commit().await
+    }
+    .now_or_never()
+    .unwrap();
+    assert_eq!(ended, Err(Error::Refused(abort)), "why, and not to try");
+    assert_eq!(put_a_and_z(&shards), Transacted::Aborted, "or only that");
+}
+
+#[test]
 fn a_part_prepared_beside_a_refused_one_is_told_to_abort() {
     let refusal = Reply::Misrouted(held(ShardId::FIRST));
     let shards = Two::new(Some((ShardId::FIRST, refusal)));

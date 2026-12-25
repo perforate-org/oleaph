@@ -1028,7 +1028,11 @@ impl Replay {
         let first = self.first();
         let mut replica = self.replicas.remove(&s).unwrap_or_else(|| {
             let terms = Terms::first()
-                .with(Setting::Peer(ShardId::META, first.clone()))
+                .with(Setting::Peer(
+                    ShardId::META,
+                    NamespaceId::DEFAULT,
+                    first.clone(),
+                ))
                 .with(Setting::Follow(ShardId::META));
             Ledger::new(ShardState::new(
                 Shard::whole(namespace(LEDGER.0), ShardId::new(s)),

@@ -112,7 +112,7 @@ impl Party {
     fn new(meta: &Meta, shard: ShardId) -> Self {
         let terms = [
             Setting::Prove,
-            Setting::Peer(ShardId::META, super::meta()),
+            Setting::Peer(ShardId::META, NamespaceId::DEFAULT, super::meta()),
             Setting::Follow(ShardId::META),
         ];
         let terms = terms.into_iter().fold(Terms::first(), Terms::with);
