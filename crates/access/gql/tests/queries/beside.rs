@@ -216,6 +216,45 @@ fn a_few_edges_of_a_node_are_read_and_no_others() {
     }
 }
 
+/// Queries of [`star`] with one within or beside, and the numbers they find.
+const WITHIN: [(&str, &[i128]); 3] = [
+    (
+        "CALL (a) { MATCH (a)-[e:R]->(b) RETURN b.n AS n ORDER BY e.at LIMIT 2 } RETURN n",
+        &[1, 2],
+    ),
+    (
+        "CALL (a) { MATCH (a)-[e:R]->(b) RETURN b.n AS n, e.at AS at \
+         ORDER BY at DESC NULLS LAST LIMIT 2 } RETURN n, at",
+        &[40, 39],
+    ),
+    (
+        "MATCH (a)-[e:R]->(b) RETURN b.n AS n ORDER BY e.at LIMIT 1 \
+         UNION ALL MATCH (a)-[e:R]->(b) WHERE ELEMENT_ID(a) = $id \
+         RETURN b.n AS n ORDER BY e.at LIMIT 2",
+        &[1, 1, 2],
+    ),
+];
+
+#[test]
+fn a_query_within_reads_a_few_edges_of_a_node_and_no_others() {
+    for (text, wanted) in WITHIN {
+        let text = format!("MATCH (a) WHERE ELEMENT_ID(a) = $id {text}");
+        let held = star(40);
+        assert_eq!(numbers(&held, &text), wanted, "{text}");
+        for ask in ASKS {
+            // As many of a node that has more.
+            let looks = [40, 160].map(|many| {
+                let held = star(many);
+                let before = held.looks();
+                let _answer = ask(&held, &text, &node(&held, 0)).unwrap();
+                assert_eq!(held.sides(), 0, "{text}");
+                held.looks() - before
+            });
+            assert_eq!(looks[0], looks[1], "{text}");
+        }
+    }
+}
+
 #[test]
 fn the_first_few_of_a_node_take_a_trip_to_it_and_one_to_what_they_lead_to() {
     for (text, trips) in [
