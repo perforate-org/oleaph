@@ -15,10 +15,10 @@ use oleaph_crypto::Signature;
 use oleaph_shard::{Epoch as SpanEpoch, Shard};
 
 use crate::committee::{
-    Change, ChangeCertificate, Committee, Consented, Division, Domain, Endorsement, NextKey,
-    Reshaping, Tenure,
+    Change, ChangeCertificate, Committee, Consented, Division, Domain, Endorsement, Reshaping,
+    Tenure,
 };
-use crate::dag::{Config, Event, Given, Keyring};
+use crate::dag::{Config, Event, Given};
 use crate::order::Order;
 use crate::rejection::Rejection;
 use crate::replica::Annals;
@@ -89,55 +89,20 @@ impl Consents {
         Given::new(order).ok().map(Event::given)
     }
 
-    /// The member's key for each tenure that a height holds another
-    /// member's for and none its own, for it to give its consensus as a
-    /// client would, if it has not given it yet: for the epoch after, and
-    /// for the shard that a split of the span as it is in `span` makes.
-    ///
-    /// # Errors
-    ///
-    /// When `keyring` cannot draw or keep a key.
-    pub(super) fn renew(
-        &mut self,
-        config: &Config,
-        span: SpanEpoch,
-        keyring: &mut Keyring,
-    ) -> io::Result<Vec<Event>> {
-        let mut given = Vec::new();
+    /// Each tenure that a height holds another member's key for and none
+    /// of the member of `config`, for it to give its own to its consensus
+    /// as a client would, if it was not told to yet: for the epoch after,
+    /// and for the shard that a split of the span as it is in `span` makes.
+    pub(super) fn renew(&mut self, config: &Config, span: SpanEpoch) -> Vec<Tenure> {
+        let mut lacking = Vec::new();
         for tenure in [Tenure::Next, Tenure::Heir(span)] {
             let posted = self.annals.next(config.node(), tenure).is_some();
-            if posted || !self.annals.renews(tenure) || !self.offered.insert(tenure) {
-                continue;
+            if !posted && self.annals.renews(tenure) && self.offered.insert(tenure) {
+                lacking.push(tenure);
             }
-            let next = renewal(config, tenure, keyring)?;
-            let order = next.map(|next| Order::Next(next).encode());
-            given.extend(order.and_then(|order| Given::new(order).ok()));
         }
-        Ok(given.into_iter().map(Event::given).collect())
+        lacking
     }
-}
-
-/// The key the member of `config` votes with in `tenure`, from `keyring`,
-/// signed with the one it votes with now, if it votes.
-///
-/// # Errors
-///
-/// When `keyring` cannot draw or keep it.
-pub(super) fn renewal(
-    config: &Config,
-    tenure: Tenure,
-    keyring: &mut Keyring,
-) -> io::Result<Option<NextKey>> {
-    let Some(now) = config.key() else {
-        return Ok(None);
-    };
-    let domain = config.vouchers().domain();
-    let next = match tenure {
-        Tenure::Next => keyring.upcoming()?,
-        Tenure::Heir(span) => keyring.heir(span)?,
-    };
-    let next = NextKey::sign(now, domain, config.node(), (tenure, &next));
-    Ok(Some(next))
 }
 
 /// What a member consents to, and what the heights it applied in its

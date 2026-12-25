@@ -1,0 +1,259 @@
+//! What a member holds of its shard, for whoever reads it: the ledger as
+//! far as the member applied it.
+//!
+//! The consensus never waits for a reader, nor a reader for the consensus:
+//! a reader waits for the height being applied, if one is.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::sync::Arc;
+
+use oleaph_consensus::NodeId;
+use oleaph_shard::{Ceiling, Reading, Shard, Split};
+use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request};
+use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
+
+use super::Config;
+use super::archive::Offered;
+use super::consents::{Consent, Consents};
+use super::runner::{Due, Executed, Leap, Reached, Runner};
+use crate::checkpoint::Height;
+use crate::dag::Message;
+use crate::dag::sync::Taken;
+use crate::order::IngressId;
+use crate::rejection::Fault;
+use crate::replica::{
+    Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting, Terms,
+    Turn, Unbrought, Unlisted, moment,
+};
+use crate::view::Time;
+
+/// The ledger of a member as far as it applied it, shared with whoever
+/// reads it: a copy is of the same ledger.
+#[derive(Debug, Clone)]
+pub struct Holding {
+    runner: Arc<RwLock<Runner>>,
+}
+
+impl Holding {
+    /// What `runner` applied, and will.
+    pub(super) fn new(runner: Runner) -> Self {
+        Self {
+            runner: Arc::new(RwLock::new(runner)),
+        }
+    }
+
+    /// Applies `due`, the ledger's next height, and calls `part` with each
+    /// shard a split it records made, before anyone can read of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::run`].
+    pub(super) fn run(&self, due: Due, part: impl Fn(&Parted)) -> io::Result<Executed> {
+        let mut runner = self.runner.write();
+        let executed = runner.run(due)?;
+        let ran = executed.settling().ran().iter();
+        ran.flat_map(|each| each.settled().parted()).for_each(part);
+        drop(runner);
+        Ok(executed)
+    }
+
+    /// Moves on to `taken`, a state of the others', as [`Runner::leap`] does, and
+    /// tells where the ledger stands then.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::leap`].
+    pub(super) fn leap(&self, taken: &Taken) -> io::Result<(Leap, Reached)> {
+        let mut runner = self.runner.write();
+        let leap = runner.leap(taken)?;
+        let reached = Reached::by(runner.ledger());
+        drop(runner);
+        Ok((leap, reached))
+    }
+
+    /// Goes on in the epoch of `config`, as [`Runner::enter`] does.
+    pub(super) fn enter(&self, config: Config, consents: Consents) {
+        self.runner.write().enter(config, consents);
+    }
+
+    /// Settles on the newest state it has, as [`Runner::settle`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::settle`].
+    pub(super) fn settle(&self, shown: Message) -> io::Result<()> {
+        self.runner.write().settle(shown)
+    }
+
+    /// The state the member settled on.
+    pub(super) fn offered(&self) -> Option<Offered> {
+        self.runner.read().archive().offered().cloned()
+    }
+
+    /// What `look` makes of the ledger and the states kept of it: no height
+    /// applies meanwhile.
+    pub(super) fn look<T>(&self, look: impl FnOnce(&Runner) -> T) -> T {
+        look(&self.runner.read())
+    }
+
+    /// The ledger, once nothing applies to it any more: a copy, if someone
+    /// reads it still.
+    pub(super) fn into_ledger(self) -> Ledger {
+        match Arc::try_unwrap(self.runner) {
+            Ok(runner) => runner.into_inner().into_ledger(),
+            Err(shared) => shared.read().ledger().clone(),
+        }
+    }
+
+    /// What runs the heights.
+    #[cfg(test)]
+    pub(super) fn runner(&self) -> parking_lot::RwLockWriteGuard<'_, Runner> {
+        self.runner.write()
+    }
+
+    /// The ledger: no height applies while whoever asked holds it.
+    pub fn ledger(&self) -> MappedRwLockReadGuard<'_, Ledger> {
+        RwLockReadGuard::map(self.runner.read(), Runner::ledger)
+    }
+
+    /// The height the ledger is at.
+    #[must_use]
+    pub fn height(&self) -> Height {
+        self.ledger().height()
+    }
+
+    /// What `read` makes of the state the ledger holds, its keys and its
+    /// graph.
+    pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Fielded>) -> R) -> R {
+        read(self.ledger().reading())
+    }
+
+    /// A proof of `claim` against the attested root of the ledger at
+    /// `height`: the one it is at, or one of the last few it applied, for a
+    /// claim of keys alone.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn prove(&self, height: Height, claim: &Claim) -> Result<Option<Proof>, Fault> {
+        self.ledger().prove_back(height, claim)
+    }
+
+    /// What became of the ingress `id`, which expires at `expiry`, as of
+    /// the last height it applied.
+    #[must_use]
+    pub fn status(&self, id: IngressId, expiry: Time) -> Lookup {
+        self.ledger().status(id, expiry)
+    }
+
+    /// The terms the shard decides its parts of transactions across shards
+    /// on, as of the last height it applied.
+    #[must_use]
+    pub fn terms(&self) -> Terms {
+        self.ledger().terms().clone()
+    }
+
+    /// The registry's version the shard would take from `listed`, as of the
+    /// last height it applied: one later than its terms follow.
+    ///
+    /// # Errors
+    ///
+    /// Why the ledger would not take it now.
+    pub fn listing(&self, listed: &Listed) -> Result<u64, Unlisted> {
+        self.ledger().listing(listed)
+    }
+
+    /// The splits of the shard's span that `listed` proves its registry
+    /// records, earliest first.
+    ///
+    /// # Errors
+    ///
+    /// Why the proofs prove nothing of the registry.
+    pub fn splits(&self, listed: &Listed) -> Result<Vec<Split>, Unlisted> {
+        self.ledger().splits(listed)
+    }
+
+    /// The key to split the shard at, and the shard, as its ledger has it,
+    /// if an import's sender asked for a split or the state is above
+    /// `ceiling`: the key the sender asked, or else the key that halves the
+    /// state.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn split_point(&self, ceiling: Ceiling) -> Result<Option<(Vec<u8>, Shard)>, Fault> {
+        let ledger = self.ledger();
+        let at = match ledger.asked() {
+            Some(asked) => Some(asked.to_vec()),
+            None => ceiling.split_point(ledger.reading())?,
+        };
+        let split = at.map(|at| (at, ledger.shard().clone()));
+        drop(ledger);
+        Ok(split)
+    }
+
+    /// What `consider` makes of what the member consents to, and what the
+    /// heights it applied in its epoch hold of the committee's consent.
+    pub fn consent<R>(&self, consider: impl FnOnce(Consent<'_>) -> R) -> R {
+        let runner = self.runner.read();
+        consider(runner.consents().of(runner.config()))
+    }
+
+    /// The first moment a height would do something the shard's apps asked
+    /// for at.
+    pub(super) fn errand(&self) -> Option<Deadline> {
+        let runner = self.runner.read();
+        let vouchers = runner.config().vouchers();
+        runner.ledger().errand(vouchers.committee())
+    }
+
+    /// What `does` makes of the ledger and the member's seat in the
+    /// committee, `silent` of which make no blocks.
+    fn at_seat<T>(
+        &self,
+        silent: &BTreeSet<NodeId>,
+        does: impl FnOnce(&Ledger, Sitting<'_>) -> T,
+    ) -> T {
+        let runner = self.runner.read();
+        let config = runner.config();
+        let committee = config.vouchers().committee();
+        let sitting = Sitting::new(config.node(), committee, silent);
+        does(runner.ledger(), sitting)
+    }
+
+    /// The messages of the shard's apps the member is to carry to other
+    /// shards.
+    pub(super) fn letters(&self, silent: &BTreeSet<NodeId>) -> Vec<Letter> {
+        self.at_seat(silent, Ledger::letters)
+    }
+
+    /// The handlers of the shard's apps the member is to run across shards.
+    pub(super) fn handlers(&self, silent: &BTreeSet<NodeId>) -> Vec<Handler> {
+        self.at_seat(silent, Ledger::handlers)
+    }
+
+    /// The requests to the web the member is to send for the shard's apps.
+    pub(super) fn requests(&self, silent: &BTreeSet<NodeId>) -> Vec<(OutcallId, Request, Turn)> {
+        self.at_seat(silent, Ledger::requests)
+    }
+
+    /// Which of the messages `ids`, sent to apps of the shard, came to
+    /// something here.
+    pub(super) fn took(&self, ids: &BTreeSet<MessageId>) -> BTreeSet<MessageId> {
+        let ledger = self.ledger();
+        ledger.came_to(ids).map(|(id, _)| id).collect()
+    }
+
+    /// Whether the shard would take `carried` now, a proof from another.
+    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
+        self.ledger().takes(carried)
+    }
+
+    /// Checks at `now` that whoever `call` names as its caller signed the
+    /// request it carries.
+    pub(super) fn vouches(&self, call: &Call, now: Time) -> Result<(), Disallowed> {
+        let ledger = self.ledger();
+        ledger.credence().vouches(ledger.kv(), call, moment(now))
+    }
+}

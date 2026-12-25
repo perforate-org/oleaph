@@ -2,16 +2,6 @@
 
 use super::*;
 
-/// A member of a committee all of whose members lead every round, that
-/// waits `brief` nanoseconds for the last leaders once one's block came
-/// and holds an empty block back as long, and rests `linger` after its
-/// last command.
-fn brisk(node: u64, brief: u64, linger: u64) -> Config {
-    let brief = Duration::from_nanos(brief);
-    let cadence = Cadence::new(brief, brief, Duration::from_nanos(linger));
-    config(node).led_by_all().paced(cadence)
-}
-
 /// The first blocks of `nodes`, each as a member of its own makes it.
 fn firsts(nodes: &[u64]) -> Vec<Block> {
     nodes

@@ -421,7 +421,7 @@ impl States {
     /// # Errors
     ///
     /// When it cannot be written, or the store lacks a chunk it kept.
-    pub(crate) fn keep(&self, snapshot: Snapshot) -> io::Result<Written> {
+    fn keep(&self, snapshot: Snapshot) -> io::Result<Written> {
         write(&self.dir, snapshot)
     }
 
@@ -431,7 +431,7 @@ impl States {
     /// # Errors
     ///
     /// When the thread cannot be started.
-    pub(crate) fn keep_behind(&self, snapshot: Snapshot) -> io::Result<Writing<Written>> {
+    fn keep_behind(&self, snapshot: Snapshot) -> io::Result<Writing<Written>> {
         let dir = self.dir.clone();
         let height = snapshot.milestone.height().get();
         let name = format!("oleaph-bft-state-{height}");
@@ -468,6 +468,7 @@ impl States {
         let stock = Stock::open(&self.keys(), &entry.shelf).map_err(io::Error::other)?;
         Ok(Whole {
             height,
+            states: self.clone(),
             larder: Larder::new(entry.twigs, stock),
             shelf: entry.shelf,
         })
@@ -724,36 +725,71 @@ impl Entry {
 
 /// A state written.
 #[derive(Debug)]
-pub(crate) struct Written {
+struct Written {
     height: Height,
     twigs: Vec<Twig>,
     shelved: Shelved,
 }
 
 impl Written {
-    /// Its keys, as they were kept.
-    pub(crate) const fn shelved(&self) -> &Shelved {
-        &self.shelved
-    }
-
-    /// The state.
-    fn whole(&self) -> Whole {
+    /// The state, which `states` keeps.
+    fn whole(&self, states: &States) -> Whole {
         Whole {
             height: self.height,
+            states: states.clone(),
             larder: Larder::new(self.twigs.clone(), Stock::of(&self.shelved)),
             shelf: self.shelved.shelf().clone(),
         }
     }
 }
 
-/// A state that is whole on disk.
-#[derive(Debug)]
-struct Whole {
+/// A state that is whole on disk, to show others while the member goes on:
+/// once the depot lets it go, what is asked of it is no longer there.
+#[derive(Debug, Clone)]
+pub(crate) struct Whole {
     height: Height,
+    states: States,
     /// Its keys, to hand over.
     larder: Larder,
     /// The files its keys are in.
     shelf: Shelf,
+}
+
+impl Whole {
+    /// The height it was kept at.
+    pub(crate) const fn height(&self) -> Height {
+        self.height
+    }
+
+    /// What the subtree `way` leads to is made of, in the tree over its
+    /// keys, if it is the state kept at `height`.
+    pub(crate) fn help(&self, height: Height, way: &Way) -> Option<Helping> {
+        let helping = (self.height == height).then(|| self.larder.help(way))?;
+        helping.ok().flatten()
+    }
+
+    /// Its manifest, if it is the state kept at `height`.
+    pub(crate) fn manifest(&self, height: Height) -> Option<Manifest> {
+        let own = self.height == height;
+        own.then(|| self.states.manifest(height).ok()).flatten()
+    }
+
+    /// Its chunk of `index`, if it is the state kept at `height`.
+    pub(crate) fn chunk(&self, height: Height, index: u32) -> Option<Vec<u8>> {
+        let manifest = self.manifest(height)?;
+        let hash = manifest.chunks().get(usize::try_from(index).ok()?)?;
+        self.held(hash)
+    }
+
+    /// The chunk of the name `hash`, if a state the depot keeps holds it.
+    pub(crate) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
+        self.states.held(hash).ok().flatten()
+    }
+
+    /// All of it: its manifest, where its chunks are, and its keys.
+    pub(crate) fn parts(self) -> Option<(Manifest, States, Larder)> {
+        Some((self.manifest(self.height)?, self.states, self.larder))
+    }
 }
 
 /// Writes `snapshot` durably into `dir`, its keys and the chunks the store
@@ -991,20 +1027,20 @@ impl Depot {
         }))
     }
 
-    /// Waits for the state being written, if one is, and returns it: the
-    /// ledger starts again there from now on.
+    /// Waits for the state being written, if one is, and returns its keys, as
+    /// they were kept: the ledger starts again there from now on.
     ///
     /// # Errors
     ///
     /// When it could not be written.
-    pub(crate) fn finish(&mut self) -> io::Result<Option<Written>> {
+    pub(crate) fn finish(&mut self) -> io::Result<Option<Shelved>> {
         let Some(writing) = self.writing.take() else {
             return Ok(None);
         };
         let written = writing.finish()?;
-        self.newest = Some(written.whole());
+        self.newest = Some(written.whole(&self.states));
         self.tidy()?;
-        Ok(Some(written))
+        Ok(Some(written.shelved))
     }
 
     /// The height of the newest state it knows written, unless it settled on
@@ -1096,67 +1132,32 @@ impl Depot {
         }
     }
 
-    /// The height of the state it settled on.
-    pub(crate) fn settled(&self) -> Option<Height> {
-        self.settled.as_ref().map(|settled| settled.height)
-    }
-
-    /// The state kept at `height`, if it settled on that.
-    fn at(&self, height: Height) -> Option<&Whole> {
-        self.settled
-            .as_ref()
-            .filter(|settled| settled.height == height)
-    }
-
-    /// What the subtree `way` leads to is made of, in the tree over the
-    /// keys of the state kept at `height`, if it settled on that.
-    pub(crate) fn help(&self, height: Height, way: &Way) -> Option<Helping> {
-        self.at(height)?.larder.help(way).ok().flatten()
-    }
-
-    /// The manifest of the state kept at `height`, if it settled on that.
-    pub(crate) fn manifest(&self, height: Height) -> Option<Manifest> {
-        let _settled = self.at(height)?;
-        self.states.manifest(height).ok()
-    }
-
-    /// The chunk of `index` of the state kept at `height`, if it settled on
-    /// that.
-    pub(crate) fn chunk(&self, height: Height, index: u32) -> Option<Vec<u8>> {
-        let manifest = self.manifest(height)?;
-        let hash = manifest.chunks().get(usize::try_from(index).ok()?)?;
-        self.held(hash)
-    }
-
     /// The chunk of the name `hash`, if a state it keeps holds it.
     pub(crate) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
         self.states.held(hash).ok().flatten()
     }
 
-    /// The state kept at `height`, if it settled on that, to
-    /// read while the member goes on: its manifest, where its chunks are,
-    /// and its keys.
-    pub(crate) fn whole(&self, height: Height) -> Option<(Manifest, States, Larder)> {
-        let larder = self.at(height)?.larder.clone();
-        Some((self.manifest(height)?, self.states.clone(), larder))
+    /// The state it settled on.
+    pub(crate) const fn settled(&self) -> Option<&Whole> {
+        self.settled.as_ref()
     }
 
-    /// Keeps `snapshot` as the newest state, and returns it once it is
-    /// written: the one before it is [written](Depot::finish). If `shown`
+    /// Keeps `snapshot` as the newest state, and returns its keys, as they
+    /// were kept, once it is written: the one before it is [written](Depot::finish). If `shown`
     /// shows it to others, that is there as soon as the state is: one that
     /// opens the depot next settled on it.
     ///
     /// # Errors
     ///
     /// When the state cannot be written.
-    pub(crate) fn take(&mut self, snapshot: Snapshot, shown: Option<&[u8]>) -> io::Result<Written> {
+    pub(crate) fn take(&mut self, snapshot: Snapshot, shown: Option<&[u8]>) -> io::Result<Shelved> {
         if let Some(shown) = shown {
             self.states.show(snapshot.milestone.height(), shown)?;
         }
         let written = self.states.keep(snapshot)?;
-        self.newest = Some(written.whole());
+        self.newest = Some(written.whole(&self.states));
         self.tidy()?;
-        Ok(written)
+        Ok(written.shelved)
     }
 
     /// Where the consensus starts again at the newest state kept, as
@@ -1184,8 +1185,8 @@ mod tests {
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
     use super::{
-        BTreeSet, Depot, Height, Keeps, Piece, SUFFIX, Snapshot, States, Writing, leading, leaves,
-        name, parse,
+        BTreeSet, Depot, Height, Keeps, Piece, SUFFIX, Snapshot, States, Whole, Writing, leading,
+        leaves, name, parse,
     };
     use crate::checkpoint::{ChunkHash, Milestone, cut};
     use crate::order::callers::Callers;
@@ -1277,82 +1278,93 @@ mod tests {
         assert!(depot.is_gathering(), "written or not");
     }
 
+    /// The height of the state `depot` settled on.
+    fn settled(depot: &Depot) -> Option<Height> {
+        depot.settled().map(Whole::height)
+    }
+
     #[test]
     fn a_depot_gives_the_parts_of_the_last_state_it_holds_whole() {
         let dir = tempfile::tempdir().unwrap();
         let mut depot = Depot::open(dir.path().join("states")).unwrap();
         assert!(depot.find(|_, _| true).unwrap().is_none());
-        assert_eq!(depot.settled(), None);
+        assert_eq!(settled(&depot), None);
         let [two, four, six] = [2, 4, 6].map(Height::new);
         let mut held = state(10, &depot.keys());
         assert!(depot.finish().unwrap().is_none(), "none on its way");
         depot.keep(snapshot(2, &mut held)).unwrap();
-        assert_eq!(depot.unsettled(), None, "it may not be whole yet");
+        assert_eq!(settled(&depot), None, "it may not be whole yet");
         let first = depot.finish().unwrap().unwrap();
-        assert_eq!((depot.unsettled(), depot.settled()), (Some(two), None));
-        assert_eq!(depot.manifest(two), None, "nothing shows it yet");
+        assert_eq!((depot.unsettled(), settled(&depot)), (Some(two), None));
         depot.settle(b"two").unwrap();
-        assert_eq!((depot.unsettled(), depot.settled()), (None, Some(two)));
-        held.shelved(first.shelved());
+        assert_eq!((depot.unsettled(), settled(&depot)), (None, Some(two)));
+        held.shelved(&first);
         held.tidy(&depot.shelves()).unwrap();
         let before = Helping::Leaves(leaves(&held));
         write(&mut held, 2, "new");
         depot.keep(snapshot(4, &mut held)).unwrap();
         // That at four may not be whole yet: it gives no part of it.
-        assert_eq!(depot.manifest(four), None);
-        assert_eq!(depot.chunk(four, 0), None);
-        assert_eq!(depot.help(four, &Way::TOP), None);
-        assert_eq!(depot.help(two, &Way::TOP), Some(before), "as it was");
-        let manifest = depot.manifest(two).unwrap();
+        let whole = depot.settled().unwrap();
+        assert_eq!(whole.manifest(four), None);
+        assert_eq!(whole.chunk(four, 0), None);
+        assert_eq!(whole.help(four, &Way::TOP), None);
+        assert_eq!(whole.help(two, &Way::TOP), Some(before), "as it was");
+        let manifest = whole.manifest(two).unwrap();
         for index in 0..u32::try_from(manifest.count()).unwrap() {
-            let chunk = depot.chunk(two, index).unwrap();
+            let chunk = whole.chunk(two, index).unwrap();
             assert!(manifest.holds(index, &chunk), "{index}");
-            assert_eq!(depot.held(&ChunkHash::of(&chunk)), Some(chunk));
+            assert_eq!(whole.held(&ChunkHash::of(&chunk)), Some(chunk));
         }
-        assert_eq!(depot.chunk(two, u32::MAX), None, "no such chunk");
-        assert_eq!(depot.held(&ChunkHash::of(b"none")), None);
+        assert_eq!(whole.chunk(two, u32::MAX), None, "no such chunk");
+        assert_eq!(whole.held(&ChunkHash::of(b"none")), None);
         let second = depot.finish().unwrap().unwrap();
-        held.shelved(second.shelved());
+        held.shelved(&second);
         held.tidy(&depot.shelves()).unwrap();
         // It hands out the one it settled on until it has something that
         // shows the next, also once it opens again.
         assert_eq!(
-            (depot.unsettled(), depot.settled()),
+            (depot.unsettled(), settled(&depot)),
             (Some(four), Some(two))
         );
-        assert_eq!(depot.manifest(four), None);
-        assert!(depot.manifest(two).is_some() && depot.help(two, &Way::TOP).is_some());
+        let offered = depot.settled().unwrap();
+        assert_eq!(offered.manifest(four), None);
+        assert!(offered.manifest(two).is_some() && offered.help(two, &Way::TOP).is_some());
         drop(depot);
         depot = Depot::open(dir.path().join("states")).unwrap();
         let found = depot.find(|_, _| true).unwrap().unwrap();
         assert_eq!(found.settled().unwrap().1, b"two");
         assert_eq!(found.newest().milestone().height(), four);
         assert_eq!(
-            (depot.unsettled(), depot.settled()),
+            (depot.unsettled(), settled(&depot)),
             (Some(four), Some(two))
         );
-        assert!(depot.help(two, &Way::TOP).is_some());
+        assert!(depot.settled().unwrap().help(two, &Way::TOP).is_some());
         // A state taken from the others is the last it holds whole.
         write(&mut held, 3, "newer");
         let taken = snapshot(6, &mut held);
         let root = taken.milestone().root();
         let _written = depot.take(taken, Some(b"six")).unwrap();
-        assert_eq!((depot.unsettled(), depot.settled()), (Some(six), Some(two)));
+        assert_eq!((depot.unsettled(), settled(&depot)), (Some(six), Some(two)));
         depot.settle(b"six").unwrap();
-        assert_eq!(depot.settled(), Some(six));
-        assert_eq!(depot.manifest(six).unwrap().root(), root);
-        assert_eq!(depot.manifest(two), None, "let go");
+        assert_eq!(settled(&depot), Some(six));
+        let later = depot.settled().unwrap();
+        assert_eq!(later.manifest(six).unwrap().root(), root);
+        assert_eq!(later.manifest(two), None, "let go");
         assert_eq!(depot.start().unwrap(), Some(Vec::new()));
         // One that opens again finds it.
         drop(depot);
         let mut again = Depot::open(dir.path().join("states")).unwrap();
         let newest = again.find(|_, _| true).unwrap().unwrap().newest();
         assert_eq!(newest.milestone(), Milestone::new(six, root));
-        assert_eq!(again.settled(), Some(six));
+        assert_eq!(settled(&again), Some(six));
         let ((loaded, ..), _, _) = newest.decode().unwrap();
         assert_eq!(leaves(&loaded), leaves(&held), "with its keys");
         let now = Helping::Leaves(leaves(&held));
-        assert_eq!(again.help(six, &Way::TOP), Some(now), "to hand over");
+        assert_eq!(
+            again.settled().unwrap().help(six, &Way::TOP),
+            Some(now),
+            "to hand over"
+        );
     }
 
     /// A member that stopped before it went on to a state it took starts
@@ -1365,14 +1377,14 @@ mod tests {
         let mut held = state(10, &depot.keys());
         let own = depot.take(snapshot(2, &mut held), Some(b"own")).unwrap();
         depot.settle(b"own").unwrap();
-        held.shelved(own.shelved());
+        held.shelved(&own);
         write(&mut held, 2, "new");
         let _next = depot.take(snapshot(4, &mut held), Some(b"next")).unwrap();
         drop(depot);
         let mut again = Depot::open(dir.path().join("states")).unwrap();
         let found = again.find(|_, shown| shown == Some(b"own")).unwrap();
         assert_eq!(found.unwrap().newest().milestone().height(), two);
-        assert_eq!((again.unsettled(), again.settled()), (None, Some(two)));
+        assert_eq!((again.unsettled(), settled(&again)), (None, Some(two)));
         assert!(again.states.manifest(four).is_err(), "gone");
         assert!(!again.states.shows(four).exists(), "and what shows it");
     }

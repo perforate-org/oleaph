@@ -16,7 +16,8 @@
 //! the state they left: its next block says so. A member that starts
 //! again commits what it kept once more, and applies the heights its
 //! ledger does not hold yet: of the last it holds, it tells the
-//! consensus again.
+//! consensus again. It may apply them while its consensus goes on
+//! ([`Applying`]).
 //!
 //! A member that applied the height that ends its epoch makes no block
 //! of that epoch after it. It signs that the epoch ended so, and goes
@@ -33,12 +34,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::iter;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::Trust;
 use oleaph_crypto::merkle::Twig;
-use oleaph_shard::{Ceiling, Reading, Shard, Split};
-use oleaph_storage::{Call, Deadline, Fielded, MessageId, OutcallId, Request};
+use oleaph_shard::Shard;
+use oleaph_storage::Deadline;
 use oleaph_wal::Options;
 
 use super::past::trail::Trail;
@@ -51,31 +54,39 @@ use super::{
     Words, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
-use crate::committee::{Change, ChangeCertificate, Domain, Tenure, Vouchers};
+use crate::committee::{Change, Domain, Tenure, Vouchers};
+use crate::order::Order;
 use crate::order::callers::Callers;
-use crate::order::{IngressId, Order};
-use crate::rejection::{Fault, Rejection};
+use crate::rejection::Rejection;
 use crate::replica::{
-    Claim as Shown, Depot, Disallowed, Handler, Helping, Ledger, Letter, Listed, Lookup, Posted,
-    Proof, Settled, Sitting, Terms, Turn, Unbrought, Unlisted, Written, moment, start,
+    Course as Checkpoints, Depot, Helping, Ledger, Posted, Settled, moment, start,
 };
 use crate::view::{Epoch, Time};
 
 use self::ahead::Ahead;
+pub use self::apart::Applying;
+use self::apart::{Applier, Audience, Nobody, Until};
+use self::archive::{Archive, Offered, Word};
 pub use self::attesting::Attesting;
 pub use self::consents::Consent;
 use self::consents::Consents;
 pub use self::eras::{Course, OWN_TURNS, Track};
 use self::eras::{Eras, Tracks};
+pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
-pub use self::replica::{Host, Replica, Txn};
+pub use self::replica::{Host, Parting, Replica, Txn};
+use self::runner::{Due, Leap, Naming, Reached, Runner, Went};
 
 mod ahead;
+mod apart;
+mod archive;
 mod attesting;
 mod consents;
 mod eras;
+mod holding;
 mod keyring;
 mod replica;
+mod runner;
 
 /// Where a member keeps the blocks it writes down, in its directory.
 const BLOCKS: &str = "blocks";
@@ -107,6 +118,9 @@ pub enum Told {
     Start,
     /// Another member sent it a message.
     Heard(NodeId, Message),
+    /// Some of the heights it applies apart from its consensus ran
+    /// ([`Applying`]).
+    Applied,
     /// It has waited for the leaders of a round as long as it was to.
     Expired(Round),
     /// Clients give it these commands, in this order.
@@ -148,7 +162,7 @@ pub struct Settling {
     height: Height,
     time: Time,
     epoch: Epoch,
-    ran: Vec<Ran>,
+    ran: Arc<[Ran]>,
     posted: Vec<Posted>,
     kept: Option<Milestone>,
 }
@@ -171,6 +185,11 @@ impl Settling {
     #[must_use]
     pub fn ran(&self) -> &[Ran] {
         &self.ran
+    }
+
+    /// The same as [`Settling::ran`], to keep.
+    fn all_ran(&self) -> Arc<[Ran]> {
+        Arc::clone(&self.ran)
     }
 
     /// What the shard's apps published there, for the node to hand to
@@ -259,11 +278,23 @@ pub struct Member {
     config: Config,
     core: Core,
     journal: Journal,
-    ledger: Ledger,
-    /// The states of the ledger it keeps at checkpoints.
-    depot: Depot,
-    /// What shows the one it settled on to whoever lags.
-    shown: Option<Message>,
+    /// Its ledger, with what goes along with it.
+    holding: Holding,
+    /// What applies the heights its consensus commits to that.
+    applier: Applier,
+    /// Where the ledger's state comes from, and when it is kept.
+    course: Checkpoints,
+    /// The last height it handed over to be applied, and its time.
+    handed: (Height, Time),
+    /// Where the ledger stood after the last height it learned the end of.
+    reached: Reached,
+    /// The last height it handed over whose state is kept, until it handed
+    /// over what shows that to others.
+    unshown: Option<Height>,
+    /// The state of the ledger it settled on.
+    offered: Option<Offered>,
+    /// What it checks its callers' chains of delegations with.
+    trust: Trust,
     vouchers: Vouchers,
     /// The other members, which its blocks go to.
     others: Vec<NodeId>,
@@ -305,9 +336,6 @@ pub struct Member {
     /// What it said last of the epoch it sits in, to whoever asked
     /// whether it does.
     said: Option<(Epoch, Presence)>,
-    /// What the heights of its epoch hold of the members' consent to a
-    /// change of the committee, and to a split of the shard.
-    consents: Consents,
     /// The keys it votes with, now and next.
     keyring: Keyring,
     /// How the epochs it sat in began.
@@ -385,14 +413,27 @@ impl Member {
         for (_, block) in last.filter(|(_, block)| others.contains(&block.header().author())) {
             reach.heard(&core, block.header().author(), block);
         }
+        let (course, reached) = (ledger.course(), Reached::by(&ledger));
+        let (trust, keeping) = (ledger.trusted().clone(), ledger.keeping());
+        let archive = Archive::new(depot, shown);
+        let offered = archive.offered().cloned();
+        let runner = Runner::new(ledger, archive, consents, config.clone());
+        let holding = Holding::new(runner);
+        let at_once = (Applying::AtOnce, config.node());
+        let applier = Applier::new(at_once, holding.clone(), Arc::new(Nobody));
         let mut member = Self {
             founded,
             others,
             core,
             journal,
-            ledger,
-            depot,
-            shown,
+            course,
+            handed: (reached.applied().height(), reached.time()),
+            reached,
+            unshown: None,
+            offered,
+            trust,
+            applier,
+            holding,
             vouchers,
             reach,
             waits: Waits::default(),
@@ -409,7 +450,6 @@ impl Member {
             ahead: Ahead::default(),
             closing,
             said: None,
-            consents,
             keyring,
             eras,
             tracks: Tracks::default(),
@@ -419,9 +459,9 @@ impl Member {
         // It may have stopped once it went on to the epoch, before it
         // settled on the state that starts from.
         let began = member.handover.as_ref().map(Handover::succession);
-        let began = began.filter(|began| member.ledger.keeping() == Some(began.state()));
+        let began = began.filter(|began| keeping == Some(began.state()));
         if let Some(began) = began {
-            member.settle(&Message::Succeeded(Box::new(began)))?;
+            member.settle(Message::Succeeded(Box::new(began)))?;
         }
         Ok(member)
     }
@@ -431,11 +471,19 @@ impl Member {
     /// ([`Replica::trailed`]).
     #[must_use]
     pub fn trailing(self, bytes: u64) -> Self {
-        let (height, time) = (self.ledger.height(), self.ledger.now());
+        let (height, time) = self.handed;
         Self {
             trail: Some(Trail::new(bytes, height, time)),
             ..self
         }
+    }
+
+    /// The same member, which applies the heights its consensus commits
+    /// when `applying` says, and tells `audience` of each as it ran.
+    fn applying(self, applying: Applying, audience: Arc<dyn Audience>) -> Self {
+        let when = (applying, self.config.node());
+        let applier = Applier::new(when, self.holding.clone(), audience);
+        Self { applier, ..self }
     }
 
     /// What its trail holds past `after` ([`Replica::trailed`]).
@@ -451,9 +499,9 @@ impl Member {
     /// The state the member settled on last: when the shard kept it, and what
     /// it is made of, if it holds a trail that goes on from there.
     pub(super) fn picture(&self) -> Option<Picture> {
-        let height = self.depot.settled()?;
-        let time = self.trail.as_ref()?.kept(height)?;
-        Some(Picture::new((height, time), self.depot.whole(height)?))
+        let whole = self.offered.as_ref()?.whole();
+        let time = self.trail.as_ref()?.kept(whole.height())?;
+        Some(Picture::new((whole.height(), time), whole.clone().parts()?))
     }
 
     /// The member.
@@ -468,87 +516,35 @@ impl Member {
         self.founded
     }
 
-    /// The ledger, as far as the member applied it.
+    /// The ledger as far as the member applied it, to read while the member
+    /// goes on.
     #[must_use]
-    pub const fn ledger(&self) -> &Ledger {
-        &self.ledger
+    pub const fn holding(&self) -> &Holding {
+        &self.holding
     }
 
-    /// The height its ledger is at.
+    /// The height its ledger was at, as it last learned.
     #[must_use]
     pub const fn height(&self) -> Height {
-        self.ledger.height()
+        self.applied().height()
     }
 
     /// The last moment that nothing its ledger is yet to run is of: every
     /// height is later than the one before, if by less than a moment.
     pub(super) const fn closed(&self) -> Deadline {
-        moment(self.ledger.now()).before()
+        moment(self.reached.time()).before()
     }
 
-    /// The ledger it is at, as its blocks say it: the height, and the
-    /// attested root of the state there.
+    /// The ledger it was at as it last learned, as its blocks say it: the
+    /// height, and the attested root of the state there.
     #[must_use]
-    pub fn applied(&self) -> Applied {
-        Applied::new(self.ledger.height(), self.ledger.attested())
+    pub const fn applied(&self) -> Applied {
+        self.reached.applied()
     }
 
-    /// A proof of `claim` against the attested root of the ledger at
-    /// `height`: [`Member::applied`], or one of the last few heights it
-    /// applied, for a claim of keys alone.
-    ///
-    /// # Errors
-    ///
-    /// When a key cannot be read.
-    pub fn prove(&self, height: Height, claim: &Shown) -> Result<Option<Proof>, Fault> {
-        self.ledger.prove_back(height, claim)
-    }
-
-    /// What `read` makes of the state its ledger holds, its keys and its graph.
-    pub fn read<R>(&self, read: impl FnOnce(Reading<'_, Fielded>) -> R) -> R {
-        read(self.ledger.reading())
-    }
-
-    /// The first moment a height would do something the shard's apps
-    /// asked for at.
-    pub(super) fn errand(&self) -> Option<Deadline> {
-        self.ledger.errand(self.vouchers.committee())
-    }
-
-    /// What `does` makes of its seat in the committee, as it hears the others.
-    fn at_seat<T>(&self, does: impl FnOnce(Sitting<'_>) -> T) -> T {
-        let silent = self.core.silent();
-        does(Sitting::new(
-            self.node(),
-            self.vouchers.committee(),
-            &silent,
-        ))
-    }
-
-    /// The messages of the shard's apps it is to carry to other shards.
-    pub(super) fn letters(&self) -> Vec<Letter> {
-        self.at_seat(|sitting| self.ledger.letters(sitting))
-    }
-
-    /// The handlers of the shard's apps it is to run across shards.
-    pub(super) fn handlers(&self) -> Vec<Handler> {
-        self.at_seat(|sitting| self.ledger.handlers(sitting))
-    }
-
-    /// Which of the messages `ids`, sent to apps of the shard, came to
-    /// something here.
-    pub(super) fn took(&self, ids: &BTreeSet<MessageId>) -> BTreeSet<MessageId> {
-        self.ledger.came_to(ids).map(|(id, _)| id).collect()
-    }
-
-    /// Whether the shard would take `carried` now, a proof from another.
-    pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
-        self.ledger.takes(carried)
-    }
-
-    /// The requests to the web it is to send for the shard's apps.
-    pub(super) fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
-        self.at_seat(|sitting| self.ledger.requests(sitting))
+    /// The members that seem to have stopped ([`Core::silent`]).
+    pub(super) fn silent(&self) -> BTreeSet<NodeId> {
+        self.core.silent()
     }
 
     /// Whether it checked the block `id` already ([`Core::knows`]).
@@ -621,61 +617,20 @@ impl Member {
         self.vouchers.committee().members()
     }
 
-    /// Checks at `now` that whoever `call` names as its caller signed the
-    /// request it carries.
-    pub(crate) fn vouches(&self, call: &Call, now: Time) -> Result<(), Disallowed> {
-        let kv = self.ledger.kv();
-        self.ledger.credence().vouches(kv, call, moment(now))
-    }
-
     /// What it checks its callers' chains of delegations with.
-    pub(crate) const fn trust(&self) -> &oleaph_crypto::Trust {
-        self.ledger.trusted()
+    pub(crate) const fn trust(&self) -> &Trust {
+        &self.trust
     }
 
     /// The chains of keys its ledger's writers sent lately.
     pub(crate) const fn callers(&self) -> &Callers {
-        self.ledger.callers()
+        self.reached.callers()
     }
 
     /// The shard its ledger is of.
     #[must_use]
     pub fn shard(&self) -> Shard {
-        self.ledger.shard().clone()
-    }
-
-    /// What became of the ingress `id`, which expires at `expiry`, as of
-    /// the last height it applied.
-    #[must_use]
-    pub fn status(&self, id: IngressId, expiry: Time) -> Lookup {
-        self.ledger.status(id, expiry)
-    }
-
-    /// The terms the shard decides its parts of transactions across
-    /// shards on, as of the last height it applied.
-    #[must_use]
-    pub fn terms(&self) -> Terms {
-        self.ledger.terms().clone()
-    }
-
-    /// The registry's version the shard would take from `listed`, as
-    /// of the last height it applied: one later than its terms follow.
-    ///
-    /// # Errors
-    ///
-    /// Why the ledger would not take it now.
-    pub fn listing(&self, listed: &Listed) -> Result<u64, Unlisted> {
-        self.ledger.listing(listed)
-    }
-
-    /// The splits of the shard's span that `listed` proves its
-    /// registry records, earliest first.
-    ///
-    /// # Errors
-    ///
-    /// Why the proofs prove nothing of the registry.
-    pub fn splits(&self, listed: &Listed) -> Result<Vec<Split>, Unlisted> {
-        self.ledger.splits(listed)
+        self.reached.shard().clone()
     }
 
     /// Where the members of the committee of its epoch are, as the
@@ -683,28 +638,6 @@ impl Member {
     /// member knew of.
     pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
         self.handover.iter().flat_map(Handover::peers)
-    }
-
-    /// The key to split the shard at, as its ledger has it, if an
-    /// import's sender asked for a split or the state is above
-    /// `ceiling`: the key the sender asked, or else the key that halves
-    /// the state.
-    ///
-    /// # Errors
-    ///
-    /// When a key cannot be read.
-    pub fn split_point(&self, ceiling: Ceiling) -> Result<Option<Vec<u8>>, Fault> {
-        match self.ledger.asked() {
-            Some(asked) => Ok(Some(asked.to_vec())),
-            None => Ok(ceiling.split_point(self.ledger.reading())?),
-        }
-    }
-
-    /// What it consents to, and what the heights it applied in its
-    /// epoch hold of the committee's consent.
-    #[must_use]
-    pub const fn consent(&self) -> Consent<'_> {
-        self.consents.of(&self.config)
     }
 
     /// The epoch it follows.
@@ -722,7 +655,7 @@ impl Member {
     /// When it cannot draw or keep the key. [`Rejection::Stranger`] when
     /// it does not vote in its epoch.
     pub fn renewal(&mut self, tenure: Tenure) -> io::Result<Result<Order, Rejection>> {
-        let next = consents::renewal(&self.config, tenure, &mut self.keyring)?;
+        let next = self.keyring.renewal(&self.config, tenure)?;
         Ok(next
             .map(Order::Next)
             .ok_or_else(|| Rejection::Stranger(self.config.node())))
@@ -749,7 +682,7 @@ impl Member {
     /// they hold whole, and takes in nothing else until it has one.
     #[must_use]
     pub const fn awaits(&self) -> bool {
-        self.ledger.awaits()
+        self.course.awaits()
     }
 
     /// Whether it keeps up with the rounds the others make: not while
@@ -772,11 +705,15 @@ impl Member {
         self.retired
     }
 
-    /// Stops the member, and returns its ledger: what its node starts
-    /// it with again.
+    /// Stops the member, and returns its ledger, with every height the
+    /// consensus committed applied: what its node starts it with again.
     #[must_use]
     pub fn stop(self) -> Ledger {
-        self.ledger
+        let Self {
+            holding, applier, ..
+        } = self;
+        drop(applier);
+        holding.into_ledger()
     }
 
     /// What the member does about `told`, at `now` by its node's clock.
@@ -788,20 +725,7 @@ impl Member {
     pub fn handle(&mut self, now: Time, told: Told) -> oleaph_wal::Result<Done> {
         let mut done = Done::default();
         if self.retired.is_some() {
-            // It does nothing more, but shows who decides now, and hands
-            // over the state it left them with: none of them may have it.
-            let shown = match told {
-                Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)?),
-                Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)?),
-                Told::Heard(from, Message::Awaits) => (from, self.shown.iter().cloned().collect()),
-                Told::Heard(from, Message::Part(height, part)) => {
-                    (from, self.part(height, part).into_iter().collect())
-                }
-                Told::Start | Told::Expired(_) | Told::Given(_) | Told::Heard(..) => {
-                    return Ok(done);
-                }
-            };
-            done.shows(shown);
+            self.outlives(told, &mut done)?;
             return Ok(done);
         }
         self.tick(now);
@@ -818,7 +742,7 @@ impl Member {
                     | Message::Succeeded(_)
             )
         );
-        if self.ledger.awaits() && !taking {
+        if self.awaits() && !taking {
             return Ok(done);
         }
         match told {
@@ -827,6 +751,11 @@ impl Member {
                 self.catch_up(None, &mut done)?;
             }
             Told::Start => self.tell(Event::Start, None, &mut done)?,
+            Told::Applied => {
+                let learned = self.gather(Until::Told, &mut done)?;
+                self.due.extend(learned);
+                self.catch_up(None, &mut done)?;
+            }
             Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
             Told::Given(commands) => self.tell(Event::Given(commands), None, &mut done)?,
             Told::Heard(from, Message::Blocks(blocks)) => {
@@ -863,20 +792,27 @@ impl Member {
                 | Message::Twigs(..)
                 | Message::Leaves(..)),
             ) => {
-                let (depot, ledger) = (&self.depot, &self.ledger);
-                let own = (
-                    |hash: &ChunkHash| depot.held(hash),
-                    |twig: &Twig| ledger.holds(twig),
-                );
-                // Once its epoch ended, the committee of the next names
-                // the state to take, and holds it.
-                let member = (self.ledger.height(), &*self.naming());
-                let asks = self.transfer.hear(heard, member, own);
+                // The state it takes goes on from the last height it
+                // committed.
+                let learned = self.gather(Until::All, &mut done)?;
+                self.due.extend(learned);
+                let naming = self.naming();
+                let transfer = &mut self.transfer;
+                let asks = self.holding.look(|runner| {
+                    let ledger = runner.ledger();
+                    let own = (
+                        |hash: &ChunkHash| runner.archive().held(hash),
+                        |twig: &Twig| ledger.holds(twig),
+                    );
+                    // Once its epoch ended, the committee of the next names
+                    // the state to take, and holds it.
+                    transfer.hear(heard, (ledger.height(), &*naming), own)
+                });
                 done.sends.extend(asks);
                 self.take(now, &mut done)?;
             }
             Told::Heard(from, Message::Awaits) => {
-                let state = self.shown.iter().cloned();
+                let state = self.shown();
                 done.sends.extend(state.map(|state| (from, state)));
             }
             Told::Heard(from, Message::Sits(epoch)) => {
@@ -889,25 +825,49 @@ impl Member {
         Ok(done)
     }
 
+    /// What a retired member does about `told`: it shows who decides now, and
+    /// hands over the state it left them with, for none of them may have it.
+    fn outlives(&self, told: Told, done: &mut Done) -> io::Result<()> {
+        let shown = match told {
+            Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)?),
+            Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)?),
+            Told::Heard(from, Message::Awaits) => (from, self.shown().into_iter().collect()),
+            Told::Heard(from, Message::Part(height, part)) => {
+                (from, self.part(height, part).into_iter().collect())
+            }
+            Told::Start | Told::Applied | Told::Expired(_) | Told::Given(_) | Told::Heard(..) => {
+                return Ok(());
+            }
+        };
+        done.shows(shown);
+        Ok(())
+    }
+
     /// `part` of the state kept at `height`, if it settled on that.
     fn part(&self, height: Height, part: Part) -> Option<Message> {
+        let whole = self.offered.as_ref()?.whole();
         match part {
             Part::Chunk(index) => {
-                let chunk = self.depot.chunk(height, index);
+                let chunk = whole.chunk(height, index);
                 chunk.map(|bytes| Message::Chunk(height, index, bytes))
             }
             Part::Manifest => {
-                let manifest = self.depot.manifest(height);
+                let manifest = whole.manifest(height);
                 manifest.map(|manifest| Message::Manifest(height, manifest))
             }
             Part::Keys(way) => {
-                let helping = self.depot.help(height, &way);
+                let helping = whole.help(height, &way);
                 helping.map(|helping| match helping {
                     Helping::Twigs(twigs) => Message::Twigs(height, way, twigs),
                     Helping::Leaves(leaves) => Message::Leaves(height, way, leaves),
                 })
             }
         }
+    }
+
+    /// What shows the state the member settled on, if it did.
+    fn shown(&self) -> Option<Message> {
+        self.offered.as_ref().map(|offered| offered.shown().clone())
     }
 
     /// Learns of `block`, which `from` sent.
@@ -952,7 +912,7 @@ impl Member {
         let Some(closing) = &mut self.closing else {
             if let Some(next) = self.ahead.learn(&self.config, succession) {
                 let next = Namer::after(succession, next, self.core.node());
-                let own = self.ledger.height();
+                let own = self.handed.0;
                 done.sends
                     .extend(self.transfer.follow(next, succession, own));
             }
@@ -986,11 +946,11 @@ impl Member {
     /// height its ledger reached: it writes down that it did, and shows
     /// the others.
     fn close(&mut self, change: Change, done: &mut Done) -> oleaph_wal::Result<()> {
-        let ended = self.core.base(self.ledger.height());
+        let ended = self.core.base(self.height());
         let ended =
             ended.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
-        let state = self.ledger.keeping();
-        let state = state.filter(|state| state.height() == self.ledger.height());
+        let state = self.holding.ledger().keeping();
+        let state = state.filter(|state| state.height() == self.height());
         let state =
             state.ok_or_else(|| io::Error::other("no state at the height that ended an epoch"))?;
         let mut closing = Closing::new(&self.config, change, state, &ended);
@@ -1027,7 +987,9 @@ impl Member {
         let opening = closing.opening().clone();
         let before = self.others.clone();
         let shown = succeeded(&handover);
-        self.enter(handover, (&opening, &shown), done)?;
+        // The epoch after one that ended starts with no consent.
+        let starts = (&opening, Consents::default(), &shown);
+        self.enter(handover, starts, done)?;
         let whom: BTreeSet<NodeId> = before.iter().chain(&self.others).copied().collect();
         done.sends
             .extend(whom.into_iter().map(|other| (other, shown.clone())));
@@ -1050,9 +1012,11 @@ impl Member {
         let since = self.eras.since(epoch, ERAS_AT_ONCE)?;
         let began = self.handover.as_ref().filter(|_| !since.is_empty());
         let began = began.map(|began| began.succession().state());
-        let settled = self.depot.settled();
-        let later = began.is_some_and(|began| Some(began.height()) < settled);
-        let state = self.shown.iter().filter(|_| later).cloned();
+        let later = |offered: &&Offered| {
+            began.is_some_and(|began| began.height() < offered.whole().height())
+        };
+        let state = self.offered.iter().filter(later);
+        let state = state.map(|offered| offered.shown().clone());
         let eras = since.into_iter();
         let eras = eras.map(|era| Message::Succeeded(Box::new(era)));
         Ok(eras.chain(state).collect())
@@ -1075,7 +1039,7 @@ impl Member {
         if !self.core.left(last) {
             return None;
         }
-        self.shown.clone()
+        self.shown()
     }
 
     /// Moves on to the state it takes from the others, once it has
@@ -1085,8 +1049,10 @@ impl Member {
     ///
     /// When the state or the journal cannot be written.
     fn take(&mut self, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
-        let ledger = &self.ledger;
-        let Some(taken) = self.transfer.taken(|twig| ledger.holds(twig)) else {
+        let ledger = self.holding.ledger();
+        let taken = self.transfer.taken(|twig| ledger.holds(twig));
+        drop(ledger);
+        let Some(taken) = taken else {
             return Ok(());
         };
         let (state, haul) = (taken.state(), taken.haul());
@@ -1101,85 +1067,49 @@ impl Member {
         if !self.leap(&taken)? {
             return Ok(());
         }
-        self.consents = Consents::kept(haul.framed());
+        let consents = Consents::kept(haul.framed());
+        self.holding.enter(self.config.clone(), consents);
         self.core.leap(base.clone());
         self.core.tick(now);
         self.journal.rebase(&self.core, &base)?;
-        self.settle(taken.shown())?;
+        self.settle(taken.shown().clone())?;
         self.pinned = Applied::NONE;
         self.waits = Waits::default();
-        let said = Applied::new(self.ledger.height(), self.ledger.attested());
         self.due.clear();
         self.due
-            .push_back(Event::Applied(Attested::new(said, Applied::NONE)));
+            .push_back(Event::Applied(Attested::new(self.applied(), Applied::NONE)));
         if let Some(trail) = &mut self.trail {
-            trail.leap(state.height(), self.ledger.now());
+            trail.leap(state.height(), self.reached.time());
         }
         done.leapt = Some(state.height());
         done.sends.extend(self.says());
         Ok(())
     }
 
-    /// Moves the ledger on to the state `taken`, and keeps it. Says whether
-    /// it did: it stays as it is when that is not the state named, or no
-    /// further than its own. It settles on the state once it wrote down
-    /// that it starts again there.
+    /// Moves the ledger on to the state `taken`, and keeps it: nothing it
+    /// handed over is yet to be applied. Says whether it did: it stays as it
+    /// is when that is not the state named, or no further than its own. It
+    /// settles on the state once it wrote down that it starts again there.
     fn leap(&mut self, taken: &Taken) -> io::Result<bool> {
-        let saved = self.saved()?;
-        self.due.extend(saved.map(Event::Saved));
-        let Ok(snapshot) = self.ledger.leap(taken.state(), taken.haul()) else {
+        let (leap, reached) = self.holding.leap(taken)?;
+        self.offered = self.holding.offered();
+        if let Leap::Stayed(saved) = leap {
+            self.due.extend(saved.map(Event::Saved));
             return Ok(false);
-        };
-        let shown = written(taken.shown())?;
-        let written = self.depot.take(snapshot, Some(&shown))?;
-        self.kept(&written)?;
+        }
+        self.course = self.holding.ledger().course();
+        self.handed = (reached.applied().height(), reached.time());
+        self.unshown = None;
+        self.reached = reached;
         Ok(true)
     }
 
-    /// Waits for the state that is being written, if one is, and settles on
-    /// the newest it has once a quorum's word shows that to others: whoever
-    /// lags takes the blocks after the one before until then. Returns the
-    /// height that state was kept at.
-    fn saved(&mut self) -> io::Result<Option<Height>> {
-        if let Some(written) = self.depot.finish()? {
-            self.kept(&written)?;
-        }
-        let Some(height) = self.depot.unsettled() else {
-            return Ok(None);
-        };
-        let Some(shown) = self.transfer.shows(height) else {
-            return Ok(None);
-        };
-        self.settle(&shown)?;
-        Ok(Some(height))
-    }
-
-    /// Settles on the newest state it has, which `shown` shows to others.
-    fn settle(&mut self, shown: &Message) -> io::Result<()> {
-        self.depot.settle(&written(shown)?)?;
-        self.shown = Some(shown.clone());
-        self.ledger.clear(&self.depot.shelves())
-    }
-
-    /// Has the ledger go by the files its keys were written into, once they
-    /// are, and more written if they are due.
-    fn gather(&mut self) -> io::Result<()> {
-        if let Some(gathered) = self.depot.gathered()? {
-            self.ledger.gathered(&gathered)?;
-        }
-        if !self.depot.is_gathering()
-            && let Some(gathering) = self.ledger.gathering()?
-        {
-            self.depot.gather(gathering)?;
-        }
+    /// Settles on the newest state it has, which `shown` shows to others:
+    /// nothing it handed over is yet to be applied.
+    fn settle(&mut self, shown: Message) -> io::Result<()> {
+        self.holding.settle(shown)?;
+        self.offered = self.holding.offered();
         Ok(())
-    }
-
-    /// Has the ledger keep later states by `written`, one of its own, and
-    /// lets go of the files that no state needs anymore.
-    fn kept(&mut self, written: &Written) -> io::Result<()> {
-        self.ledger.shelved(written.shelved());
-        self.ledger.clear(&self.depot.shelves())
     }
 
     /// Moves on to the state `taken`, which the committee of a later epoch
@@ -1208,11 +1138,11 @@ impl Member {
         for era in between {
             self.eras.entered(era)?;
         }
-        self.enter(handover, (&start, taken.shown()), done)?;
         // What the committee consented to up to the state.
-        self.consents = Consents::kept(taken.haul().framed());
+        let consents = Consents::kept(taken.haul().framed());
+        self.enter(handover, (&start, consents, taken.shown()), done)?;
         if let Some(trail) = &mut self.trail {
-            trail.leap(state.height(), self.ledger.now());
+            trail.leap(state.height(), self.reached.time());
         }
         done.leapt = Some(state.height());
         done.sends.extend(self.says());
@@ -1243,8 +1173,8 @@ impl Member {
             self.beaten = None;
             return Ok(done);
         }
-        if self.ledger.awaits() {
-            let parts = self.transfer.beat(self.ledger.height());
+        if self.awaits() {
+            let parts = self.transfer.beat(self.handed.0);
             done.sends.extend(parts);
             done.sends.extend(self.says());
             return Ok(done);
@@ -1267,7 +1197,7 @@ impl Member {
         done.sends.extend(late);
         // Its own blocks may have brought it as far as the state it
         // takes; else it asks again for the parts that did not come.
-        let parts = self.transfer.beat(self.ledger.height());
+        let parts = self.transfer.beat(self.handed.0);
         done.sends.extend(parts);
         let applied = self.absorb(&step, &mut done)?;
         self.due.extend(applied);
@@ -1285,9 +1215,9 @@ impl Member {
         let sits = Message::Sits(ahead.map_or_else(|| self.config.epoch(), |(epoch, _)| epoch));
         // One that closed its epoch lacks no block of it, and one that
         // awaits its state takes none.
-        let blocks = self.closing.is_none() && !self.ledger.awaits();
+        let blocks = self.closing.is_none() && !self.awaits();
         let holds = blocks.then(|| Message::holds(&self.core));
-        let awaits = self.ledger.awaits() || ahead.is_some();
+        let awaits = self.awaits() || ahead.is_some();
         let awaits = awaits.then_some(Message::Awaits);
         let said: Vec<Message> = holds.into_iter().chain(awaits).chain([sits]).collect();
         let to = |other: &NodeId| {
@@ -1369,8 +1299,11 @@ impl Member {
         }
         // Whoever reads the record may do so long after the epoch.
         if let Some((certificate, trail)) = settled.zip(self.trail.as_mut()) {
-            let version = self.ledger.kv().version();
-            trail.word(certificate, self.ledger.height(), version);
+            trail.word(
+                certificate,
+                self.reached.applied().height(),
+                self.reached.version(),
+            );
         }
         let named = self.named(step.committed());
         let mut applied = Vec::new();
@@ -1386,53 +1319,109 @@ impl Member {
             }
             // What it kept it commits again when it starts: the ledger
             // may hold those heights.
-            if height <= self.ledger.height() {
+            if height <= self.handed.0 {
                 continue;
             }
-            let (ran, ended) = self.run(subdag, time, &named)?;
-            let settling = Settling {
-                height,
-                time,
-                epoch: self.config.epoch(),
-                ran,
-                posted: self.ledger.take_posted(),
-                kept: self.ledger.keeping(),
-            };
-            if let Some(trail) = &mut self.trail {
-                trail.pass(settling.passed());
-                trail.reach(height, self.ledger.kv().version());
+            self.handed = (height, time);
+            let commands = self.core.commands(subdag).map(Cow::into_owned);
+            let due = Due::new(time, commands.collect(), named(height));
+            let changes = due.changes();
+            let based = changes || self.course.falls(height);
+            let base = based.then(|| self.core.base(height)).flatten();
+            let due = due.from(base).with(self.word());
+            if self.course.falls(height) {
+                self.unshown = Some(height);
             }
-            done.settled.push(settling);
-            // The heights the committee commits after the one that ends
-            // its epoch are no heights: the next committee goes on.
-            if let Some(change) = ended {
-                self.close(change, done)?;
+            self.applier.hand(due)?;
+            // A change of the committee may end the epoch: the consensus
+            // learns whether it does before it goes on.
+            let epoch = self.epoch();
+            if changes {
+                applied.extend(self.gather(Until::All, done)?);
+            }
+            // The heights the committee commits after the one that ends its
+            // epoch are no heights: the next committee goes on.
+            if self.closing.is_some() || self.epoch() != epoch {
                 return Ok(Vec::new());
             }
-            if !named.contains(&height) {
-                continue;
-            }
-            self.transfer.applied(height, self.ledger.outline());
-            let latest = Applied::new(height, self.ledger.attested());
-            applied.push(Event::Applied(Attested::new(latest, self.pinned)));
         }
-        // The journal holds the blocks, and their commands ran.
+        applied.extend(self.gather(Until::Committed, done)?);
+        // The journal holds the blocks, and whatever applies their commands
+        // has those.
         self.core.bare();
         Ok(applied)
     }
 
-    /// Which of the heights that `subdags`, committed together, are the
-    /// member names the state at: the last, and the last it pins. To
+    /// What shows the last state kept to others, once a quorum's word for
+    /// that came: it hands that over once.
+    fn word(&mut self) -> Option<Word> {
+        let height = self.unshown?;
+        let shown = self.transfer.shows(height)?;
+        self.unshown = None;
+        Some((height, shown))
+    }
+
+    /// Adds to `done` what became of the heights that were applied since it
+    /// last did, waiting for more as `until` says, and returns what the
+    /// consensus is to learn of those.
+    ///
+    /// # Errors
+    ///
+    /// When a height could not be applied, or its state not be kept.
+    fn gather(&mut self, until: Until, done: &mut Done) -> io::Result<Vec<Event>> {
+        let mut events = Vec::new();
+        while let Some(executed) = self.applier.next(until)? {
+            let (settling, reached, offered, went) = executed.parts();
+            let height = settling.height();
+            if let Some(trail) = &mut self.trail {
+                trail.pass(settling.passed());
+                trail.reach(height, reached.version());
+            }
+            done.settled.push(settling);
+            self.reached = reached;
+            self.offered = offered.or_else(|| self.offered.take());
+            let (named, told, renews) = match went {
+                Went::On {
+                    named,
+                    told,
+                    renews,
+                } => (named, told, renews),
+                Went::Ended(change) => {
+                    self.close(change, done).map_err(io::Error::other)?;
+                    return Ok(Vec::new());
+                }
+            };
+            if let Some((naming, outline)) = named {
+                self.transfer.applied(height, outline);
+                let latest = self.applied();
+                self.pinned = match naming {
+                    Naming::Pinned => latest,
+                    Naming::Latest | Naming::Unnamed => self.pinned,
+                };
+                events.push(Event::Applied(Attested::new(latest, self.pinned)));
+            }
+            events.extend(told);
+            for tenure in renews {
+                let next = self.keyring.renewal(&self.config, tenure)?;
+                let order = next.map(|next| Order::Next(next).encode());
+                let given = order.and_then(|order| Given::new(order).ok());
+                events.extend(given.map(Event::given));
+            }
+        }
+        Ok(events)
+    }
+
+    /// How it names the state at each of the heights that `subdags`,
+    /// committed together, are: the last, and the last it pins. To
     /// hash what the others changed apart would name states no block of
     /// its says it applied. A member that catches up commits hundreds
     /// together.
-    fn named(&self, subdags: &[Subdag]) -> BTreeSet<Height> {
-        let reached = self.ledger.height();
+    fn named(&self, subdags: &[Subdag]) -> impl Fn(Height) -> Naming + use<> {
+        let (reached, mut prior) = self.handed;
         let heights = subdags
             .iter()
             .filter_map(|subdag| subdag.height().zip(subdag.time()))
             .filter(|(height, _)| height.gt(&reached));
-        let mut prior = self.ledger.now();
         let mut last = None;
         let mut pinned = None;
         for (height, time) in heights {
@@ -1442,37 +1431,37 @@ impl Member {
             prior = time;
             last = Some(height);
         }
-        last.into_iter().chain(pinned).collect()
+        move |height| Naming::of(height, last, pinned)
     }
 
     /// Starts in the committee of the epoch of `handover`, where `base`
     /// has that committee's ledger, which is the member's own, with
-    /// none of that committee's blocks; or retires, if the committee
-    /// leaves it out. It settles on the state there, which `shown` shows to
-    /// others: all of the epoch before goes. The key it voted with then is
-    /// gone first: were it to stop here, it would find that epoch ended
-    /// again, and sign nothing of it.
+    /// none of that committee's blocks and what it consented to by then;
+    /// or retires, if the committee leaves it out. It settles on the state
+    /// there, which `shown` shows to others: all of the epoch before goes.
+    /// The key it voted with then is gone first: were it to stop here, it
+    /// would find that epoch ended again, and sign nothing of it.
     fn enter(
         &mut self,
         handover: Handover,
-        (base, shown): (&Base, &Message),
+        (base, consents, shown): (&Base, Consents, &Message),
         done: &mut Done,
     ) -> oleaph_wal::Result<()> {
         self.eras.entered(&handover.succession())?;
         let known = handover.key(self.config.node());
         let key = self.keyring.enter(handover.epoch(), known)?;
         self.config = handover.seat(self.config.clone(), key);
+        self.holding.enter(self.config.clone(), consents);
         self.vouchers = self.config.vouchers().clone();
         self.core = Core::resume(self.config.clone(), base.clone(), [], []);
         self.core.tick(self.now);
         let epoch = handover.epoch();
         let seated = handover.seats(self.core.node());
         self.journal.succeed(handover.clone(), &self.core, base)?;
-        self.settle(shown)?;
+        self.settle(shown.clone())?;
         self.handover = Some(handover);
         self.ahead = Ahead::default();
         self.closing = None;
-        self.consents = Consents::default();
         self.tracks = Tracks::default();
         let node = self.core.node();
         let others = self.vouchers.committee().members();
@@ -1487,8 +1476,7 @@ impl Member {
         done.succeeded = Some(epoch);
         self.due.clear();
         if seated {
-            let said = Applied::new(self.ledger.height(), self.ledger.attested());
-            let said = Event::Applied(Attested::new(said, Applied::NONE));
+            let said = Event::Applied(Attested::new(self.applied(), Applied::NONE));
             self.due.extend([said, Event::Start]);
         } else {
             self.retired = Some(epoch);
@@ -1496,122 +1484,22 @@ impl Member {
         Ok(())
     }
 
-    /// Applies the commands of `subdag`, the ledger's next height, whose
-    /// time is `time`, and returns each with what became of it. The state
-    /// there it names if the height is one of `named`, or ends the epoch.
-    /// The first height of a window it says it applied until the next.
-    ///
-    /// The first change among them that the committee made ends its
-    /// epoch at this height: the state there is kept, whenever the
-    /// last was, for the next committee starts from it.
-    fn run(
-        &mut self,
-        subdag: &Subdag,
-        time: Time,
-        named: &BTreeSet<Height>,
-    ) -> io::Result<(Vec<Ran>, Option<Change>)> {
-        let prior = self.ledger.now();
-        let commands: Vec<Cow<'_, [u8]>> = self.core.commands(subdag).collect();
-        let advanced = commands.iter().map(Cow::as_ref);
-        let mut settled = self.ledger.pass(time, advanced, &self.vouchers)?;
-        let mut ended = None;
-        let changes = commands.iter().zip(&mut settled);
-        for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
-        {
-            *became = match Order::decode(command) {
-                Ok(Order::Change(change)) => match self.made(&change, ended.as_ref()) {
-                    Ok(made) => {
-                        ended = Some(made);
-                        continue;
-                    }
-                    Err(rejection) => Settled::Refused(rejection),
-                },
-                _ => Settled::Garbled,
-            };
-        }
-        for (command, became) in commands.iter().zip(&settled) {
-            if *became == Settled::Endorsed {
-                self.consents.note(&self.config, command);
-            }
-        }
-        if ended.is_none() {
-            let urged = self.consents.urge(&self.config);
-            self.due.extend(urged);
-            let span = self.ledger.shard().epoch();
-            let renewed = self.consents.renew(&self.config, span, &mut self.keyring)?;
-            self.due.extend(renewed);
-        }
-        let ran = commands.iter().zip(settled);
-        let ran = ran.map(|(command, became)| Ran {
-            command: command.to_vec(),
-            settled: became,
-        });
-        let ran: Vec<Ran> = ran.collect();
-        let named = named.contains(&self.ledger.height());
-        if named || ended.is_some() {
-            self.ledger.name()?;
-        }
-        if named && Attesting::after(prior, time) == Attesting::Now {
-            self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
-        }
-        self.gather()?;
-        let saved = if self.ledger.falls() || ended.is_some() {
-            let base = self.core.base(self.ledger.height());
-            let base =
-                base.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
-            let mut start = Vec::new();
-            base.encode(&mut start)?;
-            // The epoch after one that ended starts with no consent.
-            let consents = match ended {
-                Some(_) => Consents::default(),
-                None => self.consents.clone(),
-            };
-            let before = self.saved()?;
-            let snapshot = consents.snapshot(&mut self.ledger, &start)?;
-            if ended.is_some() {
-                // The member closes the epoch with this state next: it is
-                // whole on disk before that.
-                let written = self.depot.take(snapshot, None)?;
-                self.kept(&written)?;
-                None
-            } else {
-                self.depot.keep(snapshot)?;
-                before
-            }
-        } else {
-            None
-        };
-        self.due.extend(saved.map(Event::Saved));
-        Ok((ran, ended))
-    }
-
     /// The change that ended the epoch at `height`, that of `subdag`, if
     /// one did and that is the last the ledger holds: the member applied
     /// it, and stopped before it wrote down that it closed the epoch.
     fn ends(&self, subdag: &Subdag, height: Height) -> Option<Change> {
-        if height != self.ledger.height() {
+        if height != self.height() {
             return None;
         }
         self.core
             .commands(subdag)
             .find_map(|command| match Order::decode(&command) {
-                Ok(Order::Change(change)) => self.made(&change, None).ok(),
+                Ok(Order::Change(change)) => {
+                    let admits = self.holding.consent(|consent| consent.admits(&change));
+                    admits.ok().map(|()| change.change().clone())
+                }
                 _ => None,
             })
-    }
-
-    /// The change that `change` certifies, if the committee can make it
-    /// and no other `ended` the epoch before it.
-    fn made(
-        &self,
-        change: &ChangeCertificate,
-        ended: Option<&Change>,
-    ) -> Result<Change, Rejection> {
-        if ended.is_some() {
-            return Err(Rejection::Ended(self.config.epoch()));
-        }
-        self.consent().admits(change)?;
-        Ok(change.change().clone())
     }
 
     /// Adds to `done` the messages that show `block`, its own, to each
@@ -1682,13 +1570,6 @@ fn reached(epoch: Epoch, framed: &[u8], shown: Option<&[u8]>) -> bool {
     let shown = shown.and_then(|shown| Message::decode(shown).ok());
     let is_next = matches!(shown, Some(Message::Succeeded(next)) if next.epoch() > epoch);
     !is_later && !is_next
-}
-
-/// `shown` as bytes.
-fn written(shown: &Message) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    shown.encode(&mut bytes)?;
-    Ok(bytes)
 }
 
 #[cfg(test)]

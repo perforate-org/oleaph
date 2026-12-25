@@ -28,7 +28,7 @@ use oleaph_crypto::{SigningKey, VerifyingKey, VoteSecret};
 use oleaph_shard::Epoch as SpanEpoch;
 use zeroize::Zeroizing;
 
-use crate::committee::Domain;
+use crate::committee::{Domain, NextKey, Tenure};
 use crate::dag::{Config, Handover};
 use crate::view::Epoch;
 
@@ -178,6 +178,29 @@ impl Keyring {
     pub fn heir(&mut self, span: SpanEpoch) -> io::Result<SigningKey> {
         let key = Vault::shared(&Self::heirs(&self.path, span))?.next(&mut self.source)?;
         Ok((self.hands)(key))
+    }
+
+    /// The key the member of `config` votes with in `tenure`, signed with
+    /// the one it votes with now, if it votes.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot draw or keep the key.
+    pub(super) fn renewal(
+        &mut self,
+        config: &Config,
+        tenure: Tenure,
+    ) -> io::Result<Option<NextKey>> {
+        let Some(now) = config.key() else {
+            return Ok(None);
+        };
+        let domain = config.vouchers().domain();
+        let next = match tenure {
+            Tenure::Next => self.upcoming()?,
+            Tenure::Heir(span) => self.heir(span)?,
+        };
+        let next = NextKey::sign(now, domain, config.node(), (tenure, &next));
+        Ok(Some(next))
     }
 }
 

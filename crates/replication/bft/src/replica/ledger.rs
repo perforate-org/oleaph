@@ -25,6 +25,7 @@ use oleaph_storage::{
     Window,
 };
 
+pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::slack::{KeysIn, Slack};
@@ -53,6 +54,7 @@ use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod course;
 mod group;
 mod reunion;
 mod slack;
@@ -182,7 +184,8 @@ pub struct Ledger {
     tree: StateTree,
     /// How many blocks it applied.
     height: Height,
-    interval: Interval,
+    /// Where its state comes from, and when it is kept.
+    course: Course,
     writers: Writers,
     trust: Trust,
     /// Its namespace's name, if its charter gives it one.
@@ -191,7 +194,6 @@ pub struct Ledger {
     terms: Terms,
     commands: Commands,
     directing: Directing,
-    origin: Origin,
     /// The leaves of the tree the blocks applied since it last named its
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
@@ -229,33 +231,6 @@ enum Brink {
     Passed(Box<Ledger>),
 }
 
-/// Where a ledger's state comes from, which says where its checkpoints
-/// fall and whether it holds the state at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    /// A charter's shard: a checkpoint every interval.
-    Chartered,
-    /// A shard a split made, from the keys the split handed on: a
-    /// checkpoint at its first block too, so that a member that missed
-    /// the split soon has a certified state to take.
-    Parted,
-    /// A shard a split made while the replica took the state of the shard
-    /// it split from, past the split: it holds nothing until it takes the
-    /// state at a checkpoint the shard's committee certified.
-    Awaited,
-}
-
-impl Origin {
-    /// Where the state comes from once the replica took it at a
-    /// checkpoint.
-    const fn taken(self) -> Self {
-        match self {
-            Self::Chartered => Self::Chartered,
-            Self::Parted | Self::Awaited => Self::Parted,
-        }
-    }
-}
-
 impl Ledger {
     /// The state `state`, before any block is decided, with a checkpoint
     /// every [`Interval::DEFAULT`] blocks.
@@ -275,7 +250,6 @@ impl Ledger {
             apps: Apps::default(),
             callers: Callers::default(),
             height: Height::ZERO,
-            interval: Interval::DEFAULT,
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
             name: None,
@@ -283,7 +257,7 @@ impl Ledger {
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
-            origin: Origin::Chartered,
+            course: Course::CHARTERED,
             touched: Touched::default(),
             group: Group::default(),
             hands: oleaph_hands::most(),
@@ -306,7 +280,7 @@ impl Ledger {
         let nothing = (&Receipts::new(), &Imports::default());
         let tree = StateTree::of(&state, nothing, apps.all_came_to())?;
         Ok(Self {
-            origin: Origin::Parted,
+            course: Course::PARTED,
             apps,
             ..Self::over(state, tree).on(terms)
         })
@@ -321,15 +295,9 @@ impl Ledger {
     pub fn awaiting(shard: ShardId) -> Self {
         let unknown = Shard::whole(NamespaceId::DEFAULT, shard);
         Self {
-            origin: Origin::Awaited,
+            course: Course::AWAITED,
             ..Self::new(ShardState::new(unknown, KvState::default()))
         }
-    }
-
-    /// Whether it awaits the state of its shard, as [`Ledger::awaiting`]
-    /// says.
-    pub(crate) const fn awaits(&self) -> bool {
-        matches!(self.origin, Origin::Awaited)
     }
 
     /// The same ledger, in which only `writers` write. Every replica of
@@ -427,7 +395,8 @@ impl Ledger {
     /// The same ledger, with a checkpoint every `interval` blocks.
     #[must_use]
     pub fn every(self, interval: Interval) -> Self {
-        Self { interval, ..self }
+        let course = self.course.every(interval);
+        Self { course, ..self }
     }
 
     /// The same ledger, which keeps its keys through a restart from now on,
@@ -462,7 +431,7 @@ impl Ledger {
             callers,
             terms,
             height: held.height(),
-            origin: self.origin.taken(),
+            course: self.course.taken(),
             kept,
             keeping: Some(held),
             ..self
@@ -719,11 +688,12 @@ impl Ledger {
 
     /// Whether a checkpoint falls at the height it reached.
     pub(crate) fn falls(&self) -> bool {
-        let first = Height::ZERO.next() == Some(self.height);
-        match self.origin {
-            Origin::Parted => first || self.interval.at(self.height),
-            Origin::Chartered | Origin::Awaited => self.interval.at(self.height),
-        }
+        self.course.falls(self.height)
+    }
+
+    /// Where its state comes from, and when it is kept.
+    pub(crate) const fn course(&self) -> Course {
+        self.course
     }
 
     /// As [`Ledger::snapshot`], with where the consensus starts again.
@@ -866,7 +836,7 @@ impl Ledger {
         self.callers = callers;
         self.terms = terms;
         self.height = height;
-        self.origin = self.origin.taken();
+        self.course = self.course.taken();
         let chunks = Framed::read(haul.framed()).map_err(undecodable)?.chunks();
         let pieces: Vec<_> = chunks.map(|chunk| Piece::fresh(chunk.to_vec())).collect();
         Snapshot::of(height, pieces, self.keeps())

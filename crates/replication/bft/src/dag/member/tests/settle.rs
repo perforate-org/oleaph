@@ -61,15 +61,12 @@ fn a_member_that_stopped_before_it_settled_on_where_its_epoch_starts_does_so() {
     table.submit(0, change(1, &[1, 2, 3, 4]));
     table.carry();
     let ended = table.members[0].eras.since(Epoch::FIRST, 1).unwrap()[0].clone();
-    assert_eq!(
-        table.members[0].depot.settled(),
-        Some(ended.state().height())
-    );
+    assert_eq!(table.members[0].settled(), Some(ended.state().height()));
     disturbed(&mut table, 0, hide);
     let member = &table.members[0];
     assert_eq!(member.epoch(), Epoch::new(1));
-    assert_eq!(member.depot.settled(), Some(ended.state().height()));
-    assert_eq!(member.shown, Some(Message::Succeeded(Box::new(ended))));
+    assert_eq!(member.settled(), Some(ended.state().height()));
+    assert_eq!(member.shown(), Some(Message::Succeeded(Box::new(ended))));
 }
 
 #[test]
@@ -83,7 +80,7 @@ fn a_member_that_stopped_before_it_went_on_to_the_next_epoch_takes_its_state_aga
     });
     assert_eq!(table.members[3].epoch(), Epoch::FIRST);
     assert_eq!(table.ledger(3).0, Height::ZERO);
-    assert_eq!(table.members[3].depot.settled(), None);
+    assert_eq!(table.members[3].settled(), None);
     table.leapt[3] = None;
     table.succeeded[3] = None;
     table.tell(3, Told::Start);

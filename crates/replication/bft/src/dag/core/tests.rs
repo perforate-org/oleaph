@@ -1824,6 +1824,17 @@ fn a_block_that_waits_is_let_go_once_its_round_is_kept_no_more() {
     assert!(!network.seats[0].core.waiting.contains(id), "let go");
 }
 
+/// A member of a committee all of whose members lead every round, that
+/// waits `brief` nanoseconds for the last leaders once one's block came
+/// and holds an empty block back as long, and rests `linger` after its
+/// last command.
+fn brisk(node: u64, brief: u64, linger: u64) -> Config {
+    let brief = Duration::from_nanos(brief);
+    let cadence = Cadence::new(brief, brief, Duration::from_nanos(linger));
+    config(node).led_by_all().paced(cadence)
+}
+
 mod pace;
 mod parcels;
+mod resting;
 mod standing;

@@ -1658,10 +1658,12 @@ fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     assert!(followed.contains("follow s90"), "{followed}");
     assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
     require_of_shards(console, file, (1, "1B"));
-    assert_eq!(
-        console.ask("divide 40", 1),
-        format!("ok: endorsed splitting s40 at {half}"),
-        "at the key that halves it"
+    // The node endorses it on its own too, and may do so first.
+    let endorsed = console.ask("divide 40", 1);
+    let asked = format!("ok: endorsed splitting s40 at {half}");
+    assert!(
+        endorsed == asked || endorsed == "none to split",
+        "at the key that halves it: {endorsed}"
     );
     assert_eq!(
         console.ask("divide 40", 1),

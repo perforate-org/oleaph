@@ -544,11 +544,15 @@ impl Assembly {
             .collect()
     }
 
-    /// One tick: the messages due arrive, the timers due run out, the
+    /// One tick: the nodes say what they applied since the last, the
+    /// messages due arrive, the timers due run out, the
     /// members ask for the blocks that should have come, and now and
     /// then for what they still lack, and say how far they hold blocks.
     fn tick(&mut self) -> Result<(), Discord> {
         self.clock = self.clock.saturating_add(1);
+        for seat in 0..self.seats.len() {
+            self.catch_up(seat)?;
+        }
         // What is sent in this tick arrives in a later one, so the
         // messages due are those on their way now.
         let later = self.flights.split_off(&(self.clock.saturating_add(1), 0));
@@ -750,6 +754,17 @@ impl Assembly {
         let did = found.sent(block, self.clock, patience, &mut self.record)?;
         found.heard(from, block, self.clock.saturating_add(self.weather.beat));
         self.carry(seat, Some(from), did);
+        Ok(())
+    }
+
+    /// Tells the member in `seat` what its node applied, if it did anything
+    /// since the last event: else nothing happens, and chance is not asked.
+    fn catch_up(&mut self, seat: usize) -> Result<(), Discord> {
+        let Some(found) = self.seats.get_mut(seat).filter(|found| found.owes()) else {
+            return Ok(());
+        };
+        let did = found.caught_up(self.clock, self.weather.patience, &mut self.record)?;
+        self.carry(seat, None, did);
         Ok(())
     }
 

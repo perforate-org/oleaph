@@ -52,15 +52,8 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
     });
     let heirs = Committee::new(named.collect()).unwrap();
     let other = Division::new(shard().id(), shard().epoch(), b"m", heirs);
-    let endorsed = |of| {
-        cluster
-            .replica(1)
-            .inner
-            .lock()
-            .member
-            .consent()
-            .reshape(&of)
-    };
+    let holding = &cluster.replica(1).holding;
+    let endorsed = |of| holding.consent(|consent| consent.reshape(&of));
     let unposted = Err(Rejection::Unposted(NodeId::new(2)));
     assert_eq!(endorsed(Reshaping::Split(other)), unposted);
     for node in [1, 2] {
@@ -119,26 +112,28 @@ fn a_member_that_starts_again_holds_the_consent_it_ran_before() {
 
 #[test]
 fn a_member_that_went_on_without_the_blocks_holds_what_the_next_committee_consented_to() {
-    let cluster = Cluster::shaped(SHEDDING);
-    cluster.cut(&[4]);
-    without_the_fourth(&cluster, 1, 4);
-    let change = Order::Change(change_to(1, &[1, 2, 3, 4])).encode();
-    let mut changed = cluster.give(1, change);
-    let became = cluster.settle(&mut changed, &[1, 2, 3]);
-    assert_eq!(became, Settled::Change(Epoch::new(1)));
-    let split = Reshaping::Split(division(&cluster, b"m"));
-    for node in 1..=3 {
-        divide(&cluster, node, &split);
+    for when in When::EACH {
+        let cluster = Cluster::when(SHEDDING, when);
+        cluster.cut(&[4]);
+        without_the_fourth(&cluster, 1, 4);
+        let change = Order::Change(change_to(1, &[1, 2, 3, 4])).encode();
+        let mut changed = cluster.give(1, change);
+        let became = cluster.settle(&mut changed, &[1, 2, 3]);
+        assert_eq!(became, Settled::Change(Epoch::new(1)));
+        let split = Reshaping::Split(division(&cluster, b"m"));
+        for node in 1..=3 {
+            divide(&cluster, node, &split);
+        }
+        let divided = cluster.replica(1).reshaped();
+        without_the_fourth(&cluster, 5, 9);
+        cluster.cut(&[]);
+        for _ in 0..8 {
+            cluster.beat();
+        }
+        assert_eq!(cluster.replica(4).epoch(), Epoch::new(1));
+        assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
+        assert_eq!(cluster.replica(4).reshaped(), divided);
     }
-    let divided = cluster.replica(1).reshaped();
-    without_the_fourth(&cluster, 5, 9);
-    cluster.cut(&[]);
-    for _ in 0..8 {
-        cluster.beat();
-    }
-    assert_eq!(cluster.replica(4).epoch(), Epoch::new(1));
-    assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
-    assert_eq!(cluster.replica(4).reshaped(), divided);
 }
 
 /// A registry that lists, at a version as many as its keys are, a split

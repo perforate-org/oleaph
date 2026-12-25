@@ -54,7 +54,7 @@ impl Kept {
         }
         if self.ledger.falls() {
             if let Some(written) = self.depot.finish().unwrap() {
-                self.ledger.shelved(written.shelved());
+                self.ledger.shelved(&written);
                 self.ledger.clear(&self.depot.shelves()).unwrap();
             }
             let annals = Annals::default();

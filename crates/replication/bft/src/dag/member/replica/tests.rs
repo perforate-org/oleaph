@@ -30,9 +30,10 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Reshaping, Tenure,
     Vouchers,
 };
+use crate::dag::member::tests::When;
 use crate::dag::{
-    BlockId, Config, Depth, Given, Member, Message, Parcel, Passed, Round, Trailed, Voter, Weight,
-    Words,
+    Applying, BlockId, Config, Depth, Given, Member, Message, Parcel, Parting, Passed, Round,
+    Trailed, Voter, Weight, Words,
 };
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, key, key_in, keyring, peers, shard, vouchers,
@@ -64,6 +65,8 @@ mod letters;
 /// rounds they wait for, and their clock.
 #[derive(Debug, Default)]
 struct Net {
+    /// When the replicas apply the heights they commit.
+    when: When,
     flights: Mutex<VecDeque<(NodeId, NodeId, Message)>>,
     timers: Mutex<BTreeMap<NodeId, (Round, Duration)>>,
     /// Each timer each node armed.
@@ -99,8 +102,9 @@ impl Host for Bus {
         let _before = self.net.met.lock().insert((self.node, node), peer.clone());
     }
 
-    fn part(&self, parted: &Parted) {
-        self.net.parted.lock().push((self.node, parted.clone()));
+    fn parting(&self) -> Parting {
+        let (net, node) = (Arc::clone(&self.net), self.node);
+        Parting::new(move |parted| net.parted.lock().push((node, parted.clone())))
     }
 
     fn post(&self, namespace: NamespaceId, posted: &Posted) {
@@ -115,6 +119,10 @@ impl Host for Bus {
 
     fn caller(&self) -> &SigningKey {
         &self.key
+    }
+
+    fn applying(&self) -> Applying {
+        self.net.when.applying()
     }
 
     fn now(&self) -> Time {
@@ -193,7 +201,16 @@ impl Cluster {
     }
 
     fn shaped(shape: Shape) -> Self {
-        let net = Arc::new(Net::default());
+        Self::when(shape, When::AtOnce)
+    }
+
+    /// As [`Cluster::shaped`], of replicas that apply the heights they
+    /// commit `when` it says.
+    fn when(shape: Shape, when: When) -> Self {
+        let net = Arc::new(Net {
+            when,
+            ..Net::default()
+        });
         let dirs: Vec<TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
         let replicas = (1..)
             .zip(&dirs)
@@ -212,10 +229,13 @@ impl Cluster {
         let Self {
             dirs,
             replicas: stopped,
-            ..
+            net: before,
         } = self;
         drop(stopped);
-        let net = Arc::new(Net::default());
+        let net = Arc::new(Net {
+            when: before.when,
+            ..Net::default()
+        });
         let replicas = (1..)
             .zip(&dirs)
             .map(|(node, dir)| open(dir, node, &net, shape));
@@ -253,14 +273,27 @@ impl Cluster {
         }
     }
 
-    /// Carries the messages until none is on its way.
+    /// Has each replica apply what it committed, and says whether that moved
+    /// a ledger or sent anything.
+    fn apply(&self) -> bool {
+        let heights = || self.replicas.iter().map(Replica::height);
+        let before: Vec<Height> = heights().collect();
+        self.replicas.iter().for_each(Replica::collect);
+        !self.net.flights.lock().is_empty() || !heights().eq(before)
+    }
+
+    /// Carries the messages until none is on its way, and every replica
+    /// applied all it committed.
     fn carry(&self) {
         let mut carried = 0_u32;
-        loop {
-            let next = self.net.flights.lock().pop_front();
-            let Some((from, to, message)) = next else {
-                break;
-            };
+        // Once none is, they apply what they committed, which may send more.
+        let next = || {
+            while self.net.flights.lock().is_empty() && self.net.when == When::Apart && self.apply()
+            {
+            }
+            self.net.flights.lock().pop_front()
+        };
+        while let Some((from, to, message)) = next() {
             carried = carried.saturating_add(1);
             assert!(carried < 1_500, "the replicas never rest");
             let lost = |node: NodeId| self.net.cut.lock().contains(&node.get());
@@ -270,6 +303,9 @@ impl Cluster {
             }
             if let Some(replica) = self.replicas.get(seat) {
                 replica.receive(from, message);
+            }
+            if self.net.when.applies(carried) {
+                let _moved = self.apply();
             }
         }
     }
@@ -365,39 +401,46 @@ impl Cluster {
 
     /// What the replica `node` holds at `key`.
     fn read(&self, node: u64, key: &str) -> Option<Vec<u8>> {
-        let ledger = &self.replica(node).inner.lock().member;
-        let kv = ledger.ledger().kv();
-        kv.get(key.as_bytes()).unwrap().map(|value| value.to_vec())
+        let read = |ledger: &Ledger| {
+            ledger
+                .kv()
+                .get(key.as_bytes())
+                .unwrap()
+                .map(|value| value.to_vec())
+        };
+        read(&self.replica(node).holding.ledger())
     }
 }
 
 #[test]
 fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
-    let cluster = Cluster::new();
-    let signed = put(1, "a", b"1");
-    let id = signed.ingress().id();
-    let expiry = Time::new(EXPIRY);
-    assert!(matches!(
-        cluster.replica(2).status(id, expiry),
-        Lookup::Pending
-    ));
-    let mut first = cluster.offer(2, signed.clone());
-    assert!(poll(&mut first).is_none(), "no height held it yet");
-    // Whoever gives the same command waits for the same.
-    let mut again = cluster.put(2, signed);
-    cluster.carry();
-    assert!(applied(&mut first));
-    assert!(applied(&mut again));
-    for node in 1..=4 {
-        let replica = cluster.replica(node);
-        assert_eq!(cluster.read(node, "a"), Some(b"1".to_vec()), "{node}");
-        assert!(matches!(replica.status(id, expiry), Lookup::Settled(_)));
-        assert_eq!(replica.height(), cluster.replica(1).height());
-        assert_eq!(replica.epoch(), Epoch::FIRST);
+    for when in When::EACH {
+        let cluster = Cluster::when(PLAIN, when);
+        let signed = put(1, "a", b"1");
+        let id = signed.ingress().id();
+        let expiry = Time::new(EXPIRY);
+        assert!(matches!(
+            cluster.replica(2).status(id, expiry),
+            Lookup::Pending
+        ));
+        let mut first = cluster.offer(2, signed.clone());
+        assert!(poll(&mut first).is_none(), "no height held it yet");
+        // Whoever gives the same command waits for the same.
+        let mut again = cluster.put(2, signed);
+        cluster.carry();
+        assert!(applied(&mut first));
+        assert!(applied(&mut again));
+        for node in 1..=4 {
+            let replica = cluster.replica(node);
+            assert_eq!(cluster.read(node, "a"), Some(b"1".to_vec()), "{node}");
+            assert!(matches!(replica.status(id, expiry), Lookup::Settled(_)));
+            assert_eq!(replica.height(), cluster.replica(1).height());
+            assert_eq!(replica.epoch(), Epoch::FIRST);
+        }
+        assert!(cluster.replica(1).height().get() > 0);
+        let waiting = cluster.replica(2).listeners.commands().len();
+        assert_eq!(waiting, 0, "nobody waits any more");
     }
-    assert!(cluster.replica(1).height().get() > 0);
-    let waiting = cluster.replica(2).inner.lock().waiting.len();
-    assert_eq!(waiting, 0, "nobody waits any more");
 }
 
 /// What became of an ingress, as a watch of it polled once tells.
@@ -407,91 +450,6 @@ fn watched(watch: &mut Pin<Box<dyn Future<Output = Lookup> + '_>>) -> Option<Loo
         Poll::Ready(lookup) => Some(lookup),
         Poll::Pending => None,
     }
-}
-
-/// How far `pledging` came, polled once.
-fn pledged(
-    pledging: &mut Pin<Box<dyn Future<Output = Result<Deadline>> + '_>>,
-) -> Option<Deadline> {
-    let mut context = Context::from_waker(noop_waker_ref());
-    match pledging.as_mut().poll(&mut context) {
-        Poll::Ready(closed) => Some(closed.unwrap()),
-        Poll::Pending => None,
-    }
-}
-
-#[test]
-fn a_replica_pledges_once_its_ledger_is_past_the_moment() {
-    let cluster = Cluster::new();
-    let to = |millis: u64| {
-        cluster
-            .net
-            .clock
-            .store(millis.saturating_mul(1_000_000), Ordering::Relaxed);
-    };
-    let (replica, moment) = (cluster.replica(1), Deadline::new(5));
-    to(5);
-    let mut pledging: Pin<Box<dyn Future<Output = _>>> = Box::pin(replica.pledge(moment));
-    assert_eq!(pledged(&mut pledging), None, "no height is past it");
-    to(6);
-    let closed = cluster.finish(pledging).unwrap();
-    assert!(closed >= moment, "{closed:?}");
-    let height = replica.height();
-    assert!(height.get() > 0, "the committee made heights for it alone");
-    let mut again: Pin<Box<dyn Future<Output = _>>> = Box::pin(replica.pledge(moment));
-    assert_eq!(pledged(&mut again), Some(closed), "at once");
-    drop(again);
-    cluster.carry();
-    let rested = replica.height();
-    to(60);
-    cluster.carry();
-    assert_eq!(replica.height(), rested, "no more once nobody waits");
-    // What commits from now on commits past it.
-    cluster.run(2, put(1, "a", b"1"));
-    let state = replica.inner.lock();
-    let committed = state.member.read(|state| state.kv().now());
-    drop(state);
-    assert!(committed > closed, "{committed:?} is past {closed:?}");
-}
-
-#[test]
-fn a_replica_waits_for_no_moment_further_ahead_than_clocks_differ() {
-    let cluster = Cluster::new();
-    let replica = cluster.replica(1);
-    let clock = &cluster.net.clock;
-    clock.store(5_000_000, Ordering::Relaxed);
-    let first = |millis: u64| {
-        let mut pledging: Pin<Box<dyn Future<Output = _>>> =
-            Box::pin(replica.pledge(Deadline::new(millis)));
-        pledged(&mut pledging)
-    };
-    let start = Deadline::new(0);
-    assert_eq!(first(2_006), Some(start), "too far to wait for");
-    assert_eq!(cluster.net.flights.lock().len(), 0, "it does nothing");
-    assert_eq!(first(2_005), None, "as far as clocks differ");
-}
-
-#[test]
-fn a_replica_moves_the_clock_on_only_up_to_the_moment_awaited() {
-    let cluster = Cluster::new();
-    let mut inner = cluster.replica(1).inner.lock();
-    let closed = inner.member.closed();
-    inner.awaited = Some(closed.next());
-    assert!(inner.lags(), "a moment past where it is");
-    inner.awaited = Some(closed);
-    assert!(!inner.lags(), "it came as far as asked");
-    assert_eq!(inner.awaited, None, "nobody waits any more");
-    drop(inner);
-}
-
-#[test]
-fn a_replica_that_makes_no_blocks_pledges_no_further_than_it_is() {
-    let cluster = Cluster::new();
-    let replica = cluster.replica(1);
-    replica.inner.lock().halt();
-    let mut pledging: Pin<Box<dyn Future<Output = _>>> =
-        Box::pin(replica.pledge(Deadline::new(0).next()));
-    assert_eq!(pledged(&mut pledging), Some(Deadline::new(0)));
 }
 
 #[test]
@@ -536,7 +494,7 @@ fn write(key: &str, value: &[u8]) -> Vec<u8> {
 /// What `replica` handed its member that waits to run, as its blocks carry
 /// it.
 fn waiting(replica: &Replica<Bus>) -> Vec<Vec<u8>> {
-    replica.inner.lock().waiting.keys().cloned().collect()
+    replica.listeners.commands()
 }
 
 /// The orders `replica` handed its member that wait to run.
@@ -594,7 +552,7 @@ fn a_replica_that_stops_tells_those_whose_commands_wait_to_be_signed() {
     };
     let mut waiting = [b"1", b"2", b"3"].map(|value| issue(value).0);
     assert!(replica.inner.lock().member.loaded());
-    replica.inner.lock().halt();
+    replica.halt(&mut replica.inner.lock());
     let (_, told) = issue(b"4");
     assert!(told.is_none(), "after the third, which no step has told");
     replica.expire(Round::FIRST);
@@ -678,30 +636,32 @@ fn a_replica_tells_how_much_its_nodes_record_may_lack() {
 
 #[test]
 fn a_client_that_watches_an_ingress_given_elsewhere_learns_once_a_height_settles_it() {
-    let cluster = Cluster::new();
-    let signed = put(1, "a", b"1");
-    let id = signed.ingress().id();
-    let expiry = Time::new(EXPIRY);
-    let mut watch: Pin<Box<dyn Future<Output = Lookup> + '_>> =
-        Box::pin(cluster.replica(3).watch(id, expiry));
-    assert_eq!(watched(&mut watch), None, "nobody gave it yet");
-    let mut gone: Pin<Box<dyn Future<Output = Lookup> + '_>> =
-        Box::pin(cluster.replica(3).watch(id, expiry));
-    assert_eq!(watched(&mut gone), None);
-    drop(gone);
-    let mut given = cluster.put(2, signed);
-    assert_eq!(watched(&mut watch), None, "no height held it yet");
-    cluster.carry();
-    assert!(applied(&mut given));
-    assert!(matches!(watched(&mut watch), Some(Lookup::Settled(_))));
-    let watching = cluster.replica(3).inner.lock().watching.len();
-    assert_eq!(watching, 0, "the one that gave up is let go too");
-    let mut late: Pin<Box<dyn Future<Output = Lookup> + '_>> =
-        Box::pin(cluster.replica(3).watch(id, expiry));
-    assert!(
-        matches!(watched(&mut late), Some(Lookup::Settled(_))),
-        "a settled ingress is told at once"
-    );
+    for when in When::EACH {
+        let cluster = Cluster::when(PLAIN, when);
+        let signed = put(1, "a", b"1");
+        let id = signed.ingress().id();
+        let expiry = Time::new(EXPIRY);
+        let mut watch: Pin<Box<dyn Future<Output = Lookup> + '_>> =
+            Box::pin(cluster.replica(3).watch(id, expiry));
+        assert_eq!(watched(&mut watch), None, "nobody gave it yet");
+        let mut gone: Pin<Box<dyn Future<Output = Lookup> + '_>> =
+            Box::pin(cluster.replica(3).watch(id, expiry));
+        assert_eq!(watched(&mut gone), None);
+        drop(gone);
+        let mut given = cluster.put(2, signed);
+        assert_eq!(watched(&mut watch), None, "no height held it yet");
+        cluster.carry();
+        assert!(applied(&mut given));
+        assert!(matches!(watched(&mut watch), Some(Lookup::Settled(_))));
+        let watching = cluster.replica(3).listeners.watching();
+        assert_eq!(watching, 0, "the one that gave up is let go too");
+        let mut late: Pin<Box<dyn Future<Output = Lookup> + '_>> =
+            Box::pin(cluster.replica(3).watch(id, expiry));
+        assert!(
+            matches!(watched(&mut late), Some(Lookup::Settled(_))),
+            "a settled ingress is told at once"
+        );
+    }
 }
 
 #[test]
@@ -838,7 +798,7 @@ fn a_command_too_long_for_a_block_travels_apart_and_one_too_long_to_travel_is_re
         cluster.net.flights.lock().is_empty(),
         "it gave it to nobody"
     );
-    assert!(cluster.replica(1).inner.lock().waiting.is_empty());
+    assert!(cluster.replica(1).listeners.commands().is_empty());
 }
 
 #[test]
@@ -957,37 +917,39 @@ fn without_the_fourth(cluster: &Cluster, first: u8, count: u8) {
 
 #[test]
 fn whoever_waits_at_a_replica_that_took_the_state_of_the_others_learns_it_knows_no_outcome() {
-    let cluster = Cluster::shaped(SHEDDING);
-    cluster.cut(&[4]);
-    // The block that holds the command reaches nobody.
-    let mut lost = cluster.put(4, put(100, "z", b"1"));
-    // Whoever watches there for an ingress the others run learns of it
-    // from the state it takes.
-    let first = put(1, "1", b"1").ingress().id();
-    let mut watch: Pin<Box<dyn Future<Output = Lookup> + '_>> =
-        Box::pin(cluster.replica(4).watch(first, Time::new(EXPIRY)));
-    without_the_fourth(&cluster, 1, 9);
-    assert!(poll(&mut lost).is_none(), "it waits on");
-    assert_eq!(watched(&mut watch), None, "it ran nothing yet");
-    // The blocks it lacks, the others let go: it takes their state.
-    cluster.cut(&[]);
-    let mut told = None;
-    for _ in 0..6 {
-        cluster.beat();
-        if told.is_none() {
-            told = watched(&mut watch);
-            // Told in the step it took the state in.
-            let caught_up = cluster.replica(4).height() == cluster.replica(1).height();
-            assert_eq!(told.is_some(), caught_up);
+    for when in When::EACH {
+        let cluster = Cluster::when(SHEDDING, when);
+        cluster.cut(&[4]);
+        // The block that holds the command reaches nobody.
+        let mut lost = cluster.put(4, put(100, "z", b"1"));
+        // Whoever watches there for an ingress the others run learns of it
+        // from the state it takes.
+        let first = put(1, "1", b"1").ingress().id();
+        let mut watch: Pin<Box<dyn Future<Output = Lookup> + '_>> =
+            Box::pin(cluster.replica(4).watch(first, Time::new(EXPIRY)));
+        without_the_fourth(&cluster, 1, 9);
+        assert!(poll(&mut lost).is_none(), "it waits on");
+        assert_eq!(watched(&mut watch), None, "it ran nothing yet");
+        // The blocks it lacks, the others let go: it takes their state.
+        cluster.cut(&[]);
+        let mut told = None;
+        for _ in 0..6 {
+            cluster.beat();
+            if told.is_none() {
+                told = watched(&mut watch);
+                // Told in the step it took the state in.
+                let caught_up = cluster.replica(4).height() == cluster.replica(1).height();
+                assert_eq!(told.is_some(), caught_up);
+            }
         }
+        assert!(matches!(told, Some(Lookup::Settled(_))), "{told:?}");
+        assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
+        assert_eq!(cluster.replica(4).epoch(), Epoch::FIRST);
+        assert!(failed(&mut lost).contains("unknown"));
+        // It takes commands as before.
+        cluster.run(4, put(101, "y", b"1"));
+        assert_eq!(cluster.read(1, "y"), Some(b"1".to_vec()));
     }
-    assert!(matches!(told, Some(Lookup::Settled(_))), "{told:?}");
-    assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
-    assert_eq!(cluster.replica(4).epoch(), Epoch::FIRST);
-    assert!(failed(&mut lost).contains("unknown"));
-    // It takes commands as before.
-    cluster.run(4, put(101, "y", b"1"));
-    assert_eq!(cluster.read(1, "y"), Some(b"1".to_vec()));
 }
 
 #[test]
@@ -995,13 +957,8 @@ fn whoever_waits_when_the_epoch_ends_learns_the_replica_knows_no_outcome() {
     let cluster = Cluster::new();
     // A command no block of the epoch that ends holds.
     let (sender, mut receiver) = oneshot::channel();
-    let unheld = cluster
-        .replica(2)
-        .inner
-        .lock()
-        .waiting
-        .insert(b"unheld".to_vec(), vec![Waiter::One(sender)]);
-    assert!(unheld.is_none());
+    let listeners = &cluster.replica(2).listeners;
+    listeners.wait(b"unheld".to_vec(), Waiter::One(sender));
     let change = Order::Change(change_to(1, &[1, 2, 3, 4])).encode();
     let mut changed = cluster.give(1, change);
     cluster.carry();
@@ -1049,7 +1006,7 @@ fn a_node_no_committee_holds_takes_no_command() {
         let mut refused: Waited<'_> = Box::pin(fifth.offer(put(1, "a", b"1")));
         assert!(failed(&mut refused).contains("does not hold it"));
     }
-    assert!(fifth.inner.lock().waiting.is_empty());
+    assert!(fifth.listeners.commands().is_empty());
     let ledger = fifth.stop();
     assert_eq!(ledger.height().get(), 0);
 }
@@ -1120,7 +1077,7 @@ fn the_members_go_on_to_the_change_a_quorum_of_them_seconded() {
     let stranger = Rejection::Stranger(NodeId::new(5));
     assert_eq!(fifth.endorse(&next), Err(stranger));
     let split = Reshaping::Split(division(&cluster, b"m"));
-    let divided = fifth.inner.lock().member.consent().reshape(&split);
+    let divided = fifth.holding.consent(|consent| consent.reshape(&split));
     assert_eq!(divided, Err(stranger));
     drop((fifth, first));
     // A member that starts again in the epoch holds none either.
@@ -1306,35 +1263,37 @@ fn the_committee_that_goes_on_itself_is_led_without_the_member_that_made_no_bloc
 
 #[test]
 fn the_committee_makes_the_change_its_members_signed() {
-    let cluster = Cluster::new();
-    // One the committee did not make is refused before it is offered.
-    let forged = change_in(Domain::new([9; 32]), 1, &[1, 2, 3]);
-    let mut refused: Waited<'_> =
-        Box::pin(async { cluster.replica(1).change(forged).await.map(Settled::Change) });
-    assert!(poll(&mut refused).unwrap().is_err());
-    assert_eq!(cluster.sent(1), 0);
-    let mut changed: Waited<'_> = Box::pin(async {
-        cluster
-            .replica(2)
-            .change(change_to(1, &[1, 2, 3, 4]))
-            .await
-            .map(Settled::Change)
-    });
-    assert!(poll(&mut changed).is_none());
-    cluster.carry();
-    assert_eq!(
-        poll(&mut changed).unwrap().unwrap(),
-        Settled::Change(Epoch::new(1))
-    );
-    // The epoch that ended makes no second change.
-    let mut late: Waited<'_> = Box::pin(async {
-        cluster
-            .replica(2)
-            .change(change_to(1, &[1, 2, 3]))
-            .await
-            .map(Settled::Change)
-    });
-    assert!(failed(&mut late).contains("epoch"));
+    for when in When::EACH {
+        let cluster = Cluster::when(PLAIN, when);
+        // One the committee did not make is refused before it is offered.
+        let forged = change_in(Domain::new([9; 32]), 1, &[1, 2, 3]);
+        let mut refused: Waited<'_> =
+            Box::pin(async { cluster.replica(1).change(forged).await.map(Settled::Change) });
+        assert!(poll(&mut refused).unwrap().is_err());
+        assert_eq!(cluster.sent(1), 0);
+        let mut changed: Waited<'_> = Box::pin(async {
+            cluster
+                .replica(2)
+                .change(change_to(1, &[1, 2, 3, 4]))
+                .await
+                .map(Settled::Change)
+        });
+        assert!(poll(&mut changed).is_none());
+        cluster.carry();
+        assert_eq!(
+            poll(&mut changed).unwrap().unwrap(),
+            Settled::Change(Epoch::new(1))
+        );
+        // The epoch that ended makes no second change.
+        let mut late: Waited<'_> = Box::pin(async {
+            cluster
+                .replica(2)
+                .change(change_to(1, &[1, 2, 3]))
+                .await
+                .map(Settled::Change)
+        });
+        assert!(failed(&mut late).contains("epoch"));
+    }
 }
 
 #[test]
@@ -1437,8 +1396,8 @@ fn what_was_published_is_news_for_so_long() {
 /// the others that sees so posts its own.
 fn division(cluster: &Cluster, at: &[u8]) -> Division {
     cluster.posted(Tenure::Heir(shard().epoch()));
-    let member = &cluster.replica(1).inner.lock().member;
-    let division = member.consent().division(&shard(), at.to_vec());
+    let holding = &cluster.replica(1).holding;
+    let division = holding.consent(|consent| consent.division(&shard(), at.to_vec()));
     division.unwrap()
 }
 
@@ -1522,7 +1481,9 @@ impl Host for Idle {
 
     fn meet(&self, _node: NodeId, _peer: &Peer) {}
 
-    fn part(&self, _parted: &Parted) {}
+    fn parting(&self) -> Parting {
+        Parting::new(|_parted| {})
+    }
 
     fn post(&self, _namespace: NamespaceId, _posted: &Posted) {}
 
@@ -1565,84 +1526,93 @@ fn whoever_waits_for_a_proof_has_it_once_it_shows_what_they_ask() {
     assert!(proof.is_some());
     assert_eq!(any.as_mut().poll(&mut context), Poll::Ready(proof));
     assert!(other.as_mut().poll(&mut context).is_pending(), "not shown");
-    replica.inner.lock().halt();
+    replica.halt(&mut replica.inner.lock());
     assert_eq!(other.as_mut().poll(&mut context), Poll::Ready(None));
 }
 
 #[test]
+fn what_learns_of_the_shards_split_off_says_what_it_is() {
+    let parting = Idle(caller()).parting();
+    assert_eq!(format!("{parting:?}"), "Parting");
+}
+
+#[test]
 fn a_member_proves_what_the_committee_says_it_applied() {
-    let cluster = Cluster::new();
-    let replica = cluster.replica(2);
-    assert_eq!(replica.attested(Weight::OneHonest), None);
-    assert_eq!(
-        replica.certify(&Claim::State, Weight::Quorum),
-        None,
-        "nothing certified"
-    );
-    cluster.run(1, put(1, "a", b"1"));
-    for _ in 0..4 {
-        cluster.beat();
-    }
-    let first = replica.attested(Weight::Quorum).unwrap();
-    assert_eq!(first.applied().height(), replica.height());
-    let certified = replica
-        .certify(&Claim::Keys(Span::FULL), Weight::Quorum)
-        .unwrap();
-    let mut bytes = Vec::new();
-    certified.encode(&mut bytes).unwrap();
-    let mut reader = Reader::new(&bytes);
-    let read = Certified::decode(&mut reader).unwrap();
-    reader.finish().unwrap();
-    assert_eq!(read, certified, "round trip");
-    let vouched = read.open(&vouchers(), Weight::Quorum).unwrap();
-    assert!(vouched.state().is_ok(), "of the state the committee names");
-    assert_eq!(vouched.time(), first.time(), "as fresh as its oldest block");
-    assert!(first.time() > Time::ZERO);
-    let elsewhere = Vouchers::new(vouchers().committee().clone(), Domain::new([7; 32]));
-    assert!(
-        read.open(&elsewhere, Weight::Quorum).is_err(),
-        "another committee's word"
-    );
-    assert!(replica.listed(&[Span::FULL, Span::FULL]).is_some());
-    assert_eq!(
-        replica.listed(&vec![Span::FULL; 17]),
-        None,
-        "too many spans"
-    );
-    // A certificate of a ledger the replica has moved on from proves the
-    // state it held there, which it keeps for a few heights.
-    cluster.run(3, put(2, "b", b"2"));
-    for _ in 0..4 {
-        cluster.beat();
-    }
-    let second = replica.attested(Weight::Quorum).unwrap();
-    assert!(second.applied().height() > first.applied().height());
-    assert!(replica.certify(&Claim::State, Weight::Quorum).is_some());
-    replica.inner.lock().attested = Words::new(None, Some(first));
-    let then = replica
-        .certify(&Claim::Keys(Span::FULL), Weight::Quorum)
-        .unwrap();
-    let earlier = then.open(&vouchers(), Weight::Quorum).unwrap();
-    let at = earlier.state().unwrap().version();
-    assert_eq!(
-        earlier.keys(at, &Span::FULL.into()),
-        Ok(Keys::Read(vec![(b"a".to_vec(), b"1".to_vec())])),
-        "as it was then: without `b`"
-    );
-    for (key, value) in [(b"a", Some(b"1".to_vec())), (b"b", None), (b"c", None)] {
-        let one = Span::new(key.as_slice(), End::Before([key.as_slice(), &[0]].concat())).unwrap();
-        let proof = replica
-            .certify(&Claim::Keys(one.clone()), Weight::Quorum)
+    for when in When::EACH {
+        let cluster = Cluster::when(PLAIN, when);
+        let replica = cluster.replica(2);
+        assert_eq!(replica.attested(Weight::OneHonest), None);
+        assert_eq!(
+            replica.certify(&Claim::State, Weight::Quorum),
+            None,
+            "nothing certified"
+        );
+        cluster.run(1, put(1, "a", b"1"));
+        for _ in 0..4 {
+            cluster.beat();
+        }
+        let first = replica.attested(Weight::Quorum).unwrap();
+        assert_eq!(first.applied().height(), replica.height());
+        let certified = replica
+            .certify(&Claim::Keys(Span::FULL), Weight::Quorum)
             .unwrap();
-        let shown = proof
-            .open(&vouchers(), Weight::Quorum)
-            .unwrap()
-            .keys(at, &one.into());
-        let expected: Vec<(Vec<u8>, Vec<u8>)> = value
-            .into_iter()
-            .map(|value| (key.to_vec(), value))
-            .collect();
-        assert_eq!(shown, Ok(Keys::Read(expected)), "{key:?} alone");
+        let mut bytes = Vec::new();
+        certified.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        let read = Certified::decode(&mut reader).unwrap();
+        reader.finish().unwrap();
+        assert_eq!(read, certified, "round trip");
+        let vouched = read.open(&vouchers(), Weight::Quorum).unwrap();
+        assert!(vouched.state().is_ok(), "of the state the committee names");
+        assert_eq!(vouched.time(), first.time(), "as fresh as its oldest block");
+        assert!(first.time() > Time::ZERO);
+        let elsewhere = Vouchers::new(vouchers().committee().clone(), Domain::new([7; 32]));
+        assert!(
+            read.open(&elsewhere, Weight::Quorum).is_err(),
+            "another committee's word"
+        );
+        assert!(replica.listed(&[Span::FULL, Span::FULL]).is_some());
+        assert_eq!(
+            replica.listed(&vec![Span::FULL; 17]),
+            None,
+            "too many spans"
+        );
+        // A certificate of a ledger the replica has moved on from proves the
+        // state it held there, which it keeps for a few heights.
+        cluster.run(3, put(2, "b", b"2"));
+        for _ in 0..4 {
+            cluster.beat();
+        }
+        let second = replica.attested(Weight::Quorum).unwrap();
+        assert!(second.applied().height() > first.applied().height());
+        assert!(replica.certify(&Claim::State, Weight::Quorum).is_some());
+        replica.inner.lock().attested = Words::new(None, Some(first));
+        let then = replica
+            .certify(&Claim::Keys(Span::FULL), Weight::Quorum)
+            .unwrap();
+        let earlier = then.open(&vouchers(), Weight::Quorum).unwrap();
+        let at = earlier.state().unwrap().version();
+        assert_eq!(
+            earlier.keys(at, &Span::FULL.into()),
+            Ok(Keys::Read(vec![(b"a".to_vec(), b"1".to_vec())])),
+            "as it was then: without `b`"
+        );
+        for (key, value) in [(b"a", Some(b"1".to_vec())), (b"b", None), (b"c", None)] {
+            let one =
+                Span::new(key.as_slice(), End::Before([key.as_slice(), &[0]].concat())).unwrap();
+            let proof = replica
+                .certify(&Claim::Keys(one.clone()), Weight::Quorum)
+                .unwrap();
+            let shown = proof
+                .open(&vouchers(), Weight::Quorum)
+                .unwrap()
+                .keys(at, &one.into());
+            let expected: Vec<(Vec<u8>, Vec<u8>)> = value
+                .into_iter()
+                .map(|value| (key.to_vec(), value))
+                .collect();
+            assert_eq!(shown, Ok(Keys::Read(expected)), "{key:?} alone");
+        }
     }
 }
 
@@ -1749,6 +1719,8 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     assert!(replica.attested(Weight::OneHonest).is_some());
 }
 
+mod owed;
+mod pledges;
 mod renew;
 mod split;
 mod stolen;
