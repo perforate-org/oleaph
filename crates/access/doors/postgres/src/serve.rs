@@ -119,7 +119,10 @@ async fn answer<D: Databases>(
     connection.welcome(startup.set, &mut replies);
     line.send(&mut replies).await?;
     loop {
-        let (messages, malformed) = line.messages().await?;
+        let Came {
+            messages,
+            malformed,
+        } = line.messages().await?;
         match (connection.heed(messages, &mut replies).await, malformed) {
             (After::Open, None) => line.send(&mut replies).await?,
             (After::Open, Some(Malformed)) => {
@@ -137,6 +140,13 @@ enum More {
     Some,
     /// It left.
     Over,
+}
+
+/// What came at once, up to where the client waits.
+struct Came {
+    messages: Vec<Message>,
+    /// Whether what follows them is none.
+    malformed: Option<Malformed>,
 }
 
 /// The bytes between the server and a client.
@@ -185,15 +195,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Line<T> {
         }
     }
 
-    /// The next messages, up to where the client waits, and whether what
-    /// follows them is none.
-    async fn messages(&mut self) -> io::Result<(Vec<Message>, Option<Malformed>)> {
+    /// The next messages.
+    async fn messages(&mut self) -> io::Result<Came> {
         let mut messages = Vec::new();
         let mut room = Some(ROOM);
         while let Some(left) = room {
             let (message, length) = match self.message().await? {
                 Ok(next) => next,
-                Err(malformed) => return Ok((messages, Some(malformed))),
+                Err(malformed) => {
+                    return Ok(Came {
+                        messages,
+                        malformed: Some(malformed),
+                    });
+                }
             };
             room = left.checked_sub(length.max(LEAST_ROOM));
             let is_waiting = message.is_end() || message == Message::Flush;
@@ -202,7 +216,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Line<T> {
                 break;
             }
         }
-        Ok((messages, None))
+        Ok(Came {
+            messages,
+            malformed: None,
+        })
     }
 
     /// The next message, and of how many bytes it is. That the client left is
