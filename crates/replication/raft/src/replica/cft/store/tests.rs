@@ -8,6 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_cft::{Hard, Journal, Record, Term};
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_graph::{Change, Partitions, Vgp};
@@ -485,6 +486,88 @@ fn a_seed_whose_home_holds_a_snapshot_opens_on_that_snapshot() {
         for store in stores {
             store.shutdown().unwrap();
         }
+    });
+}
+
+/// A lone store whose replica of the first shard split at `m`, "a" on its
+/// left and "z" in the shard it returns, whose seed is not planted yet.
+async fn split_unplanted(
+    root: &tempfile::TempDir,
+    posts: &Posts,
+) -> (Vec<Store<Test, Posts>>, ShardId) {
+    let stores = open(root, posts, &[1]);
+    stores[0].found([(id(1), peer(1))]).unwrap();
+    let first = leader(&stores, ShardId::FIRST).await;
+    let writes = WriteBatch::new().put("a", "1").put("z", "2");
+    let _written = first.write(writes).await.unwrap();
+    let right = ShardId::new(7);
+    let _halves = first.split(b"m", right).await.unwrap();
+    (stores, right)
+}
+
+/// That the lone store's `shard` holds "z" and takes a write, and does
+/// both again after a crash.
+async fn lasts(
+    root: &tempfile::TempDir,
+    posts: &Posts,
+    stores: Vec<Store<Test, Posts>>,
+    shard: ShardId,
+) {
+    let holds = |replica: &Replica<Test>| {
+        let state = replica.copied().unwrap();
+        state.kv().get(b"z").unwrap().is_some()
+    };
+    let planted = leader(&stores, shard).await;
+    assert!(holds(&planted), "it opens on the seed");
+    let writes = WriteBatch::new().put("y", "3");
+    assert!(planted.write(writes).await.is_ok(), "it takes a write");
+    for store in stores {
+        store.crash().unwrap();
+    }
+    let reopened = open(root, posts, &[1]);
+    let again = leader(&reopened, shard).await;
+    assert!(holds(&again), "it comes back with the seed");
+    let more = WriteBatch::new().put("x", "4");
+    assert!(again.write(more).await.is_ok(), "and goes on taking them");
+    for store in reopened {
+        store.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn a_shard_that_mail_opens_before_its_seed_is_planted_survives_a_crash() {
+    SimRuntime::with_seed(9).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let (stores, right) = split_unplanted(&root, &posts).await;
+        {
+            // As the inbox does when mail comes for a shard it lacks.
+            let shared = &stores[0].shared;
+            let _opening = shared.opening.lock();
+            let early = shared.open(right).unwrap();
+            assert!(!early.is_initialized(), "its seed is not in place");
+        }
+        stores[0].plant().unwrap();
+        lasts(&root, &posts, stores, right).await;
+    });
+}
+
+#[test]
+fn a_replica_that_voted_before_its_seed_was_planted_knows_its_members() {
+    SimRuntime::with_seed(10).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let (stores, right) = split_unplanted(&root, &posts).await;
+        {
+            let log = stores[0].shared.layout.home(right).log();
+            let options = oleaph_wal::Options::default();
+            let (mut journal, _) = Journal::open(log, options).unwrap();
+            let voted = Hard::new(Term::new(3), Some(id(2)));
+            journal.write([Record::Hard(voted)]).unwrap();
+            journal.sync().unwrap();
+        }
+        stores[0].plant().unwrap();
+        lasts(&root, &posts, stores, right).await;
     });
 }
 

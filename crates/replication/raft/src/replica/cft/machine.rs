@@ -253,7 +253,14 @@ impl ShardMachine {
         let (home, nursery, heralds) = ground.into_parts();
         home.settle_pages()?;
         let snapshots = SnapshotDir::open(&home.snapshot())?;
-        let nursed = nursery.take(shard).filter(|_| !home.pages().is_dir());
+        // The journal starts after the first state for good, so a machine
+        // opens on the one in memory only once its seed is this home's
+        // snapshot: mail may open it before the seed is written.
+        let nursed = home
+            .holds_snapshot()
+            .then(|| nursery.take(shard))
+            .flatten()
+            .filter(|_| !home.pages().is_dir());
         let (held, state) = match nursed {
             Some(start) => start,
             None => stored(&home, &snapshots, shard)?,
