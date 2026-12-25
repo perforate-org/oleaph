@@ -262,11 +262,11 @@ fn the_tree_names_contents_as_the_field_does() {
     let rest: Model = [("a", 9), ("b", 5_000)]
         .map(|(key, len)| (key.into(), vec![7; len]))
         .into();
-    let held = |(key, rest): (&Vec<u8>, &Vec<u8>)| (key.clone(), [&[0], &rest[..]].concat());
+    let held = |(key, named): (&Vec<u8>, &Vec<u8>)| (key.clone(), [&[0], &named[..]].concat());
     let model: Model = rest.iter().map(held).collect();
-    let write = |name: &str, model: &Model| {
+    let write = |name: &str, all: &Model| {
         let path = dir.path().join(name);
-        Field::write(&path, FieldId::new(1), &Bounds::ALL, &listed(model), naming)
+        Field::write(&path, FieldId::new(1), &Bounds::ALL, &listed(all), naming)
     };
     let (field, plots) = write("f", &model).unwrap();
     assert_eq!(over(&plots).root(), whole(&rest).root());
@@ -276,7 +276,7 @@ fn the_tree_names_contents_as_the_field_does() {
     let digests = field.read(plots[0].place()).unwrap().digests(&[]);
     let named = rest.iter();
     let named: Vec<_> = named
-        .map(|(key, rest)| (key.clone(), Digest::of(rest)))
+        .map(|(key, content)| (key.clone(), Digest::of(content)))
         .collect();
     assert_eq!(digests, named);
     // Named another way, what lies apart is not what its page says.
