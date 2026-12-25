@@ -53,6 +53,12 @@ impl Edit {
         &self.lowered.unknown
     }
 
+    /// As [`Query::holds_by`](crate::Query::holds_by).
+    #[must_use]
+    pub fn holds_by(&self, newer: &Catalog) -> bool {
+        self.lowered.holds_by(newer)
+    }
+
     /// Whether its answer tells anything: what it returns, or how many rows
     /// it changed.
     #[must_use]

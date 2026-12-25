@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use oleaph_graph::GlobalVertexId;
 
+use crate::catalog::Catalog;
 use crate::catalog::index::entry::{Numbered, Seen};
 use crate::catalog::index::{Building, Carriers};
 use crate::plan::{Along, Taken};
@@ -49,25 +50,26 @@ pub async fn fill<G: Graph>(
 }
 
 /// The changes that give each of `edges` the entry that it is to have in the
-/// index that is `building`, as [`fill`] does for vertices.
+/// index that is `building` by `catalog`, as [`fill`] does for vertices.
 ///
 /// # Errors
 ///
 /// As [`fill`].
 pub async fn fill_edges<G: Graph>(
     graph: &G,
-    building: Building<'_>,
+    (catalog, building): (&Catalog, Building<'_>),
     edges: &[Numbered],
 ) -> Result<Changes, Broken<G::Error>> {
     let owner = |edge: &Numbered| Edge::new(edge.ends, edge.number);
     let wants = edges.iter().map(owner).map(Owner::Edge).map(Want::Record);
-    let mut facts = Facts::default();
+    let mut facts = Facts::laid(catalog.layouts());
     facts.learn(Read::of(graph, wants.collect()).await?)?;
     let keeps = |edge: &Edge| {
         let record = facts.record(Owner::Edge(*edge));
-        record.is_some_and(|record| !record.is_empty())
+        edge.packed().is_none() && record.is_some_and(|record| !record.is_empty())
     };
-    // One that is gone keeps nothing, as one that lost its properties does.
+    // One that is gone keeps nothing, as one that lost its properties does,
+    // and one that has them with it says nothing of being there.
     let doubted = edges.iter().map(owner).filter(|edge| !keeps(edge));
     let doubted = doubted.map(Edge::ends).collect();
     let there = facts.between(graph, &doubted).await?;
@@ -106,11 +108,6 @@ pub async fn numbered_edges<G: Graph>(
     let edges = Facts::default()
         .edges(graph, &vertices, Along::Out, &taken)
         .await?;
-    let numbered = edges.into_values().flatten().filter_map(|edge| {
-        Some(Numbered {
-            ends: edge.ends(),
-            number: edge.number()?,
-        })
-    });
+    let numbered = edges.into_values().flatten().filter_map(Edge::told);
     Ok(numbered.collect())
 }

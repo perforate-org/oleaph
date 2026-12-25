@@ -8,17 +8,18 @@ use leaph_gql::value::uuid::Uuid;
 use leaph_gql_eval::store::{is_storable, store};
 use leaph_sql::schema::{
     Column as Written, ColumnDefault, Generated, Mode, Nullability, OnDelete, OnExisting,
-    OnMissing, SchemaChange, Shape, Storage, Table as Declared, Uniqueness,
+    OnMissing, SchemaChange, Shape, Storage as Kept, Table as Declared, Uniqueness,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
 use super::indexing::Otherwise;
 use super::tables::Named as Schema;
 use crate::catalog::index::Sharing;
+use crate::catalog::layout::Layout;
 use crate::catalog::name::Name;
 use crate::catalog::table::preset::{Giving, Preset, Uuids};
 use crate::catalog::table::source::Source;
-use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Table};
+use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Storage, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::given::NOW;
 use crate::plan::lower::{self, Refused};
@@ -143,12 +144,11 @@ impl Definition {
                 if !column.preset().is_none_or(is_timeless) {
                     return Err(refused("a new column whose default is the time"));
                 }
-                let rows = rows(catalog, &table);
-                Ok(
-                    rows.map_or(TableChange::Missing(table, Otherwise::Fails), |rows| {
-                        TableChange::Widen(rows, column)
-                    }),
-                )
+                let Some(rows) = rows(catalog, &table) else {
+                    return Ok(TableChange::Missing(table, Otherwise::Fails));
+                };
+                is_placed(rows, &column)?;
+                Ok(TableChange::Widen(rows, column))
             }
             SchemaChange::DropColumn(drop) => {
                 let (of, name) = (name(drop.table())?, name(drop.column())?);
@@ -235,8 +235,11 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
     };
     let declared = Table::new(columns.collect::<Result<_, _>>()?, key).opened(openness);
     let Shape::Edge(edge) = table.shape() else {
-        let rows = catalog.node_label(&label).map(Rows::Nodes);
-        return Ok((rows.ok_or_else(unnamed)?, declared));
+        let rows = Rows::Nodes(catalog.node_label(&label).ok_or_else(unnamed)?);
+        for column in declared.columns() {
+            is_placed(rows, column)?;
+        }
+        return Ok((rows, declared));
     };
     let pairs = edge.connections().iter();
     let pairs = pairs.map(|pair| Ok((node(pair.from())?, node(pair.to())?)));
@@ -244,9 +247,24 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
         OnDelete::Cascade => Orphan::Goes,
         _ => Orphan::Holds,
     };
+    let _layout = declared.layout().map_err(|why| refused(&why.to_string()))?;
     let rows = catalog.edge_label(&label).map(Rows::Edges);
     let declared = declared.between(pairs.collect::<Result<_, Refused>>()?, orphan);
     Ok((rows.ok_or_else(unnamed)?, declared))
+}
+
+/// Nothing, if rows such as `rows` can have the values of `column` where it is
+/// to keep them.
+fn is_placed(rows: Rows, column: &Column) -> Result<(), Refused> {
+    match (column.storage(), rows) {
+        (Storage::Record, _) => Ok(()),
+        (Storage::Inline, Rows::Nodes(_)) => {
+            Err(refused("a column of nodes that is stored inline"))
+        }
+        (Storage::Inline, Rows::Edges(_)) => Layout::of([column.lies()])
+            .map(|_| ())
+            .map_err(|why| refused(&why.to_string())),
+    }
 }
 
 /// The column that `written` declares.
@@ -255,9 +273,6 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
     reason = "leaph may come to say more than this knows"
 )]
 fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
-    if written.storage() != Storage::Record {
-        return Err(refused("a column that is stored inline"));
-    }
     let property = catalog.property(&name(written.name())?);
     let kind = written.value_type();
     if !is_storable(kind) {
@@ -289,7 +304,12 @@ fn column(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
         _ => Sharing::Many,
     };
     let property = property.ok_or_else(|| refused("a column whose name has no number"))?;
+    let storage = match written.storage() {
+        Kept::Inline => Storage::Inline,
+        _ => Storage::Record,
+    };
     let column = Column::new(property, kind).needed(need).shared(sharing);
+    let column = column.stored_in(storage);
     Ok(column.preset_to(preset))
 }
 

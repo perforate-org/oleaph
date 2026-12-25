@@ -1,6 +1,8 @@
 //! The names of a graph's labels and properties.
 
+pub(crate) mod bond;
 pub(crate) mod index;
+pub(crate) mod layout;
 pub(crate) mod mark;
 pub(crate) mod name;
 pub(crate) mod numbers;
@@ -10,16 +12,17 @@ use std::collections::BTreeSet;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_data::PropertyId;
-use oleaph_graph::Vgp;
+use oleaph_data::{PropertyId, Record};
+use oleaph_graph::{EdgeValue, Vgp};
 
 use self::index::entry::Stretch;
 use self::index::readable::Readable;
 use self::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
+use self::layout::{Layouts, packed};
 use self::mark::Mark;
 use self::name::{BadName, Name};
-use self::numbers::{Kind, Numbers, is_given};
-use self::table::{Column, Rows, Step, Table, Tables, Undeclared};
+use self::numbers::{Form, Kind, Numbers, as_named, is_given};
+use self::table::{Column, Rows, Step, Storage, Table, Tables, Undeclared};
 
 /// Which number each name of a namespace's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
@@ -31,9 +34,11 @@ use self::table::{Column, Rows, Step, Table, Tables, Undeclared};
 /// itself, below that, can say what a number is called
 /// ([`Catalog::call`]): then a query and the program find the same edges.
 ///
-/// A label of edges is given two numbers, of which it goes by the first, an
-/// even one. By the second go its edges that have properties
-/// ([`Linked`](crate::Linked)).
+/// A label of edges is given four numbers, of which it goes by the first. By
+/// the others go its edges that have properties ([`Linked`](crate::Linked)):
+/// the graph keeps edges apart by what they carry. A label whose edges ever
+/// had columns with them (`STORAGE INLINE`) gives its number up when its table
+/// goes, and the name is given another.
 ///
 /// Two labels of a kind never differ in the case of their ASCII letters
 /// alone, for SQL would not tell them apart.
@@ -45,6 +50,7 @@ pub struct Catalog {
     properties: Numbers,
     indexes: Indexes,
     tables: Tables,
+    layouts: Layouts,
 }
 
 /// A label or a property by its name, as a query writes it.
@@ -90,6 +96,7 @@ impl Default for Catalog {
             properties: Numbers::new(Kind::Property),
             indexes: Indexes::default(),
             tables: Tables::default(),
+            layouts: Layouts::default(),
         }
     }
 }
@@ -278,6 +285,20 @@ impl Catalog {
         Ok(self.indexed(self.indexes.without(id)?))
     }
 
+    /// The properties that an edge carries as `value`, `label` being what the
+    /// graph has it under; `None` where that says which it is, or nothing.
+    #[must_use]
+    pub fn carried(&self, label: EdgeLabel, value: &EdgeValue) -> Option<Record> {
+        let is_packed = Form::of(label) == Some(Form::Packed);
+        let layout = self.layouts.get(as_named(label)).filter(|_| is_packed)?;
+        layout.unpack(packed(value)?)
+    }
+
+    /// How the edges of each label have their properties with them.
+    pub(crate) fn layouts(&self) -> Layouts {
+        self.layouts.clone()
+    }
+
     /// What is declared of the graph.
     pub(crate) const fn tables(&self) -> &Tables {
         &self.tables
@@ -327,9 +348,15 @@ impl Catalog {
     ///
     /// # Errors
     ///
-    /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`] and
-    /// [`Undeclared::Busy`].
+    /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`],
+    /// [`Undeclared::Laid`] and [`Undeclared::Busy`].
     pub fn widen(&self, rows: Rows, column: &Column) -> Result<Self, Undeclared> {
+        if let (Storage::Inline, Rows::Edges(label)) = (column.storage(), rows)
+            && let Some(layout) = self.layouts.get(label)
+            && !column.lies().is_some_and(|column| layout.has(column))
+        {
+            return Err(Undeclared::Laid(self.called(rows)));
+        }
         let name = self.property_called(column.property());
         let tables = self.after(rows, Step::Widen(column, &name))?;
         Ok(self.tabled(tables, &self.indexes))
@@ -354,11 +381,20 @@ impl Catalog {
     ///
     /// # Errors
     ///
-    /// [`Undeclared::Missing`], and [`Undeclared::Busy`] when it is at
-    /// something else by now.
+    /// [`Undeclared::Missing`], [`Undeclared::Unlaid`], and
+    /// [`Undeclared::Busy`] when it is at something else by now.
     pub fn settle(&self, rows: Rows, since: Mark) -> Result<Self, Undeclared> {
         let tables = self.after(rows, Step::Settle(since))?;
-        Ok(self.tabled(tables, &self.indexes))
+        // Before, it might have come to nothing, and edges are in the way of
+        // giving the number up.
+        let layouts = match (rows, tables.get(rows)) {
+            (Rows::Edges(label), Some(table)) => self.layouts.with(label, table.layout()?),
+            (Rows::Nodes(_) | Rows::Edges(_), _) => self.layouts.clone(),
+        };
+        Ok(Self {
+            layouts,
+            ..self.tabled(tables, &self.indexes)
+        })
     }
 
     /// The next catalog, in which nothing gets the label of the table of
@@ -414,8 +450,7 @@ impl Catalog {
     #[must_use]
     pub fn leaving(&self, rows: Rows) -> Vec<IndexId> {
         let all = self.indexes.iter();
-        let is_so =
-            |index: &Index| index.carriers() == rows.carriers() && index.phase() >= Phase::Leaving;
+        let is_so = |index: &Index| rows.are(index.carriers()) && index.phase() >= Phase::Leaving;
         all.filter(|(_, index)| is_so(index))
             .map(|(id, _)| id)
             .collect()
@@ -434,7 +469,7 @@ impl Catalog {
                 name.is_ok_and(|name| name == *index.name()) && Some(index.since()) >= since
             };
             let is_new = table.is_some_and(|table| table.is_new(by));
-            index.carriers() == rows.carriers()
+            rows.are(index.carriers())
                 && property.is_none_or(|property| property == by)
                 && (!is_new || is_for_it())
         };
@@ -473,7 +508,14 @@ impl Catalog {
     /// As [`Self::settle`].
     pub fn undeclare(&self, rows: Rows, since: Mark) -> Result<Self, Undeclared> {
         let tables = self.after(rows, Step::Remove(since))?;
-        Ok(self.tabled(tables, &self.left_by(rows, None)))
+        let mut next = self.tabled(tables, &self.left_by(rows, None));
+        if let Rows::Edges(label) = rows
+            && self.layouts.get(label).is_some()
+        {
+            // It was settled, so no edge has the label.
+            next.edge_labels.retire(label.id());
+        }
+        Ok(next)
     }
 
     /// What the table of `rows` is called.
@@ -576,11 +618,12 @@ impl Catalog {
             properties: self.properties.only(names),
             indexes: self.indexes.clone(),
             tables: Tables::default(),
+            layouts: self.layouts.clone(),
         }
     }
 
     /// Its bytes: `version u64 | node labels | edge labels | properties |
-    /// indexes | tables`.
+    /// indexes | tables | layouts`.
     ///
     /// # Errors
     ///
@@ -592,6 +635,7 @@ impl Catalog {
         self.properties.encode(&mut out)?;
         self.indexes.encode(&mut out)?;
         self.tables.encode(&mut out)?;
+        self.layouts.encode(&mut out)?;
         Ok(out)
     }
 
@@ -609,6 +653,7 @@ impl Catalog {
             properties: Numbers::decode(Kind::Property, &mut reader)?,
             indexes: Indexes::decode(&mut reader)?,
             tables: Tables::decode(&mut reader)?,
+            layouts: Layouts::decode(&mut reader)?,
         };
         reader.finish()?;
         Ok(catalog)
@@ -840,13 +885,15 @@ mod tests {
     fn other_bytes_are_no_catalog() {
         let labels = |entries: &[(u16, &str)]| {
             let mut bytes = 1_u64.to_le_bytes().to_vec();
+            // The last number that was given.
+            bytes.extend_from_slice(&0xFFFE_u16.to_le_bytes());
             bytes.extend_from_slice(&u32::try_from(entries.len()).unwrap().to_le_bytes());
             for (number, name) in entries {
                 bytes.extend_from_slice(&number.to_le_bytes());
                 oleaph_codec::put_bytes(&mut bytes, name.as_bytes()).unwrap();
             }
-            // No edge labels, no properties, no index was ever made, no tables.
-            bytes.extend_from_slice(&[0; 28]);
+            // No edge labels, no properties, no index was ever made, no tables, no layouts.
+            bytes.extend_from_slice(&[0; 36]);
             Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
         };
         assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -859,7 +906,7 @@ mod tests {
         ] {
             assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
         }
-        assert_eq!(Catalog::decode(&[0; 41]), Err(DecodeError::Trailing));
-        assert_eq!(Catalog::decode(&[0; 39]), Err(DecodeError::Truncated));
+        assert_eq!(Catalog::decode(&[0; 51]), Err(DecodeError::Trailing));
+        assert_eq!(Catalog::decode(&[0; 49]), Err(DecodeError::Truncated));
     }
 }

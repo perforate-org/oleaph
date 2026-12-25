@@ -9,6 +9,7 @@ mod names;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lara_graph::EdgeLabel;
 use leaph_gql::Value;
 use leaph_gql::ast;
 use leaph_gql::ast::SetOp;
@@ -22,6 +23,7 @@ use leaph_gql_planner::plan::{
 use self::expr::Terms;
 pub(crate) use self::expr::preset;
 use self::names::Scope;
+use crate::catalog::layout::Layouts;
 use crate::catalog::name::Name;
 use crate::catalog::{Catalog, Named};
 use crate::plan::early::early;
@@ -67,11 +69,23 @@ impl Refused {
 pub(crate) struct Lowered {
     /// The plan.
     pub plan: Plan,
+    /// How the edges that it meets have their properties with them.
+    pub layouts: Layouts,
+    /// The labels of edges that it says, by their names.
+    pub edges: Vec<(EdgeLabel, Name)>,
     /// The names of it that the catalog has a number for.
     pub known: BTreeSet<Name>,
     /// Names the catalog has no number for. Nothing goes by them, unless
     /// the catalog is an old one.
     pub unknown: Vec<String>,
+}
+
+impl Lowered {
+    /// Whether the edges that it says go by the same numbers in `newer`.
+    pub(crate) fn holds_by(&self, newer: &Catalog) -> bool {
+        let mut edges = self.edges.iter();
+        edges.all(|(label, name)| newer.edge_label(name) == Some(*label))
+    }
 }
 
 /// What a plan is carried out for.
@@ -134,6 +148,11 @@ pub(crate) fn lower(
                 Purpose::Change(ending) => ending,
             },
         },
+        layouts: catalog.layouts(),
+        edges: known
+            .iter()
+            .filter_map(|name| Some((catalog.edge_label(name)?, name.clone())))
+            .collect(),
         known,
         unknown,
     })

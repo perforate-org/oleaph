@@ -80,6 +80,10 @@ pub enum Fault {
     /// A value that another vertex or edge has, where only one may.
     #[error("another has this value, and only one may")]
     Taken,
+    /// An edge that carries its properties in a way that is newer than the
+    /// catalog the query goes by.
+    #[error("an edge has its properties with it in a way that the catalog does not say")]
+    Unlaid,
     /// Something that does not keep to what is declared of its label.
     #[error("{0}")]
     Breach(Breach),

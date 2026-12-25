@@ -15,6 +15,7 @@ mod declared;
 mod edits;
 mod graph;
 mod indexes;
+mod inline;
 mod late;
 mod led;
 mod moved;

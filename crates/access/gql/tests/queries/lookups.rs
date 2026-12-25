@@ -245,18 +245,18 @@ fn the_first_of_two_that_are_as_good_is_gone_from() {
         // One is over 35; three are over 1.
         (
             "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE a.age > 35 AND b.age > 1 RETURN b.name",
-            2,
+            3,
         ),
         // Those of an edge are read with it.
         (
             "MATCH (a:Person)-[e:KNOWS]->(b) WHERE a.age > 35 AND e.age > 1 RETURN b.name",
-            2,
+            3,
         ),
         // A stretch with two ends has less than one with one: it is Bob's.
         (
             "MATCH (a:Person)-[:KNOWS]->(b:Person) \
              WHERE a.age > 1 AND b.age > 20 AND b.age < 30 RETURN b.name",
-            2,
+            3,
         ),
     ] {
         let held = tied().ready();
@@ -295,7 +295,7 @@ fn an_index_is_filled_with_an_entry_of_each_edge_that_has_the_property() {
         let building = catalog.building(id).unwrap().unwrap();
         let filled = async {
             let edges = numbered_edges(&held, index.carriers(), held.nodes()).await?;
-            fill_edges(&held, building, &edges).await
+            fill_edges(&held, (catalog, building), &edges).await
         };
         let changes = filled.now_or_never().unwrap().unwrap();
         let entries = changes.entered.iter();
@@ -326,7 +326,7 @@ fn an_index_of_each_vertex_is_filled_with_edges_that_lack_the_property_too() {
     let catalog = held.catalog();
     let named = catalog.indexes().named(&"KNOWS_age_From".parse().unwrap());
     let building = catalog.building(named.unwrap().0).unwrap().unwrap();
-    let filled = fill_edges(&held, building, &edges).now_or_never();
+    let filled = fill_edges(&held, (catalog, building), &edges).now_or_never();
     let changes = filled.unwrap().unwrap();
     let entries = changes.entered.iter();
     let entries = entries.map(|(edge, place)| place.edge_entry(*edge));

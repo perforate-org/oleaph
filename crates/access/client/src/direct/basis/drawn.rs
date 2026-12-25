@@ -4,50 +4,64 @@ use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
 use oleaph_data::{Record, Value as _};
-use oleaph_gql::{Changes, Numbered, Place, RecordOf, Rewritten, Shift};
-use oleaph_graph::{
-    Change, EdgeIntent, EdgeIntents, EdgeValue, Ends, GlobalVertexId, Removal, Vgp,
-};
+use oleaph_gql::{Bond, Changes, Numbered, Place, RecordOf, Rewritten, Shift};
+use oleaph_graph::{Change, EdgeIntents, Ends, GlobalVertexId, Removal, Vgp};
 use oleaph_storage::TxnId;
 
 use super::places::{Numbers, numbered};
 
+/// What the edges that a query adds carry, where there is a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Carrying {
+    /// Their properties. A graph that has one like it does not take it.
+    Properties,
+    /// A number, by which the graph keeps their properties beside them.
+    Number,
+}
+
 /// An edge that a query adds, as the graph is to have it.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Link<'c> {
-    ends: Ends,
-    /// The number it is to carry and its properties, if it has any.
-    kept: Option<(u64, &'c Record)>,
+    edge: Bond,
+    record: &'c Record,
     /// Where indexes are to have an entry of it.
     gained: &'c [Place],
 }
 
 impl Link<'_> {
-    /// The partition of the vertex that it leaves.
-    pub(super) const fn partition(&self) -> Vgp {
-        self.ends.from().vgp()
+    /// The partitions of the vertices that it is between.
+    pub(super) fn partitions(&self) -> [Vgp; 2] {
+        let ends = self.edge.ends();
+        [ends.from(), ends.to()].map(GlobalVertexId::vgp)
     }
 
     /// It and where its entries go, if it has properties.
     pub(super) fn gains(&self) -> Option<(Numbered, &[Place])> {
-        let (number, _) = self.kept?;
-        let ends = self.ends;
-        Some((Numbered { ends, number }, self.gained))
+        Some((self.edge.numbered()?, self.gained))
     }
 }
 
-/// The edges that `changes` adds between vertices numbered as in `numbers`.
-/// Those with properties are numbered from one drawn by `id`, which no other
-/// transaction has.
-pub(super) fn links<'c>(changes: &'c Changes, numbers: &Numbers, id: TxnId) -> Vec<Link<'c>> {
+/// The edges that `changes` adds between vertices numbered as in `numbers`,
+/// which carry what `carrying` says. Those that carry a number have one drawn
+/// by `id`, which no other transaction has.
+pub(super) fn links<'c>(
+    changes: &'c Changes,
+    numbers: &Numbers,
+    (id, carrying): (TxnId, Carrying),
+) -> Vec<Link<'c>> {
     let mut drawn = drawn(id);
     let links = changes.linked.iter().map(|linked| {
         let ends = linked.ends;
-        let [from, to] = [ends.from(), ends.to()].map(|end| numbered(end, numbers));
-        let record = (!linked.record.is_empty()).then_some(&linked.record);
+        let between = [ends.from(), ends.to()].map(|end| numbered(end, numbers));
+        let packed = match carrying {
+            Carrying::Properties => linked.packed(between),
+            Carrying::Number => None,
+        };
+        let edge = packed.or_else(|| linked.numbered(between, drawn.next()?));
+        let [from, to] = between;
         Link {
-            ends: Ends::new(from, ends.label(), to),
-            kept: record.and_then(|record| Some((drawn.next()?, record))),
+            edge: edge.unwrap_or_else(|| Bond::Bare(Ends::new(from, ends.label(), to))),
+            record: &linked.record,
             gained: &linked.gained,
         }
     });
@@ -65,11 +79,6 @@ fn drawn(id: TxnId) -> impl Iterator<Item = u64> {
         drawn.fill(&mut number);
         u64::from_le_bytes(number) >> 1
     })
-}
-
-/// What an edge carries that goes by `number`.
-fn carried(number: u64) -> Option<EdgeValue> {
-    EdgeValue::of(&number).ok()
 }
 
 /// What `changes` does to the graph, the vertices it adds numbered as in
@@ -95,17 +104,11 @@ pub(super) fn intents(
     }
     let gone = changes.removed.iter().map(|vertex| (*vertex, Vec::new()));
     let mut gone: BTreeMap<GlobalVertexId, Vec<Vgp>> = gone.collect();
-    let linked = links.iter().map(|link| match link.kept {
-        Some((number, _)) => Some(EdgeIntent::link_with_value(link.ends, carried(number)?)),
-        None => Some(EdgeIntent::link(link.ends)),
-    });
+    let linked = links.iter().map(|link| link.edge.link());
     // One of a vertex that goes is taken with the vertex.
-    let alone = changes.unlinked.iter();
-    let alone = alone.filter(|edge| reach(&mut gone, edge.ends) == Taken::Alone);
-    let alone = alone.map(|edge| match edge.number {
-        Some(number) => Some(EdgeIntent::unlink_with_value(edge.ends, carried(number)?)),
-        None => Some(EdgeIntent::unlink(edge.ends)),
-    });
+    let alone = changes.unlinked.iter().map(|unlinked| unlinked.edge);
+    let alone = alone.filter(|edge| reach(&mut gone, edge.ends()) == Taken::Alone);
+    let alone = alone.map(|edge| edge.unlink());
     let edges: Option<EdgeIntents> = linked.chain(alone).collect();
     let intents = intents.and(edges?)?;
     let mut removals = gone
@@ -167,16 +170,15 @@ pub(super) fn records(
     });
     let removed = changes.removed.iter();
     let removed = removed.map(|vertex| (RecordOf::vertex(*vertex), None));
-    let linked = links.iter().filter_map(|link| {
-        let (number, record) = link.kept?;
-        Some((RecordOf::edge(link.ends.from(), number), kept(record)))
-    });
+    let linked = links
+        .iter()
+        .filter_map(|link| Some((RecordOf::of(&link.edge)?, kept(link.record))));
     let revised = changes.revised.iter();
     let revised = revised.map(|revised| (revised.place(), kept(&revised.record.to)));
     let unlinked = changes
         .unlinked
         .iter()
-        .filter_map(|edge| Some((RecordOf::edge(edge.ends.from(), edge.number?), None)));
+        .filter_map(|unlinked| Some((RecordOf::of(&unlinked.edge)?, None)));
     let vertices = added.chain(rewritten).chain(removed);
     vertices
         .chain(linked)

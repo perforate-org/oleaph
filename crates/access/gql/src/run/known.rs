@@ -11,6 +11,7 @@ use super::eval::Sight;
 use super::facts::{Facts, Read, Want};
 use super::fault::Fault;
 use super::graph::Graph;
+use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::Expr;
 use crate::row::Row;
@@ -25,9 +26,10 @@ pub(crate) struct Known<'run, G> {
 }
 
 impl<'run, G: Graph> Known<'run, G> {
-    /// `graph`, of which nothing is known.
-    pub(super) fn new(graph: &'run G) -> Self {
-        Self::with(graph, Facts::default())
+    /// `graph`, of which nothing is known, whose edges have their properties
+    /// with them as `layouts` say.
+    pub(super) fn new(graph: &'run G, layouts: Layouts) -> Self {
+        Self::with(graph, Facts::laid(layouts))
     }
 
     /// `graph`, of which `facts` are known.

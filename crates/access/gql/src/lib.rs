@@ -27,15 +27,19 @@ mod row;
 mod run;
 mod spread;
 
+pub use catalog::bond::Bond;
 pub use catalog::index::entry::{Numbered, Place, Seen, Sought, Stretch, Unordered, Upkeep};
 pub use catalog::index::{
     Building, Carriers, End, Index, IndexId, Indexes, Phase, Sharing, Unindexed,
 };
+pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::table::preset::{Sequence, Uuids};
 pub use catalog::table::rules::{Breach, Why};
-pub use catalog::table::{Column, Need, Openness, Orphan, Rows, Table, Tables, Undeclared};
+pub use catalog::table::{
+    Column, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
+};
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
 pub use leaph_gql_eval::store::{NotStored, store};

@@ -22,6 +22,7 @@ use oleaph_data::PropertyId;
 use self::preset::{Giving, Mint, Preset, Sequence};
 use self::source::Source;
 use super::index::{Carriers, Sharing};
+use super::layout::{Fixed, Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
 
@@ -43,6 +44,14 @@ impl Rows {
             Self::Nodes(label) => Carriers::Nodes(label),
             Self::Edges(label) => Carriers::Edges(label),
         }
+    }
+
+    /// Whether `carriers` are these, or they as an end tells them.
+    pub(super) fn are(self, carriers: Carriers) -> bool {
+        carriers.edges().map_or_else(
+            || carriers == self.carriers(),
+            |label| self == Self::Edges(label),
+        )
     }
 
     pub(super) const fn number(self) -> u16 {
@@ -78,6 +87,16 @@ pub enum Need {
     Required,
 }
 
+/// Where a graph keeps the values of a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Storage {
+    /// In the record of the row, with its other properties.
+    Record,
+    /// With the edge itself, where all that it has fits in there.
+    Inline,
+}
+
 /// What a table does about a property that it has no column for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "there is no third")]
@@ -109,6 +128,7 @@ pub struct Column {
     /// Whether two rows may have the same: if not there is an index that
     /// sees to it.
     sharing: Sharing,
+    storage: Storage,
     /// What a row has that says nothing of it.
     preset: Option<Preset>,
 }
@@ -121,6 +141,7 @@ impl Column {
             kind,
             need: Need::Optional,
             sharing: Sharing::Many,
+            storage: Storage::Record,
             preset: None,
         }
     }
@@ -133,6 +154,16 @@ impl Column {
     /// It, where two rows may have the same as `sharing` says.
     pub(crate) fn shared(self, sharing: Sharing) -> Self {
         Self { sharing, ..self }
+    }
+
+    /// It, whose values are kept as `storage` says.
+    pub(crate) fn stored_in(self, storage: Storage) -> Self {
+        Self { storage, ..self }
+    }
+
+    /// Where its values are kept.
+    pub(crate) const fn storage(&self) -> Storage {
+        self.storage
     }
 
     /// It, where a row has `preset` that says nothing of it.
@@ -149,6 +180,12 @@ impl Column {
     /// The type of the values.
     pub(crate) const fn kind(&self) -> &ValueType {
         self.kind.says()
+    }
+
+    /// How its values would lie with an edge; `None` for those that take more
+    /// bytes or fewer by what they are.
+    pub(crate) fn lies(&self) -> Option<(PropertyId, Fixed)> {
+        Some((self.property, self.kind.fixed()?))
     }
 
     /// What it keeps where `value` is written.
@@ -231,6 +268,10 @@ impl Column {
             Sharing::Many => 0,
             Sharing::One => 1,
         });
+        out.push(match self.storage {
+            Storage::Record => 0,
+            Storage::Inline => 1,
+        });
         out.push(u8::from(self.preset.is_some()));
         self.preset.iter().try_for_each(|preset| preset.encode(out))
     }
@@ -241,6 +282,7 @@ impl Column {
             kind: Source::decode(reader)?,
             need: choice(reader, [Need::Optional, Need::Required])?,
             sharing: choice(reader, [Sharing::Many, Sharing::One])?,
+            storage: choice(reader, [Storage::Record, Storage::Inline])?,
             preset: if choice(reader, [false, true])? {
                 Some(Preset::decode(reader)?)
             } else {
@@ -317,6 +359,14 @@ impl Table {
     #[must_use]
     pub fn columns(&self) -> &[Column] {
         &self.columns
+    }
+
+    /// How what its edges have lies with them, by the columns that are to be
+    /// there; `None` when none is.
+    pub(crate) fn layout(&self) -> Result<Option<Layout>, Unlaid> {
+        let columns = self.columns.iter();
+        let columns = columns.filter(|column| column.storage == Storage::Inline);
+        Layout::of(columns.map(Column::lies))
     }
 
     /// The column that tells rows apart.
@@ -472,6 +522,13 @@ pub enum Undeclared {
     /// Something carries the label of a table that was to go.
     #[error("the table {0} is not empty")]
     Occupied(Name),
+    /// How the edges of the table have their properties with them stays as it
+    /// is from the first on.
+    #[error("the edges of the table {0} have other columns stored inline already")]
+    Laid(Name),
+    /// The columns that are to be with the edges do not go there.
+    #[error("{0}")]
+    Unlaid(#[from] Unlaid),
     /// The program that numbers the label itself puts it on vertices and
     /// edges without a word to any table.
     #[error("the label {0} is one that a program numbered: no table can be made of it")]
@@ -721,7 +778,7 @@ impl Tables {
     /// Appends `count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
     /// since u64 | openness u8 | orphan u8 | key u8 (property u16)? | ends u32
     /// (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
-    /// sharing u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
+    /// sharing u8 | storage u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_len(out, self.held.len())?;
         for (rows, table) in self.iter() {

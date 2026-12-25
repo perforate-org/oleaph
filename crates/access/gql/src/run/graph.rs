@@ -9,7 +9,8 @@ use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
-use crate::catalog::index::entry::{Stretch, node_of};
+use crate::catalog::bond::Bond;
+use crate::catalog::index::entry::{Numbered, Stretch, node_of};
 use crate::catalog::mark::Mark;
 use crate::catalog::table::preset::{Sequence, Uuids};
 
@@ -38,6 +39,17 @@ impl RecordOf {
         Self {
             beside: from,
             edge: Some(number),
+        }
+    }
+
+    /// Where the properties of `edge` are, unless it has none or has them with
+    /// it.
+    #[must_use]
+    pub const fn of(edge: &Bond) -> Option<Self> {
+        if let Bond::Numbered(Numbered { ends, number }) = edge {
+            Some(Self::edge(ends.from(), *number))
+        } else {
+            None
         }
     }
 
@@ -92,6 +104,18 @@ pub struct Page {
     pub order: Order,
     /// How many there are at most.
     pub most: u32,
+}
+
+impl Page {
+    /// No entry of `partition`: whoever asks for it learns of the mark.
+    pub(crate) fn nothing(partition: Vgp) -> Self {
+        Self {
+            partition,
+            stretch: Stretch::default(),
+            order: Order::Ascending,
+            most: 0,
+        }
+    }
 }
 
 /// What a graph has where a [`Page`] is.

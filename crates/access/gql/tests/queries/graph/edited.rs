@@ -6,12 +6,10 @@ use std::sync::atomic::AtomicUsize;
 use futures_util::FutureExt as _;
 use oleaph_data::Value as _;
 use oleaph_gql::{
-    Answer, Answered, Changes, Draft, Edit, Named, Numbered, Parsed, Place, RecordOf, Refused,
-    Text, Unfit, Value,
+    Answer, Answered, Bond, Changes, Draft, Edit, Named, Parsed, Place, RecordOf, Refused, Text,
+    Unfit, Value,
 };
-use oleaph_graph::{
-    Applied, Ask as _, Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId, Incident, Vgp,
-};
+use oleaph_graph::{Applied, Ask as _, Change, Ends, GlobalVertexId, Incident, Vgp};
 
 use super::{Failed, Held, PARTITIONS};
 
@@ -98,35 +96,39 @@ pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
     }
     let place = |vertex| placed.get(&vertex).copied().unwrap_or(vertex);
     for unlinked in &changes.unlinked {
-        let intent = match unlinked.number {
-            Some(number) => {
-                let record = RecordOf::edge(unlinked.ends.from(), number);
-                let _was = after.records.remove(&record).unwrap();
-                EdgeIntent::unlink_with_value(unlinked.ends, carried(number))
-            }
-            None => EdgeIntent::unlink(unlinked.ends),
-        };
+        if let Some(record) = RecordOf::of(&unlinked.edge) {
+            let _was = after.records.remove(&record).unwrap();
+        }
+        let intent = unlinked.edge.unlink().unwrap();
         let _effect = partitions.carry_out(&intent).unwrap();
     }
     let mut turned = Vec::new();
     for linked in &changes.linked {
         let ends = linked.ends;
-        let ends = Ends::new(place(ends.from()), ends.label(), place(ends.to()));
-        let change = if linked.record.is_empty() {
-            Change::AddEdge(ends)
-        } else {
-            after.last += 1;
-            let record = RecordOf::edge(ends.from(), after.last);
-            let _none = after.records.insert(record, linked.record.to_bytes());
-            let edge = Numbered {
-                ends,
-                number: after.last,
-            };
-            turned.extend(turns(&[], &linked.gained, |at| at.edge_entry(edge)));
-            let value = carried(after.last);
-            Change::AddEdgeWithValue { ends, value }
+        let between = [ends.from(), ends.to()].map(place);
+        let is_alone = |edge: &Bond| {
+            let alone = partitions.check(&edge.link().unwrap());
+            assert!(
+                matches!(alone, Ok(()) | Err(oleaph_graph::Error::Present)),
+                "{alone:?}"
+            );
+            alone.is_ok()
         };
-        let _applied = partitions.apply(&change).unwrap();
+        let edge = linked.packed(between).filter(is_alone).or_else(|| {
+            after.last += 1;
+            linked.numbered(between, after.last)
+        });
+        let edge = edge.unwrap_or_else(|| {
+            let [from, to] = between;
+            Bond::Bare(Ends::new(from, ends.label(), to))
+        });
+        if let Some(record) = RecordOf::of(&edge) {
+            let _none = after.records.insert(record, linked.record.to_bytes());
+        }
+        if let Some(edge) = edge.numbered() {
+            turned.extend(turns(&[], &linked.gained, |at| at.edge_entry(edge)));
+        }
+        let _effect = partitions.carry_out(&edge.link().unwrap()).unwrap();
     }
     for change in labels(changes) {
         let _applied = partitions.apply(&change).unwrap();
@@ -158,11 +160,8 @@ pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed) {
         })
     }));
     turned.extend(changes.unlinked.iter().flat_map(|unlinked| {
-        // One without a number is in none.
-        let (ends, number) = (unlinked.ends, unlinked.number.unwrap_or_default());
-        turns(&unlinked.lost, &[], move |at| {
-            at.edge_entry(Numbered { ends, number })
-        })
+        let edge = unlinked.edge.numbered();
+        turns(&unlinked.lost, &[], move |at| at.edge_entry(edge.unwrap()))
     }));
     turned.extend(changes.revised.iter().flat_map(|revised| {
         let (edge, upkeep) = (revised.edge, &revised.upkeep);
@@ -207,11 +206,6 @@ fn turn(entries: &mut BTreeMap<Vec<u8>, Vec<u8>>, turned: Vec<Turn>) {
     for (key, value) in come {
         assert_eq!(entries.insert(key, value), None, "none was there");
     }
-}
-
-/// What an edge carries that goes by `number`.
-fn carried(number: u64) -> EdgeValue {
-    EdgeValue::of(&number).unwrap()
 }
 
 /// The changes of the labels of old nodes in `changes`.

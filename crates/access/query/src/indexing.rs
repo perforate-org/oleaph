@@ -11,8 +11,8 @@ use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Graph as _, IndexChange, IndexId, Labeled, Name, Named, Numbered,
-    Otherwise, Page, Paged, Part, Phase, Rows, Sharing, Stretch, Unindexed, adapt, fill,
+    Carriers, Catalog, Changes, Fault, Graph as _, IndexChange, IndexId, Labeled, Name, Named,
+    Numbered, Otherwise, Page, Paged, Part, Phase, Rows, Sharing, Stretch, Unindexed, adapt, fill,
     fill_edges, numbered_edges,
 };
 use oleaph_graph::{GlobalVertexId, Roster, Vgp};
@@ -380,6 +380,8 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
                     Err(unmade) => unmade,
                 },
                 Err(Unanswered::Broken(Broken::Unread(error))) => error.into(),
+                // A table that came to hold since says what some edges have.
+                Err(Unanswered::Broken(Broken::Fault(Fault::Unlaid))) => Unmade::Outdated,
                 Err(other) => return Err(other),
             };
             if unmade == Unmade::Outdated {
@@ -408,7 +410,7 @@ async fn changes<S: Shards>(
             None => Ok(Changes::default()),
         },
         Work::Enter(id, edges) => match catalog.building(id)? {
-            Some(building) => Ok(fill_edges(graph, building, edges).await?),
+            Some(building) => Ok(fill_edges(graph, (catalog, building), edges).await?),
             None => Ok(Changes::default()),
         },
     }

@@ -6,98 +6,9 @@
 use std::collections::BTreeMap;
 
 use leaph_gql::value::uuid::Uuid;
-use oleaph_gql::{Broken, Fault, Text, Value};
+use oleaph_gql::Value;
 
-use crate::graph::{Failed, Held};
-
-/// A graph that has nothing at first, asked in the two languages.
-struct Asked(Held);
-
-impl Default for Asked {
-    fn default() -> Self {
-        Self(Held::new(&[], &[], &[]))
-    }
-}
-
-impl Asked {
-    /// Has what the SQL `text` defines done.
-    fn does(&mut self, text: &str) {
-        let done = self.0.define(text);
-        done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
-    }
-
-    /// Has the change that `text` in GQL says made.
-    fn writes(&mut self, text: &str) {
-        let done = self.0.edit(text, &BTreeMap::new());
-        let _done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
-        assert!(self.0.is_indexed_right(), "{text}");
-    }
-
-    /// Has the change that `text` in SQL says made.
-    fn changes(&mut self, text: &str) {
-        let done = self.0.sql_edit(text);
-        let _done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
-        assert!(self.0.is_indexed_right(), "{text}");
-    }
-
-    /// The rows that `text` in SQL comes to, which changes the graph.
-    fn returned(&mut self, text: &str) -> Vec<Vec<Value>> {
-        let done = self.0.edits_of(&[Text::sql(text)]);
-        let done = done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
-        assert!(self.0.is_indexed_right(), "{text}");
-        done.last().unwrap().rows().to_vec()
-    }
-
-    /// `text` in SQL changes nothing, as `why` says.
-    fn change_fails(&mut self, text: &str, why: &str) {
-        let error = self.0.sql_edit(text);
-        let error = error.err().unwrap_or_else(|| panic!("{text} is done"));
-        let told = self.told(&error);
-        assert!(told.contains(why), "{text}: {told}");
-    }
-
-    /// The rows that `text` in SQL comes to, wherever it is asked.
-    fn sql(&self, text: &str) -> Vec<Vec<Value>> {
-        let answers = self.0.sql(text, &BTreeMap::new());
-        let [one, apart] = answers.unwrap_or_else(|error| panic!("{text}: {error}"));
-        assert_eq!(one.rows(), apart.rows(), "{text}");
-        one.rows().to_vec()
-    }
-
-    /// The rows that `text` in GQL comes to.
-    fn gql(&self, text: &str) -> Vec<Vec<Value>> {
-        let answer = self.0.gql(text, &BTreeMap::new());
-        let answer = answer.unwrap_or_else(|error| panic!("{text}: {error}"));
-        answer.rows().to_vec()
-    }
-
-    /// What the SQL `text` defines comes to nothing, as `why` says.
-    fn sql_fails(&mut self, text: &str, why: &str) {
-        let error = self.0.define(text);
-        let error = error.err().unwrap_or_else(|| panic!("{text} is done"));
-        let told = self.told(&error);
-        assert!(told.contains(why), "{text}: {told}");
-    }
-
-    /// `text` in GQL changes nothing, as `why` says.
-    fn gql_fails(&mut self, text: &str, why: &str) {
-        let error = self.0.edit(text, &BTreeMap::new());
-        let error = error.err().unwrap_or_else(|| panic!("{text} is done"));
-        let told = self.told(&error);
-        assert!(told.contains(why), "{text}: {told}");
-    }
-
-    /// `error` in words.
-    fn told(&self, error: &Failed) -> String {
-        if let Failed::Fault(Fault::Breach(breach))
-        | Failed::Broken(Broken::Fault(Fault::Breach(breach))) = error
-        {
-            assert!(!breach.to_string().is_empty(), "it is told by numbers too");
-            return breach.told(self.0.catalog());
-        }
-        error.to_string()
-    }
-}
+use crate::asked::Asked;
 
 fn text(text: &str) -> Value {
     Value::Text(text.to_owned())
@@ -263,14 +174,14 @@ fn an_edit_looks_at_the_ends_of_the_edges_that_it_has_to() {
     );
     for (text, fetched) in [
         // An edge that is there goes between its ends already.
-        ("MATCH ()-[e:knows]->() SET e.since = 5", 6),
+        ("MATCH ()-[e:knows]->() SET e.since = 5", 9),
         // Of a node that leaves a table, only edges of tables are held to.
         ("MATCH (t:thing) SET t:person, t.no = 3, t.name = 'It'", 2),
         ("MATCH (t:thing) REMOVE t:person", 4),
     ] {
-        let before = asked.0.fetched();
-        let _done = asked.0.edit(text, &BTreeMap::new()).unwrap();
-        assert_eq!(asked.0.fetched() - before, fetched, "{text}");
+        let before = asked.held().fetched();
+        let _done = asked.held_mut().edit(text, &BTreeMap::new()).unwrap();
+        assert_eq!(asked.held().fetched() - before, fetched, "{text}");
     }
 }
 

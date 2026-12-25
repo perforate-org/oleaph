@@ -74,7 +74,7 @@ impl From<Unmade> for Unanswered {
     fn from(unmade: Unmade) -> Self {
         Self::Broken(match unmade {
             Unmade::Outrun(error) | Unmade::Failed(error) => Broken::Unread(error),
-            Unmade::Outdated => Broken::Unread(Contended),
+            Unmade::Outdated | Unmade::Alike => Broken::Unread(Contended),
             Unmade::Taken => Broken::Fault(Fault::Taken),
         })
     }

@@ -213,8 +213,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let parsed = Parsed::of(text)?;
         let parameters = &*timed(&parsed, parameters, || time(moment));
         let (query, catalog) = self.query(namespace, &parsed, parameters).await?;
-        let graph = Moment::at(self.shards, namespace, moment);
-        Box::pin(self.run((namespace, graph), &query, &catalog)).await
+        let graph = || (namespace, Moment::at(self.shards, namespace, moment));
+        let answered = Box::pin(self.run(graph(), &query, &catalog)).await;
+        let newest = self.newest(namespace, answered.as_ref().err()).await?;
+        if answered.as_ref().is_err_and(is_unlaid) && newest.mark() > catalog.mark() {
+            let again = Query::new(&parsed, &newest, parameters)?;
+            return Box::pin(self.run(graph(), &again, &newest)).await;
+        }
+        answered
     }
 
     /// What `parsed`, in SQL, takes and gives, by what `namespace` declares
@@ -308,10 +314,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let now = || (namespace, Moment::now(self.shards, namespace));
         for _ in 0..TRIES {
             let answered = self.run(now(), &query, &catalog).await;
+            let newest = self.newest(namespace, answered.as_ref().err()).await?;
             // What a statement in SQL means is for the tables to say, and it
             // met something of newer ones.
-            let newest = self.known.get(namespace);
-            if parsed.text().is_sql() && newest.mark() > catalog.mark() {
+            let is_other = newest.mark() > catalog.mark()
+                && (parsed.text().is_sql()
+                    || answered.as_ref().is_err_and(is_unlaid)
+                    || !query.holds_by(&newest));
+            if is_other {
                 query = Query::new(parsed, &newest, parameters)?;
                 catalog = newest;
             } else if !matches!(
@@ -322,6 +332,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             }
         }
         Err(Broken::Unread(Contended).into())
+    }
+
+    /// The newest catalog of `namespace` that is known once a query failed
+    /// with `error`, if it did: that says whether it is to be looked at.
+    async fn newest(
+        &self,
+        namespace: NamespaceId,
+        error: Option<&Unanswered>,
+    ) -> Result<Arc<Catalog>, Unanswered> {
+        if error.is_some_and(is_unlaid) {
+            Ok(self.catalog(namespace).await?)
+        } else {
+            Ok(self.known.get(namespace))
+        }
     }
 
     /// `parsed` by the names of `namespace`, and the names.
@@ -449,6 +473,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         match report {
             Report::Done(answers) if answers.len() == edits.len() => Ok(Some(Ok(answers))),
             Report::Outrun => Ok(Some(Err(Unmade::Outrun(Contended)))),
+            Report::Alike => Ok(Some(Err(Unmade::Alike))),
             Report::Declined => Ok(None),
             Report::Done(_) | Report::Unknown => match errand.settle(self.shards).await {
                 Some(Fate::Unmade) => Ok(None),
@@ -515,6 +540,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 Some(Report::Outrun)
             }
             Unmade::Failed(Uncertain) => Some(Report::Unknown),
+            Unmade::Alike => Some(Report::Alike),
             // It is to come to the same where it was asked.
             Unmade::Taken | Unmade::Failed(_) => None,
         }
@@ -584,7 +610,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut edited = match Box::pin(edit.run(draft)).await {
             Ok(edited) => edited,
             Err(Broken::Unread(error)) => return Ok(Err(error.into())),
-            Err(broken @ Broken::Fault(Fault::Breach(_))) => {
+            Err(broken @ Broken::Fault(Fault::Breach(_) | Fault::Unlaid)) => {
                 return self.breached(namespace, broken, catalog).await;
             }
             Err(broken) => return Err(broken.into()),
@@ -592,6 +618,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         // It is answered before anything changes, so that nothing can go
         // wrong with that any more once it has.
         self.heed(namespace, edited.mark(), catalog).await;
+        if !edit.holds_by(&self.known.get(namespace)) {
+            return Ok(Err(Unmade::Outdated));
+        }
         let mut answered = edited.answer(catalog).await?;
         if matches!(answered, Answered::Numbered(_)) {
             *catalog = self.catalog(namespace).await?;
@@ -674,6 +703,12 @@ fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
     } else {
         Err(Refused::Unlearned(unlearned).into())
     }
+}
+
+/// Whether `error` says that a catalog is too old to tell what some edges
+/// have.
+const fn is_unlaid(error: &Unanswered) -> bool {
+    matches!(error, Unanswered::Broken(Broken::Fault(Fault::Unlaid)))
 }
 
 /// Whether every type in `shape` is known.

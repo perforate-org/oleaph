@@ -56,7 +56,7 @@ impl<E: Error> From<Unread<E>> for Blind<E> {
 /// What a shard goes on with, some at a time.
 #[derive(Debug)]
 enum Way<'a> {
-    Rows(Rows),
+    Rows(Box<Rows>),
     Walk(Walking<'a>),
 }
 
@@ -109,7 +109,7 @@ impl<'a> Sights<'a> {
             }
             match self.ahead.next() {
                 Some(Look::Rows(fragment)) => {
-                    self.way = Some(Way::Rows(Rows::begin(part, fragment)?));
+                    self.way = Some(Way::Rows(Box::new(Rows::begin(part, fragment)?)));
                 }
                 Some(Look::Walk(walk)) => self.way = Some(Way::Walk(Walking::begin(part, walk)?)),
                 Some(look) => self.seen.push(see(look, part)?),

@@ -25,7 +25,7 @@ use super::graph::Graph;
 use super::known::Known;
 use super::{Broken, group, is_within_bounds};
 use crate::catalog::index::entry::Seen;
-use crate::catalog::numbers::with_properties;
+use crate::catalog::numbers::Form;
 use crate::catalog::table::Orphan;
 use crate::catalog::table::preset::Mint;
 use crate::plan::change::{Apart, Change, Leaving, Merge, Met, Rewrite};
@@ -600,7 +600,7 @@ fn holds_graph(value: &Value) -> bool {
 
 /// `record`, if an edge of `label` can keep it.
 fn of_edge(label: EdgeLabel, record: Record) -> Result<Record, Fault> {
-    if record.is_empty() || with_properties(label).is_some() {
+    if record.is_empty() || Form::of(label).is_some() {
         Ok(record)
     } else {
         Err(Fault::EdgeProperties)

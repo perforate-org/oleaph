@@ -80,7 +80,7 @@ pub(in crate::run) async fn near<G: Graph>(
         found.extend(edges.flat_map(|edge| by_edge(hop, row, edge)));
         found = within_bounds(found)?;
     }
-    found.extend(walk::hop(known.parts(), hop, &others).await?);
+    found.extend(walk::hop(known, hop, &others).await?);
     Ok(found)
 }
 

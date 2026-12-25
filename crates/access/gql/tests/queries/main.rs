@@ -10,15 +10,14 @@
     reason = "test code: a failure should panic with context"
 )]
 
+mod asked;
 mod beside;
 mod declared;
 mod edits;
 mod graph;
+mod inline;
 mod lookups;
 mod made_up;
-mod made_up_edits;
-mod model;
-mod model_of_edits;
 mod shown;
 mod sought;
 mod tables;

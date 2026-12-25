@@ -1,6 +1,10 @@
 //! Queries made up at random over graphs made up at random, answered as
 //! the model answers them.
 
+mod edits;
+mod model;
+mod model_of_edits;
+
 use std::collections::BTreeMap;
 
 use oleaph_gql::{Answer, Carried, Fragment, Named, Sharing, Value};
@@ -8,8 +12,8 @@ use proptest::collection::{btree_set, vec};
 use proptest::option;
 use proptest::prelude::*;
 
+use self::model::{Asked, Condition, Drawing, Leap, Mode, Order, Row, Shape, Spot, Wanted, Way};
 use crate::graph::{Held, Link, Node, name};
-use crate::model::{Asked, Condition, Drawing, Leap, Mode, Order, Row, Shape, Spot, Wanted, Way};
 
 pub(crate) const NODE_LABELS: [&str; 2] = ["A", "B"];
 pub(crate) const EDGE_LABELS: [&str; 2] = ["R", "S"];

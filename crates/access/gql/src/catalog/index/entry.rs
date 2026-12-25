@@ -9,6 +9,18 @@
 //!                  its slot  | 'X' | index u32 | vertex u32 | value | other u64 | number u64
 //! ```
 //!
+//! The number of an edge is among those of the vertex that it leaves, unless
+//! it is what the edge has ([`Form::Packed`]). Then the entry says so, lest it
+//! be taken for one by number, and it tells between which two vertices the
+//! edge is, as many others may have the same:
+//!
+//! ```text
+//! edges:           … | value | from u64 | number u64 | to u64 -> nothing
+//! one to a value:  … | value -> from u64 | number u64 | to u64 | 1
+//! edges of a vertex, beside it:
+//!                  … | value | other u64 | number u64 | 1 -> 1
+//! ```
+//!
 //! Integers are big-endian, and `value` sorts as GQL compares values. No
 //! slot begins with these bytes ([`Slot`](oleaph_graph::Vgp)s end long
 //! before), so a shard may split such an index anywhere. One of the edges of
@@ -22,6 +34,7 @@ use oleaph_data::{NodeId, Record, edge_index_partition, edge_index_prefix};
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
 use super::{End, IndexId, Sharing};
+use crate::catalog::numbers::Form;
 
 /// What the keys of every index begin with: past the last slot, where no
 /// name's key is.
@@ -34,6 +47,10 @@ const LONGEST: usize = 256;
 /// The value of an edge that has none, where such an edge has an entry: it
 /// comes before every other.
 const NULL: [u8; 1] = [0];
+
+/// What tells the entries of edges that go by what they have from those that go
+/// by a number.
+const PACKED: u8 = 1;
 
 /// What the hash is of.
 const WHOLE: &str = "oleaph 2026-12 the whole of an indexed value";
@@ -130,15 +147,28 @@ impl Place {
         let mut key = lies.key(&self.value);
         let [near, far] = [near, far].map(|end| end.to_bits().to_be_bytes());
         let number = edge.number.to_be_bytes();
+        let packed: &[u8] = match Form::of(edge.ends.label()) {
+            Some(Form::Packed) => &[PACKED],
+            Some(Form::Bare | Form::Numbered) | None => &[],
+        };
         match self.layout {
             Layout::Whole(Sharing::Many) => {
                 key.extend([near, number].as_flattened());
-                (key, far.to_vec())
+                if packed.is_empty() {
+                    (key, far.to_vec())
+                } else {
+                    key.extend(far);
+                    (key, Vec::new())
+                }
             }
-            Layout::Whole(Sharing::One) => (key, [near, number, far].concat()),
+            Layout::Whole(Sharing::One) => {
+                let told = [near, number, far];
+                (key, [told.as_flattened(), packed].concat())
+            }
             Layout::At(_) => {
                 key.extend([far, number].as_flattened());
-                (key, Vec::new())
+                key.extend_from_slice(packed);
+                (key, packed.to_vec())
             }
         }
     }
@@ -261,13 +291,15 @@ impl<'v> Seen<'v> {
 }
 
 /// An edge that has properties: its ends, with the label of such edges, and
-/// the number that it carries.
+/// the number that it carries. That says what it has, or where the graph keeps
+/// that; the label tells which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[expect(clippy::exhaustive_structs, reason = "that says which it is")]
 pub struct Numbered {
     /// Its ends.
     pub ends: Ends,
-    /// Its number, which no other edge that leaves the same vertex has.
+    /// Its number, which no other edge alike has, nor any that leaves the same
+    /// vertex where it does not say what the edge has.
     pub number: u64,
 }
 
@@ -326,7 +358,7 @@ pub(super) fn vertex(sharing: Sharing, key: &[u8], value: &[u8]) -> Option<Globa
     GlobalVertexId::from_bits(u64::from_be_bytes(*vertex?))
 }
 
-/// The edge, of those with properties of `label`, that the entry at `key`,
+/// The edge, of those of `label` that have properties, that the entry at `key`,
 /// which keeps `value`, tells of in an index of such `sharing`.
 pub(super) fn edge(
     label: EdgeLabel,
@@ -334,11 +366,19 @@ pub(super) fn edge(
     key: &[u8],
     value: &[u8],
 ) -> Option<Numbered> {
-    let (which, to) = value.split_last_chunk::<8>()?;
-    let which = match sharing {
-        Sharing::Many => key,
-        Sharing::One => which,
+    let (form, which, to) = match (sharing, value) {
+        (Sharing::Many, []) => {
+            let (which, to) = key.split_last_chunk::<8>()?;
+            (Form::Packed, which, to)
+        }
+        (Sharing::Many, to) => (Form::Numbered, key, to.first_chunk::<8>()?),
+        (Sharing::One, edge) => {
+            let (edge, packed) = edge.split_first_chunk::<24>()?;
+            let (which, to) = edge.split_last_chunk::<8>()?;
+            (form(packed)?, which, to)
+        }
     };
+    let label = form.label(label)?;
     let (from, number) = which.split_last_chunk::<8>()?;
     let end = |bytes: &[u8; 8]| GlobalVertexId::from_bits(u64::from_be_bytes(*bytes));
     let [from, to] = [from.last_chunk::<8>()?, to].map(end);
@@ -348,9 +388,20 @@ pub(super) fn edge(
     })
 }
 
-/// The edge, of those with properties of `label`, that the entry at `key` tells
-/// of among those of a vertex that is `end` of each.
-pub(super) fn near(label: EdgeLabel, end: End, key: &[u8]) -> Option<Numbered> {
+/// How the edge has its properties whose entry says `packed` of that.
+const fn form(packed: &[u8]) -> Option<Form> {
+    match packed {
+        [] => Some(Form::Numbered),
+        [PACKED] => Some(Form::Packed),
+        _ => None,
+    }
+}
+
+/// The edge, of those of `label` that have properties, that the entry at `key`,
+/// which keeps `value`, tells of among those of a vertex that is `end` of each.
+pub(super) fn near(label: EdgeLabel, end: End, (key, value): (&[u8], &[u8])) -> Option<Numbered> {
+    let label = form(value)?.label(label)?;
+    let key = key.strip_suffix(value)?;
     let head = edge_index_prefix(NodeId::new(0, 0), 0).len();
     let (head, rest) = key.split_at_checked(head)?;
     let node = u32::from_be_bytes(*head.last_chunk::<4>()?);
@@ -368,10 +419,11 @@ pub(super) fn near(label: EdgeLabel, end: End, key: &[u8]) -> Option<Numbered> {
     })
 }
 
-/// The value that the entry at `key` has, which is of a vertex by itself.
-pub(crate) fn value_near(key: &[u8]) -> &[u8] {
+/// The value that the entry at `key`, which keeps `kept`, has. It is of a
+/// vertex by itself.
+pub(crate) fn value_near<'e>((key, kept): (&'e [u8], &'e [u8])) -> &'e [u8] {
     let head = edge_index_prefix(NodeId::new(0, 0), 0).len();
-    let end = key.len().saturating_sub(16);
+    let end = key.len().saturating_sub(16).saturating_sub(kept.len());
     key.get(head..end).unwrap_or_default()
 }
 
@@ -454,7 +506,7 @@ mod tests {
     };
     use crate::catalog::index::{Carriers, Indexes, Phase};
     use crate::catalog::name::Name;
-    use crate::catalog::numbers::with_properties;
+    use crate::catalog::numbers::Form;
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
     const PROPERTY: PropertyId = PropertyId::new(0x8001);
@@ -688,7 +740,7 @@ mod tests {
     fn the_entry_of_an_edge_tells_which_it_is_and_its_ends() {
         let label = EdgeLabel::new(0x8000);
         let edge = |number| Numbered {
-            ends: Ends::new(vertex(1), with_properties(label).unwrap(), vertex(2)),
+            ends: Ends::new(vertex(1), Form::Numbered.label(label).unwrap(), vertex(2)),
             number,
         };
         let kept = Value::Int64(1).to_binary_bytes().unwrap();
@@ -716,7 +768,7 @@ mod tests {
         let name = Name::new("i").unwrap();
         let [ada, bob] = [1, u32::MAX].map(vertex);
         let edge = |[from, to]: [_; 2], number| Numbered {
-            ends: Ends::new(from, with_properties(label).unwrap(), to),
+            ends: Ends::new(from, Form::Numbered.label(label).unwrap(), to),
             number,
         };
         for (end, ends) in [(End::From, [ada, bob]), (End::To, [bob, ada])] {

@@ -58,6 +58,13 @@ impl Query {
         &self.lowered.unknown
     }
 
+    /// Whether the edges that it names go by the same numbers in `newer`, a
+    /// newer catalog than the one that it went by.
+    #[must_use]
+    pub fn holds_by(&self, newer: &Catalog) -> bool {
+        self.lowered.holds_by(newer)
+    }
+
     /// What it finds in `graph`, each of whose parts takes the rows as far
     /// as it can.
     ///
@@ -69,7 +76,7 @@ impl Query {
         graph: &'q G,
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         let plan = &self.lowered.plan;
-        let mut run = Run::new(graph);
+        let mut run = Run::new(graph, self.lowered.layouts.clone());
         let rows = Spread::new(graph, &self.asked)
             .steps(
                 &mut run,
@@ -90,7 +97,8 @@ impl Query {
         &'q self,
         graph: &'q G,
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
-        Found::of(&self.lowered.plan, Run::new(graph)).await
+        let Lowered { plan, layouts, .. } = &self.lowered;
+        Found::of(plan, Run::new(graph, layouts.clone())).await
     }
 }
 

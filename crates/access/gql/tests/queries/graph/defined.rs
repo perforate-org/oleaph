@@ -97,7 +97,7 @@ fn index(held: &mut Held, rows: Rows, column: &Column) -> Result<(), Failed> {
         Carriers::Nodes(_) => now(fill(&*held, building, &held.nodes))?,
         carriers @ (Carriers::Edges(_) | Carriers::EdgesAt(..)) => {
             let edges = now(numbered_edges(&*held, carriers, &held.nodes))?;
-            now(fill_edges(&*held, building, &edges))?
+            now(fill_edges(&*held, (&held.catalog, building), &edges))?
         }
     };
     make_true(held, &changes);

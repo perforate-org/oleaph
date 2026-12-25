@@ -42,8 +42,9 @@ impl Indexed {
             marks: vertices
                 .map(GlobalVertexId::vgp)
                 .chain(changes.marked.iter().copied())
-                // An edge may be of a table, whatever it has.
-                .chain(links.iter().map(Link::partition))
+                // An edge may be of a table, whatever it has, and who knows
+                // only an older one is to hear so at either end.
+                .chain(links.iter().flat_map(Link::partitions))
                 .map(Mark::key)
                 .collect(),
             mark: changes.mark,
@@ -60,9 +61,8 @@ impl Indexed {
             indexed.turn(edge, &[], gained);
         }
         for unlinked in &changes.unlinked {
-            if let Some(number) = unlinked.number {
-                let ends = unlinked.ends;
-                indexed.turn(Numbered { ends, number }, &unlinked.lost, &[]);
+            if let Some(edge) = unlinked.edge.numbered() {
+                indexed.turn(edge, &unlinked.lost, &[]);
             }
         }
         for Revised { edge, upkeep, .. } in &changes.revised {
