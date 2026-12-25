@@ -7,17 +7,17 @@ use std::time::Instant;
 
 use futures_util::future::join_all;
 use oleaph_client::ChunkName;
-use oleaph_objects::{ObjectKey, PlaceName};
+use oleaph_objects::{Moment, ObjectKey, PlaceName};
 
 use crate::head::Head;
-use crate::name::{FileName, Kind, PageName, Sheet, hex};
+use crate::page::name::{FileName, Kind, PageName, Sheet, hex};
+use crate::page::state::State;
 use crate::page::{Object, Placement};
 use crate::place::audit::{Drawn, Finding, Mended};
 use crate::place::visit::Visit;
 use crate::place::{Place, Shelf, aside};
 use crate::sealed::Writing;
 use crate::sealed::bundle::listed;
-use crate::state::State;
 use crate::trouble::Trouble;
 
 /// The copy of a bucket at one place.
@@ -27,6 +27,8 @@ struct Line {
     visit: Visit,
     /// What the copy holds, if there is one.
     head: Option<Arc<Head>>,
+    /// The bundles whose chunks are to be packed anew.
+    loose: BTreeSet<FileName>,
     /// The files that were read back, and are not as they were put.
     bad: Vec<Sheet>,
     found: Vec<Finding>,
@@ -44,14 +46,21 @@ impl Line {
             shelf,
             visit,
             head: None,
+            loose: BTreeSet::new(),
             bad: bad.unwrap_or_default(),
             found: Vec::new(),
         })
     }
 
     /// Puts the bundles that were found damaged again, as one of `donors` has
-    /// them, and reads what the copy holds, some of which was `known` before.
-    fn mend(&mut self, donors: &[Shelf], known: Option<&Arc<Head>>) -> Result<(), Trouble> {
+    /// them, and reads what the copy holds, some of which was `known` before, to
+    /// go on from there `now`.
+    fn mend(
+        &mut self,
+        donors: &[Shelf],
+        known: Option<&Arc<Head>>,
+        now: Moment,
+    ) -> Result<(), Trouble> {
         for sheet in std::mem::take(&mut self.bad) {
             let whole = match sheet {
                 Sheet::Bundle(name) => donated(donors, &name).map(|bytes| (name, bytes)),
@@ -72,6 +81,8 @@ impl Line {
             });
         }
         self.head = Head::find(&self.shelf, known, None)?;
+        let loose = self.head.as_ref().map(|head| head.loose(now));
+        self.loose = loose.unwrap_or_default();
         Ok(())
     }
 
@@ -153,10 +164,13 @@ impl Line {
         named.filter(|(_, placed)| self.shelf.bundles.contains(&placed.bundle))
     }
 
-    /// Where the chunk `name` lies at this place, as its pages say.
+    /// Where the chunk `name` lies at this place, as its pages say, unless it
+    /// is to be packed anew.
     fn placed(&self, name: &ChunkName) -> Option<Placement> {
         let placed = self.head.as_ref()?.placed(name);
-        placed.filter(|placed| self.shelf.bundles.contains(&placed.bundle))
+        placed.filter(|placed| {
+            self.shelf.bundles.contains(&placed.bundle) && !self.loose.contains(&placed.bundle)
+        })
     }
 
     /// Where the chunks of the bundles that no page names lie: those of a
@@ -208,11 +222,13 @@ pub(crate) struct Lines {
 
 impl Lines {
     /// The copies in `folder` of each of `places`, some of which were `known`
-    /// before. What is given with a place is read back of the copy there.
+    /// before, to go on from there `now`. What is given with a place is read
+    /// back of the copy there.
     pub(crate) async fn open(
         places: Vec<(Place, Option<Drawn>)>,
         folder: &str,
         known: &BTreeMap<PlaceName, Arc<Head>>,
+        now: Moment,
     ) -> io::Result<Self> {
         let opening = places.into_iter().map(|(place, drawn)| {
             let folder = folder.to_owned();
@@ -230,7 +246,7 @@ impl Lines {
         }
         let (donors, known) = (Line::shelves(&lines.going), known.clone());
         lines
-            .each(move |line| line.mend(&donors, known.get(line.at())))
+            .each(move |line| line.mend(&donors, known.get(line.at()), now))
             .await?;
         Ok(lines)
     }
@@ -250,9 +266,13 @@ impl Lines {
         held.find(|object| fits(object)).cloned()
     }
 
-    /// Where the chunks of the copies lie, at one place each at least.
-    pub(crate) fn chunks(&self) -> impl Iterator<Item = (ChunkName, Placement)> {
-        self.going.iter().flat_map(Line::chunks)
+    /// Where the chunks of the copies lie, at one place each at least: first
+    /// those that stay there, then those that are to be packed anew.
+    pub(crate) fn chunks(&self) -> [BTreeMap<ChunkName, Placement>; 2] {
+        let loose: BTreeSet<_> = self.going.iter().flat_map(|line| &line.loose).collect();
+        let chunks = self.going.iter().flat_map(Line::chunks);
+        let (loose, stay) = chunks.partition(|(_, placed)| loose.contains(&placed.bundle));
+        [stay, loose]
     }
 
     /// Notes that there is no copy at `place`, for `trouble`.

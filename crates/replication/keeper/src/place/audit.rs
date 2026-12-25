@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use oleaph_objects::{Moment, PlaceName};
 
-use crate::name::Sheet;
+use crate::page::name::Sheet;
 use crate::sealed::frames;
 
 /// How long it takes to read back something of all stretches: 30 days, in
@@ -145,7 +145,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Drawn, MOST, PERIOD, draw};
-    use crate::name::{FileName, PageName, Sheet};
+    use crate::page::name::{FileName, PageName, Sheet};
 
     /// A moment of 2027, `millis` after its start.
     fn at(millis: u64) -> Moment {

@@ -1,6 +1,6 @@
 //! Reading a bucket, and putting what its places lack of it in bundles.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 
@@ -10,11 +10,11 @@ use oleaph_objects::{Body, Contents, Entry, Moment, ObjectKey, Refused, Store};
 use oleaph_seal::Keyring;
 
 use crate::keeper::line::Lines;
-use crate::name::Kind;
-use crate::page::{Identity, Laid, Object};
+use crate::page::name::Kind;
+use crate::page::state::{Objects, State};
+use crate::page::{Identity, Laid, Object, Placement};
 use crate::place::aside;
 use crate::sealed::bundle::Bundling;
-use crate::state::{Objects, State};
 use crate::trouble::Trouble;
 
 /// How many chunks are asked for at once.
@@ -27,6 +27,9 @@ pub(crate) struct Gathering<'c, S> {
     /// What was read so far, and where a chunk lies at one place under way at
     /// least.
     held: State,
+    /// Where the chunks lie that are to be packed anew, for those that are held
+    /// nowhere else any more.
+    loose: BTreeMap<ChunkName, Placement>,
     folder: String,
     ring: Arc<Keyring>,
     lines: Lines,
@@ -68,16 +71,18 @@ impl<'c, S: Store> Gathering<'c, S> {
         (lines, folder): (Lines, String),
         ring: Arc<Keyring>,
     ) -> Self {
+        let [placed, loose] = lines.chunks();
         let held = State {
             of,
             through,
             objects: Objects::new(),
-            placed: lines.chunks().collect(),
+            placed,
             lacking: BTreeSet::new(),
         };
         Self {
             contents,
             held,
+            loose,
             folder,
             ring,
             lines,
@@ -227,7 +232,10 @@ impl<'c, S: Store> Gathering<'c, S> {
             for (name, bytes) in join_all(asked.into_iter().map(|one| self.fetch(one))).await {
                 match bytes? {
                     Some(bytes) => self.push(name, &bytes).await?,
-                    None => lost.extend([name]),
+                    None => match self.loose.get(&name) {
+                        Some(placed) => self.held.placed.extend([(name, *placed)]),
+                        None => lost.extend([name]),
+                    },
                 }
             }
         }

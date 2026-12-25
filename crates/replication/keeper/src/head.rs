@@ -1,19 +1,26 @@
 //! The latest page of a copy, with those it follows.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
 use oleaph_client::ChunkName;
 use oleaph_objects::{BucketName, Moment, ObjectKey};
 
-use crate::name::PageName;
+use crate::page::name::{FileName, PageName};
+use crate::page::state::State;
 use crate::page::{Object, Page, Placement};
 use crate::place::Shelf;
-use crate::state::State;
+use crate::sealed::bundle::loose;
 
 /// How long a copy of a bucket that does not change goes without a page: a
 /// day, in milliseconds.
 const QUIET: u64 = 86_400_000;
+
+/// How long pages follow one that says it all: 30 days, in milliseconds. While
+/// one does, all that they go back to stays at the place, whatever the bucket
+/// holds.
+const FOLLOWED: u64 = 30 * QUIET;
 
 /// How many pages follow one that says it all, at most.
 const FOLLOWING: usize = 1000;
@@ -137,17 +144,32 @@ impl Head {
             && state.lacking == before.state.lacking;
         if is_same && state.through.millis().saturating_sub(then) < QUIET {
             None
-        } else if before.is_long() {
+        } else if before.ends(state.through) {
             Some(state.whole())
         } else {
             Some(page)
         }
     }
 
-    /// Whether the next page is to say it all: those that follow take more
-    /// than it would, or are many to read one after the other.
-    const fn is_long(&self) -> bool {
-        self.since > self.whole || self.chain.len() >= FOLLOWING
+    /// Whether a page put at `now` is to say it all: those that follow take
+    /// more than it would, are many to read one after the other, or have
+    /// followed for long.
+    fn ends(&self, now: Moment) -> bool {
+        let first = self.chain.first().unwrap_or(&self.name).through();
+        self.since > self.whole
+            || self.chain.len() >= FOLLOWING
+            || now.millis().saturating_sub(first.millis()) >= FOLLOWED
+    }
+
+    /// The bundles whose chunks are to be packed anew by a page put at `now`:
+    /// none, unless that is to say it all, as the pages before it need them.
+    pub(crate) fn loose(&self, now: Moment) -> BTreeSet<FileName> {
+        if !self.ends(now) {
+            return BTreeSet::new();
+        }
+        let objects = self.state.objects.values();
+        let chunks: BTreeSet<_> = objects.flat_map(|object| object.chunks()).collect();
+        loose(chunks.iter().filter_map(|chunk| self.placed(chunk)))
     }
 
     /// The latest at `shelf` that is of `until` or before, if there is one.
@@ -209,10 +231,10 @@ mod tests {
     use oleaph_objects::{ETag, Moment};
     use proptest::prelude::*;
 
-    use super::{FOLLOWING, Head, QUIET};
-    use crate::name::{FileName, PageName};
+    use super::{FOLLOWED, FOLLOWING, Head, QUIET};
+    use crate::page::name::{FileName, PageName};
+    use crate::page::state::State;
     use crate::page::{Identity, Laid, Object, Page, Placement};
-    use crate::state::State;
 
     /// Objects by key, each of a chunk that `chunk` tells from others.
     fn state(through: u64, objects: &BTreeMap<u8, u8>, lacking: &[u8]) -> State {
@@ -336,6 +358,42 @@ mod tests {
             head = put(Some(head), short, 0);
         }
         assert_eq!(next(&head, 9).parent, None);
+    }
+
+    #[test]
+    fn pages_follow_one_for_30_days() {
+        let objects = BTreeMap::from([(1, 1)]);
+        let day = |day: u64| state(1000 + day * QUIET, &objects, &[]);
+        let mut head = start(&objects);
+        for now in 1..30 {
+            let page = Head::next(Some(&head), day(now)).unwrap();
+            assert!(page.parent.is_some(), "{now}");
+            head = put(Some(head), page, 0);
+        }
+        let ends = 1000 + FOLLOWED;
+        assert!(!head.ends(Moment::from_millis(ends - 1)));
+        assert!(head.ends(Moment::from_millis(ends)));
+        assert_eq!(Head::next(Some(&head), day(30)).unwrap().parent, None);
+    }
+
+    #[test]
+    fn bundles_are_loose_only_as_a_page_is_to_say_it_all() {
+        let mut state = state(1000, &[(1, 1), (2, 2)].into(), &[]);
+        let bundles = [1, 2].map(|id| FileName::of([id; 16], &[]));
+        for (placed, bundle) in state.placed.values_mut().zip(bundles) {
+            placed.bundle = bundle;
+        }
+        // What no object needs weighs nothing.
+        let unneeded = Placement {
+            bundle: FileName::of([3; 16], &[]),
+            at: 0,
+            len: 1,
+        };
+        state.placed.extend([(ChunkName::of(&[3]), unneeded)]);
+        let head = put(None, state.whole(), 100);
+        let at = |now| head.loose(Moment::from_millis(1000 + now));
+        assert_eq!(at(FOLLOWED - 1), BTreeSet::new());
+        assert_eq!(at(FOLLOWED), bundles.into());
     }
 
     #[test]

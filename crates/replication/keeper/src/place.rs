@@ -9,8 +9,8 @@ use oleaph_objects::PlaceName;
 use oleaph_seal::Keyring;
 use oleaph_vault::Ranged;
 
-use crate::name::{FileName, Kind, PageName, Sheet};
 use crate::page::Page;
+use crate::page::name::{FileName, Kind, PageName, Sheet};
 use crate::place::audit::Drawn;
 use crate::sealed::{Reading, damaged, frame};
 
@@ -238,7 +238,7 @@ mod tests {
     use oleaph_vault::{Directory, Ranged, Vault};
 
     use super::{CHECKED, Files, Place, Shelf};
-    use crate::name::{FileName, Sheet};
+    use crate::page::name::{FileName, Sheet};
 
     /// A place whose disk changes the byte at `.1` of every file, and that finds
     /// out by itself that what lies in `damaged` is, and does not give what

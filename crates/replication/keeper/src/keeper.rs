@@ -147,7 +147,7 @@ impl<S: Store> Keeper<S> {
         }
         let known = self.known.entry(folder.clone()).or_default();
         let ring = ours.first().map(|(place, _)| Arc::clone(place.ring()));
-        let mut lines = Lines::open(ours, &folder, known).await?;
+        let mut lines = Lines::open(ours, &folder, known, as_of).await?;
         for place in places {
             if !self.places.contains_key(place) {
                 lines.fail(place.clone(), Trouble::Unknown);

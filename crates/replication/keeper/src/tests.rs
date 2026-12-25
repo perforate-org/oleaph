@@ -18,7 +18,8 @@ use tempfile::TempDir;
 
 use crate::page::{Laid, Object};
 use crate::{
-    Brought, Carried, Checked, Copies, Files, Keeper, Kept, Mended, Place, Trouble, carry, check,
+    Brought, Carried, Checked, Copies, Files, Keeper, Kept, Mended, Place, Pruned, Trouble, carry,
+    check, prune,
 };
 
 const MIB: usize = 1 << 20;
@@ -567,12 +568,16 @@ async fn a_keeper_goes_on_from_what_another_put() {
     let world = World::copied_to(&["here", "there"]).await;
     let [mut one, mut other] = [world.keeper(), world.keeper()];
     world.put("a", body(1, 10), 1).await;
+    // Long enough for the page after it to say what changed alone.
+    for name in 0..100 {
+        world.put(&format!("long{name}"), Vec::new(), 1).await;
+    }
     drop(copied(&mut one, 10).await);
     world.put("b", body(2, 10), 11).await;
     drop(copied(&mut other, 20).await);
     let pages = world.files("here", "page");
     let [here, _] = copied(&mut one, 30).await;
-    assert_eq!(here.objects, 2);
+    assert_eq!(here.objects, 102);
     assert_eq!(world.files("here", "page"), pages, "the other put it all");
 }
 
@@ -804,7 +809,8 @@ async fn a_copy_moves_to_another_place_with_all_its_moments() {
     let copying = Copying::of(&world.catalog);
     copying.keep(&world.bucket, &both.into()).await.unwrap();
     let _both = copied(&mut world.keeper(), 30).await;
-    assert_eq!(world.files("there", "bundle").len(), 2);
+    let packed = world.files("there", "bundle").len();
+    assert_eq!(packed, 3, "the two were packed anew together");
     fs::remove_dir_all(world.path("here")).unwrap();
     world.assert_same(&world.bring(None).await.0).await;
 }
@@ -872,4 +878,111 @@ async fn all_that_lies_at_a_place_is_read_back() {
     assert_eq!(mended(&both), Mended::Again);
     assert_eq!(fs::read(&bundle).unwrap(), whole);
     assert!(checked(&world, "here", &[]).await.found.is_empty());
+}
+
+/// Prunes the copy of `world` at `place` of what no moment since `since`
+/// needs.
+async fn pruned(world: &World, place: &str, since: u64) -> Result<Pruned, Trouble> {
+    let place = world.place(place, &ring("01"));
+    let mut copies = prune(place, at(since)).await.unwrap();
+    assert_eq!(copies.len(), 1);
+    copies.remove(0).1
+}
+
+/// How many bundles, pages and marks there are at `place`.
+fn counted(world: &World, place: &str) -> [usize; 3] {
+    ["bundle", "page", "mark"].map(|kind| world.files(place, kind).len())
+}
+
+#[tokio::test]
+async fn short_bundles_are_packed_anew_and_the_old_ones_go() {
+    let world = World::copied_to(&["here", "there"]).await;
+    let mut keeper = world.keeper();
+    // Long enough for the pages after it to say what changed alone.
+    for name in 0..100 {
+        world.put(&format!("long{name}"), Vec::new(), 1).await;
+    }
+    for (name, seed) in [("a", 1), ("b", 2), ("c", 3)] {
+        let now = 10 * u64::from(seed);
+        world.put(name, body(seed, MIB), now).await;
+        drop(copied(&mut keeper, now + 1).await);
+    }
+    assert_eq!(counted(&world, "here")[0], 3);
+    world
+        .catalog
+        .delete(&world.bucket, &key("a"))
+        .await
+        .unwrap();
+    drop(copied(&mut keeper, 40).await);
+    assert_eq!(counted(&world, "here")[0], 3, "pages follow one another");
+    drop(copied(&mut keeper, 40 + PERIOD).await);
+    assert_eq!(counted(&world, "here")[0], 4);
+    drop(copied(&mut keeper, 50 + PERIOD).await);
+    assert_eq!(counted(&world, "here")[0], 4, "it is packed now");
+
+    tokio::time::pause();
+    let before = there(&world, "here");
+    let early = pruned(&world, "here", 41).await.unwrap();
+    assert_eq!(early, Pruned::default(), "it shows what was held then");
+    assert_eq!(there(&world, "here"), before);
+
+    let went = pruned(&world, "here", 41 + PERIOD).await.unwrap();
+    let after = there(&world, "here");
+    assert_eq!(counted(&world, "here"), [1, 1, 0]);
+    assert_eq!(went.files, u64::try_from(before.0.len() - 2).unwrap());
+    assert_eq!(went.bytes, before.1 - after.1);
+    fs::remove_dir_all(world.path("there")).unwrap();
+    world.assert_same(&world.bring(None).await.0).await;
+    // The keeper goes on from what is left.
+    tokio::time::resume();
+    drop(copied(&mut keeper, 60 + PERIOD).await);
+    world.assert_same(&world.bring(None).await.0).await;
+}
+
+#[tokio::test]
+async fn what_the_cluster_lost_stays_where_it_is() {
+    let world = World::copied_to(&["here", "there"]).await;
+    let mut keeper = world.keeper();
+    let lost = body(1, MIB);
+    world.put("a", lost.clone(), 1).await;
+    drop(copied(&mut keeper, 10).await);
+    world.put("b", body(2, MIB), 11).await;
+    drop(copied(&mut keeper, 20).await);
+    world.store.lose(ChunkName::of(&lost));
+    let [here, _] = copied(&mut keeper, 20 + PERIOD).await;
+    assert_eq!((here.objects, here.lacking), (2, 0));
+    assert_eq!(counted(&world, "here")[0], 3);
+    let (_, brought) = world.bring(None).await;
+    assert_eq!((brought.put, brought.lacking), (2, vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_page_stays_however_old() {
+    let world = World::copied_to(&["here"]).await;
+    world.put("a", body(1, MIB), 1).await;
+    let _first = round(&mut world.keeper(), 10).await;
+    let went = pruned(&world, "here", 10 + PERIOD).await.unwrap();
+    assert_eq!(went, Pruned::default());
+    world.assert_same(&world.bring(None).await.0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_goes_while_a_page_that_stays_cannot_be_read() {
+    let world = World::copied_to(&["here"]).await;
+    let mut keeper = world.keeper();
+    world.put("a", body(1, MIB), 1).await;
+    drop(round(&mut keeper, 10).await);
+    world
+        .catalog
+        .delete(&world.bucket, &key("a"))
+        .await
+        .unwrap();
+    drop(round(&mut keeper, 10 + PERIOD).await);
+    let last = world.files("here", "page").pop().unwrap();
+    damage(&last);
+    let before = there(&world, "here");
+    let refused = pruned(&world, "here", 20 + PERIOD).await;
+    assert!(matches!(refused, Err(Trouble::Unread(_))), "{refused:?}");
+    assert_eq!(there(&world, "here"), before);
+    assert_eq!(counted(&world, "here")[2], 0);
 }

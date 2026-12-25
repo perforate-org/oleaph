@@ -19,6 +19,7 @@
 //! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
+//! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
 //! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
@@ -76,6 +77,13 @@
 //! the new place, then a round of the keeper, then `carry` once more for what
 //! the old place got meanwhile, if its moments matter. Neither opens what it
 //! reads, so neither needs `--seal`.
+//!
+//! `oleaph prune` removes from the places what is needed for no moment of the
+//! last 90 days, or as many as `--days` says; what the bucket held last stays,
+//! however long ago. It takes an access key that may delete, so its `<places>`
+//! is another file than the keeper's, best kept elsewhere. Where there is
+//! something to remove it first waits for four hours, during which and until
+//! it ends the keeper leaves that copy alone, one place after the other.
 //!
 //! `oleaph daemon` runs a resident program, an unmodified Discord bot,
 //! Slack app, Telegram or Twitch bot in Node.js, Bun or Python, whose state a CFT namespace keeps under
@@ -245,7 +253,7 @@ use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
-use crate::args::tending::{Carrying, Checking};
+use crate::args::tending::{Carrying, Checking, Pruning};
 
 pub mod archival;
 mod http;
@@ -316,6 +324,8 @@ pub enum Invocation {
     Carry(Carrying),
     /// Read the copies at some places back, all of them.
     Check(Checking),
+    /// Remove what is too old from the copies at some places.
+    Prune(Pruning),
     /// Run a resident program whose state a namespace of a cluster keeps.
     Daemon(Resident),
 }
@@ -932,6 +942,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("bring") => Bringing::parse(args).map(Invocation::Bring),
         Some("carry") => Carrying::parse(args).map(Invocation::Carry),
         Some("check") => Checking::parse(args).map(Invocation::Check),
+        Some("prune") => Pruning::parse(args).map(Invocation::Prune),
         Some("daemon") => daemon(args).map(Invocation::Daemon),
         Some(_) | None => Err(UsageError::Command),
     }
