@@ -847,8 +847,9 @@ async fn carry(
                     landed,
                     cleared: cleared.get(),
                 });
-            match finished(&mut following).await {
-                Ok(()) => carrying,
+            // The old nodes still keep the chunks put while the keys moved.
+            match insisted(async || following.finish().await).await {
+                Ok(_copied) => carrying,
                 Err(refused) => Carrying::Trailing {
                     stage: carrying.into(),
                     why: refused.to_string(),
@@ -865,18 +866,17 @@ const FINISHES: usize = 5;
 /// How long to wait before they are copied again.
 const FINISH_AGAIN: Duration = Duration::from_secs(1);
 
-/// Copies the chunks put while the keys moved, which their old nodes still
-/// keep, again when that fails.
-async fn finished(following: &mut Following<'_, Client<Quic, Wall>>) -> Result<(), Refused> {
-    let mut tried = following.finish().await;
+/// What `tried` came to, tried again a few times while it fails.
+async fn insisted<T, E>(mut tried: impl AsyncFnMut() -> Result<T, E>) -> Result<T, E> {
+    let mut came = tried().await;
     for _ in 1..FINISHES {
-        if tried.is_ok() {
+        if came.is_ok() {
             break;
         }
         tokio::time::sleep(FINISH_AGAIN).await;
-        tried = following.finish().await;
+        came = tried().await;
     }
-    tried.map(drop)
+    came
 }
 
 /// What the console says of the move `shown` that came to `carrying`,
@@ -911,7 +911,19 @@ mod tests {
     use oleaph_raft::Flush;
     use oleaph_storage::{End, Footprint, Span};
 
-    use super::{Asked, Region, flush, ripe};
+    use super::{Asked, Region, flush, insisted, ripe};
+
+    #[tokio::test(start_paused = true)]
+    async fn what_fails_is_tried_a_few_times() {
+        for (fails, came) in [(0, Ok(1)), (4, Ok(5)), (5, Err(5))] {
+            let mut tries = 0;
+            let tried = insisted(async || {
+                tries += 1;
+                if tries > fails { Ok(tries) } else { Err(tries) }
+            });
+            assert_eq!(tried.await, came, "{fails} fail");
+        }
+    }
 
     #[test]
     fn a_cadence_says_when_a_round_is_due() {

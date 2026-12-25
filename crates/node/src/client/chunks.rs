@@ -109,9 +109,11 @@ impl Chunks {
     /// Scrubs a share of the chunks after another, for good.
     async fn scrub(&self) {
         let mut every = tokio::time::interval(SCRUB_EVERY);
+        let mut turn = share(SystemTime::now());
         loop {
             let _at = every.tick().await;
-            let share = share(SystemTime::now());
+            let share = turn;
+            turn = turn.wrapping_add(1);
             let depot = Arc::clone(&self.depot);
             // What was not read is read when its turn comes again.
             drop(tokio::task::spawn_blocking(move || depot.scrub(share)).await);
@@ -318,10 +320,12 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::{Duration, UNIX_EPOCH};
 
+    use oleaph_client::Chunk;
+    use oleaph_net::Holding as _;
     use oleaph_objects::Mended;
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{MEND_AGAIN, MEND_EVERY, Rounds, SCRUB_EVERY, Tally, Tidying, share};
+    use super::{Chunks, MEND_AGAIN, MEND_EVERY, Rounds, SCRUB_EVERY, Tally, Tidying, share};
 
     const NOTES: NamespaceId = NamespaceId::new(7);
 
@@ -369,6 +373,7 @@ mod tests {
 
     #[test]
     fn each_share_is_scrubbed_in_turn() {
+        assert_eq!(SCRUB_EVERY * 256, Duration::from_secs(32 * 24 * 3600));
         let at = |turn: u32| share(UNIX_EPOCH + SCRUB_EVERY * turn);
         assert_eq!([at(0), at(1), at(255), at(256)], [0, 1, 255, 0]);
         assert_eq!(share(UNIX_EPOCH + SCRUB_EVERY / 2), 0);
@@ -391,6 +396,26 @@ mod tests {
                 "oleaph_chunks_rotted_total 3",
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_rotted_is_found_in_a_cycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunks = Chunks::open(dir.path()).unwrap();
+        let chunk = Chunk::new(b"whole".to_vec()).unwrap();
+        let name = chunk.name();
+        assert_eq!(chunks.affirm(NOTES, name).unwrap(), None, "not yet");
+        chunks.hold(NOTES, &chunk).unwrap();
+        assert_eq!(chunks.affirm(NOTES, name).unwrap(), Some(name));
+        assert_eq!(chunks.chunk(NOTES, name).unwrap(), Some(chunk));
+        let hex = name.to_string();
+        let shelf = dir.path().join("7").join(&hex[..2]);
+        std::fs::write(shelf.join(&hex), b"rot").unwrap();
+        let cycle = tokio::time::timeout(SCRUB_EVERY * 256, chunks.scrub());
+        assert!(cycle.await.is_err(), "it goes on");
+        let page = chunks.metrics();
+        assert!(page.contains("oleaph_chunks_rotted_total 1\n"), "{page}");
+        assert_eq!(chunks.chunk(NOTES, name).unwrap(), None, "gone");
     }
 
     #[tokio::test]
