@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use lara_graph::{EdgeLabel, NodeId, NodeLabel};
 use oleaph_codec::Reader;
 use oleaph_data::{PropertyId, Record, Value as _};
-use oleaph_gql::{Catalog, Mark, Name, Named, Phase, RecordOf, Sharing, Value};
+use oleaph_gql::{
+    Catalog, Mark, Name, Named, Parsed, Phase, RecordOf, Sharing, TableChange, Text, Unfit, Value,
+};
 use oleaph_graph::{Ends, Found, GHOST, GlobalVertexId, GraphRead, Vgp, found};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
@@ -126,6 +128,22 @@ fn unique() -> Catalog {
     catalog.advance(id, Phase::Ready).unwrap()
 }
 
+/// [`names`], and a table whose rows are numbered: what tells the sequence.
+fn numbered() -> (Catalog, Vec<u8>) {
+    let made = "CREATE TABLE \"Robot\" (model BIGSERIAL)";
+    let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(made)) else {
+        panic!("a table");
+    };
+    let definition = defining.definition(&names()).unwrap();
+    let TableChange::Make(rows, table, _) = definition.change(&names()).unwrap() else {
+        panic!("a new table");
+    };
+    let catalog = names().declare(rows, &table).unwrap();
+    let column = &catalog.table(rows).unwrap().columns()[0];
+    let sequence = column.sequence(rows).unwrap().name();
+    (catalog, sequence)
+}
+
 /// A shard that keeps `catalog`, as of version 1.
 fn shard(catalog: &Catalog) -> ShardState {
     let mut state = ShardState::default();
@@ -185,6 +203,47 @@ fn names_are_learnt_once_by_whom_may_write() {
     assert_eq!(told(&mut other, 1, b"eMADE".to_vec()), b"learnt");
     let made = held(Named::EdgeLabel(name("MADE")));
     assert_eq!(told(&mut other, 2, b"c".to_vec()), made);
+}
+
+#[test]
+fn rows_are_given_the_numbers_of_their_table_once() {
+    let (catalog, sequence) = numbered();
+    let mut state = shard(&catalog);
+    let some = |count: u8, of: &[u8]| [&[b'q', count], of].concat();
+    let query = asking(&[some(3, &sequence)]).with_access(Access::Read);
+    let refused = command(&mut state, 2, Command::Call(query));
+    assert_eq!(text(&refused), "read-only");
+    assert_eq!(told(&mut state, 3, some(3, &sequence[1..])), b"missing");
+    assert_eq!(told(&mut state, 4, some(3, &sequence)), b"1");
+    let twice = asking(&[some(2, &sequence), some(1, &sequence)]);
+    let taken = command(&mut state, 5, Command::Call(twice));
+    assert_eq!(text(&taken), "4\n6");
+    for (version, held, why) in [
+        (6, i64::MAX.to_string(), "full"),
+        (8, "x".into(), "declined"),
+    ] {
+        let batch = WriteBatch::new().put(group::numbers(&sequence), held.into_bytes());
+        let _put = command(&mut state, version, Command::Kv(batch));
+        let none = told(&mut state, version + 1, some(1, &sequence));
+        assert_eq!(none, why.as_bytes());
+    }
+}
+
+#[test]
+fn a_call_draws_the_same_for_whoever_runs_it_and_nothing_twice() {
+    let draws = |version| {
+        let query = asking(&[b"d".to_vec(), b"d".to_vec()]);
+        text(&command(
+            &mut ShardState::default(),
+            version,
+            Command::Call(query),
+        ))
+    };
+    let both = draws(1);
+    assert_eq!(both, draws(1));
+    let (first, second) = both.split_once('\n').unwrap();
+    assert_eq!(first.split(',').count(), 32, "{first}");
+    assert_ne!(first, second);
 }
 
 #[test]
@@ -321,6 +380,7 @@ fn what_lies_beside_the_graph_is_known_as_such() {
         RecordOf::edge(vertex, 5).key(),
         Mark::key(vertex.vgp()),
         group::catalog(),
+        group::numbers(&numbered().1),
     ] {
         assert!(group::is_beside_graph(&key), "{key:?}");
     }

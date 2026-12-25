@@ -106,6 +106,11 @@ impl Guest for Engine {
                 };
                 host::learn(&[named]).map(|()| "learnt".to_owned())
             }
+            b'q' => {
+                let (count, sequence) = rest.split_first().expect("how many");
+                host::numbers(sequence, u32::from(*count)).map(|first| first.to_string())
+            }
+            b'd' => host::draw().map(|drawn| format!("{drawn:?}")),
             b'm' => host::change(rest).map(|placed| format!("{placed:?}")),
             _ => Ok(format!("{} {}", ASKED.get(), String::from_utf8_lossy(&asked))),
         };
