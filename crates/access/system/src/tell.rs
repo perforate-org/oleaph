@@ -33,18 +33,11 @@ const INVALID: Untold = Untold::Value(ExprEvaluationError::InvalidValue);
 
 /// `value` as a whole number.
 fn integer(value: &Value) -> Result<i64, Untold> {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "nothing else is the number of an object"
-    )]
-    match *value {
-        Value::Int8(number) => Ok(number.into()),
-        Value::Int16(number) => Ok(number.into()),
-        Value::Int32(number) => Ok(number.into()),
-        Value::Int64(number) => Ok(number),
-        Value::Uint32(number) => Ok(number.into()),
-        _ => Err(INVALID),
+    if let Value::Uint32(number) = *value {
+        return Ok(number.into());
     }
+    let number = value.as_i128().ok_or(INVALID)?;
+    i64::try_from(number).map_err(|_| INVALID)
 }
 
 /// `value` as what an object is known by.

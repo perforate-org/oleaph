@@ -336,7 +336,7 @@ impl Scalar {
             scalar: Scalar::Text,
             names: ("", ""),
             numbers: (0, 0),
-            size: -1,
+            size: 0,
             letters: ['i', 'x', 'S'],
             input: ("", 0),
         };

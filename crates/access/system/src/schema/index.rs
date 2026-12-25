@@ -23,10 +23,8 @@ pub(crate) struct Index {
 pub(crate) enum Role {
     /// It is of the key.
     Primary,
-    /// It is of a column that no two rows have the same in.
-    Unique,
-    /// It lets queries find rows.
-    Finds,
+    /// It is of anything else.
+    Other,
 }
 
 /// How a statement names a table that is found without its schema.

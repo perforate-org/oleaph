@@ -235,6 +235,37 @@ fn an_index_is_told_of_with_its_table_alone() {
     assert_eq!(kept, ["knows_no_key", "person_email_key", "person_pkey"]);
 }
 
+/// What `text` tells of `client` in one row.
+fn row(client: &Client, text: &str) -> String {
+    let rows = client.ask(text);
+    let rows = rows.unwrap_or_else(|why| panic!("{text}: {why}"));
+    let [row] = rows.as_slice() else {
+        panic!("{text}: {rows:?}");
+    };
+    row.iter().map(said).collect::<Vec<_>>().join(" | ")
+}
+
+#[test]
+fn small_questions_have_their_answers() {
+    let table = "CREATE TABLE \"two words\" (id integer PRIMARY KEY)";
+    let client = Client::of(declared(&shop(), table));
+    for (text, wanted) in [
+        ("SELECT pg_size_pretty(5::smallint)", "5 bytes"),
+        ("SELECT to_regtype('double precision')", "double precision"),
+        ("SELECT to_regclass('two words')", "-"),
+        ("SELECT to_regclass(' person ')", "person"),
+        ("SELECT to_regclass('\"two words\"')", "\"two words\""),
+        (
+            "SELECT hasindexes, hasrules, hastriggers FROM pg_tables WHERE tablename = 'person'",
+            "true | false | true",
+        ),
+    ] {
+        assert_eq!(row(&client, text).to_lowercase(), wanted, "{text}");
+    }
+    let ancestors = "SELECT * FROM pg_partition_ancestors('person'::regclass)";
+    assert_eq!(client.ask(ancestors), Ok(Vec::new()));
+}
+
 #[test]
 fn only_a_table_that_refers_or_is_referred_to_has_triggers() {
     let client = Client::of(town());

@@ -2,7 +2,7 @@ use leaph_gql::value::json::Json;
 use leaph_gql::value::uuid::Uuid;
 use proptest::prelude::*;
 
-use super::{Filled, Format, Kind, Value, read, store, write};
+use super::{Filled, Format, Kind, Value, declared, read, store, write};
 use crate::kind::Scalar;
 
 /// `value` as `kind` in `format`, and back.

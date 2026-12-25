@@ -112,10 +112,7 @@ impl<'c> Source<'c> {
             let number = nth.checked_add(source.before())?.checked_add(1)?;
             let number = i16::try_from(number).ok()?;
             let column = Column::new(number, source.property(declared), kind);
-            let column = column.needed(match declared.need() {
-                Need::Optional if source.table.key() == Some(declared.property()) => Need::Required,
-                need @ (Need::Optional | Need::Required) => need,
-            });
+            let column = column.needed(declared.need());
             let filling = declared.filling();
             let filling = filling.and_then(|given| source.filling((nth, declared), given, kind));
             Some((column.filled(filling), declared))
@@ -197,16 +194,14 @@ impl<'c> Source<'c> {
             _ => return None,
         };
         let mut declared = self.declared();
-        let (column, of) = declared.find(|(_, of)| of.property() == index.property())?;
+        let (column, _) = declared.find(|(_, of)| of.property() == index.property())?;
         let name = index.name().as_str().to_owned();
         let end = end.and_then(|end| self.linking().into_iter().nth(end));
         let columns: Vec<_> = end.into_iter().chain([column]).collect();
-        let role = if !self.is_kept(index, of) {
-            Role::Finds
-        } else if self.table.key() == Some(index.property()) {
+        let role = if self.table.key() == Some(index.property()) {
             Role::Primary
         } else {
-            Role::Unique
+            Role::Other
         };
         let own = (1..).zip(&columns);
         let own = own.map(|(nth, one)| Column::new(nth, one.name().to_owned(), one.kind()));
@@ -214,13 +209,6 @@ impl<'c> Source<'c> {
         let index = Index::new(self.known()?, columns, role, index.clone());
         let known = (Oid::of_index(id)?, name);
         Some(Relation::new(known, Home::Public, own, Shape::Index(index)))
-    }
-
-    /// Whether `index` is there because `declared` says that no two rows have
-    /// the same.
-    fn is_kept(&self, index: &Indexed, declared: &Declared) -> bool {
-        let name = self.catalog.constraint(self.rows, declared.property());
-        declared.sharing() == Sharing::One && name.is_ok_and(|name| name == *index.name())
     }
 
     /// What numbers its rows.
