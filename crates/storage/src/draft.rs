@@ -373,12 +373,12 @@ mod tests {
         let part = draft.into_part(NamespaceId::DEFAULT);
         let id = TxnId::new(1);
         let primary = Primary::new(NamespaceId::DEFAULT, "b");
-        let prepare = Prepare::alone(id, primary, Deadline::new(100), part).unwrap();
+        let prepare = Prepare::alone(id, primary, Deadline::from_millis(100), part).unwrap();
         assert_eq!(
             state
                 .apply(Version::new(2), Command::Prepare(prepare))
                 .sure(),
-            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::new(0))),
+            Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
             "prepared"
         );
         let Outcome::Aborted(Abort::Locked { key, .. }) = state

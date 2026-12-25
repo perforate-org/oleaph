@@ -544,7 +544,7 @@ mod tests {
 
         fn now(&self) -> Deadline {
             self.note("now");
-            Deadline::new(100)
+            Deadline::from_millis(100)
         }
 
         async fn pause(&self, _length: Duration) {
@@ -596,7 +596,7 @@ mod tests {
             noted.call(shard, call()).now_or_never(),
             Some(Some(Reply::NoReplica))
         );
-        assert_eq!(noted.now(), Deadline::new(100));
+        assert_eq!(noted.now(), Deadline::from_millis(100));
         assert_eq!(noted.pause(Duration::ZERO).now_or_never(), Some(()));
         assert_eq!(noted.next_txn(), TxnId::new(5));
         assert_eq!(
@@ -609,7 +609,7 @@ mod tests {
         noted.finished(&witnesses(), Ended::Applied);
         assert!(noted.untold().is_some());
         let told = noted.shared().map(|shards| shards.now());
-        assert_eq!(told, Some(Deadline::new(100)));
+        assert_eq!(told, Some(Deadline::from_millis(100)));
         assert_eq!(
             *noted.0.lock(),
             [

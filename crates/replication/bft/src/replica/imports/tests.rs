@@ -441,7 +441,7 @@ fn a_seal_waits_for_a_prepared_transaction() {
     let prepare = Prepare::alone(
         TxnId::new(1),
         Primary::new(NamespaceId::DEFAULT, "b"),
-        Deadline::new(0),
+        Deadline::ZERO,
         draft.into_part(NamespaceId::DEFAULT),
     );
     let _prepared = state.apply(Version::new(1), Command::Prepare(prepare.unwrap()));
@@ -487,7 +487,7 @@ fn joining(txn: u128, namespace: NamespaceId, part: PartDigest) -> Joining {
     Joining::new(
         TxnId::new(txn),
         Primary::new(namespace, "a"),
-        Deadline::new(DECIDED_BY),
+        Deadline::from_millis(DECIDED_BY),
         Outline::of([part]).unwrap(),
     )
 }
@@ -585,7 +585,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     // Its own deadline passed, the other one is dropped; this one is
     // not, before the transaction's.
     let _dropped = steps(&mut ledger, 5, DEADLINE.get() + 1, &[]);
-    let commit = settle(id, Decision::Commit(Deadline::new(0)));
+    let commit = settle(id, Decision::Commit(Deadline::ZERO));
     let shard = ledger.shard().clone();
     let foreign = signed(&shard, 3, 200, &commit);
     let block = Tick::at(Time::new(DEADLINE.get() + 1), vec![foreign]);
@@ -632,7 +632,7 @@ fn a_ready_import_settled_as_aborted_lands_nothing() {
     let id = ImportId::new(1);
     let unjoined = [
         ImportStep::Open(opening(1, span("a", "m"), Landing::Replace, &parcels)),
-        settle(id, Decision::Commit(Deadline::new(0))),
+        settle(id, Decision::Commit(Deadline::ZERO)),
         ImportStep::Ready(
             id,
             joining(5, NamespaceId::DEFAULT, PartDigest::new([0; 32])),
@@ -686,7 +686,7 @@ fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
         &mut ledger,
         4,
         LATE,
-        &[settle(id, Decision::Commit(Deadline::new(0)))],
+        &[settle(id, Decision::Commit(Deadline::ZERO))],
     );
     assert_eq!(
         settled,
@@ -720,7 +720,7 @@ fn a_ready_import_decided_elsewhere_waits_for_it_past_the_deadline() {
         &mut ledger,
         4,
         LATE,
-        &[settle(id, Decision::Committed(Deadline::new(1)))],
+        &[settle(id, Decision::Committed(Deadline::from_millis(1)))],
     );
     assert!(
         matches!(
@@ -754,7 +754,7 @@ fn decision(txn: u128, decision: Decision) -> Command {
     let decide = Decide::new(
         TxnId::new(txn),
         primary,
-        Deadline::new(DECIDED_BY),
+        Deadline::from_millis(DECIDED_BY),
         decision,
     );
     Command::Decide(decide)
@@ -779,7 +779,7 @@ fn a_ready_import_decided_another_way_closes() {
     let abort = Decide::new(
         TxnId::new(5),
         primary,
-        Deadline::new(DECIDED_BY),
+        Deadline::from_millis(DECIDED_BY),
         Decision::Abort,
     );
     let shard = ledger.shard().clone();
@@ -797,7 +797,7 @@ fn a_ready_import_decided_another_way_closes() {
             &mut ledger,
             4,
             0,
-            &[settle(id, Decision::Commit(Deadline::new(0)))]
+            &[settle(id, Decision::Commit(Deadline::ZERO))]
         ),
         [Settled::Unimported(Unimported::Unknown)],
         "closed as the next block began"
@@ -814,7 +814,12 @@ fn prepared_at(txn: u128, key: &str, primary: NamespaceId) -> Command {
     draft.put(key.as_bytes().to_vec(), b"new".to_vec());
     let part = draft.into_part(NamespaceId::DEFAULT);
     let primary = Primary::new(primary, "a");
-    let prepare = Prepare::alone(TxnId::new(txn), primary, Deadline::new(DECIDED_BY), part);
+    let prepare = Prepare::alone(
+        TxnId::new(txn),
+        primary,
+        Deadline::from_millis(DECIDED_BY),
+        part,
+    );
     Command::Prepare(prepare.unwrap())
 }
 
@@ -861,17 +866,12 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         ),
         "not before the deadline"
     );
-    let commit = command_by(
-        &shard,
-        3,
-        2,
-        &decision(7, Decision::Commit(Deadline::new(0))),
-    );
+    let commit = command_by(&shard, 3, 2, &decision(7, Decision::Commit(Deadline::ZERO)));
     let late = command_by(&shard, 3, 3, &abort);
     let decide = Decide::new(
         TxnId::new(8),
         Primary::new(NamespaceId::new(9), "a"),
-        Deadline::new(DECIDED_BY),
+        Deadline::from_millis(DECIDED_BY),
         Decision::Abort,
     );
     let not_here = command_by(&shard, 3, 5, &Command::Decide(decide));
@@ -1221,8 +1221,8 @@ proptest! {
             2 => ImportStep::Seal(ImportId::new(id)),
             3 => ImportStep::Abandon(ImportId::new(id)),
             4 => ImportStep::Ready(ImportId::new(id), joined),
-            5 => settle(ImportId::new(id), Decision::Commit(Deadline::new(u64::from(which)))),
-            8 => settle(ImportId::new(id), Decision::Committed(Deadline::new(u64::from(which)))),
+            5 => settle(ImportId::new(id), Decision::Commit(Deadline::from_millis(u64::from(which)))),
+            8 => settle(ImportId::new(id), Decision::Committed(Deadline::from_millis(u64::from(which)))),
             6 => settle(ImportId::new(id), Decision::Abort),
             7 => ImportStep::Draft(ImportId::new(id)),
             _ => ImportStep::Divide(Asking::new(span("a", "m"), pairs[0].0.clone())),
@@ -1293,7 +1293,7 @@ fn a_ready_names_at_most_max_parts_parts() {
     let most = u16::try_from(MAX_PARTS).unwrap();
     let outline = Outline::of((0..most).map(digest)).unwrap();
     let primary = Primary::new(NamespaceId::DEFAULT, "a");
-    let joining = Joining::new(TxnId::new(1), primary, Deadline::new(9), outline);
+    let joining = Joining::new(TxnId::new(1), primary, Deadline::from_millis(9), outline);
     let ready = ImportStep::Ready(ImportId::new(1), joining);
     let mut bytes = ready.encode().unwrap();
     assert_eq!(

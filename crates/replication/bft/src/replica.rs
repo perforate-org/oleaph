@@ -29,7 +29,7 @@ pub use self::rules::shared::{Errand, Meter, Quota, Shared, Tenancy, Tenant, Usa
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Rules, Sight};
 pub(crate) use self::states::Snapshot;
-pub(crate) use self::states::{Depot, Haul, States, Whole, Written, annals, start};
+pub(crate) use self::states::{Depot, Haul, States, Whole, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;

@@ -173,7 +173,7 @@ fn a_handler_that_gives_no_response_fails() {
     assert_eq!(
         apply(&mut state, 2, call),
         Outcome::Called {
-            at: Stamp::new(Version::new(2), Deadline::new(0)),
+            at: Stamp::new(Version::new(2), Deadline::ZERO),
             reply: Interpreted::Failed(b"failed".to_vec()),
         }
     );
@@ -187,7 +187,7 @@ fn a_call_of_a_handler_with_no_request_fails() {
     assert_eq!(
         apply(&mut state, 2, call),
         Outcome::Called {
-            at: Stamp::new(Version::new(2), Deadline::new(0)),
+            at: Stamp::new(Version::new(2), Deadline::ZERO),
             reply: Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec()),
         }
     );

@@ -954,7 +954,7 @@ mod tests {
         let key = proptest::collection::vec(any::<u8>(), 0..8);
         let version = any::<u64>().prop_map(Version::new);
         let txn = any::<u128>().prop_map(TxnId::new);
-        let deadline = any::<u64>().prop_map(Deadline::new);
+        let deadline = any::<u64>().prop_map(Deadline::from_millis);
         let primary = (any::<u32>(), key.clone())
             .prop_map(|(namespace, key)| Primary::new(NamespaceId::new(namespace), key));
         prop_oneof![
@@ -1031,7 +1031,7 @@ mod tests {
 
     fn stamp() -> impl Strategy<Value = Stamp> {
         (any::<u64>(), any::<u64>())
-            .prop_map(|(version, at)| Stamp::new(Version::new(version), Deadline::new(at)))
+            .prop_map(|(version, at)| Stamp::new(Version::new(version), Deadline::from_millis(at)))
     }
 
     fn outcome() -> impl Strategy<Value = Outcome> {
@@ -1052,7 +1052,7 @@ mod tests {
                 proptest::collection::vec(any::<u8>(), 0..8)
             )
                 .prop_map(|(at, ended, reply)| Outcome::Called {
-                    at: Stamp::new(Version::new(at), Deadline::new(0)),
+                    at: Stamp::new(Version::new(at), Deadline::ZERO),
                     reply: if ended {
                         Interpreted::Replied(reply)
                     } else {
@@ -1080,9 +1080,11 @@ mod tests {
             )
                 .prop_map(|(lifetime, now)| Answer::Lifetime {
                     lifetime: lifetime.map(|deadline| {
-                        deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at)))
+                        deadline.map_or(Lifetime::Lasting, |at| {
+                            Lifetime::Until(Deadline::from_millis(at))
+                        })
                     }),
-                    now: Deadline::new(now),
+                    now: Deadline::from_millis(now),
                 }),
             proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..8), 0..4)
                 .prop_map(Answer::Values),
@@ -1142,7 +1144,7 @@ mod tests {
         ] {
             out.clear();
             Outcome::Called {
-                at: Stamp::new(Version::new(1), Deadline::new(0)),
+                at: Stamp::new(Version::new(1), Deadline::ZERO),
                 reply,
             }
             .encode(&mut out)

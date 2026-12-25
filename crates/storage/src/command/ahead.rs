@@ -624,7 +624,7 @@ mod tests {
             };
             let mut afar = Afar {
                 call: &call,
-                now: Deadline::new(0),
+                now: Deadline::ZERO,
                 settling: Settling::Beside,
                 gathered: Gathered::default(),
                 apart: Apart::default(),
@@ -676,7 +676,7 @@ mod tests {
             );
             let mut afar = Afar {
                 call: &call,
-                now: Deadline::new(0),
+                now: Deadline::ZERO,
                 settling: Settling::Beside,
                 gathered,
                 apart: Apart::default(),
@@ -715,7 +715,7 @@ mod tests {
             });
             let claim = Claim::new(
                 (NamespaceId::DEFAULT, made.clone()),
-                (Digest::component(b"shop"), Deadline::new(0)),
+                (Digest::component(b"shop"), Deadline::ZERO),
                 scout,
                 vec![(Spans::from(held.clone()), Version::ZERO)],
             );
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(parts(&[2], &[1], &[1]), None, "a key read of none");
         assert_eq!(parts(&[1], &[2], &[1]), None, "one written of none");
         assert_eq!(parts(&[1], &[1], &[2]), None, "an edge of none");
-        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(1));
+        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(1));
         let taken = call.clone().delivering(delivery);
         let homeless = parts_of(&taken, (&[1], &[1], &[1]));
         assert_eq!(homeless, None, "none keeps that it took the message");

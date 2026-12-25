@@ -7,7 +7,7 @@ use oleaph_bft::Time;
 use oleaph_raft::Deadline;
 
 /// A moment, as RFC 3339 writes it: `2026-12-23T15:00:00+09:00`, whose
-/// seconds may be left out, and may have up to six decimals. The offset
+/// seconds may be left out, and may have up to nine decimals. The offset
 /// must be there: a node does not know the zone of whoever asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Moment(Deadline);
@@ -31,28 +31,26 @@ impl Moment {
         self.0
     }
 
-    /// The first that is not before `time` on a BFT shard's clock.
+    /// That of `time` on a BFT shard's clock.
     pub(crate) const fn from(time: Time) -> Self {
-        Self(Deadline::from_micros(time.get().div_ceil(NANOS)))
+        Self(time.moment())
     }
 
     /// The last before `time` on a BFT shard's clock, or the clock's start.
     pub(crate) const fn before(time: Time) -> Self {
-        Self(Deadline::from_micros(time.get().div_ceil(NANOS)).before())
+        Self(time.moment().before())
     }
 
     /// It on a BFT shard's clock.
     pub(crate) const fn time(self) -> Time {
-        Time::new(self.0.micros().saturating_mul(NANOS))
+        Time::at(self.0)
     }
 }
 
-/// How many nanoseconds, which BFT shards count, a microsecond has.
-const NANOS: u64 = 1_000;
-
-const SECOND: i64 = 1_000_000;
-const MINUTE: i64 = 60 * SECOND;
-const DAY: i64 = 24 * 60 * MINUTE;
+/// The nanoseconds in a second, a minute and a day.
+const SECOND: u64 = 1_000_000_000;
+const MINUTE: u64 = 60 * SECOND;
+const DAY: u64 = 24 * 60 * MINUTE;
 
 impl FromStr for Moment {
     type Err = BadMoment;
@@ -79,12 +77,15 @@ fn moment(text: &str) -> Option<Moment> {
         .map_or_else(|| offset(time), |time| Some((time, 0)))?;
     let mut time = time.splitn(3, ':');
     let minutes = clock(time.next()?, time.next()?)?;
-    let micros = time.next().map_or(Some(0), seconds)?;
-    let since = days(year, month, day)?
-        .checked_mul(DAY)?
-        .checked_add(minutes.checked_sub(ahead)?.checked_mul(MINUTE)?)?
-        .checked_add(micros)?;
-    Some(Moment(Deadline::from_micros(u64::try_from(since).ok()?)))
+    let nanos = time.next().map_or(Some(0), seconds)?;
+    let minutes = days(year, month, day)?
+        .checked_mul(24 * 60)?
+        .checked_add(minutes.checked_sub(ahead)?)?;
+    let since = u64::try_from(minutes)
+        .ok()?
+        .checked_mul(MINUTE)?
+        .checked_add(nanos)?;
+    Some(Moment(Deadline::from_nanos(since)))
 }
 
 /// The time `text` writes before its offset, and how many minutes ahead of
@@ -114,14 +115,15 @@ fn clock(hours: &str, minutes: &str) -> Option<i64> {
     hours.checked_mul(60)?.checked_add(minutes)
 }
 
-/// How many microseconds `text`, seconds and perhaps decimals of them, is.
-fn seconds(text: &str) -> Option<i64> {
+/// How many nanoseconds `text`, seconds and perhaps decimals of them, is.
+fn seconds(text: &str) -> Option<u64> {
     let (whole, decimals) = text.split_once('.').unwrap_or((text, "0"));
     let whole = number(whole, 2).filter(|seconds| *seconds < 60)?;
-    let decimals = (1..=6)
+    let decimals = (1..=9)
         .contains(&decimals.len())
-        .then(|| number(&format!("{decimals:0<6}"), 6))??;
-    whole.checked_mul(SECOND)?.checked_add(decimals)
+        .then(|| number(&format!("{decimals:0<9}"), 9))??;
+    let whole = u64::try_from(whole).ok()?.checked_mul(SECOND)?;
+    whole.checked_add(u64::try_from(decimals).ok()?)
 }
 
 /// How many days the day `day` of `month` in `year` is after the Unix
@@ -176,15 +178,15 @@ fn date(days: i64) -> Option<(i64, i64, i64)> {
 
 impl fmt::Display for Moment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let at = i64::try_from(self.0.micros()).unwrap_or(i64::MAX);
+        let at = self.0.nanos();
         let (days, within) = (at.div_euclid(DAY), at.rem_euclid(DAY));
-        let (year, month, day) = date(days).unwrap_or_default();
+        let (year, month, day) = i64::try_from(days).ok().and_then(date).unwrap_or_default();
         let (minute, within) = (within.div_euclid(MINUTE), within.rem_euclid(MINUTE));
         let (hours, minutes) = (minute.div_euclid(60), minute.rem_euclid(60));
-        let (seconds, micros) = (within.div_euclid(SECOND), within.rem_euclid(SECOND));
+        let (seconds, nanos) = (within.div_euclid(SECOND), within.rem_euclid(SECOND));
         write!(
             f,
-            "{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{micros:06}Z"
+            "{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{nanos:09}Z"
         )
     }
 }
@@ -197,7 +199,7 @@ mod tests {
     use super::Moment;
 
     fn read(text: &str) -> Option<u64> {
-        text.parse().ok().map(|Moment(at)| at.micros())
+        text.parse().ok().map(|Moment(at)| at.nanos())
     }
 
     #[test]
@@ -205,16 +207,26 @@ mod tests {
         assert_eq!(read("1970-01-01T00:00Z"), Some(0));
         assert_eq!(
             read("2026-12-23T15:00:00+09:00"),
-            Some(1_798_005_600_000_000)
+            Some(1_798_005_600_000_000_000)
         );
-        assert_eq!(read("2026-12-23T06:00:00Z"), Some(1_798_005_600_000_000));
-        assert_eq!(read("2026-12-22T23:30-06:30"), Some(1_798_005_600_000_000));
-        assert_eq!(read("2026-12-23T06:00:59.25Z"), Some(1_798_005_659_250_000));
         assert_eq!(
-            read("2026-12-23T06:00:59.250001Z"),
-            Some(1_798_005_659_250_001)
+            read("2026-12-23T06:00:00Z"),
+            Some(1_798_005_600_000_000_000)
         );
-        assert_eq!(read("2024-02-29T00:00Z"), Some(1_709_164_800_000_000));
+        assert_eq!(
+            read("2026-12-22T23:30-06:30"),
+            Some(1_798_005_600_000_000_000)
+        );
+        assert_eq!(
+            read("2026-12-23T06:00:59.25Z"),
+            Some(1_798_005_659_250_000_000)
+        );
+        assert_eq!(
+            read("2026-12-23T06:00:59.250000001Z"),
+            Some(1_798_005_659_250_000_001)
+        );
+        assert_eq!(read("2024-02-29T00:00Z"), Some(1_709_164_800_000_000_000));
+        assert_eq!(read("2554-07-21T23:34:33.709551615Z"), Some(u64::MAX));
         for bad in [
             "",
             "yesterday",
@@ -227,7 +239,8 @@ mod tests {
             "2026-12-23T00:60Z",
             "2026-12-23T00:00:60Z",
             "2026-12-23T00:00:00.Z",
-            "2026-12-23T00:00:00.1234567Z",
+            "2026-12-23T00:00:00.1234567890Z",
+            "2554-07-21T23:34:33.709551616Z",
             "2026-12-23-01T00:00Z",
             "2026-1-23T00:00Z",
             "2026-+1-23T00:00Z",
@@ -242,24 +255,22 @@ mod tests {
 
     #[test]
     fn a_moment_shows_as_it_reads() {
-        // A prime number of microseconds apart, over 400 years.
-        for at in (0..12_622_780_800_000_000).step_by(9_999_999_999_971) {
-            let moment = Moment(Deadline::from_micros(at));
+        // A prime number of nanoseconds apart, over 400 years.
+        for at in (0..12_622_780_800_000_000_000).step_by(9_999_999_999_999_937) {
+            let moment = Moment(Deadline::from_nanos(at));
             assert_eq!(read(&moment.to_string()), Some(at), "{moment}");
         }
-        let shown = Moment(Deadline::new(1_798_005_659_250)).to_string();
-        assert_eq!(shown, "2026-12-23T06:00:59.250000Z");
+        let shown = Moment(Deadline::from_millis(1_798_005_659_250)).to_string();
+        assert_eq!(shown, "2026-12-23T06:00:59.250000000Z");
     }
 
     #[test]
     fn a_moment_is_one_on_either_clock() {
-        let micros = |micros| Moment::at(Deadline::from_micros(micros));
-        for (nanos, from, before) in [(0, 0, 0), (1_000, 1, 0), (1_001, 2, 1), (2_000, 2, 1)] {
-            let time = Time::new(nanos);
-            assert_eq!(Moment::from(time), micros(from), "{nanos}");
-            assert_eq!(Moment::before(time), micros(before), "{nanos}");
-        }
-        assert_eq!(micros(3).time(), Time::new(3_000));
-        assert_eq!(micros(3).deadline(), Deadline::from_micros(3));
+        let time = Time::new(1_001);
+        let moment = Moment::from(time);
+        assert_eq!(moment, Moment::at(Deadline::from_nanos(1_001)));
+        assert_eq!(moment.time(), time);
+        assert_eq!(Moment::before(time).time(), Time::new(1_000));
+        assert_eq!(Moment::before(Time::ZERO).time(), Time::ZERO);
     }
 }

@@ -110,7 +110,7 @@ impl Wasm {
         // host for one while it says them stalls.
         let host = Host::new(
             Mailbox::default(),
-            (Deadline::new(0), Caller::Anonymous),
+            (Deadline::ZERO, Caller::Anonymous),
             &self.limits,
         );
         let fuel = body.fuel().get();

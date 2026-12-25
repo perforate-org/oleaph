@@ -9,6 +9,7 @@ use tempfile::TempDir;
 use super::{Ahead, FAR, Foretold, HEAVY, WARM, Warmth};
 use crate::checkpoint::Height;
 use crate::dag::member::Holding;
+use crate::dag::member::archive::Archive;
 use crate::dag::member::consents::Consents;
 use crate::dag::member::runner::{Load, Runner};
 use crate::dag::{BlockId, Config, Subdag};
@@ -45,7 +46,8 @@ fn holding(dir: &TempDir) -> Holding {
     let depot = Depot::open(dir.path().join("states")).unwrap();
     let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
     let ledger = Ledger::new(ShardState::default());
-    Holding::new(Runner::new(ledger, depot, Consents::default(), config))
+    let archive = Archive::new(depot, None);
+    Holding::new(Runner::new(ledger, archive, Consents::default(), config))
 }
 
 /// The height `height`, whose one command, `tag`, nobody can read.

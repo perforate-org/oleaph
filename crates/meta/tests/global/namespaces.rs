@@ -93,7 +93,7 @@ fn a_client_finds_a_namespace_by_its_name() {
         .keeping(named(3, "ledger"));
     let by_meta = signed(&[1, 2, 3], &charter.statement(super::meta().domain()));
     let own = signed(
-        &[11, 12, 13],
+        &[11, 12, 13, 14],
         &charter.statement(charter.vouchers().domain()),
     );
     let chartered = Mutation::Charter(CharterCertificate::new(charter, by_meta, own));
@@ -189,7 +189,7 @@ fn a_charter_keeps_its_namespace_by_its_name() {
             .keeping(namespace);
         let by_meta = signed(&[1, 2, 3], &charter.statement(super::meta().domain()));
         let own = signed(
-            &[11, 12, 13],
+            &[11, 12, 13, 14],
             &charter.statement(charter.vouchers().domain()),
         );
         Mutation::Charter(CharterCertificate::new(charter, by_meta, own))
@@ -249,7 +249,7 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     assert_eq!(
-        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(7, &members, &[1, 2, 3], &members)),
         meta.applied(1)
     );
     let (domain, alice) = (domain_of(7, &members), operator(5));
@@ -328,14 +328,17 @@ fn a_shard_takes_imports_on_its_committee_and_the_operator_s_word() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     assert_eq!(
-        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.make(&charter(7, &members, &[1, 2, 3], &members)),
         meta.applied(1)
     );
     let ledger = Charter::new(ShardId::new(9), change(0, &[21, 22, 23, 24]))
         .unwrap()
         .keeping(named(4, "ledger"));
     let by_meta = signed(&[1, 2, 3], &ledger.statement(super::meta().domain()));
-    let own = signed(&[21, 22, 23], &ledger.statement(ledger.vouchers().domain()));
+    let own = signed(
+        &[21, 22, 23, 24],
+        &ledger.statement(ledger.vouchers().domain()),
+    );
     let kept = Mutation::Charter(CharterCertificate::new(ledger, by_meta, own));
     assert_eq!(meta.make(&kept), meta.applied(2), "a BFT namespace");
     let (domain, alice, bob) = (domain_of(7, &members), operator(5), operator(6));

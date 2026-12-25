@@ -98,7 +98,7 @@ impl Held {
         let shelved = shelving.write().unwrap();
         let written = behind.elapsed();
         self.state.shelved(&shelved);
-        self.state.tidy(shelved.shelf()).unwrap();
+        self.state.tidy(&[shelved.shelf()]).unwrap();
         (stopped, written)
     }
 }

@@ -77,7 +77,7 @@ impl Query {
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(QUERY);
         out.extend_from_slice(&self.at.get().to_le_bytes());
-        out.extend_from_slice(&self.now.micros().to_le_bytes());
+        out.extend_from_slice(&self.now.nanos().to_le_bytes());
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
@@ -87,7 +87,7 @@ impl Query {
     /// Reads what [`Query::encode`] wrote past its tag.
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
-        let now = Deadline::from_micros(reader.read()?);
+        let now = Deadline::from_nanos(reader.read()?);
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_query_is_an_app_s_call_that_reads_for_no_one() {
-        let query = |asked: Call| Query::new(Version::new(1), Deadline::new(1), asked);
+        let query = |asked: Call| Query::new(Version::new(1), Deadline::from_millis(1), asked);
         let reads = call("get", &["a"]).with_access(Access::Read);
         assert!(query(reads.clone()).is_some());
         assert!(query(call("get", &["a"])).is_none(), "it may write");
@@ -255,7 +255,7 @@ mod tests {
             oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32]);
         let chain = oleaph_crypto::Chain::direct(session.verifying_key());
         let line = ("GET", "node", "/games/shop/get");
-        let request = RequestHead::new(line, Vec::new(), Deadline::new(1))
+        let request = RequestHead::new(line, Vec::new(), Deadline::from_millis(1))
             .sign(b"", chain, &session)
             .unwrap();
         let shop = ("games", &"shop".parse().unwrap());

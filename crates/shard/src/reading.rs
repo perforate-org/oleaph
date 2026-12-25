@@ -40,7 +40,7 @@ impl<'s, M> Reading<'s, M> {
             kv,
             graph,
             past,
-            pledged: Deadline::new(0),
+            pledged: Deadline::ZERO,
         }
     }
 

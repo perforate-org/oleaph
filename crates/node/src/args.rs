@@ -1,7 +1,7 @@
 //! The command line.
 //!
 //! ```text
-//! oleaph key <dir> [--consensus | --caller | --caller-key]
+//! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -81,9 +81,12 @@
 //! its requests would fall on both sides, once another node could take
 //! half of it.
 //!
-//! `oleaph key` prints the node's transport key, or with `--consensus`
-//! the key it signs BFT votes with, or with `--caller` the principal it
-//! signs BFT ingress as, for a charter's `writer` lines, or with
+//! `oleaph key` prints the node's transport key, or with `--enrolment`
+//! the key the registry of BFT shards records it under, or with `--vote
+//! <shard>` the one it votes with as a member of a new shard's first
+//! committee, for its charter, or with `--vote standby` the one it votes
+//! with where it is seated next (see [`crate::charter::votes`]), or with
+//! `--caller` the principal it signs BFT ingress as, for a charter's `writer` lines, or with
 //! `--caller-key` the key behind that principal, which names the node's
 //! operator in the global registry (see [`crate::charter::registration`]).
 //!
@@ -207,12 +210,14 @@ use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Installation;
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
+use crate::args::seating::Seating;
 
 pub mod archival;
 mod http;
 pub mod installation;
 pub mod moment;
 pub mod platform;
+pub mod seating;
 
 pub use http::Http;
 
@@ -221,8 +226,12 @@ pub use http::Http;
 #[non_exhaustive]
 pub enum Invocation {
     /// Create the node secret in a directory, if there is none, and print
-    /// the public key of one purpose: the transport's or consensus's.
+    /// the public key of one purpose: the transport's, the caller's or the
+    /// one it is enrolled under.
     Key(PathBuf, KeyPurpose),
+    /// Print the public key the node of a directory votes with in a seat
+    /// it is to take, drawn if there is none yet.
+    Vote(PathBuf, Seating),
     /// Create the node secret in a directory, if there is none, and print
     /// the principal the node signs BFT ingress as.
     Caller(PathBuf),
@@ -767,7 +776,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open | erase) <name>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open | erase) <name>`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -807,7 +816,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             let dir = args.next().ok_or(UsageError::Missing("key"))?;
             let invocation = match args.next().as_deref() {
                 None => Invocation::Key(dir.into(), KeyPurpose::Transport),
-                Some("--consensus") => Invocation::Key(dir.into(), KeyPurpose::Consensus),
+                Some("--enrolment") => Invocation::Key(dir.into(), KeyPurpose::Enrolment),
+                Some("--vote") => {
+                    let seating = args.next().ok_or(UsageError::Missing("--vote"))?;
+                    Invocation::Vote(dir.into(), read("--vote", &seating, |s| s.parse().ok())?)
+                }
                 Some("--caller") => Invocation::Caller(dir.into()),
                 Some("--caller-key") => Invocation::Key(dir.into(), KeyPurpose::Caller),
                 Some(other) => return Err(UsageError::Option(other.to_owned())),

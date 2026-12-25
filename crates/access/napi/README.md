@@ -75,11 +75,41 @@ result.as({ b: t.node, n: t.number }); // [{ b: { id: bob, ... }, n: 1 }]
 
 `result.rows` holds the values as they came: an integer of 64 bits is a
 bigint, so none is rounded. `result.as` checks each against the type it is
-given, and types the rows so. A date, a time or a duration is a
-`TemporalValue`, whose text is ISO 8601's for `Temporal` to read; `t.date`
-makes a `Date` of a date or a datetime. A UUID is a `Uuid`, and is given to a
-query as one: `Uuid.parse(text)`. A JSON document is what `JSON.parse` makes of
-it, which `t.json<T>()` types, and is given to a query as `new Json(value)`.
+given, and types the rows so. A UUID is a `Uuid`, and is given to a query as
+one: `Uuid.parse(text)`. A JSON document is what `JSON.parse` makes of it, which
+`t.json<T>()` types, and is given to a query as `new Json(value)`.
+
+Dates, times and durations are JavaScript's own `Temporal`, in queries and in
+their results. The package exports it, for Node before 26, which has none yet:
+
+```ts
+import { Temporal } from "@oleaph/client";
+
+const born = Temporal.PlainDate.from("2000-02-29");
+await db.gql("INSERT (:Person {name: $name, born: $born})", { name: "Dave", born });
+```
+
+| GQL | JavaScript | column |
+| --- | --- | --- |
+| `DATE` | `Temporal.PlainDate` | `t.plainDate` |
+| `LOCAL TIME` | `Temporal.PlainTime` | `t.plainTime` |
+| `LOCAL DATETIME` | `Temporal.PlainDateTime` | `t.plainDateTime` |
+| `DATETIME` | `Temporal.Instant` | `t.instant` |
+| `ZONED DATETIME` | `Temporal.ZonedDateTime` | `t.zonedDateTime` |
+| `DURATION` | `Temporal.Duration` | `t.duration` |
+| `TIME`, `ZONED TIME` | `ZonedTime` | `t.zonedTime` |
+
+- `ZonedTime` is this package's, as `Temporal` has no time of day with an
+  offset: `ZonedTime.from("09:30:00+09:00")`, or `Z` for a `TIME`.
+- A `ZONED DATETIME` keeps its offset from UTC, not the name of its zone.
+- A day of a duration is 24 hours, so one comes back in months and hours.
+- `Temporal` ends in the year 275760, and its durations have one sign. A value
+  it does not hold fails as a `DecodeError`: `CAST(... AS STRING)` in the query
+  reads its text.
+- A `Date` may be given for a `DATETIME`, and `t.date` reads one as a `Date`.
+
+JavaScript does not tell `5.0` from `5`, so a number without a fraction is an
+integer to a query. `new Float(5)` is a float.
 
 Queries change the graph too, each making all of its changes or none:
 

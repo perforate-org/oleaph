@@ -187,7 +187,7 @@ impl Signing {
             .to_str()
             .ok()
             .and_then(|expiry| expiry.parse().ok())
-            .map(Deadline::new)
+            .map(Deadline::from_millis)
             .ok_or(Forged::Malformed)?;
         let host = crate::hosted::host(uri, headers).unwrap_or_default();
         let head = RequestHead::new(

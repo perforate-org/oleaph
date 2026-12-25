@@ -440,8 +440,15 @@ mod tests {
             .now_or_never()
             .unwrap();
         assert_eq!(read.unwrap(), Version::ZERO, "read");
-        let pledged = shared.pledge(Deadline::new(4)).now_or_never().unwrap();
-        assert_eq!(pledged.unwrap(), Deadline::new(4).before(), "pledge");
+        let pledged = shared
+            .pledge(Deadline::from_millis(4))
+            .now_or_never()
+            .unwrap();
+        assert_eq!(
+            pledged.unwrap(),
+            Deadline::from_millis(4).before(),
+            "pledge"
+        );
         let proposed = shared
             .propose(Command::Kv(WriteBatch::new().put("k", "v")))
             .now_or_never()

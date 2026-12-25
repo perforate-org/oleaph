@@ -188,7 +188,7 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
         let mut drawn = vec![[0; 16]; count];
         getrandom::fill(drawn.as_flattened_mut())
             .map_err(|error| Error::Failed(error.to_string()))?;
-        let since = Duration::from_micros(self.shards.now().micros());
+        let since = Duration::from_nanos(self.shards.now().nanos());
         let mut made: Vec<_> = drawn
             .into_iter()
             .map(|random| match uuids {

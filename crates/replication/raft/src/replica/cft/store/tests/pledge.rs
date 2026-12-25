@@ -16,10 +16,10 @@ use crate::replica::cft::Replica;
 use crate::replica::cft::store::Store;
 
 /// The moment every node's clock shows, unless a test moves it.
-const NOW: Deadline = Deadline::new(1_000);
+const NOW: Deadline = Deadline::from_millis(1_000);
 
 /// As far as a leader pledges at [`NOW`].
-const PLEDGED: Deadline = Deadline::new(1_100);
+const PLEDGED: Deadline = Deadline::from_millis(1_100);
 
 fn at(moment: Deadline) {
     MOMENT.set(Some(moment));
@@ -133,7 +133,7 @@ fn a_leader_waits_for_a_moment_a_little_ahead_and_for_none_further() {
         assert_eq!(led.pledge(PLEDGED).await.unwrap(), PLEDGED);
         assert!(now() >= started + Duration::from_millis(100));
         let none = led.pledge(PLEDGED.next()).await.unwrap();
-        assert_eq!(none, Deadline::new(0));
+        assert_eq!(none, Deadline::ZERO);
         let next = id(led.id().get() % 3);
         let other = stores
             .iter()
@@ -174,7 +174,7 @@ fn the_next_leader_writes_past_what_the_last_may_have_answered() {
         assert_eq!(as_of(&led, PLEDGED, "k").await, Ok(Some("one".into())));
 
         // What the archive holds says so too.
-        let day = Deadline::new(100_000_000);
+        let day = Deadline::from_millis(100_000_000);
         at(day);
         for shard in [ShardId::META, ShardId::FIRST] {
             let last = leader(&stores, shard).await;

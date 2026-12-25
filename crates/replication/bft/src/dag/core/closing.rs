@@ -23,7 +23,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::{Signature, SigningKey};
 
 use super::{Config, Handover};
-use crate::checkpoint::Succession;
+use crate::checkpoint::{Milestone, Succession};
 use crate::committee::{Change, Domain, Vouchers};
 use crate::dag::ledger::Base;
 use crate::rejection::Rejection;
@@ -41,15 +41,14 @@ pub struct Closing {
 
 impl Closing {
     /// The member of `config`, whose epoch ended with `change` and left
-    /// the ledger at `ended`, closes it.
+    /// the ledger at `ended`, with the shard at `state`, closes it.
     #[must_use]
-    pub fn new(config: &Config, change: Change, ended: &Base) -> Self {
+    pub fn new(config: &Config, change: Change, state: Milestone, ended: &Base) -> Self {
         let vouchers = config.vouchers();
-        let own = vouchers.committee().key(config.node);
-        let own = own.map(|_| (config.node, &config.key));
+        let own = config.key().map(|key| (config.node, key));
         let opening = ended.opening(change.epoch());
         Self {
-            succession: Succession::sign(change, vouchers.domain(), own),
+            succession: Succession::sign(change, state, vouchers.domain(), own),
             opening,
         }
     }
@@ -76,7 +75,7 @@ impl Closing {
     /// its own.
     #[must_use]
     pub fn handover(&self, config: &Config) -> Option<Handover> {
-        Handover::after(config, &self.succession, self.opening.led_by().clone()).ok()
+        Handover::after(config, &[], &self.succession, self.opening.led_by().clone()).ok()
     }
 
     /// Writes the closings it has, then where the next epoch begins.
@@ -192,6 +191,19 @@ impl Onward {
         }
     }
 
+    /// The first [`Onward::MOST`] of those `known` tells, as many as it is
+    /// asked for, and, if those are all of them, `presence`.
+    ///
+    /// # Errors
+    ///
+    /// When `known` fails.
+    pub fn of(
+        known: impl FnOnce(usize) -> io::Result<Vec<Succession>>,
+        presence: Option<Presence>,
+    ) -> io::Result<Self> {
+        known(Self::MOST.saturating_add(1)).map(|known| Self::new(known, presence))
+    }
+
     /// The successions.
     #[must_use]
     pub fn successions(&self) -> &[Succession] {
@@ -269,7 +281,7 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::{Closing, Onward, Presence};
-    use crate::checkpoint::Succession;
+    use crate::checkpoint::{Milestone, Succession};
     use crate::committee::{Domain, Vouchers};
     use crate::dag::{Base, Config};
     use crate::fixture::{DOMAIN, change_to, closed_in, key, vouchers};
@@ -288,9 +300,9 @@ mod tests {
     /// The end of the first epoch as `node` closes it.
     fn closing(node: u64) -> Closing {
         // The ledger before the first height, as a base encodes itself.
-        let base = Base::decode(&mut Reader::new(&[0; 57])).unwrap();
+        let base = Base::decode(&mut Reader::new(&[0; 65])).unwrap();
         let change = change_to(1, &[1, 2, 3, 4]).change().clone();
-        Closing::new(&member(node), change, &base)
+        Closing::new(&member(node), change, Milestone::NONE, &base)
     }
 
     #[test]
@@ -394,6 +406,9 @@ mod tests {
         let most = known(Onward::MOST, Some(word.clone()));
         assert_eq!(most.presence(), Some(&word));
         assert_eq!(Onward::decode(&most.encode().unwrap()).as_ref(), Ok(&most));
+        let asked = |count| Ok(vec![next.clone(); count]);
+        let told = Onward::of(asked, Some(word.clone())).unwrap();
+        assert_eq!(told, known(Onward::MOST, None), "asked for one more");
         let more = known(Onward::MOST + 1, Some(word));
         assert_eq!(more.successions(), most.successions());
         assert_eq!(more.presence(), None);
