@@ -868,7 +868,7 @@ fn what_is_not_supported_is_refused() {
 fn what_an_older_catalog_has_no_name_for_is_shown_by_its_number() {
     let (held, _known) = people();
     let old = Catalog::default();
-    let query = Parsed::of("MATCH (n)-[e {}]->() RETURN n, e LIMIT 1").unwrap();
+    let query = Parsed::gql("MATCH (n)-[e {}]->() RETURN n, e LIMIT 1").unwrap();
     let query = Query::new(&query, &old, &BTreeMap::new()).unwrap();
     assert_eq!(query.unknown(), [""; 0]);
     let answered = held.shown_by(&old, &query).unwrap();
@@ -882,7 +882,7 @@ fn what_an_older_catalog_has_no_name_for_is_shown_by_its_number() {
 
 #[test]
 fn a_query_says_which_names_the_catalog_lacks() {
-    let query = Parsed::of("MATCH (n:Ghost)-[:HAUNTS]->() RETURN n.since").unwrap();
+    let query = Parsed::gql("MATCH (n:Ghost)-[:HAUNTS]->() RETURN n.since").unwrap();
     let query = Query::new(&query, &Catalog::default(), &BTreeMap::new()).unwrap();
     let mut unknown = query.unknown().to_vec();
     unknown.sort();

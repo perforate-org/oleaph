@@ -479,12 +479,16 @@ mod dag {
             assembly.run(2 * CALM).unwrap();
             let run = ledger(&assembly, seed);
             assert!(run.contains(&command(4 * PHASES)), "seed {seed}");
-            let last = assembly.round(late).unwrap();
-            let top = assembly.round(other).unwrap();
-            assert!(
-                last.get() + 4 > top.get(),
-                "seed {seed}: {last:?} of {top:?}"
-            );
+            // It keeps up. In bad weather any member trails by a few rounds
+            // for an instant, so one look does not tell.
+            let rounds =
+                |now: &Assembly| [late, other].map(|member| now.round(member).unwrap().get());
+            let keeps_up = |now: &Assembly| {
+                let [last, top] = rounds(now);
+                last + 4 > top
+            };
+            run_until(&mut assembly, keeps_up);
+            assert!(keeps_up(&assembly), "seed {seed}: {:?}", rounds(&assembly));
         })
         .unwrap();
     }

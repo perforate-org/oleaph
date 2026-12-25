@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use futures_util::future::{join, join_all};
 use oleaph_client::Direct;
-use oleaph_query::{Queries, Unanswered, Unfit, Value};
+use oleaph_query::{Queries, Text, Unanswered, Unfit, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::{End, Span};
@@ -52,12 +52,12 @@ fn one_who_may_only_read_changes_nothing() {
             "MATCH (n:Person) DELETE n",
             "MATCH (n:Person) RETURN n NEXT DETACH DELETE n RETURN 1 AS one",
         ] {
-            let answer = queries.read(HERE, text, &none).await;
+            let answer = queries.read(HERE, Text::gql(text), &none).await;
             let refused = matches!(answer, Err(Unanswered::Unfit(Unfit::Refused(_))));
             assert!(refused, "{text}: {answer:?}");
         }
         let names = "MATCH (n) RETURN n.name AS name";
-        let answer = queries.read(HERE, names, &none).await.unwrap();
+        let answer = queries.read(HERE, Text::gql(names), &none).await.unwrap();
         assert_eq!(answer.rows(), text("Ann"));
     });
 }
@@ -228,9 +228,9 @@ fn several_queries_are_one_transaction() {
         let nothing = BTreeMap::new();
         let ann = BTreeMap::from([("name".to_owned(), Value::Text("Ann".to_owned()))]);
         let asked = [
-            ("INSERT (n:Person {name: $name}) RETURN n", &ann),
-            ("MATCH (n:Person) SET n.age = 7", &nothing),
-            ("MATCH (n:Person) RETURN n.age AS age", &nothing),
+            (Text::gql("INSERT (n:Person {name: $name}) RETURN n"), &ann),
+            (Text::gql("MATCH (n:Person) SET n.age = 7"), &nothing),
+            (Text::gql("MATCH (n:Person) RETURN n.age AS age"), &nothing),
         ];
         let answers = queries.all(HERE, &asked).await.unwrap();
         assert_eq!(answers[2].rows(), numbers([7]));
@@ -245,8 +245,8 @@ fn several_queries_are_one_transaction() {
         assert_eq!(id(answers[0].rows()), id(&now), "it has its place");
 
         let failing = [
-            ("MATCH (n:Person) DELETE n", &nothing),
-            ("INSERT (:City {of: 1 / 0})", &nothing),
+            (Text::gql("MATCH (n:Person) DELETE n"), &nothing),
+            (Text::gql("INSERT (:City {of: 1 / 0})"), &nothing),
         ];
         let failed = queries.all(HERE, &failing).await;
         assert!(matches!(failed, Err(Unanswered::Broken(_))));

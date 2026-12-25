@@ -49,8 +49,8 @@ class Node:
         self.client = self._dir / "client"
         self.charter = self._dir / "charter"
         self.peer = f"1={listen},{transport}"
-        consensus = _key(str(home), "--consensus")
-        member = f"member 1 {listen} {transport} {consensus} alice"
+        vote = _key(str(home), "--vote", "40")
+        member = f"member 1 {listen} {transport} {vote} alice"
         self.charter.write_text(f"shard 40\nnamespace 7 ledger\n{member}\n", "utf-8")
         args = ["--id", "1", "--dir", str(home), "--listen", listen]
         args += ["--client", oleaph.client_key(self.client)]

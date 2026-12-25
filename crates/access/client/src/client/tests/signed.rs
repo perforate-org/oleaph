@@ -1,6 +1,8 @@
 use std::time::Duration;
 
+use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
+use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Outcome, Version, WriteBatch};
 
 use super::{Client, Node, Nodes, Stopped, agreed, committee, ledger, ready, write};
@@ -221,6 +223,22 @@ fn a_write_the_committee_refuses_is_told_as_it_is() {
         (4, Node::Down),
     ]);
     assert_eq!(agreed(&client, write()), Some(failed), "failed");
+}
+
+#[test]
+fn a_registry_that_is_asked_to_record_a_change_is_told_to_have_once_it_commits() {
+    let entered = |node: Node| {
+        let client = signing(&[1, 2, 3, 4].map(|id| (id, node.clone())));
+        let members = (1..=4).map(NodeId::new).collect();
+        let entered = client.enter(ShardId::new(1), &members, b"change".to_vec());
+        (ready(entered), client.reach.calls().len())
+    };
+    let committed = Outcome::Committed(Version::new(5));
+    assert_eq!(entered(Node::Settles(committed)).0, Some(true));
+    let refused = Reply::Failed("no".to_owned());
+    let (recorded, asked) = entered(Node::says(refused));
+    assert_eq!(recorded, Some(false), "refused");
+    assert!(asked > 0, "it was asked");
 }
 
 #[test]

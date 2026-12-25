@@ -3,13 +3,13 @@
 ``crates/access/gql/src/query/statement/frame.rs`` is the other side.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Literal
 
 from ._frame import BYTE, NODE, UNSIGNED, sized
-from ._value import QueryParameter, encode_record
+from ._value import QueryParameter, encode_record, encode_value
 from .nodes import NodeId
 
 type Direction = Literal["out", "in", "both"]
@@ -47,6 +47,7 @@ class _Tag(IntEnum):
     DEGREES = 11
     LINKED = 12
     FOLLOW = 13
+    SQL = 14
 
 
 def _asking(tag: _Tag, *parts: bytes) -> bytes:
@@ -81,8 +82,13 @@ def _hop(step: Step) -> bytes:
 
 
 def gql(text: str, parameters: Properties) -> bytes:
-    """The query ``text``, whose parameters are ``parameters``."""
+    """The query ``text``, in GQL, whose parameters are ``parameters``."""
     return _asking(_Tag.GQL, _name(text), encode_record(parameters))
+
+
+def sql(text: str, parameters: Sequence[QueryParameter]) -> bytes:
+    """The query ``text``, in SQL, whose parameters are ``parameters`` in order."""
+    return _asking(_Tag.SQL, _name(text), encode_value(parameters))
 
 
 def add_node(

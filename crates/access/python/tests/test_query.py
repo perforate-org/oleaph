@@ -183,6 +183,19 @@ async def test_what_no_query_takes_is_not_sent(node: Node) -> None:
 
 def test_a_query_lies_as_its_text_then_a_record_of_its_parameters() -> None:
     assert _ask.gql("", {}) == bytes([0, 0, 0, 0, 0, 30, 0, 0, 0, 0])
+    assert _ask.sql("", ()) == bytes([14, 0, 0, 0, 0, 28, 0, 0, 0, 0])
+
+
+async def test_the_graph_is_asked_in_sql_as_well(node: Node) -> None:
+    async with opened(node) as db:
+        made = "INSERT INTO pets (name, age) VALUES ($1, $2), ('Tom', 3)"
+        await db.sql(made, "Rex", 5)
+        older = "SELECT name FROM pets WHERE age > $1"
+        assert (await db.sql(older, 4)).rows == [{"name": "Rex"}]
+        assert (await db.graph.snapshot().sql(older, 9)).rows == []
+        assert (await db.gql("MATCH (p:pets) RETURN count(*) AS n")).rows == [{"n": 2}]
+        with pytest.raises(errors.InvalidArgumentError):
+            await db.sql("SELECT")
 
 
 def test_narrow_numbers_are_read_by_their_width() -> None:

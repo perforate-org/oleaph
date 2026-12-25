@@ -317,7 +317,7 @@ mod handed {
         /// committee certifies it.
         fn proof(&self) -> Certified {
             let proof = self.ledger.prove_txn(conveyance().id()).unwrap();
-            let by = certificate(&self.ledger, &[1, 2], domain(self.id), self.now);
+            let by = certificate(&self.ledger, &[1, 2, 3], domain(self.id), self.now);
             Certified::new(proof, by)
         }
 
