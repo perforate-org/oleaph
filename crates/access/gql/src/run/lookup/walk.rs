@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use lara_graph::EdgeLabel;
 use leaph_gql::Value;
-use oleaph_graph::Ends;
+use oleaph_graph::{Ends, GlobalVertexId};
 
 use crate::plan::{Along, Hop, Landing, Reach, Repeats, Slot, Taken, Walks};
 use crate::row::Row;
@@ -15,9 +15,8 @@ use crate::run::graph::Graph;
 use crate::run::{Broken, within_bounds};
 
 /// A walk that a row takes.
-struct Taking {
-    /// The row, by its place.
-    row: usize,
+struct Taking<'r> {
+    row: &'r Row,
     walk: Walk,
 }
 
@@ -28,23 +27,48 @@ pub(in crate::run) async fn hop<G: Graph>(
     rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     // A row whose vertex is NULL leads nowhere.
-    let starts = rows.iter().enumerate().filter_map(|(row, held)| {
-        let walk = Walk::at(Element::node(held.get(hop.from))?);
-        Some(Taking { row, walk })
-    });
-    let starts: Vec<_> = starts.collect();
-    let taken = match &hop.reach {
-        Reach::One if let Some((to, label)) = straight(hop) => {
-            across((graph, facts), (rows, to), label, starts).await?
+    let starts = rows
+        .iter()
+        .filter_map(|row| Some((row, Element::node(row.get(hop.from))?)));
+    match &hop.reach {
+        Reach::One => {
+            let starts = starts.collect();
+            if let Some((to, label)) = straight(hop) {
+                across((graph, facts), (hop, to), label, starts).await
+            } else {
+                onward((graph, facts), hop, starts).await
+            }
         }
-        Reach::One => longer((graph, facts), hop, Repeats::Kept, &starts).await?,
-        Reach::Many(many) => walks((graph, facts), hop, many, starts).await?,
-    };
-    let landed = taken.into_iter().filter_map(|taking| {
-        let row = rows.get(taking.row)?;
-        landed(hop, row, taking.walk)
-    });
-    Ok(landed.collect())
+        Reach::Many(many) => {
+            let starts = starts.map(|(row, start)| Taking {
+                row,
+                walk: Walk::at(start),
+            });
+            let taken = walks((graph, facts), hop, many, starts.collect()).await?;
+            let landed = taken
+                .into_iter()
+                .filter_map(|taking| walked(hop, many, taking.row, &taking.walk));
+            Ok(landed.collect())
+        }
+    }
+}
+
+/// A row for each edge that `hop` takes from one of `starts`, a vertex that
+/// the row beside it sets out from.
+async fn onward<G: Graph>(
+    (graph, facts): (&G, &Facts),
+    hop: &Hop,
+    starts: Vec<(&Row, GlobalVertexId)>,
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let from = starts.iter().map(|(_, start)| *start).collect();
+    let edges = facts.edges(graph, &from, hop.along, &hop.taken).await?;
+    let mut found = Vec::new();
+    for (row, start) in starts {
+        let edges = edges.get(&start).into_iter().flatten();
+        found.extend(edges.filter_map(|edge| landed(hop, row, (*edge, edge.across(start)))));
+        found = within_bounds(found)?;
+    }
+    Ok(found)
 }
 
 /// A row for each way that `hop` takes `edge`, of `row` with the vertex that it
@@ -62,7 +86,7 @@ pub(super) fn by_edge(hop: &Hop, row: &Row, edge: Edge) -> impl Iterator<Item = 
     let rows = ends.map(|start| {
         let start = start?;
         let row = row.with(hop.from, Element::Node(start).into_value());
-        landed(hop, &row, Walk::at(start).along(edge))
+        landed(hop, &row, (edge, edge.across(start)))
     });
     rows.into_iter().flatten()
 }
@@ -76,40 +100,37 @@ const fn straight(hop: &Hop) -> Option<(Slot, EdgeLabel)> {
     }
 }
 
-/// `starts`, each longer by every edge of `label` to the vertex in the place
-/// `to` of its row.
+/// As [`onward`], for the edges of `label` to the vertex in the place `to` of
+/// each row.
 async fn across<G: Graph>(
     (graph, facts): (&G, &Facts),
-    (rows, to): (&[Row], Slot),
+    (hop, to): (&Hop, Slot),
     label: EdgeLabel,
-    starts: Vec<Taking>,
-) -> Result<Vec<Taking>, Broken<G::Error>> {
-    let aims = starts.into_iter().filter_map(|taking| {
-        let to = Element::node(rows.get(taking.row)?.get(to))?;
-        Some((Ends::new(taking.walk.end(), label, to), taking))
+    starts: Vec<(&Row, GlobalVertexId)>,
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let aims = starts.into_iter().filter_map(|(row, start)| {
+        let to = Element::node(row.get(to))?;
+        Some((row, Ends::new(start, label, to)))
     });
     let aims: Vec<_> = aims.collect();
-    let asked = aims.iter().map(|(ends, _)| *ends).collect();
+    let asked = aims.iter().map(|(_, ends)| *ends).collect();
     let edges = facts.between(graph, &asked).await?;
-    let mut longer = Vec::new();
-    for (ends, Taking { row, walk }) in aims {
+    let mut found = Vec::new();
+    for (row, ends) in aims {
         let edges = edges.get(&ends).into_iter().flatten();
-        longer.extend(edges.map(|edge| Taking {
-            row,
-            walk: walk.along(*edge),
-        }));
-        longer = within_bounds(longer)?;
+        found.extend(edges.filter_map(|edge| landed(hop, row, (*edge, edge.across(ends.from())))));
+        found = within_bounds(found)?;
     }
-    Ok(longer)
+    Ok(found)
 }
 
 /// The walks of `many` that go on from `starts`.
-async fn walks<G: Graph>(
+async fn walks<'r, G: Graph>(
     (graph, facts): (&G, &Facts),
     hop: &Hop,
     many: &Walks,
-    starts: Vec<Taking>,
-) -> Result<Vec<Taking>, Broken<G::Error>> {
+    starts: Vec<Taking<'r>>,
+) -> Result<Vec<Taking<'r>>, Broken<G::Error>> {
     let mut found = Vec::new();
     let mut ahead = starts;
     let mut length = 0;
@@ -131,12 +152,12 @@ async fn walks<G: Graph>(
 
 /// `walks`, each longer by every edge that `hop` takes from its end, but
 /// for those it took if they are not to come again.
-async fn longer<G: Graph>(
+async fn longer<'r, G: Graph>(
     (graph, facts): (&G, &Facts),
     hop: &Hop,
     repeats: Repeats,
-    walks: &[Taking],
-) -> Result<Vec<Taking>, Broken<G::Error>> {
+    walks: &[Taking<'r>],
+) -> Result<Vec<Taking<'r>>, Broken<G::Error>> {
     let ends: BTreeSet<_> = walks.iter().map(|taking| taking.walk.end()).collect();
     let edges = facts.edges(graph, &ends, hop.along, &hop.taken).await?;
     let mut longer = Vec::new();
@@ -144,7 +165,7 @@ async fn longer<G: Graph>(
         let ahead = edges.get(&walk.end()).into_iter().flatten();
         let is_open = |edge| repeats == Repeats::Kept || walk.edges().all(|taken| taken != edge);
         longer.extend(ahead.filter(|edge| is_open(**edge)).map(|edge| Taking {
-            row: *row,
+            row,
             walk: walk.along(*edge),
         }));
         longer = within_bounds(longer)?;
@@ -152,42 +173,56 @@ async fn longer<G: Graph>(
     Ok(longer)
 }
 
-/// `row` and what `walk`, which `hop` took from it, brings; `None` when it
-/// does not lead where the row wants.
-fn landed(hop: &Hop, row: &Row, walk: Walk) -> Option<Row> {
-    let mut out = row.clone();
-    let mut land = |landing: Landing, value: Value| match landing {
-        Landing::Fill(slot) => {
-            out.put(slot, value);
-            true
-        }
-        Landing::Meet(slot) => *out.get(slot) == value,
+/// Whether `row` may have `value` where `landing` says: it has that there, or
+/// nothing yet.
+fn is_met(row: &Row, landing: Landing, value: impl FnOnce() -> Value) -> bool {
+    match landing {
+        Landing::Fill(_) => true,
+        Landing::Meet(slot) => *row.get(slot) == value(),
+    }
+}
+
+/// `row` once `hop` took `edge` from it, to `end`; `None` when that is not
+/// what the row wants.
+fn landed(hop: &Hop, row: &Row, (edge, end): (Edge, GlobalVertexId)) -> Option<Row> {
+    let node = || Element::Node(end).into_value();
+    let edge = || Element::Edge(edge).into_value();
+    let is_there = is_met(row, hop.to, node) && hop.edge.is_none_or(|to| is_met(row, to, edge));
+    is_there.then(|| {
+        let to = hop.to.filled().map(|slot| (slot, node()));
+        let taken = hop.edge.and_then(Landing::filled);
+        row.with_each([to, taken.map(|slot| (slot, edge()))])
+    })
+}
+
+/// `row` once `hop` took `walk`, one of `many`, from it; `None` when that is
+/// not what the row wants.
+fn walked(hop: &Hop, many: &Walks, row: &Row, walk: &Walk) -> Option<Row> {
+    let node = || Element::Node(walk.end()).into_value();
+    let edges = || {
+        let edges = walk.edges();
+        Value::List(edges.map(|edge| Element::Edge(edge).into_value()).collect())
     };
-    let edges = || walk.edges().map(|edge| Element::Edge(edge).into_value());
-    let is_there = land(hop.to, Element::Node(walk.end()).into_value());
-    let is_taken = match (hop.edge, &hop.reach) {
-        (None, _) => true,
-        (Some(landing), Reach::One) => land(landing, edges().next()?),
-        (Some(landing), Reach::Many(_)) => land(landing, Value::List(edges().collect())),
-    };
-    if !(is_there && is_taken) {
+    let is_there = is_met(row, hop.to, node) && hop.edge.is_none_or(|to| is_met(row, to, edges));
+    if !is_there {
         return None;
     }
-    if let Reach::Many(walks) = &hop.reach {
-        let nodes: Vec<_> = walk
-            .vertices()
-            .map(|vertex| Element::Node(vertex).into_value())
-            .collect();
-        let near = nodes.iter().take(walk.len()).cloned().collect();
-        let far = nodes.into_iter().skip(1).collect();
-        for (slot, group) in [(walks.near, near), (walks.far, far)] {
-            if let Some(slot) = slot {
-                out.put(slot, Value::List(group));
-            }
-        }
-        if let Some(slot) = walks.walk {
-            out.put(slot, Element::Walk(Arc::new(walk)).into_value());
-        }
-    }
-    Some(out)
+    let nodes: Vec<_> = walk
+        .vertices()
+        .map(|vertex| Element::Node(vertex).into_value())
+        .collect();
+    let near = nodes.iter().take(walk.len()).cloned().collect();
+    let far = nodes.into_iter().skip(1).collect();
+    let to = hop.to.filled().map(|slot| (slot, node()));
+    let taken = hop.edge.and_then(Landing::filled);
+    Some(
+        row.with_each([
+            to,
+            taken.map(|slot| (slot, edges())),
+            many.near.map(|slot| (slot, Value::List(near))),
+            many.far.map(|slot| (slot, Value::List(far))),
+            many.walk
+                .map(|slot| (slot, Element::Walk(Arc::new(walk.clone())).into_value())),
+        ]),
+    )
 }

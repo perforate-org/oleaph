@@ -149,11 +149,11 @@ pub(super) async fn lookup<G: Graph>(
     known: &mut Known<'_, G>,
     (slot, label): (Slot, NodeLabel),
     lookup: &Lookup,
-    rows: Vec<Row>,
+    rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let index = &lookup.index;
     let read = |facts: &Facts, entries: &Entries| facts.told(label, index.vertices(entries));
-    let told = Told::of(known, lookup, &rows, read).await?;
+    let told = Told::of(known, lookup, rows, read).await?;
     let all = if told.each().any(|some| some.is_none()) {
         vertices(known, Some(label)).await?
     } else {
@@ -175,14 +175,14 @@ pub(super) async fn along<G: Graph>(
     known: &mut Known<'_, G>,
     hop: &Hop,
     lookup: &Lookup,
-    rows: Vec<Row>,
+    rows: &[Row],
 ) -> Result<(Vec<Row>, Vec<Row>), Broken<G::Error>> {
     let Taken::Of(label) = hop.taken else {
-        return Ok((Vec::new(), rows));
+        return Ok((Vec::new(), rows.to_vec()));
     };
     let index = &lookup.index;
     let read = |facts: &Facts, entries: &Entries| facts.told_edges(label, index.edges(entries));
-    let told = Told::of(known, lookup, &rows, read).await?;
+    let told = Told::of(known, lookup, rows, read).await?;
     let (mut found, mut others) = (Vec::new(), Vec::new());
     for (row, some) in rows.iter().zip(told.each()) {
         let Some(edges) = some else {

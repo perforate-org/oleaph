@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    Answer, Carriers, End, Mark, Parsed, Query, Sharing, Value, fill, fill_edges, numbered_edges,
+    Answer, Carriers, End, Graph as _, Mark, Parsed, Query, Sharing, Value, fill, fill_edges,
+    numbered_edges,
 };
+use oleaph_graph::Vgp;
 
 use crate::graph::{Failed, Held};
 use crate::written::people;
@@ -197,6 +199,15 @@ fn tied() -> Held {
 
 fn bob() -> BTreeMap<String, Value> {
     [("bob".to_owned(), Value::Text("Bob".to_owned()))].into()
+}
+
+#[test]
+fn a_graph_that_is_no_part_has_every_partition() {
+    assert!(
+        [1, 9, 77]
+            .into_iter()
+            .all(|vgp| indexed().has(Vgp::new(vgp)))
+    );
 }
 
 #[test]

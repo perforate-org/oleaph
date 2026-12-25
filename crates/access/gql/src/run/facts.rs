@@ -557,7 +557,7 @@ impl Facts {
             let vertices = vertices.iter();
             vertices.map(move |vertex| (*vertex, *way, label))
         });
-        Ok(told_apart(bare(graph, sides.collect()).await?))
+        Ok(told_apart(&bare(graph, sides.collect()).await?))
     }
 
     /// The edges between each two that `all` say, by their label, whatever
@@ -689,7 +689,7 @@ async fn read<G: Graph>(
             (bare, numbered(graph, sides.into_iter().collect()).await?)
         }
     };
-    let mut edges = told_apart(bare);
+    let mut edges = told_apart(&bare);
     for (vertex, edge) in with {
         edges.entry(vertex).or_default().push(edge);
     }
@@ -792,17 +792,40 @@ async fn between<G: Graph>(
 }
 
 /// `found` by the vertex that each was taken from, and those alike told
-/// apart by their place among them.
-fn told_apart(found: Hops) -> Edges {
-    let mut alike = BTreeMap::new();
+/// apart by their place among them. Those alike of one vertex come from one
+/// side of it, so one right after another of the same vertex.
+fn told_apart(found: &Hops) -> Edges {
     let mut edges = Edges::new();
-    for (vertex, first) in found {
-        let nth = alike.entry((vertex, first)).or_insert(0_u64);
-        let edge = Edge::new(first.ends(), *nth);
-        edges.entry(vertex).or_default().push(edge);
-        *nth = nth.saturating_add(1);
+    let mut sorted = Vec::new();
+    for side in found.chunk_by(|(one, _), (other, _)| one == other) {
+        let Some((vertex, _)) = side.first() else {
+            continue;
+        };
+        let firsts = side.iter().map(|(_, first)| *first);
+        let all: &mut Vec<_> = edges.entry(*vertex).or_default();
+        // Few vertices have any alike, and to sort is less than to count.
+        sorted.clear();
+        sorted.extend(firsts.clone());
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() == side.len() {
+            all.extend(firsts);
+        } else {
+            all.extend(numbered_alike(firsts));
+        }
     }
     edges
+}
+
+/// `edges`, each the first of those alike, by their place among those.
+fn numbered_alike(edges: impl Iterator<Item = Edge>) -> impl Iterator<Item = Edge> {
+    let mut alike = BTreeMap::new();
+    edges.map(move |first| {
+        let nth = alike.entry(first).or_insert(0_u64);
+        let edge = Edge::new(first.ends(), *nth);
+        *nth = nth.saturating_add(1);
+        edge
+    })
 }
 
 #[cfg(test)]
@@ -811,10 +834,23 @@ mod tests {
     use oleaph_data::{PropertyId, Record};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-    use super::{Edge, Facts, Owner, Want};
+    use super::{Edge, Edges, Facts, Owner, Want, told_apart};
     use crate::catalog::index::{Indexes, Sharing};
     use crate::catalog::name::Name;
     use crate::catalog::numbers::with_properties;
+
+    #[test]
+    fn edges_alike_are_told_apart_by_their_place_and_stay_in_order() {
+        let vertex = |number| GlobalVertexId::new(Vgp::new(3), NodeId::new(number));
+        let label = EdgeLabel::new(0x8000);
+        let edge = |from, to, nth| Edge::new(Ends::new(vertex(from), label, vertex(to)), nth);
+        let found = [(1, 9), (1, 8), (1, 9), (1, 9), (2, 9), (2, 7)];
+        let found = found.map(|(from, to)| (vertex(from), edge(from, to, 0)));
+        let alike = vec![edge(1, 9, 0), edge(1, 8, 0), edge(1, 9, 1), edge(1, 9, 2)];
+        let others = vec![edge(2, 9, 0), edge(2, 7, 0)];
+        let wanted = Edges::from([(vertex(1), alike), (vertex(2), others)]);
+        assert_eq!(told_apart(&found.to_vec()), wanted);
+    }
 
     #[test]
     fn only_edges_of_an_index_are_to_be_known_and_only_once() {

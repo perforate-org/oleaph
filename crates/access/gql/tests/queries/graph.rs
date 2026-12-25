@@ -501,6 +501,10 @@ impl Half<'_> {
 impl Graph for Half<'_> {
     type Error = Apart<Infallible>;
 
+    fn has(&self, vgp: Vgp) -> bool {
+        shard(vgp) == self.shard
+    }
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],

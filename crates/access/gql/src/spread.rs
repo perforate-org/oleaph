@@ -53,6 +53,10 @@ fn nothing<T, E>(mut wanted: impl Iterator<Item = Vgp>) -> Result<Vec<T>, Apart<
 impl<E: Error + Send> Graph for Nowhere<E> {
     type Error = Apart<E>;
 
+    fn has(&self, _vgp: Vgp) -> bool {
+        false
+    }
+
     async fn read<A: Ask + Send + Sync>(
         &self,
         asks: &[A],
@@ -279,7 +283,7 @@ impl<G: Parted> Trip<'_, G> {
             list: &self.list,
             at: number(at),
         };
-        within_bounds(run.step(step, rows, began, &inside).await?)
+        within_bounds(run.step(step, rows.into(), began, &inside).await?)
     }
 }
 

@@ -49,8 +49,19 @@ impl Row {
 
     /// The row and `value` in `slot`.
     pub(crate) fn with(&self, slot: Slot, value: Value) -> Self {
-        let mut row = self.clone();
-        row.put(slot, value);
+        self.with_each([Some((slot, value))])
+    }
+
+    /// The row and each of `values` in its place.
+    pub(crate) fn with_each<const N: usize>(&self, values: [Option<(Slot, Value)>; N]) -> Self {
+        let slots = values.iter().flatten().map(|(slot, _)| slot.next().get());
+        let length = slots.fold(self.0.len(), usize::max);
+        // Rows are made by the thousand, so each asks for its memory once.
+        let mut row = Self(Vec::with_capacity(length));
+        row.0.extend_from_slice(&self.0);
+        for (slot, value) in values.into_iter().flatten() {
+            row.put(slot, value);
+        }
         row
     }
 
