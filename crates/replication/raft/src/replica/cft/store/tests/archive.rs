@@ -14,6 +14,7 @@ use oleaph_consensus::Replicated as _;
 use oleaph_graph::{Change, Vgp};
 use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::{Call, Command, Deadline, Delivery, WriteBatch};
+use oleaph_vault::Vault;
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
@@ -21,7 +22,6 @@ use super::{MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, set
 use crate::backup::Backup;
 use crate::backup::archive::audit::{Audit, Check, Checkup, Verdict};
 use crate::backup::archive::trim::{Trim, Trimmed};
-use crate::backup::archive::vault::Vault;
 use crate::backup::archive::{Archive, Broken};
 use crate::backup::rewind::Unplayable;
 use crate::replica::cft::Replica;

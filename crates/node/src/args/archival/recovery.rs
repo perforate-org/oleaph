@@ -5,12 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 
-use oleaph_seal::{RecoveryKey, Split, Unsplit};
+use oleaph_seal::{COPIES, RecoveryKey, Split, Unsplit};
 use zeroize::Zeroizing;
 
 use crate::args::UsageError;
 
-use super::sealed::RECOVERY;
 use super::{Opening, Place, key};
 
 /// A recovery key to make.
@@ -145,11 +144,11 @@ impl Recovering {
         let recovery = self.key()?;
         let archive = self.from.open()?;
         let vault = archive.vault();
-        let mut copies = vault.dated(RECOVERY)?;
+        let mut copies = vault.dated(COPIES)?;
         copies.sort_by(|(_, one), (_, other)| other.cmp(one));
         let mut lines = Vec::new();
         for (name, _) in &copies {
-            let sealed = vault.get(RECOVERY, name)?.unwrap_or_default();
+            let sealed = vault.get(COPIES, name)?.unwrap_or_default();
             // One that does not open is another key's, or not from a node.
             if let Ok(line) = recovery.open(name, &sealed) {
                 lines.push(line);
@@ -194,7 +193,7 @@ mod tests {
     use oleaph_raft::Vault as _;
 
     use super::super::{Place, key, sealed};
-    use super::{Making, RECOVERY, Recovering};
+    use super::{COPIES, Making, Recovering};
 
     #[test]
     fn the_keys_come_back_from_the_archive_with_enough_shares() {
@@ -229,12 +228,12 @@ mod tests {
         drop(key::add(&seal).unwrap());
         put("3");
         let bare = place.open().unwrap();
-        let [one, _] = &bare.vault().names(RECOVERY).unwrap()[..] else {
+        let [one, _] = &bare.vault().names(COPIES).unwrap()[..] else {
             panic!("a copy of each key, once");
         };
         // Whoever keeps the archive leaves something of their own.
         bare.vault()
-            .put(RECOVERY, &format!("{one}0"), b"forged")
+            .put(COPIES, &format!("{one}0"), b"forged")
             .unwrap();
         let few = recover(&["safe.2"]).unwrap_err().to_string();
         assert!(few.contains("2 are needed"), "{few}");

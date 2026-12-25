@@ -11,7 +11,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
-//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | erase <name>)
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
@@ -199,6 +199,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
@@ -439,8 +440,9 @@ impl Installing {
     }
 }
 
-/// Who opens or erases a namespace that shares its shard with others: how
-/// it joins the cluster, to work in that namespace, and which of the two.
+/// Who opens, moves, pays for or erases a namespace that shares its shard with
+/// others: how it joins the cluster, to work in that namespace, and which of
+/// these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lodger {
     joining: Joining,
@@ -448,8 +450,7 @@ pub struct Lodger {
 }
 
 impl Lodger {
-    /// How it joins its cluster, and the namespace it opens, moves or
-    /// erases.
+    /// How it joins its cluster, and the namespace it is about.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
@@ -470,6 +471,10 @@ pub enum Lodges {
     Open,
     /// It is moved to this shard, which others share too.
     Move(ShardId),
+    /// Its shard is told that so much was paid for it in all.
+    Pay(Credits),
+    /// What is left of that is shown.
+    Balance,
     /// It is erased, with all it holds.
     Erase,
 }
@@ -795,7 +800,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1154,6 +1159,15 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
                 let to = args.next().ok_or(UsageError::Missing("move <name>"))?;
                 Lodges::Move(read("move", &to, |to| to.parse().ok().map(ShardId::new))?)
             }
+            "pay" => {
+                joins.name("pay", args.next())?;
+                let paid = args.next().ok_or(UsageError::Missing("pay <name>"))?;
+                Lodges::Pay(read("pay", &paid, |paid| paid.parse().ok())?)
+            }
+            "balance" => {
+                joins.name("balance", args.next())?;
+                Lodges::Balance
+            }
             "erase" => {
                 joins.name("erase", args.next())?;
                 Lodges::Erase
@@ -1162,7 +1176,9 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
         });
     }
     Ok(Lodger {
-        lodges: told.ok_or(UsageError::Missing("namespace (open | move | erase)"))?,
+        lodges: told.ok_or(UsageError::Missing(
+            "namespace (open | move | pay | balance | erase)",
+        ))?,
         joining: joins.joining()?,
     })
 }
