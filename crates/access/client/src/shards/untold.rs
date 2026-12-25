@@ -121,6 +121,7 @@ impl Changed {
             | Call::Run(_)
             | Call::Hold(_)
             | Call::Chunk(_)
+            | Call::Affirm(_)
             | Call::Digests(_)
             | Call::Witness { .. } => false,
         }

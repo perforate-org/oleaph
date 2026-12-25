@@ -3172,6 +3172,7 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "futures-util",
  "hmac",
  "http-body-util",
  "hyper",
@@ -3180,7 +3181,9 @@ dependencies = [
  "md-5",
  "oleaph-client",
  "oleaph-codec",
+ "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-meta",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",

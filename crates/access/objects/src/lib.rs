@@ -23,10 +23,9 @@
 //! ```
 
 mod catalog;
-mod depot;
+mod chunks;
 mod entry;
 mod keys;
-mod marking;
 mod multipart;
 mod name;
 pub mod s3;
@@ -38,10 +37,12 @@ pub use catalog::{
     Catalog, Failed, Filling, Found, Listed, Listing, MOST_LISTED, Put, Refused, Resume, Store,
     When,
 };
-pub use depot::Depot;
+pub use chunks::depot::{Depot, Leaving};
+pub use chunks::following::Following;
+pub use chunks::marking::{GRACE, Marking, Marks};
+pub use chunks::mending::{Mended, Mending, Unmended};
 pub use entry::{Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, MOST_METADATA, Moment, Upload};
 pub use keys::Keys;
-pub use marking::{GRACE, Marking, Marks};
 pub use multipart::Uploads;
 pub use name::{BucketName, MOST_KEY, Misnamed, ObjectKey};
 pub use upload::{LEAST_PART, MOST_PARTS, NotAnUpload, Parts, UploadId};
