@@ -31,6 +31,14 @@
 //! # Ok::<(), oleaph_graph::Error>(())
 //! ```
 
+#![cfg_attr(
+    not(feature = "replica"),
+    expect(
+        dead_code,
+        reason = "only the stored graph of a replica uses some of it"
+    )
+)]
+
 mod ask;
 mod change;
 pub mod found;
@@ -40,6 +48,7 @@ mod partitions;
 mod read;
 mod refusal;
 mod removal;
+#[cfg(feature = "replica")]
 mod roots;
 mod value;
 
@@ -61,11 +70,13 @@ pub use partitions::gathered::Gathered;
 pub use partitions::memory::{PAGE, SharedMemory};
 pub use partitions::past::Past;
 pub use partitions::removal::MOST_EDGES;
+#[cfg(feature = "replica")]
 pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
 pub use read::{GraphRead, Neighbors, Roster};
 pub use refusal::{Failure, Refusal};
 pub use removal::Removal;
+#[cfg(feature = "replica")]
 pub use roots::{Paged, Roots, Unpaged};
 pub use value::{
     AnyProperty, AtEdge, EdgeType, EdgeValue, Keeper, PropertyType, PropertyValue, UnderProperty,

@@ -25,13 +25,18 @@ thiserror.workspace = true
 [features]
 # Queries and their answers as JSON, as an HTTP client writes and reads them.
 json = ["oleaph-gql/json"]
+# Runs tests/queries/app.rs with what crates/procedures/wasm/tests/gql-guest
+# builds: an app that asks GQL, and the engine that it carries.
+gql-guest = []
 
 [dev-dependencies]
 oleaph-data.workspace = true
 oleaph-raft.workspace = true
 oleaph-sdk.workspace = true
 oleaph-sim.workspace = true
+oleaph-wasm.workspace = true
 openraft-rt-sim.workspace = true
+wasm-encoder.workspace = true
 
 [lints]
 workspace = true

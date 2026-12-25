@@ -269,7 +269,7 @@ impl EdgeIntents {
     }
 
     /// Whether `roster` may find other vertices once these are carried out.
-    fn moves_on(&self, roster: &Roster) -> bool {
+    pub(crate) fn moves_on(&self, roster: &Roster) -> bool {
         // A vertex added has its labels among what is owned.
         let mut owned = self.owned.iter();
         let mut additions = self.additions.iter();

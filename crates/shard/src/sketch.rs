@@ -1,11 +1,14 @@
 //! The graph of a shard as a call that runs there reads and changes it.
 
+use lara_graph::NodeLabel;
 use oleaph_graph::{
     Answer, Change, Draft, Drafted, EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead,
-    Partitions, Past, Place, Touched, Vgp,
+    Partitions, Past, Place, Roster, Touched, Vgp,
 };
-use oleaph_storage::group::{Slot, Slots, holds_partition, holds_reached};
-use oleaph_storage::{Abort, Graphing, Spans, Unreadable, Version};
+use oleaph_storage::group::{
+    Slot, Slots, holds_partition, holds_partitions, holds_reached, roster,
+};
+use oleaph_storage::{Abort, Graphing, MOST_LISTED, Spans, Unreadable, Version};
 
 /// A shard's graph as it is now, and as the changes of one call leave it:
 /// the shard's own stays as it is, until it takes them in.
@@ -81,10 +84,28 @@ fn held(keys: &Spans, mut vgps: impl Iterator<Item = Vgp>) -> Result<(), Abort> 
     }
 }
 
+/// The vertices with `label` of every partition, unless a shard of `keys`
+/// holds not all of them.
+fn every_held(keys: &Spans, label: Option<NodeLabel>) -> Result<Roster, Abort> {
+    let every = roster(label);
+    if holds_partitions(keys, &every.partitions()) {
+        Ok(every)
+    } else {
+        Err(Abort::Ungraphed)
+    }
+}
+
 impl Graphing for Sketch<'_> {
     fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
         held(self.keys, core::iter::once(read.vgp()))?;
         Ok(self.draft.read(read, &mut self.touched))
+    }
+
+    fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+        let every = every_held(self.keys, label)?;
+        every.whole(MOST_LISTED, |roster| {
+            Ok(self.draft.list(roster, &mut self.touched))
+        })
     }
 
     fn make(&mut self, change: Change) -> Result<Answer, Abort> {
@@ -156,6 +177,19 @@ impl<'shard> Look<'shard> {
             touched: Touched::NONE,
         }
     }
+
+    /// Stops a call when this replica has not held the graph since the
+    /// version.
+    const fn reaches(&self) -> Result<(), Abort> {
+        if self.past.reaches(self.at.get()) {
+            Ok(())
+        } else {
+            Err(Abort::Unreadable(Unreadable::Forgotten {
+                at: self.at,
+                horizon: Version::new(self.past.first()),
+            }))
+        }
+    }
 }
 
 impl Graphing for Look<'_> {
@@ -163,14 +197,17 @@ impl Graphing for Look<'_> {
     /// graph since the version: another may have.
     fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
         held(self.keys, core::iter::once(read.vgp()))?;
+        self.reaches()?;
         let at = self.at.get();
-        if !self.past.reaches(at) {
-            return Err(Abort::Unreadable(Unreadable::Forgotten {
-                at: self.at,
-                horizon: Version::new(self.past.first()),
-            }));
-        }
         Ok(self.past.read(self.graph, read, |version| version <= at))
+    }
+
+    fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+        let every = every_held(self.keys, label)?;
+        self.reaches()?;
+        let at = self.at.get();
+        let page = |roster: &_| Ok(self.past.list(self.graph, roster, |version| version <= at));
+        every.whole(MOST_LISTED, page)
     }
 
     /// A call that only reads changes nothing: it stops.
@@ -184,5 +221,9 @@ impl Graphing for Look<'_> {
 
     fn touched(&self) -> &Touched {
         &self.touched
+    }
+
+    fn keys(&self) -> Option<&Spans> {
+        Some(self.keys)
     }
 }

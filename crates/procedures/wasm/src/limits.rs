@@ -21,15 +21,16 @@ const FIBER_STACK: usize = 1_048_576; // 1 MiB
 const RESIDENT: usize = 262_144; // 256 KiB
 
 impl Limits {
-    /// Calls with up to `memory` bytes of linear memory, `instances` of
-    /// them at once: one more waits for one to end. The fuel a call may
+    /// Calls with up to `memory` bytes in each linear memory, `instances` of
+    /// them at once: one more waits for one to end. An app has one, and the
+    /// query engine it carries another. The fuel a call may
     /// burn is its shard's, which [`oleaph_storage::Body::fuel`] gives.
     #[must_use]
     pub const fn new(memory: usize, instances: NonZeroU32) -> Self {
         Self { memory, instances }
     }
 
-    /// The bytes of linear memory a call may hold.
+    /// The bytes each linear memory of a call may hold.
     #[must_use]
     pub const fn memory(&self) -> usize {
         self.memory
@@ -44,13 +45,14 @@ impl Limits {
     /// The engine's configuration: deterministic, metered, pooled.
     pub(crate) fn config(&self) -> Config {
         let instances = self.instances.get();
+        let components = instances.saturating_mul(COMPONENTS_PER_CALL);
         let mut pool = PoolingAllocationConfig::default();
         let _pooled = pool
-            .total_component_instances(instances)
-            .total_core_instances(instances.saturating_mul(CORE_PER_COMPONENT))
-            .total_memories(instances.saturating_mul(MEMORIES_PER_COMPONENT))
-            .total_tables(instances.saturating_mul(TABLES_PER_COMPONENT))
-            .total_stacks(instances)
+            .total_component_instances(components)
+            .total_core_instances(components.saturating_mul(CORE_PER_COMPONENT))
+            .total_memories(components.saturating_mul(MEMORIES_PER_COMPONENT))
+            .total_tables(components.saturating_mul(TABLES_PER_COMPONENT))
+            .total_stacks(components)
             .max_memory_size(self.memory)
             .linear_memory_keep_resident(RESIDENT.min(self.memory))
             .table_keep_resident(RESIDENT);
@@ -67,6 +69,9 @@ impl Limits {
     }
 }
 
+/// The components one call runs at most, each on a stack of its own: its
+/// app's, and the engine the app carries.
+const COMPONENTS_PER_CALL: u32 = 2;
 /// What one component instance may hold of each kind: a component made
 /// by `wasm-tools component new` from one core module holds a few core
 /// instances (the module and its adapters' shims), one memory and a few

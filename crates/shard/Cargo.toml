@@ -11,14 +11,14 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+lara-graph.workspace = true
 blake3.workspace = true
 oleaph-codec.workspace = true
-oleaph-graph.workspace = true
+oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-storage.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-lara-graph.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 

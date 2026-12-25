@@ -2,13 +2,15 @@
 //! from the answers to those before it, as a script written in another
 //! language does, and the writes count only once it ends well.
 
+use std::collections::BTreeSet;
 use std::ops::Bound;
 
+use lara_graph::NodeLabel;
 use oleaph_graph::{Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place};
 
 use super::asked::{Asked, Published};
 use super::graphing::{Bounded, Graphing};
-use super::holding::{Holding, Overlay, Unread};
+use super::holding::{Held, Holding, Overlay, Unread};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::body::Access;
@@ -18,6 +20,10 @@ use crate::outcome::{Abort, Answer, Failure};
 
 /// Keys with their values, in key order.
 type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// What a session leaves: what it wrote, what else it asked for, the keys it
+/// read beside the graph, and why it cannot go on, if it cannot.
+type Ended = (WriteBatch, Asked, BTreeSet<Vec<u8>>, Option<Abort>);
 
 /// Operations run at one moment on the keys a [`Holding`] holds.
 ///
@@ -31,6 +37,8 @@ pub struct Session<'held, H: ?Sized> {
     burned: u64,
     /// The graph beside the keys, if there is one.
     graph: Option<Bounded<'held>>,
+    /// The keys read that lie beside the graph.
+    beside: BTreeSet<Vec<u8>>,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -51,6 +59,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             asked: Asked::nothing(),
             burned: 0,
             graph: None,
+            beside: BTreeSet::new(),
         }
     }
 
@@ -86,6 +95,34 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.graphed()?.read_each(reads)
     }
 
+    /// Runs each of `reads` as [`Session::read_graph_each`] does: `None`
+    /// when they find more than `most` edges between them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn read_graph_within(
+        &mut self,
+        reads: &[GraphRead],
+        most: usize,
+    ) -> Result<Option<Vec<Finding>>, Unread> {
+        self.graphed()?.read_within(reads, most)
+    }
+
+    /// The vertices after the changes made so far, ascending: those that
+    /// carry `label`, or all of them without one. `None` when they are more
+    /// than one reads, [`MOST_LISTED`](super::graphing::MOST_LISTED).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`].
+    pub fn list_graph(
+        &mut self,
+        label: Option<NodeLabel>,
+    ) -> Result<Option<Vec<GlobalVertexId>>, Unread> {
+        self.graphed()?.list(label)
+    }
+
     /// Makes `change` to the graph after those made so far: what the graph
     /// answers. It applies with the session's writes.
     ///
@@ -103,6 +140,25 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     /// As [`Session::read_graph`].
     pub fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Unread> {
         self.graphed()?.place(near)
+    }
+
+    /// What each of `keys` holds, in their order, as it was before the
+    /// session: keys that the namespace keeps beside its graph, whom the
+    /// call may read as far as it may read the graph. They cost a call
+    /// across shards one wait, as those of [`Session::read_graph_each`] do.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::read_graph`], and when the keys cannot be read.
+    pub fn read_beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, H::Error>
+    where
+        H::Error: From<Unread>,
+    {
+        self.graphed()?.beside(keys)?;
+        self.beside.extend(keys.iter().cloned());
+        let value = |held: Option<Held>| held.map(|(value, _lasting)| value);
+        let each = self.keys.beside(keys)?.into_iter();
+        Ok(each.map(value).collect())
     }
 
     fn graphed(&mut self) -> Result<&mut Bounded<'held>, Unread> {
@@ -276,11 +332,11 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.burned
     }
 
-    /// What the operations run so far wrote, what else was asked for, and
-    /// why the call cannot go on, if it reached for a graph it may not.
+    /// What the operations run so far leave: the call cannot go on if it
+    /// reached for a graph it may not.
     #[must_use]
-    pub(crate) fn into_parts(self) -> (WriteBatch, Asked, Option<Abort>) {
+    pub(crate) fn into_parts(self) -> Ended {
         let stopped = self.graph.and_then(Bounded::into_stopped);
-        (self.keys.into_batch(), self.asked, stopped)
+        (self.keys.into_batch(), self.asked, self.beside, stopped)
     }
 }
