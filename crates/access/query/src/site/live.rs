@@ -407,11 +407,13 @@ impl<'shards, S: Shards> Live<'shards, S> {
 
 /// Why something that `broken` stopped may be done again, if it may.
 fn unmade(broken: Broken) -> Result<Unmade, Unanswered> {
-    match broken {
-        Broken::Unread(error) => Ok(error.into()),
+    if let Broken::Unread(error) = broken {
+        Ok(error.into())
+    } else if matches!(broken, Broken::Fault(Fault::Unlaid)) {
         // What came since says what some vertices and edges have.
-        Broken::Fault(Fault::Unlaid) => Ok(Unmade::Outdated),
-        other => Err(other.into()),
+        Ok(Unmade::Outdated)
+    } else {
+        Err(broken.into())
     }
 }
 
