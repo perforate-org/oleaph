@@ -8,6 +8,8 @@
 //! keeps them, and handed over a subtree of the tree over them at a time
 //! ([`Larder`]).
 
+use std::sync::Arc;
+
 use oleaph_crypto::merkle::{Digest, Path, Twig};
 use oleaph_storage::{PagedError, StateLeaves, Stock};
 
@@ -81,7 +83,7 @@ impl Eq for Handed {}
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Roll {
     /// The full chunks: the bytes of those no checkpoint handed over yet.
-    full: Vec<Piece>,
+    full: Vec<Arc<Piece>>,
     /// The entries after them.
     open: Vec<u8>,
 }
@@ -96,7 +98,8 @@ impl Roll {
             self.open.extend_from_slice(part);
         }
         if self.open.len() >= Self::FULL {
-            self.full.push(Piece::fresh(std::mem::take(&mut self.open)));
+            let filled = Piece::fresh(std::mem::take(&mut self.open));
+            self.full.push(Arc::new(filled));
         }
     }
 
@@ -106,8 +109,8 @@ impl Roll {
         let full = self.full.iter_mut();
         let mut pieces: Vec<Piece> = full
             .map(|piece| {
-                let kept = Piece::Kept(piece.hash());
-                std::mem::replace(piece, kept)
+                let kept = Arc::new(Piece::Kept(piece.hash()));
+                Arc::unwrap_or_clone(std::mem::replace(piece, kept))
             })
             .collect();
         if !self.open.is_empty() {
