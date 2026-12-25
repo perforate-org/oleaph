@@ -269,6 +269,25 @@ impl Done {
     }
 }
 
+/// What came of the heights the member learned the end of.
+enum Gathered {
+    /// Its epoch goes on, and the consensus is to learn of these.
+    On(Vec<Event>),
+    /// The last of them ended the epoch.
+    Ended,
+}
+
+impl Gathered {
+    /// What the consensus is to learn: that of an epoch that ended learns
+    /// nothing more.
+    fn events(self) -> Vec<Event> {
+        match self {
+            Self::On(events) => events,
+            Self::Ended => Vec::new(),
+        }
+    }
+}
+
 /// A member of a committee: its consensus, its journal and its ledger.
 #[derive(Debug)]
 pub struct Member {
@@ -752,7 +771,7 @@ impl Member {
             }
             Told::Start => self.tell(Event::Start, None, &mut done)?,
             Told::Applied => {
-                let learned = self.gather(Until::Told, &mut done)?;
+                let learned = self.gather(Until::Told, &mut done)?.events();
                 self.due.extend(learned);
                 self.catch_up(None, &mut done)?;
             }
@@ -794,7 +813,7 @@ impl Member {
             ) => {
                 // The state it takes goes on from the last height it
                 // committed.
-                let learned = self.gather(Until::All, &mut done)?;
+                let learned = self.gather(Until::All, &mut done)?.events();
                 self.due.extend(learned);
                 let naming = self.naming();
                 let transfer = &mut self.transfer;
@@ -1335,17 +1354,16 @@ impl Member {
             self.applier.hand(due)?;
             // A change of the committee may end the epoch: the consensus
             // learns whether it does before it goes on.
-            let epoch = self.epoch();
             if changes {
-                applied.extend(self.gather(Until::All, done)?);
-            }
-            // The heights the committee commits after the one that ends its
-            // epoch are no heights: the next committee goes on.
-            if self.closing.is_some() || self.epoch() != epoch {
-                return Ok(Vec::new());
+                match self.gather(Until::All, done)? {
+                    Gathered::On(events) => applied.extend(events),
+                    // The heights the committee commits after that are no
+                    // heights: the next committee goes on.
+                    Gathered::Ended => return Ok(Vec::new()),
+                }
             }
         }
-        applied.extend(self.gather(Until::Committed, done)?);
+        applied.extend(self.gather(Until::Committed, done)?.events());
         // The journal holds the blocks, and whatever applies their commands
         // has those.
         self.core.bare();
@@ -1362,13 +1380,13 @@ impl Member {
     }
 
     /// Adds to `done` what became of the heights that were applied since it
-    /// last did, waiting for more as `until` says, and returns what the
-    /// consensus is to learn of those.
+    /// last did, waiting for more as `until` says, up to the one that ends its
+    /// epoch.
     ///
     /// # Errors
     ///
     /// When a height could not be applied, or its state not be kept.
-    fn gather(&mut self, until: Until, done: &mut Done) -> io::Result<Vec<Event>> {
+    fn gather(&mut self, until: Until, done: &mut Done) -> io::Result<Gathered> {
         let mut events = Vec::new();
         while let Some(executed) = self.applier.next(until)? {
             let (settling, reached, offered, went) = executed.parts();
@@ -1388,7 +1406,7 @@ impl Member {
                 } => (named, told, renews),
                 Went::Ended(change) => {
                     self.close(change, done).map_err(io::Error::other)?;
-                    return Ok(Vec::new());
+                    return Ok(Gathered::Ended);
                 }
             };
             if let Some((naming, outline)) = named {
@@ -1408,7 +1426,7 @@ impl Member {
                 events.extend(given.map(Event::given));
             }
         }
-        Ok(events)
+        Ok(Gathered::On(events))
     }
 
     /// How it names the state at each of the heights that `subdags`,
