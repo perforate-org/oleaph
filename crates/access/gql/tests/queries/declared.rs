@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Answer, ResultColumn, Value};
 
-use crate::asked::Asked;
+use crate::graph::asked::Asked;
 
 fn text(text: &str) -> Value {
     Value::Text(text.to_owned())

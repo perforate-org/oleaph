@@ -106,6 +106,7 @@ impl From<&SqlError> for State {
             SqlError::UndirectedEdgeTable(_) | SqlError::NotLabel(_) => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
             SqlError::UngroupedColumn(_) => Self::Ungrouped,
+            SqlError::Recursion { .. } => Self::Recursion,
             SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
                 Self::BadPosition
             }

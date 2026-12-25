@@ -1,5 +1,6 @@
 //! Graphs held in memory.
 
+pub(crate) mod asked;
 mod defined;
 mod edited;
 

@@ -35,6 +35,8 @@ pub(crate) enum State {
     /// A place in the select list that it does not have, or columns that are
     /// not what is asked of them where they are named.
     BadPosition,
+    /// A recursive query that reads itself where it may not.
+    Recursion,
     /// Something else needs it.
     Depended,
     /// Rows are to name some by what is no key of them.
@@ -103,6 +105,7 @@ impl State {
             Self::WrongObject => "42809",
             Self::Generated => "428C9",
             Self::BadPosition => "42P10",
+            Self::Recursion => "42P19",
             Self::Depended => "2BP01",
             Self::Unreferred => "42830",
             Self::TooLarge => "54000",

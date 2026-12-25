@@ -7,7 +7,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
 
-use crate::asked::Asked;
+use crate::graph::asked::Asked;
 
 const LINE: &str = "CREATE TABLE line (book INTEGER, nth INTEGER, says TEXT, \
                     PRIMARY KEY (book, nth), UNIQUE (says, nth))";

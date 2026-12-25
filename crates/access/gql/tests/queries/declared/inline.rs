@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use oleaph_gql::{Bond, Broken, End, Fault, Sharing, Value};
 
-use crate::asked::Asked;
 use crate::graph::Failed;
+use crate::graph::asked::Asked;
 
 /// Two rows between which edges go that say when.
 fn two() -> Asked {

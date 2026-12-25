@@ -238,6 +238,10 @@ fn what_fails_says_why_and_leaves_nothing() {
                 ("SELECT nothing FROM t", "error 42703, idle"),
                 ("SELECT k / 0 FROM t", "error 22012, idle"),
                 ("CREATE TABLE t (k INT)", "error 42P07, idle"),
+                (
+                    "WITH RECURSIVE r AS (SELECT k FROM r UNION SELECT k FROM t) SELECT * FROM r",
+                    "error 42P19, idle",
+                ),
                 ("SHOW nothing", "error 42704, idle"),
                 // What another has is only known at the end, and then those
                 // before it are not done either.

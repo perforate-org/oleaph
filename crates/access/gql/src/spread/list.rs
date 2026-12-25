@@ -82,6 +82,11 @@ fn returned(way: &[(u32, u32)], steps: &mut [Step], after: BTreeSet<Slot>) -> BT
         // What takes the next rows of an index is followed by what becomes
         // of them.
         before(&leading.steps, after)
+    } else if let Step::Fixpoint(fixpoint) = step {
+        // More rows are made of every column.
+        let columns = fixpoint.columns.iter();
+        let place = |places: &[Slot; 2]| if *nth == 0 { places[0] } else { places[1] };
+        columns.map(|(_, places)| place(places)).collect()
     } else {
         after
     };

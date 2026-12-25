@@ -3,7 +3,7 @@
 use oleaph_gql::Value;
 
 use super::text;
-use crate::asked::Asked;
+use crate::graph::asked::Asked;
 
 const ITEM: &str = "CREATE TABLE item (no INTEGER PRIMARY KEY, name TEXT, price TEXT DEFAULT '5', \
                     much SMALLINT NOT NULL DEFAULT 1)";

@@ -10,7 +10,6 @@
     reason = "test code: a failure should panic with context"
 )]
 
-mod asked;
 mod declared;
 mod edits;
 mod graph;

@@ -37,6 +37,17 @@ pub(super) fn filled(row: &Row, fills: &[Slot], other: &Row) -> Row {
     row
 }
 
+/// A list of `rows`, a record of `columns` for each, which it holds in the
+/// second place of each column.
+pub(super) fn listed(columns: &[(String, [Slot; 2])], rows: &[Row]) -> Value {
+    let record = |row: &Row| {
+        let fields = columns.iter();
+        let fields = fields.map(|(name, [_, slot])| (name.clone(), row.get(*slot).clone()));
+        Value::Record(fields.collect())
+    };
+    Value::List(rows.iter().map(record).collect())
+}
+
 /// What a branch found for rows, marked with the places of these.
 pub(super) struct Marked {
     mark: Slot,

@@ -1,5 +1,7 @@
 //! The graph as tables: SQL whose answers are written out.
 
+mod recursive;
+
 use std::collections::BTreeMap;
 
 use oleaph_gql::{Answer, ResultColumn, Text, Unfit, Value};
