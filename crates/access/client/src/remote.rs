@@ -189,9 +189,9 @@ const MOST_VOTERS: usize = 1 << 8;
 /// the window below the write, as a client names no more.
 const MOST_GIVEN_UP: u64 = FastId::WINDOW;
 
-/// The most spans one [`Call::Listed`] names: as many proofs as a
+/// The most windows one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
-const MAX_SPANS: usize = 16;
+const MAX_WINDOWS: usize = 16;
 
 /// The most ingresses one [`Call::Watch`] watches: as many as one signed
 /// batch carries.
@@ -370,11 +370,11 @@ pub enum Call {
     /// across shards: each a [`Reply::Certified`]'s bytes. A crash fault
     /// tolerant shard takes the coordinator's word, and the command alone.
     Grounded(Box<Command>, Vec<Vec<u8>>),
-    /// Proofs of the keys in each span, all of one state its committee
-    /// certified, which a member of a Byzantine fault tolerant registry
-    /// gives the shards that follow it: a [`Reply::Listed`]. At most 16
-    /// spans.
-    Listed(Vec<Span>),
+    /// Proofs of the keys each window asks for, all of one state its
+    /// committee certified, which a member of a Byzantine fault tolerant
+    /// shard gives the shards that act on what it holds, as a registry's
+    /// those that follow it: a [`Reply::Listed`]. At most 16 windows.
+    Listed(Vec<Window>),
     /// How each epoch after the one named succeeded the one before, as a
     /// member of a Byzantine fault tolerant shard knows: a
     /// [`Reply::Successions`]. A client that believes the committee of
@@ -869,10 +869,10 @@ impl Call {
                 put_bytes(out, proof)?;
             }
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
-            Self::Listed(spans) => {
+            Self::Listed(windows) => {
                 out.push(LIST);
-                put_count(out, spans.len())?;
-                spans.iter().try_for_each(|span| span.encode(out))?;
+                put_count(out, windows.len())?;
+                windows.iter().try_for_each(|window| window.encode(out))?;
             }
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
@@ -1400,14 +1400,14 @@ fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
 /// A [`Call::Listed`], after its tag.
 fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     let count = reader.read::<u32>()?;
-    if usize::try_from(count).map_or(true, |count| count > MAX_SPANS) {
+    if usize::try_from(count).map_or(true, |count| count > MAX_WINDOWS) {
         return Err(DecodeError::Invalid);
     }
-    let mut spans = Vec::new();
+    let mut windows = Vec::new();
     for _ in 0..count {
-        spans.push(Span::decode(reader)?);
+        windows.push(Window::decode(reader)?);
     }
-    Ok(Call::Listed(spans))
+    Ok(Call::Listed(windows))
 }
 
 /// Writes a [`Call::Watch`] of `ingresses`, tagged.

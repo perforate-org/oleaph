@@ -70,7 +70,10 @@ fn claims() -> Vec<Claim> {
         within(100, 140),
         within(1999, 2300),
     ];
-    spans.map(Claim::Keys).to_vec()
+    let several = [3, 100, 1999, 2300, 9999].map(|at| key(at).to_vec());
+    let mut claims = spans.map(|span| Claim::Keys(span.into())).to_vec();
+    claims.push(Claim::Newest(several.into()));
+    claims
 }
 
 /// Checks that `filed` shows what `memory` does now.
@@ -208,6 +211,6 @@ fn a_shard_in_files_splits_as_one_in_memory() {
     // The keys it gave away show nothing of the heights it held them at.
     let is_left = |span: &Span| span.start() < &key(777)[..] && !span.contains(&key(777));
     assert_alike_before((&files, &memory), |claim, height| {
-        height == Height::new(3) || matches!(claim, Claim::Keys(span) if is_left(span))
+        height == Height::new(3) || matches!(claim, Claim::Keys(window) if is_left(window.span()))
     });
 }

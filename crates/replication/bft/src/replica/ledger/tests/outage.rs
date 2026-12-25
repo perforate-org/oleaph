@@ -132,7 +132,7 @@ proptest! {
             outages.next().into_iter().for_each(|syncs| power_loss::go_after(&dir, syncs));
         }
         let last = heights.last().unwrap();
-        let claim = Claim::Keys(Span::FULL);
+        let claim = Claim::Keys(Span::FULL.into());
         prop_assert_eq!(kept.ledger.prove(&claim).unwrap(), last.prove(&claim).unwrap());
     }
 }
