@@ -25,16 +25,16 @@ use crate::change::intents::EdgeIntents;
 use crate::change::own::What;
 use crate::found::{Finding, Found, TooMany};
 use crate::id::{Ends, GlobalVertexId, Vgp};
-use crate::intent::EdgeIntent;
+use crate::intent::{EdgeIntent, Pick};
 use crate::partitions::answer::Answer;
 use crate::partitions::contents::kept_as;
 use crate::partitions::gathered::Gathered;
 use crate::partitions::past::{Done, undone};
-use crate::partitions::removal::{MOST_EDGES, Side};
+use crate::partitions::removal::Side;
 use crate::partitions::{Applied, GHOST, Labeled, Removed};
 use crate::read::{GraphRead, Roster};
 use crate::refusal::{Failure, Refusal};
-use crate::removal::Removal;
+use crate::removal::{MOST_EDGES, Removal};
 use crate::value::{AnyProperty, EdgeValue, PropertyType};
 
 /// The changes a call made to a graph it runs away from.
@@ -148,7 +148,10 @@ impl Apart {
         let made = match change {
             Change::AddEdge(ends) => self.add(gathered, (*ends, None)),
             Change::AddEdgeWithValue { ends, value } => self.add(gathered, (*ends, Some(*value))),
-            Change::RemoveEdge(ends) => self.cut(gathered, *ends),
+            Change::RemoveEdge(ends) => self.cut(gathered, *ends, Pick::Least),
+            Change::RemoveEdgeWithValue { ends, value } => {
+                self.cut(gathered, *ends, Pick::Carrying(*value))
+            }
             Change::RemoveNode(vertex) => self.remove(gathered, *vertex),
             Change::SetProperty {
                 vertex, property, ..
@@ -181,7 +184,12 @@ impl Apart {
         let stays = |ends: &Ends| self.touched_by_gone(*ends).is_none();
         // What goes with a vertex is not removed besides.
         let cut = self.cut.iter().filter(|(ends, _)| stays(ends));
-        let cut = cut.map(|(ends, _)| EdgeIntent::unlink(*ends));
+        let cut = cut.map(|(ends, value)| {
+            value.map_or_else(
+                || EdgeIntent::unlink(*ends),
+                |value| EdgeIntent::unlink_with_value(*ends, value),
+            )
+        });
         let added = self.added.iter().map(|(ends, value)| {
             value.map_or_else(
                 || EdgeIntent::link(*ends),
@@ -296,11 +304,12 @@ impl Apart {
         Ok(Ok(Applied::Linked))
     }
 
-    /// Removes the edge `ends` that carries the least.
+    /// Removes the edge that `pick` picks of those `ends`.
     fn cut(
         &mut self,
         gathered: &Gathered,
         ends: Ends,
+        pick: Pick,
     ) -> Result<Result<Applied, Refusal>, GraphRead> {
         let between = self.read(gathered, &GraphRead::Between(ends))?;
         let values = match between {
@@ -311,10 +320,11 @@ impl Apart {
         if let Err(refusal) = self.vertex(gathered, ends.to())? {
             return Ok(Err(refusal));
         }
-        let Some(least) = values.into_iter().next() else {
+        let picked = pick.among(&values).and_then(|at| values.get(at));
+        let Some(&picked) = picked else {
             return Ok(Ok(Applied::Unlinked(Removed::Absent)));
         };
-        let edge = (ends, least);
+        let edge = (ends, picked);
         // Of two alike, the one it added: the other stays as it is.
         if let Some(at) = self.added.iter().position(|added| *added == edge) {
             let _own = self.added.remove(at);
@@ -334,7 +344,7 @@ impl Apart {
             return Ok(Err(missing(vertex)));
         }
         // Those before the call: the shards look at no others.
-        let read = GraphRead::Incident(vertex, MOST_EDGES.saturating_add(1));
+        let read = GraphRead::removing(vertex);
         let before = match self.before(gathered, &read)? {
             Ok(Found::Incident(edges)) => edges,
             Ok(_) => return Ok(Err(missing(vertex))),
@@ -485,6 +495,7 @@ const fn reverse(change: &Change) -> Option<Done> {
         | Change::AddEdge(_)
         | Change::AddEdgeWithValue { .. }
         | Change::RemoveEdge(_)
+        | Change::RemoveEdgeWithValue { .. }
         | Change::RemoveNode(_) => None,
     }
 }
@@ -525,10 +536,10 @@ mod tests {
     use crate::partitions::answer::Answer;
     use crate::partitions::draft::Draft;
     use crate::partitions::gathered::Gathered;
-    use crate::partitions::removal::MOST_EDGES;
     use crate::partitions::{Applied, Partitions, Removed};
     use crate::read::{GraphRead, Neighbors, Roster};
     use crate::refusal::{Failure, Refusal};
+    use crate::removal::MOST_EDGES;
     use crate::value::{AnyProperty, EdgeValue, PropertyType, PropertyValue};
 
     const LABEL: EdgeLabel = EdgeLabel::new(3);
@@ -718,6 +729,10 @@ mod tests {
         prop_oneof![
             4 => links(),
             4 => ends().prop_map(Change::RemoveEdge),
+            4 => (ends(), 0..3_u8).prop_map(|(ends, weight)| Change::RemoveEdgeWithValue {
+                ends,
+                value: weighed(weight),
+            }),
             6 => owned(),
             1 => ends().prop_map(|ends| Change::RemoveNode(ends.from())),
         ]

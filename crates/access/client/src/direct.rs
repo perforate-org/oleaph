@@ -20,7 +20,7 @@ use std::time::Duration;
 use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
-    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntent, Finding,
+    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, Finding,
     GlobalVertexId, Refusal,
 };
 use oleaph_meta::Assurance;
@@ -577,7 +577,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                         .iter()
                         .fold(limit, |room, (key, value)| room.after(key, value));
                     entries.extend(found);
-                    rest = Window::new(left, order, limit).beyond(&piece);
+                    rest = piece.beyond(&left, order);
                     continue;
                 }
                 Err(error) => misrouted(error)?,
@@ -1126,11 +1126,42 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 }
             } else {
                 let edge = change.intent().ok_or(Error::Scattered)?;
-                match self.change_across(namespace, edge).await {
-                    Ok(Ok(answer)) => return Ok(answer),
-                    Ok(Err(error)) => error,
-                    Err(error) => misrouted(error)?,
-                }
+                let made = self.change_edges(namespace, &edge.into()).await?;
+                return Ok(made.map(|()| edge).into());
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Makes `changes` to the graph of `namespace`, all of them or none, in
+    /// one transaction: that it did, or why the graph refused one of them.
+    ///
+    /// Many edges added so take far less than each on its own: a shard is
+    /// asked once for all of its, and adds them together.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::change_graph`]: notably [`Error::Uncertain`] when no
+    /// shard told in time whether they were made, all of them, or not.
+    pub async fn change_edges(
+        self,
+        namespace: NamespaceId,
+        changes: &EdgeIntents,
+    ) -> Result<Result<(), Refusal>, Error> {
+        let mut pauses = pauses();
+        loop {
+            let mut across = Coordinator::new(self.shards).begin(namespace);
+            let settled = match across.draw_in(namespace, changes).await {
+                Ok(()) => across.settle_graph().await,
+                Err(error) => Err(error),
+            };
+            let error = match settled {
+                Ok(Ok(made)) => return Ok(made),
+                Ok(Err(error)) => error,
+                Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1179,20 +1210,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Changes an edge of the graph of `namespace` whose ends two shards
-    /// hold, in a transaction across them: what the graph answers, or why
-    /// other work was in the way, to try again.
-    async fn change_across(
-        self,
-        namespace: NamespaceId,
-        edge: EdgeIntent,
-    ) -> Result<Result<GraphAnswer, Error>, Error> {
-        let mut across = Coordinator::new(self.shards).begin(namespace);
-        across.change_edge_in(namespace, edge).await?;
-        let settled = self.settle_graph(across).await?;
-        Ok(settled.map(|refused| refused.map(|()| edge).into()))
-    }
-
     /// Does what `answer`, of one shard to a change to the graph of
     /// `namespace`, leaves to do: it cannot remove a vertex alone whose
     /// edges lead elsewhere, or are too many. What the graph answers in the
@@ -1213,7 +1230,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             let mut across = Coordinator::new(self.shards).begin(namespace);
             let settled = match removing.change(&mut across, namespace, &edges).await {
-                Ok(()) => self.settle_graph(across).await,
+                Ok(()) => across.settle_graph().await,
                 Err(error) => Err(error),
             };
             let error = match settled {
@@ -1232,29 +1249,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Err(error);
             };
             self.shards.pause(pause).await;
-        }
-    }
-
-    /// Commits `across`, which changes a graph alone: that it did, or why the
-    /// graph refused, or else why other work was in the way, to try again.
-    async fn settle_graph(
-        self,
-        across: Across<'_, S>,
-    ) -> Result<Result<Result<(), Refusal>, Error>, Error> {
-        match across.settle().await {
-            Ending::Out(Transacted::Committed(_)) => Ok(Ok(Ok(()))),
-            Ending::Out(Transacted::Unknown) => Err(Error::Uncertain),
-            Ending::Out(Transacted::Barred(why)) | Ending::Refused(Abort::Barred(why)) => {
-                Err(Error::Refused(why.into()))
-            }
-            Ending::Refused(Abort::Graph(refusal)) => Ok(Ok(Err(refusal))),
-            Ending::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
-                Ok(Err(Error::Refused(abort)))
-            }
-            Ending::Refused(abort @ Abort::Unheard(_)) => Err(Error::Refused(abort)),
-            Ending::Out(Transacted::Aborted | Transacted::Rejected) | Ending::Refused(_) => {
-                Ok(Err(Error::Contended))
-            }
         }
     }
 

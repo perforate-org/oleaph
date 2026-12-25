@@ -54,10 +54,7 @@ fn version(waited: &mut Waited<'_>) -> Version {
 
 /// The lane that `replica` has `order` wait in at `now`.
 fn lane(replica: &Replica<Bus>, order: &Order, now: u64) -> Lane {
-    let foresight = replica.intake.foresight();
-    let now = Time::new(now);
-    let good = |signed: &Order| foresight.good(signed, now);
-    replica.usher.lane(&replica.holding, (order, now), good)
+    replica.abridged(order.encode(), Time::new(now)).1
 }
 
 #[test]

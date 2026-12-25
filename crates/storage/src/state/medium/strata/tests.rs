@@ -8,12 +8,11 @@ use proptest::prelude::*;
 use super::Strata;
 use crate::command::Command;
 use crate::command::txn::WriteBatch;
-use crate::span::{End, Span};
+use crate::span::{End, Limit, Span, Window};
 use crate::state::{
     AnyMedium, Budget, Entry, Keys as _, KvState, KvStateOn, Layering, Medium, Memory, Paged,
     Restrata, Spans, Stratified as _, Sure as _, Versions,
 };
-use crate::state::{Limit, Window};
 use crate::version::{Retention, Version};
 
 /// Pages in a new store in `dir`.

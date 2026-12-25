@@ -1058,10 +1058,14 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
     }
     let _later = cluster.commit(b"later");
     assert_ne!(cluster.leader(), leader, "another voter leads");
-    assert!(
-        cluster.applies(node(4), b"before") && cluster.applies(node(4), b"later"),
-        "the newcomer has the whole log"
-    );
+    // The newcomer among them, unless it led by the time a change went in,
+    // after an earlier try took it in.
+    for id in (1..=4).map(node).filter(|id| *id != leader) {
+        assert!(
+            cluster.applies(id, b"before") && cluster.applies(id, b"later"),
+            "{id:?} has the whole log"
+        );
+    }
 }
 
 #[test]

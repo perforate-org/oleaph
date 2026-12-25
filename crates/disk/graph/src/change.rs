@@ -24,6 +24,7 @@ const ADD_NODE_LABEL: u8 = 7;
 const REMOVE_NODE_LABEL: u8 = 8;
 const ADD_EDGE_WITH_VALUE: u8 = 9;
 const REMOVE_NODE: u8 = 10;
+const REMOVE_EDGE_WITH_VALUE: u8 = 11;
 
 /// A change to a shard's graph.
 ///
@@ -63,6 +64,14 @@ pub enum Change {
     /// One edge fewer with these ends and label, if there is one: of
     /// several, one that carries the least value.
     RemoveEdge(Ends),
+    /// One edge fewer with these ends and label that carries a value, if
+    /// there is one.
+    RemoveEdgeWithValue {
+        /// The edge.
+        ends: Ends,
+        /// What it carries.
+        value: EdgeValue,
+    },
     /// A vertex's value of a property, in place of any it had. The first
     /// value kept under a property in a partition gives it its type there.
     SetProperty {
@@ -115,7 +124,10 @@ impl Change {
             | Self::AddNodeLabel { vertex, .. }
             | Self::RemoveNodeLabel { vertex, .. }
             | Self::RemoveNode(vertex) => Some(Place::from(vertex.vgp())),
-            Self::AddEdge(_) | Self::AddEdgeWithValue { .. } | Self::RemoveEdge(_) => None,
+            Self::AddEdge(_)
+            | Self::AddEdgeWithValue { .. }
+            | Self::RemoveEdge(_)
+            | Self::RemoveEdgeWithValue { .. } => None,
         };
         let ends = self.intent().into_iter().flat_map(|edge| edge.vgps());
         let places = place.into_iter().flat_map(|place| place.vgps());
@@ -134,7 +146,8 @@ impl Change {
             | Self::RemoveNode(_)
             | Self::AddEdge(_)
             | Self::AddEdgeWithValue { .. }
-            | Self::RemoveEdge(_) => None,
+            | Self::RemoveEdge(_)
+            | Self::RemoveEdgeWithValue { .. } => None,
         }
     }
 
@@ -155,6 +168,9 @@ impl Change {
                 Some(EdgeIntent::link_with_value(*ends, *value))
             }
             Self::RemoveEdge(ends) => Some(EdgeIntent::unlink(*ends)),
+            Self::RemoveEdgeWithValue { ends, value } => {
+                Some(EdgeIntent::unlink_with_value(*ends, *value))
+            }
         }
     }
 
@@ -172,6 +188,7 @@ impl Change {
     /// RemoveNodeLabel: 8 | vertex u64 | label u16
     /// AddEdgeWithValue: 9 | from u64 | label u16 | to u64 | value
     /// RemoveNode:     10 | vertex u64
+    /// RemoveEdgeWithValue: 11 | from u64 | label u16 | to u64 | value
     /// ```
     ///
     /// `value` and `type` are as [`PropertyValue`]'s module writes them.
@@ -206,6 +223,11 @@ impl Change {
             Self::RemoveEdge(ends) => {
                 out.push(REMOVE_EDGE);
                 ends.encode(out);
+            }
+            Self::RemoveEdgeWithValue { ends, value } => {
+                out.push(REMOVE_EDGE_WITH_VALUE);
+                ends.encode(out);
+                value.encode(out);
             }
             Self::SetProperty {
                 vertex,
@@ -260,6 +282,10 @@ impl Change {
             ADD_EDGE => Ok(Self::AddEdge(Ends::decode(reader)?)),
             REMOVE_EDGE => Ok(Self::RemoveEdge(Ends::decode(reader)?)),
             ADD_EDGE_WITH_VALUE => Ok(Self::AddEdgeWithValue {
+                ends: Ends::decode(reader)?,
+                value: EdgeValue::decode(reader)?,
+            }),
+            REMOVE_EDGE_WITH_VALUE => Ok(Self::RemoveEdgeWithValue {
                 ends: Ends::decode(reader)?,
                 value: EdgeValue::decode(reader)?,
             }),
@@ -369,6 +395,8 @@ mod tests {
             ends().prop_map(Change::RemoveEdge),
             vertices().prop_map(Change::RemoveNode),
             (ends(), carried()).prop_map(|(ends, value)| Change::AddEdgeWithValue { ends, value }),
+            (ends(), carried())
+                .prop_map(|(ends, value)| Change::RemoveEdgeWithValue { ends, value }),
             (vertices(), any::<u16>(), values()).prop_map(|(vertex, id, value)| {
                 Change::SetProperty {
                     vertex,

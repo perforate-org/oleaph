@@ -103,12 +103,10 @@ impl Afar<'_> {
     /// A partition drawn by the call and the moment it runs at: every member
     /// of a committee that runs it again draws the same.
     fn drawn(&self) -> Result<Vgp, Abort> {
-        let mut seed = Vec::new();
-        self.now.encode(&mut seed);
-        let encoded = self.call.encode(&mut seed);
+        let drawn = self.call.draws(self.now);
         // One too large to write down never came here.
-        encoded.map_err(|_too_large| Abort::Ungraphed)?;
-        Ok(Vgp::new(Slot::of(Digest::of(&seed).bytes()).get()))
+        let drawn = drawn.map_err(|_too_large| Abort::Ungraphed)?;
+        Ok(Vgp::new(Slot::of(drawn.bytes()).get()))
     }
 }
 

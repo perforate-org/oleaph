@@ -401,7 +401,7 @@ fn a_height_tells_what_fuel_its_calls_burned() {
             order(&ingress(100, nonce, call.payload().to_vec()))
         });
         let at = (holding.height().next().unwrap(), Time::new(1));
-        let due = Due::new(Load::new(at, calls.collect()), Naming::Latest);
+        let due = Due::new(Load::new(at, calls), Naming::Latest);
         holding.run(due, None, |_parted| {}).unwrap().burned()
     };
     assert_eq!(burned(&["7", "5"]), 12);

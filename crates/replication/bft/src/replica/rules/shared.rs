@@ -6,7 +6,8 @@
 //! `specs/tenants/tenants.qnt` models them.
 
 pub use self::errand::Errand;
-pub use self::meter::{Meter, Quota, Usage};
+pub(crate) use self::meter::Grown;
+pub use self::meter::{Meter, Quota, Stored, Usage};
 pub use self::tenant::Tenant;
 
 mod errand;
@@ -219,6 +220,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Errand, Quota, Shared, Tenancy, Tenant};
+    use crate::Docket;
     use crate::fixture::{Tick, caller, ingress, order, vouchers};
     use crate::order::SignedIngress;
     use crate::rejection::Undone;
@@ -376,7 +378,8 @@ mod tests {
             });
             let block = Tick::at(Time::new(second * SECOND), writes.collect());
             let copy = Rehearsing::of(&ledger).unwrap();
-            let ran = copy.run(block.time(), block.commands(), &vouchers());
+            let dockets: Vec<Docket> = block.commands().map(Docket::from).collect();
+            let ran = copy.run(block.time(), &dockets, &vouchers());
             let mut other = ledger.clone();
             let mut watching = ledger.clone().watching(Time::new(u64::MAX));
             let settled = ledger.apply(&block, &vouchers());
@@ -394,6 +397,88 @@ mod tests {
         assert_eq!(takes(0, 2), 1, "one more, a height later");
         assert_eq!(takes(0, 1), 0, "none in that second");
         assert_eq!(takes(1, 3), 2, "its share of the next");
+    }
+
+    #[test]
+    fn a_ledger_counts_what_a_tenant_holds_and_for_how_long() {
+        let caller = Principal::of(&caller().verifying_key());
+        let record = WriteBatch::new().put(SHOP.record(), encoded(&Tenancy::new([caller])));
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), Command::Kv(record)).unwrap();
+        let mut ledger = Ledger::new(state).ruled(Arc::new(RULES));
+        let mut nonces = 0..;
+        // What SHOP holds once `writes` ran at `second`.
+        let mut holds = |second: u64, writes: Vec<WriteBatch>| {
+            let orders = writes
+                .into_iter()
+                .zip(nonces.by_ref())
+                .map(|(batch, nonce)| {
+                    let command = Command::Kv(batch).encode().unwrap();
+                    order(&ingress(9 * SECOND, nonce, command.payload().to_vec()))
+                });
+            let block = Tick::at(Time::new(second * SECOND), orders.collect());
+            let settled = ledger.apply(&block, &vouchers());
+            assert!(
+                settled
+                    .iter()
+                    .all(|each| matches!(each, Settled::Applied(_)))
+            );
+            Tenancy::of(ledger.kv(), SHOP)
+                .unwrap()
+                .unwrap()
+                .usage()
+                .stored()
+        };
+        let put = |key: &[u8], value: &str| WriteBatch::new().put(SHOP.key(key), value);
+        // A value is kept with a byte that says how long it lives, and its
+        // key with nine that say whose it is.
+        let first = holds(
+            1,
+            vec![put(b"a", "12345"), put(b"bb", "1"), put(b"a", "123")],
+        );
+        assert_eq!(first.bytes(), (10 + 4) + (11 + 2));
+        let gone = WriteBatch::new().delete(SHOP.key(b"bb"));
+        let second = holds(3, vec![gone.clone(), gone]);
+        assert_eq!((second.bytes(), second.held(3)), (14, 2 * 27));
+        assert_eq!(holds(4, Vec::new()), second, "nobody wrote");
+        assert_eq!(second.held(5), 2 * 27 + 2 * 14);
+    }
+
+    #[test]
+    fn a_namespace_opened_anew_owes_nothing_for_the_one_before() {
+        let key = caller();
+        let open = Errand::Open(SHOP, Tenancy::new([Principal::of(&key.verifying_key())]));
+        let errands = [open.clone(), Errand::Erase(SHOP), open].map(|errand| bytes(&errand));
+        let directory = directory(&errands);
+        let mut nonces = 0..;
+        let mut order = |command: &[u8], grounds: &Grounds| {
+            let ingress = ingress(SECOND, nonces.next().unwrap(), command.to_vec());
+            let signed = SignedIngress::sign(&key, &side(b"m", 1), ingress);
+            grounds.order(signed).unwrap().encode()
+        };
+        let none = Grounds::default();
+        let write = |value: &str| {
+            let batch = WriteBatch::new().put(SHOP.key(b"a"), value);
+            let command = Command::Kv(batch).encode().unwrap();
+            command.payload().to_vec()
+        };
+        // All in one height.
+        let block = vec![
+            order(b"", &proof(&directory, 0, 2)),
+            order(&write("12345"), &none),
+            order(&write("1234567"), &none),
+            order(b"", &proof(&directory, 1, 2)),
+            order(b"", &proof(&directory, 2, 2)),
+            order(&write("1"), &none),
+        ];
+        let mut here = empty();
+        let settled = here.apply(&Tick::at(Time::ZERO, block), &vouchers());
+        let ran = settled
+            .iter()
+            .filter(|one| matches!(one, Settled::Applied(_)));
+        assert_eq!(ran.count(), 6, "{settled:?}");
+        let usage = Tenancy::of(here.kv(), SHOP).unwrap().unwrap().usage();
+        assert_eq!((usage.total(), usage.stored().bytes()), (1, 10 + 2));
     }
 
     /// The directory, shard 2, which holds `errands` for shard 1.
