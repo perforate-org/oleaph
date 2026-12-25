@@ -217,6 +217,11 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "a stranger cannot be promoted"
     );
     assert_eq!(
+        ask("remove 1", 1),
+        "error on s0: Raft refused the request: a change of members must leave a voter",
+        "nor the only voter removed"
+    );
+    assert_eq!(
         ask("lead 1 1", 1),
         "error on s1: Raft refused the request: n1 is no other voter",
         "a lone voter has none to hand its lead to"
