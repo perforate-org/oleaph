@@ -25,10 +25,6 @@ pub enum IndexError {
     /// The lexical schema named a field twice.
     #[error("the lexical schema: {0:?}")]
     Schema(DuplicateField),
-    /// A document's text cuts into more passages than a passage number
-    /// holds.
-    #[error("a document has more than {} passages", u16::MAX)]
-    TooManyPassages,
     /// The index's files could not be read or written.
     #[error("the index's files: {0}")]
     Io(#[from] io::Error),
@@ -48,6 +44,8 @@ impl IndexError {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use oleaph_codec::DecodeError;
 
     use super::IndexError;
@@ -55,6 +53,6 @@ mod tests {
     #[test]
     fn what_reads_back_damaged_is_damage() {
         assert!(IndexError::Damaged(DecodeError::Checksum).is_damage());
-        assert!(!IndexError::TooManyPassages.is_damage());
+        assert!(!IndexError::Io(io::Error::other("gone")).is_damage());
     }
 }

@@ -415,7 +415,7 @@ impl Index {
             };
             if let Some((text, facts)) = contents_of(value) {
                 let texts = passages(&text);
-                cut.add(key, (blake3::hash(value), facts), texts)?;
+                cut.add(key, (blake3::hash(value), facts), texts);
             }
         }
         cut.embed(&self.snapshot().cut_at(keys)?.embeddings());

@@ -372,7 +372,7 @@ mod tests {
         for (key, passages) in documents {
             let passages = passages.iter().map(|&text| text.to_owned()).collect();
             let value = (blake3::hash(b"value"), Facts::default());
-            cut.add(key.as_bytes(), value, passages).unwrap();
+            cut.add(key.as_bytes(), value, passages);
         }
         let part = Part::of(cut).unwrap();
         snapshot.after(Version::new(at), &changed, part).unwrap()
@@ -445,8 +445,7 @@ mod tests {
         let mut made = BTreeMap::new();
         for n in 0..64_u16 {
             let value = (blake3::hash(b"value"), Facts::default());
-            cut.add(&n.to_be_bytes(), value, vec![n.to_string()])
-                .unwrap();
+            cut.add(&n.to_be_bytes(), value, vec![n.to_string()]);
             let bytes = row(n).iter().flat_map(|v| v.to_le_bytes()).collect();
             let _none = made.insert(n.to_string(), Dense::new(bytes, None));
         }

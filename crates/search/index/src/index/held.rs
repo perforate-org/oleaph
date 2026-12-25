@@ -290,7 +290,7 @@ mod tests {
         let mut documents = Cut::default();
         for n in 0..8 {
             let value = (Hash::from_bytes([n; 32]), Facts::default());
-            documents.add(&[n], value, vec!["ship".to_owned()]).unwrap();
+            documents.add(&[n], value, vec!["ship".to_owned()]);
         }
         let held = Held::new(Part::of(documents).unwrap().unwrap());
         assert_eq!(held.deleted(), []);
