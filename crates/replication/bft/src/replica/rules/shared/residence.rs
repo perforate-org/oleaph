@@ -19,7 +19,7 @@ use oleaph_storage::{
 };
 
 use super::tenant::{AWAITED_HERE, Tenant};
-use super::{Disallowed, Proofs, Tenancy, Usage};
+use super::{Account, Disallowed, Proofs, Tenancy, Usage};
 use crate::rejection::{Faulty as _, Undone};
 
 const HERE: u8 = 1;
@@ -257,14 +257,15 @@ impl Residence {
         matches!(residence, Some(Self::Here { since, .. }) if since == number)
     }
 
-    /// The same, once the namespace used `usage`: of one on its way, nothing.
-    pub(super) fn having_used(self, usage: Usage) -> Self {
+    /// The same, once the namespace used `usage`, and was billed as `billed`
+    /// is: of one on its way, nothing.
+    pub(super) fn having_used(self, usage: Usage, billed: Account) -> Self {
         match self {
             Self::Here { since, tenancy } => Self::Here {
                 since,
-                tenancy: tenancy.having_used(usage),
+                tenancy: tenancy.having_used(usage, billed),
             },
-            Self::Given(to, tenancy) => Self::Given(to, tenancy.having_used(usage)),
+            Self::Given(to, tenancy) => Self::Given(to, tenancy.having_used(usage, billed)),
             awaited @ Self::Awaited(_) => awaited,
         }
     }

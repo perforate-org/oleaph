@@ -611,6 +611,21 @@ member 1 127.0.0.1:7001 <通信鍵> <投票鍵> alice
 1 つの名前空間が置けるのは 32 MiB まで。いっぱいになると書き込みは断られ、読むのと消すのは
 できる。消して空けば、また書ける。大きさは余りの後ろに `64MiB` のように書いて変えられる。
 
+載せるシャードの charter に `prepaid <principal> <単価> <単価> <日数>` 行を足すと、使った分を前払いで
+もらえる。単価は、1 単位あたりと、1 GiB を 1 秒置くあたり。その principal だけが、いくら
+払われたかをシャードに伝えられる。1 兆 credit を 1 ドルとすれば、`prepaid <principal> 270000 54000 43`
+で、書き込み 100 万件が 0.27 ドル、1 GB を 1 か月置くのがおよそ 0.13 ドルになる。
+
+```sh
+oleaph namespace --dir cashier --charter directory --charter shared pay shop 5000000000000
+oleaph namespace --dir me --charter directory --charter shared balance shop
+```
+
+`pay` に書くのは、これまでに払われた合計。同じ合計を何度伝えても二重にはならない。残りが、
+置いている分を `<日数>` だけ置き続ける費用まで減ると、書き込みは断られる。読むのと消すのは
+できるので、その間に中身を取り出すか、また払えばよい。まだ 1 度も払われていない名前空間には
+書けない。単価は、同じ台帳が載せるシャードの間でそろえる。
+
 ```sh
 oleaph namespace --dir me --charter directory --charter shared open shop
 oleaph client --dir me --charter directory --charter shared --namespace shop put apple red

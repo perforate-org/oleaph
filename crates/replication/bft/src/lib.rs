@@ -55,6 +55,10 @@ pub use dag::{Attesting, Onward, Presence};
 pub use order::{Docket, Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
+    Account, Awaited, Credits, Deposit, Errand, Meter, Move, Prices, Quota, Residence, Shared,
+    Stored, Strain, Tenancy, Tenant, Till, Usage,
+};
+pub use replica::{
     Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,
     Proof, Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
@@ -63,9 +67,6 @@ pub use replica::{
 };
 pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
-};
-pub use replica::{
-    Awaited, Errand, Meter, Move, Quota, Residence, Shared, Stored, Strain, Tenancy, Tenant, Usage,
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{Disallowed, Due, Handler, Letter, Posted, Proofs, Rules, Sight, Turn};
