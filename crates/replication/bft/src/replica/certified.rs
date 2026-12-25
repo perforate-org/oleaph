@@ -733,7 +733,11 @@ impl Proof {
         let mut entries = Vec::new();
         for (label, content) in leaves {
             let key = label.get(1..).ok_or(Unproved::Content)?.to_vec();
-            let leaf = KeyLeaf::read(content).map_err(|_| Unproved::Content)?;
+            let leaf = KeyLeaf::read(content);
+            let leaf = leaf.map_err(|_| Unproved::Content)?;
+            if leaf.newest() > summary.version {
+                return Err(Unproved::Content);
+            }
             let past = leaf.looks_back(at).then(|| pasts.next()).flatten();
             let stored = leaf
                 .at(at, past)?

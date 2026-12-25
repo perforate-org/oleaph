@@ -416,7 +416,14 @@ fn what_is_owed_is_forgotten_once_for_several_commands() {
     owing
         .forget_owed(|noted| owed.push(format!("{noted:?}")))
         .sure();
-    assert_eq!(owed.len(), 1, "told of the key that went: {owed:?}");
+    let put = [&[0], &b"1"[..]].concat();
+    let went = [
+        Noted::Forgot(b"k", Version::new(1), Some(&put)),
+        Noted::Forgot(b"k", Version::new(2), None),
+        Noted::Key(b"k", None),
+    ];
+    let went = went.map(|noted| format!("{noted:?}"));
+    assert_eq!(owed, went, "told of its versions, and that it went");
     assert!(owing.versions(b"k").sure().is_none(), "forgotten");
     assert_eq!(owing, each);
 }

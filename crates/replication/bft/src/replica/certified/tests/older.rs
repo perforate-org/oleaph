@@ -9,7 +9,7 @@ use oleaph_storage::{KvState, Past, Retention, Span, Version, WriteBatch};
 
 use super::{block, command, every, one, only, shard, vouchers};
 use crate::replica::Ledger;
-use crate::replica::certified::{Claim, Keys};
+use crate::replica::certified::{Claim, Keys, Unproved};
 use crate::view::Height;
 
 /// A ledger that keeps the last `kept` versions, after `heights` heights
@@ -123,5 +123,22 @@ fn an_older_version_is_proved_by_itself_alone() {
     assert!(
         !proves(|ledger, shown| shown.extend(pasts(ledger, b"a", 5))),
         "with one more"
+    );
+}
+
+#[test]
+fn a_state_holds_no_version_after_its_newest() {
+    let (ledger, _) = written(100, 5, |at| WriteBatch::new().put("a", [at]));
+    let proof = ledger.prove_keys(&one(b"a")).unwrap();
+    let newest = Version::new(5);
+    let held = Keys::Read(vec![(b"a".to_vec(), vec![5])]);
+    assert_eq!(proof.keys(ledger.attested(), newest, &only(b"a")), Ok(held));
+    // The same tree, of a state that says it is a version behind it.
+    let mut behind = proof;
+    behind.summary.version = Version::new(4);
+    let root = behind.summary.attested(behind.roots);
+    assert_eq!(
+        behind.keys(root, Version::new(4), &only(b"a")),
+        Err(Unproved::Content)
     );
 }
