@@ -359,6 +359,9 @@ fn only_a_get_that_does_not_say_who_asks_is_for_a_page() {
     // A scheme that is none is not taken for one.
     let odd = of(Method::GET, &[("x-forwarded-proto", "gopher")]);
     assert_eq!(odd, of(Method::GET, &[]));
+    // It takes room for the path and the query, and for the origin.
+    let named = of(Method::GET, &[("host", "a.example")]).unwrap();
+    assert_eq!(named.size(), "/items?of=now".len() + "a.example".len());
 }
 
 #[tokio::test]
