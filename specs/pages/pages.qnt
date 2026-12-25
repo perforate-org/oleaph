@@ -1,0 +1,587 @@
+// -*- mode: Bluespec; -*-
+
+/// The pages a node keeps of what an app's HTTP handler drew (ISR), and
+/// serves again until what they were drawn from changes.
+///
+/// An app names what a page shows by tags. A tag is a number among the
+/// app's own keys, and a call that changes what a tag stands for adds one to
+/// it in the same commit (`invalidate`). A page carries the numbers its tags
+/// had as it was drawn. This spec checks that a view of the page is never
+/// answered with one drawn before what it shows was changed, if the change
+/// was answered before the view came; and that it is no other visitor's.
+/// It is about one address, on one node.
+///
+/// - A view has the node read the numbers of the page kept, and which
+///   version of the app is installed, from the leaders of the shards that
+///   hold them: each the newest one committed, though not all as of one
+///   moment. Views that come together share a check, but none takes part in
+///   one that began before it came: what was read may be older than it.
+/// - A page that does not check out is drawn again, once for all views that
+///   were there when the drawing began. One that came later waits for it and
+///   checks what it left.
+/// - While the node holds no page of an address, each view has its own
+///   drawn, from all of its request: cookies, languages, and what else a
+///   visitor sends. If the app says that the page may be kept, the node has
+///   it drawn once more to keep, from a request that says nothing but the
+///   address, so that nothing of one visitor shows to another,
+///   whatever the app reads.
+/// - If the page drawn to keep may not be kept after all, the node holds
+///   none, and those who waited for it have their own drawn.
+/// - A page may also be drawn again though it checks out, as it is old, and
+///   be forgotten at any time.
+/// - If drawing fails, those who wait for it are answered with the page
+///   kept, if any, old as it is. This is the one way to be answered with a
+///   page out of date, and `safety` leaves it out.
+///
+/// The calls that draw pages are taken to read one state of the app's keys,
+/// as `specs/txn` and `specs/glance` check.
+module pages {
+  /// The views, each of which comes again and again.
+  const Views: Set[str]
+  const Tags: Set[str]
+  /// The most a tag is changed, and the most versions installed after the
+  /// first.
+  const Changes: int
+  const Installs: int
+
+  /// Who may be answered with a page.
+  type Audience = Everyone | Only(str)
+
+  /// A page: the tags it named, how often what each stands for had
+  /// changed, the numbers it carries, and the version that drew it.
+  type Page = {
+    shows: str -> int,
+    carries: str -> int,
+    version: int,
+    audience: Audience,
+  }
+
+  /// What the node knows of the address.
+  type Kept = Nothing | Holds(Page)
+
+  /// A check of the page the node held as it began, for the views there
+  /// were: the numbers read, and the version.
+  type Checking = {
+    page: Page,
+    group: Set[str],
+    numbers: str -> int,
+    versions: Set[int],
+  }
+
+  /// The drawing of a page to keep: the views that were there as it began,
+  /// and the page once the call ran.
+  type Drawing = {
+    present: Set[str],
+    drawn: Set[Page],
+  }
+
+  /// Where a view is: `Checks` takes part in a check, `Waits` waits for a
+  /// drawing, and `Failed` was answered with a page out of date, or none,
+  /// as drawing failed.
+  type Stage = Away | Come | Checks | Waits | Answered(Page) | Failed
+
+  /// How often what each tag stands for changed, and the tags' numbers.
+  var changed: str -> int
+  var numbers: str -> int
+  /// How many versions were installed after the first.
+  var installs: int
+
+  var kept: Kept
+  var check: Set[Checking]
+  var drawing: Set[Drawing]
+
+  var stage: str -> Stage
+  /// What was changed when each view came, and the versions installed since.
+  var before: str -> (str -> int)
+  var since: str -> Set[int]
+
+  /// The digest of what was installed: the first version comes back.
+  pure def digest(n: int): int = n % 2
+
+  val present: Set[str] = Views.filter(v => stage.get(v) == Come or stage.get(v) == Checks or stage.get(v) == Waits)
+  val come: Set[str] = Views.filter(v => stage.get(v) == Come)
+
+  /// The stages once each of `group` is at `there`.
+  def moved(group: Set[str], there: Stage): str -> Stage =
+    Views.mapBy(v => if (group.contains(v)) there else stage.get(v))
+
+  /// The page a call of the app draws now, naming `tags`.
+  def draws(tags: Set[str], audience: Audience): Page = {
+    shows: tags.mapBy(t => changed.get(t)),
+    carries: tags.mapBy(t => numbers.get(t)),
+    version: digest(installs),
+    audience: audience,
+  }
+
+  action init = all {
+    changed' = Tags.mapBy(_ => 0),
+    numbers' = Tags.mapBy(_ => 0),
+    installs' = 0,
+    kept' = Nothing,
+    check' = Set(),
+    drawing' = Set(),
+    stage' = Views.mapBy(_ => Away),
+    before' = Views.mapBy(_ => Tags.mapBy(_ => 0)),
+    since' = Views.mapBy(_ => Set()),
+  }
+
+  action dataSame = all {
+    changed' = changed,
+    numbers' = numbers,
+    installs' = installs,
+    before' = before,
+    since' = since,
+  }
+
+  action nodeSame = all {
+    kept' = kept,
+    check' = check,
+    drawing' = drawing,
+    stage' = stage,
+  }
+
+  // ------------------------------------------------------------------
+  // The app's shards
+  // ------------------------------------------------------------------
+
+  /// A call changes what `t` stands for, and tells so.
+  action change(t: str): bool = all {
+    changed.get(t) < Changes,
+    changed' = changed.setBy(t, n => n + 1),
+    numbers' = numbers.setBy(t, n => n + 1),
+    installs' = installs,
+    before' = before,
+    since' = since,
+    nodeSame,
+  }
+
+  /// Another version of the app is installed.
+  action install: bool = all {
+    installs < Installs,
+    installs' = installs + 1,
+    since' = since.keys().mapBy(v => since.get(v).union(Set(digest(installs + 1)))),
+    changed' = changed,
+    numbers' = numbers,
+    before' = before,
+    nodeSame,
+  }
+
+  // ------------------------------------------------------------------
+  // The views
+  // ------------------------------------------------------------------
+
+  action come_(v: str): bool = all {
+    stage.get(v) == Away,
+    stage' = stage.set(v, Come),
+    before' = before.set(v, changed),
+    since' = since.set(v, Set(digest(installs))),
+    changed' = changed,
+    numbers' = numbers,
+    installs' = installs,
+    kept' = kept,
+    check' = check,
+    drawing' = drawing,
+  }
+
+  /// `v` is done, and what comes under its name next is another view: it was
+  /// not there as the drawing that is on began.
+  action leave(v: str): bool = all {
+    not(Set(Away, Come, Checks, Waits).contains(stage.get(v))),
+    stage' = stage.set(v, Away),
+    kept' = kept,
+    check' = check,
+    drawing' = drawing.map(d => { ...d, present: d.present.exclude(Set(v)) }),
+    dataSame,
+  }
+
+  // ------------------------------------------------------------------
+  // The node checks the page it holds
+  // ------------------------------------------------------------------
+
+  action beginCheck: bool = all {
+    check == Set(),
+    come != Set(),
+    match kept {
+      | Holds(page) => all {
+          check' = Set({ page: page, group: come, numbers: Map(), versions: Set() }),
+          stage' = moved(come, Checks),
+        }
+      | _ => all { false, check' = check, stage' = stage }
+    },
+    kept' = kept,
+    drawing' = drawing,
+    dataSame,
+  }
+
+  /// The number of `t` is read.
+  action readNumber(t: str): bool = all {
+    check.exists(c => c.page.carries.keys().contains(t) and not(c.numbers.keys().contains(t))),
+    check' = check.map(c => { ...c, numbers: c.numbers.put(t, numbers.get(t)) }),
+    kept' = kept,
+    drawing' = drawing,
+    stage' = stage,
+    dataSame,
+  }
+
+  /// Which version is installed is read.
+  action readVersion: bool = all {
+    check.exists(c => c.versions == Set()),
+    check' = check.map(c => { ...c, versions: Set(digest(installs)) }),
+    kept' = kept,
+    drawing' = drawing,
+    stage' = stage,
+    dataSame,
+  }
+
+  /// Those of the group are answered with the page, or wait for a drawing:
+  /// the one that is on, or one that begins.
+  action endCheck: bool = {
+    nondet c = check.oneOf()
+    val holds = and {
+      c.numbers == c.page.carries,
+      c.versions == Set(c.page.version),
+    }
+    all {
+      c.numbers.keys() == c.page.carries.keys(),
+      c.versions != Set(),
+      check' = Set(),
+      kept' = kept,
+      stage' = moved(c.group, if (holds) Answered(c.page) else Waits),
+      drawing' =
+        if (holds or drawing != Set()) drawing
+        else Set({ present: present, drawn: Set() }),
+      dataSame,
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // The node has pages drawn
+  // ------------------------------------------------------------------
+
+  /// `v` has its own page drawn, of an address the node holds none of. If
+  /// the app says that it may be kept, it is drawn to keep.
+  action drawOwn(v: str, tags: Set[str], may: bool): bool = all {
+    kept == Nothing,
+    drawing == Set(),
+    stage.get(v) == Come,
+    stage' = stage.set(v, Answered(draws(tags, Only(v)))),
+    kept' = kept,
+    drawing' = if (may) Set({ present: present, drawn: Set() }) else drawing,
+    check' = check,
+    dataSame,
+  }
+
+  /// `v` waits for the first page of an address to keep.
+  action awaitDrawing(v: str): bool = all {
+    kept == Nothing,
+    drawing != Set(),
+    stage.get(v) == Come,
+    stage' = stage.set(v, Waits),
+    kept' = kept,
+    check' = check,
+    drawing' = drawing,
+    dataSame,
+  }
+
+  /// A page held is drawn again as it is old: nobody waits for it yet.
+  action refresh: bool = all {
+    match kept { | Holds(_) => true | _ => false },
+    drawing == Set(),
+    drawing' = Set({ present: present, drawn: Set() }),
+    kept' = kept,
+    check' = check,
+    stage' = stage,
+    dataSame,
+  }
+
+  /// The call that draws runs.
+  action draw(tags: Set[str]): bool = all {
+    drawing.exists(d => d.drawn == Set()),
+    drawing' = drawing.map(d => { ...d, drawn: Set(draws(tags, Everyone)) }),
+    kept' = kept,
+    check' = check,
+    stage' = stage,
+    dataSame,
+  }
+
+  /// The page came, and may be kept: it answers those who waited for it and
+  /// were there as its drawing began. The others look again.
+  action keep: bool = {
+    nondet d = drawing.oneOf()
+    nondet page = d.drawn.oneOf()
+    all {
+      kept' = Holds(page),
+      drawing' = Set(),
+      stage' = Views.mapBy(v =>
+        if (stage.get(v) != Waits) stage.get(v)
+        else if (d.present.contains(v)) Answered(page)
+        else Come),
+      check' = check,
+      dataSame,
+    }
+  }
+
+  /// The page came, and may not be kept: whoever waited for it has their own
+  /// drawn.
+  action pass: bool = all {
+    drawing.exists(d => d.drawn != Set()),
+    kept' = Nothing,
+    drawing' = Set(),
+    stage' = Views.mapBy(v => if (stage.get(v) == Waits) Come else stage.get(v)),
+    check' = check,
+    dataSame,
+  }
+
+  /// Drawing failed.
+  action fail_: bool = {
+    nondet d = drawing.oneOf()
+    all {
+      drawing' = Set(),
+      stage' = Views.mapBy(v =>
+        if (stage.get(v) != Waits) stage.get(v)
+        else if (d.present.contains(v)) Failed
+        else Come),
+      kept' = kept,
+      check' = check,
+      dataSame,
+    }
+  }
+
+  /// The node makes room.
+  action forget: bool = all {
+    kept != Nothing,
+    kept' = Nothing,
+    check' = check,
+    drawing' = drawing,
+    stage' = stage,
+    dataSame,
+  }
+
+  action step = any {
+    install,
+    beginCheck,
+    readVersion,
+    endCheck,
+    refresh,
+    keep,
+    pass,
+    fail_,
+    forget,
+    nondet t = Tags.oneOf()
+    any { change(t), readNumber(t) },
+    nondet tags = Tags.powerset().oneOf()
+    nondet v = Views.oneOf()
+    nondet may = Set(true, false).oneOf()
+    any {
+      come_(v),
+      leave(v),
+      awaitDrawing(v),
+      draw(tags),
+      drawOwn(v, tags, may),
+    },
+  }
+
+  // ------------------------------------------------------------------
+  // What holds
+  // ------------------------------------------------------------------
+
+  /// What `v` is answered with.
+  def answers(v: str, holds: Page => bool): bool =
+    match stage.get(v) {
+      | Answered(page) => holds(page)
+      | _ => true
+    }
+
+  /// A page shows all that was changed before the view came.
+  val current = Views.forall(v =>
+    answers(v, page => page.shows.keys().forall(t => page.shows.get(t) >= before.get(v).get(t))))
+
+  /// A page was drawn by a version installed when the view came or since.
+  val ofVersion = Views.forall(v => answers(v, page => since.get(v).contains(page.version)))
+
+  /// A page that is not for everyone is the view's own.
+  val own = Views.forall(v =>
+    answers(v, page => page.audience == Everyone or page.audience == Only(v)))
+
+  /// What is kept is for everyone.
+  val keptForAll = match kept {
+    | Holds(page) => page.audience == Everyone
+    | _ => true
+  }
+
+  /// Nobody waits for a drawing that is not on.
+  val noneLeft = drawing != Set() or Views.forall(v => stage.get(v) != Waits)
+
+  val safety = and { current, ofVersion, own, keptForAll, noneLeft }
+
+  // ------------------------------------------------------------------
+  // Witnesses: states worth reaching, as invariants that do not hold.
+  // ------------------------------------------------------------------
+
+  /// A page kept answers a view after something changed.
+  val neverServedAgain = not(Views.exists(v => and {
+    match kept { | Holds(page) => stage.get(v) == Answered(page) | _ => false },
+    drawing == Set(),
+    Tags.exists(t => changed.get(t) > 0),
+  }))
+  /// Two views are answered with one drawing.
+  val neverShared = not(tuples(Views, Views).exists(((v, w)) => and {
+    v != w,
+    match stage.get(v) { | Answered(page) => page.shows.keys() != Set() and stage.get(w) == Answered(page) | _ => false },
+  }))
+  /// A view waits for a drawing that began before it came.
+  val neverBehind = not(drawing.exists(d =>
+    Views.exists(v => stage.get(v) == Waits and not(d.present.contains(v)))))
+}
+
+module two {
+  import pages(Views = Set("v", "w"), Tags = Set("a", "b"), Changes = 2, Installs = 2).*
+
+  /// `v` has the page drawn and kept, naming `a`, and leaves.
+  run keptOnce =
+    init
+      .then(come_("v"))
+      .then(drawOwn("v", Set("a"), true))
+      .then(leave("v"))
+      .then(draw(Set("a")))
+      .then(keep)
+
+  /// A page kept is served again while nothing it names changed.
+  run servedAgainTest =
+    keptOnce
+      .then(change("b"))
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and drawing == Set() and stage.get("w") != Waits)
+
+  /// Once `a` changed, it is drawn again.
+  run drawnAgainTest =
+    keptOnce
+      .then(change("a"))
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Waits)
+      .then(draw(Set("a")))
+      .then(keep)
+      .expect(safety and answers("w", page => page.shows.get("a") == 1))
+
+  /// So it is once another version is installed.
+  run drawnByTheNewVersionTest =
+    keptOnce
+      .then(install)
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Waits)
+
+  /// A view that comes during a check waits for one of its own, as what the
+  /// first read changed since.
+  run aCheckIsNotJoinedTest =
+    keptOnce
+      .then(come_("v"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(change("a"))
+      .then(come_("w"))
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Come and stage.get("v") != Waits)
+
+  /// A view that comes during a drawing looks again after it.
+  run aDrawingIsNotJoinedTest =
+    init
+      .then(come_("v"))
+      .then(drawOwn("v", Set("a"), true))
+      .then(draw(Set("a")))
+      .then(change("a"))
+      .then(come_("w"))
+      .then(awaitDrawing("w"))
+      .then(keep)
+      .expect(safety and stage.get("w") == Come and kept != Nothing)
+
+  /// Those there as a drawing began share it.
+  run aDrawingIsSharedTest =
+    keptOnce
+      .then(change("a"))
+      .then(come_("v"))
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .then(draw(Set("a")))
+      .then(keep)
+      .expect(safety and stage.get("w") == stage.get("v") and answers("v", page => page.shows.get("a") == 1))
+
+  /// A change between the call that drew a page and its end shows in the
+  /// next check.
+  run aChangeAsItIsDrawnTest =
+    init
+      .then(come_("v"))
+      .then(drawOwn("v", Set("a"), true))
+      .then(draw(Set("a")))
+      .then(change("a"))
+      .then(keep)
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Waits)
+
+  /// So does an installation.
+  run anInstallationAsItIsDrawnTest =
+    init
+      .then(come_("v"))
+      .then(drawOwn("v", Set("a"), true))
+      .then(draw(Set("a")))
+      .then(install)
+      .then(keep)
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Waits)
+
+  /// What was drawn for one visitor answers no other, though it may be kept.
+  run aPageOfOnesOwnTest =
+    init
+      .then(come_("v"))
+      .then(come_("w"))
+      .then(drawOwn("v", Set("a"), true))
+      .then(awaitDrawing("w"))
+      .expect(safety and kept == Nothing and stage.get("w") == Waits)
+      .then(draw(Set("a")))
+      .then(pass)
+      .expect(safety and stage.get("w") == Come)
+      .then(drawOwn("w", Set("a"), false))
+      .expect(safety and drawing == Set())
+
+  /// If drawing fails, those there are told, or given the old page, and the
+  /// next view has it drawn again.
+  run aFailureTest =
+    keptOnce
+      .then(change("a"))
+      .then(come_("v"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .then(fail_)
+      .expect(safety and stage.get("v") == Failed)
+      .then(come_("w"))
+      .then(beginCheck)
+      .then(readNumber("a"))
+      .then(readVersion)
+      .then(endCheck)
+      .expect(safety and stage.get("w") == Waits)
+}
