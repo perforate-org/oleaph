@@ -25,17 +25,42 @@ pub(crate) struct Columns(Vec<(PropertyId, Fixed)>);
 
 /// Something that a vertex has in a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cell {
+pub(crate) struct Cell {
     column: AnyProperty,
     value: PropertyValue,
 }
 
 /// What a vertex keeps, by where: in its record, and in columns.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Parted {
-    pub record: Record,
+struct Parted {
+    record: Record,
     /// By their numbers, ascending.
-    pub cells: Vec<Cell>,
+    cells: Vec<Cell>,
+}
+
+/// What is to be written for a vertex to have its properties where they
+/// belong.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Laying {
+    /// What its record is to be, if that is another.
+    record: Option<Record>,
+    /// What it is to have in columns that had something else or nothing.
+    set: Vec<Cell>,
+    /// What it had in columns that are to have nothing.
+    cleared: Vec<Cell>,
+}
+
+impl Laying {
+    /// What the record of the vertex is to be, if that is to be written.
+    pub(crate) const fn record(&self) -> Option<&Record> {
+        self.record.as_ref()
+    }
+
+    /// What is to be done to the columns of `vertex`, which it is.
+    pub(crate) fn changes(&self, vertex: GlobalVertexId) -> impl Iterator<Item = Change> {
+        let cleared = self.cleared.iter().map(move |cell| cell.cleared(vertex));
+        cleared.chain(self.set.iter().map(move |cell| cell.set(vertex)))
+    }
 }
 
 impl Cell {
@@ -45,8 +70,7 @@ impl Cell {
     }
 
     /// The change that has `vertex` have it.
-    #[must_use]
-    pub const fn set(&self, vertex: GlobalVertexId) -> Change {
+    const fn set(&self, vertex: GlobalVertexId) -> Change {
         Change::SetProperty {
             vertex,
             property: self.column,
@@ -55,8 +79,7 @@ impl Cell {
     }
 
     /// The change that has `vertex` have nothing in the column.
-    #[must_use]
-    pub const fn cleared(&self, vertex: GlobalVertexId) -> Change {
+    const fn cleared(&self, vertex: GlobalVertexId) -> Change {
         Change::RemoveProperty {
             vertex,
             property: self.column,
@@ -65,7 +88,7 @@ impl Cell {
     }
 
     /// Whether `other` is in the same column.
-    pub(crate) fn is_beside(&self, other: &Self) -> bool {
+    fn is_beside(&self, other: &Self) -> bool {
         self.column == other.column
     }
 }
@@ -122,8 +145,14 @@ impl Columns {
         own.map(|(number, ..)| number)
     }
 
+    /// Whether something in `record` is of a property that one of these is for.
+    pub(crate) fn are_for_any(&self, record: &Record) -> bool {
+        let mut properties = record.iter().map(|(property, _)| property);
+        !self.is_empty() && properties.any(|property| self.of(property).next().is_some())
+    }
+
     /// Where the values of `record` lie.
-    pub(crate) fn part(&self, record: &Record) -> Parted {
+    fn part(&self, record: &Record) -> Parted {
         if self.is_empty() {
             return Parted {
                 record: record.clone(),
@@ -140,6 +169,47 @@ impl Columns {
         Parted {
             record: rest.fold(record.clone(), |rest, property| rest.without(property)),
             cells,
+        }
+    }
+
+    /// What is to be written for a new vertex to have `all`.
+    pub(crate) fn laying(&self, all: &Record) -> Laying {
+        let Parted { record, cells } = self.part(all);
+        Laying {
+            record: (!record.is_empty()).then_some(record),
+            set: cells,
+            cleared: Vec::new(),
+        }
+    }
+
+    /// What is to be written for a vertex to have `after` that has `before`:
+    /// of that, what is in its record is `loose`, if something there belongs
+    /// in a column.
+    pub(crate) fn relaying(
+        &self,
+        (before, loose): (&Record, Option<&Record>),
+        after: &Record,
+    ) -> Laying {
+        let (mut before, after) = (self.part(before), self.part(after));
+        if let Some(loose) = loose {
+            let is_loose = |cell: &Cell| {
+                let property = self.read(cell).map(|(property, _)| property);
+                property.is_some_and(|property| loose.get(property).is_some())
+            };
+            before.cells.retain(|cell| !is_loose(cell));
+            before.record = loose.clone();
+        }
+        let stays = |cell: &Cell| after.cells.iter().any(|other| other.is_beside(cell));
+        let cleared = before.cells.iter().filter(|cell| !stays(cell));
+        let cleared = cleared.copied().collect();
+        let set = after
+            .cells
+            .iter()
+            .filter(|cell| !before.cells.contains(cell));
+        Laying {
+            set: set.copied().collect(),
+            record: (before.record != after.record).then_some(after.record),
+            cleared,
         }
     }
 

@@ -9,7 +9,7 @@ use oleaph_graph::{EdgeValue, Ends, GlobalVertexId, Vgp};
 use crate::catalog::bond::{Bond, Numbered};
 use crate::catalog::index::entry::{Place, Seen, Unordered, Upkeep};
 use crate::catalog::index::{IndexId, Indexes, Sharing};
-use crate::catalog::layout::Layouts;
+use crate::catalog::layout::{Laying, Layouts};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::{Form, as_named};
 use crate::row::element::{Edge, Owner};
@@ -176,8 +176,10 @@ pub struct Added {
     pub vertex: GlobalVertexId,
     /// Its labels, ascending.
     pub labels: Vec<NodeLabel>,
-    /// What it keeps beside it.
+    /// Its properties.
     pub record: Record,
+    /// How it is to have them.
+    pub laying: Laying,
     /// The vertices that the query held as it added it: near them is a good
     /// place for it, if no edge says a better one.
     pub near: Vec<GlobalVertexId>,
@@ -191,8 +193,10 @@ pub struct Rewritten {
     pub vertex: GlobalVertexId,
     /// Its labels, ascending, if they change.
     pub labels: Option<Shift<Vec<NodeLabel>>>,
-    /// What it keeps beside it, if that changes.
+    /// Its properties, if they change.
     pub record: Option<Shift<Record>>,
+    /// How it is to have them.
+    pub laying: Laying,
 }
 
 /// An edge that a query adds: also one that was there without properties and
@@ -309,20 +313,25 @@ pub(super) struct Keeping<'f> {
     /// Those that had no entry of anything before.
     fresh: &'f BTreeSet<IndexId>,
     layouts: &'f Layouts,
+    /// The records of vertices that have something in them that belongs in a
+    /// column.
+    loose: &'f BTreeMap<GlobalVertexId, Record>,
 }
 
 impl<'f> Keeping<'f> {
-    /// `indexes`, of which `fresh` had no entry of anything before, and the
-    /// edges as `layouts` has them.
+    /// `indexes`, of which `fresh` had no entry of anything before, and
+    /// properties as `layouts` has them, but for the vertices whose records
+    /// are `loose`.
     pub(super) const fn of(
-        indexes: &'f Indexes,
-        fresh: &'f BTreeSet<IndexId>,
+        (indexes, fresh): (&'f Indexes, &'f BTreeSet<IndexId>),
         layouts: &'f Layouts,
+        loose: &'f BTreeMap<GlobalVertexId, Record>,
     ) -> Self {
         Self {
             indexes,
             fresh,
             layouts,
+            loose,
         }
     }
 
@@ -340,6 +349,12 @@ impl<'f> Keeping<'f> {
     fn packed(self, label: EdgeLabel, record: &Record) -> Option<EdgeValue> {
         let layout = self.layouts.get(label)?;
         layout.value(layout.pack(record)?)
+    }
+
+    /// What has `vertex` keep its properties once they change as `shift` says.
+    fn relaying(self, vertex: GlobalVertexId, shift: &Shift<Record>) -> Laying {
+        let before = (&shift.from, self.loose.get(&vertex));
+        self.layouts.columns().relaying(before, &shift.to)
     }
 
     /// `edge` as the graph has it.
@@ -529,24 +544,33 @@ impl Changed {
         record: impl Fn(Owner) -> Option<&'f Record>,
     ) -> Result<Changes, Fault> {
         let added = self.new_vertices().filter_map(|vertex| {
+            let record = record(Owner::Node(vertex))?;
             Some(Added {
                 vertex,
                 labels: labels(vertex)?.to_vec(),
-                record: record(Owner::Node(vertex))?.clone(),
+                laying: keeping.layouts.columns().laying(record),
+                record: record.clone(),
                 near: self.near.get(&vertex).cloned().unwrap_or_default(),
             })
         });
         let written = self.written_vertices().into_iter();
         let rewritten = written.filter(|vertex| !self.is_gone(*vertex));
-        let rewritten = rewritten.map(|vertex| Rewritten {
-            vertex,
-            labels: self
-                .labels
-                .get(&vertex)
-                .and_then(|from| Shift::between(ascending(from), labels(vertex)?.to_vec())),
-            record: self.records.get(&Owner::Node(vertex)).and_then(|from| {
-                Shift::between(from.clone(), record(Owner::Node(vertex))?.clone())
-            }),
+        let rewritten = rewritten.map(|vertex| {
+            let owner = Owner::Node(vertex);
+            let shift = self.records.get(&owner);
+            let shift = shift.and_then(|from| Shift::between(from.clone(), record(owner)?.clone()));
+            Rewritten {
+                vertex,
+                labels: self
+                    .labels
+                    .get(&vertex)
+                    .and_then(|from| Shift::between(ascending(from), labels(vertex)?.to_vec())),
+                laying: shift
+                    .as_ref()
+                    .map(|shift| keeping.relaying(vertex, shift))
+                    .unwrap_or_default(),
+                record: shift,
+            }
         });
         let removed = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));
         let mut linking = self.edges(keeping, &record)?;
@@ -734,7 +758,7 @@ mod tests {
         Unlinked, Upkeep, new_vertex,
     };
     use crate::catalog::index::{Indexes, Purpose, Sharing};
-    use crate::catalog::layout::Layouts;
+    use crate::catalog::layout::{Laying, Layouts};
     use crate::run::fault::Fault;
 
     #[test]
@@ -747,12 +771,14 @@ mod tests {
             vertex,
             labels: Vec::new(),
             record: Record::default(),
+            laying: Laying::default(),
             near: Vec::new(),
         };
         let rewritten = Rewritten {
             vertex,
             labels: None,
             record: None,
+            laying: Laying::default(),
         };
         let linked = Linked {
             ends,
@@ -809,8 +835,8 @@ mod tests {
         let alone = changed.add_vertex(Vec::new()).unwrap();
         let record = Record::default();
         let (indexes, layouts) = (Indexes::default(), Layouts::default());
-        let none = BTreeSet::new();
-        let keeping = Keeping::of(&indexes, &none, &layouts);
+        let (none, loose) = (BTreeSet::new(), BTreeMap::new());
+        let keeping = Keeping::of((&indexes, &none), &layouts, &loose);
         let written = changed.all(keeping, |_| Some(&[]), |_| Some(&record));
         let added = written.unwrap().added;
         let near = added.into_iter().map(|added| (added.vertex, added.near));

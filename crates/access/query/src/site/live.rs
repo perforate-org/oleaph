@@ -417,7 +417,7 @@ async fn changes<S: Shards>(
             Ok(adapted.into_changes())
         }
         Work::Fill(id, vertices) => match catalog.building(id)? {
-            Some(building) => Ok(fill(graph, building, vertices).await?),
+            Some(building) => Ok(fill(graph, (catalog, building), vertices).await?),
             // Someone else built it as well.
             None => Ok(Changes::default()),
         },

@@ -24,8 +24,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::EdgeValue;
 
-pub use self::columns::Cell;
-pub(crate) use self::columns::{Columns, Parted};
+pub use self::columns::Laying;
+pub(crate) use self::columns::{Cell, Columns};
 use super::mark::Mark;
 
 /// How many bytes the number of an edge has at most.

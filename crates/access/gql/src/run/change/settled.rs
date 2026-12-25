@@ -116,7 +116,8 @@ impl<'c> Settled<'c> {
         let removals = removals
             .iter()
             .map(|gone| Change::RemoveNode(gone.vertex()));
-        Some(self.relabelings().chain(edges).chain(removals).collect())
+        let vertices = self.relabelings().chain(self.layings());
+        Some(vertices.chain(edges).chain(removals).collect())
     }
 
     /// All that they do to the graph, for a transaction across shards;
@@ -131,7 +132,7 @@ impl<'c> Settled<'c> {
                 intents = intents.owning(&Change::AddNodeLabel { vertex, label })?;
             }
         }
-        for change in self.relabelings() {
+        for change in self.relabelings().chain(self.layings()) {
             intents = intents.owning(&change)?;
         }
         let (alone, removals) = self.unlinked();
@@ -150,6 +151,16 @@ impl<'c> Settled<'c> {
             let labels = rewritten.labels.iter();
             labels.flat_map(|shift| relabeling(rewritten.vertex, shift))
         })
+    }
+
+    /// The changes to what vertices have in columns.
+    fn layings(&self) -> impl Iterator<Item = Change> {
+        let added = self.changes.added.iter();
+        let added = added.map(|added| (numbered(added.vertex, self.numbers), &added.laying));
+        let rewritten = self.changes.rewritten.iter();
+        let rewritten = rewritten.map(|rewritten| (rewritten.vertex, &rewritten.laying));
+        let laid = added.chain(rewritten);
+        laid.flat_map(|(vertex, laying)| laying.changes(vertex))
     }
 
     /// The edges that go by themselves, and the vertices that go, each with
@@ -175,11 +186,14 @@ impl<'c> Settled<'c> {
         let kept = |record: &Record| (!record.is_empty()).then(|| record.to_bytes());
         let added = changes.added.iter().filter_map(|added| {
             let vertex = numbered(added.vertex, self.numbers);
-            Some((RecordOf::vertex(vertex), Some(kept(&added.record)?)))
+            Some((
+                RecordOf::vertex(vertex),
+                Some(kept(added.laying.record()?)?),
+            ))
         });
         let rewritten = changes.rewritten.iter().filter_map(|rewritten| {
-            let shift = rewritten.record.as_ref()?;
-            Some((RecordOf::vertex(rewritten.vertex), kept(&shift.to)))
+            let record = rewritten.laying.record()?;
+            Some((RecordOf::vertex(rewritten.vertex), kept(record)))
         });
         let removed = changes.removed.iter();
         let removed = removed.map(|vertex| (RecordOf::vertex(*vertex), None));

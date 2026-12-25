@@ -89,7 +89,7 @@ pub async fn adapt<G: Graph>(
     let owners = match part {
         Part::Nodes(vertices) => {
             let wants = vertices.iter().map(|vertex| Want::Vertex(*vertex));
-            let read = Read::of(graph, wants.collect()).await?;
+            let read = Read::of(graph, wants.collect(), known.facts()).await?;
             known.facts_mut().learn(read)?;
             let owners = vertices.iter().copied().map(Owner::Node);
             owners.collect::<BTreeSet<_>>()

@@ -129,6 +129,16 @@ pub struct Paged {
     pub entries: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
+/// How long it takes to hear from a graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "either it is here or it is not")]
+pub enum Distance {
+    /// Next to nothing: it is here, and what is read costs more than the ask.
+    Near,
+    /// A trip: what may be wanted is asked for at once.
+    Far,
+}
+
 /// A graph as of one moment, and the keys beside it, however they are
 /// read.
 ///
@@ -136,6 +146,9 @@ pub struct Paged {
 pub trait Graph: Sync {
     /// Why nothing could be read.
     type Error: Error + Send;
+
+    /// How far it is.
+    const DISTANCE: Distance = Distance::Far;
 
     /// What each of `asks` finds, in their order.
     fn read<A: Ask + Send + Sync>(

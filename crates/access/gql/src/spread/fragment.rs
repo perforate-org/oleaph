@@ -498,7 +498,7 @@ pub struct Going {
     unmarked: Option<Vgp>,
     /// What it says of the indexes.
     indexes: Option<mark::Mark>,
-    /// How the edges that it meets have their properties with them.
+    /// How what it meets has its properties with it.
     layouts: Layouts,
     steps: Vec<Step>,
     /// The places after them whose elements may be in the answer.
@@ -535,7 +535,8 @@ impl Going {
         if stage == Stage::Over {
             self.way.choose(&self.steps);
             let returned = self.way.returned(&self.steps, &self.returned);
-            self.details = Some(Details::of(graph, returned.into_iter()).await?);
+            self.details =
+                Some(Details::of(graph, self.layouts.clone(), returned.into_iter()).await?);
         }
         Ok(stage)
     }

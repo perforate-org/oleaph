@@ -11,15 +11,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
 
-use futures_util::future::try_join;
 use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_graph::{GlobalVertexId, NodeLabels, Vgp};
+use oleaph_graph::{GlobalVertexId, Vgp};
 
-use crate::row::element::{Element, Owner};
+use crate::catalog::layout::Layouts;
+use crate::row::element::Element;
 use crate::row::{put_count, put_value, read_value};
-use crate::run::facts::{Want, place};
+use crate::run::Broken;
+use crate::run::facts::{Facts, Labels, Read, Records, Want};
 use crate::run::graph::Graph;
 use crate::run::shown::shows;
 use crate::spread::apart::Apart;
@@ -33,19 +34,20 @@ const MOST_BYTES: usize = 1 << 20;
 /// The labels of some vertices, and the records of some vertices and edges.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Details {
-    labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
-    records: BTreeMap<Owner, Option<Vec<u8>>>,
+    labels: Labels,
+    records: Records,
 }
 
 impl Details {
-    /// What `values`, which rows hold, show of `graph`, a part of the whole:
-    /// only what is there.
+    /// What `values`, which rows hold, show of `graph`, a part of the whole
+    /// that has properties as `layouts` say: only what is there.
     ///
     /// # Errors
     ///
     /// Why the graph could not be read.
     pub(crate) async fn of<'v, E, G>(
         graph: &G,
+        layouts: Layouts,
         values: impl Iterator<Item = &'v Value> + Send,
     ) -> Result<Self, E>
     where
@@ -56,9 +58,10 @@ impl Details {
         for want in values.flat_map(shows).take(MOST) {
             let _is_new = parts.entry(want.vgp()).or_default().insert(want);
         }
+        let facts = Facts::laid(layouts);
         let mut told = Self::default();
         for wants in parts.into_values() {
-            match told.add(graph, wants).await {
+            match told.add(graph, wants, &facts).await {
                 // What does not fit has no more to tell.
                 Ok(bytes) if MOST_BYTES.checked_sub(bytes).is_none() => break,
                 Ok(_) | Err(Apart::Elsewhere(_) | Apart::Everywhere) => {}
@@ -68,27 +71,27 @@ impl Details {
         Ok(told)
     }
 
-    /// Reads `wants` from `graph` too: how many bytes the records are now.
-    async fn add<E, G>(&mut self, graph: &G, wants: BTreeSet<Want>) -> Result<usize, Apart<E>>
+    /// Reads `wants` from `graph` too, of which no more is known than `facts`
+    /// say: how many bytes the records are now.
+    async fn add<E, G>(
+        &mut self,
+        graph: &G,
+        wants: BTreeSet<Want>,
+        facts: &Facts,
+    ) -> Result<usize, Apart<E>>
     where
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        let (mut vertices, mut owners) = (Vec::new(), Vec::new());
-        for want in wants {
-            match want {
-                Want::Vertex(vertex) | Want::Labels(vertex) => vertices.push(vertex),
-                Want::Record(owner) => owners.extend(place(owner).map(|record| (owner, record))),
-            }
-        }
-        let (owners, records): (Vec<_>, Vec<_>) = owners.into_iter().unzip();
-        let asks: Vec<_> = vertices.iter().copied().map(NodeLabels::new).collect();
-        let (found, held) = try_join(graph.read(&asks), graph.records(&records)).await?;
         // Whoever asks the graph itself hears why it refused.
-        let found = vertices.into_iter().zip(found);
-        self.labels
-            .extend(found.filter_map(|(vertex, labels)| Some((vertex, labels.ok()?))));
-        self.records.extend(owners.into_iter().zip(held));
+        match Read::of(graph, wants, facts).await {
+            Ok(read) => {
+                let (labels, records) = read.plain(facts.layouts());
+                self.extend(Self { labels, records });
+            }
+            Err(Broken::Unread(error)) => return Err(error),
+            Err(_) => {}
+        }
         Ok(self.records.values().flatten().map(Vec::len).sum())
     }
 
@@ -99,13 +102,7 @@ impl Details {
     }
 
     /// The labels, and the records.
-    #[expect(clippy::type_complexity, reason = "two maps, taken apart")]
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
-        BTreeMap<Owner, Option<Vec<u8>>>,
-    ) {
+    pub(crate) fn into_parts(self) -> (Labels, Records) {
         (self.labels, self.records)
     }
 

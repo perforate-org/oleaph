@@ -17,7 +17,7 @@ use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 
 /// The changes that give each of `vertices` the entry that it is to have in
-/// the index that is `building`, by what `graph` has. One that is not there any
+/// the index that is `building` by `catalog`, by what `graph` has. One that is not there any
 /// more gets none.
 ///
 /// # Errors
@@ -27,7 +27,7 @@ use crate::run::graph::Graph;
 /// that only one may.
 pub async fn fill<G: Graph>(
     graph: &G,
-    building: Building<'_>,
+    (catalog, building): (&Catalog, Building<'_>),
     vertices: &[GlobalVertexId],
 ) -> Result<Changes, Broken<G::Error>> {
     let wants = vertices.iter().flat_map(|vertex| {
@@ -35,8 +35,8 @@ pub async fn fill<G: Graph>(
         [Want::Vertex(*vertex), record]
     });
     let wants: BTreeSet<_> = wants.collect();
-    let mut facts = Facts::default();
-    facts.learn(Read::of(graph, wants).await?)?;
+    let mut facts = Facts::laid(catalog.layouts());
+    facts.learn(Read::of(graph, wants, &facts).await?)?;
     let mut gained = Vec::new();
     for vertex in vertices {
         let seen = facts
@@ -64,7 +64,7 @@ pub async fn fill_edges<G: Graph>(
     let owner = |edge: &Numbered| Edge::new(edge.ends, edge.number);
     let wants = edges.iter().map(owner).map(Owner::Edge).map(Want::Record);
     let mut facts = Facts::laid(catalog.layouts());
-    facts.learn(Read::of(graph, wants.collect()).await?)?;
+    facts.learn(Read::of(graph, wants.collect(), &facts).await?)?;
     let keeps = |edge: &Edge| {
         let record = facts.record(Owner::Edge(*edge));
         edge.packed().is_none() && record.is_some_and(|record| !record.is_empty())

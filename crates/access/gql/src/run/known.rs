@@ -94,7 +94,8 @@ impl<'run, G: Graph> Known<'run, G> {
                 return Err(Broken::Lost);
             }
             asked.extend(missing.iter().copied());
-            self.facts.learn(Read::of(self.graph, missing).await?)?;
+            self.facts
+                .learn(Read::of(self.graph, missing, &self.facts).await?)?;
         }
     }
 

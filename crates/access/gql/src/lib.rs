@@ -33,7 +33,7 @@ pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep}
 pub use catalog::index::{
     Building, Carriers, End, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
-pub use catalog::layout::Unlaid;
+pub use catalog::layout::{Laying, Unlaid};
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
@@ -76,7 +76,7 @@ pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Sett
 pub use run::change::within::Extent;
 pub use run::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
-pub use run::graph::{Graph, Listing, Page, Paged, RecordOf};
+pub use run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
 pub use spread::apart::Apart;
 pub use spread::fragment::{Carried, Fragment, Going, Stage};

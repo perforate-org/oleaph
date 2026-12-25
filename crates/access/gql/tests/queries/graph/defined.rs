@@ -218,7 +218,7 @@ fn build(held: &mut Held, of: Carriers, (catalog, id): (&Catalog, IndexId)) -> R
         return Ok(());
     };
     let changes = match of {
-        Carriers::Nodes(_) => now(fill(&*held, building, &held.nodes))?,
+        Carriers::Nodes(_) => now(fill(&*held, (catalog, building), &held.nodes))?,
         carriers @ (Carriers::Edges(_) | Carriers::EdgesAt(..)) => {
             let edges = now(numbered_edges(&*held, carriers, &held.nodes))?;
             now(fill_edges(&*held, (&held.catalog, building), &edges))?

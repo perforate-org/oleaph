@@ -163,7 +163,7 @@ impl Outline {
             let _vertex = added.ok_or(Broken::TooMany)?;
         }
         let edges = self.edges();
-        let read = Read::of(graph, self.wants()).await?;
+        let read = Read::of(graph, self.wants(), known.facts()).await?;
         known.facts_mut().learn(read)?;
         let between = edges.iter().map(|edge| {
             let ends = edge.ends();

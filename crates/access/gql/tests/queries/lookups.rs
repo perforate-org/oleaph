@@ -276,7 +276,7 @@ fn an_index_is_filled_with_an_entry_of_each_node_that_has_the_property() {
     for (called, many) in [("Person_age", 3), ("Person_name", 4)] {
         let (id, _index) = catalog.indexes().named(&called.parse().unwrap()).unwrap();
         let building = catalog.building(id).unwrap().unwrap();
-        let filled = fill(&held, building, held.nodes()).now_or_never();
+        let filled = fill(&held, (&catalog, building), held.nodes()).now_or_never();
         let changes = filled.unwrap().unwrap();
         let entries = changes.moved.iter().flat_map(|moved| {
             let places = moved.upkeep.gained.iter();

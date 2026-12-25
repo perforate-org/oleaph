@@ -75,7 +75,7 @@ async fn owners<G: Graph>(
         Carriers::Nodes(label) => {
             let vertices = vertices(known, label, extent).await?;
             let (graph, facts) = known.parts();
-            let read = Read::of(graph, facts.unindexed(&vertices)).await?;
+            let read = Read::of(graph, facts.unindexed(&vertices), facts).await?;
             known.facts_mut().learn(read)?;
             Ok(vertices.into_iter().map(Owner::Node).collect())
         }

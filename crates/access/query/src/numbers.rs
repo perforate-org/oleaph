@@ -15,7 +15,9 @@ use std::time::Duration;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
-use oleaph_gql::{Catalog, Graph, Listing, Page, Paged, RecordOf, Sequence, Stretch, Uuids};
+use oleaph_gql::{
+    Catalog, Distance, Graph, Listing, Page, Paged, RecordOf, Sequence, Stretch, Uuids,
+};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Answer, Script, group};
@@ -292,6 +294,8 @@ impl<'g, G> Looked<'g, G> {
 
 impl<G: Graph + Sync> Graph for Looked<'_, G> {
     type Error = G::Error;
+
+    const DISTANCE: Distance = G::DISTANCE;
 
     async fn read<A: Ask + Send + Sync>(
         &self,

@@ -758,7 +758,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         match Box::pin(draft.conclude()).await {
             Ok(changes) => Ok(Ok(changes)),
             Err(Broken::Unread(error)) => Ok(Err(error.into())),
-            Err(broken @ Broken::Fault(Fault::Breach(_))) => {
+            Err(broken @ Broken::Fault(Fault::Breach(_) | Fault::Unlaid)) => {
                 self.breached(namespace, broken, catalog).await
             }
             Err(broken) => Err(broken.into()),
@@ -853,7 +853,7 @@ pub(crate) fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>,
 }
 
 /// Whether `error` says that a catalog is too old to tell what some edges
-/// have.
+/// or vertices have.
 const fn is_unlaid(error: &Unanswered) -> bool {
     matches!(error, Unanswered::Broken(Broken::Fault(Fault::Unlaid)))
 }
