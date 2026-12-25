@@ -65,7 +65,7 @@ pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use replica::{
-    Awaited, Errand, Meter, Move, Quota, Residence, Shared, Stored, Tenancy, Tenant, Usage,
+    Awaited, Errand, Meter, Move, Quota, Residence, Shared, Stored, Strain, Tenancy, Tenant, Usage,
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{Disallowed, Due, Handler, Letter, Posted, Proofs, Rules, Sight, Turn};

@@ -113,7 +113,7 @@ pub(crate) fn answer(
         | Call::Grounded(..)
         | Call::Submit(_)
         | Call::Certified(_)
-        | Call::Listed(_)
+        | Call::Listed(..)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Parcel { .. }
