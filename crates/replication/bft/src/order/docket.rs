@@ -1,0 +1,339 @@
+//! An order as it travels, with what a member read of it.
+//!
+//! Every member reads each order twice: as it takes in the block that
+//! carries it, to check the signatures off its replica's hold, and as it
+//! applies the height that holds it. Nearly all it finds is the same both
+//! times, as it follows from the bytes alone: the order, its ingresses' ids
+//! and commands, and whether each was signed by the key it names last. So
+//! that is kept with the bytes, and worked out once ([`Gist`]).
+//!
+//! What depends on when it is asked is not kept, so that every member
+//! decides alike, whatever it read before: whether the shard still keeps
+//! the chains an abridged order names by number
+//! ([`Docket::read`] looks each up again), whether an ingress or a request
+//! is in time and its chain lets its last key speak
+//! ([`Gist::stands`], [`Asked::is_by_user`]), and which app is installed.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
+
+use oleaph_codec::DecodeError;
+use oleaph_crypto::{Principal, Trust};
+use oleaph_shard::{Shard, ShardId};
+use oleaph_storage::{Call, Command, Deadline, Decide, Face, NamespaceId};
+use oleaph_web::{Unproven, asks, stands};
+use parking_lot::Mutex;
+
+use super::callers::{Callers, Lent, Unknown};
+use super::{Forgery, Ingress, Order};
+use crate::view::Time;
+
+/// An order as it encodes, abridged or not, with what was read of it. A copy
+/// shares both.
+///
+/// Two are the same when their bytes are.
+#[derive(Clone)]
+pub struct Docket(Arc<Inner>);
+
+struct Inner {
+    bytes: Vec<u8>,
+    /// What was read of the bytes, with the chains they name by number, for
+    /// as long as the numbers stand for these.
+    read: Mutex<Option<(Lent, Arc<Gist>)>>,
+}
+
+/// Why nothing is read of a docket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Illegible {
+    /// It names a caller by a number the shard does not keep.
+    Unknown,
+    /// It is no order.
+    Garbled,
+}
+
+impl From<Unknown> for Illegible {
+    fn from(Unknown: Unknown) -> Self {
+        Self::Unknown
+    }
+}
+
+impl From<DecodeError> for Illegible {
+    fn from(_: DecodeError) -> Self {
+        Self::Garbled
+    }
+}
+
+impl Docket {
+    /// That of `bytes`, not read yet.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self::of(bytes, None)
+    }
+
+    /// That of `order`, whose bytes are `bytes`, as a block is to carry it:
+    /// with a number in place of each chain that every member will know by
+    /// it, as `callers` tell.
+    pub(crate) fn abridged(order: Order, bytes: Vec<u8>, callers: &Callers) -> Self {
+        let gist = Arc::new(Gist::of(order));
+        let short = {
+            let requests = gist.asked.iter().filter_map(Asked::request);
+            callers.abridged((&gist.order, bytes.clone()), requests)
+        };
+        // What is kept has to be what every other member will read.
+        let back = callers.whole(&short).ok();
+        match back.filter(|(whole, _)| **whole == *bytes) {
+            Some((_, lent)) => Self::of(short, Some((lent, gist))),
+            None => Self::of(bytes, Some((Lent::default(), gist))),
+        }
+    }
+
+    /// That of `bytes`, of which `read` was read.
+    fn of(bytes: Vec<u8>, read: Option<(Lent, Arc<Gist>)>) -> Self {
+        Self(Arc::new(Inner {
+            bytes,
+            read: Mutex::new(read),
+        }))
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0.bytes
+    }
+
+    /// What it says to a shard that keeps `callers`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Illegible`] says.
+    pub(crate) fn read(&self, callers: &Callers) -> Result<Arc<Gist>, Illegible> {
+        if let Some((lent, gist)) = &*self.0.read.lock()
+            && callers.lend(lent)
+        {
+            return Ok(Arc::clone(gist));
+        }
+        let (whole, lent) = callers.whole(self.as_bytes())?;
+        let gist = Arc::new(Gist::of(Order::decode(&whole)?));
+        *self.0.read.lock() = Some((lent, Arc::clone(&gist)));
+        Ok(gist)
+    }
+
+    /// The chains it was read to name by number.
+    #[cfg(test)]
+    pub(super) fn lent(&self) -> Option<Lent> {
+        self.0.read.lock().as_ref().map(|(lent, _)| lent.clone())
+    }
+
+    /// Lets go of what was read of it: it applied.
+    pub(crate) fn forget(&self) {
+        *self.0.read.lock() = None;
+    }
+}
+
+impl From<Vec<u8>> for Docket {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl From<&[u8]> for Docket {
+    fn from(bytes: &[u8]) -> Self {
+        Self::new(bytes.to_vec())
+    }
+}
+
+impl fmt::Debug for Docket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Docket").field(&self.as_bytes()).finish()
+    }
+}
+
+impl PartialEq for Docket {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for Docket {}
+
+impl PartialOrd for Docket {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Docket {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_bytes().cmp(other.as_bytes())
+    }
+}
+
+impl Hash for Docket {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
+    }
+}
+
+/// What a docket says, whenever it is read: an order, with what follows from
+/// it alone, each worked out once. It reads as the order.
+#[derive(Debug)]
+pub(crate) struct Gist {
+    order: Order,
+    /// What each ingress asks, in order.
+    asked: Vec<Asked>,
+    /// Whether the last key of the order's chain signed it for this shard.
+    signed: OnceLock<(NamespaceId, ShardId, Result<(), Forgery>)>,
+}
+
+impl Gist {
+    /// What `order` says.
+    fn of(order: Order) -> Self {
+        let asked = order.ingresses().map(Asked::of).collect();
+        Self {
+            order,
+            asked,
+            signed: OnceLock::new(),
+        }
+    }
+
+    /// Who the ingresses of the order are from, and the chain of keys they
+    /// came with, as it encodes, if it carries any.
+    pub(crate) fn speaker(&self) -> Option<(Principal, Vec<u8>)> {
+        let first = self.order.ingresses().next()?;
+        Some((first.sender(), self.order.keys()?))
+    }
+
+    /// The places in the order of the ingresses that carry a request of a
+    /// user's to check ahead of the order's height: none of those that came
+    /// with grounds, which are checked as they apply.
+    pub(crate) fn requests(&self) -> impl Iterator<Item = usize> {
+        let alone = matches!(self.order, Order::Command(_) | Order::Batch(_));
+        let asked = self.asked.iter().enumerate().filter(move |_| alone);
+        asked.filter_map(|(place, asked)| asked.request().map(|_| place))
+    }
+
+    /// Whether the ingress at `place` carries a request that a user signed
+    /// for its very call, as [`Asked::is_by_user`] checks, of an app that
+    /// meets the web as the call says. As the order applies, the ledger knows
+    /// how it does.
+    pub(crate) fn foretells(&self, place: usize, name: &str, when: (Deadline, &Trust)) -> bool {
+        let Some(asked) = self.asked.get(place) else {
+            return false;
+        };
+        asked.request().is_some_and(|call| {
+            let face = if call.is_web() {
+                Face::Handler
+            } else {
+                Face::Procedures
+            };
+            asked.is_by_user(call, (name, face), when).is_ok()
+        })
+    }
+
+    /// The ingresses of the order, each with what it asks, once they show
+    /// they speak for their sender in `shard`, in a block made at `time`, with
+    /// `trust` to check a chain from a canister.
+    ///
+    /// # Errors
+    ///
+    /// The [`Forgery`] it is.
+    pub(crate) fn spoken<'g>(
+        &'g self,
+        shard: &Shard,
+        time: Time,
+        trust: &Trust,
+    ) -> Result<impl Iterator<Item = (&'g Ingress, &'g Asked)> + use<'g>, Forgery> {
+        self.order.stands(time, trust)?;
+        let here = (shard.namespace(), shard.id());
+        let check = || (here.0, here.1, self.order.is_signed(shard));
+        let (namespace, id, signed) = self.signed.get_or_init(check);
+        if (*namespace, *id) == here {
+            (*signed)?;
+        } else {
+            self.order.is_signed(shard)?;
+        }
+        Ok(self.order.ingresses().zip(&self.asked))
+    }
+}
+
+impl Deref for Gist {
+    type Target = Order;
+
+    fn deref(&self) -> &Order {
+        &self.order
+    }
+}
+
+/// What an ingress asks of a shard of the key-value model.
+#[derive(Debug)]
+pub(crate) struct Asked {
+    /// Its command: none when it is not one.
+    command: Option<Command>,
+    /// Whether the request its call carries asks for that call of the
+    /// namespace of this name, whose app meets the web so.
+    by_user: OnceLock<(Box<str>, Face, Result<(), Unproven>)>,
+}
+
+impl Asked {
+    /// What `ingress` asks.
+    pub(crate) fn of(ingress: &Ingress) -> Self {
+        Self {
+            command: Command::decode(ingress.command()).ok(),
+            by_user: OnceLock::new(),
+        }
+    }
+
+    /// A copy of its command, if it is one.
+    pub(crate) fn command(&self) -> Option<Command> {
+        self.command.clone()
+    }
+
+    /// Whether it changes what the shard has installed.
+    pub(crate) const fn installs(&self) -> bool {
+        matches!(self.command, Some(Command::Install(_)))
+    }
+
+    /// What it decides of a transaction across shards, if it does.
+    pub(crate) const fn decides(&self) -> Option<&Decide> {
+        if let Some(Command::Decide(decide)) = &self.command {
+            Some(decide)
+        } else {
+            None
+        }
+    }
+
+    /// The call it makes with a request that a user signed, if it does.
+    pub(crate) fn request(&self) -> Option<&Call> {
+        let call = self.command.as_ref()?.call()?;
+        call.proof().map(|_| call)
+    }
+
+    /// Checks that `call`, which is its own, is the one its user signed the
+    /// request for, at `now` with `trust`, of the namespace called `name`,
+    /// whose app meets the web as `face`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Unproven`] says.
+    pub(crate) fn is_by_user(
+        &self,
+        call: &Call,
+        (name, face): (&str, Face),
+        (now, trust): (Deadline, &Trust),
+    ) -> Result<(), Unproven> {
+        stands(call, now, trust)?;
+        let check = || (name.into(), face, asks(call, name, face));
+        let (known, as_face, by_user) = self.by_user.get_or_init(check);
+        if **known == *name && *as_face == face {
+            *by_user
+        } else {
+            asks(call, name, face)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

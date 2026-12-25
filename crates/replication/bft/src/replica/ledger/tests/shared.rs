@@ -9,7 +9,7 @@ use oleaph_storage::{Command, End, Script, Span, Version, WriteBatch};
 
 use super::super::{Becomes, Grounds};
 use crate::fixture::{Tick, caller, order, vouchers};
-use crate::order::{Ingress, Nonce};
+use crate::order::{Asked, Ingress, Nonce};
 use crate::replica::fixture::vouched;
 use crate::replica::{Ledger, Rules, Settled, Shared, Sight, Tenancy, Tenant};
 use crate::view::Time;
@@ -51,7 +51,8 @@ fn put(tenant: Tenant, key: &[u8]) -> Command {
 #[test]
 fn a_namespaces_commands_of_its_keys_gather() {
     let gathers = |command: &Command, grounds: &Grounds| {
-        let becomes = ledger().take(Ok(ingress(1, command)), grounds);
+        let ingress = ingress(1, command);
+        let becomes = ledger().take(&ingress, &Asked::of(&ingress), grounds);
         matches!(becomes, Ok(Becomes::Gathered))
     };
     let none = Grounds::default();
@@ -112,6 +113,7 @@ fn commands_gather_only_under_rules_that_read_them_apart() {
     }
     assert_eq!(Any.sight(), Sight::Whole);
     let mut ledger = Ledger::new(ShardState::default()).ruled(Arc::new(Any));
-    let becomes = ledger.take(Ok(ingress(1, &Command::Tick)), &Grounds::default());
+    let tick = ingress(1, &Command::Tick);
+    let becomes = ledger.take(&tick, &Asked::of(&tick), &Grounds::default());
     assert!(matches!(becomes, Ok(Becomes::Known(Settled::Applied(_)))));
 }

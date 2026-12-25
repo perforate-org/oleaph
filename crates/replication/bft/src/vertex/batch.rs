@@ -12,6 +12,8 @@ use std::collections::VecDeque;
 use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::Digest;
 
+use crate::order::Docket;
+
 use super::packed::{pack, unpack};
 use super::payload::{Carried, Payload};
 
@@ -29,7 +31,7 @@ pub struct TooLong(usize);
 /// A command as the consensus sees it: bytes, few enough to travel with
 /// a block.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Command(Vec<u8>);
+pub struct Command(Docket);
 
 impl Command {
     /// How many bytes a command is at most: what a batch holds of one
@@ -43,9 +45,18 @@ impl Command {
     /// When a batch of this command alone were longer than
     /// [`Batch::LIMIT`].
     pub fn new(bytes: Vec<u8>) -> Result<Self, TooLong> {
-        let command = Self(bytes);
+        Self::of(Docket::new(bytes))
+    }
+
+    /// The command of `docket`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Command::new`].
+    pub(crate) fn of(docket: Docket) -> Result<Self, TooLong> {
+        let command = Self(docket);
         if command.framed() > Batch::LIMIT {
-            return Err(TooLong(command.0.len()));
+            return Err(TooLong(command.as_bytes().len()));
         }
         Ok(command)
     }
@@ -53,12 +64,17 @@ impl Command {
     /// Its bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    /// Its bytes, with what was read of them.
+    pub(crate) const fn docket(&self) -> &Docket {
         &self.0
     }
 
     /// How many bytes it takes in a batch.
-    const fn framed(&self) -> usize {
-        self.0.len().saturating_add(PREFIX)
+    fn framed(&self) -> usize {
+        self.as_bytes().len().saturating_add(PREFIX)
     }
 }
 
@@ -154,7 +170,7 @@ impl Batch {
                 .get(PREFIX..)
                 .and_then(|unread| unread.split_at_checked(len))
                 .ok_or(DecodeError::Truncated)?;
-            commands.push(Command(command.to_vec()));
+            commands.push(Command(command.into()));
             rest = after;
         }
         Ok(Self {
@@ -169,9 +185,9 @@ fn plain(commands: &[Command]) -> Vec<u8> {
     let mut out = Vec::new();
     for command in commands {
         // A command is no longer than `LIMIT`.
-        let len = u32::try_from(command.0.len()).unwrap_or(u32::MAX);
+        let len = u32::try_from(command.as_bytes().len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&command.0);
+        out.extend_from_slice(command.as_bytes());
     }
     out
 }
@@ -253,7 +269,10 @@ mod tests {
         assert!(read(&[1, 0, 0]).is_err(), "half a length");
         assert!(read(&[2, 0, 0, 0, 9]).is_err(), "half a command");
         let two = read(&[1, 0, 0, 0, 7, 2, 0, 0, 0, 8, 9]).unwrap();
-        assert_eq!(two.commands(), [command(1, 7), Command(vec![8, 9])]);
+        assert_eq!(
+            two.commands(),
+            [command(1, 7), Command::new(vec![8, 9]).unwrap()]
+        );
         assert!(read(&vec![0; Batch::LIMIT]).is_ok());
         assert!(read(&vec![0; Batch::LIMIT + PREFIX]).is_err());
     }

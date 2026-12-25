@@ -15,7 +15,7 @@ use proptest::prelude::*;
 use super::super::{Becomes, Grounds};
 use super::filed::FILES;
 use crate::fixture::{Tick, caller, client, shard, vouchers};
-use crate::order::{Ingress, Nonce, Order, SignedBatch};
+use crate::order::{Asked, Ingress, Nonce, Order, SignedBatch};
 use crate::replica::{Ledger, Writers};
 use crate::view::Time;
 use crate::{Annals, Settled};
@@ -139,7 +139,7 @@ fn commands_of_keys_gather_unless_one_watches() {
     let sender = Principal::of(&caller().verifying_key());
     let gathers = |mut ledger: Ledger, ask: Ask| {
         let ingress = Ingress::new(Time::new(9), Nonce::new([1; 16]), sender, ask.bytes());
-        let becomes = ledger.take(Ok(ingress), &Grounds::default());
+        let becomes = ledger.take(&ingress, &Asked::of(&ingress), &Grounds::default());
         matches!(becomes, Ok(Becomes::Gathered))
     };
     assert!(gathers(ledger(1), Ask::Put(1, 1)));

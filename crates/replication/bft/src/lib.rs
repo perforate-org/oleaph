@@ -52,7 +52,7 @@ pub use committee::{
     InvalidDomain, Reshaping, Signatures, Unfit, Vouchers,
 };
 pub use dag::{Attesting, Onward, Presence};
-pub use order::{Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+pub use order::{Docket, Forgery, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
     Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,

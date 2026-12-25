@@ -1,7 +1,6 @@
 //! Four members on a network that delays, reorders and loses blocks, with
 //! a member that is silent, makes two blocks a round, or loses power.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -9,6 +8,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
 use super::{Cadence, Config, Core, Event, Patience, Standing, Step, Wait};
+use crate::Docket;
 use crate::checkpoint::Height;
 use crate::dag::{
     Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
@@ -357,7 +357,8 @@ impl Seat {
         self.committed.extend(step.committed().iter().cloned());
         for subdag in step.committed() {
             let ran = self.core.commands(subdag);
-            self.ran.extend(ran.map(Cow::into_owned));
+            self.ran
+                .extend(ran.map(|docket| docket.as_bytes().to_vec()));
         }
         self.certified.extend(step.certified().cloned());
     }
@@ -1251,12 +1252,14 @@ fn the_members_commit_the_parcels_they_are_given_once_each() {
         let reader = &seat.core;
         let mut run = Vec::new();
         for subdag in &ordered {
-            let carried: Vec<Cow<'_, [u8]>> = reader.commands(subdag).collect();
+            let carried: Vec<Docket> = reader.commands(subdag).collect();
             assert_eq!(subdag.height().is_some(), !carried.is_empty());
             run.extend(carried);
         }
         let place = |bytes: &[u8]| {
-            let found: Vec<usize> = (0..run.len()).filter(|at| run[*at] == bytes).collect();
+            let found: Vec<usize> = (0..run.len())
+                .filter(|at| run[*at].as_bytes() == bytes)
+                .collect();
             assert_eq!(found.len(), 1, "member {}", reader.node());
             found[0]
         };
@@ -1465,7 +1468,7 @@ fn a_member_lets_old_blocks_go_once_its_node_holds_a_later_state() {
         .committed()
         .iter()
         .flat_map(|subdag| member.commands(subdag))
-        .map(Cow::into_owned)
+        .map(|docket| docket.as_bytes().to_vec())
         .collect();
     let all: Vec<Vec<u8>> = given.iter().map(|one| one.as_bytes().to_vec()).collect();
     assert_eq!(run, all);

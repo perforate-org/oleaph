@@ -1,0 +1,184 @@
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash as _, Hasher as _};
+use std::sync::Arc;
+
+use oleaph_crypto::{Broken, Chain, Delegation, Principal, SignedDelegation, SigningKey, Trust};
+use oleaph_shard::{Shard, ShardId};
+use oleaph_storage::{Command, Deadline, Face, Forged, NamespaceId, RequestHead, WriteBatch};
+use oleaph_web::Unproven;
+
+use super::{Asked, Docket, Illegible};
+use crate::fixture::{caller, ingress, key, shard};
+use crate::order::callers::Callers;
+use crate::order::{Forgery, Ingress, Nonce, Order, SignedBatch, SignedIngress};
+use crate::view::Time;
+
+const KEYS: Trust = Trust::keys_only();
+
+fn signed(ingress: Ingress) -> Order {
+    Order::Command(SignedIngress::sign(&caller(), &shard(), ingress))
+}
+
+/// An ingress whose command is a call that `by` signed the request for, to
+/// buy of the shop of the games, until the ninth millisecond.
+fn asking(by: &SigningKey) -> Ingress {
+    let request = RequestHead::new(
+        ("POST", "node", "/games/shop/buy"),
+        Vec::new(),
+        Deadline::new(9),
+    )
+    .sign(b"", Chain::direct(key(1).verifying_key()), by)
+    .unwrap();
+    let app = "shop".parse().unwrap();
+    let call = oleaph_web::proven(request, b"", ("games", &app), Face::Procedures).unwrap();
+    let command = Command::Call(call).encode().unwrap();
+    ingress(1, 1, command.payload().to_vec())
+}
+
+/// The same command, which the key that signed its request hands in itself.
+fn by_itself(ingress: &Ingress) -> Ingress {
+    let sender = Principal::of(&key(1).verifying_key());
+    let nonce = Nonce::new([1; 16]);
+    Ingress::new(ingress.expiry(), nonce, sender, ingress.command().to_vec())
+}
+
+#[test]
+fn a_docket_is_read_once_until_it_forgets() {
+    let order = signed(ingress(1, 1, b"put".to_vec()));
+    let docket = Docket::new(order.encode());
+    let copy = docket.clone();
+    let callers = Callers::default();
+    let first = docket.read(&callers).unwrap();
+    assert_eq!(**first, order);
+    assert!(Arc::ptr_eq(&first, &copy.read(&callers).unwrap()), "shared");
+    copy.forget();
+    let again = docket.read(&callers).unwrap();
+    assert!(!Arc::ptr_eq(&first, &again), "read anew");
+    assert_eq!(**again, order);
+    let garbled = Docket::new(b"junk".to_vec()).read(&callers);
+    assert_eq!(garbled.map(drop), Err(Illegible::Garbled));
+}
+
+#[test]
+fn what_was_read_counts_only_while_the_shard_keeps_the_same_chains() {
+    let order = signed(ingress(1, 1, b"put".to_vec()));
+    let mut callers = Callers::default();
+    callers.hear(&order.keys().unwrap(), Time::ZERO);
+    let docket = Docket::abridged(order.clone(), order.encode(), &callers);
+    assert!(docket.as_bytes().len() < order.encode().len());
+    let first = docket.read(&callers).unwrap();
+    assert_eq!(**first, order);
+    let unknown = docket.read(&Callers::default());
+    assert_eq!(unknown.map(drop), Err(Illegible::Unknown), "none by it");
+    // Another ledger's copy of the same chain is as good.
+    let mut alike = Callers::default();
+    alike.hear(&order.keys().unwrap(), Time::ZERO);
+    assert!(Arc::ptr_eq(&first, &docket.read(&alike).unwrap()));
+    // The number stands for another's chain there.
+    let mut others = Callers::default();
+    let other = SignedIngress::sign(&key(2), &shard(), ingress(1, 1, Vec::new()));
+    others.hear(&other.chain(), Time::ZERO);
+    let theirs = docket.read(&others).unwrap();
+    assert_ne!(**theirs, order);
+    let spoken = theirs.spoken(&shard(), Time::ZERO, &KEYS);
+    assert_eq!(spoken.map(|_| ()), Err(Forgery::Sender), "a forgery");
+}
+
+#[test]
+fn an_order_whose_writer_is_kept_as_a_user_alone_travels_whole() {
+    let request = asking(&key(1));
+    let order = SignedIngress::sign(&key(1), &shard(), by_itself(&request));
+    let mut callers = Callers::default();
+    callers.hear_user(&order.chain(), Time::ZERO);
+    let order = Order::Command(order);
+    let docket = Docket::abridged(order.clone(), order.encode(), &callers);
+    assert_eq!(docket.as_bytes(), order.encode(), "no number is its own");
+    assert_eq!(**docket.read(&callers).unwrap(), order);
+    let anew = Docket::from(docket.as_bytes()).read(&callers).unwrap();
+    assert_eq!(**anew, order, "as every other member reads it");
+}
+
+#[test]
+fn whether_an_order_speaks_is_asked_of_the_time_and_the_shard_each_time() {
+    let link = Delegation::new(key(2).verifying_key(), 10);
+    let chain = Chain::new(
+        caller().verifying_key(),
+        vec![SignedDelegation::sign(&caller(), link)],
+    );
+    let elsewhere = Shard::whole(NamespaceId::new(9), shard().id());
+    let another = Shard::whole(shard().namespace(), ShardId::new(9));
+    let many = vec![
+        ingress(1, 1, b"put".to_vec()),
+        ingress(1, 2, b"put".to_vec()),
+    ];
+    let one = SignedIngress::delegated(chain.clone(), &key(2), &shard(), many[0].clone());
+    let batch = SignedBatch::delegated(chain, &key(2), &shard(), many.clone()).unwrap();
+    for (order, count) in [(Order::Command(one), 1), (Order::Batch(batch), 2)] {
+        let gist = Docket::new(order.encode())
+            .read(&Callers::default())
+            .unwrap();
+        let spoken = |shard: &Shard, time| {
+            let spoken = gist.spoken(shard, Time::new(time), &KEYS)?;
+            Ok(spoken.map(|(ingress, _)| ingress.clone()).collect())
+        };
+        let late = Err(Forgery::Delegation(Broken::Expired(0)));
+        assert_eq!(spoken(&shard(), 11), late, "before any other asks");
+        assert_eq!(spoken(&shard(), 10), Ok(many[..count].to_vec()));
+        assert_eq!(spoken(&shard(), 11), late, "it was good before");
+        assert_eq!(spoken(&elsewhere, 10), Err(Forgery::Signature));
+        assert_eq!(spoken(&another, 10), Err(Forgery::Signature));
+        assert_eq!(spoken(&shard(), 10), Ok(many[..count].to_vec()));
+    }
+}
+
+#[test]
+fn a_user_s_request_is_asked_of_the_time_the_name_and_the_face_each_time() {
+    let asked = Asked::of(&asking(&key(1)));
+    let call = asked.request().unwrap();
+    let on = |name, face, now| asked.is_by_user(call, (name, face), (Deadline::new(now), &KEYS));
+    let late = Err(Unproven::Forged(Forged::Expiry));
+    assert_eq!(on("games", Face::Procedures, 10), late);
+    assert_eq!(on("games", Face::Procedures, 9), Ok(()));
+    assert_eq!(on("games", Face::Procedures, 10), late, "good before");
+    assert_eq!(on("other", Face::Procedures, 9), Err(Unproven::Another));
+    assert_eq!(on("games", Face::Handler, 9), Err(Unproven::Another));
+    assert_eq!(on("games", Face::Procedures, 9), Ok(()));
+    let stolen = Asked::of(&asking(&key(2)));
+    let theirs = stolen.is_by_user(
+        stolen.request().unwrap(),
+        ("games", Face::Procedures),
+        (Deadline::new(9), &KEYS),
+    );
+    assert_eq!(theirs, Err(Unproven::Forged(Forged::Signature)));
+}
+
+#[test]
+fn an_ingress_asks_what_its_command_says() {
+    let put = Command::Kv(WriteBatch::new().put("a", "1"));
+    let bytes = put.clone().encode().unwrap().payload().to_vec();
+    let asked = Asked::of(&ingress(1, 1, bytes));
+    assert_eq!(asked.command(), Some(put));
+    assert!(!asked.installs() && asked.decides().is_none());
+    assert_eq!(asked.request(), None, "it calls no app");
+    let garbled = Asked::of(&ingress(1, 1, b"junk".to_vec()));
+    assert_eq!((garbled.command(), garbled.request()), (None, None));
+}
+
+#[test]
+fn dockets_are_told_apart_by_their_bytes() {
+    let [one, same, other] = [[1], [1], [2]].map(|bytes| Docket::from(&bytes[..]));
+    assert_eq!(one, same);
+    assert_ne!(one, other);
+    assert!(one < other && one.partial_cmp(&same).is_some_and(Ordering::is_eq));
+    assert_eq!(BTreeSet::from([&one, &same, &other]).len(), 2);
+    let hash = |docket: &Docket| {
+        let mut hasher = DefaultHasher::new();
+        docket.hash(&mut hasher);
+        hasher.finish()
+    };
+    assert_eq!(hash(&one), hash(&same));
+    assert_ne!(hash(&one), hash(&other));
+    assert_eq!(format!("{one:?}"), "Docket([1])");
+}

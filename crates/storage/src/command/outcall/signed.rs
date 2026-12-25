@@ -207,6 +207,21 @@ impl SignedRequest {
     ///
     /// As [`Forged`] says.
     pub fn verify(&self, body: &[u8], clock: Clock, trust: &Trust) -> Result<Principal, Forged> {
+        self.stands(clock, trust)?;
+        if !self.is_signed(body) {
+            return Err(Forged::Signature);
+        }
+        Ok(self.chain.sender())
+    }
+
+    /// Checks what of [`SignedRequest::verify`] depends on when it is: that
+    /// the request may be taken when it is `clock`, and that its chain lets
+    /// its last key speak then, as `trust` checks.
+    ///
+    /// # Errors
+    ///
+    /// As [`Forged`] says.
+    pub fn stands(&self, clock: Clock, trust: &Trust) -> Result<(), Forged> {
         let (now, ahead) = match clock {
             Clock::Node(now) => (now, MOST_AHEAD),
             Clock::Shard(now) => (now, MOST_AHEAD.saturating_add(BEHIND)),
@@ -215,12 +230,16 @@ impl SignedRequest {
             return Err(Forged::Expiry);
         }
         let nanos = now.micros().saturating_mul(1_000);
-        let session = self.chain.session(nanos, trust).map_err(Forged::Broken)?;
-        let message = self.head.message(body).map_err(|_| Forged::Signature)?;
-        if !session.verify(&message, &self.signature) {
-            return Err(Forged::Signature);
-        }
-        Ok(self.chain.sender())
+        let session = self.chain.session(nanos, trust);
+        session.map(|_| ()).map_err(Forged::Broken)
+    }
+
+    /// Whether the last key of its chain signed the request with `body`: the
+    /// same whenever it is asked.
+    #[must_use]
+    pub fn is_signed(&self, body: &[u8]) -> bool {
+        let message = self.head.message(body);
+        message.is_ok_and(|message| self.chain.last().verify(&message, &self.signature))
     }
 
     /// The keys that speak for its caller, as their chain encodes in the

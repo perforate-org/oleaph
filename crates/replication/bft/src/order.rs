@@ -2,19 +2,23 @@
 //! signature on it.
 
 use std::hash::{BuildHasher as _, RandomState};
+use std::slice;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Broken, Chain, Derived, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
-use oleaph_storage::{Call, Command};
 
 use crate::committee::{Change, ChangeCertificate, Endorsement, Reshaping};
 use crate::view::Time;
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 pub(crate) mod callers;
+mod docket;
+
+pub use docket::Docket;
+pub(crate) use docket::{Asked, Gist, Illegible};
 
 /// What one command of a block asks: a command for the shard, alone or
 /// with the grounds for it, the change of committee that ends the epoch,
@@ -104,23 +108,48 @@ impl Order {
         bytes.first() == Some(&CHANGE)
     }
 
-    /// The calls it carries that a signed request came with, in order: not
-    /// those with grounds, whose requests are checked as they apply.
-    pub(crate) fn requests(&self) -> Vec<Call> {
+    /// What of it a caller signed, if any.
+    const fn signed(&self) -> Option<Signed<'_>> {
         match self {
-            Self::Command(signed) => signed.request().into_iter().collect(),
-            Self::Batch(batch) => batch.requests(),
-            Self::Grounded(..)
-            | Self::Import(..)
-            | Self::Change(_)
+            Self::Command(one) | Self::Grounded(one, _) | Self::Import(one, _) => {
+                Some(Signed::One(one))
+            }
+            Self::Batch(batch) => Some(Signed::Many(batch)),
+            Self::Change(_)
             | Self::Amend(_)
             | Self::List(_)
             | Self::Endorse(..)
             | Self::Reshape(..)
             | Self::Answer(..)
             | Self::Carry(_)
-            | Self::Tick => Vec::new(),
+            | Self::Tick => None,
         }
+    }
+
+    /// The ingresses it carries, signed or not, in order.
+    pub(crate) fn ingresses(&self) -> slice::Iter<'_, Ingress> {
+        self.signed().map_or_else(|| [].iter(), Signed::ingresses)
+    }
+
+    /// The chain of keys its ingresses came with, as it encodes, if it
+    /// carries any.
+    pub(crate) fn keys(&self) -> Option<Vec<u8>> {
+        self.signed().map(Signed::chain)
+    }
+
+    /// Checks what of its signature depends on when it is: that its chain, if
+    /// it has one, lets its last key speak in a block made at `time`, as
+    /// `trust` checks.
+    fn stands(&self, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        self.signed()
+            .map_or(Ok(()), |signed| signed.stands(time, trust))
+    }
+
+    /// Checks the rest: that the last key of its chain signed its ingresses,
+    /// if it carries any, for `shard`, for the chain's caller.
+    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
+        self.signed()
+            .map_or(Ok(()), |signed| signed.is_signed(shard))
     }
 
     /// Its bytes, as a block holds them.
@@ -227,6 +256,47 @@ impl Order {
                 Ok(Self::Batch(batch))
             }
             other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// What of an order one caller signed: an ingress alone, or several.
+#[derive(Clone, Copy)]
+enum Signed<'order> {
+    One(&'order SignedIngress),
+    Many(&'order SignedBatch),
+}
+
+impl<'order> Signed<'order> {
+    /// The ingresses, in order.
+    fn ingresses(self) -> slice::Iter<'order, Ingress> {
+        match self {
+            Self::One(one) => one.each(),
+            Self::Many(many) => many.each(),
+        }
+    }
+
+    /// The chain of keys they came with, as it encodes.
+    fn chain(self) -> Vec<u8> {
+        match self {
+            Self::One(one) => one.chain(),
+            Self::Many(many) => many.chain(),
+        }
+    }
+
+    /// As [`Order::stands`].
+    fn stands(self, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        match self {
+            Self::One(one) => one.stands(time, trust),
+            Self::Many(many) => many.stands(time, trust),
+        }
+    }
+
+    /// As [`Order::is_signed`].
+    fn is_signed(self, shard: &Shard) -> Result<(), Forgery> {
+        match self {
+            Self::One(one) => one.is_signed(shard),
+            Self::Many(many) => many.is_signed(shard),
         }
     }
 }
@@ -338,13 +408,6 @@ pub struct Ingress {
 }
 
 impl Ingress {
-    /// The call that is its command, if a signed request came with it.
-    fn request(&self) -> Option<Call> {
-        let command = Command::decode(self.command()).ok()?;
-        let call = command.call()?.clone();
-        call.proof().is_some().then_some(call)
-    }
-
     /// `command` from `sender`, which may apply in no block whose time is
     /// past `expiry`.
     #[must_use]
@@ -508,17 +571,26 @@ impl SignedIngress {
     ///
     /// The [`Forgery`] it is.
     pub fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<&Ingress, Forgery> {
+        self.stands(time, trust)?;
+        self.is_signed(shard)?;
+        Ok(&self.ingress)
+    }
+
+    /// Checks that its chain lets its last key speak in a block made at
+    /// `time`, as `trust` checks.
+    fn stands(&self, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        stands(&self.chain, time, trust)
+    }
+
+    /// Checks that the last key of its chain signed the ingress for `shard`,
+    /// and that the ingress is the chain's caller's.
+    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
         if self.ingress.sender() != self.chain.sender() {
             return Err(Forgery::Sender);
         }
-        let session = self
-            .chain
-            .session(time.get(), trust)
-            .map_err(Forgery::Delegation)?;
-        if !session.verify(&signed(shard, &self.ingress), &self.signature) {
-            return Err(Forgery::Signature);
-        }
-        Ok(&self.ingress)
+        let message = signed(shard, &self.ingress);
+        let good = self.chain.last().verify(&message, &self.signature);
+        good.then_some(()).ok_or(Forgery::Signature)
     }
 
     /// The chain of keys it came with, as it encodes.
@@ -531,15 +603,15 @@ impl SignedIngress {
         self.ingress.expiry()
     }
 
-    /// The call it carries, if a signed request came with it.
-    fn request(&self) -> Option<Call> {
-        self.ingress.request()
-    }
-
     /// The ingress, whether or not it is signed.
     #[must_use]
     pub const fn ingress(&self) -> &Ingress {
         &self.ingress
+    }
+
+    /// The ingress, as [`SignedBatch::each`] gives several.
+    fn each(&self) -> slice::Iter<'_, Ingress> {
+        slice::from_ref(&self.ingress).iter()
     }
 
     /// The ingress, taken out.
@@ -567,6 +639,13 @@ impl SignedIngress {
             ingress,
         })
     }
+}
+
+/// Checks that `chain` lets its last key speak in a block made at `time`, as
+/// `trust` checks.
+fn stands(chain: &Chain, time: Time, trust: &Trust) -> Result<(), Forgery> {
+    let session = chain.session(time.get(), trust);
+    session.map(|_| ()).map_err(Forgery::Delegation)
 }
 
 /// `chain` as it encodes.
@@ -689,16 +768,29 @@ impl SignedBatch {
     /// Checks that the ingresses speak for their sender, as
     /// [`SignedBatch::verified`] does.
     pub(crate) fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        self.stands(time, trust)?;
+        self.is_signed(shard)
+    }
+
+    /// The ingresses, in order.
+    fn each(&self) -> slice::Iter<'_, Ingress> {
+        self.ingresses.iter()
+    }
+
+    /// Checks that its chain lets its last key speak in a block made at
+    /// `time`, as `trust` checks.
+    fn stands(&self, time: Time, trust: &Trust) -> Result<(), Forgery> {
+        stands(&self.chain, time, trust)
+    }
+
+    /// Checks that the last key of its chain signed the ingresses for
+    /// `shard`.
+    fn is_signed(&self, shard: &Shard) -> Result<(), Forgery> {
         // Every ingress is the chain's sender's: the batch was made so,
         // or read so.
-        let session = self
-            .chain
-            .session(time.get(), trust)
-            .map_err(Forgery::Delegation)?;
-        if !session.verify(&batch_signed(shard, &self.ingresses), &self.signature) {
-            return Err(Forgery::Signature);
-        }
-        Ok(())
+        let message = batch_signed(shard, &self.ingresses);
+        let good = self.chain.last().verify(&message, &self.signature);
+        good.then_some(()).ok_or(Forgery::Signature)
     }
 
     /// The chain of keys it came with, as it encodes.
@@ -709,11 +801,6 @@ impl SignedBatch {
     /// When the last of its ingresses expires.
     fn expiry(&self) -> Option<Time> {
         self.ingresses.iter().map(Ingress::expiry).max()
-    }
-
-    /// The calls it carries that a signed request came with, in order.
-    fn requests(&self) -> Vec<Call> {
-        self.ingresses.iter().filter_map(Ingress::request).collect()
     }
 
     /// The ingresses, whether or not they are signed.

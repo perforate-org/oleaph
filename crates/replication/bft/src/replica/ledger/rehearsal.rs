@@ -14,6 +14,7 @@ use oleaph_storage::Notes as _;
 use super::{Brink, Ledger, Settled, StateTree, Touched};
 use crate::checkpoint::Height;
 use crate::committee::Vouchers;
+use crate::order::Docket;
 use crate::rejection::Fault;
 use crate::view::Time;
 
@@ -94,19 +95,19 @@ impl Rehearsing {
         self.0.height
     }
 
-    /// Runs the next height, as [`Ledger::pass`] does.
+    /// Runs the next height, as [`Ledger::run`] does.
     ///
     /// # Errors
     ///
-    /// As [`Ledger::pass`].
+    /// As [`Ledger::run`].
     pub(crate) fn run<'a>(
         self,
         time: Time,
-        commands: impl IntoIterator<Item = &'a [u8]>,
+        dockets: impl IntoIterator<Item = &'a Docket>,
         vouchers: &Vouchers,
     ) -> Result<Rehearsed, Fault> {
         let mut after = self.0;
-        let settled = after.pass(time, commands, vouchers)?;
+        let settled = after.run(time, dockets, vouchers)?;
         Ok(Rehearsed { after, settled })
     }
 }

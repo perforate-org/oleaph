@@ -15,8 +15,8 @@ use super::{Config, Event, Ran, Settling};
 use crate::checkpoint::{Height, Milestone};
 use crate::committee::{Change, ChangeCertificate, Vouchers};
 use crate::dag::Base;
-use crate::order::Order;
 use crate::order::callers::Callers;
+use crate::order::{Docket, Order};
 use crate::rejection::Rejection;
 use crate::replica::{self, Depot, Haul, Ledger, Outline, Rehearsed, Settled, Whole, Written};
 use crate::vertex::Applied;
@@ -27,16 +27,19 @@ use crate::view::Time;
 pub(super) struct Load {
     height: Height,
     time: Time,
-    commands: Vec<Vec<u8>>,
+    commands: Vec<Docket>,
 }
 
 impl Load {
     /// That of the height `height` at `time`, which runs `commands` in order.
-    pub(super) const fn new((height, time): (Height, Time), commands: Vec<Vec<u8>>) -> Self {
+    pub(super) fn new(
+        (height, time): (Height, Time),
+        commands: impl IntoIterator<Item = impl Into<Docket>>,
+    ) -> Self {
         Self {
             height,
             time,
-            commands,
+            commands: commands.into_iter().map(Into::into).collect(),
         }
     }
 
@@ -49,11 +52,11 @@ impl Load {
     /// which may end the epoch there.
     pub(super) fn changes(&self) -> bool {
         let mut commands = self.commands.iter();
-        commands.any(|command| Order::names_change(command))
+        commands.any(|command| Order::names_change(command.as_bytes()))
     }
 
-    fn commands(&self) -> impl Iterator<Item = &[u8]> {
-        self.commands.iter().map(Vec::as_slice)
+    fn dockets(&self) -> impl Iterator<Item = &Docket> {
+        self.commands.iter()
     }
 }
 
@@ -71,7 +74,7 @@ impl Rehearsing {
         if copy.height().next() != Some(load.height) {
             return None;
         }
-        let ran = copy.run(load.time, load.commands(), &vouchers).ok()?;
+        let ran = copy.run(load.time, load.dockets(), &vouchers).ok()?;
         Some(Rehearsal {
             load: load.clone(),
             ran,
@@ -188,6 +191,7 @@ pub(super) struct Reached {
     version: Version,
     shard: Shard,
     callers: Callers,
+    name: Option<Arc<str>>,
 }
 
 impl Reached {
@@ -199,6 +203,7 @@ impl Reached {
             version: ledger.kv().version(),
             shard: ledger.shard().clone(),
             callers: ledger.callers().clone(),
+            name: ledger.namespace_name(),
         }
     }
 
@@ -221,6 +226,11 @@ impl Reached {
     /// The shard it is of.
     pub(super) const fn shard(&self) -> &Shard {
         &self.shard
+    }
+
+    /// The name of the shard's namespace, if it has one.
+    pub(super) const fn name(&self) -> Option<&Arc<str>> {
+        self.name.as_ref()
     }
 
     /// The chains of keys its writers sent lately.
@@ -381,7 +391,7 @@ impl Runner {
     /// When a key cannot be read.
     pub(super) fn pass(&mut self, load: &Load) -> io::Result<Vec<Settled>> {
         let vouchers = self.config.vouchers();
-        Ok(self.ledger.pass(load.time, load.commands(), vouchers)?)
+        Ok(self.ledger.run(load.time, load.dockets(), vouchers)?)
     }
 
     /// Goes on from `due`, the height `by` just ran, whose commands
@@ -401,10 +411,11 @@ impl Runner {
     ) -> io::Result<Executed> {
         let burned = self.ledger.burned();
         let ended = self.end(&due, &mut settled);
+        due.load.dockets().for_each(Docket::forget);
         let mut told = Vec::new();
         for (command, became) in due.load.commands.iter().zip(&settled) {
             if *became == Settled::Endorsed {
-                self.consents.note(&self.config, command);
+                self.consents.note(&self.config, command.as_bytes());
             }
         }
         if ended.is_none() {
@@ -424,7 +435,7 @@ impl Runner {
         told.extend(saved.map(Event::Saved));
         let ran = due.load.commands.into_iter().zip(settled);
         let ran = ran.map(|(command, became)| Ran {
-            command,
+            command: command.as_bytes().to_vec(),
             settled: became,
         });
         let settling = Settling {
@@ -459,7 +470,7 @@ impl Runner {
         let changes = due.load.commands.iter().zip(settled);
         for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
         {
-            let Ok(Order::Change(change)) = Order::decode(command) else {
+            let Ok(Order::Change(change)) = Order::decode(command.as_bytes()) else {
                 *became = Settled::Garbled;
                 continue;
             };

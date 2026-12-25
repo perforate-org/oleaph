@@ -13,12 +13,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Call, Collect, Command, Deadline, Encoded, FieldedState, Hand};
+use oleaph_storage::{Call, Collect, Command, Deadline, FieldedState, Hand};
 
 pub(crate) use self::credence::Credence;
 pub use self::proofs::Proofs;
 use super::terms::Terms;
 use crate::committee::Passing;
+use crate::order::{Asked, Ingress};
 use grounds::Grounds;
 
 pub(crate) mod apps;
@@ -167,13 +168,11 @@ impl Asker {
 }
 
 impl Commands {
-    /// What `command` asks, as far as it says so itself.
-    pub(crate) fn wanted(&self, command: Vec<u8>) -> Wanted {
+    /// What `ingress`, which asks `asked`, wants, as far as it says so itself.
+    pub(crate) fn wanted(&self, ingress: &Ingress, asked: &Asked) -> Wanted {
         match self {
-            Self::KeyValue => Encoded::decode(command).map_or(Wanted::Garbled, |encoded| {
-                Wanted::Own(encoded.into_command())
-            }),
-            Self::Ruled(rules) => Wanted::Ruled(Arc::clone(rules), command),
+            Self::KeyValue => asked.command().map_or(Wanted::Garbled, Wanted::Own),
+            Self::Ruled(rules) => Wanted::Ruled(Arc::clone(rules), ingress.command().to_vec()),
         }
     }
 }
@@ -313,6 +312,8 @@ mod tests {
 
     use super::grounds::Grounds;
     use super::{Asker, Commands, Credence, DECISIONS_KEPT, Proofs, Unread};
+    use crate::fixture::ingress;
+    use crate::order::Asked;
     use crate::replica::terms::{Setting, Terms};
 
     fn sender() -> Principal {
@@ -335,7 +336,9 @@ mod tests {
         let seen = (&kv, None, Credence::new(&trust, None));
         let grounds = Grounds::default();
         let proofs = Proofs::new((ShardId::new(1), terms), &grounds);
-        match Commands::KeyValue.wanted(bytes).read(seen, signed, &proofs) {
+        let asking = ingress(1, 1, bytes);
+        let wanted = Commands::KeyValue.wanted(&asking, &Asked::of(&asking));
+        match wanted.read(seen, signed, &proofs) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");
                 String::new()

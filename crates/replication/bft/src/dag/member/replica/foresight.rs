@@ -5,25 +5,25 @@
 //! each ingress's, and that of the request a call in it carries, as a
 //! height applies it, both while the replica holds its state, which
 //! clients and timers wait for. Checking them first, without the hold and
-//! on as many cores as there are, lets the checks under it find each
-//! signature good already ([`oleaph_crypto`] remembers the good ones lately
-//! checked): what the member decides is the same, only sooner.
+//! on as many cores as there are, lets the checks under it find each done
+//! already: [`oleaph_crypto`] remembers the good signatures lately checked,
+//! and each command what was read of it ([`Docket`]). What the member
+//! decides is the same, only sooner.
 
 use std::collections::BTreeSet;
 use std::num::NonZero;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
-use oleaph_storage::Call;
-use oleaph_web::is_signed;
 use parking_lot::Mutex;
 
 use crate::committee::Vouchers;
 use crate::dag::{BlockId, Member, Message};
-use crate::order::Order;
 use crate::order::callers::Callers;
+use crate::order::{Docket, Gist, Order};
 use crate::replica::moment;
 use crate::vertex::Block;
 use crate::view::Time;
@@ -36,6 +36,8 @@ pub(super) struct Foresight {
     shard: Shard,
     trust: Trust,
     callers: Callers,
+    /// The name of the shard's namespace, if it has one.
+    name: Option<Arc<str>>,
 }
 
 impl Foresight {
@@ -46,6 +48,7 @@ impl Foresight {
             shard: member.shard(),
             trust: member.trust().clone(),
             callers: member.callers().clone(),
+            name: member.name().cloned(),
         }
     }
 
@@ -94,10 +97,10 @@ impl Foresight {
                 let made = block.header().proposed_at();
                 let commands = block.batch().commands().iter();
                 due.push(Due::Block(block));
-                due.extend(commands.flat_map(|command| self.carried(command.as_bytes(), made)));
+                due.extend(commands.flat_map(|command| self.carried(command.docket(), made)));
             }
         } else if let Message::Parcel(parcel) = message {
-            due.extend(self.carried(&parcel.bytes(), now));
+            due.extend(self.carried(&Docket::new(parcel.bytes()), now));
         }
     }
 
@@ -126,57 +129,43 @@ impl Foresight {
                 let committee = self.vouchers.committee();
                 usize::from(block.verify(committee, self.vouchers.domain()).is_ok())
             }
-            Due::Order(order, time) => usize::from(self.good(order, *time)),
-            Due::Request(call, time) => usize::from(is_signed(call, moment(*time), &self.trust)),
+            Due::Order(gist, time) => {
+                let spoken = gist.spoken(&self.shard, *time, &self.trust);
+                usize::from(spoken.is_ok())
+            }
+            Due::Request(gist, place, time) => {
+                let when = (moment(*time), &self.trust);
+                let name = self.name.as_deref();
+                usize::from(name.is_some_and(|name| gist.foretells(*place, name, when)))
+            }
         }
     }
 
-    /// The signatures that the order of `bytes` carries, to check as of
+    /// The signatures that the order of `docket` carries, to check as of
     /// `time`.
-    pub(super) fn carried(&self, bytes: &[u8], time: Time) -> Vec<Due<'static>> {
+    pub(super) fn carried(&self, docket: &Docket, time: Time) -> Vec<Due<'static>> {
         // What names a caller this member is yet to learn of is checked as
         // its height applies it.
-        let whole = self.callers.whole(bytes);
-        let order = whole.ok().and_then(|whole| Order::decode(&whole).ok());
-        order.map_or_else(Vec::new, |order| Due::of(order, time))
+        let gist = docket.read(&self.callers);
+        gist.map_or_else(|_| Vec::new(), |gist| Due::of(&gist, time))
     }
 
-    /// `bytes`, the order `order` as it encodes, as a block is to carry it:
+    /// The order `order` of the bytes `bytes`, as a block is to carry it:
     /// with a number in place of its caller's chain of keys, if every
     /// member will know it by that.
-    pub(super) fn abridge(&self, order: &Order, bytes: Vec<u8>) -> Vec<u8> {
-        self.callers.abridged(order, bytes)
+    pub(super) fn abridge(&self, order: Order, bytes: Vec<u8>) -> Docket {
+        Docket::abridged(order, bytes, &self.callers)
     }
 
     /// The order of `bytes` as a block is to carry it, its signature
     /// checked as of `time`.
-    pub(super) fn abridged(&self, bytes: Vec<u8>, time: Time) -> Vec<u8> {
+    pub(super) fn abridged(&self, bytes: Vec<u8>, time: Time) -> Docket {
         let Ok(order) = Order::decode(&bytes) else {
-            return bytes;
+            return Docket::new(bytes);
         };
-        let abridged = self.abridge(&order, bytes);
-        let _good = self.check(Due::of(order, time));
-        abridged
-    }
-
-    /// Whether the signature of the ingress or ingresses `order` carries is
-    /// good, as of `time`.
-    fn good(&self, order: &Order, time: Time) -> bool {
-        let (shard, trust) = (&self.shard, &self.trust);
-        match order {
-            Order::Command(signed) | Order::Grounded(signed, _) | Order::Import(signed, _) => {
-                signed.verify(shard, time, trust).is_ok()
-            }
-            Order::Batch(batch) => batch.verify(shard, time, trust).is_ok(),
-            Order::Change(_)
-            | Order::Amend(_)
-            | Order::List(_)
-            | Order::Endorse(..)
-            | Order::Reshape(..)
-            | Order::Answer(..)
-            | Order::Carry(_)
-            | Order::Tick => false,
-        }
+        let docket = self.abridge(order, bytes);
+        let _good = self.check(self.carried(&docket, time));
+        docket
     }
 }
 
@@ -186,19 +175,22 @@ pub(super) enum Due<'m> {
     /// A block's own.
     Block(&'m Block),
     /// That of the ingress or ingresses of an order, as of a time.
-    Order(Box<Order>, Time),
-    /// That of the request a call carries, as of a time.
-    Request(Box<Call>, Time),
+    Order(Arc<Gist>, Time),
+    /// That of the request that the call of the ingress at a place in an
+    /// order carries, as of a time.
+    Request(Arc<Gist>, usize, Time),
 }
 
 impl Due<'_> {
-    /// Those that `order` carries, to check as of `time`.
-    fn of(order: Order, time: Time) -> Vec<Self> {
-        let requests = order.requests().into_iter();
+    /// Those that the order of `gist` carries, to check as of `time`.
+    fn of(gist: &Arc<Gist>, time: Time) -> Vec<Self> {
+        let requests = gist.requests();
         let mut due: Vec<_> = requests
-            .map(|call| Self::Request(Box::new(call), time))
+            .map(|place| Self::Request(Arc::clone(gist), place, time))
             .collect();
-        due.push(Self::Order(Box::new(order), time));
+        if gist.speaker().is_some() {
+            due.push(Self::Order(Arc::clone(gist), time));
+        }
         due
     }
 }
@@ -225,10 +217,10 @@ mod tests {
         Scout, Span, TxnId, Version,
     };
 
-    use super::{Due, Foresight, SHARE, cores, threads};
+    use super::{Foresight, SHARE, cores, threads};
     use crate::fixture::{caller, ingress, key, shard, vouchers};
     use crate::order::callers::Callers;
-    use crate::order::{Ingress, Order, SignedBatch, SignedIngress};
+    use crate::order::{Docket, Ingress, Order, SignedBatch, SignedIngress};
     use crate::view::Time;
 
     /// The time of a clock that starts with the shard.
@@ -240,6 +232,7 @@ mod tests {
             shard: shard(),
             trust: Trust::keys_only(),
             callers: Callers::default(),
+            name: Some("games".into()),
         }
     }
 
@@ -274,7 +267,11 @@ mod tests {
 
     #[test]
     fn the_requests_calls_carry_are_checked_too() {
-        let good = |order| foresight().check(Due::of(order, START));
+        let foresight = foresight();
+        let good = |order: Order| {
+            let docket = Docket::new(order.encode());
+            foresight.check(foresight.carried(&docket, START))
+        };
         let alone = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
         assert_eq!(good(Order::Command(alone)), 2, "its own and the request's");
         let stolen = SignedIngress::sign(&caller(), &shard(), asking(&key(2), 1));
@@ -287,7 +284,12 @@ mod tests {
         assert_eq!(good(Order::Batch(batch)), 21, "each of a batch");
         let plain = SignedIngress::sign(&caller(), &shard(), ingress(1, 1, b"put".to_vec()));
         assert_eq!(good(Order::Command(plain)), 1, "no request");
-        assert_eq!(foresight().check(Vec::new()), 0);
+        assert_eq!(foresight.check(Vec::new()), 0);
+        let of_none = foresight.carried(&Docket::new(Order::Tick.encode()), START);
+        assert!(of_none.is_empty(), "it carries none");
+        let grounded = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
+        let grounded = Order::Grounded(grounded, Vec::new());
+        assert_eq!(good(grounded), 1, "its request as it applies");
     }
 
     #[test]

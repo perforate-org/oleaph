@@ -7,6 +7,7 @@ use oleaph_web::vouched;
 
 use super::Disallowed;
 use super::apps::Apps;
+use crate::order::Asked;
 
 /// What a shard checks its callers with, the same on every replica: whose
 /// keys count, and which namespace a request has to be to.
@@ -22,6 +23,8 @@ pub(crate) struct Credence<'ledger> {
     name: Option<&'ledger str>,
     /// The shard, and what it owes the handlers of its apps.
     owing: Option<(&'ledger Shard, &'ledger Apps)>,
+    /// What the ingress asks whose call it is to vouch for, if that is kept.
+    asked: Option<&'ledger Asked>,
 }
 
 impl<'ledger> Credence<'ledger> {
@@ -31,6 +34,7 @@ impl<'ledger> Credence<'ledger> {
             trust,
             name,
             owing: None,
+            asked: None,
         }
     }
 
@@ -38,6 +42,14 @@ impl<'ledger> Credence<'ledger> {
     pub(crate) const fn owing(self, shard: &'ledger Shard, apps: &'ledger Apps) -> Self {
         Self {
             owing: Some((shard, apps)),
+            ..self
+        }
+    }
+
+    /// The same, to vouch for the call that `asked` makes.
+    pub(crate) const fn of(self, asked: &'ledger Asked) -> Self {
+        Self {
+            asked: Some(asked),
             ..self
         }
     }
@@ -78,7 +90,12 @@ impl<'ledger> Credence<'ledger> {
         let name = self
             .name
             .ok_or_else(|| Disallowed::new("the shard's namespace has no name to sign for"))?;
-        vouched(call, (name, met(kv, call)), (now, self.trust)).map_err(Disallowed::new)
+        let (to, when) = ((name, met(kv, call)), (now, self.trust));
+        let by_user = self.asked.map_or_else(
+            || vouched(call, to, when),
+            |asked| asked.is_by_user(call, to, when),
+        );
+        by_user.map_err(Disallowed::new)
     }
 }
 

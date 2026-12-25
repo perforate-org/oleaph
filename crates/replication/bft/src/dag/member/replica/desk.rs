@@ -66,7 +66,7 @@ impl Desk {
             let count = SignedBatch::share(lengths.map(|draft| draft.ingress.command().len()));
             let others = drafts.drain(..count.saturating_sub(1));
             let signed = signed(key, shard, first, others);
-            handed.extend(signed.and_then(|(order, waiter)| hand(&order, waiter, foresight)));
+            handed.extend(signed.and_then(|(order, waiter)| hand(order, waiter, foresight)));
         }
         handed
     }
@@ -94,8 +94,9 @@ fn signed(
 
 /// `order`, for the member that `foresight` is of, with whoever waits for it. None the desk signs is too long to travel: `None` were one
 /// so.
-fn hand(order: &Order, waiter: Waiter, foresight: &Foresight) -> Option<Handed> {
-    let command = foresight.abridge(order, order.encode());
-    let given = Given::new(command.clone()).ok()?;
-    Some(Handed::new(command, given, waiter))
+fn hand(order: Order, waiter: Waiter, foresight: &Foresight) -> Option<Handed> {
+    let bytes = order.encode();
+    let docket = foresight.abridge(order, bytes);
+    let given = Given::of(docket.clone()).ok()?;
+    Some(Handed::new(docket.as_bytes().to_vec(), given, waiter))
 }

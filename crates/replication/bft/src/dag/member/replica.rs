@@ -1066,10 +1066,11 @@ impl<H: Host> Replica<H> {
     /// for many.
     fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
         let foresight = self.intake.foresight();
-        let command = foresight.abridged(command, self.host.now());
-        let given = Given::new(command.clone());
+        let docket = foresight.abridged(command, self.host.now());
+        let bytes = docket.as_bytes().to_vec();
+        let given = Given::of(docket);
         let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
-        match self.intake.put(Handed::new(command, given, waiter)) {
+        match self.intake.put(Handed::new(bytes, given, waiter)) {
             Charge::First => self.take_in(&mut self.inner.lock()),
             // Who put the first is yet to take them all in.
             Charge::After => {}
