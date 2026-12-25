@@ -148,12 +148,14 @@ func TestLostAppends(t *testing.T) {
 		unknown(did(1, 2, change("x", 2))),
 		failed(did(1, 2, change("x", 3))),
 		did(3, 9, change("x", 4)),
-		did(5, 6, read("x", 1)),
+		did(5, 6, change("x", 5), read("x", 1, 5)),
+		// It alone may be shown an old state.
+		did(7, 8, read("x")),
 	}
 	if lost := Lost(events); len(lost) != 0 {
 		t.Errorf("none is lost: %v", lost)
 	}
-	events[4] = did(5, 6, read("x"))
+	events[4] = did(5, 6, change("x", 5), read("x", 5))
 	if lost := Lost(events); !slices.Equal(lost, []string{"x: 1"}) {
 		t.Errorf("1 is lost: %v", lost)
 	}

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 )
 
 // Medium is what a node keeps its files on.
@@ -72,6 +74,18 @@ func (d *Disk) LosePower() error {
 		return err
 	}
 	return d.mount()
+}
+
+// fill puts the files of dir, and only those, on the disk.
+func (d *Disk) fill(dir string) error {
+	entries, err := os.ReadDir(d.Dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(d.Dir, entry.Name())))
+	}
+	return errors.Join(err, run("cp", "-a", dir+"/.", d.Dir))
 }
 
 // Close unmounts the disk.

@@ -6,12 +6,13 @@ import (
 	"time"
 )
 
-// Client is one user: one operation at a time, to one node until that fails.
+// Client is one user: one operation at a time, through one door until that fails.
 type Client struct {
 	ID      int
 	cluster *Cluster
 	random  *rand.Rand
 	conn    *Conn
+	door    Door
 	say     func(error)
 }
 
@@ -36,12 +37,13 @@ func (w Crowd) Clients(first, count int) []*Client {
 // number is one that no other change writes, and never none.
 func (c *Client) number(turn, step int) int { return (c.ID+1)*1_000_000 + turn*10 + step }
 
-// connected is the client's connection, or nil after a pause when the node
-// it tried is not there: nothing was asked then.
+// connected is the client's connection, or nil after a pause when the door
+// it tried is shut: nothing was asked then.
 func (c *Client) connected() *Conn {
 	if c.conn == nil {
-		node := c.cluster.Nodes[c.random.Intn(len(c.cluster.Nodes))]
-		conn, err := Dial(node.Redis(), 3*time.Second)
+		doors := c.cluster.Doors
+		c.door = doors[c.random.Intn(len(doors))]
+		conn, err := c.door.Open(c.cluster.Stands.patience())
 		if err != nil {
 			time.Sleep(50 * time.Millisecond)
 			return nil

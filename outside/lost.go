@@ -28,10 +28,13 @@ func Lost(events []Event[Act]) (lost []string) {
 	return lost
 }
 
+// lastReads are the last of those made along with a write, which see the
+// newest through any door: a transaction that only reads may be shown an
+// old state.
 func lastReads(events []Event[Act]) map[string]reading {
 	last := map[string]reading{}
 	for _, e := range events {
-		if e.Outcome != Done {
+		if e.Outcome != Done || !slices.ContainsFunc(e.Steps, func(act Act) bool { return act.Change }) {
 			continue
 		}
 		for _, act := range e.Steps {
