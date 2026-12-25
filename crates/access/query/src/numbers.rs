@@ -57,7 +57,7 @@ impl Taken {
 }
 
 impl Numbers {
-    /// The next `count` numbers of `sequence`, of `namespace` on `shards`.
+    /// The next `count` numbers of `sequence`, of `namespace` on `shards`, the least first.
     async fn take<S: Shards>(
         &self,
         (shards, namespace): (&S, NamespaceId),
@@ -72,6 +72,7 @@ impl Numbers {
             (first, by)
         });
         let Some(by) = by else {
+            taken.sort_unstable();
             return Ok(taken);
         };
         let script = Script::new().add(key(sequence), by);
@@ -87,6 +88,8 @@ impl Numbers {
         let mut new = after.saturating_sub(by)..after;
         taken.extend(new.by_ref().take(count.saturating_sub(taken.len())));
         self.with(of, |held| held.left.push(new));
+        // What was left may have been taken after these.
+        taken.sort_unstable();
         Ok(taken)
     }
 

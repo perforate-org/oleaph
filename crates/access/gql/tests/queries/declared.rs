@@ -391,6 +391,23 @@ fn each_row_that_a_query_makes_has_a_number_of_its_own() {
 }
 
 #[test]
+fn the_rows_of_a_query_are_numbered_as_it_orders_them() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no SERIAL, name TEXT, size INTEGER)");
+    asked.changes(
+        "INSERT INTO item (name, size) SELECT v.name, v.size \
+         FROM (VALUES ('c', 3), ('a', 1), ('b', 2)) AS v (name, size) ORDER BY v.size",
+    );
+    let all = "MATCH (i:item) RETURN i.no ORDER BY i.size";
+    assert_eq!(numbers(&asked, all), [1, 2, 3]);
+    asked.changes("INSERT INTO item (no, size) SELECT size + 10, size + 3 FROM item");
+    assert_eq!(numbers(&asked, all), [1, 2, 3, 11, 12, 13]);
+    let few = "SELECT t.name FROM (SELECT name, size FROM item ORDER BY size DESC LIMIT 4) AS t \
+               WHERE t.size < 4";
+    assert_eq!(asked.sql(few), [[text("c")]]);
+}
+
+#[test]
 fn a_column_that_numbers_for_good_takes_no_other_number() {
     let mut asked = Asked::default();
     asked.does("CREATE TABLE item (no INTEGER GENERATED ALWAYS AS IDENTITY, name TEXT)");
