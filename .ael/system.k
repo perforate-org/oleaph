@@ -272,6 +272,12 @@ ael.Component("itf") {
     statement = "Reads Quint runs in the Informal Trace Format so tests can replay them against the code."
 }
 
+ael.Component("outside") {
+    parent = ref.component("checks")
+    title = "Real nodes, broken from outside"
+    statement = "Go program that runs three real nodes, breaks them, and has judges by other authors check what clients saw against the README. It knows no crate."
+}
+
 # AEL resolves imports inside one crate only: an import of another workspace
 # crate counts as external. To state a boundary between crates, the crate is
 # named again as an external package.
@@ -304,6 +310,7 @@ ael.Decision("crypto_agility") {
 impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
+impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("crypto")) {
     owns = [impl.glob("crates/crypto/**")]

@@ -625,10 +625,11 @@ impl Script {
         &self.ops
     }
 
-    /// Whether it does nothing.
+    /// Whether it neither does nor watches anything: one that only watches
+    /// still answers whether its keys stand.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.ops.is_empty()
+        self.ops.is_empty() && self.watch.is_none()
     }
 
     /// Whether every key it acts on or watches is in `held`, and every
