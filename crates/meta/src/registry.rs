@@ -668,7 +668,7 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_consensus::NodeId;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardMap, Split};
-    use oleaph_storage::{Command, KvState, Version, WriteBatch};
+    use oleaph_storage::{Allowance, Command, Fuel, Heap, KvState, Version, WriteBatch};
 
     use oleaph_codec::{Reader, put_bytes};
 
@@ -759,6 +759,26 @@ mod tests {
             .collect();
         assert_eq!(granted, [("shop".to_owned(), "read:users/".to_owned())]);
         assert_eq!(registry.grants(NamespaceId::DEFAULT).count(), 0, "none");
+    }
+
+    #[test]
+    fn a_registry_tells_what_a_call_may_use() {
+        let name: NamespaceName = "games".parse().unwrap();
+        let games = NamespaceId::new(1);
+        let namespace = Namespace::new(games, Assurance::Cft);
+        let mut bytes = Vec::new();
+        namespace.encode(&mut bytes).unwrap();
+        let mut state = KvState::default();
+        record(&mut state, 1, namespace_key(&name), bytes);
+        let key = [&b"heap/"[..], &games.get().to_be_bytes()].concat();
+        record(&mut state, 2, key, b"256MiB".to_vec());
+        let registry = Registry::read(&state).unwrap();
+        assert_eq!(
+            registry.allowance(games),
+            Allowance::new(Fuel::DEFAULT, Heap::new(256).unwrap()),
+            "as the operator said"
+        );
+        assert_eq!(registry.allowance(NamespaceId::DEFAULT), Allowance::DEFAULT);
     }
 
     #[test]
