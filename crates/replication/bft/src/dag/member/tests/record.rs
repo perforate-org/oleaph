@@ -80,16 +80,13 @@ fn a_record_gives_each_state_the_committee_signed() {
     assert_eq!(replay.ledger().attested(), own);
 }
 
-/// The state the member at seat 0 kept last, and the heights after it.
-fn halfway(table: &mut Table) -> (Picture, Vec<Passed>) {
-    let member = &mut table.members[0];
-    let _stored = member.holding.runner().depot().newest().unwrap().unwrap();
-    member.whole = member.holding.whole();
-    let picture = member.picture().unwrap();
+/// The state the member at seat 0 settled on, and the heights after it.
+fn halfway(table: &Table) -> (Picture, Vec<Passed>) {
+    let picture = table.members[0].picture().unwrap();
     let mut record = record(table, 0);
     let state = picture.state();
     let mut kept = record.iter().filter_map(Passed::kept);
-    assert_eq!(kept.next_back(), Some(state), "the one the shard kept");
+    assert!(kept.any(|kept| kept == state), "one the shard kept");
     record.retain(|passed| passed.height() > state.height());
     (picture, record)
 }
@@ -116,17 +113,17 @@ fn copy(picture: &Picture) -> (Inventory, BTreeMap<ChunkHash, Vec<u8>>) {
 #[test]
 fn a_record_plays_on_from_a_state_the_shard_kept() {
     let mut table = Table::of(keeping);
-    write(&mut table, 7);
-    let (picture, later) = halfway(&mut table);
+    write(&mut table, 9);
+    let (picture, later) = halfway(&table);
     let mut replay = replay(keeping());
     leap(&mut replay, &picture).unwrap();
     assert_eq!(picture.state().height(), Height::new(6));
     let loose = Err(Unfounded::Loose(6));
     let early = word(&table, Height::new(6));
     assert_eq!(replay.show(early), loose, "it names the one kept before");
-    for passed in &later {
-        replay.pass(passed).unwrap();
-    }
+    // The ledger after it names it, and shows it so.
+    let (first, _) = later.split_first().unwrap();
+    replay.pass(first).unwrap();
     replay.show(word(&table, Height::new(7))).unwrap();
 
     // A state that is not the one named is none to start from.
@@ -198,7 +195,7 @@ fn a_record_that_was_tampered_with_shows() {
         replay.pass(passed).unwrap();
     }
     let forged = Certificate::of(word.applied(), []);
-    let short = Rejection::Short { have: 0, need: 2 };
+    let short = Rejection::Short { have: 0, need: 3 };
     assert_eq!(replay.show(&forged), Err(Unfounded::Forged(short)));
 }
 
@@ -236,7 +233,7 @@ fn a_record_goes_on_through_the_committees_the_shard_had() {
 
     let mut lineage = Lineage::new(vouchers());
     assert!(lineage.has(&vouchers()), "the first epoch's");
-    for succession in table.members[0].successions(Epoch::FIRST) {
+    for succession in table.members[0].successions(Epoch::FIRST, 9).unwrap() {
         lineage.learn(&succession).unwrap();
         lineage.learn(&succession).unwrap();
     }
@@ -461,7 +458,7 @@ fn ahead(at: Deadline) -> Vec<Vec<u8>> {
     let mut draft = Draft::new(Version::ZERO);
     draft.put("c", "1");
     let part = draft.into_part(NamespaceId::DEFAULT);
-    let (id, until) = (TxnId::new(1), Deadline::new(60_000));
+    let (id, until) = (TxnId::new(1), Deadline::from_millis(60_000));
     let prepare = Prepare::alone(id, primary(), until, part).unwrap();
     let decide = Decide::new(id, primary(), until, Decision::Commit(at));
     let commands = [Command::Prepare(prepare), Command::Decide(decide)];
@@ -475,7 +472,7 @@ fn ahead(at: Deadline) -> Vec<Vec<u8>> {
 #[test]
 fn a_moment_may_end_within_a_height() {
     let mut table = Table::of(unwritten);
-    for ordered in ahead(Deadline::new(5)) {
+    for ordered in ahead(Deadline::from_millis(5)) {
         table.submit(0, ordered);
     }
     table.submit(0, put(1, "d", b"1"));

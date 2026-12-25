@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Host, Replica};
+use oleaph_bft::dag::{Host, Replica, Weight};
 use oleaph_bft::{
     Certified, Claim, DRIFT, Epoch, Grounds, ImportStep, Ingress, IngressId, LIFETIME, Nonce,
     Onward, Order, Settled, SignedBatch, SignedIngress, Time,
@@ -19,7 +19,8 @@ use oleaph_consensus::{Error, Replicated as _};
 use oleaph_crypto::{Chain, Principal, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Abort, Command, Deadline, KvStateOn, MessageId, Span, Unreadable, Unsettled, Version,
+    Abort, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Span, Unreadable, Unsettled,
+    Version,
 };
 
 use crate::proved;
@@ -53,7 +54,7 @@ pub(crate) const STATUS_POLLS: u128 = match LIFETIME
 /// `now` on the shared clock, as a Byzantine fault tolerant shard's
 /// clocks tell it.
 pub(crate) const fn moment(now: Deadline) -> Time {
-    Time::new(now.micros().saturating_mul(1_000))
+    Time::at(now)
 }
 
 /// Who a client writes as: a key that speaks for its sender, directly or
@@ -247,7 +248,7 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
         | Status::Unimported(_)
         | Status::Drafted(_)) => Reply::Status(status),
         Status::Unapplied => Reply::Failed("the shard did not apply the command".to_owned()),
-        Status::Forbidden => Reply::Failed("the sender may not write to the shard".to_owned()),
+        Status::Forbidden => Reply::Applied(Outcome::Aborted(Abort::Barred(Barred::Unallowed))),
         Status::Expired => Reply::Failed("the ingress expired before it applied".to_owned()),
         Status::Forgotten => Reply::Failed("what became of the ingress is forgotten".to_owned()),
     })
@@ -357,7 +358,8 @@ async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u
 /// How each epoch after `epoch` succeeded the one before, as `replica`
 /// knows, and its word that it sits in the last of them.
 fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
-    match Onward::new(replica.successions(epoch), replica.presence()).encode() {
+    let told = Onward::of(|most| replica.successions(epoch, most), replica.presence());
+    match told.and_then(|told| told.encode()) {
         Ok(bytes) => Reply::Successions(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }
@@ -400,19 +402,20 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
     let Some(claim) = claim(call) else {
         return Reply::Uncertified;
     };
+    let weight = proved::weight(call);
     let certified = if let Call::Txn(id, progress) = call {
         let shows = |shown: &Certified| {
             let standing = shown.claimed_txn(*id);
             progress.is_reached_at(standing.map(|standing| standing.stage()))
         };
-        once(replica, &claim, shows).await
+        replica.certify_once(&claim, weight, shows).await
     } else if let Call::Deliver(ids, proof) = call {
-        match brought(replica, &claim, (ids, proof)).await {
+        match brought(replica, (&claim, weight), (ids, proof)).await {
             Ok(brought) => brought,
             Err(Astray(held)) => return Reply::Misrouted(held),
         }
     } else {
-        replica.certify(&claim)
+        replica.certify(&claim, weight)
     };
     certified
         .and_then(|certified| {
@@ -423,8 +426,9 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
         .unwrap_or(Reply::Uncertified)
 }
 
-/// The proof of `claim`, of what the messages `ids` came to, which
-/// `replica`'s shard takes on `proof` first, unless it took them all before.
+/// The proof of `claim`, of what the messages `ids` came to, on the word
+/// of `weight`: `replica`'s shard takes them on `proof` first, unless it
+/// took them all before.
 ///
 /// It waits for those that came to something as the shard took them, and
 /// for no other: one whose handler runs across shards, or that the shard
@@ -437,11 +441,11 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
 /// looks for the one that does.
 async fn brought<H: Host>(
     replica: &Replica<H>,
-    claim: &Claim,
+    (claim, weight): (&Claim, Weight),
     (ids, proof): (&BTreeSet<MessageId>, &[u8]),
 ) -> Result<Option<Certified>, Astray> {
     let every = Awaited::Each(ids.clone());
-    let known = replica.certify(claim);
+    let known = replica.certify(claim, weight);
     if let Some(known) = known.filter(|shown| every.is_among(|id| shown.claims_taken(id))) {
         return Ok(Some(known));
     }
@@ -450,7 +454,7 @@ async fn brought<H: Host>(
         return Ok(None);
     };
     let shows = |shown: &Certified| awaited.is_among(|id| shown.claims_taken(id));
-    Ok(once(replica, claim, shows).await)
+    Ok(replica.certify_once(claim, weight, shows).await)
 }
 
 /// The messages that a proof is to show what they came to.
@@ -508,23 +512,6 @@ impl Astray {
     }
 }
 
-/// The proof of `claim` once `replica`'s committee vouches for a state it
-/// `shows` what is asked of: `None` once the replica stopped.
-async fn once<H: Host>(
-    replica: &Replica<H>,
-    claim: &Claim,
-    shows: impl Fn(&Certified) -> bool,
-) -> Option<Certified> {
-    loop {
-        // The wait begins before the look, so that it misses no move.
-        let moved = replica.moves();
-        let certified = replica.certify(claim).filter(&shows);
-        if certified.is_some() || moved.await.is_err() {
-            return certified;
-        }
-    }
-}
-
 /// Waits until `replica` applied version `at`.
 ///
 /// # Errors
@@ -554,7 +541,7 @@ pub fn patience(call: &Call) -> Option<(Duration, Reply)> {
     }
     if matches!(call, Call::AsOf(_)) {
         // Alike of every member, wherever its own clock is.
-        let closed = Deadline::new(0);
+        let closed = Deadline::ZERO;
         return Some((WATCH, Reply::Unsettled(Unsettled::Open { closed })));
     }
     if let Call::Query(query) = call {
@@ -599,7 +586,9 @@ mod tests {
     use oleaph_bft::{Grounds, Order, Time};
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Command, Deadline, MessageId, Outcome, Unsettled, Version, WriteBatch};
+    use oleaph_storage::{
+        Abort, Barred, Command, Deadline, MessageId, Outcome, Unsettled, Version, WriteBatch,
+    };
 
     use std::collections::BTreeSet;
     use std::time::Duration;
@@ -669,7 +658,7 @@ mod tests {
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let writer = Signer::key(key(1));
         let [submit, status] = writer
-            .sign(&shard, command.clone(), Deadline::new(3), None)
+            .sign(&shard, command.clone(), Deadline::from_millis(3), None)
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -708,7 +697,7 @@ mod tests {
             "no other shard"
         );
         let [_, again] = writer
-            .sign(&shard, command, Deadline::new(3), None)
+            .sign(&shard, command, Deadline::from_millis(3), None)
             .unwrap();
         assert_ne!(again, status, "a fresh nonce each time");
     }
@@ -719,7 +708,7 @@ mod tests {
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let grounds = Grounds::new(Vec::new()).unwrap();
         let [submit, _] = Signer::key(key(1))
-            .sign(&shard, command, Deadline::new(3), Some(&grounds))
+            .sign(&shard, command, Deadline::from_millis(3), Some(&grounds))
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -738,7 +727,7 @@ mod tests {
             (0..2)
                 .map(|_| {
                     writer
-                        .sign(&shard, command.clone(), Deadline::new(3), None)
+                        .sign(&shard, command.clone(), Deadline::from_millis(3), None)
                         .unwrap()
                 })
                 .collect::<Vec<_>>()
@@ -751,8 +740,8 @@ mod tests {
 
     #[test]
     fn a_member_that_cannot_read_a_moment_in_time_says_so_as_any_other_would() {
-        let asked = Call::AsOf(AsOf::new(Deadline::new(9), Vec::new()));
-        let closed = Deadline::new(0);
+        let asked = Call::AsOf(AsOf::new(Deadline::from_millis(9), Vec::new()));
+        let closed = Deadline::ZERO;
         let open = Reply::Unsettled(Unsettled::Open { closed });
         assert_eq!(patience(&asked), Some((Duration::from_millis(750), open)));
         assert_eq!(patience(&Call::Begin), None, "answered as things stand");
@@ -778,12 +767,14 @@ mod tests {
             Some(Reply::Status(Status::Ungrounded)),
             "the coordinator offers grounds"
         );
-        for failed in [
-            Status::Unapplied,
-            Status::Forbidden,
-            Status::Expired,
-            Status::Forgotten,
-        ] {
+        assert_eq!(
+            settled(Status::Forbidden),
+            Some(Reply::Applied(Outcome::Aborted(Abort::Barred(
+                Barred::Unallowed
+            )))),
+            "refused for good"
+        );
+        for failed in [Status::Unapplied, Status::Expired, Status::Forgotten] {
             assert!(
                 matches!(settled(failed.clone()), Some(Reply::Failed(_))),
                 "{failed:?}"

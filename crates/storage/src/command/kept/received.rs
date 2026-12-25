@@ -3,10 +3,11 @@
 //! See [`message`](crate::command::outcall::message) for how a message
 //! is delivered exactly once.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cow::{Id, Lasting, Lasts};
 
 use crate::across::Deadline;
 use crate::command::outcall::message::{Delivery, MessageId, Took};
@@ -20,11 +21,19 @@ use crate::version::Version;
 /// before.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Received {
-    taken: BTreeMap<MessageId, Taken>,
-    /// The messages of `taken` by their moments, for those whose memory
-    /// passed to be found without looking at the others: a shard may
-    /// remember an hour of messages, and forgets with each it takes.
-    moments: BTreeSet<(Deadline, MessageId)>,
+    /// A shard may remember an hour of messages, and forgets with each it
+    /// takes: a copy of the shard shares them.
+    taken: Lasting<MessageId, Taken>,
+}
+
+impl Id for MessageId {
+    fn key(&self) -> impl AsRef<[u8]> {
+        self.bytes()
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        Some(Self::new(key.try_into().ok()?))
+    }
 }
 
 /// A message a shard took: until when, the first key of the call that
@@ -37,29 +46,31 @@ struct Taken {
     reply: Interpreted,
 }
 
+impl Lasts for Taken {
+    fn until(&self) -> u64 {
+        self.until.nanos()
+    }
+}
+
 /// How long after a message's moment its receiving shard remembers taking
 /// it: a delivery that comes later is answered as forgotten, since the
 /// shard cannot tell whether it took the message.
-const MEMORY: u64 = 60 * 60 * 1000;
+const MEMORY: Duration = Duration::from_secs(3_600);
 
 /// The moment after which a shard no longer remembers whether it took a
 /// message that may be taken until `until`.
-const fn remembered(until: Deadline) -> Deadline {
-    Deadline::new(until.millis().saturating_add(MEMORY))
+fn remembered(until: Deadline) -> Deadline {
+    until.after(MEMORY)
 }
 
 impl Received {
-    /// None taken.
-    pub(crate) const EMPTY: Self = Self {
-        taken: BTreeMap::new(),
-        moments: BTreeSet::new(),
-    };
-
     /// Whether a call that took one, as it remembers at `now`, has its
     /// first key in `span`.
     pub(crate) fn is_from(&self, span: &Span, now: Deadline) -> bool {
-        let mut kept = self.taken.values();
-        kept.any(|taken| !remembered(taken.until).has_passed(now) && span.contains(&taken.home))
+        let mut kept = self.taken.iter();
+        kept.any(|(_, taken)| {
+            !remembered(taken.until).has_passed(now) && span.contains(&taken.home)
+        })
     }
 
     /// Whether to run the call that makes `delivery` at `now`: `None`
@@ -100,16 +111,12 @@ impl Received {
     /// message, as `took` says, and forgets each message whose memory passed
     /// by then.
     pub(crate) fn took(&mut self, took: Took, (at, now): (Version, Deadline)) {
-        while let Some((until, id)) = self.moments.first().copied()
-            && remembered(until).has_passed(now)
-        {
-            let _passed = self.moments.pop_first();
-            let _forgotten = self.taken.remove(&id);
-        }
+        let passed = |until| remembered(Deadline::from_nanos(until)).has_passed(now);
+        self.taken.forget(passed, drop);
         let delivery = took.delivery();
         let (home, reply) = took.into_parts();
-        self.keep(
-            delivery.id(),
+        self.taken.insert(
+            &delivery.id(),
             Taken {
                 until: delivery.until(),
                 home,
@@ -119,29 +126,18 @@ impl Received {
         );
     }
 
-    /// Remembers `taken` of the message `id`, in place of what it did.
-    fn keep(&mut self, id: MessageId, taken: Taken) {
-        let until = taken.until;
-        if let Some(before) = self.taken.insert(id, taken) {
-            let _gone = self.moments.remove(&(before.until, id));
-        }
-        let _new = self.moments.insert((until, id));
-    }
-
     /// The messages a half of a split from `at` on took, which this half
     /// then no longer holds: those whose calls' first keys lie there.
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
-        let (kept, moved): (Vec<_>, Vec<_>) = std::mem::take(self)
-            .taken
-            .into_iter()
-            .partition(|(_, taken)| taken.home.as_slice() < at);
-        *self = kept.into_iter().collect();
-        moved.into_iter().collect()
+        let taken = self.taken.part(|taken| taken.home.as_slice() >= at);
+        Self { taken }
     }
 
     /// Remembers what `other`, of another shard, does too.
-    pub(crate) fn join(&mut self, other: Self) {
-        self.extend(other.taken);
+    pub(crate) fn join(&mut self, other: &Self) {
+        let theirs = other.taken.iter();
+        self.taken
+            .extend(theirs.map(|(id, taken)| (id, taken.clone())));
     }
 
     /// Appends `count u32 | (id [20] | until u64 | home | at u64 |
@@ -150,7 +146,7 @@ impl Received {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         let count = u32::try_from(self.taken.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
-        for (id, taken) in &self.taken {
+        for (id, taken) in self.taken.iter() {
             out.extend_from_slice(id.bytes());
             taken.until.encode(out);
             put_bytes(out, &taken.home)?;
@@ -166,40 +162,22 @@ impl Received {
     ///
     /// [`DecodeError::Invalid`] when the ids are out of order.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut received = BTreeMap::new();
+        let mut taken = Lasting::default();
+        let mut last: Option<MessageId> = None;
         for _ in 0..reader.read::<u32>()? {
             let id = MessageId::new(reader.read()?);
-            if received
-                .last_key_value()
-                .is_some_and(|(before, _)| *before >= id)
-            {
+            if last.replace(id).is_some_and(|before| before >= id) {
                 return Err(DecodeError::Invalid);
             }
-            let taken = Taken {
+            let one = Taken {
                 until: Deadline::decode(reader)?,
                 home: reader.bytes()?.to_vec(),
                 at: Version::new(reader.read()?),
                 reply: Interpreted::decode(reader)?,
             };
-            let _new = received.insert(id, taken);
+            taken.insert(&id, one);
         }
-        Ok(received.into_iter().collect())
-    }
-}
-
-impl Extend<(MessageId, Taken)> for Received {
-    fn extend<T: IntoIterator<Item = (MessageId, Taken)>>(&mut self, iter: T) {
-        for (id, taken) in iter {
-            self.keep(id, taken);
-        }
-    }
-}
-
-impl FromIterator<(MessageId, Taken)> for Received {
-    fn from_iter<T: IntoIterator<Item = (MessageId, Taken)>>(iter: T) -> Self {
-        let mut received = Self::EMPTY;
-        received.extend(iter);
-        received
+        Ok(Self { taken })
     }
 }
 
@@ -215,15 +193,15 @@ mod tests {
 
     #[test]
     fn messages_taken_split_by_their_calls_and_round_trip() {
-        let mut received = Received::EMPTY;
-        let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(9));
+        let mut received = Received::default();
+        let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(9));
         received.took(
             Took::new(
                 delivery(2),
                 b"z".to_vec(),
                 Interpreted::Failed(b"no".to_vec()),
             ),
-            (Version::new(4), Deadline::new(0)),
+            (Version::new(4), Deadline::ZERO),
         );
         received.took(
             Took::new(
@@ -231,7 +209,7 @@ mod tests {
                 b"a".to_vec(),
                 Interpreted::Replied(b"ok".to_vec()),
             ),
-            (Version::new(3), Deadline::new(0)),
+            (Version::new(3), Deadline::ZERO),
         );
         let mut out = Vec::new();
         received.encode(&mut out).unwrap();
@@ -239,14 +217,14 @@ mod tests {
             Received::decode(&mut Reader::new(&out)),
             Ok(received.clone())
         );
-        let mut one = Received::EMPTY;
+        let mut one = Received::default();
         one.took(
             Took::new(
                 delivery(1),
                 b"a".to_vec(),
                 Interpreted::Replied(b"ok".to_vec()),
             ),
-            (Version::new(3), Deadline::new(0)),
+            (Version::new(3), Deadline::ZERO),
         );
         let mut single = Vec::new();
         one.encode(&mut single).unwrap();
@@ -261,34 +239,34 @@ mod tests {
         // A message whose call begins at the split goes with the keys from it.
         let high = low.split_off(b"z");
         let mut joined = low.clone();
-        joined.join(high.clone());
+        joined.join(&high);
         assert_eq!(joined, received, "and come back");
         let replied = Some((Version::new(3), Interpreted::Replied(b"ok".to_vec())));
-        assert_eq!(low.admit(delivery(1), Deadline::new(0)), Ok(replied));
-        assert_eq!(low.admit(delivery(2), Deadline::new(0)), Ok(None));
+        assert_eq!(low.admit(delivery(1), Deadline::ZERO), Ok(replied));
+        assert_eq!(low.admit(delivery(2), Deadline::ZERO), Ok(None));
         assert_eq!(
-            high.admit(delivery(2), Deadline::new(9)),
+            high.admit(delivery(2), Deadline::from_millis(9)),
             Ok(Some((Version::new(4), Interpreted::Failed(b"no".to_vec()))))
         );
         let taken = Ok(Some((Version::new(4), Interpreted::Failed(b"no".to_vec()))));
         assert_eq!(
-            high.admit(delivery(2), Deadline::new(10)),
+            high.admit(delivery(2), Deadline::from_millis(10)),
             taken,
             "remembered after its moment"
         );
         assert_eq!(
-            high.admit(delivery(3), Deadline::new(10)),
+            high.admit(delivery(3), Deadline::from_millis(10)),
             Err(Abort::Expired)
         );
         // An hour past its moment, written out so that the hour is checked.
-        let last = Deadline::new(9 + 3_600_000);
+        let last = Deadline::from_millis(9 + 3_600_000);
         assert_eq!(
             high.admit(delivery(2), last),
             taken,
             "until its memory passes"
         );
         assert_eq!(high.admit(delivery(3), last), Err(Abort::Expired));
-        let past = Deadline::new(10 + 3_600_000);
+        let past = Deadline::from_millis(10 + 3_600_000);
         assert_eq!(high.admit(delivery(3), past), Err(Abort::Unrecalled));
         assert_eq!(
             high.admit(delivery(2), past),
@@ -298,7 +276,7 @@ mod tests {
         // Taking another drops what is remembered no more, and nothing sooner.
         let mut later = high;
         let another = |id: u8, until: u64| {
-            let longer = Delivery::new(MessageId::new([id; 20]), Deadline::new(until));
+            let longer = Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(until));
             Took::new(longer, b"z".to_vec(), Interpreted::Replied(Vec::new()))
         };
         later.took(another(4, 9_000_000), (Version::new(5), last));
@@ -310,22 +288,22 @@ mod tests {
     #[test]
     fn a_message_taken_again_is_remembered_by_its_later_moment() {
         let took = |id: u8, until: u64| {
-            let delivery = Delivery::new(MessageId::new([id; 20]), Deadline::new(until));
+            let delivery = Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(until));
             Took::new(delivery, b"a".to_vec(), Interpreted::Replied(Vec::new()))
         };
-        let of = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(0));
-        let mut received = Received::EMPTY;
-        received.took(took(1, 9), (Version::new(1), Deadline::new(0)));
-        received.took(took(2, 5), (Version::new(2), Deadline::new(0)));
-        received.took(took(1, 20), (Version::new(3), Deadline::new(0)));
+        let of = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::ZERO);
+        let mut received = Received::default();
+        received.took(took(1, 9), (Version::new(1), Deadline::ZERO));
+        received.took(took(2, 5), (Version::new(2), Deadline::ZERO));
+        received.took(took(1, 20), (Version::new(3), Deadline::ZERO));
         // Past the first moment of 1 and the only one of 2.
-        let past = Deadline::new(10 + 3_600_000);
+        let past = Deadline::from_millis(10 + 3_600_000);
         received.took(took(3, 9_000_000), (Version::new(4), past));
         assert!(received.recall(of(1)).is_some());
         assert_eq!(received.recall(of(2)), None);
-        let last = Deadline::new(21 + 3_600_000);
+        let last = Deadline::from_millis(21 + 3_600_000);
         received.took(took(4, 9_000_000), (Version::new(5), last));
         assert_eq!(received.recall(of(1)), None);
-        assert_eq!(received.taken.len(), received.moments.len());
+        assert_eq!(received.taken.len(), 2);
     }
 }

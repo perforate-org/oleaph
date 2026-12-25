@@ -99,6 +99,29 @@ impl fmt::Display for Domain {
 #[non_exhaustive]
 pub struct InvalidDomain;
 
+/// How many of a committee's members a
+/// [`Certificate`](crate::dag::Certificate) is to be the word of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Weight {
+    /// More than may be faulty, so that one of them is honest: enough for
+    /// whoever knows that the committee sits.
+    OneHonest,
+    /// A quorum: enough for anyone, and for good.
+    Quorum,
+}
+
+impl Weight {
+    /// How many members that is of a committee of `tolerance`.
+    #[must_use]
+    pub const fn of(self, tolerance: Tolerance) -> usize {
+        match self {
+            Self::OneHonest => tolerance.one_honest(),
+            Self::Quorum => tolerance.quorum(),
+        }
+    }
+}
+
 /// Who vouches for a shard's state: the committee of an epoch and the
 /// domain its members sign in.
 ///
@@ -272,6 +295,22 @@ impl Committee {
         self.members.get(&node).map(ResistantKey::key)
     }
 
+    /// Checks that `next` votes with no more of the committee's keys than
+    /// members may be faulty.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::Carried`].
+    fn renewed(&self, next: &Self) -> Result<(), Rejection> {
+        let held = |key: &&ResistantKey| self.members.values().any(|own| own == *key);
+        let have = next.members.values().filter(held).count();
+        let most = self.faults();
+        if have > most {
+            return Err(Rejection::Carried { have, most });
+        }
+        Ok(())
+    }
+
     /// Every member, in id order.
     pub fn members(&self) -> impl Iterator<Item = NodeId> + Clone + '_ {
         self.members.keys().copied()
@@ -338,10 +377,6 @@ impl Committee {
 /// What a signature on a change is over, after the domain.
 const CHANGE: &[u8] = b"oleaph-bft change";
 
-/// What a signature that a change ended an epoch is over, after the
-/// domain.
-const CLOSING: &[u8] = b"oleaph-bft closing";
-
 /// The committee that decides a shard from `epoch` on, and where its
 /// members are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,6 +421,22 @@ impl Change {
         &self.peers
     }
 
+    /// Checks that `committee`, which decides `epoch`, can hand the shard
+    /// on so: that it starts the epoch after, with fresh keys for all seats
+    /// but as many as may be faulty (`carried` in `specs/tenure`). Whoever
+    /// gathered the keys of the committee before then still lacks a member
+    /// for any certificate of the next.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::OtherEpoch`] and [`Rejection::Carried`].
+    pub fn renews(&self, committee: &Committee, epoch: Epoch) -> Result<(), Rejection> {
+        if epoch.next() != Some(self.epoch) {
+            return Err(Rejection::OtherEpoch(self.epoch, epoch));
+        }
+        committee.renewed(&self.committee)
+    }
+
     /// The bytes that name it, after the domain and [`CHANGE`].
     fn statement(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -397,14 +448,8 @@ impl Change {
 
     /// What a member of the committee before signs, in `domain`, to
     /// consent to it.
-    fn signed(&self, domain: Domain) -> Vec<u8> {
+    pub(crate) fn signed(&self, domain: Domain) -> Vec<u8> {
         [domain.as_bytes().as_slice(), CHANGE, &self.statement()].concat()
-    }
-
-    /// What a member of the committee before signs, in `domain`, once it
-    /// ended that committee's epoch.
-    pub(crate) fn closed(&self, domain: Domain) -> Vec<u8> {
-        [domain.as_bytes().as_slice(), CLOSING, &self.statement()].concat()
     }
 
     /// Writes the epoch, `u64`, the committee, then each member's peer,
@@ -517,6 +562,159 @@ impl Endorsement {
     }
 }
 
+/// What a signature on a member's next key is over, after the domain.
+const NEXT: &[u8] = b"oleaph-bft next key";
+
+/// What a member votes in with a key it posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Tenure {
+    /// The shard's epoch after the one the key is posted in.
+    Next,
+    /// The first epoch of the shard a split makes of the span as it is in
+    /// this epoch of the span: were the new shard to know the member by the
+    /// key it votes with here, that would be gone once the committee here
+    /// goes on.
+    Heir(oleaph_shard::Epoch),
+}
+
+impl Tenure {
+    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Next => out.write_all(&[0]),
+            Self::Heir(span) => {
+                out.write_all(&[1])?;
+                out.write_all(&span.get().to_le_bytes())
+            }
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            0 => Ok(Self::Next),
+            1 => Ok(Self::Heir(oleaph_shard::Epoch::new(reader.read()?))),
+            tag => Err(DecodeError::Tag(tag)),
+        }
+    }
+}
+
+/// A key a member is to vote with in another [`Tenure`] than its own, signed
+/// with the key it votes with now, and with itself, so that no
+/// member passes another's key off as its own.
+///
+/// It posts it in the shard's blocks, with an
+/// [`Order::Next`](crate::Order::Next), before the committee consents to
+/// the change, or the split, that names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextKey {
+    tenure: Tenure,
+    key: VerifyingKey,
+    posted: Endorsement,
+    held: Signature,
+}
+
+impl NextKey {
+    /// `signer`, which votes with `now` in `domain`, votes with `next`
+    /// in `tenure`.
+    #[must_use]
+    pub fn sign(
+        now: &SigningKey,
+        domain: Domain,
+        signer: NodeId,
+        (tenure, next): (Tenure, &SigningKey),
+    ) -> Self {
+        let key = next.verifying_key();
+        let statement = Self::statement(domain, signer, tenure, &key);
+        Self {
+            tenure,
+            key,
+            posted: Endorsement::new(signer, now.sign(&statement)),
+            held: next.sign(&statement),
+        }
+    }
+
+    /// Whose key it is.
+    #[must_use]
+    pub const fn member(&self) -> NodeId {
+        self.posted.signer()
+    }
+
+    /// What it votes in with it.
+    #[must_use]
+    pub const fn tenure(&self) -> Tenure {
+        self.tenure
+    }
+
+    /// The key.
+    #[must_use]
+    pub const fn key(&self) -> &VerifyingKey {
+        &self.key
+    }
+
+    /// Checks that a member of `committee` posted it, in `domain`, holds
+    /// it, and that no member votes with it now.
+    ///
+    /// # Errors
+    ///
+    /// When the signer is not a member, a signature is not its, or a
+    /// member votes with the key already.
+    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
+        let member = self.member();
+        let used = |other| committee.key(other) == Some(&self.key);
+        if committee.members().any(used) {
+            return Err(Rejection::Unposted(member));
+        }
+        let statement = Self::statement(domain, member, self.tenure, &self.key);
+        committee.check(member, &statement, self.posted.signature())?;
+        if self.key.verify(&statement, &self.held) {
+            Ok(())
+        } else {
+            Err(Rejection::Forged(member))
+        }
+    }
+
+    /// What `member` signs, in `domain`, to post `key` for `tenure`.
+    fn statement(domain: Domain, member: NodeId, tenure: Tenure, key: &VerifyingKey) -> Vec<u8> {
+        let mut bytes = [domain.as_bytes().as_slice(), NEXT].concat();
+        // Writing to a vector does not fail.
+        let _member = put_node(&mut bytes, member);
+        let _tenure = tenure.encode(&mut bytes);
+        let _key = put_key(&mut bytes, key);
+        bytes
+    }
+
+    /// Writes the tenure, the key, whose it is, and the signatures of the member's key
+    /// of now and of the key itself.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.tenure.encode(out)?;
+        put_key(out, &self.key)?;
+        self.posted.encode(out)?;
+        put_signature(out, &self.held)
+    }
+
+    /// Reads what [`NextKey::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or a part does not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tenure = Tenure::decode(reader)?;
+        let key = read_key(reader)?;
+        let posted = Endorsement::decode(reader)?;
+        let held = read_signature(reader)?;
+        Ok(Self {
+            tenure,
+            key,
+            posted,
+            held,
+        })
+    }
+}
+
 /// What a signature on a split is over, after the domain.
 const DIVISION: &[u8] = b"oleaph-registry split";
 
@@ -533,17 +731,57 @@ pub struct Division {
     shard: ShardId,
     epoch: oleaph_shard::Epoch,
     at: Vec<u8>,
+    heirs: Committee,
 }
 
 impl Division {
-    /// `shard`, whose span is in `epoch`, split at `at`.
+    /// `shard`, whose span is in `epoch`, split at `at`, with `heirs` to
+    /// decide the new shard in its first epoch.
     #[must_use]
-    pub fn new(shard: ShardId, epoch: oleaph_shard::Epoch, at: impl Into<Vec<u8>>) -> Self {
+    pub fn new(
+        shard: ShardId,
+        epoch: oleaph_shard::Epoch,
+        at: impl Into<Vec<u8>>,
+        heirs: Committee,
+    ) -> Self {
         Self {
             shard,
             epoch,
             at: at.into(),
+            heirs,
         }
+    }
+
+    /// The committee of the new shard's first epoch: the shard's own
+    /// members, under keys of their own there.
+    #[must_use]
+    pub const fn heirs(&self) -> &Committee {
+        &self.heirs
+    }
+
+    /// The epoch of the span it splits.
+    #[must_use]
+    pub const fn epoch(&self) -> oleaph_shard::Epoch {
+        self.epoch
+    }
+
+    /// Checks that `committee`, which decides the shard, can hand its keys
+    /// on to the heirs: that they are its members, with fresh keys for all
+    /// but as many as may be faulty.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::Stranger`] of a member that is not both's, and
+    /// [`Rejection::Carried`].
+    pub fn seats(&self, committee: &Committee) -> Result<(), Rejection> {
+        let lacks = |one: &Committee, other: &Committee| {
+            one.members().find(|member| other.key(*member).is_none())
+        };
+        let stranger = lacks(committee, &self.heirs).or_else(|| lacks(&self.heirs, committee));
+        stranger.map_or_else(
+            || committee.renewed(&self.heirs),
+            |stranger| Err(Rejection::Stranger(stranger)),
+        )
     }
 
     /// The shard it splits.
@@ -585,8 +823,8 @@ impl Division {
         bytes
     }
 
-    /// Writes the shard, `u64`, the epoch, `u64`, then the key with its
-    /// length.
+    /// Writes the shard, `u64`, the epoch, `u64`, the key with its length,
+    /// then the heirs.
     ///
     /// # Errors
     ///
@@ -594,18 +832,20 @@ impl Division {
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.shard.get().to_le_bytes())?;
         out.write_all(&self.epoch.get().to_le_bytes())?;
-        oleaph_codec::put_bytes(out, &self.at)
+        oleaph_codec::put_bytes(out, &self.at)?;
+        self.heirs.encode(out)
     }
 
     /// Reads what [`Division::encode`] wrote.
     ///
     /// # Errors
     ///
-    /// When the bytes end early.
+    /// When the bytes end early, or the heirs make no committee.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let shard = ShardId::new(reader.read()?);
         let epoch = oleaph_shard::Epoch::new(reader.read()?);
-        Ok(Self::new(shard, epoch, reader.bytes()?))
+        let at = reader.bytes()?.to_vec();
+        Ok(Self::new(shard, epoch, at, Committee::decode(reader)?))
     }
 }
 
@@ -771,7 +1011,7 @@ impl Conveyance {
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.giver.encode(out)?;
         self.taker.encode(out)?;
-        out.write_all(&self.until.micros().to_le_bytes())?;
+        out.write_all(&self.until.nanos().to_le_bytes())?;
         self.span.encode(out)
     }
 
@@ -783,7 +1023,7 @@ impl Conveyance {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let giver = Party::decode(reader)?;
         let taker = Party::decode(reader)?;
-        let until = Deadline::from_micros(reader.read()?);
+        let until = Deadline::from_nanos(reader.read()?);
         Ok(Self {
             span: Span::decode(reader)?,
             giver,
@@ -1041,6 +1281,12 @@ impl Signatures {
             .try_for_each(|(signer, signature)| committee.check(*signer, statement, signature))
     }
 
+    /// The signature `signer` claims as its own, if there is one.
+    #[must_use]
+    pub fn of(&self, signer: NodeId) -> Option<&Signature> {
+        self.0.get(&signer)
+    }
+
     /// Takes in those of `others` it has none of the signer of, and that
     /// members of `committee` made on `statement`.
     pub(crate) fn gather(&mut self, others: &Self, committee: &Committee, statement: &[u8]) {
@@ -1051,6 +1297,11 @@ impl Signatures {
                 drop(self.0.insert(*signer, signature.clone()));
             }
         }
+    }
+
+    /// The members the signatures are of.
+    pub(crate) fn signers(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.0.keys().copied()
     }
 
     /// Whether it has fewer signatures than `others`.
@@ -1147,12 +1398,12 @@ impl ChangeCertificate {
     }
 
     /// Checks that a quorum of `committee`, which decides `epoch` in
-    /// `domain`, consents to the change, and that it starts the epoch
-    /// after.
+    /// `domain`, consents to the change, and that it is one the committee
+    /// can make.
     ///
     /// # Errors
     ///
-    /// When it starts another epoch, a signer is not a member, a
+    /// As [`Change::renews`], or when a signer is not a member, a
     /// signature is not its signer's, or the signers are fewer than a
     /// quorum.
     pub fn verify(
@@ -1161,9 +1412,7 @@ impl ChangeCertificate {
         domain: Domain,
         epoch: Epoch,
     ) -> Result<(), Rejection> {
-        if epoch.next() != Some(self.change.epoch) {
-            return Err(Rejection::OtherEpoch(self.change.epoch, epoch));
-        }
+        self.change.renews(committee, epoch)?;
         self.signatures
             .verify(committee, &self.change.signed(domain))
     }
@@ -1202,8 +1451,11 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-    use super::{Change, ChangeCertificate, Committee, Domain, Endorsement, Unfit};
-    use crate::fixture::{self, DOMAIN, change_to, key};
+    use super::{
+        Change, ChangeCertificate, Committee, Division, Domain, Endorsement, NextKey, Signatures,
+        Tenure, Unfit,
+    };
+    use crate::fixture::{self, DOMAIN, change_to, key, key_in};
     use crate::rejection::Rejection;
     use crate::view::Epoch;
     use crate::wire::{put_count, put_key, put_node};
@@ -1447,5 +1699,92 @@ mod tests {
             Domain::of(ShardId::new(1), &committee(5)),
             "another committee"
         );
+    }
+
+    /// Nodes 1 to 4, each under the key it has in the epoch at its place.
+    fn keyed(epochs: [u64; 4]) -> Committee {
+        let members = (1..).zip(epochs);
+        let keys = members.map(|(node, epoch)| {
+            let key = key_in(epoch, node).verifying_key();
+            (NodeId::new(node), key)
+        });
+        Committee::new(keys.collect()).unwrap()
+    }
+
+    #[test]
+    fn a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty() {
+        let now = fixture::committee();
+        let to = |next: Committee| {
+            Change::new(Epoch::new(1), next, fixture::peers(&[1, 2, 3, 4])).unwrap()
+        };
+        let made = |next| to(next).renews(&now, Epoch::FIRST);
+        assert_eq!(made(keyed([1, 1, 1, 1])), Ok(()), "all fresh");
+        assert_eq!(made(keyed([1, 1, 1, 0])), Ok(()), "one of four");
+        let refused = Err(Rejection::Carried { have: 2, most: 1 });
+        assert_eq!(made(keyed([1, 1, 0, 0])), refused);
+        // Whoever holds it: a key is the same under another id.
+        let mut swapped = BTreeMap::new();
+        for (node, by) in [
+            (1, key(2)),
+            (2, key(1)),
+            (3, key_in(1, 3)),
+            (4, key_in(1, 4)),
+        ] {
+            let _new = swapped.insert(NodeId::new(node), by.verifying_key());
+        }
+        assert_eq!(made(Committee::new(swapped).unwrap()), refused);
+        // A quorum's consent does not make it another.
+        let change = to(keyed([1, 1, 0, 0]));
+        let signed =
+            [1, 2, 3].map(|node| Endorsement::sign(&key(node), DOMAIN, NodeId::new(node), &change));
+        let certificate = ChangeCertificate::new(change, signed);
+        assert_eq!(certificate.verify(&now, DOMAIN, Epoch::FIRST), refused);
+    }
+
+    #[test]
+    fn a_split_hands_the_new_shard_to_the_members_under_fresh_keys() {
+        let now = fixture::committee();
+        let seats = |heirs| {
+            let epoch = oleaph_shard::Epoch::ZERO;
+            Division::new(ShardId::new(7), epoch, "m", heirs).seats(&now)
+        };
+        assert_eq!(seats(keyed([2, 2, 2, 0])), Ok(()));
+        let refused = Err(Rejection::Carried { have: 2, most: 1 });
+        assert_eq!(seats(keyed([2, 2, 0, 0])), refused);
+        let fewer = change_to(1, &[1, 2, 3]).committee().clone();
+        assert_eq!(seats(fewer), Err(Rejection::Stranger(NodeId::new(4))));
+        let other = change_to(1, &[1, 2, 3, 4, 5]).committee().clone();
+        assert_eq!(seats(other), Err(Rejection::Stranger(NodeId::new(5))));
+    }
+
+    #[test]
+    fn a_key_posted_counts_for_the_one_tenure_of_its_member_in_the_epoch_it_names() {
+        let four = fixture::committee();
+        let (first, tenure) = (NodeId::new(1), Tenure::Next);
+        let next = key_in(1, 1);
+        let posted = NextKey::sign(&key(1), DOMAIN, first, (tenure, &next));
+        assert_eq!(posted.verify(&four, DOMAIN), Ok(()), "its own");
+        let forged = Err(Rejection::Forged(first));
+        let elsewhere = Domain::new([7; 32]);
+        assert_eq!(posted.verify(&four, elsewhere), forged, "another epoch");
+        let mut heir = posted.clone();
+        heir.tenure = Tenure::Heir(oleaph_shard::Epoch::new(0));
+        assert_eq!(heir.verify(&four, DOMAIN), forged, "another tenure");
+        let mut other = posted.clone();
+        other.key = key_in(2, 1).verifying_key();
+        assert_eq!(other.verify(&four, DOMAIN), forged, "another key");
+        // The second posts the first's key: it does not hold it.
+        let mut taken = NextKey::sign(&key(2), DOMAIN, NodeId::new(2), (tenure, &next));
+        taken.held = posted.held;
+        let refused = Err(Rejection::Forged(NodeId::new(2)));
+        assert_eq!(taken.verify(&four, DOMAIN), refused, "another member's");
+    }
+
+    #[test]
+    fn a_signature_is_found_by_who_claims_it() {
+        let signature = key(1).sign(b"said");
+        let signed = Signatures::new([(NodeId::new(1), signature.clone())]);
+        assert_eq!(signed.of(NodeId::new(1)), Some(&signature));
+        assert_eq!(signed.of(NodeId::new(2)), None);
     }
 }

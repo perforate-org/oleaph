@@ -10,7 +10,7 @@
 //!   | feed <operator> <namespace id> <start>..[<end>]
 //!   | unfeed <operator> <namespace id>
 //!   | control <principal> | relinquish <principal>
-//! voter <id> <consensus key>
+//! voter <id> <vote key>
 //! endorsement <id> <signature>
 //! ```
 //!
@@ -302,7 +302,7 @@ mod tests {
         let voters = [1, 2].map(|id| {
             (
                 NodeId::new(u64::from(id)),
-                secret(id).public_key(KeyPurpose::Consensus),
+                secret(id).public_key(KeyPurpose::Enrolment),
             )
         });
         let committee = Committee::new(BTreeMap::from(voters)).unwrap();
@@ -321,7 +321,7 @@ mod tests {
             "none yet"
         );
         let signature = secret(1)
-            .signing_key(KeyPurpose::Consensus)
+            .signing_key(KeyPurpose::Enrolment)
             .sign(b"amendment");
         let line = endorsement(NodeId::new(1), &signature);
         let endorsed = AmendmentFile::parse(&format!("{base}{line}\n")).unwrap();

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Certified, Conveyance, Grounds, Ingress, Ledger, Nonce, Order, Rejection, Setting, Settled,
-    SignedIngress, Terms, Time,
+    Certified, Committee, Conveyance, Domain, Grounds, Ingress, Ledger, Nonce, Order, Rejection,
+    Setting, Settled, SignedIngress, Terms, Time,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
@@ -22,7 +22,7 @@ use oleaph_storage::{
     Outline, Part, Passage, Prepare, Primary, Span, Version, Way,
 };
 
-use super::fixture::{certificate, key, signed};
+use super::fixture::{attested, committee, heirs, key, signed, voted, voting};
 use super::{Meta, domain_of, ledger_to_split, listed, refused, splitting};
 
 const GIVER: ShardId = ShardId::new(7);
@@ -31,7 +31,7 @@ const SPACE: NamespaceId = NamespaceId::new(3);
 const MEMBERS: [u64; 4] = [11, 12, 13, 14];
 const QUORUM: [u64; 3] = [11, 12, 13];
 /// The last moment a part of the handover is prepared at.
-const UNTIL: Deadline = Deadline::new(1_000);
+const UNTIL: Deadline = Deadline::from_millis(1_000);
 
 fn at(slot: u16) -> Vec<u8> {
     Slot::new(slot).unwrap().start().to_vec()
@@ -42,12 +42,26 @@ fn span() -> Span {
     Span::new(at(2), End::Before(at(4))).unwrap()
 }
 
+/// The committee of `shard`: the same members, under keys of their own in
+/// the taker, which a split of the giver made.
+fn decides(shard: ShardId) -> Committee {
+    match shard {
+        TAKER => heirs(&committee(&MEMBERS)),
+        _ => committee(&MEMBERS),
+    }
+}
+
+/// The split of s7, whose span is in `epoch`, at `at`.
+fn splits(epoch: oleaph_shard::Epoch, at: Vec<u8>) -> oleaph_bft::Division {
+    oleaph_bft::Division::new(GIVER, epoch, at, heirs(&committee(&MEMBERS)))
+}
+
 /// The registry, with namespace 3 in s7, before slot 8, and s10, from it
 /// on.
 fn two_shards() -> Meta {
     let (mut meta, domain) = ledger_to_split();
     let next = meta.version().checked_add(1).unwrap();
-    let division = oleaph_bft::Division::new(GIVER, oleaph_shard::Epoch::ZERO, at(8));
+    let division = splits(oleaph_shard::Epoch::ZERO, at(8));
     let by = signed(&QUORUM, &division.statement(domain));
     let split = Mutation::Split(oleaph_meta::global::DivisionCertificate::new(division, by));
     assert_eq!(meta.make(&split), meta.applied(next), "split");
@@ -70,8 +84,11 @@ fn conveyance(meta: &Meta, until: Deadline) -> Conveyance {
 
 /// `conveyance` with the consent of `givers` and `takers`.
 fn conveying(conveyance: Conveyance, givers: &[u64], takers: &[u64]) -> Mutation {
-    let [by_giver, by_taker] = [(givers, 7), (takers, 10)]
-        .map(|(by, shard)| signed(by, &conveyance.statement(domain_of(shard, &MEMBERS))));
+    let [by_giver, by_taker] = [(givers, GIVER), (takers, TAKER)].map(|(by, shard)| {
+        let committee = decides(shard);
+        let statement = conveyance.statement(Domain::of(shard, &committee));
+        voted(&committee, by, &statement)
+    });
     Mutation::Convey(ConveyanceCertificate::new(conveyance, by_giver, by_taker))
 }
 
@@ -121,8 +138,9 @@ impl Party {
     }
 
     fn vouchers(&self) -> oleaph_bft::Vouchers {
-        let domain = domain_of(self.ledger.shard().id().get(), &MEMBERS);
-        oleaph_bft::Vouchers::new(super::committee(&MEMBERS), domain)
+        let shard = self.ledger.shard().id();
+        let committee = decides(shard);
+        oleaph_bft::Vouchers::new(committee.clone(), Domain::of(shard, &committee))
     }
 
     /// Takes in what the registry lists.
@@ -163,15 +181,16 @@ impl Party {
     /// The proof of where `conveyance` stands here, by `signers`.
     fn proof_by(&self, conveyance: &Conveyance, signers: &[u64]) -> Certified {
         let applied = Said::new(self.ledger.height(), self.ledger.attested());
-        let domain = domain_of(self.ledger.shard().id().get(), &MEMBERS);
+        let vouchers = self.vouchers();
+        let signers = voting(vouchers.committee(), signers);
         Certified::new(
             self.ledger.prove_txn(conveyance.id()).unwrap(),
-            certificate(applied, signers, domain),
+            attested(applied, signers, vouchers.domain()),
         )
     }
 
     fn proof(&self, conveyance: &Conveyance) -> Certified {
-        self.proof_by(conveyance, &[11, 12])
+        self.proof_by(conveyance, &[11, 12, 13])
     }
 }
 
@@ -216,7 +235,7 @@ fn part(way: Way, contents: Contents) -> Part {
 
 /// Decides `conveyance` at the giver, on the taker's proof.
 fn commit(conveyance: &Conveyance, giver: &mut Party, taker: &Party) {
-    let decision = Decision::Commit(Deadline::new(1));
+    let decision = Decision::Commit(Deadline::from_millis(1));
     let decide = Decide::new(conveyance.id(), primary(), conveyance.until(), decision);
     let decided = giver.apply(Command::Decide(decide), Some(&taker.proof(conveyance)));
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
@@ -286,7 +305,7 @@ fn a_conveyance_the_registry_opens_moves_keys_and_the_giver_s_proof_settles_it()
     // The giver goes on, and splits as the registry records.
     let domain = domain_of(7, &MEMBERS);
     let epoch = kept(&meta, GIVER).epoch().get();
-    let division = oleaph_bft::Division::new(GIVER, oleaph_shard::Epoch::new(epoch), at(6));
+    let division = splits(oleaph_shard::Epoch::new(epoch), at(6));
     let by = signed(&QUORUM, &division.statement(domain));
     let split = oleaph_meta::global::DivisionCertificate::new(division, by);
     record(&mut meta, &Mutation::Split(split));
@@ -322,7 +341,7 @@ fn the_registrys_spans_make_the_conveyance_between_two_shards() {
 fn an_open_conveyance_holds_both_shards_as_they_are() {
     let mut meta = two_shards();
     let first = conveyance(&meta, UNTIL);
-    let later = conveyance(&meta, Deadline::new(2_000));
+    let later = conveyance(&meta, Deadline::from_millis(2_000));
     record(&mut meta, &conveying(first, &QUORUM, &QUORUM));
     assert_eq!(
         meta.make(&conveying(later, &QUORUM, &QUORUM)),
@@ -386,7 +405,7 @@ fn a_conveyance_not_made_in_time_is_dropped_and_not_opened_again() {
         refused(&Refusal::Settled(TAKER)),
         "the taker's proof settles nothing"
     );
-    let unsigned = settling(giver.proof_by(&first, &[11]));
+    let unsigned = settling(giver.proof_by(&first, &[11, 12]));
     assert!(
         matches!(meta.make(&unsigned), Settled::Disallowed(_)),
         "too few signers"
@@ -416,8 +435,8 @@ fn a_conveyance_not_made_in_time_is_dropped_and_not_opened_again() {
     );
     // The moment the giver's last was held until binds the giver alone.
     let other = Span::new(at(9), End::Before(at(10))).unwrap();
-    let back = Conveyance::new(other, &before.1, &before.0, Deadline::new(1)).unwrap();
+    let back = Conveyance::new(other, &before.1, &before.0, Deadline::from_millis(1)).unwrap();
     assert_eq!(Registry::opens(meta.ledger.kv(), &back), Ok(()));
-    let again = conveyance(&meta, Deadline::new(1_001));
+    let again = conveyance(&meta, Deadline::from_millis(1_001));
     record(&mut meta, &conveying(again, &QUORUM, &QUORUM));
 }

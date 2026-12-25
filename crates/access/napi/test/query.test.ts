@@ -6,13 +6,15 @@ import {
   connect,
   Decimal,
   DecodeError,
+  Float,
   type Graph,
   type Namespace,
   type NodeId,
   OleaphError,
   type QueryParameter,
   t,
-  TemporalValue,
+  Temporal,
+  ZonedTime,
 } from "../ts/index.ts";
 import { Node } from "./node.ts";
 
@@ -56,24 +58,38 @@ test("a parameter comes back as the value it was", async () => {
     widest: (1n << 128n) - 1n,
     signed256: -(1n << 255n),
     unsigned256: (1n << 256n) - 1n,
-    price: new Decimal(-1250n, 2),
-    longest: new Decimal((1n << 96n) - 1n, 28),
+    price: new Decimal(-125n, 1),
+    longest: new Decimal(10n ** 38n - 1n, 38),
     list: [1n, "two", [false]],
     record: { a: 1n, b: { c: null } },
-    date: new TemporalValue({ kind: "date", days: -1 }),
-    time: new TemporalValue({ kind: "time", nanos: 1n }),
-    localTime: new TemporalValue({ kind: "local-time", nanos: 86_399_999_999_999n }),
-    datetime: new TemporalValue({ kind: "datetime", seconds: -5n, nanos: 999_999_999 }),
-    localDatetime: new TemporalValue({ kind: "local-datetime", seconds: 5n, nanos: 1 }),
-    zonedDatetime: new TemporalValue({ kind: "zoned-datetime", seconds: 5n, nanos: 1, offset: -3600 }),
-    zonedTime: new TemporalValue({ kind: "zoned-time", nanos: 5n, offset: 3600 }),
-    duration: new TemporalValue({ kind: "duration", months: -1, nanos: -5n }),
   };
   const names = Object.keys(given);
   const asked = names.map((name) => `$${name} AS ${name}_`).join(", ");
   const { columns, rows } = await db.gql(`RETURN ${asked}`, given);
   assert.deepEqual(columns, names.map((name) => `${name}_`));
   assert.deepEqual(rows.map(Object.values), [Object.values(given)]);
+});
+
+test("a date, a time or a duration keeps its type, and GQL reads it so", async () => {
+  for (const [value, type, text] of [
+    [Temporal.PlainDate.from("1969-12-31"), t.plainDate, "1969-12-31"],
+    [Temporal.PlainTime.from("23:59:59.999999999"), t.plainTime, "23:59:59.999999999"],
+    [Temporal.PlainDateTime.from("9999-12-31T23:59:59.5"), t.plainDateTime, "9999-12-31T23:59:59.5"],
+    [Temporal.Instant.from("1969-12-31T23:59:55.1Z"), t.instant, "1969-12-31T23:59:55.1Z"],
+    [Temporal.ZonedDateTime.from("2026-12-25T09:30+09:00[+09:00]"), t.zonedDateTime, "2026-12-25T09:30:00+09:00"],
+    [Temporal.Duration.from("P1MT5.000000005S"), t.duration, "P1MT5.000000005S"],
+    [ZonedTime.from("09:30:00Z"), t.zonedTime, "09:30:00"],
+    [ZonedTime.from("09:30:00-03:30"), t.zonedTime, "09:30:00-03:30"],
+  ] as const) {
+    const result = await db.gql("RETURN $v AS v, CAST($v AS STRING) AS text", { v: value });
+    const [row] = result.as({ v: type as t.ColumnType<typeof value>, text: t.text });
+    assert.deepEqual([String(row?.v), row?.text], [String(value), text]);
+  }
+});
+
+test("a Float is a float, and a plain number without a fraction an integer", async () => {
+  const { rows } = await db.gql("RETURN $a / 2 AS a, $b / 2 AS b", { a: new Float(5), b: 5 });
+  assert.deepEqual(rows, [{ a: 2.5, b: new Decimal(25n, 1) }]);
 });
 
 test("an integral number is an integer, and a date a datetime", async () => {
@@ -170,7 +186,7 @@ test("a result is read as the shape it is given, or not at all", async () => {
     }),
     [{ one: 1n, words: "a", nothing: null, many: [1, 2], r: { a: "b" } }],
   );
-  const { text, number, bool, bytes, temporal, date, record, list } = t;
+  const { text, number, bool, bytes, plainDate, date, record, list } = t;
   for (const shape of [
     { two: number },
     { one: text },
@@ -178,7 +194,7 @@ test("a result is read as the shape it is given, or not at all", async () => {
     { words: number },
     { words: t.bigint },
     { words: bytes },
-    { words: temporal },
+    { words: plainDate },
     { words: date },
     { nothing: text },
     { many: list(text) },

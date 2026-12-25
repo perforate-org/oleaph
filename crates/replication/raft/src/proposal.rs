@@ -91,7 +91,7 @@ impl Body {
     pub(crate) fn put(&self, out: &mut Vec<u8>) {
         match self {
             Self::Command(moment, encoded) => {
-                out.extend_from_slice(&moment.micros().to_le_bytes());
+                out.extend_from_slice(&moment.nanos().to_le_bytes());
                 out.extend_from_slice(encoded.payload());
             }
             Self::Split(_, encoded) => out.extend_from_slice(encoded),
@@ -129,7 +129,7 @@ mod tests {
     fn a_proposal_shows_what_it_carries() {
         let proposal = Proposal::new(
             Command::Kv(WriteBatch::new().put("k", "v")),
-            oleaph_storage::Deadline::new(0),
+            oleaph_storage::Deadline::ZERO,
         )
         .unwrap();
         let len = proposal.body().len();

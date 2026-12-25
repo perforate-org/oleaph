@@ -18,6 +18,7 @@
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //!         | 28 graph graph-refusal
 //!         | 29 unhanded unhanded | 30 crowded | 32 ungraphed
+//!         | 35 barred barred
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -27,7 +28,8 @@
 //!
 //! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it,
 //! `graph-refusal` as [`oleaph_graph::Refusal::encode`] does, and
-//! `unhanded` is a byte, as [`Unhanded`] counts from 1.
+//! `unhanded` and `barred` are a byte each, as [`Unhanded`] and
+//! [`Barred`] count from 1.
 
 use std::io;
 
@@ -98,6 +100,8 @@ const UNGRAPHED: u8 = 32;
 const REDRAWN: u8 = 33;
 /// The tag of [`Abort::Delivered`].
 const DELIVERED: u8 = 34;
+/// The tag of [`Abort::Barred`].
+const BARRED: u8 = 35;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -509,6 +513,10 @@ pub enum Abort {
     /// shards hold now.
     #[error(transparent)]
     Unhanded(#[from] Unhanded),
+    /// A Byzantine fault tolerant shard's rules let the sender's command
+    /// change nothing.
+    #[error(transparent)]
+    Barred(#[from] Barred),
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -630,6 +638,10 @@ impl Abort {
             Self::Exhausted => out.push(EXHAUSTED),
             Self::Unrecalled => out.push(UNRECALLED),
             Self::Delivered => out.push(DELIVERED),
+            Self::Barred(why) => {
+                out.push(BARRED);
+                why.encode(out);
+            }
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -695,6 +707,7 @@ impl Abort {
             EXHAUSTED => Self::Exhausted,
             UNRECALLED => Self::Unrecalled,
             DELIVERED => Self::Delivered,
+            BARRED => Self::Barred(Barred::decode(reader)?),
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -895,6 +908,41 @@ impl Interpreted {
     }
 }
 
+/// Why a Byzantine fault tolerant shard let a sender's command change
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Barred {
+    /// The sender may not write there, or not so. Sending it again fails
+    /// the same way while the shard's terms and rules stay as they are.
+    #[error("the shard does not let the sender write this")]
+    Unallowed,
+    /// Its namespace used its share of the shard for the second, and what
+    /// is left for all is used too. Sending it again a second later may
+    /// succeed.
+    #[error("the namespace used its share of the shard for this second")]
+    Spent,
+}
+
+impl Barred {
+    /// Appends 1 or 2, in the order above.
+    fn encode(self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Unallowed => 1,
+            Self::Spent => 2,
+        });
+    }
+
+    /// Reads one written by [`Barred::encode`].
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            1 => Ok(Self::Unallowed),
+            2 => Ok(Self::Spent),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 /// Why a shard did not take a step of a handover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -943,7 +991,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Abort, Answer, Failure, Interpreted, Outcome, Stale, Unhanded};
+    use super::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;
@@ -954,7 +1002,7 @@ mod tests {
         let key = proptest::collection::vec(any::<u8>(), 0..8);
         let version = any::<u64>().prop_map(Version::new);
         let txn = any::<u128>().prop_map(TxnId::new);
-        let deadline = any::<u64>().prop_map(Deadline::new);
+        let deadline = any::<u64>().prop_map(Deadline::from_millis);
         let primary = (any::<u32>(), key.clone())
             .prop_map(|(namespace, key)| Primary::new(NamespaceId::new(namespace), key));
         prop_oneof![
@@ -1026,12 +1074,14 @@ mod tests {
             Just(Abort::Crowded),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),
+            Just(Abort::Barred(Barred::Unallowed)),
+            Just(Abort::Barred(Barred::Spent)),
         ]
     }
 
     fn stamp() -> impl Strategy<Value = Stamp> {
         (any::<u64>(), any::<u64>())
-            .prop_map(|(version, at)| Stamp::new(Version::new(version), Deadline::new(at)))
+            .prop_map(|(version, at)| Stamp::new(Version::new(version), Deadline::from_millis(at)))
     }
 
     fn outcome() -> impl Strategy<Value = Outcome> {
@@ -1052,7 +1102,7 @@ mod tests {
                 proptest::collection::vec(any::<u8>(), 0..8)
             )
                 .prop_map(|(at, ended, reply)| Outcome::Called {
-                    at: Stamp::new(Version::new(at), Deadline::new(0)),
+                    at: Stamp::new(Version::new(at), Deadline::ZERO),
                     reply: if ended {
                         Interpreted::Replied(reply)
                     } else {
@@ -1080,9 +1130,11 @@ mod tests {
             )
                 .prop_map(|(lifetime, now)| Answer::Lifetime {
                     lifetime: lifetime.map(|deadline| {
-                        deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at)))
+                        deadline.map_or(Lifetime::Lasting, |at| {
+                            Lifetime::Until(Deadline::from_millis(at))
+                        })
                     }),
-                    now: Deadline::new(now),
+                    now: Deadline::from_millis(now),
                 }),
             proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..8), 0..4)
                 .prop_map(Answer::Values),
@@ -1142,7 +1194,7 @@ mod tests {
         ] {
             out.clear();
             Outcome::Called {
-                at: Stamp::new(Version::new(1), Deadline::new(0)),
+                at: Stamp::new(Version::new(1), Deadline::ZERO),
                 reply,
             }
             .encode(&mut out)

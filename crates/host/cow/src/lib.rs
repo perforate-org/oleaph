@@ -15,11 +15,17 @@ use std::sync::Arc;
 
 use oleaph_codec::{Cursor, Order};
 
+pub use self::lasting::{Lasting, Lasts};
+pub use self::mark::Mark;
 use self::packed::Packed;
+pub use self::sharing::{Id, Sharing};
 use self::values::Values;
-pub(super) use self::values::{HEAD, Lent, Pack, Parts};
+pub use self::values::{HEAD, Lent, Pack, Parts};
 
+mod lasting;
+mod mark;
 mod packed;
+mod sharing;
 mod values;
 
 /// The most entries of a leaf, and the most children of a branch.
@@ -42,7 +48,7 @@ const _: () = assert!(
 /// What a value, under its key, adds to the tallies of a [`CowMap`]:
 /// each branch keeps the sum of what its keys weigh, so the weight of the
 /// keys before any key is summed down one path.
-pub(super) trait Weigh {
+pub trait Weigh {
     /// Its weight under `key`.
     fn weight(&self, key: &[u8]) -> Weight;
 }
@@ -50,7 +56,7 @@ pub(super) trait Weigh {
 /// What keys weigh together: how many there are, how many of them
 /// count, and how many bytes they take.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Weight {
+pub struct Weight {
     keys: u64,
     counted: u64,
     bytes: u64,
@@ -64,14 +70,16 @@ enum Part {
 }
 
 impl Weight {
-    pub(super) const ZERO: Self = Self {
+    /// That of no keys.
+    pub const ZERO: Self = Self {
         keys: 0,
         counted: 0,
         bytes: 0,
     };
 
     /// One key, that counts as `counted` and takes `bytes`.
-    pub(super) const fn new(counted: u64, bytes: u64) -> Self {
+    #[must_use]
+    pub const fn new(counted: u64, bytes: u64) -> Self {
         Self {
             keys: 1,
             counted,
@@ -80,7 +88,8 @@ impl Weight {
     }
 
     /// Both together.
-    pub(super) const fn plus(self, other: Self) -> Self {
+    #[must_use]
+    pub const fn plus(self, other: Self) -> Self {
         Self {
             keys: self.keys.saturating_add(other.keys),
             counted: self.counted.saturating_add(other.counted),
@@ -89,7 +98,8 @@ impl Weight {
     }
 
     /// This without `other`, a part of it.
-    pub(super) const fn minus(self, other: Self) -> Self {
+    #[must_use]
+    pub const fn minus(self, other: Self) -> Self {
         Self {
             keys: self.keys.saturating_sub(other.keys),
             counted: self.counted.saturating_sub(other.counted),
@@ -98,22 +108,26 @@ impl Weight {
     }
 
     /// How many keys there are.
-    pub(super) const fn keys(self) -> u64 {
+    #[must_use]
+    pub const fn keys(self) -> u64 {
         self.keys
     }
 
     /// How many of them count.
-    pub(super) const fn counted(self) -> u64 {
+    #[must_use]
+    pub const fn counted(self) -> u64 {
         self.counted
     }
 
     /// How many bytes they take.
-    pub(super) const fn bytes(self) -> u64 {
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
         self.bytes
     }
 
     /// Its parts, in the order [`Weight::from`] takes them.
-    pub(super) const fn parts(self) -> [u64; 3] {
+    #[must_use]
+    pub const fn parts(self) -> [u64; 3] {
         [self.keys, self.counted, self.bytes]
     }
 }
@@ -140,7 +154,7 @@ impl Part {
 
 /// Byte keys in order, each with a value.
 #[derive(Clone)]
-pub(super) struct CowMap<V> {
+pub struct CowMap<V> {
     root: Arc<Node<V>>,
     len: usize,
 }
@@ -197,8 +211,11 @@ struct Wrote<V> {
 
 /// Whether a key stays after [`CowMap::prune`] changed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Keep {
+#[expect(clippy::exhaustive_enums, reason = "a key stays or goes")]
+pub enum Keep {
+    /// It stays.
     Kept,
+    /// It goes.
     Dropped,
 }
 
@@ -229,12 +246,20 @@ impl<V> Default for CowMap<V> {
 
 impl<V: Pack> CowMap<V> {
     /// How many keys it holds.
-    pub(super) const fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.len
     }
 
+    /// Whether it holds none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     /// The value of `key`, if it holds it.
-    pub(super) fn get(&self, key: &[u8]) -> Option<Lent<'_, V>> {
+    #[must_use]
+    pub fn get(&self, key: &[u8]) -> Option<Lent<'_, V>> {
         let mut node = &*self.root;
         loop {
             match node {
@@ -248,7 +273,7 @@ impl<V: Pack> CowMap<V> {
 
     /// Changes the value of `key` by `change`, starting from the default
     /// value if it holds none.
-    pub(super) fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V))
+    pub fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V))
     where
         V: Default,
     {
@@ -268,7 +293,7 @@ impl<V: Pack> CowMap<V> {
     /// three. Where a clone shares a node on the path, it reads first, so
     /// that a value not due costs no copy, and changes it in a second
     /// walk.
-    pub(super) fn prune(
+    pub fn prune(
         &mut self,
         key: &[u8],
         due: impl Fn(&V) -> bool,
@@ -290,7 +315,7 @@ impl<V: Pack> CowMap<V> {
     }
 
     /// Takes `key` and its value out, if it holds it.
-    pub(super) fn remove(&mut self, key: &[u8]) -> Option<V> {
+    pub fn remove(&mut self, key: &[u8]) -> Option<V> {
         let removed = Arc::make_mut(&mut self.root).remove(key)?;
         self.len = self.len.saturating_sub(1);
         self.lower();
@@ -298,7 +323,7 @@ impl<V: Pack> CowMap<V> {
     }
 
     /// Keeps only the keys `keep` says to, which may change their values.
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&[u8], &mut V) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&[u8], &mut V) -> bool) {
         self.len = Arc::make_mut(&mut self.root).retain(&mut keep);
         self.lower();
     }
@@ -306,7 +331,8 @@ impl<V: Pack> CowMap<V> {
     /// Moves every key at or after `at` into a map of its own: the
     /// nodes on the path to `at` are cut in two, and those on either side
     /// of it are shared, not copied.
-    pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
+    #[must_use]
+    pub fn split_off(&mut self, at: &[u8]) -> Self {
         let (left, right) = Node::cut(mem::replace(&mut self.root, empty()), at);
         *self = Self::rooted(left);
         Self::rooted(right)
@@ -314,7 +340,8 @@ impl<V: Pack> CowMap<V> {
 
     /// Moves its entries into maps of their own, parted before each of
     /// `cuts`, which are in order: they [join](Self::join) again.
-    pub(super) fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+    #[must_use]
+    pub fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
         let after = cuts.iter().rev().map(|at| self.split_off(at));
         let mut parts: Vec<_> = after.collect();
         parts.push(mem::take(self));
@@ -325,8 +352,8 @@ impl<V: Pack> CowMap<V> {
     /// Takes the keys of `right`, all past its own: the nodes on either
     /// side of where the two meet are filled up or merged, as after a
     /// removal, and the others shared, not copied.
-    pub(super) fn join(&mut self, right: Self) {
-        if self.len == 0 {
+    pub fn join(&mut self, right: Self) {
+        if self.is_empty() {
             *self = right;
         } else {
             let len = self.len.saturating_add(right.len);
@@ -349,7 +376,8 @@ impl<V: Pack> CowMap<V> {
 
     /// Its keys and values in key order, taken out where no clone shares
     /// them, else copied.
-    pub(super) fn into_entries(self) -> Vec<(Vec<u8>, V)> {
+    #[must_use]
+    pub fn into_entries(self) -> Vec<(Vec<u8>, V)> {
         let mut entries = Vec::with_capacity(self.len);
         Node::drain(self.root, &mut entries);
         entries
@@ -357,17 +385,14 @@ impl<V: Pack> CowMap<V> {
 
     /// Its keys from `start` to `end`, in key order. An empty or reversed
     /// range yields nothing.
-    pub(super) fn range(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Range<'_, V> {
+    #[must_use]
+    pub fn range(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Range<'_, V> {
         self.walk(Order::Ascending, start, end)
     }
 
     /// Its entries from `start` to `end`, in `order`.
-    pub(super) fn walk(
-        &self,
-        order: Order,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-    ) -> Range<'_, V> {
+    #[must_use]
+    pub fn walk(&self, order: Order, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Range<'_, V> {
         let (first, last) = order.ends(start, end);
         let mut range = Range {
             order,
@@ -410,7 +435,8 @@ impl<V: Pack> CowMap<V> {
 
     /// What its keys from `start` to `end` weigh together, summed down
     /// two paths.
-    pub(super) fn weigh(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Weight {
+    #[must_use]
+    pub fn weigh(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Weight {
         let through = match end {
             // The keys before the end, or at it if it is included.
             Bound::Included(end) => self.root.before(Bound::Excluded(end)),
@@ -421,13 +447,15 @@ impl<V: Pack> CowMap<V> {
     }
 
     /// The bytes its keys take together, as their values weigh them.
-    pub(super) fn bytes(&self) -> u64 {
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
         Part::Bytes.of(self.root.weight())
     }
 
     /// The first key at which the bytes of the keys up to it, itself
     /// included, pass `bytes`. Found down one path.
-    pub(super) fn reaching(&self, bytes: u64) -> Option<&[u8]> {
+    #[must_use]
+    pub fn reaching(&self, bytes: u64) -> Option<&[u8]> {
         self.find(Part::Bytes, bytes)
     }
 
@@ -435,7 +463,8 @@ impl<V: Pack> CowMap<V> {
     /// `index`, and which weighs something itself: with keys that weigh
     /// one or nothing, the key of rank `index` among those that weigh
     /// one. Found down one path.
-    pub(super) fn nth(&self, start: Bound<&[u8]>, index: u64) -> Option<&[u8]> {
+    #[must_use]
+    pub fn nth(&self, start: Bound<&[u8]>, index: u64) -> Option<&[u8]> {
         let skipped = Part::Counted.of(self.root.before(start));
         self.find(Part::Counted, skipped.saturating_add(index))
     }
@@ -1123,7 +1152,7 @@ fn before(key: &[u8], start: Bound<&[u8]>) -> bool {
 }
 
 /// The keys of a [`CowMap`] between two bounds, in an order.
-pub(super) struct Range<'a, V> {
+pub struct Range<'a, V> {
     order: Order,
     /// The branches above the leaf it reads, each with the walk's place
     /// among its children.

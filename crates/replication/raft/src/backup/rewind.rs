@@ -87,7 +87,7 @@ pub enum Unplayable {
     #[error("the archive begins after the moment asked for")]
     Early,
     /// The image was taken after the moment.
-    #[error("the image of {shard} is of {} µs, after the moment asked for", clock.micros())]
+    #[error("the image of {shard} is of {} ns, after the moment asked for", clock.nanos())]
     Late {
         /// The shard.
         shard: ShardId,
@@ -116,7 +116,7 @@ pub enum Unplayable {
         found: Index,
     },
     /// The entries of the shard's log end before the moment.
-    #[error("the entries of {shard} reach {} µs alone", clock.micros())]
+    #[error("the entries of {shard} reach {} ns alone", clock.nanos())]
     Short {
         /// The shard.
         shard: ShardId,
@@ -250,7 +250,7 @@ impl Replay {
         if index > self.until {
             return Ok(Played::After);
         }
-        let (played, _right) = self.track.play(Deadline::new(u64::MAX), index, entry)?;
+        let (played, _right) = self.track.play(Deadline::MAX, index, entry)?;
         Ok(played)
     }
 

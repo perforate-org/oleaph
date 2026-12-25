@@ -306,7 +306,7 @@ impl Batching {
             });
         let joined = std::iter::once(lead.since).chain(taken.iter().map(|each| each.since));
         let waited = joined
-            .map(|since| Settled::once(now.micros().saturating_sub(since.micros())))
+            .map(|since| Settled::once(now.nanos().saturating_sub(since.nanos())))
             .fold(Settled::default(), Settled::and);
         (
             Flight {
@@ -392,7 +392,7 @@ impl Flight<'_> {
     /// Lands `now`, each of its writes settled: how long it took tells
     /// how the committee keeps up. One given up tells nothing.
     pub(crate) fn land(self, now: Deadline) {
-        let took = now.micros().checked_sub(self.since.micros());
+        let took = now.nanos().checked_sub(self.since.nanos());
         let mut shards = self.batching.shards.lock();
         if let Some(took) = took
             && let Some(queue) = shards.get_mut(&self.shard)
@@ -400,7 +400,7 @@ impl Flight<'_> {
         {
             queue
                 .pace
-                .note(Landed::new(self.since.micros(), took, self.waited));
+                .note(Landed::new(self.since.nanos(), took, self.waited));
         }
         // It lands as it drops, which takes the lock again.
         drop(shards);
@@ -438,7 +438,7 @@ mod tests {
     }
 
     /// When the writes here join and take off.
-    const START: Deadline = Deadline::new(0);
+    const START: Deadline = Deadline::ZERO;
 
     /// The committee of the shards here.
     static COMMITTEE: BTreeSet<NodeId> = BTreeSet::new();
@@ -454,12 +454,12 @@ mod tests {
         batching.lead(lead, bound, |others| others.count().min(most))
     }
 
-    /// Has a batch for `shard` land that took `micros`.
-    fn land(batching: &Batching, shard: ShardId, micros: u64) {
+    /// Has a batch for `shard` land that took `nanos`.
+    fn land(batching: &Batching, shard: ShardId, nanos: u64) {
         let lead = leads(batching.join(shard, b"a".to_vec(), START));
         let (flight, _with_it) = fly(batching, &lead, 0);
         drop(lead);
-        flight.land(Deadline::from_micros(micros));
+        flight.land(Deadline::from_nanos(nanos));
     }
 
     /// Batches for `shard`, whose writes gather much: they took 10 ms, and
@@ -684,8 +684,8 @@ mod tests {
         drop(lead);
         assert_eq!(gather(), Gather::Little, "none of the next landed");
         // Were the first's batch the next's least, its own would be slow.
-        before.land(Deadline::from_micros(1));
-        flight.land(Deadline::from_micros(100));
+        before.land(Deadline::from_nanos(1));
+        flight.land(Deadline::from_nanos(100));
         assert_eq!(gather(), Gather::Little, "one of the first says nothing");
         land(&batching, shard, 1_000);
         assert_eq!(gather(), Gather::Little, "the first starts anew");
@@ -710,7 +710,7 @@ mod tests {
     fn a_batch_says_how_long_its_writes_waited_and_took() {
         let shard = ShardId::FIRST;
         let batching = Batching::default();
-        let at = Deadline::from_micros;
+        let at = Deadline::from_nanos;
         let Joined::Lead(_mine, lead) = batching.join(shard, b"a".to_vec(), at(10)) else {
             panic!("none signs");
         };

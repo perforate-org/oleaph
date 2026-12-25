@@ -744,7 +744,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(1)
+            Deadline::from_millis(1)
         }
 
         fn next_txn(&self) -> TxnId {

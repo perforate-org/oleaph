@@ -70,8 +70,7 @@ impl Waking {
 /// wake its shard at `now`, which has had something to do since `due`.
 fn is_turn(due: Deadline, now: Deadline, place: usize) -> bool {
     let place = u32::try_from(place).unwrap_or(u32::MAX);
-    let waits = u64::try_from(APART.saturating_mul(place).as_millis()).unwrap_or(u64::MAX);
-    now.millis() >= due.millis().saturating_add(waits)
+    now >= due.after(APART.saturating_mul(place))
 }
 
 #[cfg(test)]
@@ -83,7 +82,13 @@ mod tests {
 
     #[test]
     fn the_members_wake_a_shard_in_turn_once_something_is_due() {
-        let turn = |now: u64, place| is_turn(Deadline::new(1000), Deadline::new(now), place);
+        let turn = |now: u64, place| {
+            is_turn(
+                Deadline::from_millis(1000),
+                Deadline::from_millis(now),
+                place,
+            )
+        };
         assert!(!turn(999, 0), "not due");
         assert!(turn(1000, 0), "the first member at once");
         assert!(!turn(1499, 1), "the second waits for it");

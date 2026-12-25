@@ -4,9 +4,9 @@
 //! ```text
 //! # a comment
 //! shard <id>
-//! registry | shared <directory shard id> | steward <principal>
+//! registry | shared <directory shard id> [<units each> <units more>] | steward <principal>
 //! namespace <id> <name>
-//! member <id> <addr> <transport key> <consensus key> <operator>
+//! member <id> <addr> <transport key> <vote key> <operator>
 //! writer <principal>
 //! controller <principal>
 //! callers classical
@@ -16,6 +16,10 @@
 //! restored <hash>
 //! ```
 //!
+//! A member's vote key is the one it votes with in the shard's first epoch,
+//! as `oleaph key <dir> --vote <shard>` prints it on the member's node:
+//! each epoch has others, which the committee agrees on by itself.
+//!
 //! A charter with a `registry` line charters the global meta shard: the
 //! shard keeps the registry of every BFT shard's committee, and takes
 //! only the changes its rules allow (see `oleaph-node`'s registrations), not
@@ -24,6 +28,10 @@
 //! A charter with a `shared` line charters a shard that many namespaces
 //! share, each with its own writers, as the directory of namespaces that
 //! the shard it names keeps places them there ([`oleaph_bft::Shared`]).
+//! It may say how much they use of the shard in a second: so many units
+//! each, and so many more for all of them together, where a write is a unit,
+//! and one more for each KiB it is long. Without, it is
+//! [`Quota::DEFAULT`]. A write past that changes nothing.
 //! One with `steward` lines charters such a directory: anyone opens
 //! namespaces in it, on the shards those principals name
 //! ([`oleaph_meta::tenants::Tenants`]). Neither takes `writer` lines, and
@@ -107,12 +115,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Change, ChunkHash, Committee, Epoch, KeysIn, Pace, Setting, Slack, Terms, Unfit, Vouchers,
-    Writers,
+    Change, ChunkHash, Committee, Epoch, KeysIn, Pace, Quota, Setting, Shared, Slack, Terms, Unfit,
+    Vouchers, Writers,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
-use oleaph_crypto::{Callers, KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey, from_hex};
+use oleaph_crypto::{Callers, Principal, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_shard::{NamespaceId, ShardId};
@@ -169,8 +177,8 @@ pub enum CharterError {
     /// with the same key.
     #[error("the members make no committee: {0}")]
     Committee(#[from] Unfit),
-    /// The node's secret derives other keys than the charter lists for it.
-    #[error("the charter lists other keys for {0} than its secret derives")]
+    /// The charter lists another transport key for the node than its own.
+    #[error("the charter lists another transport key for {0} than its secret derives")]
     OtherKeys(NodeId),
     /// An `ic-root-key` line without `callers classical`: Internet
     /// Identity signs with classical keys.
@@ -260,7 +268,7 @@ pub enum Keeps {
     Registry,
     /// The namespaces that share the shard, as the directory in this other
     /// shard places them there.
-    Shared(ShardId),
+    Shared(Shared),
     /// The directory of the namespaces that share shards, which these
     /// stewards name.
     Directory(BTreeSet<Principal>),
@@ -285,24 +293,25 @@ impl std::fmt::Display for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Charter => {
-                "`shard <id>`, `registry`, `shared <shard id>`, `steward <principal>`, \
+                "`shard <id>`, `registry`, `shared <shard id> [<units each> <units more>]`, \
+                 `steward <principal>`, \
                  `namespace <id> <name>`, \
-                 `member <id> <addr> <transport key> <consensus key> <operator>`, \
+                 `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
                  `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>`, \
                  `keys files` or `restored <hash>`"
             }
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
-                 `member <id> <addr> <transport key> <consensus key> <operator>` or \
+                 `member <id> <addr> <transport key> <vote key> <operator>` or \
                  `endorsement <id> <signature>`"
             }
             Self::Registration => {
                 "`registry <id>`, `shard <id>`, `operator <key>`, \
-                 `node <id> <consensus key> <operator>`, \
+                 `node <id> <enrolment key> <operator>`, \
                  `namespace <id> <name> [<operator>]`, `leave <namespace id> <operator>`, \
                  `region <operator> <serial>`, `entry <id> <addr> <transport key>`, `epoch <n>`, \
-                 `member <id> <addr> <transport key> <consensus key> <operator>`, \
+                 `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `endorsement <id> <signature>`, `vouch <id> <signature>` or \
                  `signature <signature>`"
             }
@@ -310,7 +319,7 @@ impl std::fmt::Display for Form {
                 "`shard <id>`, `serial <n>`, `prove`, `mix <namespace id>`, \
                  `peer <shard id> <domain>`, `follow <registry id>`, \
                  `control <principal>`, `relinquish <principal>`, \
-                 `voter <id> <consensus key>` or \
+                 `voter <id> <vote key>` or \
                  `endorsement <id> <signature>`"
             }
         })
@@ -362,7 +371,7 @@ pub struct Seats {
 
 impl Seats {
     /// Takes in the fields of a `member` line:
-    /// `<id> <addr> <transport key> <consensus key> <operator>`.
+    /// `<id> <addr> <transport key> <vote key> <operator>`.
     ///
     /// # Errors
     ///
@@ -425,7 +434,13 @@ impl Draft {
             ["registry"] => self.keep(Keeps::Registry),
             ["shared", directory] => {
                 let directory = directory.parse().map_err(|_| Problem::Unreadable)?;
-                self.keep(Keeps::Shared(ShardId::new(directory)))
+                self.keep(Keeps::Shared(Shared::new(ShardId::new(directory))))
+            }
+            ["shared", directory, each, more] => {
+                let number = |word: &str| word.parse().map_err(|_| Problem::Unreadable);
+                let shared = Shared::new(ShardId::new(number(directory)?));
+                let quota = Quota::new(number(each)?, number(more)?);
+                self.keep(Keeps::Shared(shared.on(quota)))
             }
             ["steward", principal] => {
                 let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
@@ -611,12 +626,6 @@ impl Charter {
         Some(Chartered::new(name, namespace, self.shard, members))
     }
 
-    /// The committee that decides it.
-    #[must_use]
-    const fn committee(&self) -> &Committee {
-        self.first.committee()
-    }
-
     /// Where each member is reached, and its transport key.
     #[must_use]
     const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
@@ -670,20 +679,20 @@ impl Charter {
         self.keys_in
     }
 
-    /// Checks that `secret` signs for node `node` at the shard: it does
-    /// for one the charter does not name, which a later committee holds,
-    /// or will.
+    /// Checks that the others reach node `node` by `transport` at the
+    /// shard: they do reach one the charter does not name, which a later
+    /// committee holds, or will.
     ///
     /// # Errors
     ///
-    /// When the charter names the node under other keys than `secret`
-    /// derives.
-    pub fn check_keys(&self, node: NodeId, secret: &NodeSecret) -> Result<(), CharterError> {
-        let consensus = self.committee().key(node);
-        let transport = self.peers().get(&node).map(Peer::key);
-        let mine = consensus.is_none_or(|key| *key == secret.public_key(KeyPurpose::Consensus))
-            && transport.is_none_or(|key| *key == secret.public_key(KeyPurpose::Transport));
-        if mine {
+    /// When the charter names the node under another transport key.
+    pub fn check_transport(
+        &self,
+        node: NodeId,
+        transport: &VerifyingKey,
+    ) -> Result<(), CharterError> {
+        let named = self.peers().get(&node).map(Peer::key);
+        if named.is_none_or(|key| key == transport) {
             Ok(())
         } else {
             Err(CharterError::OtherKeys(node))
@@ -703,7 +712,9 @@ mod tests {
     use oleaph_meta::Chartered;
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Charter, CharterError, Form, Keeps, KeysIn, Pace, Problem, Slack, Unfit};
+    use super::{
+        Charter, CharterError, Form, Keeps, KeysIn, Pace, Problem, Quota, Shared, Slack, Unfit,
+    };
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -712,8 +723,8 @@ mod tests {
     /// The member line of node `id`, run by `operator`.
     fn member(id: u8, operator: &str) -> String {
         let transport = secret(id).public_key(KeyPurpose::Transport);
-        let consensus = secret(id).public_key(KeyPurpose::Consensus);
-        format!("member {id} 127.0.0.1:700{id} {transport} {consensus} {operator}")
+        let vote = secret(id).public_key(KeyPurpose::Enrolment);
+        format!("member {id} 127.0.0.1:700{id} {transport} {vote} {operator}")
     }
 
     #[test]
@@ -726,7 +737,7 @@ mod tests {
         let charter = Charter::parse(&text).unwrap();
         assert_eq!(charter.shard(), ShardId::new(40), "shard");
         assert_eq!(charter.chartered(), None, "no namespace");
-        assert_eq!(charter.committee().size(), 2, "members");
+        assert_eq!(charter.first().committee().size(), 2, "members");
         let peer = &charter.peers()[&NodeId::new(2)];
         assert_eq!(peer.addr().port(), 7002, "addr");
         assert_eq!(
@@ -735,32 +746,24 @@ mod tests {
             "transport key"
         );
         assert_eq!(
-            charter.committee().key(NodeId::new(1)),
-            Some(&secret(1).public_key(KeyPurpose::Consensus)),
-            "consensus key"
+            charter.first().committee().key(NodeId::new(1)),
+            Some(&secret(1).public_key(KeyPurpose::Enrolment)),
+            "vote key"
         );
-        let seated = |node, secret: &NodeSecret| charter.check_keys(NodeId::new(node), secret);
-        assert_eq!(seated(1, &secret(1)), Ok(()), "seated");
+        let reached = |node, secret: &NodeSecret| {
+            let transport = secret.public_key(KeyPurpose::Transport);
+            charter.check_transport(NodeId::new(node), &transport)
+        };
+        assert_eq!(reached(1, &secret(1)), Ok(()), "seated");
         assert_eq!(
-            seated(1, &secret(2)),
+            reached(1, &secret(2)),
             Err(CharterError::OtherKeys(NodeId::new(1))),
             "another's secret"
         );
         assert_eq!(
-            seated(3, &secret(3)),
+            reached(3, &secret(3)),
             Ok(()),
             "one to join a later committee"
-        );
-        // One key of its own is not enough.
-        let transport = secret(1).public_key(KeyPurpose::Transport);
-        let consensus = secret(2).public_key(KeyPurpose::Consensus);
-        let mixed = format!("shard 1\nmember 1 127.0.0.1:1 {transport} {consensus} a");
-        assert_eq!(
-            Charter::parse(&mixed)
-                .unwrap()
-                .check_keys(NodeId::new(1), &secret(1)),
-            Err(CharterError::OtherKeys(NodeId::new(1))),
-            "another's consensus key"
         );
     }
 
@@ -770,7 +773,10 @@ mod tests {
         let parse = |lines: &str| Charter::parse(&format!("shard 40\n{lines}\n{}", member(1, "a")));
         let keeps = |lines: &str| parse(lines).unwrap().keeps().clone();
         assert_eq!(keeps(""), Keeps::Data);
-        assert_eq!(keeps("shared 90"), Keeps::Shared(ShardId::new(90)));
+        let shared = Shared::new(ShardId::new(90));
+        assert_eq!(keeps("shared 90"), Keeps::Shared(shared));
+        let limited = shared.on(Quota::new(5, 60));
+        assert_eq!(keeps("shared 90 5 60"), Keeps::Shared(limited));
         assert_eq!(
             keeps(&format!("steward {ann}\nsteward {bob}")),
             Keeps::Directory(BTreeSet::from([ann, bob]))
@@ -787,6 +793,8 @@ mod tests {
                 Problem::SameSteward(ann),
             ),
             ("\nshared s90".to_owned(), Problem::Unreadable),
+            ("\nshared 90 5".to_owned(), Problem::Unknown(Form::Charter)),
+            ("\nshared 90 5 many".to_owned(), Problem::Unreadable),
         ] {
             assert_eq!(parse(&lines), twice(problem), "{lines}");
         }

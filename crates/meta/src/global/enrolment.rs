@@ -1,6 +1,12 @@
 //! Who runs the nodes: operators, which the meta shard's committee
 //! admits, and the nodes each operator vouches for as its own.
 //!
+//! A node is enrolled under a key it keeps for good, which votes nowhere:
+//! it signs which keys the node votes with, each of which counts for one
+//! epoch of one shard (`specs/tenure`). A new shard's charter names its
+//! members' keys, and each of them signs it. A node that stands by for a
+//! seat says beforehand under which key, by a [`Pledge`].
+//!
 //! A committee seats one node of each operator, so that its members fail
 //! apart: the registry seats only nodes it knows the operator of.
 
@@ -10,7 +16,7 @@ use std::io::{self, Write};
 use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{DualKey, DualSignature, Principal, VerifyingKey};
+use oleaph_crypto::{DualKey, DualSignature, Principal, Signature, VerifyingKey};
 
 use super::declaration::Declaration;
 use super::requirement::{Requirements, Shortfall};
@@ -19,6 +25,8 @@ use super::requirement::{Requirements, Shortfall};
 const OPERATOR: &[u8] = b"oleaph-registry operator";
 /// What a signature on a node is over, after the domain.
 const NODE: &[u8] = b"oleaph-registry node";
+/// What a signature on a pledge is over, after the domain.
+const PLEDGE: &[u8] = b"oleaph-registry pledge";
 
 /// Who withholds consent to a mutation that needs both a committee and
 /// an operator.
@@ -33,8 +41,6 @@ pub(super) enum Dissent {
 /// Why a committee may not seat its members.
 #[derive(Debug)]
 pub(super) enum Unseat {
-    /// A member votes with a key other than the one it is recorded with.
-    Key(NodeId),
     /// Two members are of one operator, which may fail them together.
     Crowded(Principal),
     /// The members fall short of what the registry requires.
@@ -42,8 +48,7 @@ pub(super) enum Unseat {
 }
 
 /// Checks that `committee` seats `members`, the nodes recorded under its
-/// members' ids, under the keys they are recorded with, one of each
-/// operator, and that they meet `requirements`.
+/// members' ids, one of each operator, and that they meet `requirements`.
 pub(super) fn seat(
     committee: &Committee,
     members: &[Node],
@@ -51,9 +56,6 @@ pub(super) fn seat(
 ) -> Result<(), Unseat> {
     let mut operators = BTreeSet::new();
     for node in members {
-        if committee.key(node.id) != Some(&node.key) {
-            return Err(Unseat::Key(node.id));
-        }
         if !operators.insert(node.operator) {
             return Err(Unseat::Crowded(node.operator));
         }
@@ -136,8 +138,8 @@ impl OperatorCertificate {
     }
 }
 
-/// A node an operator runs: its id, the key it signs consensus with, and
-/// what its operator declares of it.
+/// A node an operator runs: its id, the key it is enrolled under, and what
+/// its operator declares of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     id: NodeId,
@@ -147,7 +149,7 @@ pub struct Node {
 }
 
 impl Node {
-    /// Node `id`, signing with `key`, run by `operator`, which declares
+    /// Node `id`, enrolled under `key`, run by `operator`, which declares
     /// `declared` of it.
     #[must_use]
     pub const fn new(
@@ -176,17 +178,32 @@ impl Node {
         self.id
     }
 
-    /// `committee` with it seated in `leaving`'s place, if `leaving` is a
-    /// member and it is not.
-    pub(super) fn replacing(&self, committee: &Committee, leaving: NodeId) -> Option<Committee> {
+    /// Whether it is enrolled under `key`.
+    pub(super) fn enrolled(&self, key: &VerifyingKey) -> bool {
+        self.key == *key
+    }
+
+    /// Whether `signature` is its own on `statement`.
+    pub(super) fn signed(&self, statement: &[u8], signature: &Signature) -> bool {
+        self.key.verify(statement, signature)
+    }
+
+    /// `committee` with it seated in `leaving`'s place, under `key`, if
+    /// `leaving` is a member and it is not.
+    pub(super) fn replacing(
+        &self,
+        committee: &Committee,
+        leaving: NodeId,
+        key: VerifyingKey,
+    ) -> Option<Committee> {
         if committee.key(leaving).is_none() || committee.key(self.id).is_some() {
             return None;
         }
         let members = committee
             .members()
             .filter(|member| *member != leaving)
-            .filter_map(|member| committee.key(member).map(|key| (member, key.clone())))
-            .chain(std::iter::once((self.id, self.key.clone())))
+            .filter_map(|member| Some((member, committee.key(member)?.clone())))
+            .chain(std::iter::once((self.id, key)))
             .collect();
         Committee::new(members).ok()
     }
@@ -272,5 +289,98 @@ impl NodeCertificate {
         let node = Node::decode(reader)?;
         let by_operator = DualSignature::decode(reader)?;
         Ok(Self::new(node, by_operator))
+    }
+}
+
+/// The key a node votes with where a committee seats it in a member's
+/// place next.
+///
+/// A key is pledged once and seats its node once: the node pledges another
+/// when a committee took it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pledge {
+    node: NodeId,
+    key: VerifyingKey,
+}
+
+impl Pledge {
+    /// Node `node` votes with `key` where it is seated next.
+    #[must_use]
+    pub const fn new(node: NodeId, key: VerifyingKey) -> Self {
+        Self { node, key }
+    }
+
+    /// The node.
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// The key it votes with.
+    #[must_use]
+    pub const fn key(&self) -> &VerifyingKey {
+        &self.key
+    }
+
+    /// What the node signs, with the key it is enrolled under, to pledge
+    /// it, in `domain`.
+    #[must_use]
+    pub fn statement(&self, domain: Domain) -> Vec<u8> {
+        let mut bytes = [domain.as_bytes().as_slice(), PLEDGE].concat();
+        // Writing to a vector does not fail.
+        let _written = self.encode(&mut bytes);
+        bytes
+    }
+
+    /// Writes the node, `u64`, then the key.
+    pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.node.get().to_le_bytes())?;
+        self.key.encode(out)
+    }
+
+    /// Reads what [`Pledge::encode`] wrote.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let node = NodeId::new(reader.read()?);
+        Ok(Self::new(node, VerifyingKey::decode(reader)?))
+    }
+}
+
+/// A [`Pledge`] its node signed, in the meta shard's domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PledgeCertificate {
+    pledge: Pledge,
+    by_node: Signature,
+}
+
+impl PledgeCertificate {
+    /// `pledge`, with `by_node`, the node's signature on
+    /// [`Pledge::statement`] in the meta shard's domain, by the key it is
+    /// enrolled under.
+    #[must_use]
+    pub const fn new(pledge: Pledge, by_node: Signature) -> Self {
+        Self { pledge, by_node }
+    }
+
+    /// The node that made it.
+    pub(super) const fn node(&self) -> NodeId {
+        self.pledge.node()
+    }
+
+    /// The pledge, if `node`, as the registry records it, signed it in
+    /// `domain`.
+    pub(super) fn verified(&self, node: &Node, domain: Domain) -> Option<&Pledge> {
+        let statement = self.pledge.statement(domain);
+        node.signed(&statement, &self.by_node)
+            .then_some(&self.pledge)
+    }
+
+    pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.pledge.encode(out)?;
+        self.by_node.encode(out)
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let pledge = Pledge::decode(reader)?;
+        Ok(Self::new(pledge, Signature::decode(reader)?))
     }
 }

@@ -275,6 +275,7 @@ fn the_founder_leads_and_the_others_take_the_shard_from_it() {
         let leader = cluster.leader().await;
         assert_eq!(leader.id(), id(1), "only the founder can stand");
         assert_eq!(Replicated::node(&*leader), id(1));
+        assert!(leader.status().term() > 0, "in a term it stood in");
         let mut last = Index::ZERO;
         for key in ["a", "b", "c"] {
             let (index, applied) = leader.replicate(put(key)).await.unwrap();
@@ -532,7 +533,7 @@ fn prepare(at: oleaph_storage::Version, key: &str) -> Command {
     let mut draft = Draft::new(at);
     draft.put(key, "locked");
     let primary = Primary::new(NamespaceId::DEFAULT, key);
-    let deadline = Deadline::new(1 << 62);
+    let deadline = Deadline::from_millis(1 << 62);
     let part = draft.into_part(NamespaceId::DEFAULT);
     Command::Prepare(Prepare::alone(TxnId::new(1), primary, deadline, part).unwrap())
 }
@@ -853,7 +854,7 @@ fn a_witness_declines_a_write_that_clashes_or_expires() {
         let expiring = WriteBatch::new().put_for(
             "b",
             "1",
-            oleaph_storage::Lifetime::Until(Deadline::new(1 << 62)),
+            oleaph_storage::Lifetime::Until(Deadline::from_millis(1 << 62)),
         );
         let expires = FastPath::witness(&*witness, FastId::new(9, 1), expiring).await;
         assert!(

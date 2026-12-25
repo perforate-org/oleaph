@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
@@ -37,9 +38,8 @@ const ANSWER: &[u8] = b"oleaph-outcall answer";
 /// request puts its own through the shard's blocks.
 const MOST: usize = 1_048_576;
 
-/// How long after the first answer to a request the others may come, in
-/// milliseconds.
-const WAITS: u64 = 30_000;
+/// How long after the first answer to a request the others may come.
+const WAITS: Duration = Duration::from_secs(30);
 
 /// What a member of a committee signs in `domain` to say that `answer`, an
 /// [`Outcalled`] as it encodes, is what came back.
@@ -71,12 +71,11 @@ pub(super) fn whole(outcalled: &Outcalled) -> Vec<u8> {
 
 /// The requests to the web the apps of `kv` await answers to.
 pub(super) fn requests(kv: &FieldedState) -> impl Iterator<Item = (OutcallId, Request)> + '_ {
-    kv.outbox().filter_map(
-        |(id, sent)| match sent.outcall().sending(Deadline::new(u64::MAX))? {
+    kv.outbox()
+        .filter_map(|(id, sent)| match sent.outcall().sending(Deadline::MAX)? {
             Recipient::Web(request) => Some((id, request)),
             Recipient::App(_) | Recipient::Later(_) | _ => None,
-        },
-    )
+        })
 }
 
 /// When a member is to send a request.
@@ -168,7 +167,7 @@ impl Tally {
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
     ) -> Result<(OutcallId, Self), DecodeError> {
-        let until = Deadline::from_micros(reader.read()?);
+        let until = Deadline::from_nanos(reader.read()?);
         let count = read_count(reader)?;
         // Which of the answers each member gave, by its place.
         let mut which = Vec::new();
@@ -244,7 +243,7 @@ impl Answers {
             return Err(Disallowed::new("no app awaits the answer"));
         }
         let tally = self.0.entry(id).or_insert_with(|| Tally {
-            until: Deadline::new(now.millis().saturating_add(WAITS)),
+            until: now.after(WAITS),
             given: BTreeMap::new(),
             held: BTreeMap::new(),
         });
@@ -271,7 +270,7 @@ impl Answers {
     /// `None` while no one answered.
     pub(super) fn decided(&self, id: OutcallId, committee: &Committee) -> Option<Deadline> {
         let tally = self.0.get(&id)?;
-        let start = Deadline::new(0);
+        let start = Deadline::ZERO;
         let already = tally.verdict(id, committee, start).is_some();
         Some(if already { start } else { tally.until })
     }
@@ -282,7 +281,7 @@ impl Answers {
         let (member, committee) = (sitting.member(), sitting.committee());
         let tally = self.0.get(&id);
         let answered = tally.is_some_and(|tally| tally.given.contains_key(&member));
-        if answered || self.decided(id, committee) == Some(Deadline::new(0)) {
+        if answered || self.decided(id, committee) == Some(Deadline::ZERO) {
             return None;
         }
         let (at, _) = id.parts();
@@ -307,7 +306,7 @@ impl Answers {
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_count(out, self.0.len())?;
         for tally in self.0.values() {
-            out.extend_from_slice(&tally.until.micros().to_le_bytes());
+            out.extend_from_slice(&tally.until.nanos().to_le_bytes());
             put_count(out, tally.held.len())?;
             put_count(out, tally.given.len())?;
             for (member, answer) in &tally.given {

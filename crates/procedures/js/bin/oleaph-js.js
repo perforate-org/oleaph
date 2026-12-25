@@ -18,6 +18,7 @@
 // Node's builtins are bundled as an app has them: unenv's, with node/
 // in their place where an app needs more (an HTTP server, hashes) or
 // less (a process, compression, encodings past what TextDecoder knows).
+// `Temporal`, which the app's engine has not either, is a polyfill's.
 
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,7 @@ const wit = join(root, "wit");
 const sdk = createRequire(import.meta.url);
 const MIME_DB_UNPACKED = join(root, "node", "mime-db.cjs");
 const FILES = join(root, "node", "files.cjs");
+const INTL = join(root, "node", "intl.mjs");
 
 /** What an app that asks GQL imports, and the engine that answers it. */
 const GQL = "oleaph:db/gql@0.1.0";
@@ -91,6 +93,15 @@ const mimeDb = {
       }
       return { code: `module.exports = require(${JSON.stringify(MIME_DB_UNPACKED)})(${JSON.stringify(lines.join("\n"))});`, moduleType: "js" };
     },
+  },
+};
+
+/** The polyfill of `Temporal`, with node/intl.mjs for the `Intl` it reads. */
+const temporal = {
+  name: "oleaph-temporal",
+  transform: {
+    filter: { id: /[\\/]temporal-polyfill[\\/].*\.js$/, code: /\bIntl\b/ },
+    handler: (code) => ({ code: `import { Intl } from ${JSON.stringify(INTL)};\n${code}` }),
   },
 };
 
@@ -218,11 +229,17 @@ async function build(entry, out, directories) {
       input: entry,
       platform: "neutral",
       resolve: { mainFields: ["module", "main"], alias: aliases() },
-      transform: { inject: { ...unenv.inject, process: join(root, "node", "process.cjs") } },
+      transform: {
+        inject: {
+          ...unenv.inject,
+          process: join(root, "node", "process.cjs"),
+          Temporal: [join(root, "node", "temporal.mjs"), "Temporal"],
+        },
+      },
       external: [/^oleaph:/, /^wasi:/],
       // An app that never asks GQL is not to carry the engine.
       treeshake: { moduleSideEffects: [{ test: /^oleaph:db\/gql@/, sideEffects: false }] },
-      plugins: [engineCompatPlugin(), mimeDb, files(await gathered(directories)), nativeAddons(asked)],
+      plugins: [engineCompatPlugin(), mimeDb, temporal, files(await gathered(directories)), nativeAddons(asked)],
     });
     const bundled = join(scratch, "app.js");
     const { output } = await bundle.write({ file: bundled, format: "esm", minify: true });

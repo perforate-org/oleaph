@@ -2,7 +2,8 @@
 //! each operator: the least a member runs on, how many members may share
 //! a region or a data center, and when a member lapses so far that it is
 //! to be replaced; and of the shards they keep, how large one grows
-//! before its committee splits it.
+//! before its committee splits it, and how long it goes on under the same
+//! keys.
 //!
 //! The meta shard's committee sets the requirements, a quorum of it
 //! signing each set, whose serial says more than the one before it, so
@@ -15,6 +16,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::num::{NonZeroU16, NonZeroU64};
 use std::str::FromStr;
+use std::time::Duration;
 
 use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
@@ -110,6 +112,61 @@ impl fmt::Display for Share {
     }
 }
 
+/// How long a committee goes on before it hands its shard on to the same
+/// members under other keys: whole seconds, and no less than one.
+///
+/// A key read from a disk forges nothing once its epoch ended and a quorum
+/// left theirs behind (`specs/tenure`). Whoever is to gather more than `f`
+/// keys of one epoch has this long to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Term(NonZeroU64);
+
+impl Term {
+    /// A week.
+    pub const WEEK: Self = Self(NonZeroU64::MIN.saturating_add(7 * Self::DAY - 1));
+
+    /// The seconds in a minute, an hour and a day.
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * Self::MINUTE;
+    const DAY: u64 = 24 * Self::HOUR;
+
+    /// `seconds` seconds.
+    #[must_use]
+    pub const fn new(seconds: NonZeroU64) -> Self {
+        Self(seconds)
+    }
+
+    /// How long it is.
+    #[must_use]
+    pub const fn length(self) -> Duration {
+        Duration::from_secs(self.0.get())
+    }
+}
+
+/// Text that is not a [`Term`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("a term is a count from 1 and `s`, `m`, `h` or `d`, such as `7d`")]
+pub struct BadTerm;
+
+impl FromStr for Term {
+    type Err = BadTerm;
+
+    fn from_str(text: &str) -> Result<Self, BadTerm> {
+        let (count, unit) = [
+            ('s', 1),
+            ('m', Self::MINUTE),
+            ('h', Self::HOUR),
+            ('d', Self::DAY),
+        ]
+        .into_iter()
+        .find_map(|(name, unit)| Some((text.strip_suffix(name)?, unit)))
+        .ok_or(BadTerm)?;
+        let seconds = count.parse::<u64>().ok().and_then(|n| n.checked_mul(unit));
+        seconds.and_then(NonZeroU64::new).map(Self).ok_or(BadTerm)
+    }
+}
+
 /// How a committee falls short of the [`Requirements`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -135,13 +192,15 @@ pub struct Requirements {
     datacenter: Share,
     lapses: Lapses,
     ceiling: Ceiling,
+    term: Term,
 }
 
 impl Requirements {
     /// The `serial`th set: members that run on at least `least`, as many
     /// in a region as `region` lets share one and in a data center as
     /// `datacenter` does, replaced once they lapse as `lapses` tells; and
-    /// shards split above [`Ceiling::BFT`].
+    /// shards split above [`Ceiling::BFT`], whose committees go on for
+    /// [`Term::WEEK`] under the same keys.
     #[must_use]
     pub const fn new(
         serial: u64,
@@ -157,13 +216,22 @@ impl Requirements {
             datacenter,
             lapses,
             ceiling: Ceiling::BFT,
+            term: Term::WEEK,
         }
     }
 
     /// The same, but shards split above `ceiling`.
     #[must_use]
-    pub const fn splitting_above(self, ceiling: Ceiling) -> Self {
-        Self { ceiling, ..self }
+    pub const fn splitting_above(mut self, ceiling: Ceiling) -> Self {
+        self.ceiling = ceiling;
+        self
+    }
+
+    /// The same, but committees go on for `term` under the same keys.
+    #[must_use]
+    pub const fn renewing_after(mut self, term: Term) -> Self {
+        self.term = term;
+        self
     }
 
     /// What the registry requires before the meta shard's committee sets
@@ -215,6 +283,12 @@ impl Requirements {
         self.ceiling
     }
 
+    /// How long a committee goes on under the same keys.
+    #[must_use]
+    pub const fn term(&self) -> Term {
+        self.term
+    }
+
     /// What a quorum of the meta shard's committee signs to set it, in
     /// `domain`.
     #[must_use]
@@ -260,14 +334,16 @@ impl Requirements {
     /// Writes the serial, `u64`, the least capacity, the shares of a
     /// region and of a data center, each a tag and, for
     /// [`Share::Most`], a `u16`, then the lapses' margin, least and stop,
-    /// each a `u8`, and the ceiling's bytes, `u64`.
+    /// each a `u8`, the ceiling's bytes, `u64`, and the term's seconds,
+    /// `u64`.
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.serial.to_le_bytes())?;
         self.least.encode(out)?;
         self.region.encode(out)?;
         self.datacenter.encode(out)?;
         self.lapses.encode(out)?;
-        out.write_all(&self.ceiling.bytes().get().to_le_bytes())
+        out.write_all(&self.ceiling.bytes().get().to_le_bytes())?;
+        out.write_all(&self.term.0.get().to_le_bytes())
     }
 
     /// Reads what [`Requirements::encode`] wrote.
@@ -280,7 +356,10 @@ impl Requirements {
             Lapses::decode(reader)?,
         );
         let ceiling = NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
-        Ok(requirements.splitting_above(Ceiling::new(ceiling)))
+        let term = NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
+        Ok(requirements
+            .splitting_above(Ceiling::new(ceiling))
+            .renewing_after(Term(term)))
     }
 }
 
@@ -351,7 +430,7 @@ mod tests {
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_shard::Ceiling;
 
-    use super::{BadShare, Requirements, Share, Shortfall};
+    use super::{BadShare, BadTerm, Requirements, Share, Shortfall, Term};
     use crate::global::Lapses;
     use crate::global::{Capacity, Declaration, Place};
 
@@ -460,7 +539,12 @@ mod tests {
     fn requirements_round_trip_and_refuse_what_is_not_one() {
         let most = Share::Most(NonZeroU16::new(300).unwrap());
         let small = Ceiling::new(NonZeroU64::new(1 << 20).unwrap());
-        let splitting = requiring(8, Share::Faults, most).splitting_above(small);
+        let brief = Term::new(NonZeroU64::new(90).unwrap());
+        let splitting = requiring(8, Share::Faults, most)
+            .splitting_above(small)
+            .renewing_after(brief);
+        assert_eq!(splitting.term(), brief, "its own");
+        assert_eq!(Requirements::none().term(), Term::WEEK, "the default");
         assert_eq!(splitting.ceiling(), small, "its own");
         assert_eq!(Requirements::none().ceiling(), Ceiling::BFT, "the default");
         for requirements in [Requirements::none(), splitting] {
@@ -490,13 +574,32 @@ mod tests {
             Err(DecodeError::Invalid),
             "at most none"
         );
-        let ceiling_at = bytes.len().checked_sub(8).unwrap();
-        let unbounded = [&bytes[..ceiling_at], &[0; 8]].concat();
-        assert_eq!(
-            Requirements::decode(&mut Reader::new(&unbounded)),
-            Err(DecodeError::Invalid),
-            "no ceiling of nothing"
-        );
+        let term_at = bytes.len().checked_sub(8).unwrap();
+        let ceiling_at = term_at.checked_sub(8).unwrap();
+        for (at, why) in [
+            (ceiling_at, "no ceiling of nothing"),
+            (term_at, "no term of nothing"),
+        ] {
+            let mut damaged = bytes.clone();
+            damaged[at..at + 8].fill(0);
+            assert_eq!(
+                Requirements::decode(&mut Reader::new(&damaged)),
+                Err(DecodeError::Invalid),
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_term_is_a_count_and_a_unit() {
+        for (text, seconds) in [("1s", 1), ("2m", 120), ("3h", 10_800), ("7d", 604_800)] {
+            let term: Term = text.parse().unwrap();
+            assert_eq!(term.length().as_secs(), seconds, "{text}");
+        }
+        assert_eq!("7d".parse(), Ok(Term::WEEK));
+        for text in ["", "7", "d", "0d", "-1d", "7w", "213503982334602d"] {
+            assert_eq!(text.parse::<Term>(), Err(BadTerm), "{text:?}");
+        }
     }
 
     #[test]
