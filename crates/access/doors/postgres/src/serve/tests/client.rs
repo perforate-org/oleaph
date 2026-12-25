@@ -230,7 +230,7 @@ impl Client {
 /// answer fails the test, rather than keep it waiting for good.
 async fn soon<T>(answer: impl Future<Output = T> + Send) -> T {
     let answer = SimRuntime::timeout(Duration::from_mins(1), answer).await;
-    answer.ok().expect("the server answers")
+    answer.expect("the server answers")
 }
 
 /// The message `tag` in words.
