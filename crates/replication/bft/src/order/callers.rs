@@ -30,9 +30,11 @@
 
 use std::borrow::Cow;
 use std::io::{self, Write};
+use std::sync::Arc;
 
+use memchr::memmem;
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::SignedRequest;
+use oleaph_storage::{Call, SignedRequest};
 
 use self::shelf::{Number, Shelf};
 use super::Order;
@@ -50,6 +52,10 @@ const OWN: usize = 1;
 /// How far apart the places of two chains in an order are at least, without
 /// the chains.
 const APART: usize = 64;
+
+/// How many bytes of a chain are looked for first: enough to hold some of
+/// its first key, which hardly any other holds.
+const HEAD: usize = 32;
 
 /// How many bytes writers' chains take at most: 4 MiB, two thousand of a
 /// key each.
@@ -69,6 +75,18 @@ const USERS_LONGEST: usize = 8_192;
 pub(crate) struct Callers {
     writers: Shelf<WRITERS>,
     users: Shelf<USERS>,
+}
+
+/// The chains an abridged order names, each with its shelf and number, or
+/// none for one that is whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Lent(Vec<(Side, Number, Arc<[u8]>)>);
+
+/// Which shelf a chain is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Writers,
+    Users,
 }
 
 /// An order names a caller that is not kept.
@@ -99,8 +117,16 @@ impl Callers {
 
     /// `bytes`, the order `order` as it encodes, with a number in place of
     /// each chain it carries that every replica will know by it for as long
-    /// as the order may apply.
-    pub(crate) fn abridged(&self, order: &Order, bytes: Vec<u8>) -> Vec<u8> {
+    /// as the order may apply. The order makes `requests` that users signed,
+    /// in order.
+    ///
+    /// It is for whoever sends it to see that it comes back whole: a user's
+    /// chain that is the caller's own too may be left out in its place.
+    pub(super) fn abridged<'a>(
+        &self,
+        (order, bytes): (&Order, Vec<u8>),
+        requests: impl IntoIterator<Item = &'a Call>,
+    ) -> Vec<u8> {
         let speaker = if let Order::Command(signed) = order {
             Some((signed.chain(), signed.expiry()))
         } else if let Order::Batch(batch) = order {
@@ -115,7 +141,7 @@ impl Callers {
         if let Some(number) = self.writers.lasting(&chain, expiry) {
             short.leave_out(&chain, number);
         }
-        for request in order.requests() {
+        for request in requests {
             let user = request.proof().map(SignedRequest::keys);
             let user = user.unwrap_or_default();
             if let Some(number) = self.users.lasting(&user, expiry) {
@@ -125,18 +151,36 @@ impl Callers {
         short.finish().unwrap_or(bytes)
     }
 
-    /// The order of the bytes `order`, whole: as it is, if it was not
-    /// abridged.
+    /// The chain whose number is `number` on the shelf of `side`, if it is
+    /// kept.
+    fn chain(&self, side: Side, number: Number) -> Option<&Arc<[u8]>> {
+        match side {
+            Side::Writers => self.writers.chain(number),
+            Side::Users => self.users.chain(number),
+        }
+    }
+
+    /// Whether every one of the chains `lent` is still kept by its number.
+    pub(crate) fn lend(&self, lent: &Lent) -> bool {
+        lent.0.iter().all(|(side, number, chain)| {
+            let kept = self.chain(*side, *number);
+            kept.is_some_and(|kept| Arc::ptr_eq(kept, chain) || kept == chain)
+        })
+    }
+
+    /// The order of the bytes `order`, whole, with the chains it named: as it
+    /// is, if it was not abridged.
     ///
     /// # Errors
     ///
     /// When it was, by a chain that is not kept, or not as an order is.
-    pub(crate) fn whole<'a>(&self, order: &'a [u8]) -> Result<Cow<'a, [u8]>, Unknown> {
+    pub(crate) fn whole<'a>(&self, order: &'a [u8]) -> Result<(Cow<'a, [u8]>, Lent), Unknown> {
         let Some((&ABRIDGED, body)) = order.split_first() else {
-            return Ok(Cow::Borrowed(order));
+            return Ok((Cow::Borrowed(order), Lent::default()));
         };
         let mut reader = Reader::new(body);
         let mut chains = Vec::new();
+        let mut lent = Lent::default();
         // Where the next chain may be, at the soonest.
         let mut soonest = OWN;
         for _ in 0..read_count(&mut reader)? {
@@ -146,17 +190,21 @@ impl Callers {
                 return Err(Unknown);
             }
             soonest = at.saturating_add(APART);
-            let chain = if at == OWN {
-                self.writers.chain(number)
+            let side = if at == OWN {
+                Side::Writers
             } else {
-                self.users.chain(number)
+                Side::Users
             };
-            chains.push((at, chain.ok_or(Unknown)?));
+            let chain = self.chain(side, number).ok_or(Unknown)?;
+            chains.push(at);
+            lent.0.push((side, number, Arc::clone(chain)));
         }
         let mut rest = reader.take(reader.remaining())?;
-        let mut whole = Vec::new();
+        let chains_take = lent.0.iter().map(|(_, _, chain)| chain.len());
+        let length = chains_take.fold(rest.len(), usize::saturating_add);
+        let mut whole = Vec::with_capacity(length);
         let mut passed = 0_usize;
-        for (at, chain) in chains {
+        for (at, (_, _, chain)) in chains.into_iter().zip(&lent.0) {
             let gap = at.saturating_sub(passed);
             let (before, after) = rest.split_at_checked(gap).ok_or(Unknown)?;
             whole.extend_from_slice(before);
@@ -164,7 +212,7 @@ impl Callers {
             (rest, passed) = (after, at);
         }
         whole.extend_from_slice(rest);
-        Ok(Cow::Owned(whole))
+        Ok((Cow::Owned(whole), lent))
     }
 
     /// Writes the writers' shelf and the users' to `out`, and returns the
@@ -217,8 +265,11 @@ impl<'a> Abridging<'a> {
     /// Leaves out the next `chain` there is, with `number` for it, unless
     /// it comes sooner than one may.
     fn leave_out(&mut self, chain: &[u8], number: Number) {
-        let mut windows = self.left.windows(chain.len().max(1));
-        let Some(gap) = windows.position(|window| window == chain) else {
+        // A short needle is found much sooner than one of a key's length.
+        let head = chain.get(..HEAD).unwrap_or(chain);
+        let Some(gap) = memmem::find_iter(self.left, head)
+            .find(|at| self.left.split_at(*at).1.starts_with(chain))
+        else {
             return;
         };
         let (before, from) = self.left.split_at(gap);

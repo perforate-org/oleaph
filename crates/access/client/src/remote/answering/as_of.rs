@@ -107,6 +107,7 @@ impl<'a> Sights<'a> {
             if let Some(way) = self.way.take() {
                 self.seen.push(way.finish()?);
             }
+            self.seen.extend(vertices(&mut self.ahead, part)?);
             match self.ahead.next() {
                 Some(Look::Rows(fragment)) => {
                     self.way = Some(Way::Rows(Rows::begin(part, fragment)?));
@@ -119,10 +120,37 @@ impl<'a> Sights<'a> {
     }
 }
 
-/// What `look`, for no rows and no walk, finds in `part`, or why nothing.
+/// What the looks at a vertex that `ahead` begins with find in `part`, all of
+/// them at once, as a client names the many that it reads together.
+fn vertices<M: Keys>(
+    ahead: &mut slice::Iter<'_, Look>,
+    part: &Part<'_, M>,
+) -> Result<Vec<Sight>, Blind<M::Error>> {
+    let looks = ahead.as_slice().iter();
+    let reads = looks.map_while(|look| {
+        if let Look::Vertex(read) = look {
+            part.holds(read.vgp()).then_some(*read)
+        } else {
+            None
+        }
+    });
+    let reads: Vec<_> = reads.collect();
+    if reads.is_empty() {
+        return Ok(Vec::new());
+    }
+    *ahead = ahead
+        .as_slice()
+        .get(reads.len()..)
+        .unwrap_or_default()
+        .iter();
+    let found = part.vertex_each(&reads)?.into_iter();
+    Ok(found.map(Sight::Vertex).collect())
+}
+
+/// What `look`, for no rows, no walk and no vertex held here, finds in
+/// `part`, or why nothing.
 fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error>> {
     match look {
-        Look::Vertex(read) if part.holds(read.vgp()) => Ok(Sight::Vertex(part.vertex(read)?)),
         Look::Vertices(roster) if part.holds_all(&roster.partitions()) => {
             Ok(Sight::Vertices(part.list(roster)?))
         }
@@ -152,7 +180,7 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
 /// that nothing more commits by then ([`Replicated::pledge`]) and reads
 /// again, so an idle shard is read in one call too.
 pub(super) async fn lead(replica: &impl Replicated, asked: &AsOf) -> Reply {
-    let reply = answer(replica, asked, Deadline::new(0)).await;
+    let reply = answer(replica, asked, Deadline::ZERO).await;
     if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
         return reply;
     }

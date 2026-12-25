@@ -1,5 +1,8 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # A slot of a sharing map is never packed, so none is unpacked, and an
+    # empty one is the default.
+    "replace <impl Pack for Slot<V>>::unpack -> Self with Default::default\\(\\)",
     # A client that does not say how a namespace is searchable is asked
     # only whether it is declared judged: not knowing and knowing it is
     # not searchable both mean a search not judged.
@@ -8,9 +11,6 @@ exclude_re = [
     # vec![] are the same empty list.
     "replace Interpret::catalog -> Result<Vec<Card>, String> with Ok\\(vec!\\[\\]\\)",
     "replace Procedures::catalog -> Vec<Card> with vec!\\[\\]",
-    # No column is declared yet: Vec::new() and vec![] are the same empty
-    # list.
-    "replace <impl PropertySchema for Tables<'_>>::(node|edge)_property_types .* with vec!\\[\\]",
     # A procedure's reads and writes call the host's imports, which only a
     # Wasm component has: natively they are unreachable stubs. The guest
     # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
@@ -335,6 +335,9 @@ exclude_re = [
     # through every member of every replica; going through them finds the
     # same node, slower.
     "replace match guard self.memberships.lists\\(id, key\\) with false in Roster::identify_again",
+    # What an outline writes names each vertex and edge it is of, so that the
+    # graph it is replayed over never lists any, nor reads pages of an index.
+    "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

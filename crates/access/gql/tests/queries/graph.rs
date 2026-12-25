@@ -1,5 +1,6 @@
 //! Graphs held in memory.
 
+mod defined;
 mod edited;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,9 +13,9 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, Broken, Carried, Carriers, Catalog, Changes, End, Fault, Fragment,
-    Graph, Listing, Mark, Name, Named, Numbered, Page, Paged, Parsed, Parted, Phase, Query,
-    RecordOf, Seen, Sharing, Stretch, Text, Unfit, Value,
+    Answer, Answered, Apart, BadName, Broken, Carried, Carriers, Catalog, Changes, End, Fault,
+    Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed, Parted,
+    Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed, Value,
 };
 use oleaph_graph::{
     Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors, NodeLabels,
@@ -62,6 +63,14 @@ pub(crate) enum Failed {
     Broken(#[from] Broken<Infallible>),
     #[error(transparent)]
     Fault(#[from] Fault),
+    #[error(transparent)]
+    Undeclared(#[from] Undeclared),
+    #[error(transparent)]
+    Unindexed(#[from] Unindexed),
+    #[error(transparent)]
+    BadName(#[from] BadName),
+    #[error("this defines no table")]
+    Undefined,
     #[error("the answer lacks a name")]
     Nameless,
 }
@@ -71,8 +80,8 @@ pub(crate) enum Failed {
 pub(crate) struct Held {
     partitions: Partitions<SharedMemory>,
     records: BTreeMap<RecordOf, Vec<u8>>,
-    /// The number the last edge with properties was given.
-    last: u64,
+    /// How many edits were made.
+    edits: u64,
     nodes: Vec<GlobalVertexId>,
     catalog: Catalog,
     /// The entries of the indexes in the catalog.
@@ -106,7 +115,7 @@ impl Held {
         let mut held = Self {
             partitions: Partitions::default(),
             records: BTreeMap::new(),
-            last: 0,
+            edits: 0,
             nodes: Vec::new(),
             catalog: Catalog::default().learn(names).unwrap(),
             entries: BTreeMap::new(),
@@ -281,6 +290,21 @@ impl Held {
         Ok(edited::edit(self, &[Text::sql(text)], &BTreeMap::new())?.1)
     }
 
+    /// Declares, changes or drops the table that the SQL `text` says. When it
+    /// comes to nothing, the graph is as it was.
+    pub(crate) fn define(&mut self, text: &str) -> Result<(), Failed> {
+        defined::define(self, text)
+    }
+
+    /// How many nodes carry `label`.
+    fn nodes_of(&self, label: NodeLabel) -> usize {
+        let carries = |vertex: &&GlobalVertexId| {
+            let labels = self.partitions.read(&NodeLabels::new(**vertex).read());
+            NodeLabels::found(labels.unwrap()).unwrap().contains(&label)
+        };
+        self.nodes.iter().filter(carries).count()
+    }
+
     /// Carries out the edit `text`, and says what it answers and what it
     /// changed. When it fails, the graph is as it was.
     pub(crate) fn edit(
@@ -302,6 +326,21 @@ impl Held {
     /// As [`Self::edits`], each in its own language.
     pub(crate) fn edits_of(&mut self, texts: &[Text]) -> Result<Vec<Answer>, Failed> {
         Ok(edited::edit(self, texts, &BTreeMap::new())?.0)
+    }
+
+    /// What `outline` comes to over this graph.
+    pub(crate) fn told(&self, outline: &Outline) -> Result<Changes, Broken<Infallible>> {
+        self.told_by(self, outline)
+    }
+
+    /// As [`Self::told`], to one who has the names that `other` has.
+    pub(crate) fn told_by(
+        &self,
+        other: &Self,
+        outline: &Outline,
+    ) -> Result<Changes, Broken<Infallible>> {
+        let changes = outline.changes(self, &other.catalog);
+        changes.now_or_never().unwrap()
     }
 
     /// This graph with an index of the edges of `label`, or else of the
@@ -402,8 +441,9 @@ impl Held {
             for (to, carried) in EdgesDirected::found(edges).unwrap() {
                 let number = carried.unwrap().read::<u64>().unwrap();
                 let ends = Ends::new(vertex, with, to);
-                let record = &self.records[&RecordOf::edge(vertex, number)];
-                let record = Record::from_bytes(record.clone()).unwrap();
+                let record = self.records.get(&RecordOf::edge(vertex, number));
+                let record = record.map(|bytes| Record::from_bytes(bytes.clone()).unwrap());
+                let record = record.unwrap_or_default();
                 let seen = Seen::Edge(label, &record);
                 let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
                 let edge = Numbered { ends, number };

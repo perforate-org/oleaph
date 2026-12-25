@@ -199,7 +199,7 @@ mod handed {
 
     const SPACE: NamespaceId = NamespaceId::DEFAULT;
     /// The last moment a part of the handover is prepared at.
-    const UNTIL: Deadline = Deadline::new(1_000);
+    const UNTIL: Deadline = Deadline::from_millis(1_000);
 
     fn key(slot: u16, rest: &str) -> Vec<u8> {
         [Slot::new(slot).unwrap().start().as_slice(), rest.as_bytes()].concat()
@@ -232,7 +232,9 @@ mod handed {
     /// holds `conveyance` open.
     fn terms(conveyance: Option<Conveyance>) -> Terms {
         let peers = [1, 2].into_iter().fold(Peers::none(), |peers, id| {
-            peers.with(ShardId::new(id), Vouchers::new(committee(), domain(id)))
+            let shard = ShardId::new(id);
+            let peers = peers.with(shard, Vouchers::new(committee(), domain(id)));
+            peers.keeping(shard, SPACE)
         });
         let mut terms = Terms::first()
             .with(Setting::Prove)
@@ -404,7 +406,7 @@ mod handed {
     #[test]
     fn a_span_changes_hands_on_each_shards_proof_of_the_other() {
         let (mut giver, mut taker) = ready();
-        let commit = decide(Decision::Commit(Deadline::new(1)));
+        let commit = decide(Decision::Commit(Deadline::from_millis(1)));
         let early = giver.settle(&commit, None);
         assert!(
             matches!(early, Settled::Ungrounded(Ungrounded::Unprepared(_))),
@@ -457,7 +459,7 @@ mod handed {
     #[test]
     fn a_conveyance_shows_who_hands_what_to_whom() {
         let shown = conveyance().to_string();
-        let parties = " from s1 at e0 to s2 at e0 until 1000000us";
+        let parties = " from s1 at e0 to s2 at e0 until 1000000000ns";
         assert_eq!(shown, format!("{}{parties}", span()));
     }
 
@@ -465,7 +467,7 @@ mod handed {
     fn only_the_conveyance_the_registry_records_moves_keys() {
         let id = conveyance().id();
         let contents = Contents::new([0; 32]);
-        let late = Deadline::new(1_001);
+        let late = Deadline::from_millis(1_001);
         let narrow = Span::new(key(2, ""), End::Before(key(3, ""))).unwrap();
         let still = |passage| Command::Hand(Hand::Still(passage));
         let open = |passage| Command::Hand(Hand::Open(passage));
@@ -497,10 +499,10 @@ mod handed {
         // None is recorded, or its moment passed.
         let mut bare = Side::new(1, None);
         assert_eq!(bare.settle(&still(passage(id)), None), unrecorded());
-        giver.now = Time::new(1_000_000_999);
+        giver.now = Time::at(UNTIL);
         let held = data(giver.settle(&still(passage(id)), None));
         assert!(matches!(held, Outcome::Committed(_)), "in time: {held:?}");
-        giver.now = Time::new(1_000_001_000);
+        giver.now = Time::at(UNTIL.next());
         assert_eq!(giver.settle(&still(passage(id)), None), unrecorded());
     }
 }

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
+use oleaph_cow::Id;
 
 use crate::committee::Domain;
 use crate::view::{Epoch, Rank};
@@ -167,6 +168,16 @@ impl Slot {
 /// A block's name: the hash of its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId([u8; 32]);
+
+impl Id for BlockId {
+    fn key(&self) -> impl AsRef<[u8]> {
+        self.0
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        Some(Self(key.try_into().ok()?))
+    }
+}
 
 impl BlockId {
     /// The name `hash`.

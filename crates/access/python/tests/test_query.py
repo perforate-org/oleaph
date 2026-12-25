@@ -36,8 +36,8 @@ GIVEN: dict[str, QueryParameter] = {
     "widest": (1 << 128) - 1,
     "signed256": -(1 << 255),
     "unsigned256": (1 << 256) - 1,
-    "price": Decimal("-12.50"),
-    "longest": Decimal((1 << 96) - 1).scaleb(-28),
+    "price": Decimal("-12.5"),
+    "longest": Decimal("0." + "9" * 38),
     "list": [1, "two", [False]],
     "record": {"a": 1, "b": {"c": None}},
     "date": temporal.Date(-1),
@@ -55,8 +55,7 @@ GIVEN: dict[str, QueryParameter] = {
 
 
 async def test_a_parameter_comes_back_as_the_value_it_was(node: Node) -> None:
-    longest = Decimal((0, (*map(int, str((1 << 96) - 1)),), -28))
-    given = {**GIVEN, "longest": longest}
+    given = {**GIVEN, "zeros": Decimal("0.00"), "padded": Decimal("-2.50")}
     asked = ", ".join(f"${name} AS {name}_" for name in given)
     async with opened(node) as db:
         result = await db.gql(f"RETURN {asked}", **given)
@@ -64,7 +63,11 @@ async def test_a_parameter_comes_back_as_the_value_it_was(node: Node) -> None:
     (row,) = result.rows
     for name, held, value in zip(given, row.values(), given.values(), strict=True):
         assert (type(held), held) == (type(value), value), name
-    assert str(row["price_"]) == "-12.50"
+    assert [str(row[name]) for name in ("price_", "zeros_", "padded_")] == [
+        "-12.5",
+        "0",
+        "-2.5",
+    ]
 
 
 @dataclass
@@ -169,8 +172,8 @@ async def test_what_no_query_takes_is_not_sent(node: Node) -> None:
         (1 << 256, OverflowError),
         (object(), TypeError),
         (Decimal("NaN"), ValueError),
-        (Decimal("1e-29"), OverflowError),
-        (Decimal(1 << 96), OverflowError),
+        (Decimal("1e-39"), OverflowError),
+        (Decimal("1e38"), OverflowError),
         (temporal.Date(1 << 31), OverflowError),
     ]
     async with opened(node) as db:
@@ -198,9 +201,24 @@ async def test_the_graph_is_asked_in_sql_as_well(node: Node) -> None:
             await db.sql("SELECT")
 
 
+async def test_a_table_refuses_what_it_does_not_hold(node: Node) -> None:
+    async with opened(node) as db:
+        await db.sql("CREATE TABLE owners (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        add = "INSERT INTO owners (id, name) VALUES ($1, $2)"
+        await db.sql(add, 1, "Ann")
+        with pytest.raises(errors.AlreadyExistsError):
+            await db.sql(add, 1, "Bob")
+        with pytest.raises(errors.ConstraintViolationError):
+            await db.sql(add, 2, None)
+        with pytest.raises(errors.TypeMismatchError):
+            await db.sql(add, "two", "Bob")
+        rows = (await db.sql("SELECT * FROM owners")).rows
+        assert rows == [{"id": 1, "name": "Ann"}]
+
+
 def test_narrow_numbers_are_read_by_their_width() -> None:
     def read(*values: int) -> list[Any]:
-        column = [1, 0, 0, 0, 1, 0, 0, 0, 97]
+        column = [1, 0, 0, 0, 1, 0, 0, 0, 97, 0]
         rows = values[0]
         result = decode_result(Reader(bytes([*column, rows, 0, 0, 0, *values[1:]])))
         return [row["a"] for row in result.rows]
@@ -213,6 +231,25 @@ def test_narrow_numbers_are_read_by_their_width() -> None:
     assert math.isnan(halves[2])
     with pytest.raises(DecodeError):
         read(1, 99)
+
+
+@pytest.mark.parametrize("name", ["default", "ledger"])
+async def test_a_decimal_shows_the_digits_its_column_is_declared_with(
+    node: Node, name: str
+) -> None:
+    longest = Decimal("9" * 36 + ".5")
+    async with opened(node, name) as db:
+        await db.sql("CREATE TABLE prices (id INTEGER, price DECIMAL(38, 2))")
+        add = "INSERT INTO prices (id, price) VALUES ($1, $2)"
+        await db.sql(add, 1, Decimal("2.5"))
+        await db.sql(add, 2, Decimal(-3))
+        await db.sql(add, 3, longest)
+        await db.sql(add, 4, None)
+        rows = (await db.sql("SELECT price FROM prices ORDER BY id")).rows
+        doubled = await db.gql("MATCH (p:prices {id: 1}) RETURN p.price * 2 AS twice")
+    shown = [str(row["price"]) for row in rows]
+    assert shown == ["2.50", "-3.00", f"{longest}0", "None"]
+    assert str(doubled.rows[0]["twice"]) == "5.00"
 
 
 @dataclass

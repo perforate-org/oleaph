@@ -852,14 +852,13 @@ impl<M: Keys> ShardStateOn<M> {
                 self.past.note_removal(version.get(), &effect);
             }
         }
-        for edge in edges.iter() {
-            // Checked as the part was prepared, with room for it beside every
-            // edge promised, and nothing in its way since: only a graph that
-            // is damaged refuses it now.
-            if let Ok(effect) = self.graph.carry_out(edge) {
-                self.past.note_edge(version.get(), edge, &effect);
-            }
-        }
+        // Checked as the part was prepared, with room for each edge beside
+        // every one promised, and nothing in its way since: only a graph that
+        // is damaged refuses one now.
+        let past = &mut self.past;
+        self.graph.carry_out_edges(edges, |edge, effect| {
+            past.note_edge(version.get(), edge, effect);
+        });
         for owned in edges.owned() {
             // Checked as the part was prepared too.
             if let Ok(effect) = self.graph.make(owned) {

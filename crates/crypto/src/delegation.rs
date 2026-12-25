@@ -558,6 +558,29 @@ impl Chain {
         Ok(speaking)
     }
 
+    /// The last key the chain names: the one that speaks for the caller, at
+    /// any time at which one does ([`Chain::session`]).
+    #[must_use]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "Verus proves the index in range"
+    )]
+    pub fn last(&self) -> (last: &VerifyingKey)
+        ensures
+            forall|key: VerifyingKey, now: u64, trust: Trust| self.speaks(key, now, trust) ==> key == *last,
+    {
+        if !self.delegations.is_empty() {
+            return &self.delegations[self.delegations.len() - 1].delegation.key;
+        }
+        match &self.root {
+            Root::Key(key) => key,
+            #[cfg(feature = "ic")]
+            Root::Canister(root) => &root.delegation.key,
+            Root::Passkey(root) => root.last(),
+        }
+    }
+
     /// Appends it: a tag, then the root (`0 | key`, `1 |` a canister's
     /// key in DER, its delegation and the canister's signature, or `2 |`
     /// a passkey's key, its delegation and the authenticator's
@@ -909,6 +932,14 @@ mod passkey {
             }
             trust.admits(&self.first.key)?;
             self.first.live(now, 0)
+        }
+
+        /// The key the first delegation names, whether it lets it speak or not.
+        pub(super) const fn last(&self) -> (last: &VerifyingKey)
+            ensures
+                *last == self.first().key,
+        {
+            &self.first.key
         }
 
         /// Appends the key, the delegation, the authenticator data and the

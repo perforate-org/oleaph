@@ -40,7 +40,7 @@ impl<'s, M> Reading<'s, M> {
             kv,
             graph,
             past,
-            pledged: Deadline::new(0),
+            pledged: Deadline::ZERO,
         }
     }
 
@@ -145,6 +145,25 @@ impl<'s, M> Reading<'s, M> {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
         Ok(self.past.read(self.graph, read, sees))
+    }
+
+    /// Runs each of `reads` in the graph as of `moment`, as
+    /// [`Self::graph_as_of`] does: what each finds, in their order.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::graph_as_of`]'s outer error.
+    pub fn graph_each_as_of(
+        self,
+        moment: Deadline,
+        reads: &[GraphRead],
+    ) -> Result<Vec<Finding>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let sees = |version| view.sees(Version::new(version));
+        Ok(self.past.read_each(self.graph, reads, sees))
     }
 
     /// The vertices `roster` finds in the graph as of `moment`, as

@@ -23,12 +23,13 @@
 //!
 //! ```
 //! use oleaph_crypto::merkle::{Digest, Stand, Tree};
-//! use oleaph_field::{Bounds, Field, FieldId};
+//! use oleaph_field::{Bounds, Field, FieldId, Naming};
 //!
 //! let dir = tempfile::tempdir()?;
 //! let leaves = [("apple", "red"), ("grape", "blue"), ("lemon", "yellow")];
 //! let path = dir.path().join("0");
-//! let (field, plots) = Field::write(&path, FieldId::new(0), &Bounds::ALL, &leaves)?;
+//! let id = FieldId::new(0);
+//! let (field, plots) = Field::write(&path, id, &Bounds::ALL, &leaves, Naming::WHOLE)?;
 //!
 //! // The tree over the field is the tree over its leaves.
 //! let mut tree = Tree::new();
@@ -62,6 +63,7 @@ mod fields;
 mod leaves;
 mod len;
 mod merge;
+mod naming;
 mod nursery;
 mod over;
 mod page;
@@ -74,6 +76,7 @@ pub use field::{Field, FieldId, Leaf};
 pub use fields::Fields;
 pub use leaves::Leaves;
 pub use merge::{Merged, Merging};
+pub use naming::Naming;
 pub use oleaph_crypto::merkle::Written;
 pub use page::{Held, Long, Page};
 pub use tending::{leaves, plant, replant, tend};

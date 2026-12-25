@@ -2,7 +2,7 @@
 
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::Unmade;
-use oleaph_gql::{Fault, Unfit, Unindexed};
+use oleaph_gql::{Catalog, Fault, Missing, Undeclared, Unfit, Unindexed, Why};
 
 use crate::catalogs;
 
@@ -22,10 +22,45 @@ pub enum Unanswered {
     /// It came to nothing as it ran.
     #[error(transparent)]
     Broken(#[from] Broken),
+    /// It would leave something that does not keep to a table, or a table is
+    /// declared that what is there does not keep to.
+    #[error("{told}")]
+    Breach {
+        /// What does not keep to it.
+        why: Why,
+        /// It in words.
+        told: String,
+    },
     /// All that it changes is changed, once, and what it returned was lost
     /// on the way here.
     #[error("the changes are made, and the answer was lost")]
     Unheard,
+}
+
+impl Unanswered {
+    /// It in the names of `catalog`, where it knew numbers alone.
+    pub(crate) fn told(self, catalog: &Catalog) -> Self {
+        if let Self::Broken(Broken::Fault(Fault::Breach(breach))) = self {
+            Self::Breach {
+                why: breach.why(),
+                told: breach.told(catalog),
+            }
+        } else {
+            self
+        }
+    }
+}
+
+impl From<Missing> for Unanswered {
+    fn from(_missing: Missing) -> Self {
+        Self::Broken(Broken::Fault(Fault::Gone))
+    }
+}
+
+impl From<Undeclared> for Unanswered {
+    fn from(error: Undeclared) -> Self {
+        Self::Catalog(error.into())
+    }
 }
 
 impl From<Unindexed> for Unanswered {

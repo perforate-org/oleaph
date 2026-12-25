@@ -1,0 +1,4 @@
+{
+  "extends": "../../crates/access/napi/tsconfig.json",
+  "include": ["*.ts"]
+}

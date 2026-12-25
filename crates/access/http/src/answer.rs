@@ -7,7 +7,7 @@ use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_query::{Broken, Unanswered};
-use oleaph_storage::{Abort, Header, Interpreted};
+use oleaph_storage::{Abort, Barred, Header, Interpreted};
 use oleaph_web::Unasked;
 
 use crate::MOST_BODY;
@@ -313,7 +313,9 @@ const fn unqueried(unanswered: &Unanswered) -> StatusCode {
     match unanswered {
         Unanswered::Catalog(oleaph_query::Error::Client(error))
         | Unanswered::Broken(Broken::Unread(error)) => status(error),
-        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) => StatusCode::UNPROCESSABLE_ENTITY,
+        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) | Unanswered::Breach { .. } => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
         Unanswered::Unfit(_) => StatusCode::BAD_REQUEST,
         Unanswered::Catalog(_) | Unanswered::Broken(_) | _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -324,9 +326,13 @@ const fn refused(abort: &Abort) -> StatusCode {
     match abort {
         Abort::Uninstalled => StatusCode::NOT_FOUND,
         Abort::Undeclared(_) | Abort::Ungraphed => StatusCode::BAD_REQUEST,
-        Abort::Guarded | Abort::Ungranted => StatusCode::FORBIDDEN,
-        Abort::Full => StatusCode::INSUFFICIENT_STORAGE,
-        Abort::Exhausted | Abort::Crowded => StatusCode::TOO_MANY_REQUESTS,
+        Abort::Guarded | Abort::Ungranted | Abort::Barred(Barred::Unallowed) => {
+            StatusCode::FORBIDDEN
+        }
+        Abort::Full | Abort::Barred(Barred::Full) => StatusCode::INSUFFICIENT_STORAGE,
+        Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
+            StatusCode::TOO_MANY_REQUESTS
+        }
         Abort::Expired => StatusCode::UNAUTHORIZED,
         Abort::Conflict { .. } | Abort::Locked { .. } | Abort::Held { .. } | Abort::Reinstalled => {
             StatusCode::CONFLICT
@@ -343,7 +349,7 @@ mod tests {
     use hyper::header::CONTENT_TYPE;
     use oleaph_client::{Answered, Error, Hit};
     use oleaph_shard::NamespaceId;
-    use oleaph_storage::{Abort, Interpreted};
+    use oleaph_storage::{Abort, Barred, Interpreted};
 
     use super::{Answer, Body};
 
@@ -412,11 +418,23 @@ mod tests {
                 StatusCode::INSUFFICIENT_STORAGE,
             ),
             (
+                Error::Refused(Barred::Full.into()),
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (
                 Error::Refused(Abort::Exhausted),
                 StatusCode::TOO_MANY_REQUESTS,
             ),
             (
                 Error::Refused(Abort::Crowded),
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                Error::Refused(Barred::Unallowed.into()),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                Error::Refused(Barred::Spent.into()),
                 StatusCode::TOO_MANY_REQUESTS,
             ),
             (Error::Refused(Abort::Expired), StatusCode::UNAUTHORIZED),

@@ -22,7 +22,8 @@ fn believe(console: &mut Console, dir: &Path, shard: u64, peer: &str) {
 /// A node with the keys in `dir`, which lets the clients of the transport
 /// keys `clients` in. It keeps a directory of
 /// namespaces, shard 90, and shard 91, which they share, each believing the
-/// other's committee. The charters of the two come with it.
+/// other's committee: each may use 100 units of it in a second, and none is
+/// spare. The charters of the two come with it.
 fn landlord(dir: &Path, clients: &[String]) -> (Console, [String; 2]) {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let listen = socket.local_addr().unwrap().to_string();
@@ -34,7 +35,7 @@ fn landlord(dir: &Path, clients: &[String]) -> (Console, [String; 2]) {
     };
     let steward = format!("steward {}", principal_of(dir));
     let directory = charter("directory", 90, &steward);
-    let shared = charter("shared", 91, "shared 90");
+    let shared = charter("shared", 91, "shared 90 100 0");
     let mut args = vec!["--id", "1", "--listen", &listen];
     args.extend(["--bft", &directory, "--bft", &shared]);
     args.extend(clients.iter().flat_map(|key| ["--client", key]));
@@ -96,8 +97,12 @@ fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
     starts((&bob, "game", &both), "a = axe\nb = (none)\n");
 
     // Not his to write to, nor to erase.
-    let (_, stolen) = ask(&bob, "shop", &["put", "a", "stolen"]);
-    assert!(!stolen.contains("committed"), "{stolen}");
+    let stolen = "refused: the shard does not let the sender write this";
+    starts((&bob, "shop", &["put", "a", "stolen"]), stolen);
+    // Nor may she write more than her share, and all that is spare.
+    let long = "x".repeat(110 << 10);
+    let much = "refused: the namespace used its share of the shard for this second";
+    starts((&ann, "shop", &["put", "a", &long]), much);
     assert_eq!(lodge(&bob, "erase", "shop"), taken);
     starts((&ann, "shop", &both), "a = apple\nb = box\n");
 

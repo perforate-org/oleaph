@@ -12,6 +12,7 @@ use super::heading::heading;
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
+use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Lowered, Purpose};
 use crate::run::changed::Changes;
 use crate::run::fault::Fault;
@@ -25,6 +26,7 @@ use crate::run::{Broken, Run};
 #[derive(Debug)]
 pub struct Edit {
     lowered: Lowered,
+    columns: Vec<ResultColumn>,
 }
 
 impl Edit {
@@ -41,8 +43,9 @@ impl Edit {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Self, Unfit> {
-        let lowered = parsed.lowered(Purpose::Change(parsed.ending()), catalog, parameters)?;
-        Ok(Self { lowered })
+        let purpose = Purpose::Change(parsed.ending());
+        let (lowered, columns) = parsed.answered(purpose, catalog, parameters)?;
+        Ok(Self { lowered, columns })
     }
 
     /// The names that it looks for and the catalog has no number for.
@@ -55,7 +58,7 @@ impl Edit {
     /// Whether it returns anything.
     #[must_use]
     pub const fn returns(&self) -> bool {
-        !self.lowered.plan.columns.is_empty()
+        !self.columns.is_empty()
     }
 
     /// The first vertex that it finds by its id, as far as that is known
@@ -70,13 +73,15 @@ impl Edit {
     ///
     /// # Errors
     ///
-    /// [`Broken`]. The edits before it are of no use then either: all of
+    /// [`Broken`], with [`Fault::Breach`] when it leaves something that does
+    /// not keep to the tables of the catalog. The edits before it are of no use then either: all of
     /// them are made or none.
     pub async fn run<'q, G: Graph>(
         &'q self,
         draft: Draft<'q, G>,
     ) -> Result<Edited<'q, G>, Broken<G::Error>> {
-        let found = Found::of(&self.lowered.plan, draft.run).await?;
+        let mut found = Found::of(&self.lowered.plan, &self.columns, draft.run).await?;
+        found.conform().await?;
         Ok(Edited { found })
     }
 }
@@ -90,11 +95,12 @@ pub struct Draft<'q, G> {
 
 impl<'q, G: Graph> Draft<'q, G> {
     /// `graph`, of which nothing is changed. What is changed keeps the
-    /// entries of the indexes in `catalog`, which the edits are to go by.
+    /// entries of the indexes in `catalog`, which the edits are to go by,
+    /// and keeps to its tables.
     #[must_use]
     pub fn of(graph: &'q G, catalog: &Catalog) -> Self {
         Self {
-            run: Run::changing(graph, catalog.indexes().clone()),
+            run: Run::changing(graph, catalog),
         }
     }
 }

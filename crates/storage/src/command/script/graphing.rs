@@ -4,6 +4,8 @@
 //! the call the graph as it runs. What the call changes there applies with
 //! its writes, or not at all.
 
+use std::ops::Bound;
+
 use lara_graph::NodeLabel;
 use oleaph_graph::{
     Answer, Change, EdgeIntents, Finding, Found, GlobalVertexId, GraphRead, Place, Touched,
@@ -12,7 +14,7 @@ use oleaph_graph::{
 use super::holding::Unread;
 use crate::command::body::Access;
 use crate::outcome::Abort;
-use crate::span::Spans;
+use crate::span::{Spans, Window};
 
 /// The most vertices a call lists at once.
 pub const MOST_LISTED: usize = 1 << 16;
@@ -206,14 +208,31 @@ impl<'held> Bounded<'held> {
     /// stops where the shard it runs on does not hold them all, as for a
     /// vertex it does not hold.
     pub(super) fn beside(&mut self, keys: &[Vec<u8>]) -> Result<(), Unread> {
+        self.reach(Access::Read, |graph| held_beside(graph, all_of(keys)))
+    }
+
+    /// Whether the call may read what `windows` ask for, as
+    /// [`Bounded::beside`] says of keys one by one.
+    pub(super) fn windows(&mut self, windows: &[Window]) -> Result<(), Unread> {
         self.reach(Access::Read, |graph| {
-            let held = |all: &Spans| keys.iter().all(|key| all.contains(key));
-            if graph.keys().is_none_or(held) {
-                Ok(())
-            } else {
-                Err(Abort::Ungraphed)
-            }
+            let within = |held: &Spans| {
+                let mut spans = windows.iter().map(Window::span);
+                spans.all(|span| held.holds(Bound::Included(span.start()), span.end().bound()))
+            };
+            held_beside(graph, within)
         })
+    }
+
+    /// Whether the call may write `keys`, as [`Bounded::beside`] says of
+    /// those it reads.
+    pub(super) fn beside_changed(&mut self, keys: &[Vec<u8>]) -> Result<(), Unread> {
+        self.reach(Access::Write, |graph| held_beside(graph, all_of(keys)))
+    }
+
+    /// Has the call come to nothing, for `why`, whatever it does yet.
+    pub(super) fn stop(&mut self, why: Abort) -> Unread {
+        let _first = self.stopped.get_or_insert(why);
+        Unread::Ungraphed
     }
 
     /// The vertices that carry `label`, or all.
@@ -249,10 +268,26 @@ impl<'held> Bounded<'held> {
             (None, _) | (Some(Access::Read), Access::Write) => Err(Abort::Ungranted),
             (Some(_), _) => self.stopped.clone().map_or(Ok(()), Err),
         };
-        may.and_then(|()| ask(&mut *self.graph)).map_err(|abort| {
-            let _first = self.stopped.get_or_insert(abort);
-            Unread::Ungraphed
-        })
+        may.and_then(|()| ask(&mut *self.graph))
+            .map_err(|abort| self.stop(abort))
+    }
+}
+
+/// Whether a shard's keys are all of `keys` and more.
+fn all_of(keys: &[Vec<u8>]) -> impl Fn(&Spans) -> bool {
+    |held| keys.iter().all(|key| held.contains(key))
+}
+
+/// That the keys of the shard of `graph` are `enough`, as far as is known
+/// there.
+fn held_beside(
+    graph: &(dyn Graphing + Send + '_),
+    enough: impl Fn(&Spans) -> bool,
+) -> Result<(), Abort> {
+    if graph.keys().is_none_or(enough) {
+        Ok(())
+    } else {
+        Err(Abort::Ungraphed)
     }
 }
 

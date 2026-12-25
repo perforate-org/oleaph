@@ -28,6 +28,10 @@ use crate::read::{GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
 use crate::value::PropertyValue;
 
+/// How many things done the past of a graph holds at most: an edge added or
+/// removed is one at each of its ends, and each takes some hundred bytes.
+const MOST_KEPT: usize = 1 << 20;
+
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.
 #[derive(Debug, Clone)]
@@ -187,8 +191,18 @@ impl Past {
         self.order.push_back((version, vertex));
     }
 
-    /// Forgets how the graph was before `horizon`.
+    /// Forgets how the graph was before `horizon`, and more, a whole version
+    /// at a time, where so much was done since that keeping it takes too much
+    /// memory: a version may add thousands of edges.
     pub fn forget(&mut self, horizon: u64) {
+        self.forget_past(horizon, MOST_KEPT);
+    }
+
+    /// As [`Self::forget`], keeping no more than `most`.
+    fn forget_past(&mut self, horizon: u64, most: usize) {
+        let newest = self.order.len().checked_sub(1);
+        let beyond = newest.and_then(|newest| self.order.get(newest.checked_sub(most)?));
+        let horizon = beyond.map_or(horizon, |(version, _)| horizon.max(*version));
         self.since = self.since.max(horizon);
         let stale = self
             .order
@@ -232,12 +246,28 @@ impl Past {
         read: &GraphRead,
         sees: impl Fn(u64) -> bool,
     ) -> Finding {
-        // One bounded may leave out what is to be undone.
-        let now = if let GraphRead::Incident(vertex, _) = read {
-            graph.read(&GraphRead::Incident(*vertex, u32::MAX))
-        } else {
-            graph.read(read)
-        };
+        self.then(read, graph.read(&whole(read)), sees)
+    }
+
+    /// Runs each of `reads` as [`Past::read`] does: what each finds, in their
+    /// order, and faster, as [`Partitions::read_each`] says.
+    #[must_use]
+    pub fn read_each(
+        &self,
+        graph: &Partitions,
+        reads: &[GraphRead],
+        sees: impl Fn(u64) -> bool,
+    ) -> Vec<Finding> {
+        let whole: Vec<_> = reads.iter().map(whole).collect();
+        let found = reads.iter().zip(graph.read_each(&whole));
+        found
+            .map(|(read, now)| self.then(read, now, &sees))
+            .collect()
+    }
+
+    /// What `read` found once the changes of the versions `sees` holds of had
+    /// applied, and no others, where the [`whole`] of it finds `now`.
+    fn then(&self, read: &GraphRead, now: Finding, sees: impl Fn(u64) -> bool) -> Finding {
         // How large a partition is, is told of now alone.
         let Some(vertex) = read.vertex() else {
             return now;
@@ -301,6 +331,16 @@ impl Past {
             });
         }
         Ok(unseen.into_iter())
+    }
+}
+
+/// What is read now to tell what `read` found: a bounded read may leave out
+/// what is to be undone.
+const fn whole(read: &GraphRead) -> GraphRead {
+    if let GraphRead::Incident(vertex, _) = read {
+        GraphRead::Incident(*vertex, u32::MAX)
+    } else {
+        *read
     }
 }
 
@@ -446,5 +486,45 @@ fn forget_first(mut done: OccupiedEntry<'_, GlobalVertexId, VecDeque<(u64, Done)
     let _forgot = done.get_mut().pop_front();
     if done.get().is_empty() {
         let _empty = done.remove();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::{EdgeLabel, NodeId};
+
+    use super::Past;
+    use crate::id::{Ends, GlobalVertexId, Vgp};
+    use crate::intent::EdgeIntent;
+    use crate::partitions::{Applied, Effect};
+
+    #[test]
+    fn too_much_done_is_forgotten_a_version_at_a_time() {
+        let vertex = |node: u32| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+        let mut past = Past::since(0);
+        // Two edges at each version, of two ends each.
+        for version in 1..=5 {
+            for node in 1..=2 {
+                let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(node)));
+                past.note_edge(version, &link, &Effect::from(Applied::Linked));
+            }
+        }
+        past.forget_past(0, 20);
+        assert_eq!((past.first(), past.order.len()), (0, 20), "as many as fit");
+        past.forget_past(0, 19);
+        assert_eq!((past.first(), past.order.len()), (1, 16), "one too many");
+        past.forget_past(0, 12);
+        assert_eq!((past.first(), past.order.len()), (2, 12), "up to the most");
+        past.forget_past(4, 12);
+        assert_eq!(
+            (past.first(), past.order.len()),
+            (4, 4),
+            "behind the horizon"
+        );
+        past.forget_past(4, 3);
+        assert_eq!((past.first(), past.order.len()), (5, 0), "even the newest");
+        assert!(past.done.is_empty() && past.reaches(5), "as it is now");
+        past.forget_past(5, 0);
+        assert_eq!(past.first(), 5, "nothing more");
     }
 }

@@ -84,13 +84,13 @@ impl Fake {
             state: Mutex::new(ShardState::new(shard.clone(), KvState::default())),
             route,
             shard,
-            clock: Mutex::new(Deadline::new(0)),
+            clock: Mutex::new(Deadline::ZERO),
         }
     }
 
     /// Has the commands from now on apply at `millis`.
     pub(crate) fn tick(&self, millis: u64) {
-        *self.clock.lock().unwrap() = Deadline::new(millis);
+        *self.clock.lock().unwrap() = Deadline::from_millis(millis);
     }
 
     /// Applies `command` as the next version.
@@ -462,7 +462,10 @@ fn as_of(millis: u64, vgp: u16) -> Call {
         lara_graph::EdgeLabel::new(2),
         lara_graph::Direction::Outgoing,
     );
-    Call::AsOf(AsOf::new(Deadline::new(millis), vec![Look::Vertex(read)]))
+    Call::AsOf(AsOf::new(
+        Deadline::from_millis(millis),
+        vec![Look::Vertex(read)],
+    ))
 }
 
 /// Adds a vertex to partition 7 of `replica`.
@@ -472,6 +475,36 @@ fn add_vertex(replica: &Fake) {
         labels: Vec::new(),
     }));
     assert!(matches!(added, Outcome::Graphed { .. }), "{added:?}");
+}
+
+#[test]
+fn looks_at_vertices_find_each_in_its_place_among_others() {
+    let replica = Fake::whole(Route::Here);
+    replica.tick(10);
+    add_vertex(&replica);
+    replica.tick(20);
+    let vertex_at = |node| {
+        let labels = oleaph_graph::GraphRead::Labels(vertex(7, node));
+        Look::Vertex(labels)
+    };
+    let looks = vec![
+        vertex_at(0),
+        vertex_at(1),
+        Look::Value(b"key".to_vec()),
+        vertex_at(0),
+    ];
+    let there = || Sight::Vertex(Ok(oleaph_graph::Found::Labels(Vec::new())));
+    let missing = Sight::Vertex(Err(oleaph_graph::Refusal::Failed {
+        vgp: oleaph_graph::Vgp::new(7),
+        failure: oleaph_graph::Failure::Missing,
+    }));
+    assert_eq!(
+        ask(
+            &replica,
+            Call::AsOf(AsOf::new(Deadline::from_millis(15), looks))
+        ),
+        Reply::AsOf(vec![there(), missing, Sight::Value(None), there()])
+    );
 }
 
 #[test]
@@ -489,7 +522,7 @@ fn a_leader_pledges_only_for_a_moment_its_clock_is_not_past() {
         "before it was added"
     );
     assert_eq!(applied(&replica), at, "nothing written for it");
-    let closed = Deadline::new(10).before();
+    let closed = Deadline::from_millis(10).before();
     assert_eq!(
         ask(&replica, as_of(10, 7)),
         Reply::Unsettled(Unsettled::Open { closed }),
@@ -512,7 +545,7 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
         Look::Vertices(oleaph_graph::Roster::new(None, vgps[0]..=vgps[1], 9))
     };
     let looks = |moment| {
-        let moment = Deadline::new(moment);
+        let moment = Deadline::from_millis(moment);
         let value = |key: &str| Look::Value(key.into());
         Call::AsOf(AsOf::new(
             moment,
@@ -542,7 +575,7 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
     assert_eq!(ask(&replica, looks(25)), found(Some("w"), vertices, 3));
     let half = Fake::new(Route::Here);
     half.tick(20);
-    let alone = |look| Call::AsOf(AsOf::new(Deadline::new(10), vec![look]));
+    let alone = |look| Call::AsOf(AsOf::new(Deadline::from_millis(10), vec![look]));
     let start = Look::Start("z".into());
     for unheld in [Look::Value("z".into()), list(0, 9), start] {
         assert_eq!(
@@ -574,14 +607,14 @@ fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
     let start = Look::Start("k".into());
     let started = ask(
         &replica,
-        Call::AsOf(AsOf::new(Deadline::new(15), vec![start])),
+        Call::AsOf(AsOf::new(Deadline::from_millis(15), vec![start])),
     );
     let Reply::AsOf(sights) = started else {
         panic!("where a transaction starts: {started:?}")
     };
     assert!(matches!(sights[..], [Sight::Start { .. }]), "{sights:?}");
     assert_eq!(applied(&replica), before, "nothing written for it");
-    let closed = Deadline::new(16).before();
+    let closed = Deadline::from_millis(16).before();
     assert_eq!(
         ask(&replica, as_of(16, 7)),
         Reply::Unsettled(Unsettled::Open { closed }),
@@ -598,7 +631,7 @@ fn a_read_as_of_a_moment_names_the_transaction_in_its_way() {
         oleaph_storage::TxnId::new(3),
         oleaph_storage::Primary::new(NamespaceId::DEFAULT, "z"),
     );
-    let deadline = Deadline::new(50);
+    let deadline = Deadline::from_millis(50);
     let mut draft = oleaph_storage::Draft::new(Version::ZERO);
     draft.put("z", "1");
     let part = draft.into_part(NamespaceId::DEFAULT);
@@ -844,7 +877,7 @@ fn a_script_meeting_a_prepared_transaction_or_another_shard_is_proposed() {
     draft.put("j", "x");
     let part = draft.into_part(NamespaceId::DEFAULT);
     let primary = Primary::new(NamespaceId::DEFAULT, "j");
-    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(u64::MAX), part).unwrap();
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::MAX, part).unwrap();
     let _prepared = ask(&replica, Call::Propose(Command::Prepare(prepare)));
     let held = applied(&replica);
     let set = Script::new().put("k", "2", When::Absent);
@@ -930,7 +963,7 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
     assert_eq!(
         read,
         Reply::Applied(Outcome::Called {
-            at: Stamp::new(kept, Deadline::new(0)),
+            at: Stamp::new(kept, Deadline::ZERO),
             reply: oleaph_storage::Interpreted::Replied(b"1".to_vec())
         })
     );
@@ -989,9 +1022,9 @@ pub(crate) const NOW: u64 = 1_000_000;
 /// `replica` as of `at`, told that it is `now`.
 fn queried(replica: &Fake, at: Version, now: u64, (name, args): (&str, &[&str])) -> Reply {
     let call = crate::fixture::call(name, args).with_access(oleaph_storage::Access::Read);
-    let query = Query::new(at, Deadline::new(now), call).unwrap();
+    let query = Query::new(at, Deadline::from_millis(now), call).unwrap();
     query
-        .answer(replica, Deadline::new(NOW))
+        .answer(replica, Deadline::from_millis(NOW))
         .now_or_never()
         .unwrap()
 }
@@ -1007,7 +1040,7 @@ fn a_query_runs_as_of_its_version_and_its_moment() {
     let told = |at: Version, value: &str, now: u64| {
         let reply = format!("{value}@{now}");
         Reply::Applied(Outcome::Called {
-            at: Stamp::new(at, Deadline::new(now)),
+            at: Stamp::new(at, Deadline::from_millis(now)),
             reply: oleaph_storage::Interpreted::Replied(reply.into_bytes()),
         })
     };
@@ -1071,7 +1104,7 @@ fn a_call_reads_the_graph_and_changes_it_through_the_log() {
     for (at, found) in [(before, "false"), (after, "true")] {
         let reply = oleaph_storage::Interpreted::Replied(found.into());
         let told = Outcome::Called {
-            at: Stamp::new(at, Deadline::new(NOW)),
+            at: Stamp::new(at, Deadline::from_millis(NOW)),
             reply,
         };
         assert_eq!(

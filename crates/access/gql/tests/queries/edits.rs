@@ -722,11 +722,12 @@ fn edges_that_have_properties_are_edited() {
             "-, new; 40, old",
             2,
         ),
-        // One without properties any more is like one that never had any.
+        // One without properties any more is like one that never had any, and
+        // keeps nothing.
         (
             "MATCH (a)-[e:KNOWS {kind: 'new'}]->(b) REMOVE e.kind",
             "-, -; 40, old",
-            2,
+            1,
         ),
         (
             "MATCH (a:Admin)-[e:KNOWS]->(b) FILTER e.kind IS NULL DELETE e",
@@ -740,6 +741,25 @@ fn edges_that_have_properties_are_edited() {
             assert_eq!(rows(&answer.unwrap(), &known), wanted, "{text}");
         }
         assert_eq!(held.revisions(), records, "{text}");
+    }
+}
+
+/// The first properties of an edge make it another, whose old one goes with
+/// those deleted, on either side of it.
+#[test]
+fn an_edge_is_deleted_as_another_gets_its_first_properties() {
+    let nothing = BTreeMap::new();
+    for (kept, gone) in [(25, 40), (40, 25)] {
+        let (mut held, known) = people();
+        let text = format!(
+            "MATCH (a:Admin)-[e:KNOWS]->({{age: {kept}}}), (a)-[f:KNOWS]->({{age: {gone}}})
+             SET e.since = 1 DELETE f"
+        );
+        let (_answer, changes) = held.edit(&text, &nothing).unwrap();
+        assert_eq!(changes.unlinked.len(), 2, "{text}");
+        let seen = "MATCH (:Admin)-[e:KNOWS]->(b) RETURN b.age, e.since";
+        let answer = held.gql(seen, &nothing).unwrap();
+        assert_eq!(rows(&answer, &known), format!("{kept}, 1"), "{text}");
     }
 }
 
@@ -876,4 +896,18 @@ fn an_edit_keeps_the_entries_of_the_edges_it_changes() {
     let twice = "MATCH ()-[e:KNOWS]->() SET e.name = 'x'";
     let failed = since().edit(twice, &BTreeMap::new()).unwrap_err();
     assert!(matches!(failed, Failed::Fault(Fault::Taken)), "{failed}");
+}
+
+#[test]
+fn an_edit_says_whether_it_returns_anything() {
+    let catalog = Catalog::default().learn(&[Named::NodeLabel("Person".parse().unwrap())]);
+    let catalog = catalog.unwrap();
+    for (text, returns) in [
+        ("INSERT (n:Person)", false),
+        ("INSERT (n:Person) RETURN n", true),
+    ] {
+        let parsed = Parsed::gql(text).unwrap();
+        let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
+        assert_eq!(edit.returns(), returns, "{text}");
+    }
 }

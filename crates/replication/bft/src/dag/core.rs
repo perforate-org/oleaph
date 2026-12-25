@@ -20,7 +20,6 @@
 //! stops making blocks yet: the rule that lets an idle shard rest comes
 //! next.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
@@ -43,11 +42,11 @@ use super::{
 use crate::checkpoint::Height;
 use crate::committee::{Domain, Endorsement, Vouchers};
 use crate::dag::{
-    Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel, Payload,
-    Unsound, Vertex,
+    Attested, Batch, Block, BlockHeader, Carried, Claims, Origin, Parcel, Payload, Unsound, Vertex,
 };
 use crate::dag::{Certificate, Weight};
-use crate::vertex::Given;
+use crate::order::Docket;
+use crate::vertex::{Given, Lane, Laned, Lanes, Load};
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
@@ -372,9 +371,10 @@ pub enum Event {
     Expired(Round),
     /// Its node has applied these ledgers: its next blocks say so.
     Applied(Attested),
-    /// Clients gave it these commands, in this order: its next block with
-    /// room carries one, or names one too long to travel with a block.
-    Given(Vec<Given>),
+    /// Clients gave it these commands, in this order: its next blocks with
+    /// room carry them, as their lanes' turns come, or name those too long
+    /// to travel with a block.
+    Given(Vec<Laned>),
     /// A parcel came, from this member.
     Delivered(NodeId, Parcel),
     /// Its node holds the state of this height for good, and starts
@@ -385,10 +385,10 @@ pub enum Event {
 }
 
 impl Event {
-    /// A client gave it `command`.
+    /// Its node gave it `command`.
     #[must_use]
     pub fn given(command: impl Into<Given>) -> Self {
-        Self::Given(vec![command.into()])
+        Self::Given(vec![Laned::new(Lane::Node, command)])
     }
 }
 
@@ -575,6 +575,15 @@ impl Step {
     }
 }
 
+/// What a member knows of a block it takes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// What it says of itself: that is to be checked.
+    Told,
+    /// That it is sound: the member checked it before it kept it.
+    Kept,
+}
+
 /// Whether a member need wait no more for a round's leaders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Led {
@@ -640,12 +649,11 @@ pub struct Core {
     drain: Drain,
     /// Whether it has made a block since it last rested.
     wake: Wake,
-    /// The commands it was given that none of its blocks carries yet, in
-    /// the order they came.
-    pending: VecDeque<Command>,
+    /// The commands it was given that none of its blocks carries yet.
+    pending: Lanes,
     /// Its own blocks whose commands no leader block has taken in yet.
     laden: Laden,
-    /// The parcels it holds, was given and waits for.
+    /// The parcels it holds and waits for.
     freight: Freight,
     /// What its next blocks say it has applied.
     attested: Attested,
@@ -693,7 +701,7 @@ impl Core {
             witnesses,
             drain,
             wake: Wake::Rested,
-            pending: VecDeque::new(),
+            pending: Lanes::default(),
             laden: Laden::default(),
             freight: Freight::default(),
             attested: Attested::NONE,
@@ -768,9 +776,7 @@ impl Core {
         }
         // A block it took in because of a leader block it had committed
         // waits until it finds that one committed again.
-        for _ in 0..core.waiting.len() {
-            core.settled(&mut step);
-        }
+        core.settled(&mut step);
         let held = core.blocks.iter().map(|(id, _)| id);
         let done: Vec<BlockId> = held.filter(|id| core.ledger.holds(*id)).collect();
         core.drain.settled(&done);
@@ -812,6 +818,11 @@ impl Core {
 
     /// Takes `block` in again, which it kept: as one that came, or its
     /// own last as it is, if that is of a round it keeps no blocks of.
+    ///
+    /// It keeps none but those it took in or made, and its journal knows a
+    /// record that is not as it was written: none is checked again. A
+    /// member checks some 5,000 signatures a second, and one that starts
+    /// again has as many blocks as the committee made in minutes.
     fn retake(&mut self, block: Block, step: &mut Step) {
         let header = block.rules();
         let own = header.author() == self.config.node && !self.dag.keeps(header.round());
@@ -820,25 +831,35 @@ impl Core {
             self.dag.hold(id, header.clone());
             self.keep(id, block, &header);
         } else {
-            let _unfit = self.take(block, step);
+            let _unfit = self.receive(block, step, Known::Kept);
         }
     }
 
     /// Notes the last leader block the DAG commits, and takes in the
-    /// blocks that waited for that.
+    /// blocks that waited for that, until none does.
+    ///
+    /// It decides each slot once, and not from the first again for each
+    /// block that waits: a member that starts again has as many of both as
+    /// its node saved no state of.
     fn settled(&mut self, step: &mut Step) {
-        let (open, _) = self.open;
-        let led = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
-            .from(open)
-            .decided(self.round())
-            .into_iter()
-            .filter(|(_, decision)| matches!(decision, Decision::Commit(_)))
-            .map(|(slot, _)| slot.round())
-            .max();
-        if let Some(led) = led {
+        let (mut from, _) = self.open;
+        loop {
+            let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
+                .from(from)
+                .decided(self.round());
+            let commits = decided
+                .iter()
+                .filter(|(_, decision)| matches!(decision, Decision::Commit(_)));
+            let Some(led) = commits.map(|(slot, _)| slot.round()).max() else {
+                return;
+            };
             self.dag.commit(led);
             let taken = self.pass();
+            if taken.is_empty() {
+                return;
+            }
             self.sweep(taken, step);
+            from = led;
         }
     }
 
@@ -947,14 +968,14 @@ impl Core {
     /// for a sub-DAG it committed: one that lets old blocks go (any but
     /// one of [`Config::keeping`]) holds them until the event after the
     /// one that committed the sub-DAG, or [`Core::bare`].
-    pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = Cow<'_, [u8]>> {
+    pub fn commands(&self, subdag: &Subdag) -> impl Iterator<Item = Docket> {
         let blocks = subdag.blocks().iter().filter_map(|id| self.block(*id));
         blocks.flat_map(|block| {
             let apart = block.header().payload().apart();
             let parcel = apart.and_then(|named| self.parcel(named));
             let own = block.batch().commands().iter();
-            let own = own.map(|command| Cow::Borrowed(command.as_bytes()));
-            own.chain(parcel.map(|parcel| Cow::Owned(parcel.bytes())))
+            let own = own.map(|command| command.docket().clone());
+            own.chain(parcel.map(|parcel| Docket::new(parcel.bytes())))
         })
     }
 
@@ -1028,6 +1049,13 @@ impl Core {
         self.first.last().clone()
     }
 
+    /// The first round it keeps blocks of: it takes none of an earlier one
+    /// in.
+    #[must_use]
+    pub const fn first_kept(&self) -> Round {
+        self.dag.first_kept()
+    }
+
     /// The members that seem to have stopped: those whose last block it took
     /// in is 8 rounds (`SILENT`) or more before the last of all.
     #[must_use]
@@ -1084,10 +1112,7 @@ impl Core {
             Event::Applied(attested) => self.attested = attested,
             Event::Given(commands) => {
                 for command in commands {
-                    match command {
-                        Given::Short(command) => self.pending.push_back(command),
-                        Given::Long(parcel) => self.freight.give(parcel, self.pending.len()),
-                    }
+                    self.pending.give(command);
                 }
             }
             // The blocks that waited for it are offered with the rest.
@@ -1124,9 +1149,15 @@ impl Core {
         Some(Certificate::of(applied, blocks))
     }
 
-    /// Takes `block` in, or keeps it until it holds what the block waits
-    /// for, and then the blocks that waited for it.
+    /// Takes `block`, which another member sent or this one made, in
+    /// ([`Core::receive`]).
     fn take(&mut self, block: Block, step: &mut Step) -> Result<(), Unfit> {
+        self.receive(block, step, Known::Told)
+    }
+
+    /// Takes `block`, `known` as it is, in, or keeps it until it holds what
+    /// the block waits for, and then the blocks that waited for it.
+    fn receive(&mut self, block: Block, step: &mut Step, known: Known) -> Result<(), Unfit> {
         let epoch = block.header().epoch();
         if epoch != self.config.epoch {
             return Err(Unfit::OtherEpoch(epoch));
@@ -1139,10 +1170,13 @@ impl Core {
         // One that waits was found sound when it first came: it is not
         // checked again, only asked what it still waits for.
         if !self.waiting.contains(id) {
-            let (sound, header) = block.verify(
-                self.config.vouchers.committee(),
-                self.config.vouchers.domain(),
-            )?;
+            let (sound, header) = match known {
+                Known::Kept => (id, block.rules()),
+                Known::Told => block.verify(
+                    self.config.vouchers.committee(),
+                    self.config.vouchers.domain(),
+                )?,
+            };
             self.waiting.insert(sound, block, header);
         }
         let fit = self.settle(id, step);
@@ -1338,16 +1372,16 @@ impl Core {
             .any(|of| self.first.holds(of, leader))
     }
 
-    /// Whether a command it was given waits for its next block.
+    /// Whether a command its node gave it waits for its next block.
     #[must_use]
     pub fn loaded(&self) -> bool {
-        !self.pending.is_empty()
+        self.pending.holds(Lane::Node)
     }
 
     /// Whether it holds no command, and no block it holds waits to
     /// commit any.
     fn unladen(&self) -> bool {
-        self.pending.is_empty() && self.freight.idle() && self.drain.unladen()
+        self.pending.is_empty() && self.drain.unladen()
     }
 
     /// What its last block says it has applied: nothing, its first.
@@ -1405,7 +1439,6 @@ impl Core {
             && self.now >= rested
             && !self.ledger.opens()
             && self.pending.is_empty()
-            && self.freight.idle()
             && said == self.attested
             && ledger.height() == self.ledger.height()
             && self.drain.drained(ledger, self.round())
@@ -1537,24 +1570,20 @@ impl Core {
     }
 
     /// The commands that go with a block with room for `room` bytes, and
-    /// what its header says of them: the first parcel given, if its
-    /// turn has come and it is no longer than that, and else the
-    /// commands that wait, as many as a block carries, if there is room
-    /// for a whole batch, whatever they come to.
+    /// what its header says of them. It holds the parcel the block names,
+    /// if any, from then on.
     fn lade(&mut self, room: u64) -> (Batch, Payload) {
-        if let Some(named) = self.freight.next(room) {
-            return (Batch::EMPTY, Payload::External(named));
+        match self.pending.lade(room) {
+            Load::Along(batch) => {
+                let payload = batch.payload();
+                (batch, payload)
+            }
+            Load::Apart(parcel) => {
+                let payload = parcel.payload();
+                self.freight.keep(parcel);
+                (Batch::EMPTY, payload)
+            }
         }
-        if usize::try_from(room)
-            .unwrap_or(usize::MAX)
-            .lt(&Batch::LIMIT)
-        {
-            return (Batch::EMPTY, Payload::Empty);
-        }
-        let batch = Batch::fill(&mut self.pending);
-        self.freight.drained(batch.commands().len());
-        let payload = batch.payload();
-        (batch, payload)
     }
 
     /// Gives out the decisions of the slots it has not given yet, and
@@ -1624,12 +1653,10 @@ impl Core {
         self.drain.sunk(depth, led);
         let sunk = self.laden.sunk(depth, led);
         for block in sunk.filter_map(|id| self.blocks.whole(id)) {
-            let commands = block.batch().commands();
-            for command in commands.iter().rev() {
-                self.pending.push_front(command.clone());
-            }
-            self.freight
-                .reload(commands.len(), block.header().payload().apart());
+            let named = block.header().payload().apart();
+            let parcel = named.and_then(|named| self.freight.get(named));
+            self.pending
+                .restore(block.batch().commands(), parcel.cloned());
         }
     }
 

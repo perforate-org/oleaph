@@ -411,7 +411,7 @@ impl Stopped {
 
 impl Time for Stopped {
     fn now(&self) -> Deadline {
-        Deadline::new(self.moved.lock().checked_add(10).unwrap())
+        Deadline::from_millis(self.moved.lock().checked_add(10).unwrap())
     }
 
     async fn pause(&self, _length: Duration) {
@@ -1110,11 +1110,7 @@ fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
     assert_eq!(agreed(&client, read()), Some(value(1)));
     assert_eq!(client.reach.calls(), unproved(1, &[1, 2, 3]), "one more");
     client.time.move_on(Duration::from_secs(3));
-    let is_away = |id| {
-        client
-            .absent
-            .all_away([&NodeId::new(id)], client.time.now())
-    };
+    let is_away = |id| client.absent.away(NodeId::new(id), client.time.now());
     assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
 }
 
@@ -1130,14 +1126,26 @@ fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
     assert_eq!(applied(&client), newest);
     assert_eq!(client.reach.calls(), [2, 2], "no one else is asked");
     let wrote = |at| Reply::Applied(Outcome::Committed(Version::new(at)));
-    client.provers.lock().wrote(ledger().id(), &wrote(4));
+    client.provers.lock().saw(ledger().id(), &wrote(4));
     assert_eq!(applied(&client), newest, "with this client's writes");
-    client.provers.lock().wrote(ledger().id(), &wrote(5));
+    client.provers.lock().saw(ledger().id(), &wrote(5));
     assert_eq!(applied(&client), None, "without its last");
     // The fixture's state was attested after 1,000 s.
     let stale = committee(&nodes).beside(NodeId::new(2));
     stale.time.move_on(Duration::from_secs(1_021));
     assert_eq!(applied(&stale), None, "the others may be further on");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_reads_nothing_older_than_it_saw() {
+    let latest = |at| Reply::Values(Version::new(at), vec![None]);
+    let newest = || Call::Latest(vec![b"k".to_vec()]);
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(latest(5)))).collect();
+    let client = committee(&nodes);
+    assert_eq!(agreed(&client, newest()), Some(latest(5)));
+    client.provers.lock().saw(ledger().id(), &latest(6));
+    assert_eq!(agreed(&client, newest()), None, "all behind");
 }
 
 #[cfg(feature = "bft")]
@@ -1320,6 +1328,39 @@ fn one_member_hints_at_what_is_locked() {
     assert_eq!(client.reach.calls(), [1, 1, 2]);
 }
 
+#[cfg(feature = "bft")]
+#[test]
+fn no_proof_is_asked_of_a_member_that_went_away() {
+    let proves = Node::Proves(proof());
+    let client = committee(&[
+        (1, proves.clone()),
+        (2, proves.clone()),
+        (3, proves.clone()),
+        (4, proves),
+    ]);
+    let now = client.time.now();
+    client.absent.missed(node(1), now);
+    client.absent.missed(node(3), now);
+    client.time.move_on(Duration::from_secs(3));
+    let three = Some(Reply::Value(Some(b"3".to_vec())));
+    assert_eq!(agreed(&client, get_a()), three, "proved");
+    assert_eq!(client.reach.calls(), [2], "by the first that is there");
+    let present = client
+        .absent
+        .present(&(1..=4).map(node).collect(), client.time.now());
+    assert_eq!(present, [node(2), node(4)].into());
+    let shard = ledger().id();
+    client.provers.lock().pass(shard, &present, node(2));
+    assert_eq!(agreed(&client, get_a()), three, "proved");
+    assert_eq!(client.reach.calls(), [2, 4], "and the next that is");
+    for id in [2, 4].map(node) {
+        client.absent.missed(id, client.time.now());
+    }
+    client.time.move_on(Duration::from_secs(3));
+    assert_eq!(agreed(&client, get_a()), three, "with all of them away");
+    assert_eq!(client.reach.calls(), [2, 4, 4], "as if none were");
+}
+
 /// The reply a client passes on is the proof itself, once it shows the
 /// transaction as far on as was asked, and nothing short of that.
 #[cfg(feature = "bft")]
@@ -1331,7 +1372,7 @@ fn a_transaction_s_proof_is_passed_on_once_it_came_as_far_as_asked() {
     draft.put("d", "d");
     let namespace = ledger().namespace();
     let (primary, part) = (Primary::new(namespace, "d"), draft.into_part(namespace));
-    let prepare = Prepare::alone(id, primary, Deadline::new(1_000), part).unwrap();
+    let prepare = Prepare::alone(id, primary, Deadline::from_millis(1_000), part).unwrap();
     let kept = ledger_after(ledger(), Some(Command::Prepare(prepare)));
     let proof = encoded(&certified(&kept, &oleaph_bft::Claim::Txn(id), ATTESTED));
     let proves = Node::Proves(proof.clone());
@@ -1475,7 +1516,11 @@ fn transaction_ids_carry_the_origin() {
     let origin = 7_u128 << 64;
     assert_eq!(client.next_txn(), TxnId::new(origin | 1), "first");
     assert_eq!(client.next_txn(), TxnId::new(origin | 2), "second");
-    assert_eq!(client.now(), Deadline::new(10), "the runtime's clock");
+    assert_eq!(
+        client.now(),
+        Deadline::from_millis(10),
+        "the runtime's clock"
+    );
 }
 
 /// `registry`, in which `judges` run a judge.

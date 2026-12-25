@@ -114,7 +114,7 @@ fn applied(outcome: Outcome) -> Reply {
 fn an_edge_between_two_shards_is_changed_at_each_end_in_two_phases() {
     use oleaph_graph::{Answer as Graph, Applied, Change, EdgeIntent, Removed};
     let (ends, _) = edge_across();
-    let stamp = |moment| Stamp::new(Version::new(5), Deadline::new(moment));
+    let stamp = |moment| Stamp::new(Version::new(5), Deadline::from_millis(moment));
     let commits = [
         applied(Outcome::Prepared(stamp(6))),
         applied(Outcome::Prepared(stamp(8))),
@@ -160,7 +160,7 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
         let refused = applied(Outcome::Aborted(Abort::Graph(refusal)));
         let prepared = applied(Outcome::Prepared(Stamp::new(
             Version::new(5),
-            Deadline::new(6),
+            Deadline::from_millis(6),
         )));
         let shards = two([refused, prepared, rolled_back.clone(), rolled_back.clone()]);
         assert_eq!(change_graph(&shards, Change::RemoveEdge(ends)), Ok(answer));
@@ -168,14 +168,38 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
 }
 
 #[test]
+fn what_a_shard_could_never_hear_the_end_of_is_not_tried_again() {
+    let (ends, middle) = edge_across();
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(6));
+    let abort = Abort::Unheard(NamespaceId::DEFAULT);
+    let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
+    let refusing = || {
+        two([
+            applied(Outcome::Aborted(abort.clone())),
+            applied(Outcome::Prepared(stamp)),
+            rolled_back.clone(),
+            rolled_back.clone(),
+        ])
+    };
+    let changed = change_graph(&refusing(), oleaph_graph::Change::RemoveEdge(ends));
+    assert_eq!(changed, Err(Error::Refused(abort.clone())), "a change");
+    let batch = WriteBatch::new().put([0], "1").put(middle, "2");
+    let written = Direct::new(&refusing())
+        .write(NamespaceId::DEFAULT, batch)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(written, Err(Error::Refused(abort)), "a batch");
+}
+
+#[test]
 fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     use oleaph_graph::{Answer as Graph, Applied, Change};
     let (ends, _) = edge_across();
-    let stamp = Stamp::new(Version::new(5), Deadline::new(9));
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
     let held = Abort::Held {
         by: TxnId::new(7),
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-        deadline: Deadline::new(1_000),
+        deadline: Deadline::from_millis(1_000),
     };
     let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
     let first = [
@@ -204,6 +228,61 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     assert_eq!(unknown, Err(Error::Uncertain), "no word of the decision");
 }
 
+/// Many changes go in one transaction, each to the shards that hold its
+/// ends, which is tried again until it is made or the graph refuses one.
+#[test]
+fn many_changes_to_edges_are_one_transaction() {
+    use oleaph_graph::{EdgeIntent, EdgeIntents, Refusal};
+    let (ends, _) = edge_across();
+    let within = EdgeIntent::link(oleaph_graph::Ends::new(
+        ends.from(),
+        ends.label(),
+        ends.from(),
+    ));
+    let between = EdgeIntent::link(ends);
+    let changes: EdgeIntents = [between, within, between].into_iter().collect();
+    let change = |replies: Vec<Reply>| {
+        let shards = two([]);
+        *shards.replies.lock() = Scripted::new(replies).replies.into_inner();
+        let changing = Direct::new(&shards).change_edges(NamespaceId::DEFAULT, &changes);
+        (changing.now_or_never().unwrap(), shards)
+    };
+
+    let (made, shards) = change(transacted(None));
+    assert_eq!(made, Ok(Ok(())));
+    let [leaving, entering] = between.halves();
+    let parts = [vec![within, leaving, leaving], vec![entering, entering]];
+    assert_eq!(edges_prepared(&shards), parts);
+
+    let missing = Refusal::ReservedLabel;
+    let (refused, _) = change(transacted(Some(missing)));
+    assert_eq!(refused, Ok(Err(missing)), "not tried again");
+
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
+    let locked = Abort::Locked {
+        key: b"a".to_vec(),
+        by: TxnId::new(7),
+        primary: Primary::new(NamespaceId::DEFAULT, "a"),
+        deadline: Deadline::from_millis(1_000),
+    };
+    let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
+    let begun = transacted(None).into_iter().take(2);
+    let in_the_way = begun.chain([
+        applied(Outcome::Aborted(locked)),
+        applied(Outcome::Prepared(stamp)),
+        rolled_back.clone(),
+        rolled_back,
+        Reply::Fate(oleaph_storage::Fate::Open),
+    ]);
+    let (late, waited) = change(in_the_way.chain(transacted(None)).collect());
+    assert_eq!(late, Ok(Ok(())));
+    assert_eq!(waited.pauses.lock().len(), 1, "after a while");
+    assert_eq!(edges_prepared(&waited).len(), 4, "both parts, twice");
+
+    let (unknown, _) = change(transacted(None).into_iter().take(4).collect());
+    assert_eq!(unknown, Err(Error::Uncertain), "no word of the decision");
+}
+
 #[test]
 fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
     use oleaph_graph::EdgeIntent;
@@ -229,7 +308,7 @@ fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
 /// `refusal`, that the second shard's part is refused, and it aborts, which
 /// only the first is left to be told.
 fn transacted(refusal: Option<oleaph_graph::Refusal>) -> Vec<Reply> {
-    let stamp = Stamp::new(Version::new(5), Deadline::new(9));
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
     let (prepared, decided) = (Outcome::Prepared(stamp), Outcome::Decided(stamp));
     let committed = || [prepared.clone(), prepared.clone(), decided.clone(), decided];
     let aborted = |why| {
@@ -462,7 +541,7 @@ const FOLLOWS: crate::Step = crate::Step::new(
 fn walk(vertices: &[oleaph_graph::GlobalVertexId], steps: &[crate::Step]) -> Call {
     let walk = crate::Walk::new(vertices.to_vec(), steps.to_vec());
     let looks = vec![crate::Look::Walk(walk)];
-    Call::AsOf(crate::AsOf::new(Deadline::new(100), looks))
+    Call::AsOf(crate::AsOf::new(Deadline::from_millis(100), looks))
 }
 
 /// One hop of [`FOLLOWS`] from `vertices`.
@@ -495,7 +574,7 @@ fn two_hops(shards: &Scripted, starts: &[oleaph_graph::GlobalVertexId]) -> Reach
 #[test]
 fn a_traversal_reads_every_hop_as_of_one_moment() {
     let now = crate::Snapshot::now(&Scripted::default(), NamespaceId::DEFAULT).moment();
-    assert_eq!(now, Deadline::new(100), "the coordinators' clock");
+    assert_eq!(now, Deadline::from_millis(100), "the coordinators' clock");
     let [a, b, c, d] = [vertex(1, 1), vertex(1, 2), vertex(9000, 1), vertex(9000, 2)];
     let shards = Scripted {
         // Where the slot of partition 8192 starts.
@@ -514,7 +593,7 @@ fn a_traversal_reads_every_hop_as_of_one_moment() {
 fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
     let [a, c] = [vertex(1, 1), vertex(9000, 1)];
     let open = Unsettled::Open {
-        closed: Deadline::new(99),
+        closed: Deadline::from_millis(99),
     };
     let shards = Scripted {
         second: Some(&[0xFF, 0x20, 0x00]),
@@ -565,7 +644,7 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
     let held = Abort::Held {
         by: TxnId::new(3),
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-        deadline: Deadline::new(50),
+        deadline: Deadline::from_millis(50),
     };
     let aborted = || Reply::Applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(3))));
     let shards = Scripted::new([
@@ -713,7 +792,7 @@ fn listing(
     // A page that is full leaves what comes after its last vertex.
     let roster = last.map_or(Some(whole), |vertex| whole.rest(&vec![vertex; FULL]));
     let looks = vec![crate::Look::Vertices(roster.expect("some is left"))];
-    Call::AsOf(crate::AsOf::new(Deadline::new(100), looks))
+    Call::AsOf(crate::AsOf::new(Deadline::from_millis(100), looks))
 }
 
 #[test]

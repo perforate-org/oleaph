@@ -1,6 +1,7 @@
 //! A query on its way from its text to its answer.
 
 pub(crate) mod answer;
+pub(crate) mod cause;
 pub(crate) mod edit;
 pub mod frame;
 mod heading;
@@ -16,6 +17,7 @@ use self::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
+use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Lowered, Purpose};
 use crate::plan::{Plan, Slot};
 use crate::row::Row;
@@ -32,6 +34,7 @@ use crate::spread::{Parted, Spread};
 pub struct Query {
     asked: Asked,
     lowered: Lowered,
+    columns: Vec<ResultColumn>,
 }
 
 impl Query {
@@ -46,9 +49,13 @@ impl Query {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Self, Unfit> {
-        let lowered = parsed.lowered(Purpose::Read, catalog, parameters)?;
+        let (lowered, columns) = parsed.answered(Purpose::Read, catalog, parameters)?;
         let asked = Asked::new(parsed.text(), parameters, catalog, &lowered);
-        Ok(Self { asked, lowered })
+        Ok(Self {
+            asked,
+            lowered,
+            columns,
+        })
     }
 
     /// The names in it that the catalog has no number for. Nothing goes by
@@ -80,7 +87,8 @@ impl Query {
             .await?;
         Ok(Found {
             run,
-            columns: &plan.columns,
+            columns: &self.columns,
+            places: &plan.columns,
             rows,
         })
     }
@@ -94,7 +102,7 @@ impl Query {
         &'q self,
         graph: &'q G,
     ) -> Result<Found<'q, G>, Broken<G::Error>> {
-        Found::of(&self.lowered.plan, Run::new(graph)).await
+        Found::of(&self.lowered.plan, &self.columns, Run::new(graph)).await
     }
 }
 
@@ -102,18 +110,25 @@ impl Query {
 #[derive(Debug)]
 pub struct Found<'q, G> {
     run: Run<'q, G>,
-    columns: &'q [(String, Slot)],
+    columns: &'q [ResultColumn],
+    /// Where the rows have the values of these.
+    places: &'q [(String, Slot)],
     rows: Vec<Row>,
 }
 
 impl<'q, G: Graph> Found<'q, G> {
-    /// What `plan` finds in the graph as `run` knows it, all of which is read
-    /// from here.
-    pub(crate) async fn of(plan: &'q Plan, mut run: Run<'q, G>) -> Result<Self, Broken<G::Error>> {
+    /// What `plan`, which returns `columns`, finds in the graph as `run`
+    /// knows it, all of which is read from here.
+    pub(crate) async fn of(
+        plan: &'q Plan,
+        columns: &'q [ResultColumn],
+        mut run: Run<'q, G>,
+    ) -> Result<Self, Broken<G::Error>> {
         let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
         Ok(Self {
             run,
-            columns: &plan.columns,
+            columns,
+            places: &plan.columns,
             rows,
         })
     }
@@ -124,6 +139,11 @@ impl<'q, G: Graph> Found<'q, G> {
     #[must_use]
     pub const fn mark(&self) -> Option<Mark> {
         self.run.mark()
+    }
+
+    /// As [`Run::conform`].
+    pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
+        self.run.conform().await
     }
 
     /// The graph as it is known now.
@@ -148,7 +168,7 @@ impl<'q, G: Graph> Found<'q, G> {
         } else {
             self.rows.as_slice()
         };
-        answer::answer(self.run.known(), self.columns, rows, catalog).await
+        answer::answer(self.run.known(), self.columns, self.places, rows, catalog).await
     }
 
     /// It as an answer, the graph shown by the names in `catalog`.

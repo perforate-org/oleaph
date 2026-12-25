@@ -6,18 +6,20 @@ use std::convert::Infallible;
 use std::ops::Bound;
 
 use oleaph_codec::Order;
+use oleaph_cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
-use self::cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
 pub(super) use self::due::{Due, Forgetting};
+pub use self::earlier::Earlier;
 pub use self::fielded::{
     Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Shelf, Shelved, Shelving,
     StateLeaves, Stock,
 };
 pub use self::history::History;
+pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
 pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::strata::{
@@ -26,10 +28,11 @@ pub use self::strata::{
 use super::{Footprint, Version, Versions};
 
 mod checkpoints;
-mod cow;
 mod due;
+mod earlier;
 mod fielded;
 mod history;
+mod leaf;
 mod paged;
 mod strata;
 mod sweeping;
@@ -569,7 +572,9 @@ impl Lanes for Memory {
 
 /// The keys of [`Memory`] between two bounds.
 #[derive(Debug)]
-pub struct MemoryRange<'a>(std::iter::Flatten<std::option::IntoIter<cow::Range<'a, Versions>>>);
+pub struct MemoryRange<'a>(
+    std::iter::Flatten<std::option::IntoIter<oleaph_cow::Range<'a, Versions>>>,
+);
 
 impl<'a> Iterator for MemoryRange<'a> {
     type Item = Result<Record<'a>, Infallible>;

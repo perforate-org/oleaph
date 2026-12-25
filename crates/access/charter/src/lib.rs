@@ -4,7 +4,7 @@
 //! ```text
 //! # a comment
 //! shard <id>
-//! registry | shared <directory shard id> | steward <principal>
+//! registry | shared <directory shard id> [<units each> <units more>] | steward <principal>
 //! namespace <id> <name>
 //! member <id> <addr> <transport key> <vote key> <operator>
 //! writer <principal>
@@ -28,6 +28,11 @@
 //! A charter with a `shared` line charters a shard that many namespaces
 //! share, each with its own writers, as the directory of namespaces that
 //! the shard it names keeps places them there ([`oleaph_bft::Shared`]).
+//! It may say how much they use of the shard in a second: so many units
+//! each, and so many more for all of them together, where a write is a unit,
+//! and one more for each KiB it is long. It may then say how much each
+//! holds at most, as `32MiB`. Without, it is
+//! [`Quota::DEFAULT`]. A write past that changes nothing.
 //! One with `steward` lines charters such a directory: anyone opens
 //! namespaces in it, on the shards those principals name
 //! ([`oleaph_meta::tenants::Tenants`]). Neither takes `writer` lines, and
@@ -111,15 +116,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Change, ChunkHash, Committee, Epoch, KeysIn, Pace, Setting, Slack, Terms, Unfit, Vouchers,
-    Writers,
+    Change, ChunkHash, Committee, Epoch, KeysIn, Pace, Quota, Setting, Shared, Slack, Terms, Unfit,
+    Vouchers, Writers,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Principal, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Chartered, NamespaceName};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{Ceiling, NamespaceId, ShardId};
 
 /// Why a charter's file did not read.
 #[derive(Debug, thiserror::Error)]
@@ -264,7 +269,7 @@ pub enum Keeps {
     Registry,
     /// The namespaces that share the shard, as the directory in this other
     /// shard places them there.
-    Shared(ShardId),
+    Shared(Shared),
     /// The directory of the namespaces that share shards, which these
     /// stewards name.
     Directory(BTreeSet<Principal>),
@@ -289,7 +294,8 @@ impl std::fmt::Display for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Charter => {
-                "`shard <id>`, `registry`, `shared <shard id>`, `steward <principal>`, \
+                "`shard <id>`, `registry`, `shared <shard id> [<units each> <units more>]`, \
+                 `steward <principal>`, \
                  `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
@@ -429,7 +435,17 @@ impl Draft {
             ["registry"] => self.keep(Keeps::Registry),
             ["shared", directory] => {
                 let directory = directory.parse().map_err(|_| Problem::Unreadable)?;
-                self.keep(Keeps::Shared(ShardId::new(directory)))
+                self.keep(Keeps::Shared(Shared::new(ShardId::new(directory))))
+            }
+            ["shared", directory, each, more, holds @ ..] if holds.len() < 2 => {
+                let number = |word: &str| word.parse().map_err(|_| Problem::Unreadable);
+                let shared = Shared::new(ShardId::new(number(directory)?));
+                let used = Quota::new(number(each)?, number(more)?);
+                let quota = holds.iter().try_fold(used, |quota, most| {
+                    let most: Ceiling = most.parse().map_err(|_| Problem::Unreadable)?;
+                    Ok(quota.holding(most.bytes().get()))
+                })?;
+                self.keep(Keeps::Shared(shared.on(quota)))
             }
             ["steward", principal] => {
                 let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
@@ -701,7 +717,9 @@ mod tests {
     use oleaph_meta::Chartered;
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Charter, CharterError, Form, Keeps, KeysIn, Pace, Problem, Slack, Unfit};
+    use super::{
+        Charter, CharterError, Form, Keeps, KeysIn, Pace, Problem, Quota, Shared, Slack, Unfit,
+    };
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -760,7 +778,12 @@ mod tests {
         let parse = |lines: &str| Charter::parse(&format!("shard 40\n{lines}\n{}", member(1, "a")));
         let keeps = |lines: &str| parse(lines).unwrap().keeps().clone();
         assert_eq!(keeps(""), Keeps::Data);
-        assert_eq!(keeps("shared 90"), Keeps::Shared(ShardId::new(90)));
+        let shared = Shared::new(ShardId::new(90));
+        assert_eq!(keeps("shared 90"), Keeps::Shared(shared));
+        let limited = shared.on(Quota::new(5, 60));
+        assert_eq!(keeps("shared 90 5 60"), Keeps::Shared(limited));
+        let held = shared.on(Quota::new(5, 60).holding(7 << 20));
+        assert_eq!(keeps("shared 90 5 60 7MiB"), Keeps::Shared(held));
         assert_eq!(
             keeps(&format!("steward {ann}\nsteward {bob}")),
             Keeps::Directory(BTreeSet::from([ann, bob]))
@@ -777,6 +800,13 @@ mod tests {
                 Problem::SameSteward(ann),
             ),
             ("\nshared s90".to_owned(), Problem::Unreadable),
+            ("\nshared 90 5".to_owned(), Problem::Unknown(Form::Charter)),
+            ("\nshared 90 5 many".to_owned(), Problem::Unreadable),
+            ("\nshared 90 5 60 7".to_owned(), Problem::Unreadable),
+            (
+                "\nshared 90 5 60 7MiB 8MiB".to_owned(),
+                Problem::Unknown(Form::Charter),
+            ),
         ] {
             assert_eq!(parse(&lines), twice(problem), "{lines}");
         }

@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use oleaph_crypto::merkle::{Digest, Path, Twig};
-use oleaph_storage::{PagedError, StateLeaves, Stock};
+use oleaph_storage::{Fielded, PagedError, StateLeaves, Stock};
 
 use crate::checkpoint::ChunkHash;
 
@@ -80,27 +80,50 @@ impl Eq for Handed {}
 /// bytes, and never changes after. A checkpoint hands over the chunks
 /// filled since the last and the one being filled, however many there
 /// are before.
+///
+/// A copy shares all but the last few entries.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Roll {
     /// The full chunks: the bytes of those no checkpoint handed over yet.
     full: Vec<Arc<Piece>>,
-    /// The entries after them.
+    /// The entries after them but the last, in runs of [`Roll::RUN`] bytes
+    /// at the least.
+    runs: Vec<Arc<[u8]>>,
+    /// The last entries.
     open: Vec<u8>,
+    /// How many bytes the entries after the full chunks are.
+    filled: usize,
 }
 
 impl Roll {
     /// How many bytes fill a chunk.
     pub(crate) const FULL: usize = 1_048_576;
 
+    /// How many bytes make a run.
+    const RUN: usize = 4096;
+
     /// Adds the entry made of `parts`, one after another.
     pub(crate) fn push(&mut self, parts: &[&[u8]]) {
         for part in parts {
             self.open.extend_from_slice(part);
+            self.filled = self.filled.saturating_add(part.len());
         }
-        if self.open.len() >= Self::FULL {
-            let filled = Piece::fresh(std::mem::take(&mut self.open));
-            self.full.push(Arc::new(filled));
+        if self.filled >= Self::FULL {
+            self.full.push(Arc::new(Piece::fresh(self.unfilled())));
+            self.runs.clear();
+            self.open.clear();
+            self.filled = 0;
+        } else if self.open.len() >= Self::RUN {
+            self.runs.push(Arc::from(self.open.as_slice()));
+            self.open.clear();
         }
+    }
+
+    /// The entries after the full chunks.
+    fn unfilled(&self) -> Vec<u8> {
+        let runs = self.runs.iter().map(AsRef::as_ref);
+        let entries: Vec<&[u8]> = runs.chain([self.open.as_slice()]).collect();
+        entries.concat()
     }
 
     /// Its chunks, in order, for a checkpoint: from now on the store has
@@ -113,8 +136,8 @@ impl Roll {
                 Arc::unwrap_or_clone(std::mem::replace(piece, kept))
             })
             .collect();
-        if !self.open.is_empty() {
-            pieces.push(Piece::fresh(self.open.clone()));
+        if self.filled > 0 {
+            pieces.push(Piece::fresh(self.unfilled()));
         }
         pieces
     }
@@ -190,7 +213,10 @@ impl Larder {
         }
         let sizes = leaves.iter().map(|(_, content)| content.len());
         if leaves.len() > 1 && !(0..=LOAD).contains(&sizes.sum()) {
-            let each = leaves.chunks(1).filter_map(Twig::over).collect::<Vec<_>>();
+            let each = leaves
+                .chunks(1)
+                .filter_map(|leaf| Twig::over(leaf, Fielded::named));
+            let each = each.collect::<Vec<_>>();
             return Ok(Some(Helping::Twigs(Twig::bundle(&each, FAN))));
         }
         Ok(Some(Helping::Leaves(leaves.to_vec())))
@@ -199,6 +225,8 @@ impl Larder {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use oleaph_crypto::merkle::{Path, Twig};
     use oleaph_storage::{
         Command, Fielded, FieldedState, Housing as _, Retention, Stock, Version, WriteBatch,
@@ -220,7 +248,7 @@ mod tests {
         let all = stock.leaves(b"k", b"l").unwrap();
         let each: Vec<Twig> = all
             .chunks(1)
-            .map(|leaf| Twig::over(leaf).unwrap())
+            .map(|leaf| Twig::over(leaf, Fielded::named).unwrap())
             .collect();
         Larder::new(Twig::bundle(&each, all.len().div_ceil(every)), stock)
     }
@@ -242,13 +270,31 @@ mod tests {
                     pending.extend(below.map(|(twig, on)| (at.then(on), Some(twig.hash()))));
                 }
                 Helping::Leaves(leaves) => {
-                    let made = Twig::over(&leaves).unwrap().hash();
+                    let made = Twig::over(&leaves, Fielded::named).unwrap().hash();
                     assert!(hash.is_none_or(|hash| hash == made), "the one asked for");
                     whole.extend(leaves);
                 }
             }
         }
-        (Twig::over(&whole).unwrap(), parts)
+        (Twig::over(&whole, Fielded::named).unwrap(), parts)
+    }
+
+    #[test]
+    fn a_copy_of_a_roll_shares_all_but_its_last_entries() {
+        let mut roll = Roll::default();
+        let entry = [3; Roll::RUN.div_ceil(4)];
+        for _ in 0..3 {
+            roll.push(&[&entry]);
+        }
+        assert_eq!((roll.runs.len(), roll.open.len()), (0, 3 * entry.len()));
+        for _ in 3..9 {
+            roll.push(&[&entry]);
+        }
+        assert_eq!((roll.runs.len(), roll.open.len()), (2, entry.len()));
+        let copy = roll.clone();
+        let mut runs = roll.runs.iter().zip(&copy.runs);
+        assert!(runs.all(|(run, copied)| Arc::ptr_eq(run, copied)));
+        assert_eq!(copy.unfilled(), entry.repeat(9));
     }
 
     #[test]
@@ -266,7 +312,7 @@ mod tests {
         let leaves = larder.stock.leaves(b"k", b"l").unwrap();
         let each: Vec<Twig> = leaves
             .chunks(1)
-            .map(|leaf| Twig::over(leaf).unwrap())
+            .map(|leaf| Twig::over(leaf, Fielded::named).unwrap())
             .collect();
         let (_, down) = Twig::unfold(&each).unwrap();
         assert_ne!(down[9], ways[2], "further down");

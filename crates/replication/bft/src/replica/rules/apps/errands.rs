@@ -100,7 +100,7 @@ pub(super) fn next(
             } else if awaited.contains(&id) {
                 answers.decided(id, committee)
             } else {
-                Some(sent.outcall().due().unwrap_or(Deadline::new(0)))
+                Some(sent.outcall().due().unwrap_or(Deadline::ZERO))
             }
         })
         .min();

@@ -3,7 +3,7 @@
 //! reaches the keys outside its app's space.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Chunk, ChunkName};
 use oleaph_crypto::Principal;
@@ -129,7 +129,7 @@ impl Objects {
             catalog: Catalog::new(shared),
             refused,
             now: UNIX_EPOCH
-                .checked_add(Duration::from_millis(now.millis()))
+                .checked_add(now.since(Deadline::ZERO))
                 .unwrap_or(UNIX_EPOCH),
         })
     }

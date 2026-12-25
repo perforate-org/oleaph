@@ -10,6 +10,9 @@ use oleaph_graph::Vgp;
 pub struct Mark(u64);
 
 impl Mark {
+    /// That of a catalog which never said anything of what is marked.
+    pub(super) const NONE: Self = Self(0);
+
     /// The partition whose mark a query reads for that of all: the last, the
     /// nearest to where the entries of indexes are.
     const READ: Vgp = Vgp::new(Vgp::COUNT - 1);

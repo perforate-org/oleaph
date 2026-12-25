@@ -1,6 +1,5 @@
 //! What an order looks like without its chains, and made whole again.
 
-use std::borrow::Cow;
 use std::time::Duration;
 
 use oleaph_codec::Reader;
@@ -11,7 +10,7 @@ use oleaph_storage::{Command, Deadline, Face, RequestHead};
 use super::shelf::{IDLE, Number};
 use super::{ABRIDGED, APART, Abridging, Callers, USERS_LONGEST, Unknown};
 use crate::fixture::key;
-use crate::order::{Ingress, Nonce, Order, SignedBatch, SignedIngress, encoded};
+use crate::order::{Docket, Ingress, Nonce, Order, SignedBatch, SignedIngress, encoded};
 use crate::view::Time;
 
 fn at(seconds: u64) -> Time {
@@ -31,7 +30,7 @@ fn ingress(expiry: Time, command: Vec<u8>) -> Ingress {
 /// The command that carries a request `by` signed.
 fn asking(by: &SigningKey) -> Vec<u8> {
     let post = ("POST", "node", "/games/shop/buy?arg=1");
-    let request = RequestHead::new(post, Vec::new(), Deadline::new(9))
+    let request = RequestHead::new(post, Vec::new(), Deadline::from_millis(9))
         .sign(b"", Chain::direct(by.verifying_key()), by)
         .unwrap();
     let app = "shop".parse().unwrap();
@@ -77,25 +76,25 @@ fn an_order_of_callers_heard_before_travels_by_their_numbers() {
     ] {
         let bytes = order.encode();
         let mut callers = Callers::default();
-        assert_eq!(callers.abridged(&order, bytes.clone()), bytes, "not heard");
+        assert_eq!(abridged_by(&callers, &order), bytes, "not heard");
         // Five bytes for the tag and the count, and twelve for each number.
         callers.hear_user(&direct(&key(2)), at(0));
         let user = direct(&key(2)).len();
-        let abridged = callers.abridged(&order, bytes.clone());
+        let abridged = abridged_by(&callers, &order);
         if users > 0 {
             assert_eq!(abridged.len(), bytes.len() + 5 - users * (user - 12));
         } else {
             assert_eq!(abridged, bytes);
         }
-        assert_eq!(callers.whole(&abridged).unwrap(), bytes, "users alone");
+        assert_eq!(callers.whole(&abridged).unwrap().0, bytes, "users alone");
         callers.hear(&chain, at(0));
-        let shorter = callers.abridged(&order, bytes.clone());
+        let shorter = abridged_by(&callers, &order);
         let left = bytes.len() + 5 - (chain.len() - 12) - users * (user - 12);
         assert_eq!(shorter.len(), left);
-        assert_eq!(callers.whole(&shorter).unwrap(), bytes);
-        assert_eq!(callers.whole(&bytes).unwrap(), bytes, "whole already");
+        assert_eq!(callers.whole(&shorter).unwrap().0, bytes);
+        assert_eq!(callers.whole(&bytes).unwrap().0, bytes, "whole already");
         assert_eq!(there_and_back(&callers), callers);
-        assert_eq!(there_and_back(&callers).whole(&shorter).unwrap(), bytes);
+        assert_eq!(there_and_back(&callers).whole(&shorter).unwrap().0, bytes);
         assert_eq!(Callers::default().whole(&shorter), Err(Unknown));
         assert!(Order::decode(&shorter).is_err(), "no order by itself");
     }
@@ -103,10 +102,7 @@ fn an_order_of_callers_heard_before_travels_by_their_numbers() {
     let mut callers = Callers::default();
     callers.hear(&chain, at(0));
     let grounded = Order::Grounded(alone, vec![1]);
-    assert_eq!(
-        callers.abridged(&grounded, grounded.encode()),
-        grounded.encode()
-    );
+    assert_eq!(abridged_by(&callers, &grounded), grounded.encode());
 }
 
 #[test]
@@ -118,7 +114,7 @@ fn a_batch_travels_by_number_only_if_its_last_ingress_expires_in_time() {
     callers.hear(&batch.chain(), at(0));
     callers.hear_user(&direct(&key(2)), at(0));
     let order = Order::Batch(batch);
-    assert_eq!(callers.abridged(&order, order.encode()), order.encode());
+    assert_eq!(abridged_by(&callers, &order), order.encode());
 }
 
 #[test]
@@ -141,6 +137,20 @@ fn a_user_s_long_chain_is_not_kept() {
     });
     assert_eq!(kept, [true, true, false], "a key that speaks for another");
     assert_eq!(callers.writers, super::Shelf::default(), "no writer's");
+}
+
+/// `order` as a block carries it, abridged as `callers` let it be, once what
+/// is kept of it is found to be what is read of its bytes.
+fn abridged_by(callers: &Callers, order: &Order) -> Vec<u8> {
+    let docket = Docket::abridged(order.clone(), order.encode(), callers);
+    let read = |one: &Docket| {
+        let gist = one.read(callers).unwrap();
+        assert_eq!(**gist, *order);
+        one.lent()
+    };
+    let anew = Docket::new(docket.as_bytes().to_vec());
+    assert_eq!(read(&docket), read(&anew));
+    docket.as_bytes().to_vec()
 }
 
 /// An abridged order of `rest`, with the chain of the number given at each
@@ -175,7 +185,7 @@ fn chains_go_back_where_they_were_and_nowhere_else() {
     let callers = knowing();
     let whole = |places: &[(u32, u64)], rest: &[u8]| {
         let short = abridged(places, rest);
-        callers.whole(&short).map(Cow::into_owned)
+        callers.whole(&short).map(|(whole, _)| whole.into_owned())
     };
     let rest = [7; 200];
     let (user, apart) = (user(), u32::try_from(APART).unwrap());
@@ -203,7 +213,7 @@ fn chains_go_back_where_they_were_and_nowhere_else() {
     for length in 1..cut.len() {
         assert_eq!(callers.whole(&cut[..length]), Err(Unknown), "{length}");
     }
-    assert_eq!(callers.whole(&[]).unwrap().as_ref(), b"", "nothing");
+    assert_eq!(callers.whole(&[]).unwrap().0.as_ref(), b"", "nothing");
 }
 
 #[test]
@@ -217,12 +227,12 @@ fn chains_nearer_than_they_may_be_stay() {
         short.leave_out(b"not in it", Number::default());
         short.leave_out(&user, Number::default());
         assert_eq!(short.places.len(), places, "{gap}");
-        assert_eq!(callers.whole(&short.finish().unwrap()).unwrap(), whole);
+        assert_eq!(callers.whole(&short.finish().unwrap()).unwrap().0, whole);
     }
     // The first may be anywhere.
     let whole = [&[7, 7], &user[..]].concat();
     let mut short = Abridging::new(&whole);
     short.leave_out(&user, Number::default());
-    assert_eq!(callers.whole(&short.finish().unwrap()).unwrap(), whole);
+    assert_eq!(callers.whole(&short.finish().unwrap()).unwrap().0, whole);
     assert_eq!(Abridging::new(&whole).finish(), None, "nothing left out");
 }

@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 
 use futures_util::task::noop_waker_ref;
 use oleaph_consensus::Error;
-use oleaph_shard::{ShardId, ShardState};
+use oleaph_shard::{NamespaceId, ShardId, ShardState};
 use oleaph_storage::{Call, Command, KvState, OutcallId, Version, WriteBatch};
 
 use super::{Cluster, EXPIRY};
@@ -60,7 +60,7 @@ fn sending(args: &[&str]) -> Cluster {
 /// the first.
 fn other() -> Ledger {
     let there = ShardState::new(side(HALF, 2), KvState::default());
-    let sender = Setting::Peer(ShardId::new(1), vouchers());
+    let sender = Setting::Peer(ShardId::new(1), NamespaceId::DEFAULT, vouchers());
     let mut there = Ledger::new(there).on(controlling(proving()).with(sender));
     let installing = signed_for(&side(HALF, 2), &install(), 1);
     let _installed = apply(&mut there, Order::Command(installing).encode());

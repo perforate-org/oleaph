@@ -1,6 +1,12 @@
 //! What names a vertex across a namespace, the partition it lives in and
 //! its number there, an edge, its ends and its label, and a hop: the edges
 //! of a label that lead one way.
+//!
+//! A graph knows a label or a property by its number alone. The numbers below
+//! [`FIRST_NAMED`] are for the programs that number theirs themselves, as the
+//! constants of a typed graph do. Those from there on go to names, and what
+//! goes by a name may have a record, an entry in an index or a table beside
+//! the graph: only who keeps those too changes what has one.
 
 use std::fmt;
 
@@ -10,6 +16,16 @@ use oleaph_codec::{DecodeError, Reader};
 const OUTGOING: u8 = 1;
 const INCOMING: u8 = 2;
 const UNDIRECTED: u8 = 3;
+
+/// The first number of a label or a property that goes by a name.
+pub const FIRST_NAMED: u16 = 1 << 15;
+
+/// Whether what goes by `number` has a name, or may be given one that no
+/// program chose.
+#[must_use]
+pub const fn is_named(number: u16) -> bool {
+    number >= FIRST_NAMED
+}
 
 /// A virtual graph partition: one lara-graph, which a shard holds whole.
 ///
@@ -172,13 +188,19 @@ impl Ends {
         self.to
     }
 
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    /// Appends `from u64 | label u16 | to u64`.
+    pub fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.from.to_bits().to_le_bytes());
         out.extend_from_slice(&self.label.to_le_bytes());
         out.extend_from_slice(&self.to.to_bits().to_le_bytes());
     }
 
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// As [`GlobalVertexId::decode`], and when the input ends before.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let from = GlobalVertexId::decode(reader)?;
         let label = reader.read::<u16>()?;
         let to = GlobalVertexId::decode(reader)?;

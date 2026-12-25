@@ -79,6 +79,28 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
 }
 
 #[tokio::test]
+async fn a_link_to_a_peer_that_does_not_answer_soon_shakes_hands_anew() {
+    // As a peer that is starting up: bound, and not read yet.
+    let silent = std::net::UdpSocket::bind(LOOPBACK).unwrap();
+    let starting = Member::new(NodeId::new(1), secret(1)).peer(silent.local_addr().unwrap());
+    let own = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let mut link = own.transport().connect(NodeId::new(1), &starting);
+    let long = Duration::from_secs(20);
+    for time in ["first", "next"] {
+        let post = link.posted(Post::Bytes(Channel::Raft, b"mail"), long);
+        let posted = tokio::time::timeout(Duration::from_millis(2_500), post).await;
+        let kind = posted
+            .expect("it gives up soon")
+            .map_err(|error| error.kind());
+        assert_eq!(
+            kind,
+            Err(io::ErrorKind::TimedOut),
+            "it tried the {time} time"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_request_to_a_machine_that_drops_every_packet_gives_up_soon() {
     // Bound and never read, so that nothing comes back, not even a refusal.
     let silent = std::net::UdpSocket::bind(LOOPBACK).unwrap();
@@ -89,6 +111,25 @@ async fn a_request_to_a_machine_that_drops_every_packet_gives_up_soon() {
     let answer = tokio::time::timeout(DIAL_TIMEOUT * 2, asked).await;
     let kind = answer.unwrap().map(drop).map_err(|error| error.kind());
     assert_eq!(kind, Err(io::ErrorKind::NotConnected), "it was never sent");
+}
+
+#[tokio::test]
+async fn a_node_a_request_did_not_wait_for_is_connected_to_all_the_same() {
+    let (store, server, peer, _dir) = alone();
+    let client = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let quic = client.transport();
+    let asked = quic.reach(NodeId::new(1), &peer, &Request::Map);
+    let given_up = tokio::time::timeout(Duration::ZERO, asked).await;
+    assert!(given_up.is_err(), "it shakes hands yet");
+    let connected = async {
+        while quic.kept_connections() == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let connected = tokio::time::timeout(DIAL_TIMEOUT * 2, connected).await;
+    assert!(connected.is_ok(), "for the next request");
+    drop(server);
+    store.shutdown().unwrap();
 }
 
 #[test]

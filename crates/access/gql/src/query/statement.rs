@@ -255,6 +255,17 @@ impl Statement {
         Parameters::default().with("n", node).of(text.to_owned())
     }
 
+    /// Removes some of the edges of `node`, as many as fit a transaction, or
+    /// all that it has: `removed`, how many that was. A node that has too many
+    /// to go with it goes once this left it few enough.
+    #[must_use]
+    pub fn thin(node: GlobalVertexId) -> Self {
+        let text = "MATCH (n)-[e]-() WHERE ELEMENT_ID(n) = $n \
+                    RETURN DISTINCT e LIMIT 8192 NEXT \
+                    DELETE e RETURN COUNT(*) AS removed";
+        Parameters::default().with("n", node).of(text.to_owned())
+    }
+
     /// Adds an edge of `label` with `properties`, also where there is one
     /// already: `added`, how many edges that was. It is none when one of the
     /// nodes is not there.
@@ -399,13 +410,17 @@ mod tests {
 
     use super::{Missing, Statement};
     use crate::catalog::name::Name;
+    use crate::plan::column::ResultColumn;
     use crate::query::answer::Answer;
 
     #[test]
     fn a_statement_says_whether_it_missed_a_node() {
         let vertex = GlobalVertexId::from_bits(1).unwrap();
         let (person, none) = ("Person".parse::<Name>().unwrap(), BTreeMap::new());
-        let answer = |count| Answer::new(vec!["n".to_owned()], vec![vec![Value::Int64(count)]]);
+        let answer = |count| {
+            let columns = vec![ResultColumn::new("n".to_owned())];
+            Answer::new(columns, vec![vec![Value::Int64(count)]])
+        };
         for (statement, misses) in [
             (Statement::set(vertex, &none), true),
             (Statement::add_labels(vertex, from_ref(&person)), true),
@@ -413,6 +428,7 @@ mod tests {
             (Statement::add_edge([vertex, vertex], &person, &none), true),
             (Statement::remove_edges([vertex, vertex], &person), false),
             (Statement::remove_node(vertex), false),
+            (Statement::thin(vertex), false),
         ] {
             let answered = |given: Answer| {
                 let answered = statement.answered(async |_, _| Ok::<_, Missing>(given));

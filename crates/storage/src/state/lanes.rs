@@ -55,6 +55,19 @@ pub trait Notes: Default + Send {
     fn join(&mut self, later: Self);
 }
 
+/// Both are told all.
+impl<A: Notes, B: Notes> Notes for (A, B) {
+    fn note(&mut self, noted: Noted<'_>) {
+        self.0.note(noted);
+        self.1.note(noted);
+    }
+
+    fn join(&mut self, later: Self) {
+        self.0.join(later.0);
+        self.1.join(later.1);
+    }
+}
+
 /// A command and its version, with its place among those given.
 type Placed = (usize, Version, Command);
 
@@ -279,7 +292,7 @@ impl<M: Lanes> KvStateOn<M> {
                 lookback: self.lookback.clone(),
                 clock: self.clock.clone(),
                 locks: self.locks.aside(),
-                procedures: Procedures::EMPTY,
+                procedures: Procedures::default(),
                 transit: self.transit.aside(),
                 held: self.held,
                 due: Due::none(),
@@ -295,7 +308,7 @@ impl<M: Lanes> KvStateOn<M> {
         let mut made = None;
         for mut lane in ran {
             keys.push(lane.keys);
-            self.due.join(lane.due);
+            self.due.join(&lane.due);
             outcomes.append(&mut lane.outcomes);
             notes.join(lane.notes);
             made = made.max(lane.made);

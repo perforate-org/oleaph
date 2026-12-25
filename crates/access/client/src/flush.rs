@@ -332,7 +332,7 @@ async fn write<S: Shards>(
             txn.delete_in(from, &key).await?;
         }
     }
-    decided(txn.commit().await)
+    decided(txn.try_commit().await?)
 }
 
 /// The keys of `pieces` of `namespace` and their values, read by `txn`.
@@ -371,7 +371,7 @@ async fn clear<S: Shards>(shards: &S, into: NamespaceId, keys: &Span) -> Result<
         txn.delete_in(into, &key).await?;
     }
     // Keys written there since are someone else's: they stay.
-    decided(txn.commit().await).map(drop)
+    decided(txn.try_commit().await?).map(drop)
 }
 
 /// How a parcel's transaction that came out as `transacted` went.
@@ -379,6 +379,7 @@ const fn decided(transacted: Transacted) -> Result<Wrote, Unflushed> {
     match transacted {
         Transacted::Committed(_) => Ok(Wrote::Written),
         Transacted::Aborted => Ok(Wrote::Aborted),
+        Transacted::Barred(why) => Err(Unflushed::Step(Error::Refused(Abort::Barred(why)))),
         Transacted::Rejected | Transacted::Unknown => Err(Unflushed::Undecided),
     }
 }

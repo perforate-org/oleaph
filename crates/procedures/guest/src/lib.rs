@@ -84,8 +84,18 @@
 //! )?;
 //! ```
 //!
-//! It sees the nodes, the edges and the labels that the call changed before,
-//! and the names and the properties as they were before the call.
+//! It sees what the call changed before. A [`Statement`](gql::Statement) asks
+//! or changes one thing without a word of GQL, by the same names:
+//!
+//! ```ignore
+//! let friend = "FRIEND".parse()?;
+//! update.ask(&Statement::add_edge([ann, bob], &friend, &BTreeMap::new()))?;
+//! ```
+//!
+//! [`Update::graph`] goes by the numbers that a program chose, below 32,768. It
+//! is refused ([`Refusal::Reserved`]) a change to what goes by a name, whose
+//! records and indexes queries and statements keep. A node that it removes
+//! takes all of its own with it.
 //!
 //! # An HTTP handler
 //!

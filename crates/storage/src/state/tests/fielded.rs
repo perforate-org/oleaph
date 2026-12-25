@@ -14,12 +14,11 @@ use super::{Step, batch, everything, retention, step, transaction};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
-use crate::span::{End, Span};
+use crate::span::{End, Limit, Span, Window};
 use crate::state::medium::{
     Fielded, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
-use crate::state::{Limit, Window};
 use crate::version::Version;
 
 const HANDS: NonZeroUsize = NonZeroUsize::MIN;
@@ -60,7 +59,7 @@ impl Pair {
 
     /// Applies `command` to both, which come to the same.
     fn apply(&mut self, version: u64, command: Command) {
-        let (version, now) = (Version::new(version), Deadline::new(0));
+        let (version, now) = (Version::new(version), Deadline::ZERO);
         let mut in_memory = Vec::new();
         let expected = self
             .memory

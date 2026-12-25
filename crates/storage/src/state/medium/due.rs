@@ -6,12 +6,12 @@
 //! key with versions to forget, the horizon at which it has some, so that
 //! a write visits only the keys the horizon just reached.
 
-use std::collections::BTreeMap;
-use std::mem;
 use std::num::NonZeroU64;
 
+use oleaph_cow::{Id, Sharing};
+
 use crate::state::medium::{Medium, Swept};
-use crate::state::versions::Forgot;
+use crate::state::versions::{Entry, Forgot};
 use crate::state::{Noted, Versions};
 use crate::version::Version;
 
@@ -28,14 +28,25 @@ pub(in crate::state) enum Due {
     /// every key is to be visited, once.
     #[default]
     Unknown,
-    /// The keys by the horizon at which they are due.
-    Known(BTreeMap<Version, Vec<Vec<u8>>>),
+    /// The keys by the horizon at which they are due: a copy of the state
+    /// shares them.
+    Known(Sharing<Version, Vec<Vec<u8>>>),
+}
+
+impl Id for Version {
+    fn key(&self) -> impl AsRef<[u8]> {
+        self.get().to_be_bytes()
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        Some(Self::new(u64::from_be_bytes(key.try_into().ok()?)))
+    }
 }
 
 impl Due {
     /// None due: for a state whose keys have no versions to forget.
-    pub(in crate::state) const fn none() -> Self {
-        Self::Known(BTreeMap::new())
+    pub(in crate::state) fn none() -> Self {
+        Self::Known(Sharing::default())
     }
 
     /// Notes that `key`, due at `before`, is due at `after` now. A key
@@ -49,14 +60,14 @@ impl Due {
         if let (Self::Known(due), Some(after)) = (self, after)
             && before != Some(after)
         {
-            due.entry(after).or_default().push(key.to_vec());
+            let _listed = due.update(&after, |keys| keys.push(key.to_vec()));
         }
     }
 
     /// Notes that `key` is due at `at`, taking the key as it is.
     pub(in crate::state) fn add(&mut self, key: Vec<u8>, at: Option<Version>) {
         if let (Self::Known(due), Some(at)) = (self, at) {
-            due.entry(at).or_default().push(key);
+            let _listed = due.update(&at, |keys| keys.push(key));
         }
     }
 
@@ -127,18 +138,10 @@ impl Due {
         let Self::Known(due) = self else {
             return Reached::Unknown;
         };
-        let mut keys = Vec::new();
-        while let Some(entry) = due.first_entry()
-            && *entry.key() <= horizon
-        {
-            let reached = entry.remove();
-            if keys.is_empty() {
-                keys = reached;
-            } else {
-                keys.extend(reached);
-            }
-        }
-        Reached::Keys(keys)
+        let due_then = due.iter().map(|(at, _keys)| at);
+        let due_then: Vec<Version> = due_then.take_while(|at| *at <= horizon).collect();
+        let reached = due_then.iter().filter_map(|at| due.remove(at));
+        Reached::Keys(reached.flatten().collect())
     }
 
     /// Takes the keys that `forgetting` reaches, for lanes to visit, if there
@@ -147,7 +150,8 @@ impl Due {
         let Self::Known(due) = self else {
             return Vec::new();
         };
-        let reached = due.range(..=forgetting.lax()).map(|(_, keys)| keys.len());
+        let reached = due.iter().take_while(|(at, _)| *at <= forgetting.lax());
+        let reached = reached.map(|(_, keys)| keys.len());
         if reached.sum::<usize>() < few {
             return Vec::new();
         }
@@ -164,12 +168,12 @@ impl Due {
     }
 
     /// Lists the keys of `other` too.
-    pub(in crate::state) fn join(&mut self, other: Self) {
+    pub(in crate::state) fn join(&mut self, other: &Self) {
         let (Self::Known(due), Self::Known(other)) = (self, other) else {
             return;
         };
-        for (at, mut keys) in other {
-            due.entry(at).or_default().append(&mut keys);
+        for (at, more) in other.iter() {
+            let _listed = due.update(&at, |keys| keys.extend_from_slice(more));
         }
     }
 
@@ -179,17 +183,15 @@ impl Due {
         let Self::Known(due) = self else {
             return Self::Unknown;
         };
-        let mut right = BTreeMap::new();
-        due.retain(|version, keys| {
-            let (left, moved): (Vec<_>, Vec<_>) = mem::take(keys)
-                .into_iter()
-                .partition(|key| key.as_slice() < at);
-            if !moved.is_empty() {
-                let _none = right.insert(*version, moved);
+        let mut right = Sharing::default();
+        for (version, keys) in due.take(|_, keys| keys.iter().any(|key| key.as_slice() >= at)) {
+            let (left, moved): (Vec<_>, Vec<_>) =
+                keys.into_iter().partition(|key| key.as_slice() < at);
+            if !left.is_empty() {
+                let _none = due.insert(&version, left);
             }
-            *keys = left;
-            !keys.is_empty()
-        });
+            let _none = right.insert(&version, moved);
+        }
         Self::Known(right)
     }
 }
@@ -236,16 +238,24 @@ impl Forgetting {
         due.is_some_and(|due| due <= self.lax)
     }
 
-    /// Forgets what `history` holds behind the horizon, if it reaches it.
-    pub(in crate::state) fn forget(self, history: &mut Versions) {
-        if self.reaches(history.due()) {
-            let _forgot = history.forget(self.horizon);
+    /// Forgets what `history`, the versions of `key`, holds behind the
+    /// horizon, if it reaches it, telling `noted` of each version it forgets.
+    pub(in crate::state) fn forget(
+        self,
+        key: &[u8],
+        history: &mut Versions,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Forgot {
+        if !self.reaches(history.due()) {
+            return Forgot::Nothing;
         }
+        tell(key, history.behind(self.horizon), noted);
+        history.forget(self.horizon)
     }
 
     /// Forgets what `history`, the versions of `key`, holds behind the
-    /// horizon, if it reaches it, telling `noted` of `key` if that changes
-    /// it: says whether the key stays, and when what stays is due (see
+    /// horizon, if it reaches it, telling `noted` of each version it forgets,
+    /// and of `key` if that changes it: says whether the key stays, and when what stays is due (see
     /// [`Due`]).
     pub(in crate::state) fn sweep(
         self,
@@ -256,8 +266,9 @@ impl Forgetting {
         if !self.reaches(history.due()) {
             return (Swept::Same, history.due());
         }
-        let forgot = history.forget(self.horizon);
+        let forgot = self.forget(key, history, noted);
         let swept = if history.is_gone(self.horizon) {
+            tell(key, history.until(self.horizon), noted);
             Swept::Gone
         } else if forgot == Forgot::Some {
             Swept::Changed
@@ -267,6 +278,13 @@ impl Forgetting {
         let left = (swept != Swept::Gone).then_some(&*history);
         noted(Noted::Key(key, left));
         (swept, left.and_then(Versions::due))
+    }
+}
+
+/// Tells `noted` of `forgotten`, versions of `key` that go.
+fn tell(key: &[u8], forgotten: &[Entry], noted: &mut impl FnMut(Noted<'_>)) {
+    for (version, value) in forgotten {
+        noted(Noted::Forgot(key, *version, value.as_deref()));
     }
 }
 

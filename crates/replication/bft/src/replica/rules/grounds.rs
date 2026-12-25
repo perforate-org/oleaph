@@ -38,7 +38,8 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Ahead, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Stage, Standing, TxnId,
+    Ahead, Decide, Decision, MAX_PARTS, NamespaceId, PartDigest, Prepare, Primary, Stage, Standing,
+    TxnId,
 };
 
 use crate::committee::Weight;
@@ -61,6 +62,18 @@ pub(crate) fn check(
     match terms.taking(prepared.primary().namespace()) {
         Taking::OnWord => Ok(()),
         Taking::Proven(peers) => prove(here, prepared, decide, grounds, peers),
+    }
+}
+
+/// Whether a shard on `terms` can come to know how a transaction ends that
+/// another shard decides, one of `namespace`: it takes that namespace's
+/// word, or a peer that holds keys of it could prove it. A part prepared
+/// for any other would hold its locks for good, as no proof of its end is
+/// ever believed.
+pub(crate) fn hears(terms: &Terms, namespace: NamespaceId) -> bool {
+    match terms.taking(namespace) {
+        Taking::OnWord => true,
+        Taking::Proven(peers) => peers.keep(namespace),
     }
 }
 
@@ -268,29 +281,29 @@ fn prove(
 
 /// Whether `shard` holds the primary key of `primary`.
 fn holds(shard: &Shard, primary: &Primary) -> bool {
-    shard.namespace() == primary.namespace() && shard.keys().contains(primary.key())
+    primary.elsewhere(shard.namespace(), shard.keys()).is_none()
 }
 
 #[cfg(test)]
 mod tests {
 
-    use oleaph_shard::{Applied, Shard, ShardState};
+    use oleaph_shard::{Applied, Shard, ShardId, ShardState};
     use oleaph_storage::{
-        Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, KvState,
-        NamespaceId, Outcome, Outline, Part, Prepare, Primary, Scout, TxnId, Version,
+        Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, KvState,
+        NamespaceId, Outcome, Outline, Part, Prepare, Primary, Scout, TxnId, Version, WriteBatch,
     };
 
-    use super::{Grounds, Ungrounded};
-    use crate::fixture::{caller, ingress};
+    use super::{Grounds, Ungrounded, hears};
+    use crate::fixture::{caller, ingress, vouchers};
     use crate::order::{Order, SignedIngress};
     use crate::replica::rules::fixture::{
         apply, controlling, install, proving, shop, side, signed_for, vouched,
     };
-    use crate::replica::terms::Setting;
+    use crate::replica::terms::{Peers, Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
 
     const ID: TxnId = TxnId::new(7);
-    const DEADLINE: Deadline = Deadline::new(1_000);
+    const DEADLINE: Deadline = Deadline::from_millis(1_000);
 
     /// Where shard 2 starts, among the keys of an app.
     const HALF: &[u8] = b"app/shop/m";
@@ -347,10 +360,10 @@ mod tests {
     }
 
     /// What the primary is told: to commit past the parts, prepared at 0.
-    const COMMIT: Decision = Decision::Commit(Deadline::new(1));
+    const COMMIT: Decision = Decision::Commit(Deadline::from_millis(1));
 
     /// How the primary then committed, as the other shard is told.
-    const COMMITTED: Decision = Decision::Committed(Deadline::new(1));
+    const COMMITTED: Decision = Decision::Committed(Deadline::from_millis(1));
 
     fn decide(decision: Decision) -> Command {
         Command::Decide(Decide::new(ID, primary(), DEADLINE, decision))
@@ -371,6 +384,45 @@ mod tests {
             settled,
             Settled::Applied(Applied::Data(Outcome::Decided(_)))
         )
+    }
+
+    #[test]
+    fn a_shard_hears_of_transactions_decided_where_it_believes_a_proof() {
+        let namespace = NamespaceId::new;
+        let on_word = Terms::first().with(Setting::Mix(namespace(3)));
+        assert!(hears(&on_word, namespace(9)), "on the word of any");
+        let alone = on_word.with(Setting::Prove);
+        assert!(hears(&alone, namespace(3)), "mixed");
+        assert!(!hears(&alone, namespace(9)), "of a stranger");
+        let peers = Peers::none().with(ShardId::new(41), vouchers());
+        assert!(!peers.keep(namespace(5)), "of no known namespace");
+        let peer = Setting::Peer(ShardId::new(41), namespace(5), vouchers());
+        let acquainted = alone.with(peer);
+        assert!(hears(&acquainted, namespace(5)), "of a peer");
+        assert!(!hears(&acquainted, namespace(9)), "of no peer");
+    }
+
+    #[test]
+    fn a_shard_that_believes_no_proof_of_the_primary_prepares_nothing() {
+        let state = ShardState::new(shard(2), KvState::default());
+        let mut stranger = Ledger::new(state).on(Terms::first().with(Setting::Prove));
+        let prepare = Prepare::new(ID, primary(), DEADLINE, outline(), part("x"));
+        let unheard = Outcome::Aborted(Abort::Unheard(NamespaceId::DEFAULT));
+        assert_eq!(
+            apply(
+                &mut stranger,
+                ordered(2, &Command::Prepare(prepare), 1, None)
+            ),
+            Settled::Applied(Applied::Data(unheard)),
+        );
+        let write = Command::Kv(WriteBatch::new().put("x", "1"));
+        assert!(
+            matches!(
+                apply(&mut stranger, ordered(2, &write, 2, None)),
+                Settled::Applied(Applied::Data(Outcome::Committed(_)))
+            ),
+            "it locked nothing"
+        );
     }
 
     #[test]
@@ -397,7 +449,7 @@ mod tests {
             "certified by another shard's committee"
         );
         let shown = grounds(vec![certified(&there, 2)]);
-        let early = decide(Decision::Commit(Deadline::new(0)));
+        let early = decide(Decision::Commit(Deadline::ZERO));
         assert_eq!(
             apply(&mut here, ordered(1, &early, 2, Some(&shown))),
             Settled::Ungrounded(Ungrounded::Untimely(part("x").digest().unwrap())),
@@ -464,7 +516,7 @@ mod tests {
             Settled::Ungrounded(Ungrounded::Undecided),
             "aborted once the primary committed"
         );
-        for other in [Decision::Committed(Deadline::new(2)), COMMIT] {
+        for other in [Decision::Committed(Deadline::from_millis(2)), COMMIT] {
             assert_eq!(
                 apply(&mut there, ordered(2, &decide(other), 3, Some(&decided))),
                 Settled::Ungrounded(Ungrounded::Undecided),
@@ -603,7 +655,7 @@ mod tests {
         let call = Call::app(shop(), b"note".to_vec(), Vec::new(), args);
         let mut read = Scout::default();
         read.read(COUNT.to_vec(), count.map(Into::into));
-        let ran = (Digest::component(b"asks"), Deadline::new(1));
+        let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
         let spans = [1, 2].map(|each| (shard(each).keys().clone(), Version::new(1)));
         let made = (NamespaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, read, spans.to_vec()).unwrap();

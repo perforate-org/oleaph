@@ -12,6 +12,7 @@ use oleaph_storage::{
 use super::super::fixture::{installed, shop};
 use super::HEIGHT_FUEL;
 use crate::fixture::{caller, client, tick, vouchers};
+use crate::order::Asked;
 use crate::replica::ledger::{Ledger, Settled};
 
 /// A call of the app that burns `fuel`.
@@ -36,7 +37,7 @@ fn settled(ledger: &mut Ledger, nonce: u8, commands: Vec<Command>) -> Vec<Settle
 /// What a call that `who` made, applied at `at`, came to.
 fn told(who: Caller, at: u64) -> Settled {
     Settled::Applied(Applied::Data(Outcome::Called {
-        at: Stamp::new(Version::new(at), Deadline::new(0)),
+        at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(format!("{who:?}").into_bytes()),
     }))
 }
@@ -59,7 +60,7 @@ fn a_call_is_its_sender_s_or_no_one_s_and_writes_as_the_app() {
 fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
     let mut ledger = installed();
     let other = Principal::from_bytes(b"other").unwrap();
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(u64::MAX));
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::MAX);
     let body = b"asks".to_vec();
     let by_digest = Call::procedure(
         Digest::component(&body),
@@ -107,11 +108,11 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
 /// having read nothing.
 fn ahead(call: Call) -> Command {
     let made = (NamespaceId::DEFAULT, call);
-    let ran = (Digest::component(b"asks"), Deadline::new(1));
+    let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
     let shards = vec![(Span::FULL.into(), Version::new(1))];
     let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
     let primary = Primary::new(NamespaceId::DEFAULT, "app/shop/n");
-    let txn = (TxnId::new(7), primary, Deadline::new(1_000));
+    let txn = (TxnId::new(7), primary, Deadline::from_millis(1_000));
     Command::Ahead(Box::new(Ahead::new(txn, claim, 0).unwrap()))
 }
 
@@ -130,7 +131,7 @@ fn a_call_across_shards_is_its_sender_s_or_no_one_s_too() {
         assert_eq!(prepared, taken, "{caller:?}: {ended:?}");
         assert_eq!(matches!(ended, Settled::Disallowed(_)), !taken);
     }
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(u64::MAX));
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::MAX);
     let claims = ahead(burning(1).delivering(delivery));
     let ended = settled(&mut installed(), 1, vec![claims]).remove(0);
     assert!(matches!(ended, Settled::Disallowed(_)), "{ended:?}");
@@ -139,7 +140,7 @@ fn a_call_across_shards_is_its_sender_s_or_no_one_s_too() {
 /// Only the shard's members hand an app what its outcall came to.
 #[test]
 fn no_writer_answers_an_outcall_by_a_call() {
-    let outcall = Outcall::to(Recipient::Later(Deadline::new(0)), b"tells");
+    let outcall = Outcall::to(Recipient::Later(Deadline::ZERO), b"tells");
     let sent = Sent::new(shop(), outcall.with_prefixes(vec![Vec::new()]));
     let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
     let answers = Call::answering(&fired, sent);
@@ -217,9 +218,13 @@ fn requested(seed: u64, method: &str, fuel: u64) -> Call {
 fn requested_of(face: Face, (seed, method, fuel): (u64, &str, u64)) -> Call {
     let key = client(seed);
     let target = format!("/games/shop/tells?arg={fuel}");
-    let request = RequestHead::new((method, "node", &target), Vec::new(), Deadline::new(60_000))
-        .sign(b"", Chain::direct(key.verifying_key()), &key)
-        .unwrap();
+    let request = RequestHead::new(
+        (method, "node", &target),
+        Vec::new(),
+        Deadline::from_millis(60_000),
+    )
+    .sign(b"", Chain::direct(key.verifying_key()), &key)
+    .unwrap();
     oleaph_web::proven(request, b"", ("games", &shop()), face).unwrap()
 }
 
@@ -238,8 +243,8 @@ fn a_call_is_whose_signed_request_it_carries_whoever_hands_it_over() {
     let read = requested(5, "GET", 1);
     assert_eq!(
         ledger
-            .credence()
-            .vouches(ledger.kv(), &read, Deadline::new(0)),
+            .credence(&Asked::default())
+            .vouches(ledger.kv(), &read, Deadline::ZERO),
         Ok(())
     );
     let across = settled(&mut ledger, 3, vec![ahead(read)]).remove(0);

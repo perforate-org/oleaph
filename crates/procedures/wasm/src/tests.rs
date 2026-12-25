@@ -1,3 +1,4 @@
+mod edits;
 mod engine;
 mod graph;
 
@@ -42,7 +43,7 @@ fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
 
 fn called(at: u64, reply: &[u8]) -> Outcome {
     Outcome::Called {
-        at: Stamp::new(Version::new(at), Deadline::new(0)),
+        at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(reply.to_vec()),
     }
 }
@@ -50,7 +51,7 @@ fn called(at: u64, reply: &[u8]) -> Outcome {
 /// What a call that failed, and so wrote nothing, came to.
 fn failed(at: u64, reply: &[u8]) -> Outcome {
     Outcome::Called {
-        at: Stamp::new(Version::new(at), Deadline::new(0)),
+        at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Failed(reply.to_vec()),
     }
 }
@@ -61,7 +62,7 @@ fn at_moment(moment: u64, outcome: Outcome) -> Outcome {
         panic!("{outcome:?}");
     };
     Outcome::Called {
-        at: Stamp::new(at.version(), Deadline::new(moment)),
+        at: Stamp::new(at.version(), Deadline::from_millis(moment)),
         reply,
     }
 }
@@ -280,7 +281,7 @@ fn the_clock_is_the_shards() {
     let outcome = KvState::default()
         .apply_at(
             Version::new(1),
-            Deadline::new(1_234),
+            Deadline::from_millis(1_234),
             Command::Call(call("now", &[], &[])),
         )
         .unwrap_or_else(|never| match never {});
@@ -537,7 +538,7 @@ fn an_app_calls_out_and_takes_the_answer_once() {
         panic!("one outcall: {sent:?}");
     };
     assert_eq!(*id, OutcallId::new(Version::new(2), 0));
-    let Some(Recipient::Web(outcall)) = sent.outcall().sending(Deadline::new(0)) else {
+    let Some(Recipient::Web(outcall)) = sent.outcall().sending(Deadline::ZERO) else {
         panic!("a request to the web: {sent:?}");
     };
     assert_eq!(
@@ -617,7 +618,7 @@ fn publishing(call: Call) -> (Outcome, Vec<(String, String, Said)>) {
     let outcome = state
         .apply_noting(
             Version::new(2),
-            Deadline::new(0),
+            Deadline::ZERO,
             Command::Call(call),
             |noted| {
                 if let Noted::Published(app, published) = noted {
@@ -828,7 +829,7 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
     let command = |shard: &mut KvState, (version, now): (u64, u64), command: Command| {
         interpreting();
         shard
-            .apply_at(Version::new(version), Deadline::new(now), command)
+            .apply_at(Version::new(version), Deadline::from_millis(now), command)
             .unwrap_or_else(|never| match never {})
     };
     let install = Install::App {
@@ -851,9 +852,12 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
     let id = OutcallId::new(Version::new(2), 0);
     let due: Vec<_> = state
         .outbox()
-        .map(|(each, sent)| (each, sent.outcall().sending(Deadline::new(100))))
+        .map(|(each, sent)| (each, sent.outcall().sending(Deadline::from_millis(100))))
         .collect();
-    assert_eq!(due, [(id, Some(Recipient::Later(Deadline::new(100))))]);
+    assert_eq!(
+        due,
+        [(id, Some(Recipient::Later(Deadline::from_millis(100))))]
+    );
     assert_eq!(
         command(
             &mut state,

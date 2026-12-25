@@ -6,6 +6,7 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::sort_order::Incomparable;
 
 use crate::catalog::index::entry::Unordered;
+use crate::catalog::table::rules::Breach;
 
 /// Why something could not be computed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -72,6 +73,12 @@ pub enum Fault {
     /// A value that another vertex or edge has, where only one may.
     #[error("another has this value, and only one may")]
     Taken,
+    /// Something that does not keep to what is declared of its label.
+    #[error("{0}")]
+    Breach(Breach),
+    /// A label or a property by a number that is to have a name first.
+    #[error("no name goes by the number of a label or a property")]
+    Unnamed,
 }
 
 impl From<ExprEvaluationError> for Fault {
@@ -95,6 +102,12 @@ impl From<Incomparable> for Fault {
 impl From<ValueBinaryError> for Fault {
     fn from(error: ValueBinaryError) -> Self {
         Self::Malformed(error)
+    }
+}
+
+impl From<Breach> for Fault {
+    fn from(breach: Breach) -> Self {
+        Self::Breach(breach)
     }
 }
 

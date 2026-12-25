@@ -69,9 +69,10 @@ pub async fn session(session: &Session) -> Result<String, NodeError> {
         }
     }
     let mut shown = apply(&client, &mut txn, &steps).await?;
-    let outcome = match txn.commit().await {
+    let outcome = match txn.try_commit().await? {
         Transacted::Committed(version) => format!("committed at {version}"),
         Transacted::Aborted => "aborted: try again".to_owned(),
+        Transacted::Barred(why) => format!("refused: {why}"),
         Transacted::Rejected => "rejected".to_owned(),
         Transacted::Unknown | _ => "unknown: it may or may not have taken effect".to_owned(),
     };

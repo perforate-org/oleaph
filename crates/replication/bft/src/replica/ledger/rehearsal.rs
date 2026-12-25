@@ -14,7 +14,9 @@ use oleaph_storage::Notes as _;
 use super::{Brink, Ledger, Settled, StateTree, Touched};
 use crate::checkpoint::Height;
 use crate::committee::Vouchers;
+use crate::order::Docket;
 use crate::rejection::Fault;
+use crate::replica::rules::shared::Grown;
 use crate::view::Time;
 
 /// How many times something but a height changed what a ledger holds, or how
@@ -76,8 +78,10 @@ impl Rehearsing {
             commands: ledger.commands.clone(),
             directing: ledger.directing.clone(),
             touched: Touched::default(),
+            grown: Grown::default(),
             group: ledger.group.clone(),
             hands: ledger.hands,
+            meter: ledger.meter.clone(),
             taken: ledger.taken,
             kept: ledger.kept,
             keeping: ledger.keeping,
@@ -94,19 +98,19 @@ impl Rehearsing {
         self.0.height
     }
 
-    /// Runs the next height, as [`Ledger::pass`] does.
+    /// Runs the next height, as [`Ledger::run`] does.
     ///
     /// # Errors
     ///
-    /// As [`Ledger::pass`].
+    /// As [`Ledger::run`].
     pub(crate) fn run<'a>(
         self,
         time: Time,
-        commands: impl IntoIterator<Item = &'a [u8]>,
+        dockets: impl IntoIterator<Item = &'a Docket>,
         vouchers: &Vouchers,
     ) -> Result<Rehearsed, Fault> {
         let mut after = self.0;
-        let settled = after.pass(time, commands, vouchers)?;
+        let settled = after.run(time, dockets, vouchers)?;
         Ok(Rehearsed { after, settled })
     }
 }

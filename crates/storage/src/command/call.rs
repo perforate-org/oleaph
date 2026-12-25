@@ -15,7 +15,7 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
 
@@ -32,14 +32,14 @@ use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::graphing::{Graphing, Graphless};
 use super::script::library::Library;
-use super::script::{Holding, Session, Unread};
+use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Reach, Span, Spans};
+use crate::span::{End, Reach, Span, Spans, Window};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -82,8 +82,14 @@ struct Beyond {
     /// Who made it.
     caller: Caller,
     /// The request that proves who made it, for a shard that does not take
-    /// the word of the node that made the call of it.
-    proof: Option<Box<SignedRequest>>,
+    /// the word of the node that made the call of it. Shared, as copies of
+    /// a call are many and the keys and signatures in it are long.
+    proof: Option<Arc<SignedRequest>>,
+}
+
+/// Whether `key` starts with one of `prefixes`.
+fn begins(prefixes: &[Vec<u8>], key: &[u8]) -> bool {
+    prefixes.iter().any(|prefix| key.starts_with(prefix))
 }
 
 /// Where a call's body lies among its slot's own keys.
@@ -261,7 +267,7 @@ impl Call {
     #[must_use]
     pub fn proven(mut self, request: SignedRequest) -> Self {
         if matches!(self.target, Target::App(_)) {
-            self.beyond.get_or_insert_default().proof = Some(Box::new(request));
+            self.beyond.get_or_insert_default().proof = Some(Arc::new(request));
         }
         self
     }
@@ -584,11 +590,22 @@ impl Call {
         groups.filter_map(|(start, end)| Span::new(start, end))
     }
 
-    /// Whether `key` is one it may touch.
+    /// Whether `key` is one it may touch: whether one of [`Call::spans`]
+    /// holds it, which it tells without making them, as a call asks for
+    /// each key it touches.
     #[must_use]
     pub fn declares(&self, key: &[u8]) -> bool {
-        self.groups()
-            .any(|(start, end)| key >= start.as_slice() && end.is_after(key))
+        let own = match self.app_name() {
+            Some(app) => app
+                .within(key)
+                .is_some_and(|rest| self.keys.is_empty() || begins(&self.keys, rest)),
+            None if self.is_beside() => begins(&self.keys, key),
+            None => {
+                let mut names = self.keys.iter();
+                names.any(|name| key.starts_with(&group::prefix(name)))
+            }
+        };
+        own || begins(self.shared(), key)
     }
 
     /// Whether the keys from `start` to `end` lie within the keys of one
@@ -695,13 +712,14 @@ impl Call {
             return Ok(Err(Abort::Misdigested));
         }
         let script = match (self.body(), beside) {
-            (Some(carried), _) => carried.to_vec(),
+            // Lent and not copied: an app's body is megabytes.
+            (Some(carried), _) => Cow::Borrowed(carried),
             (None, true) => match kept.body() {
-                Some(kept) => kept.to_vec(),
+                Some(kept) => Cow::Borrowed(kept),
                 None => return Ok(Err(Abort::Unscripted)),
             },
             (None, false) => match holding.held(&self.body_key())? {
-                Some((held, _lasting)) => held,
+                Some((held, _lasting)) => Cow::Owned(held),
                 None => return Ok(Err(Abort::Unscripted)),
             },
         };
@@ -728,7 +746,7 @@ impl Call {
             }
         };
         let burned = session.burned();
-        let (batch, mut asked, beside_graph, stopped) = session.into_parts();
+        let (batch, mut asked, mut by_graph, stopped) = session.into_parts();
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -740,7 +758,7 @@ impl Call {
             .find(|key| !self.declares(key))
             .map(<[u8]>::to_vec);
         let mut writes = match interpreted {
-            Interpreted::Replied(_) => batch,
+            Interpreted::Replied(_) => by_graph.written_with(batch),
             Interpreted::Failed(_) => {
                 asked = Asked::default();
                 WriteBatch::new()
@@ -759,7 +777,7 @@ impl Call {
             stopped: strayed.or(undeclared).map(Abort::Undeclared).or(stopped),
             asked,
             burned,
-            beside: beside_graph,
+            beside: by_graph.into_read(),
         }))
     }
 
@@ -770,6 +788,19 @@ impl Call {
             Access::Write => granted,
             Access::Read => Access::Read,
         }
+    }
+
+    /// What the call and the moment `now` that it runs at draw: whoever runs
+    /// it again draws the same.
+    ///
+    /// # Errors
+    ///
+    /// When it is too large to write down, as none that came to a shard is.
+    pub fn draws(&self, now: Deadline) -> Result<Digest> {
+        let mut seed = Vec::new();
+        now.encode(&mut seed);
+        self.encode(&mut seed)?;
+        Ok(Digest::of(&seed))
     }
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
@@ -860,7 +891,7 @@ impl Call {
                 shared,
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
-                proof: SignedRequest::read(reader)?.map(Box::new),
+                proof: SignedRequest::read(reader)?.map(Arc::new),
             };
             (beyond != Beyond::default()).then(|| Box::new(beyond))
         } else {
@@ -913,8 +944,8 @@ pub struct Ran {
     stopped: Option<Abort>,
     asked: Asked,
     burned: u64,
-    /// The keys it read that lie beside the graph.
-    beside: BTreeSet<Vec<u8>>,
+    /// What it read of the keys that lie beside the graph.
+    beside: ReadSet,
 }
 
 impl Ran {
@@ -927,7 +958,7 @@ impl Ran {
     /// Adds to `reads`, those of its call, what it read beside the graph: a
     /// transaction that holds any of it holds the call back.
     pub(crate) fn add_reads(&self, reads: &mut ReadSet) {
-        self.beside.iter().for_each(|key| reads.add_key(key));
+        reads.add(&self.beside);
     }
 
     /// Whether what it did is done: one that failed changes nothing.
@@ -1414,6 +1445,12 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
     /// The session let the call at them.
     fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<(Vec<u8>, Lifetime)>>, Unread> {
         let read = self.holding.beside(keys);
+        self.kept(read)
+    }
+
+    /// The session let the call at them.
+    fn windows(&mut self, windows: &[Window], most: usize) -> Result<Option<Vec<Entries>>, Unread> {
+        let read = self.holding.windows(windows, most);
         self.kept(read)
     }
 

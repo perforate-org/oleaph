@@ -119,7 +119,7 @@ impl Side {
     fn apply_telling(&mut self, command: Command) -> (Outcome, Vec<Vgp>) {
         self.applied = self.applied.checked_add(1).unwrap();
         let version = Version::new(self.applied);
-        let moment = Deadline::new(self.clock);
+        let moment = Deadline::from_millis(self.clock);
         let mut changed = Vec::new();
         let noted = |noted: Noted<'_>| {
             if let Noted::Partition(vgp) = noted {
@@ -158,7 +158,10 @@ impl Side {
     /// The outcome of a call that just replied nothing.
     const fn replied(&self) -> Outcome {
         Outcome::Called {
-            at: Stamp::new(Version::new(self.applied), Deadline::new(self.clock)),
+            at: Stamp::new(
+                Version::new(self.applied),
+                Deadline::from_millis(self.clock),
+            ),
             reply: done(),
         }
     }
@@ -196,7 +199,7 @@ fn prepared(side: &Side, a: GlobalVertexId, b: GlobalVertexId) -> Command {
     let edges: EdgeIntents = EdgeIntent::link(Ends::new(a, FOLLOWS, b)).into();
     let part = Draft::new(side.state.kv().version()).into_part(SPACE);
     let primary = Primary::new(SPACE, Vec::new());
-    let expires = Deadline::new(1_000_000);
+    let expires = Deadline::from_millis(1_000_000);
     let prepare = Prepare::alone(TxnId::new(1), primary, expires, part.changing(edges));
     Command::Prepare(prepare.unwrap())
 }
@@ -211,9 +214,13 @@ fn a_call_changes_the_graph_at_its_version() {
     assert_eq!(side.state.kv().version(), Version::new(3), "it moved on");
     let _later = side.vertex(5);
     let reading = Reading::from(&side.state);
-    let as_of = |moment| reading.graph_as_of(Deadline::new(moment), &leaving(a));
+    let as_of = |moment| reading.graph_as_of(Deadline::from_millis(moment), &leaving(a));
     assert_eq!(as_of(1), Ok(Ok(found(Vec::new()))), "before the call");
     assert_eq!(as_of(2), Ok(Ok(found(vec![b]))), "with it");
+    let reads = [leaving(a), leaving(b)];
+    let each = reading.graph_each_as_of(Deadline::from_millis(2), &reads);
+    let both = vec![Ok(found(vec![b])), Ok(found(Vec::new()))];
+    assert_eq!(each, Ok(both), "each in its place");
 }
 
 #[test]
@@ -364,7 +371,7 @@ fn a_call_waits_for_a_partition_held_still() {
     let passage = Passage::new(
         TxnId::new(7),
         Primary::new(SPACE, slot(5000)),
-        Deadline::new(1_000_000),
+        Deadline::from_millis(1_000_000),
         span,
     );
     let still = side.apply(Command::Hand(Hand::Still(passage)));
@@ -457,7 +464,12 @@ fn a_call_waits_for_what_is_beside_edges_not_decided_yet() {
     let part = draft.into_part(SPACE);
     let part = part.changing(EdgeIntents::of(&label).unwrap());
     let primary = Primary::new(SPACE, Vec::new());
-    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(1_000_000), part);
+    let prepare = Prepare::alone(
+        TxnId::new(1),
+        primary,
+        Deadline::from_millis(1_000_000),
+        part,
+    );
     let prepared = side.apply(Command::Prepare(prepare.unwrap()));
     assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
     let mut reads = |key: Vec<u8>| {
@@ -589,6 +601,13 @@ fn a_look_sees_the_graph_as_of_its_version() {
     let read = |at, vertex| reading.look(Version::new(at)).read(&leaving(vertex));
     assert_eq!(read(2, a), Ok(Ok(found(Vec::new()))));
     assert_eq!(read(3, a), Ok(Ok(found(vec![b]))));
+    let each = [leaving(a), leaving(b)];
+    let read_each = |at| reading.look(Version::new(at)).read_each(&each);
+    let nothing = || Ok(found(Vec::new()));
+    assert_eq!(read_each(2), Ok(vec![nothing(), nothing()]));
+    assert_eq!(read_each(3), Ok(vec![Ok(found(vec![b])), nothing()]));
+    let sketched = reading.sketch().read_each(&each);
+    assert_eq!(sketched, Ok(vec![Ok(found(vec![b])), nothing()]));
     let mut look = reading.look(Version::new(3));
     let change = Change::AddEdge(Ends::new(a, FOLLOWS, b));
     assert_eq!(look.make(change), Err(Abort::Ungranted));
@@ -613,6 +632,10 @@ fn a_look_sees_the_graph_as_of_its_version() {
     let split = Split::new(at, ShardId::new(2), restored.shard().epoch());
     let halves = restored.split(&split, Memory::default());
     let (_halves, _right) = halves.sure().unwrap();
+    let each = Reading::from(&restored)
+        .look(Version::new(3))
+        .read_each(&each);
+    assert_eq!(each, Err(Abort::Ungraphed), "one of them given away");
     let away = Reading::from(&restored)
         .look(Version::new(3))
         .read(&leaving(a));

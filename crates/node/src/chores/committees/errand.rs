@@ -97,7 +97,7 @@ pub async fn carry(
         replica,
     };
     match keeps {
-        Keeps::Shared(directory) => bringing.errands(*directory).await,
+        Keeps::Shared(rules) => bringing.errands(rules.directory()).await,
         Keeps::Directory(_) => bringing.burials().await,
         Keeps::Data | Keeps::Registry | _ => Ok(0),
     }
@@ -193,7 +193,7 @@ mod tests {
     fn members_take_turns_one_at_a_time() {
         let members = [3, 5, 8].map(NodeId::new);
         let on = |millis| {
-            let now = Deadline::new(millis);
+            let now = Deadline::from_millis(millis);
             let on = members.iter().filter(|node| on_turn(members, **node, now));
             on.map(|node| node.get()).collect::<Vec<_>>()
         };
@@ -201,9 +201,9 @@ mod tests {
             assert_eq!(on(millis), [node], "{millis}");
         }
         assert!(
-            !on_turn(members, NodeId::new(4), Deadline::new(0)),
+            !on_turn(members, NodeId::new(4), Deadline::ZERO),
             "no member"
         );
-        assert!(!on_turn([], NodeId::new(3), Deadline::new(0)), "no one");
+        assert!(!on_turn([], NodeId::new(3), Deadline::ZERO), "no one");
     }
 }

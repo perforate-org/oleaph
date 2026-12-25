@@ -22,6 +22,11 @@ if runs mutants; then
   step "scenarios of byzantine"
   quint test "${backend[@]}" --main byzantine "$spec"
 
+  # BFT shards that believe none of each other's proofs: neither locks
+  # keys for a transaction the other decides.
+  step "scenarios of strangers"
+  quint test "${backend[@]}" --main strangers "$spec"
+
   # Transactions on one shard that write as one command, and scripts
   # that read as they apply, among those across shards: a stale read or a
   # lock makes the first write nothing, a lock the second, and either a
@@ -53,8 +58,9 @@ if runs mutants; then
     "resolve ignores the primary|s/val verdict = decides\(shownOf\(atPrimary\.shard, p, t\)/val verdict = Abort; val unused = decides(shownOf(atPrimary.shard, p, t)/"
     "commits before every prepare|s/c\.prepared == shardsOf\(t\)/c.prepared.size() > 0/"
     "the primary commits on no grounds|s/else if \(s == p\) d == Abort or o\.forall/else if (s == p) true or o.forall/"
-    "another shard decides on no grounds|s/else proved\.exists\(h => h\.shard == p and h\.txn == t and decides\(h, o\) == d\)/else true/"
+    "another shard decides on no grounds|s/else believed\.exists\(h => h\.shard == p and h\.txn == t and decides\(h, o\) == d\)/else true/"
     "prepares a part its outline leaves out|s/else if \(not\(o\.contains\(s\)\) or conflict/else if (conflict/"
+    "prepares what it never hears the end of|s/else if \(not\(hears\(s, t\)\)\)/else if (false)/"
     "follows a commit of another outline|s/if \(h\.decided == Commit and h\.outline == o\) Commit/if (h.decided == Commit) Commit/"
     "counts a part prepared with another outline|s/h\.locked and h\.outline == o\)\)/h.locked))/"
     "asks a mixed primary for grounds|s/ or not\(Bft\.contains\(p\)\)//"
@@ -66,11 +72,11 @@ if runs mutants; then
     "the leader reaps under a lock|s/val free = not\(/val free = true or not(/"
     "the leader reaps before the deadline|s/      w\.until <= held\.moment,/      true,/"
   )
-  check_mutants "$spec" two byzantine mixed one expiry
+  check_mutants "$spec" two byzantine strangers mixed one expiry
 fi
 
 if runs simulate; then
-  simulate "$spec" two byzantine one expiry
+  simulate "$spec" two byzantine strangers one expiry
 fi
 
 if runs replay; then

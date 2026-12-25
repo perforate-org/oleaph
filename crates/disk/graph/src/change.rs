@@ -6,12 +6,13 @@ pub(crate) mod own;
 pub(crate) mod place;
 pub(crate) mod seen;
 
-use lara_graph::NodeLabel;
+use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::change::place::Place;
-use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::id::{Ends, GlobalVertexId, Vgp, is_named};
 use crate::intent::EdgeIntent;
+use crate::refusal::Refusal;
 use crate::value::{AnyProperty, EdgeValue, PropertyType, PropertyValue};
 
 const ADD_NODE: u8 = 1;
@@ -24,6 +25,7 @@ const ADD_NODE_LABEL: u8 = 7;
 const REMOVE_NODE_LABEL: u8 = 8;
 const ADD_EDGE_WITH_VALUE: u8 = 9;
 const REMOVE_NODE: u8 = 10;
+const REMOVE_EDGE_WITH_VALUE: u8 = 11;
 
 /// A change to a shard's graph.
 ///
@@ -63,6 +65,14 @@ pub enum Change {
     /// One edge fewer with these ends and label, if there is one: of
     /// several, one that carries the least value.
     RemoveEdge(Ends),
+    /// One edge fewer with these ends and label that carries a value, if
+    /// there is one.
+    RemoveEdgeWithValue {
+        /// The edge.
+        ends: Ends,
+        /// What it carries.
+        value: EdgeValue,
+    },
     /// A vertex's value of a property, in place of any it had. The first
     /// value kept under a property in a partition gives it its type there.
     SetProperty {
@@ -115,7 +125,10 @@ impl Change {
             | Self::AddNodeLabel { vertex, .. }
             | Self::RemoveNodeLabel { vertex, .. }
             | Self::RemoveNode(vertex) => Some(Place::from(vertex.vgp())),
-            Self::AddEdge(_) | Self::AddEdgeWithValue { .. } | Self::RemoveEdge(_) => None,
+            Self::AddEdge(_)
+            | Self::AddEdgeWithValue { .. }
+            | Self::RemoveEdge(_)
+            | Self::RemoveEdgeWithValue { .. } => None,
         };
         let ends = self.intent().into_iter().flat_map(|edge| edge.vgps());
         let places = place.into_iter().flat_map(|place| place.vgps());
@@ -134,7 +147,8 @@ impl Change {
             | Self::RemoveNode(_)
             | Self::AddEdge(_)
             | Self::AddEdgeWithValue { .. }
-            | Self::RemoveEdge(_) => None,
+            | Self::RemoveEdge(_)
+            | Self::RemoveEdgeWithValue { .. } => None,
         }
     }
 
@@ -155,7 +169,61 @@ impl Change {
                 Some(EdgeIntent::link_with_value(*ends, *value))
             }
             Self::RemoveEdge(ends) => Some(EdgeIntent::unlink(*ends)),
+            Self::RemoveEdgeWithValue { ends, value } => {
+                Some(EdgeIntent::unlink_with_value(*ends, *value))
+            }
         }
+    }
+
+    /// The change, as a program may make it that numbers its labels and
+    /// properties itself.
+    ///
+    /// A vertex that it removes may have others all the same, which only the
+    /// graph can tell.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::ReservedLabel`] and [`Refusal::ReservedProperty`] when it
+    /// gives or takes away a label or a property that goes by a name.
+    pub fn by_number(self) -> Result<Self, Refusal> {
+        let nodes = |labels: &[NodeLabel]| labels.iter().any(|label| is_named(label.id()));
+        let edges = |label: EdgeLabel| is_named(label.id());
+        let property = |property: AnyProperty| is_named(property.id());
+        let refusal = match &self {
+            Self::AddNode { labels, .. } | Self::PlaceNode { labels, .. } if nodes(labels) => {
+                Refusal::ReservedLabel
+            }
+            Self::AddNodeLabel { label, .. } | Self::RemoveNodeLabel { label, .. }
+                if nodes(&[*label]) =>
+            {
+                Refusal::ReservedLabel
+            }
+            Self::AddEdge(ends)
+            | Self::AddEdgeWithValue { ends, .. }
+            | Self::RemoveEdge(ends)
+            | Self::RemoveEdgeWithValue { ends, .. }
+                if edges(ends.label()) =>
+            {
+                Refusal::ReservedLabel
+            }
+            Self::SetProperty { property: of, .. } | Self::RemoveProperty { property: of, .. }
+                if property(*of) =>
+            {
+                Refusal::ReservedProperty
+            }
+            Self::AddNode { .. }
+            | Self::PlaceNode { .. }
+            | Self::AddNodeLabel { .. }
+            | Self::RemoveNodeLabel { .. }
+            | Self::AddEdge(_)
+            | Self::AddEdgeWithValue { .. }
+            | Self::RemoveEdge(_)
+            | Self::RemoveEdgeWithValue { .. }
+            | Self::SetProperty { .. }
+            | Self::RemoveProperty { .. }
+            | Self::RemoveNode(_) => return Ok(self),
+        };
+        Err(refusal)
     }
 
     /// Appends the change to `out`.
@@ -172,6 +240,7 @@ impl Change {
     /// RemoveNodeLabel: 8 | vertex u64 | label u16
     /// AddEdgeWithValue: 9 | from u64 | label u16 | to u64 | value
     /// RemoveNode:     10 | vertex u64
+    /// RemoveEdgeWithValue: 11 | from u64 | label u16 | to u64 | value
     /// ```
     ///
     /// `value` and `type` are as [`PropertyValue`]'s module writes them.
@@ -206,6 +275,11 @@ impl Change {
             Self::RemoveEdge(ends) => {
                 out.push(REMOVE_EDGE);
                 ends.encode(out);
+            }
+            Self::RemoveEdgeWithValue { ends, value } => {
+                out.push(REMOVE_EDGE_WITH_VALUE);
+                ends.encode(out);
+                value.encode(out);
             }
             Self::SetProperty {
                 vertex,
@@ -260,6 +334,10 @@ impl Change {
             ADD_EDGE => Ok(Self::AddEdge(Ends::decode(reader)?)),
             REMOVE_EDGE => Ok(Self::RemoveEdge(Ends::decode(reader)?)),
             ADD_EDGE_WITH_VALUE => Ok(Self::AddEdgeWithValue {
+                ends: Ends::decode(reader)?,
+                value: EdgeValue::decode(reader)?,
+            }),
+            REMOVE_EDGE_WITH_VALUE => Ok(Self::RemoveEdgeWithValue {
                 ends: Ends::decode(reader)?,
                 value: EdgeValue::decode(reader)?,
             }),
@@ -333,8 +411,8 @@ pub struct TooManyLabels;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::id::FIRST_NAMED;
     use crate::value::tests::{carried, values};
-    use lara_graph::EdgeLabel;
     use lara_graph::NodeId;
     use proptest::prelude::*;
 
@@ -369,6 +447,8 @@ mod tests {
             ends().prop_map(Change::RemoveEdge),
             vertices().prop_map(Change::RemoveNode),
             (ends(), carried()).prop_map(|(ends, value)| Change::AddEdgeWithValue { ends, value }),
+            (ends(), carried())
+                .prop_map(|(ends, value)| Change::RemoveEdgeWithValue { ends, value }),
             (vertices(), any::<u16>(), values()).prop_map(|(vertex, id, value)| {
                 Change::SetProperty {
                     vertex,
@@ -412,6 +492,67 @@ mod tests {
                 let mut again = Vec::new();
                 change.encode(&mut again)?;
                 prop_assert_eq!(Some(&again[..]), bytes.get(..used), "what decodes encodes back to the same bytes");
+            }
+        }
+    }
+
+    /// Every change that goes by `number`, and how it is refused.
+    fn by(number: u16) -> Vec<(Change, Refusal)> {
+        let vertex = GlobalVertexId::from_bits(7).unwrap();
+        let ends = Ends::new(vertex, EdgeLabel::new(number), vertex);
+        let (label, property) = (NodeLabel::new(number), AnyProperty::new(number));
+        let labels = vec![NodeLabel::new(0), label];
+        let value = EdgeValue::of(&1_u32).unwrap();
+        let had = PropertyValue::of(&1_u32).unwrap();
+        let labeled = [
+            Change::AddNode {
+                vgp: Vgp::new(1),
+                labels: labels.clone(),
+            },
+            Change::PlaceNode {
+                place: Vgp::new(1).into(),
+                labels,
+            },
+            Change::AddNodeLabel { vertex, label },
+            Change::RemoveNodeLabel { vertex, label },
+            Change::AddEdge(ends),
+            Change::AddEdgeWithValue { ends, value },
+            Change::RemoveEdge(ends),
+            Change::RemoveEdgeWithValue { ends, value },
+        ];
+        let kept = [
+            Change::SetProperty {
+                vertex,
+                property,
+                value: had,
+            },
+            Change::RemoveProperty {
+                vertex,
+                property,
+                of: had.value_type(),
+            },
+        ];
+        let labeled = labeled.map(|change| (change, Refusal::ReservedLabel));
+        let kept = kept.map(|change| (change, Refusal::ReservedProperty));
+        labeled.into_iter().chain(kept).collect()
+    }
+
+    #[test]
+    fn a_program_changes_what_goes_by_its_own_numbers() {
+        for (change, _) in by(FIRST_NAMED - 1) {
+            assert_eq!(change.clone().by_number(), Ok(change));
+        }
+        let removal = Change::RemoveNode(GlobalVertexId::from_bits(7).unwrap());
+        assert_eq!(removal.clone().by_number(), Ok(removal));
+        assert!(!is_named(FIRST_NAMED - 1));
+    }
+
+    #[test]
+    fn a_program_changes_nothing_that_goes_by_a_name() {
+        for number in [FIRST_NAMED, u16::MAX] {
+            assert!(is_named(number));
+            for (change, refusal) in by(number) {
+                assert_eq!(change.by_number(), Err(refusal));
             }
         }
     }

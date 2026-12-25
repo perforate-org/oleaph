@@ -8,8 +8,10 @@
 //! [`Milestone`]) and of the root
 //! of a [`Tree`] that holds
 //!
-//! - each key, under `k` and the key, with its [`Versions`] as they
-//!   encode, so that a read at any version still readable is proved;
+//! - each key, under `k` and the key, with its newest version, what that
+//!   wrote and the root of a tree of the versions before it ([`KeyLeaf`]),
+//!   so that a read of the newest is proved by the leaf, and one at any
+//!   other version still readable by it and that version ([`Past`]);
 //! - each version the state keeps the moment of, under `c` and the
 //!   version, `u64` big-endian, with the moment, `u64`: a read at a
 //!   version judges deadlines at the moment of the last of them at or
@@ -57,9 +59,9 @@ use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
-    Call, Command, Deadline, End, Fielded, FieldedState, History, Limit, MessageId, OutcallId,
-    Outcalled, PagedError, Retention, Sent, Span, Standing, Stored, TxnId, Unreadable, Version,
-    Versions, Window,
+    Call, Command, Deadline, End, Fielded, FieldedState, KeyLeaf, Limit, MessageId, OutcallId,
+    Outcalled, PagedError, Past, Retention, Sent, Span, Standing, Stored, TxnId, Unreadable,
+    Unshown, Version, Window,
 };
 
 pub(crate) use self::tree::{StateTree, Touched};
@@ -74,6 +76,7 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod olders;
 mod tree;
 
 // What labels start with: a key's with `k`, see [`Fielded::label`].
@@ -218,15 +221,7 @@ fn window_labels(window: &Window, cut: Option<&[u8]>) -> (Bound<Vec<u8>>, Bound<
 
 /// The content of a moment's leaf.
 fn moment_content(moment: Deadline) -> Vec<u8> {
-    moment.micros().to_le_bytes().to_vec()
-}
-
-/// The content of a key's leaf.
-pub(super) fn versions_content(versions: &History<'_>) -> Vec<u8> {
-    let mut content = Vec::new();
-    // Versions that do not encode could not have been written.
-    let _encoded = versions.encode(&mut content);
-    content
+    moment.nanos().to_le_bytes().to_vec()
 }
 
 /// What an attested root says of the shard besides its keys and
@@ -446,6 +441,15 @@ pub enum Unproved {
     Content,
 }
 
+impl From<Unshown> for Unproved {
+    fn from(unshown: Unshown) -> Self {
+        match unshown {
+            Unshown::Witness(invalid) => Self::Witness(invalid),
+            Unshown::Content | _ => Self::Content,
+        }
+    }
+}
+
 /// A summary and a witness of part of the tree, which an attested root
 /// vouches for: see [`Proof::keys`] and [`Proof::status`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -467,15 +471,23 @@ struct Reading {
     /// The last key of a [`Window`] that the keys shown end with, when the
     /// window is full there: the reader checks that it is.
     cut: Option<Vec<u8>>,
+    /// For each key shown whose leaf [looks back](KeyLeaf::looks_back), what
+    /// the version read holds, in the order of the keys.
+    pasts: Vec<Past>,
 }
 
 impl Reading {
     /// Writes the version the moments start from, `u64`, and their witness
-    /// and contents, then `0`, or `1` and the cut, length prefixed.
+    /// and contents, then the count of versions read before the newest of
+    /// their key, `u32`, and each, then `0`, or `1` and the cut, length
+    /// prefixed.
     fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let (from, moments) = &self.clock;
         out.write_all(&from.get().to_le_bytes())?;
         moments.encode(out)?;
+        let count = u32::try_from(self.pasts.len()).map_err(io::Error::other)?;
+        out.write_all(&count.to_le_bytes())?;
+        self.pasts.iter().try_for_each(|past| past.encode(out))?;
         match &self.cut {
             None => out.write_all(&[0]),
             Some(key) => {
@@ -488,12 +500,15 @@ impl Reading {
     /// Reads what [`Reading::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let clock = (Version::new(reader.read()?), Shown::decode(reader)?);
+        let pasts = 0..read_count(reader)?;
+        let pasts = pasts.map(|_| Past::decode(reader));
+        let pasts = pasts.collect::<Result<_, _>>()?;
         let cut = match reader.read::<u8>()? {
             0 => None,
             1 => Some(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         };
-        Ok(Self { clock, cut })
+        Ok(Self { clock, cut, pasts })
     }
 }
 
@@ -511,7 +526,7 @@ fn cut(
     let now = if at == summary.version {
         summary.moment()
     } else {
-        Deadline::new(0)
+        Deadline::ZERO
     };
     let Ok(view) = kv.view_by(at, now) else {
         return Ok(None);
@@ -679,11 +694,11 @@ impl Proof {
         // it shows that one alone.
         let marked = match leaves.as_slice() {
             [(_, content)] => {
-                let micros = (*content).try_into().map_err(|_| Unproved::Content)?;
-                Deadline::from_micros(u64::from_le_bytes(micros))
+                let nanos = (*content).try_into().map_err(|_| Unproved::Content)?;
+                Deadline::from_nanos(u64::from_le_bytes(nanos))
             }
             // Nothing between: the range must reach back to the start.
-            [] if *from == Version::ZERO => Deadline::new(0),
+            [] if *from == Version::ZERO => Deadline::ZERO,
             [] | [_, _, ..] => return Err(Unproved::Content),
         };
         Ok(if at == summary.version {
@@ -714,20 +729,23 @@ impl Proof {
         );
         let leaves = self.leaves(root, range)?;
         let now = self.moment(root, at)?;
+        let mut pasts = self.reading()?.pasts.iter();
         let mut entries = Vec::new();
         for (label, content) in leaves {
             let key = label.get(1..).ok_or(Unproved::Content)?.to_vec();
-            let mut reader = Reader::new(content);
-            let versions =
-                Versions::decode(&mut reader, summary.version).map_err(|_| Unproved::Content)?;
-            reader.finish().map_err(|_| Unproved::Content)?;
-            let stored = versions
-                .at(at)
+            let leaf = KeyLeaf::read(content, summary.version);
+            let leaf = leaf.map_err(|_| Unproved::Content)?;
+            let past = leaf.looks_back(at).then(|| pasts.next()).flatten();
+            let stored = leaf
+                .at(at, past)?
                 .map(|bytes| Stored::read(bytes).ok_or(Unproved::Content))
                 .transpose()?;
             if let Some(value) = stored.and_then(|stored| stored.at(now)) {
                 entries.push((key, value.to_vec()));
             }
+        }
+        if pasts.next().is_some() {
+            return Err(Unproved::Content);
         }
         if window.order() == Order::Descending {
             entries.reverse();
@@ -1158,6 +1176,8 @@ impl Vouched<'_> {
 
 #[cfg(test)]
 mod tests {
+    mod older;
+
     use std::num::NonZeroU64;
 
     use oleaph_codec::{Order, Reader};
@@ -1299,7 +1319,7 @@ mod tests {
     #[test]
     fn a_proof_shows_the_moment_its_version_reads_at() {
         let mut ledger = Ledger::new(ShardState::default());
-        let lifetime = Lifetime::Until(Deadline::new(2_500));
+        let lifetime = Lifetime::Until(Deadline::from_millis(2_500));
         let expiring = WriteBatch::new().put("a", "a").put_for("e", "e", lifetime);
         // Versions 1 and 2 at one second, so the state keeps the moment
         // of 1 alone; version 3 at two seconds; and a block at three that
@@ -1404,17 +1424,23 @@ mod tests {
             Ok(entries(&["a", "c"])),
             "now"
         );
+        let earlier = ledger.prove_keys_at(&every(), Version::new(2)).unwrap();
         assert_eq!(
-            all.keys(root, Version::new(2), &every()),
+            round_trip(&earlier).keys(root, Version::new(2), &every()),
             Ok(entries(&["a", "b"])),
             "before c"
         );
-        let b = ledger.prove_keys(&one(b"b")).unwrap();
+        assert!(
+            all.keys(root, Version::new(2), &every()).is_err(),
+            "the moment of another version is not shown"
+        );
+        let b_then = ledger.prove_keys_at(&only(b"b"), Version::new(3)).unwrap();
         assert_eq!(
-            b.keys(root, Version::new(3), &only(b"b")),
+            b_then.keys(root, Version::new(3), &only(b"b")),
             Ok(entries(&["b"])),
             "b then"
         );
+        let b = ledger.prove_keys(&one(b"b")).unwrap();
         assert_eq!(
             b.keys(root, Version::new(4), &only(b"b")),
             Ok(entries(&[])),
@@ -1486,7 +1512,7 @@ mod tests {
     #[test]
     fn a_window_is_full_with_what_is_alive_at_the_clock_it_is_read_by() {
         let mut ledger = Ledger::new(ShardState::default());
-        let lifetime = Lifetime::Until(Deadline::new(2_500));
+        let lifetime = Lifetime::Until(Deadline::from_millis(2_500));
         let batch = WriteBatch::new()
             .put_for("a", "a", lifetime)
             .put("b", "b")
@@ -1742,7 +1768,7 @@ mod tests {
         draft.put("d", "d");
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
         let part = draft.into_part(NamespaceId::DEFAULT);
-        Prepare::alone(id, primary, Deadline::new(1_000), part).unwrap()
+        Prepare::alone(id, primary, Deadline::from_millis(1_000), part).unwrap()
     }
 
     #[test]
@@ -1767,7 +1793,7 @@ mod tests {
         );
         assert_eq!(absent.txn(root, unknown), Ok(None), "unknown then");
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let decide = Decide::new(id, primary, Deadline::new(1_000), Decision::Abort);
+        let decide = Decide::new(id, primary, Deadline::from_millis(1_000), Decision::Abort);
         let decide = ordered(Command::Decide(decide), 21);
         let _aborted = ledger.apply(&block(5, vec![decide]), &vouchers());
         let came_further = ledger.prove_back(locked, &Claim::Txn(id)).unwrap();
@@ -1779,7 +1805,7 @@ mod tests {
         let mut ledger = ledger();
         let id = TxnId::new(7);
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let deadline = Deadline::new(1_000);
+        let deadline = Deadline::from_millis(1_000);
         let prepare = alone(id);
         let outline = prepare.outline().digest();
         let digest = prepare.part().digest().unwrap();
@@ -1794,7 +1820,7 @@ mod tests {
             Stage::Prepared {
                 outline,
                 part: digest,
-                at: Deadline::new(0),
+                at: Deadline::from_nanos(3),
             },
         );
         assert_eq!(
@@ -1817,12 +1843,9 @@ mod tests {
             proof.txn(ledger.attested(), TxnId::new(8)).is_err(),
             "nor another transaction"
         );
+        let before = ledger.prove_keys_at(&every(), Version::new(4)).unwrap();
         assert_eq!(
-            ledger.prove_keys(&Span::FULL).unwrap().keys(
-                ledger.attested(),
-                Version::new(4),
-                &every()
-            ),
+            before.keys(ledger.attested(), Version::new(4), &every()),
             Ok(entries(&["a", "c"])),
             "the transaction is not a key"
         );
@@ -1830,7 +1853,7 @@ mod tests {
             id,
             primary.clone(),
             deadline,
-            Decision::Commit(Deadline::new(0)),
+            Decision::Commit(Deadline::ZERO),
         );
         let _decided = ledger.apply(
             &block(4, vec![ordered(Command::Decide(decide), 21)]),
@@ -1841,7 +1864,7 @@ mod tests {
             deadline,
             Stage::Decided {
                 outline: Some(outline),
-                decided: Decided::Committed(Stamp::new(Version::new(5), Deadline::from_micros(1))),
+                decided: Decided::Committed(Stamp::new(Version::new(6), Deadline::from_nanos(4))),
             },
         );
         let root = ledger.attested();
@@ -1851,8 +1874,8 @@ mod tests {
             "committed"
         );
         assert_eq!(ledger.afresh(), root, "the tree follows the decision");
-        let fence = Command::Collect(Collect::Fence(Deadline::new(2_000)));
-        let forget = Command::Collect(Collect::Forget(Deadline::new(2_000)));
+        let fence = Command::Collect(Collect::Fence(Deadline::from_millis(2_000)));
+        let forget = Command::Collect(Collect::Forget(Deadline::from_millis(2_000)));
         // Long past the deadline: a shard forgets no decision sooner.
         let late = 400_000_000_000_000;
         let steps = [(fence, 22), (forget, 23)].map(|(step, nonce)| {

@@ -89,6 +89,14 @@ impl AppName {
         [SPACE, self.0.as_bytes(), b"/"].concat()
     }
 
+    /// What follows the app's [space](AppName::space) in `key`, if it lies
+    /// there.
+    pub(crate) fn within<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
+        key.strip_prefix(SPACE)?
+            .strip_prefix(self.0.as_bytes())?
+            .strip_prefix(b"/")
+    }
+
     /// The name of the app whose space `key` lies in, if it lies in one.
     pub(crate) fn owning(key: &[u8]) -> Option<&str> {
         let name = key.get(SPACE.len()..crate::group::space_end(key)?.checked_sub(1)?)?;

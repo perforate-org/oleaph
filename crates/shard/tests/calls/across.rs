@@ -19,7 +19,7 @@ use oleaph_storage::{
 
 use super::{FOLLOWS, SPACE, Side, done, found, install, leaving, procedure};
 
-const EXPIRES: Deadline = Deadline::new(1_000_000);
+const EXPIRES: Deadline = Deadline::from_millis(1_000_000);
 
 /// Two shards with an app, and vertices: two on the first shard, then two on
 /// the second.
@@ -105,7 +105,7 @@ impl Two {
         let mut scout = Scout::default();
         for _ in 0..64 {
             let nowhere = &mut |_read: &GraphRead| Err(Abort::Ungraphed);
-            let ran = match run_apart(call, Deadline::new(0), (&mut scout, nowhere), &kept) {
+            let ran = match run_apart(call, Deadline::ZERO, (&mut scout, nowhere), &kept) {
                 Ok(ran) => ran,
                 Err(missing) => {
                     self.tell(missing, &mut scout);
@@ -134,7 +134,7 @@ impl Two {
                 found.for_each(|(key, value)| read.read(key, value));
             }
             Missing::Listed(roster) => self.list(roster, read),
-            missing @ Missing::Span(_) => panic!("{missing:?}: no call here scans keys"),
+            missing @ Missing::Windows(_) => panic!("{missing:?}: no call here scans keys"),
         }
     }
 
@@ -165,7 +165,7 @@ impl Two {
             });
             for page in pages.flatten() {
                 // Before the last, for that moment is not over yet.
-                let now = Deadline::new(side.clock.checked_sub(1).unwrap());
+                let now = Deadline::from_millis(side.clock.checked_sub(1).unwrap());
                 let listed = Reading::from(&side.state).vertices_as_of(now, &page);
                 read.listed(page, listed.unwrap());
             }
@@ -183,7 +183,7 @@ impl Two {
             let keys = side.state.shard().keys().clone();
             (keys, side.state.kv().version())
         });
-        let ran = (Digest::component(b"doing"), Deadline::new(0));
+        let ran = (Digest::component(b"doing"), Deadline::ZERO);
         Claim::new((SPACE, call.clone()), ran, read, shards.to_vec()).unwrap()
     }
 
@@ -203,7 +203,7 @@ impl Two {
     fn commit(&mut self, txn: u128) {
         for side in &mut self.sides {
             let primary = Primary::new(SPACE, Vec::new());
-            let commit = Decision::Commit(Deadline::new(side.clock));
+            let commit = Decision::Commit(Deadline::from_millis(side.clock));
             let decide = Decide::new(TxnId::new(txn), primary, EXPIRES, commit);
             let decided = side.apply(Command::Decide(decide));
             assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
@@ -703,7 +703,7 @@ fn a_claim_of_a_graph_on_no_shard_it_names_is_refused() {
     let read = two.run(&call).read;
     let left = &two.sides[0];
     let shards = vec![(left.state.shard().keys().clone(), left.state.kv().version())];
-    let ran = (Digest::component(b"doing"), Deadline::new(0));
+    let ran = (Digest::component(b"doing"), Deadline::ZERO);
     let alone = Claim::new((SPACE, call), ran, read, shards).unwrap();
     let named = (TxnId::new(1), Primary::new(SPACE, Vec::new()), EXPIRES);
     let ahead = Ahead::new(named, alone, 0).unwrap();
@@ -770,7 +770,7 @@ fn an_answer_never_runs_a_handler_that_reaches_other_shards_on_one() {
     let mut two = Two::split_at([space.as_slice(), b"m"].concat(), "write-graph");
     let handler = procedure(|_| panic!("on one shard"));
     let asks = procedure(move |session| {
-        let timer = Outcall::to(Recipient::Later(Deadline::new(0)), &handler);
+        let timer = Outcall::to(Recipient::Later(Deadline::ZERO), &handler);
         session.call_out(timer.with_prefixes(vec![b"a".to_vec(), b"z".to_vec()]));
         Ok(done())
     });

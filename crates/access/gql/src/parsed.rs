@@ -1,7 +1,9 @@
 //! A query as its text says it, before its names mean anything.
 
+pub(crate) mod defining;
 pub(crate) mod indexing;
 mod kept;
+mod returned;
 mod tables;
 pub(crate) mod text;
 
@@ -16,10 +18,13 @@ use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 use leaph_sql::{Effect, SqlError};
 
+use self::defining::Defining;
 use self::indexing::IndexChange;
 use self::kept::Kept;
+use self::returned::Scales;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
+use crate::plan::column::ResultColumn;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
@@ -42,6 +47,10 @@ pub enum Unfit {
     /// transaction, and nothing for one who may only read.
     #[error("a text that makes or drops an index goes by itself, from one who may write")]
     Indexing(Vec<IndexChange>),
+    /// It is no query: it declares a table, changes one or drops it, as an
+    /// [index](Self::Indexing) is made or dropped.
+    #[error("a text that changes a table goes by itself, from one who may write")]
+    Defining(Defining),
 }
 
 /// The queries that were asked last. A panic leaves it whole.
@@ -62,10 +71,19 @@ struct Read {
 #[derive(Debug)]
 enum Body {
     /// GQL, which is planned without knowing the names, and how it ends.
-    Planned(Box<PhysicalPlan>, Ending),
+    Planned(Box<Planned>),
     /// SQL. Whether a table's rows are vertices or edges is for a catalog
     /// to say, and only then is there a plan.
     Sql(Box<leaph_sql::Parsed>),
+}
+
+/// GQL that has a plan.
+#[derive(Debug)]
+struct Planned {
+    /// What it says, which its plan no longer has the types of.
+    block: StatementBlock,
+    plan: PhysicalPlan,
+    ending: Ending,
 }
 
 impl Parsed {
@@ -122,7 +140,7 @@ impl Parsed {
     #[must_use]
     pub fn is_edit(&self) -> bool {
         match &self.0.body {
-            Body::Planned(plan, _) => plan.has_dml(),
+            Body::Planned(gql) => gql.plan.has_dml(),
             Body::Sql(sql) => sql.effect() == Effect::Writes,
         }
     }
@@ -130,7 +148,7 @@ impl Parsed {
     /// How it ends.
     pub(crate) fn ending(&self) -> Ending {
         match &self.0.body {
-            Body::Planned(_, ending) => *ending,
+            Body::Planned(gql) => gql.ending,
             Body::Sql(_) if self.is_edit() => Ending::Silent,
             Body::Sql(_) => Ending::Result,
         }
@@ -145,14 +163,38 @@ impl Parsed {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Lowered, Unfit> {
         Ok(match &self.0.body {
-            Body::Planned(plan, _) => lower::lower(plan, purpose, catalog, parameters)?,
+            Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
             Body::Sql(sql) => {
-                let (plan, names) = tables::plan(sql, catalog)?;
-                let mut lowered = lower::lower(&plan, purpose, catalog, parameters)?;
-                for ((called, _), name) in lowered.plan.columns.iter_mut().zip(names) {
-                    *called = name;
-                }
-                lowered
+                let sql = tables::plan(sql, catalog)?;
+                lower::lower(&sql.plan, purpose, catalog, parameters)?
+            }
+        })
+    }
+
+    /// As [`Self::lowered`], with the columns of the answer: those of the
+    /// plan, in their order.
+    pub(crate) fn answered(
+        &self,
+        purpose: Purpose,
+        catalog: &Catalog,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
+        let lower = |plan| lower::lower(plan, purpose, catalog, parameters);
+        Ok(match &self.0.body {
+            Body::Planned(gql) => {
+                let lowered = lower(&gql.plan)?;
+                let scales = Scales::of(&gql.block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan);
+                (lowered, columns)
+            }
+            Body::Sql(sql) => {
+                let sql = tables::plan(sql, catalog)?;
+                let lowered = lower(&sql.plan)?;
+                let scales = Scales::of(&sql.block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan).into_iter();
+                let columns = columns.zip(sql.columns);
+                let columns = columns.map(|(column, name)| column.called(name)).collect();
+                (lowered, columns)
             }
         })
     }
@@ -174,7 +216,7 @@ impl Body {
     fn sql(text: &str) -> Result<Self, Unfit> {
         let parsed = leaph_sql::Parsed::of(text)?;
         if parsed.effect() == Effect::Defines {
-            return Err(Refused::Unsupported("a change of the schema".to_owned()).into());
+            return Err(Unfit::Defining(Defining::new(Box::new(parsed))));
         }
         Ok(Self::Sql(Box::new(parsed)))
     }
@@ -218,7 +260,11 @@ impl Body {
         if is_read_only && plan.has_dml() {
             return Err(refuse("a change in a READ ONLY transaction").into());
         }
-        Ok(Self::Planned(Box::new(plan), ending(&block)))
+        Ok(Self::Planned(Box::new(Planned {
+            ending: ending(&block),
+            block,
+            plan,
+        })))
     }
 }
 

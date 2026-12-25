@@ -1,6 +1,6 @@
 //! Where a key is: the namespace it is a key of, and the spans, the
-//! half-open ranges of keys, that shards hold, and sets of keys made of
-//! them.
+//! half-open ranges of keys, that shards hold, sets of keys made of them,
+//! and windows on their first few entries.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,7 +12,7 @@ use oleaph_codec::order::before;
 use oleaph_codec::order::{
     between, order_is_strict, order_is_total, order_is_transitive, precedes,
 };
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 #[cfg(not(feature = "verify"))]
 use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
@@ -334,6 +334,17 @@ impl Span {
         }
     }
 
+    /// What of `whole` lies beyond it, the first part of `whole` in `order`.
+    #[must_use]
+    #[verifier::external]
+    pub fn beyond(&self, whole: &Self, order: Order) -> Option<Self> {
+        match (order, self.end()) {
+            (Order::Ascending, End::Before(end)) => whole.split_at(end).map(|(_, after)| after),
+            (Order::Ascending, End::Unbounded) => None,
+            (Order::Descending, _) => whole.split_at(self.start()).map(|(before, _)| before),
+        }
+    }
+
     /// Writes the span as `start | 0` when it is unbounded, or
     /// `start | 1 end`; keys length prefixed.
     ///
@@ -550,6 +561,21 @@ impl Spans {
         Some(cut.map_or_else(|| (span.clone(), None), |(head, rest)| (head, Some(rest))))
     }
 
+    /// How much of `span`, from its first end in `order` on, one of its spans
+    /// holds; `None` when it does not hold the keys there.
+    #[must_use]
+    pub fn leading(&self, span: &Span, order: Order) -> Option<Span> {
+        if order == Order::Ascending {
+            return self.head(span).map(|(head, _rest)| head);
+        }
+        let before = (Bound::Unbounded, span.end().bound());
+        let (start, end) = self.ends.range::<[u8], _>(before).next_back()?;
+        let from = start.as_slice().max(span.start());
+        let around = Span::new(start.clone(), end.clone())?;
+        let holds = around.holds(Bound::Included(from), span.end().bound());
+        holds.then(|| Span::new(from, span.end().clone())).flatten()
+    }
+
     /// The last span that starts at or before `key`.
     fn last_from(&self, key: &[u8]) -> Option<(&[u8], &End)> {
         let upto = (Bound::Unbounded, Bound::Included(key));
@@ -759,6 +785,193 @@ impl<'key> Reach<'key> {
     pub fn is_before(&self, key: &[u8]) -> bool {
         self.last.is_some_and(|last| last < key)
     }
+}
+
+/// How much a read may find: entries, and bytes of their keys and values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    entries: u64,
+    bytes: u64,
+}
+
+impl Limit {
+    /// No limit.
+    pub const NONE: Self = Self {
+        entries: u64::MAX,
+        bytes: u64::MAX,
+    };
+
+    /// At most `most` entries.
+    #[must_use]
+    pub const fn entries(most: u64) -> Self {
+        Self {
+            entries: most,
+            ..Self::NONE
+        }
+    }
+
+    /// As few entries as come to `bytes` of keys and values or more.
+    #[must_use]
+    pub const fn bytes(bytes: u64) -> Self {
+        Self::NONE.within(bytes)
+    }
+
+    /// It, and as few entries as come to `bytes` of keys and values or more.
+    #[must_use]
+    pub const fn within(self, bytes: u64) -> Self {
+        Self { bytes, ..self }
+    }
+
+    /// How many entries it lets be found at most.
+    #[must_use]
+    pub const fn most(self) -> u64 {
+        self.entries
+    }
+
+    /// Whether nothing more may be found.
+    #[must_use]
+    pub const fn is_reached(self) -> bool {
+        self.entries == 0 || self.bytes == 0
+    }
+
+    /// What is left of it once `key` is found to hold `value`.
+    #[must_use]
+    pub fn after(self, key: &[u8], value: &[u8]) -> Self {
+        // Without a limit, there is none later.
+        let less = |left: u64, taken: u64| match left {
+            u64::MAX => left,
+            _ => left.saturating_sub(taken),
+        };
+        let length = key.len().saturating_add(value.len());
+        Self {
+            entries: less(self.entries, 1),
+            bytes: less(self.bytes, u64::try_from(length).unwrap_or(u64::MAX)),
+        }
+    }
+}
+
+/// Which entries of a span a read asks for: the first of them in an order, up
+/// to a limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    span: Span,
+    order: Order,
+    limit: Limit,
+}
+
+impl Window {
+    /// The first entries of `span` in `order`, up to `limit`.
+    #[must_use]
+    pub const fn new(span: Span, order: Order, limit: Limit) -> Self {
+        Self { span, order, limit }
+    }
+
+    /// The span whose entries it asks for.
+    #[must_use]
+    pub const fn span(&self) -> &Span {
+        &self.span
+    }
+
+    /// The order it asks for them in.
+    #[must_use]
+    pub const fn order(&self) -> Order {
+        self.order
+    }
+
+    /// How much it asks for.
+    #[must_use]
+    pub const fn limit(&self) -> Limit {
+        self.limit
+    }
+
+    /// How many of `entries`, which start as its own do, are all it asks for:
+    /// `None` when there may be more.
+    pub fn full<K: AsRef<[u8]>, V: AsRef<[u8]>>(&self, entries: &[(K, V)]) -> Option<usize> {
+        let lefts = entries.iter().scan(self.limit, |left, (key, value)| {
+            *left = left.after(key.as_ref(), value.as_ref());
+            Some(*left)
+        });
+        std::iter::once(self.limit)
+            .chain(lefts)
+            .position(Limit::is_reached)
+    }
+
+    /// The part of its span whose every entry is among `entries`, which are
+    /// what it found: all of it, unless there may be more. `None` when it
+    /// lets nothing be found.
+    #[must_use]
+    pub fn covered<K: AsRef<[u8]>, V: AsRef<[u8]>>(&self, entries: &[(K, V)]) -> Option<Span> {
+        if self.full(entries).is_none() {
+            return Some(self.span.clone());
+        }
+        entries.last().map(|(key, _)| self.up_to(key.as_ref()))
+    }
+
+    /// The part of its span up to `key`, itself included, in its order: the
+    /// whole span when `key` is not in it.
+    #[must_use]
+    pub fn up_to(&self, key: &[u8]) -> Span {
+        let cut = match self.order {
+            Order::Ascending => Span::new(self.span.start(), End::Before(after(key))),
+            Order::Descending => Span::new(key, self.span.end().clone()),
+        };
+        cut.filter(|_| self.span.contains(key))
+            .unwrap_or_else(|| self.span.clone())
+    }
+
+    /// The part of its span past `key` in its order, if there is any: `None`
+    /// too when `key` is not in it.
+    #[must_use]
+    pub fn past(&self, key: &[u8]) -> Option<Span> {
+        if !self.span.contains(key) {
+            return None;
+        }
+        match self.order {
+            Order::Ascending => Span::new(after(key), self.span.end().clone()),
+            Order::Descending => Span::new(self.span.start(), End::Before(key.to_vec())),
+        }
+    }
+
+    /// Writes its span, its order, and its limit: of entries, `u64`, and of
+    /// bytes, `u64`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Span::encode`].
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.span.encode(out)?;
+        self.order.encode(out);
+        out.extend_from_slice(&self.limit.entries.to_le_bytes());
+        out.extend_from_slice(&self.limit.bytes.to_le_bytes());
+        Ok(())
+    }
+
+    /// Reads what [`Window::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// As [`Span::decode`] and [`Order::decode`].
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let span = Span::decode(reader)?;
+        let order = Order::decode(reader)?;
+        let limit = Limit {
+            entries: reader.read()?,
+            bytes: reader.read()?,
+        };
+        Ok(Self::new(span, order, limit))
+    }
+}
+
+/// Every entry of the span, in key order.
+impl From<Span> for Window {
+    fn from(span: Span) -> Self {
+        Self::new(span, Order::Ascending, Limit::NONE)
+    }
+}
+
+/// The first key after `key`.
+fn after(key: &[u8]) -> Vec<u8> {
+    [key, &[0]].concat()
 }
 
 #[cfg(test)]
@@ -1238,6 +1451,111 @@ mod sets {
         assert_eq!(spans.to_string(), "[a, b) [c, ..)", "two");
         assert_eq!(Spans::from(Span::FULL).to_string(), "[, ..)", "every key");
         assert!(Spans::from(&Span::FULL).contains(b"anything"), "of");
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use oleaph_codec::{Order, Reader};
+
+    use super::{End, Limit, Span, Window};
+
+    fn span(start: &str, end: &str) -> Span {
+        Span::new(start, End::Before(end.into())).unwrap()
+    }
+
+    #[test]
+    fn a_limit_counts_down_and_no_limit_stays_none() {
+        assert_eq!(Limit::NONE.after(b"key", b"value"), Limit::NONE);
+        let left = Limit::entries(3).within(9).after(b"key", b"value");
+        assert_eq!(left, Limit::entries(2).within(1));
+    }
+
+    #[test]
+    fn a_window_is_cut_at_a_key_in_its_order() {
+        let window = |order| Window::new(span("b", "f"), order, Limit::entries(2));
+        let up_to = |order, key: &[u8]| window(order).up_to(key);
+        let past = |order, key: &[u8]| window(order).past(key);
+        assert_eq!(up_to(Order::Ascending, b"d"), span("b", "d\0"));
+        assert_eq!(past(Order::Ascending, b"d"), Some(span("d\0", "f")));
+        assert_eq!(up_to(Order::Descending, b"d"), span("d", "f"));
+        assert_eq!(past(Order::Descending, b"d"), Some(span("b", "d")));
+        assert_eq!(past(Order::Descending, b"b"), None, "its last key");
+        for order in [Order::Ascending, Order::Descending] {
+            for key in [&b"a"[..], b"f"] {
+                assert_eq!(up_to(order, key), span("b", "f"));
+                assert_eq!(past(order, key), None);
+            }
+        }
+        let open = Window::new(Span::FULL, Order::Descending, Limit::NONE);
+        assert_eq!(open.up_to(b"x"), Span::new("x", End::Unbounded).unwrap());
+    }
+
+    #[test]
+    fn a_span_goes_on_beyond_its_first_piece() {
+        let whole = span("b", "f");
+        let beyond = |order, piece: Span| piece.beyond(&whole, order);
+        assert_eq!(
+            beyond(Order::Ascending, span("b", "d")),
+            Some(span("d", "f"))
+        );
+        assert_eq!(
+            beyond(Order::Descending, span("d", "f")),
+            Some(span("b", "d"))
+        );
+        for order in [Order::Ascending, Order::Descending] {
+            assert_eq!(beyond(order, whole.clone()), None, "all of it");
+        }
+        let open = Span::FULL.beyond(&Span::FULL, Order::Ascending);
+        assert_eq!(open, None, "without an end");
+    }
+
+    #[test]
+    fn a_window_is_full_with_as_much_as_it_asks_for() {
+        let full = |limit, found: &[(&str, &str)]| {
+            Window::new(Span::FULL, Order::Ascending, limit).full(found)
+        };
+        let found = [("a", "1"), ("b", "23"), ("c", "4")];
+        assert_eq!(full(Limit::NONE, &found), None);
+        assert_eq!(full(Limit::entries(0), &[]), Some(0));
+        assert_eq!(full(Limit::entries(2), &found), Some(2));
+        assert_eq!(full(Limit::entries(3), &found), Some(3));
+        assert_eq!(full(Limit::entries(4), &found), None);
+        assert_eq!(full(Limit::bytes(2), &found), Some(1));
+        assert_eq!(full(Limit::bytes(3), &found), Some(2), "past the limit");
+        assert_eq!(full(Limit::bytes(7), &found), Some(3));
+        assert_eq!(full(Limit::bytes(8), &found), None);
+    }
+
+    #[test]
+    fn a_window_that_is_full_covers_no_more_than_it_found() {
+        let found = [("d", "1"), ("c", "2")];
+        for (most, covered) in [(1, ("d", "f")), (2, ("c", "f")), (3, ("b", "f"))] {
+            let limit = Limit::entries(most);
+            let window = Window::new(span("b", "f"), Order::Descending, limit);
+            let held = found.get(..found.len().min(most.try_into().unwrap()));
+            let (start, end) = covered;
+            assert_eq!(
+                window.covered(held.unwrap()),
+                Some(span(start, end)),
+                "{most}"
+            );
+            assert_eq!(limit.most(), most);
+        }
+        let none = Window::new(span("b", "f"), Order::Ascending, Limit::entries(0));
+        assert_eq!(none.covered::<&str, &str>(&[]), None);
+    }
+
+    #[test]
+    fn a_window_reads_back_as_it_was_written() {
+        for limit in [Limit::NONE, Limit::entries(7), Limit::bytes(9)] {
+            let window = Window::new(span("b", "f"), Order::Descending, limit);
+            let mut out = Vec::new();
+            window.encode(&mut out).unwrap();
+            let mut reader = Reader::new(&out);
+            assert_eq!(Window::decode(&mut reader), Ok(window));
+            reader.finish().unwrap();
+        }
     }
 }
 

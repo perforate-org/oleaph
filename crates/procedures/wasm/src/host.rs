@@ -1,9 +1,11 @@
 //! What a store holds for a call, and the host side of the `oleaph:db`
 //! world.
 
+mod edit;
 mod engine;
 mod graph;
 mod objects;
+mod reach;
 mod serve;
 
 use oleaph_storage::{Caller, Deadline, Order};
@@ -37,6 +39,8 @@ pub(crate) struct Host {
     limits: StoreLimits,
     /// The engine the call's app carries, once the call asked it.
     engine: Option<Instance>,
+    /// How many edits of the graph an engine asked for.
+    edits: u64,
 }
 
 /// What a store holds while a component runs, whichever world it is of.
@@ -67,7 +71,15 @@ impl Host {
                 .memory_size(limits.memory())
                 .build(),
             engine: None,
+            edits: 0,
         }
+    }
+
+    /// Counts one more edit of the graph: how many there were before.
+    const fn edited(&mut self) -> u64 {
+        let before = self.edits;
+        self.edits = before.saturating_add(1);
+        before
     }
 
     /// The instance of the engine the call's app carries, once the call asked

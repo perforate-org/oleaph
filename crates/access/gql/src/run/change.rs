@@ -4,6 +4,12 @@
 //! every row, and only then changes anything, so the order of the rows
 //! does not matter.
 
+pub(crate) mod adapt;
+pub(super) mod conform;
+pub(crate) mod fill;
+pub(crate) mod outline;
+pub(crate) mod settled;
+
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +26,9 @@ use super::fault::Fault;
 use super::graph::Graph;
 use super::known::Known;
 use super::{Broken, group};
+use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::with_properties;
+use crate::catalog::table::Orphan;
 use crate::plan::change::{Change, Leaving, Merge, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
@@ -151,15 +159,21 @@ async fn add_nodes<G: Graph>(
     mut rows: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let labels: BTreeSet<_> = labels.iter().copied().collect();
+    let carried: Vec<_> = labels.into_iter().collect();
     let records = known
         .settle(|sight| {
-            let record = |row| recorded(assigned(sight, properties, row)?);
+            let record = |row| {
+                let record = recorded(assigned(sight, properties, row)?)?;
+                let typed = sight.facts().typed(None, Seen::Node(&carried, &record));
+                Ok(typed?.unwrap_or(record))
+            };
             rows.iter().map(record).collect::<Result<Vec<_>, _>>()
         })
         .await?;
     for (row, record) in rows.iter_mut().zip(records) {
-        let labels = labels.iter().copied().collect();
-        let vertex = known.facts_mut().add_vertex(labels, record, row.nodes());
+        let vertex = known
+            .facts_mut()
+            .add_vertex(carried.clone(), record, row.nodes());
         let vertex = vertex.ok_or(Broken::TooMany)?;
         row.put(slot, Element::Node(vertex).into_value());
     }
@@ -177,7 +191,11 @@ async fn add_edges<G: Graph>(
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let records = known
         .settle(|sight| {
-            let record = |row| of_edge(label, recorded(assigned(sight, properties, row)?)?);
+            let record = |row| {
+                let record = recorded(assigned(sight, properties, row)?)?;
+                let typed = sight.facts().typed(None, Seen::Edge(label, &record));
+                of_edge(label, typed?.unwrap_or(record))
+            };
             rows.iter().map(record).collect::<Result<Vec<_>, _>>()
         })
         .await?;
@@ -196,7 +214,7 @@ async fn add_edges<G: Graph>(
 
 /// What a step deletes: nothing that is gone already.
 #[derive(Debug, Default)]
-struct Doomed {
+pub(super) struct Doomed {
     /// Vertices that take their edges with them.
     detached: BTreeSet<GlobalVertexId>,
     /// Vertices that may have no edges by then.
@@ -205,6 +223,15 @@ struct Doomed {
 }
 
 impl Doomed {
+    /// `vertices` with all of their edges, and `edges`.
+    pub(super) const fn these(vertices: BTreeSet<GlobalVertexId>, edges: BTreeSet<Edge>) -> Self {
+        Self {
+            detached: vertices,
+            bare: BTreeSet::new(),
+            edges,
+        }
+    }
+
     /// What `rows` have in the places of `all`.
     fn of(facts: &Facts, all: &[(Slot, Leaving)], rows: &[Row]) -> Result<Self, Fault> {
         let mut doomed = Self::default();
@@ -233,7 +260,10 @@ impl Doomed {
     }
 
     /// Deletes it all, unless a vertex would leave an edge behind.
-    async fn delete<G: Graph>(self, known: &mut Known<'_, G>) -> Result<(), Broken<G::Error>> {
+    pub(super) async fn delete<G: Graph>(
+        self,
+        known: &mut Known<'_, G>,
+    ) -> Result<(), Broken<G::Error>> {
         let Self {
             detached,
             bare,
@@ -250,6 +280,8 @@ impl Doomed {
         known.facts_mut().learn(read)?;
         let of = |vertex| beside.get(vertex).into_iter().flatten().copied();
         edges.extend(detached.iter().flat_map(of));
+        let goes = |edge: &Edge| known.facts().orphans(edge.label()) == Orphan::Goes;
+        edges.extend(bare.iter().flat_map(of).filter(goes));
         if !bare.iter().flat_map(of).all(|edge| edges.contains(&edge)) {
             return Err(Fault::HasEdges.into());
         }
@@ -371,7 +403,9 @@ impl Rewriting {
             }
             recorded(whole)
         });
-        let record = record.transpose()?.map(|record| match owner {
+        let record = record.transpose()?;
+        let record = typed(sight, owner, (labels.as_deref(), record.as_ref()))?.or(record);
+        let record = record.map(|record| match owner {
             Owner::Node(_) => Ok(record),
             Owner::Edge(edge) => of_edge(edge.label(), record),
         });
@@ -381,6 +415,28 @@ impl Rewriting {
             record: record.transpose()?,
         })
     }
+}
+
+/// What `owner` keeps once its values are of the types that its tables
+/// declare, where it is to have these labels and this record, or what it has
+/// of them; `None` when they are, or nothing is declared of it.
+fn typed(
+    sight: &Sight<'_>,
+    owner: Owner,
+    (labels, record): (Option<&[NodeLabel]>, Option<&Record>),
+) -> Result<Option<Record>, Fault> {
+    let facts = sight.facts();
+    // What is not known yet is asked for, and this is done again.
+    let Some((_, now)) = facts.shift(owner) else {
+        return Ok(None);
+    };
+    let after = match now {
+        Seen::Node(carries, holds) => {
+            Seen::Node(labels.unwrap_or(carries), record.unwrap_or(holds))
+        }
+        Seen::Edge(label, holds) => Seen::Edge(label, record.unwrap_or(holds)),
+    };
+    Ok(facts.typed(Some(now), after)?)
 }
 
 /// What `properties` are for `row`.
@@ -434,7 +490,7 @@ fn holds_graph(value: &Value) -> bool {
 }
 
 /// `record`, if an edge of `label` can keep it.
-fn of_edge(label: EdgeLabel, record: Record) -> Result<Record, Fault> {
+pub(super) fn of_edge(label: EdgeLabel, record: Record) -> Result<Record, Fault> {
     if record.is_empty() || with_properties(label).is_some() {
         Ok(record)
     } else {

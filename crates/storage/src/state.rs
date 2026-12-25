@@ -33,10 +33,11 @@ use self::clock::{Clock, Stamped};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering,
-    Gathers, History, Housing, Keeping, Keys, Lanes, Layering, Medium, Memory, MemoryRange, Mend,
-    Merged, Merging, Paged, PagedCheckpoint, PagedError, PagedRange, Record, Restrata, Shelf,
-    Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Written,
+    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Forgotten, Freezing,
+    Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes, Layering,
+    Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint, PagedError,
+    PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata,
+    StrataRange, Stratified, Sure, Swept, Unshown, Written,
 };
 use self::medium::{Due, Forgetting, is_ordered};
 pub use self::parcel::Export;
@@ -45,7 +46,6 @@ pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::versions::{Footprint, Versions};
 pub use self::view::{Entry, View};
-pub use self::window::{Limit, Window};
 
 mod chunks;
 mod clock;
@@ -58,7 +58,13 @@ mod standing;
 mod transit;
 mod versions;
 mod view;
-mod window;
+
+/// How many bytes `key` and its newest `value` take: none with no value.
+fn taken(key: &[u8], value: Option<&[u8]>) -> u64 {
+    value.map_or(0, |value| {
+        u64::try_from(key.len().saturating_add(value.len())).unwrap_or(u64::MAX)
+    })
+}
 
 /// What applying a command changed, as
 /// [`KvState::apply_noting`] tells it.
@@ -68,6 +74,14 @@ pub enum Noted<'key> {
     /// The versions of this key, with those it holds now: none when it
     /// went.
     Key(&'key [u8], Option<&'key Versions>),
+    /// A version of this key, with the value it wrote or none for a removal,
+    /// that the state is about to forget: told before the key itself.
+    Forgot(&'key [u8], Version, Option<&'key [u8]>),
+    /// This key was written: it and its newest value took the first of these
+    /// many bytes before, and take the second now, none when it holds no
+    /// value. Its older versions, which a read may still see, are not
+    /// counted.
+    Took(&'key [u8], u64, u64),
     /// Every key of this span: the shard gave it to another, or took it
     /// from one. Their versions stay as they are.
     Handed(&'key Span),
@@ -249,14 +263,14 @@ impl<M: Keys> KvStateOn<M> {
     /// An empty state on `keys`, which keeps none, that keeps `retention`
     /// versions readable.
     #[must_use]
-    pub const fn on(keys: M, retention: Retention) -> Self {
+    pub fn on(keys: M, retention: Retention) -> Self {
         Self {
             keys,
             version: Version::ZERO,
             lookback: Lookback::new(retention),
             clock: Clock::new(),
-            locks: Locks::EMPTY,
-            procedures: Procedures::EMPTY,
+            locks: Locks::none(),
+            procedures: Procedures::default(),
             transit: Transit::EMPTY,
             held: None,
             due: Due::Unknown,
@@ -814,8 +828,10 @@ impl<M: Keys> KvStateOn<M> {
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, value.as_deref());
+                let took = taken(&key, held);
+                noted(Noted::Took(&key, took, taken(&key, value.as_deref())));
                 history.write(version, value.map(Vec::into_boxed_slice));
-                forgetting.forget(history);
+                let _forgot = forgetting.forget(&key, history, noted);
                 due.moved(&key, before, history.due());
                 noted(Noted::Key(&key, Some(history)));
             })?;
@@ -1253,7 +1269,7 @@ impl<M: Keys> KvStateOn<M> {
     /// When `at` is behind [`KvState::horizon`] or ahead of
     /// [`KvState::version`].
     pub fn view(&self, at: Version) -> Result<View<'_, M>, Unreadable> {
-        self.view_by(at, Deadline::new(0))
+        self.view_by(at, Deadline::ZERO)
     }
 
     /// As [`KvState::view`], at `moment` if that is later: for a reader that
@@ -1278,7 +1294,7 @@ impl<M: Keys> KvStateOn<M> {
     /// which commits past the moment it was prepared at.
     #[must_use]
     pub fn closed(&self) -> Deadline {
-        self.closed_by(Deadline::new(0))
+        self.closed_by(Deadline::ZERO)
     }
 
     /// As [`KvState::closed`], where every command from now on applies past
@@ -1310,7 +1326,7 @@ impl<M: Keys> KvStateOn<M> {
     /// When `moment` is past [`KvState::closed`], or behind the
     /// [`KvState::horizon`].
     pub fn as_of(&self, moment: Deadline) -> Result<View<'_, M>, Unsettled> {
-        self.as_of_by(moment, Deadline::new(0))
+        self.as_of_by(moment, Deadline::ZERO)
     }
 
     /// As [`KvState::as_of`], where the shard's leader sees to it that every

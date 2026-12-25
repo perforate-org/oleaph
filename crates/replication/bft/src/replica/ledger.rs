@@ -7,6 +7,7 @@ use std::mem;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_crypto::{Principal, Trust};
@@ -43,6 +44,7 @@ use super::rules::apps::{
     Unbrought,
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
+use super::rules::shared::{Grown, Meter, Quota};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
@@ -50,8 +52,8 @@ use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Endorsement, Passing, Vouchers};
 use crate::order::Order;
-use crate::order::callers::{Callers, Unknown};
-use crate::order::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
+use crate::order::callers::Callers;
+use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId};
 use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
@@ -137,8 +139,8 @@ pub enum Settled {
     /// A step of an import the ledger refused, for the reason given: it
     /// changes nothing.
     Unimported(Unimported),
-    /// What became of each ingress of a [`SignedBatch`], in order, as of
-    /// a command each.
+    /// What became of each ingress of a [`SignedBatch`](crate::SignedBatch),
+    /// in order, as of a command each.
     Batch(Vec<Self>),
 }
 
@@ -201,11 +203,17 @@ pub struct Ledger {
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
     touched: Touched,
+    /// By how much what the namespaces that share the shard hold grew in the
+    /// height it is applying: empty between heights.
+    grown: Grown,
     /// The commands of the height it is applying that wait to apply
     /// together: empty between heights.
     group: Group,
     /// How many threads it applies a height in, at most.
     hands: NonZeroUsize,
+    /// What the namespaces that share it used in the height it is applying:
+    /// none before the first such command, nor between heights.
+    meter: Option<Meter>,
     /// The version the last command of the height it is applying took:
     /// none before the first, nor between heights.
     taken: Option<Version>,
@@ -264,8 +272,10 @@ impl Ledger {
             directing: Directing::Unread,
             course: Course::CHARTERED,
             touched: Touched::default(),
+            grown: Grown::default(),
             group: Group::default(),
             hands: oleaph_hands::most(),
+            meter: None,
             taken: None,
             kept: Milestone::NONE,
             keeping: None,
@@ -357,9 +367,16 @@ impl Ledger {
         &self.trust
     }
 
-    /// Whom it believes about who made a call.
-    pub(crate) fn credence(&self) -> Credence<'_> {
-        Credence::new(&self.trust, self.name.as_deref())
+    /// The name its charter gives its namespace, if any: users sign their
+    /// requests for it.
+    pub(crate) fn namespace_name(&self) -> Option<Arc<str>> {
+        self.name.clone()
+    }
+
+    /// Whom it believes about who made the call that `asked` makes, or one
+    /// that no ingress carries if it asks nothing.
+    pub(crate) fn credence<'ledger>(&'ledger self, asked: &'ledger Asked) -> Credence<'ledger> {
+        Credence::new(&self.trust, self.name.as_deref(), asked)
     }
 
     /// The same ledger, which starts on `terms`, as the charter sets
@@ -489,6 +506,22 @@ impl Ledger {
         commands: impl IntoIterator<Item = &'a [u8]>,
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
+        let dockets: Vec<Docket> = commands.into_iter().map(Docket::from).collect();
+        self.run(time, &dockets, vouchers)
+    }
+
+    /// As [`Ledger::pass`], of the commands `dockets` hold: what was read of
+    /// each before, it need not read again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    pub(crate) fn run<'a>(
+        &mut self,
+        time: Time,
+        dockets: impl IntoIterator<Item = &'a Docket>,
+        vouchers: &Vouchers,
+    ) -> Result<Vec<Settled>, Fault> {
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
@@ -511,16 +544,67 @@ impl Ledger {
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
-        let becoming = commands
+        let becoming = dockets
             .into_iter()
-            .map(|command| self.settle(command, time, vouchers))
+            .map(|docket| self.settle(docket, time, vouchers))
             .collect::<Result<_, _>>()?;
         self.write_gathered()?;
+        self.record_used()?;
         let settled = self.group.settle(becoming);
         self.run_errands(vouchers.committee())?;
         self.taken = None;
         self.forget_owed()?;
         Ok(settled)
+    }
+
+    /// Counts `command`, which ingress `id` carries, against the quota and by
+    /// the length in `metered`, if any, for the namespace of this shard that
+    /// it is of. What becomes of one past the quota is the inner error.
+    fn charge(
+        &mut self,
+        (id, expiry): (IngressId, Time),
+        metered: Option<(Quota, usize)>,
+        command: &Command,
+    ) -> Result<Result<(), Settled>, Fault> {
+        let counted = metered.map_or(Ok(()), |metered| self.count(metered, command));
+        Ok(Undone::apart(counted)?.map_err(|disallowed| {
+            self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
+            Settled::Disallowed(disallowed)
+        }))
+    }
+
+    /// Counts `command`, of `bytes`, against `quota`.
+    fn count(
+        &mut self,
+        (quota, bytes): (Quota, usize),
+        command: &Command,
+    ) -> Result<(), Undone<Disallowed>> {
+        let kv = self.state.kv();
+        let meter = match &mut self.meter {
+            Some(meter) => meter,
+            unopened @ None => {
+                let now = Duration::from_millis(moment(self.receipts.now()).millis());
+                unopened.insert(Meter::new(kv, now.as_secs(), quota)?)
+            }
+        };
+        meter.charge(kv, command, bytes)
+    }
+
+    /// Writes down what the namespaces that share the shard used in the
+    /// height, and what they hold after it: once, after its commands, and
+    /// before each errand among them.
+    fn record_used(&mut self) -> Result<(), Fault> {
+        let grown = mem::take(&mut self.grown);
+        let Some(meter) = self.meter.take() else {
+            return Ok(());
+        };
+        // A record that does not read is of no namespace that wrote.
+        if let Ok(batch) = Undone::apart(meter.close(self.state.kv(), &grown))?
+            && !batch.is_empty()
+        {
+            let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
+        }
+        Ok(())
     }
 
     /// Forgets the versions of its keys that no read sees any more, which
@@ -863,7 +947,7 @@ impl Ledger {
     fn joined(&self, parts: &[Mend]) -> Option<Digest> {
         let twigs = parts.iter().map(|part| match part {
             Mend::Stay(first, last) => self.tree.twig(first, last),
-            Mend::Are(leaves) => Twig::over(leaves),
+            Mend::Are(leaves) => Twig::over(leaves, Fielded::named),
             _ => None,
         });
         Twig::root(&twigs.collect::<Option<Vec<_>>>()?)
@@ -999,7 +1083,7 @@ impl Ledger {
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
         let leaves = super::states::leaves(&self.state);
-        let keys = Twig::over(&leaves).map(|twig| twig.hash());
+        let keys = Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
         let keys = keys.unwrap_or_else(|| Twig::root(&[]).unwrap());
         let all = (!leaves.is_empty()).then_some(Mend::Are(leaves));
         Haul::new(framed, keys, all.into_iter().collect())
@@ -1210,56 +1294,56 @@ impl Ledger {
         Ok((version, parted))
     }
 
-    /// What becomes of `command`, in a block made at `time` by the
-    /// committee of `vouchers`. A change it takes as made: only the core
-    /// knows whether the committee made it.
+    /// What becomes of the command `docket` holds, in a block made at `time`
+    /// by the committee of `vouchers`. A change it takes as made: only the
+    /// core knows whether the committee made it.
     ///
     /// # Errors
     ///
     /// As [`Ledger::advance`], as for all that applies a command.
-    fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Result<Becomes, Fault> {
+    fn settle(
+        &mut self,
+        docket: &Docket,
+        time: Time,
+        vouchers: &Vouchers,
+    ) -> Result<Becomes, Fault> {
         // Grounds that do not decode ground nothing.
         let grounded = |grounds: &[u8]| Grounds::decode(grounds).unwrap_or_default();
-        let whole = match self.callers.whole(order) {
-            Ok(whole) => whole,
-            Err(Unknown) => return Ok(Settled::Forged(Forgery::Unknown).into()),
+        let gist = match docket.read(&self.callers) {
+            Ok(gist) => gist,
+            Err(Illegible::Unknown) => return Ok(Settled::Forged(Forgery::Unknown).into()),
+            Err(Illegible::Garbled) => return Ok(Settled::Garbled.into()),
         };
-        let settled = match Order::decode(&whole) {
-            Ok(Order::Command(signed)) => {
-                let ingress = self.spoken(signed, time);
-                return self.take(ingress, &Grounds::default());
+        let settled = match &**gist {
+            Order::Command(_) => {
+                return self.settle_one(&gist, time, &Grounds::default());
             }
-            Ok(Order::Grounded(signed, grounds)) => {
-                let ingress = self.spoken(signed, time);
-                return self.take(ingress, &grounded(&grounds));
+            Order::Grounded(_, grounds) => {
+                return self.settle_one(&gist, time, &grounded(grounds));
             }
-            Ok(Order::Batch(batch)) => return self.settle_batch(batch, time),
-            Ok(Order::Import(signed, grounds)) => {
+            Order::Batch(_) => return self.settle_batch(&gist, time),
+            Order::Import(_, grounds) => {
                 self.write_gathered()?;
-                let ingress = self.spoken(signed, time);
-                match ingress.and_then(|ingress| self.fresh(ingress)) {
-                    Ok(ingress) => self.import(&ingress, &grounded(&grounds))?,
-                    Err(settled) => *settled,
-                }
+                self.settle_import(&gist, time, &grounded(grounds))?
             }
-            Ok(Order::Change(change)) => Settled::Change(change.epoch()),
-            Ok(Order::Endorse(..) | Order::Reshape(..) | Order::Next(_)) => Settled::Endorsed,
-            Ok(Order::Answer(answer, by)) => {
+            Order::Change(change) => Settled::Change(change.epoch()),
+            Order::Endorse(..) | Order::Reshape(..) | Order::Next(_) => Settled::Endorsed,
+            Order::Answer(answer, by) => {
                 self.write_gathered()?;
-                self.answered(&answer, &by, vouchers)
+                self.answered(answer, by, vouchers)
             }
-            Ok(Order::Carry(carried)) => {
+            Order::Carry(carried) => {
                 self.write_gathered()?;
-                self.carry(&carried)?
+                self.carry(carried)?
             }
-            Ok(Order::Tick) => Settled::Ticked,
-            Ok(Order::Amend(bytes)) => {
+            Order::Tick => Settled::Ticked,
+            Order::Amend(bytes) => {
                 self.write_gathered()?;
-                self.amend(&bytes, vouchers)
+                self.amend(bytes, vouchers)
             }
-            Ok(Order::List(bytes)) => {
+            Order::List(bytes) => {
                 self.write_gathered()?;
-                match Listed::decode(&bytes) {
+                match Listed::decode(bytes) {
                     Ok(listed) => Undone::apart(self.list(&listed))?
                         .map_or_else(Settled::Unlisted, |(version, parted)| {
                             Settled::Listed(version, parted)
@@ -1267,7 +1351,6 @@ impl Ledger {
                     Err(_) => Settled::Garbled,
                 }
             }
-            Err(_) => Settled::Garbled,
         };
         Ok(settled.into())
     }
@@ -1283,33 +1366,65 @@ impl Ledger {
         })
     }
 
-    /// What becomes of each ingress of `batch`, in a block made at `time`,
-    /// as of a command each: its signature is checked once for them all,
-    /// and a forgery forges them all.
-    fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Result<Becomes, Fault> {
-        let chain = batch.chain();
-        let ingresses = match batch.verified(self.state.shard(), time, &self.trust) {
-            Ok(ingresses) => ingresses,
-            Err(forgery) => return Ok(Settled::Forged(forgery).into()),
-        };
-        if let Some(first) = ingresses.first() {
-            self.heard(first.sender(), &chain);
+    /// What becomes of the one ingress that `gist` is of, with `grounds`,
+    /// in a block made at `time`.
+    fn settle_one(&mut self, gist: &Gist, time: Time, grounds: &Grounds) -> Result<Becomes, Fault> {
+        match self.spoken(gist, time) {
+            Ok(mut spoken) => spoken.next().map_or_else(
+                || Ok(Settled::Garbled.into()),
+                |(ingress, asked)| self.take(ingress, asked, grounds),
+            ),
+            Err(settled) => Ok((*settled).into()),
         }
-        let becoming = ingresses
-            .into_iter()
-            .map(|ingress| self.take(Ok(ingress), &Grounds::default()));
+    }
+
+    /// What becomes of the step of an import that `gist` is of, with
+    /// `grounds`, in a block made at `time`.
+    fn settle_import(
+        &mut self,
+        gist: &Gist,
+        time: Time,
+        grounds: &Grounds,
+    ) -> Result<Settled, Fault> {
+        let step = match self.spoken(gist, time) {
+            Ok(mut spoken) => spoken.next(),
+            Err(settled) => return Ok(*settled),
+        };
+        let Some((ingress, _)) = step else {
+            return Ok(Settled::Garbled);
+        };
+        match self.fresh(ingress) {
+            Ok(()) => self.import(ingress, grounds),
+            Err(settled) => Ok(*settled),
+        }
+    }
+
+    /// What becomes of each ingress of the batch that `gist` is of, in a
+    /// block made at `time`, as of a command each: its signature is checked
+    /// once for them all, and a forgery forges them all.
+    fn settle_batch(&mut self, gist: &Gist, time: Time) -> Result<Becomes, Fault> {
+        let spoken = match self.spoken(gist, time) {
+            Ok(spoken) => spoken,
+            Err(settled) => return Ok((*settled).into()),
+        };
+        let becoming =
+            spoken.map(|(ingress, asked)| self.take(ingress, asked, &Grounds::default()));
         becoming.collect::<Result<_, _>>().map(Becomes::Batch)
     }
 
-    /// The ingress `signed` carries, if it speaks for its sender; or what
-    /// became of it.
-    fn spoken(&mut self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
-        let sender = match signed.verify(self.state.shard(), time, &self.trust) {
-            Ok(ingress) => ingress.sender(),
-            Err(forgery) => return Err(Box::new(Settled::Forged(forgery))),
-        };
-        self.heard(sender, &signed.chain());
-        Ok(signed.into_ingress())
+    /// The ingresses that `gist` is of, each with what it asks, if they
+    /// speak for their sender; or what became of them.
+    fn spoken<'r>(
+        &mut self,
+        gist: &'r Gist,
+        time: Time,
+    ) -> Result<impl Iterator<Item = (&'r Ingress, &'r Asked)> + use<'r>, Box<Settled>> {
+        let spoken = gist.spoken(self.state.shard(), time, &self.trust);
+        let spoken = spoken.map_err(|forgery| Box::new(Settled::Forged(forgery)))?;
+        if let Some((sender, chain)) = gist.speaker() {
+            self.heard(sender, &chain);
+        }
+        Ok(spoken)
     }
 
     /// Keeps `chain`, the keys that showed they speak for `sender`, for
@@ -1320,20 +1435,19 @@ impl Ledger {
         }
     }
 
-    /// `ingress`, if it comes in time, for the first time; or what became
+    /// Whether `ingress` comes in time, for the first time; or what became
     /// of it.
-    fn fresh(&self, ingress: Ingress) -> Result<Ingress, Box<Settled>> {
+    fn fresh(&self, ingress: &Ingress) -> Result<(), Box<Settled>> {
         let (id, expiry) = (ingress.id(), ingress.expiry());
         match self.receipts.admit(id, expiry) {
-            Admission::Fresh => {}
-            Admission::Untimely => return Err(Box::new(Settled::Untimely)),
-            Admission::Seen(receipt) => return Err(Box::new(Settled::Repeated(receipt))),
+            Admission::Fresh => Ok(()),
+            Admission::Untimely => Err(Box::new(Settled::Untimely)),
+            Admission::Seen(receipt) => Err(Box::new(Settled::Repeated(receipt))),
         }
-        Ok(ingress)
     }
 
-    /// What becomes of the command `ingress` carries, with `grounds`, unless
-    /// it settled before.
+    /// What becomes of the command `ingress` carries, which asks `asked`, with
+    /// `grounds`, unless it settled before.
     ///
     /// Its sender is a writer, or it resolves a transaction whose deadline
     /// passed, or it is a controller's change to what is installed: else it
@@ -1341,34 +1455,35 @@ impl Ledger {
     /// operator in.
     fn take(
         &mut self,
-        ingress: Result<Ingress, Box<Settled>>,
+        ingress: &Ingress,
+        asked: &Asked,
         grounds: &Grounds,
     ) -> Result<Becomes, Fault> {
-        if ingress
-            .as_ref()
-            .is_ok_and(|ingress| self.group.holds(ingress.id()))
-        {
+        if self.group.holds(ingress.id()) {
             // It came before: its receipt says what became of it.
             self.write_gathered()?;
         }
-        let ingress = match ingress.and_then(|ingress| self.fresh(ingress)) {
-            Ok(ingress) => ingress,
-            Err(settled) => return Ok((*settled).into()),
-        };
+        if let Err(settled) = self.fresh(ingress) {
+            return Ok((*settled).into());
+        }
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         if self.writers.admit(sender) == Admit::Forbidden {
             self.write_gathered()?;
-            if !self.resolves(&ingress) && !self.installs(&ingress) {
+            if !self.resolves(asked) && !self.installs(sender, asked) {
                 self.keep(id, expiry, &Receipt::Forbidden);
                 return Ok(Settled::Forbidden(sender).into());
             }
         }
-        let wanted = self.commands.wanted(ingress.into_command());
+        let wanted = self.commands.wanted(ingress, asked);
+        let metered = wanted.metered();
         let wanted = wanted.apart(self.state.kv(), sender, grounds);
         // One that watches for a moment looks at each command.
         let watches = matches!(self.brink, Brink::Ahead(_));
         match wanted {
             Wanted::Own(command) if command.is_of_keys() && !watches => {
+                if let Err(refused) = self.charge((id, expiry), metered, &command)? {
+                    return Ok(refused.into());
+                }
                 let Some(version) = self.allot() else {
                     return Ok(Settled::Exhausted.into());
                 };
@@ -1377,28 +1492,28 @@ impl Ledger {
             }
             alone @ (Wanted::Own(_) | Wanted::Ruled(..) | Wanted::Garbled) => {
                 self.write_gathered()?;
-                let settled = self.command((id, expiry, sender), alone, grounds)?;
+                let by = (id, expiry, sender);
+                let settled = self.command(by, (alone, metered), asked, grounds)?;
                 Ok(settled.into())
             }
         }
     }
 
-    /// Whether `ingress` is a change to what the shard has installed, by
-    /// one of its controllers, who need not write its data.
-    fn installs(&self, ingress: &Ingress) -> bool {
-        self.terms.controls(ingress.sender())
-            && matches!(Command::decode(ingress.command()), Ok(Command::Install(_)))
+    /// Whether `sender`, who asks `asked`, changes what the shard has
+    /// installed as one of its controllers, who need not write its data.
+    fn installs(&self, sender: Principal, asked: &Asked) -> bool {
+        self.terms.controls(sender) && asked.installs()
     }
 
-    /// Whether `ingress` aborts, at its primary here, a transaction across
+    /// Whether `asked` aborts, at its primary here, a transaction across
     /// shards whose deadline passed, or which is decided already: whoever
     /// runs into its locks may, so that none holds them for good once its
     /// coordinator is gone.
-    fn resolves(&self, ingress: &Ingress) -> bool {
+    fn resolves(&self, asked: &Asked) -> bool {
         if self.commands != Commands::KeyValue {
             return false;
         }
-        let Ok(Command::Decide(decide)) = Command::decode(ingress.command()) else {
+        let Some(decide) = asked.decides() else {
             return false;
         };
         let (here, kv) = (self.state.shard(), self.state.kv());
@@ -1413,18 +1528,21 @@ impl Ledger {
         decide.decision() == Decision::Abort && at_primary && (expired || decided)
     }
 
-    /// What becomes of the command `wanted`, which an ingress carries, with
-    /// `grounds`.
+    /// What becomes of the command `wanted` of an ingress that asks `asked`,
+    /// with `grounds`, which counts by `metered`.
     fn command(
         &mut self,
         (id, expiry, sender): (IngressId, Time, Principal),
-        wanted: Wanted,
+        (wanted, metered): (Wanted, Option<(Quota, usize)>),
+        asked: &Asked,
         grounds: &Grounds,
     ) -> Result<Settled, Fault> {
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
-        let credence = self.credence().owing(self.state.shard(), &self.apps);
+        let credence = self.credence(asked);
+        let credence = credence.owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
         let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
+        let is_shown = !proofs.is_empty();
         let command = match wanted.read(seen, signed, &proofs) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
@@ -1433,10 +1551,13 @@ impl Ledger {
             }
             Err(Unread::Fault(fault)) => return Err(fault),
             Err(Unread::Disallowed(disallowed)) => {
-                self.keep(id, expiry, &Receipt::Unapplied);
+                self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
+        if let Err(refused) = self.charge((id, expiry), metered, &command)? {
+            return Ok(refused);
+        }
         if let Err(ungrounded) = self.grounded(&command, grounds) {
             return Ok(Settled::Ungrounded(ungrounded));
         }
@@ -1452,17 +1573,29 @@ impl Ledger {
         let whole = match self.apps.read(command, self.receipts.now()) {
             Ok(command) => command,
             Err(disallowed) => {
-                self.keep(id, expiry, &Receipt::Unapplied);
+                self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
-        let applied = if let Some(abort) = self.apps.holds_back(&whole) {
+        if is_shown {
+            // An errand may erase a namespace, and the next open it anew:
+            // what the one before used is not the new one's.
+            self.record_used()?;
+        }
+        let held_back = self
+            .unheard(&whole)
+            .or_else(|| self.apps.holds_back(&whole));
+        let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
         } else if let Some(applied) = self.write(whole)? {
             applied
         } else {
             return Ok(Settled::Exhausted);
         };
+        if is_shown {
+            // What it erased, no namespace holds any more.
+            self.grown = Grown::default();
+        }
         if installs {
             self.apps.installed(self.state.kv());
         }
@@ -1571,6 +1704,14 @@ impl Ledger {
         grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds)
     }
 
+    /// Why the shard prepares no part of a transaction across shards for
+    /// `command`: it could never tell how the transaction ended.
+    fn unheard(&self, command: &Command) -> Option<Abort> {
+        let here = self.state.shard();
+        let decides = command.decided_elsewhere(here.namespace(), here.keys())?;
+        (!grounds::hears(&self.terms, decides)).then_some(Abort::Unheard(decides))
+    }
+
     /// `command`, if it is no handler's part of a transaction whose answer
     /// another shard awaits, or `grounds` show that one prepared its own: as
     /// [`grounds::heard`].
@@ -1655,9 +1796,12 @@ impl Ledger {
     fn write_gathered(&mut self) -> Result<(), Fault> {
         let commands = self.group.take();
         let now = moment(self.receipts.now());
+        let mut notes = (mem::take(&mut self.touched), mem::take(&mut self.grown));
         let applied = self
             .state
-            .apply_apart(now, commands, self.hands, &mut self.touched)?;
+            .apply_apart(now, commands, self.hands, &mut notes);
+        (self.touched, self.grown) = notes;
+        let applied = applied?;
         for ((id, expiry), receipt) in self.group.keep(applied) {
             self.keep(id, expiry, &receipt);
         }
@@ -1684,6 +1828,7 @@ impl Ledger {
         }
         let Self {
             touched,
+            grown,
             apps,
             height,
             ..
@@ -1694,6 +1839,7 @@ impl Ledger {
             .apply_owing((next, now), command, |change| match change {
                 Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                 Noted::Published(app, published) => apps.publish(*height, app, published),
+                Noted::Took(..) => grown.note(change),
                 Noted::Key(..)
                 | Noted::Txn(_)
                 | Noted::Moment(_)
@@ -1716,6 +1862,13 @@ impl Ledger {
     #[must_use]
     pub const fn shard(&self) -> &Shard {
         self.state.shard()
+    }
+
+    /// How much each of the namespaces that share the shard may use of it,
+    /// if its rules let several.
+    #[must_use]
+    pub fn quota(&self) -> Option<Quota> {
+        self.commands.quota()
     }
 
     /// The shard's data.

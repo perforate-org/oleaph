@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::path::Path;
 
-use oleaph_field::Fields;
+use oleaph_field::{Fields, Naming};
 
-use super::label::labels;
+use super::label::{NAMING, labels};
 use super::layers::{Shelf, Shelved};
 use crate::state::medium::PagedError;
 
@@ -36,8 +36,10 @@ impl Stock {
     ///
     /// When a file is missing or cannot be read.
     pub fn open(dir: &Path, shelf: &Shelf) -> Result<Self, PagedError> {
-        let fields = Fields::open(dir, labels(), shelf.fields())?;
-        let layers = shelf.made_of().map(|ids| Ok(fields.beside(ids)?));
+        let fields = Fields::open(dir, labels(), shelf.fields(), NAMING)?;
+        let layers = shelf
+            .made_of()
+            .map(|ids| Ok(fields.beside(ids, Naming::WHOLE)?));
         let layers = layers.collect::<Result<_, PagedError>>()?;
         Ok(Self { fields, layers })
     }

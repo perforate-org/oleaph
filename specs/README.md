@@ -13,6 +13,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `edges/edges.qnt` | シャードをまたぐ辺の追加と削除、辺ごとの頂点の削除(`crates/disk/graph` の `EdgeIntent`・`Removal`、`crates/shard` の `Sketch::takes`・`ShardStateOn::carry_out`、`crates/access/client` の `Across::change_edge_in`・`remove_vertex_in`): 辺を足す部分どうしは待たず、消す部分だけが同じ辺の他の部分と互いに待つ。アプリの呼び出しがシャードをまたいで読んだグラフ(`Apart`・`Sightings`)は、準備のときに同じ値かを確かめ、決定まで変えさせない。頂点のラベルとプロパティの変更(`OwnChange`)も、前の値を読んだものとして同じ規則で待つ |
 | `numbers/numbers.qnt` | アプリの呼び出しがシャードをまたいで足す頂点の番号(`crates/disk/graph` の `Apart::make`・`Partitions::numbers`・`partitions/reserved.rs`、`crates/shard` の `Sketch::takes`・`ShardStateOn::carry_out`): 呼び出しは走ったときに番号を知らされ、区画は準備のときにその番号がまだ次の番号なら頂点でないノードを置いて取っておき、コミットで頂点にし、中止なら消す。取っておいた番号は代理頂点にも他の頂点にも渡らない |
 | `indexes/indexes.qnt` | グラフの索引を作る・保つ・消すこと(`crates/access/gql` の `Indexes`・`Index`、`catalog/index/entry.rs`、`crates/access/client` の `Indexed`、`crates/access/query` の `Indexing`): 索引の項は値の順の場所にあり、頂点とは別のシャードでよい。ノードが持つ台帳は古くてよく、時計の約束もない。代わりに区画ごとの印(その区画の頂点を変えた者が知っていた台帳の版)を、頂点を変える取引が同じシャードで読んで上げ、索引を読む問い合わせも一つ読む。印より古い台帳の書き手は断られ、索引を信じる読み手の答えは、全部の頂点を見た答えと同じになる |
+| `tables/tables.qnt` | ラベルを表として宣言する・保つ・消すこと(`crates/access/gql` の `Tables` と `catalog/table/rules.rs`、`crates/access/query` の `Tabling`): まず宣言して全部の区画に印を付け、そこから先は誰も合わない行を書けないので、前からある行は 1 回見れば足りる。済んだ表ではどの行も宣言に合い、消える表には行がない。取り消された宣言のために見たものは、同じ名前で始め直した宣言の証拠にはならない |
 | `collect/collect.qnt` | シャード横断トランザクションの決定を忘れること(`crates/access/client` の `Collector`、`crates/storage` の `Locks`・`Collect`・`KvState::decide`): 全シャードに柵を立ててから忘れ、忘れるまでは、準備していないプライマリも「アボート」と答える |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(ブロックのヘッダが言う「適用した台帳」と、それを f + 1 人ぶん、またはほかの台帳のために定足数ぶん(`Weight`)集めた `Certificate`、`dag/core/witnesses.rs` の `Witnesses`)と、クライアントが一台の証明を信じる条件(`crates/access/client` の `proved`) |
@@ -82,7 +83,8 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 ### txn: 保証しないこと
 
-- **活性**: ロックがいつか解決されることは検査していない。
+- **活性**: ロックがいつか解決されることは検査していない。結末を示されうる部分だけをロックする
+  こと(`endable`)は検査する。
 - **実装の既定と混在**: 台帳が根拠を求めるのは、シャードの `Terms` が委員会の承認した
   修正(`Setting::Prove`)で証明を求めるようになってからだけで、それまでは CFT シャードと
   同じく調整役を信じる。また、プライマリが mix を許した名前空間(CFT シャード)にある
@@ -165,6 +167,7 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 | `byzantine::anotherOutlineTest` | B の部分を outline から外して A だけをコミットさせると、全体の outline で準備した B の部分はアボートする |
 | `byzantine::noCommitOnAnotherOutlineTest` | 別の outline で準備した部分は準備済みの根拠にならない |
 | `byzantine::notCommittedWithAnotherOutlineTest` | 別の outline でのコミットを根拠に、B をコミットさせられない |
+| `strangers::nothingStaysLockedTest` | 互いの証明を信じていない 2 つの BFT シャードは、相手が決めるトランザクションのために何もロックしない |
 | `mixed::onWordTest` | プライマリが CFT シャードにあるとき、mix を許した BFT シャードは調整役の言葉だけで(プライマリの決定前でも)コミットする |
 
 ### txn: 感度分析
@@ -180,6 +183,7 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 | a duplicate prepare is taken for a new one | すでにロックを持つシャードが、写しを新しい準備として扱う |
 | the primary commits on no grounds | プライマリが他の部分の準備の証明なしにコミットする |
 | another shard decides on no grounds | プライマリ以外がプライマリの決定の証明なしに決める |
+| prepares what it never hears the end of | 結末の証明を信じられないトランザクションの部分を準備する |
 | prepares a part its outline leaves out | outline に載っていない部分を準備する |
 | follows a commit of another outline | 別の outline でのプライマリのコミットに従ってコミットする |
 | counts a part prepared with another outline | 別の outline で準備した部分を準備済みに数える |

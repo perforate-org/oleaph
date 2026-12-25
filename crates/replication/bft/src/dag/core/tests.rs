@@ -1,7 +1,6 @@
 //! Four members on a network that delays, reorders and loses blocks, with
 //! a member that is silent, makes two blocks a round, or loses power.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -9,6 +8,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
 use super::{Cadence, Config, Core, Event, Patience, Standing, Step, Wait};
+use crate::Docket;
 use crate::checkpoint::Height;
 use crate::dag::{
     Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
@@ -359,7 +359,8 @@ impl Seat {
         self.committed.extend(step.committed().iter().cloned());
         for subdag in step.committed() {
             let ran = self.core.commands(subdag);
-            self.ran.extend(ran.map(Cow::into_owned));
+            self.ran
+                .extend(ran.map(|docket| docket.as_bytes().to_vec()));
         }
         self.certified
             .extend(step.certified().of(Weight::OneHonest).cloned());
@@ -573,6 +574,17 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
         refused.unfit()
     );
     assert_eq!(member.round(), Round::new(1), "it made its own block");
+}
+
+#[test]
+fn a_member_that_starts_again_does_not_check_what_it_kept_again() {
+    let mut first = Core::new(config(1));
+    let made = first.handle(Event::Start).made()[0].clone();
+    let domain = vouchers().domain();
+    // One it would not take from another: it can tell whether it checks.
+    let unchecked = Block::sign(&key(3), domain, *made.header(), made.cited().clone());
+    let again = Core::recover(config(2), [unchecked], []);
+    assert!(again.block(made.header().id()).is_some(), "it has it");
 }
 
 #[test]
@@ -1284,12 +1296,14 @@ fn the_members_commit_the_parcels_they_are_given_once_each() {
         let reader = &seat.core;
         let mut run = Vec::new();
         for subdag in &ordered {
-            let carried: Vec<Cow<'_, [u8]>> = reader.commands(subdag).collect();
+            let carried: Vec<Docket> = reader.commands(subdag).collect();
             assert_eq!(subdag.height().is_some(), !carried.is_empty());
             run.extend(carried);
         }
         let place = |bytes: &[u8]| {
-            let found: Vec<usize> = (0..run.len()).filter(|at| run[*at] == bytes).collect();
+            let found: Vec<usize> = (0..run.len())
+                .filter(|at| run[*at].as_bytes() == bytes)
+                .collect();
             assert_eq!(found.len(), 1, "member {}", reader.node());
             found[0]
         };
@@ -1429,6 +1443,8 @@ fn a_block_too_old_to_be_committed_is_let_go() {
     // of its author's.
     let old = one(&Core::new(shallow(4)).handle(Event::Start));
     assert_eq!(old.header().round(), Round::new(1));
+    assert!(member.first_kept() > Round::new(1), "and says so");
+    assert_eq!(Core::new(shallow(1)).first_kept(), Round::FIRST);
     let step = member.handle(Event::Received(Box::new(old.clone())));
     assert_eq!(step.unfit(), None);
     assert!(step.wanted().is_empty() && step.taken().is_empty());
@@ -1498,7 +1514,7 @@ fn a_member_lets_old_blocks_go_once_its_node_holds_a_later_state() {
         .committed()
         .iter()
         .flat_map(|subdag| member.commands(subdag))
-        .map(Cow::into_owned)
+        .map(|docket| docket.as_bytes().to_vec())
         .collect();
     let all: Vec<Vec<u8>> = given.iter().map(|one| one.as_bytes().to_vec()).collect();
     assert_eq!(run, all);
@@ -1789,8 +1805,8 @@ fn a_late_member_takes_in_the_blocks_it_is_sent_latest_first() {
     for block in &blocks {
         let _step = late.handle(Event::Received(Box::new(block.clone())));
     }
-    assert_eq!(late.waiting.len(), 0, "none waits");
     for block in &blocks {
+        assert!(!late.waiting.contains(block.header().id()), "none waits");
         assert!(
             late.dag.get(block.header().id()).is_some(),
             "it took all in"

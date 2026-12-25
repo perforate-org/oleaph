@@ -23,7 +23,7 @@ use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
 use crate::command::outcall::message::Delivery;
-use crate::command::script::Script;
+use crate::command::script::{Op, Script};
 use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
@@ -175,6 +175,19 @@ impl Command {
         self.of_keys().is_some()
     }
 
+    /// Whether it is [of keys alone](Self::is_of_keys) and gives none of them
+    /// a value or a lifetime: it reads, removes, or both, so that what the
+    /// keys take only shrinks.
+    #[must_use]
+    pub fn only_removes(&self) -> bool {
+        match self.of_keys() {
+            Some(OfKeys::Writes(batch)) => batch.only_removes(),
+            Some(OfKeys::Txn(transaction)) => transaction.writes().only_removes(),
+            Some(OfKeys::Script(script)) => script.ops().iter().all(Op::only_removes),
+            None => false,
+        }
+    }
+
     /// What it reads and changes, if that is [keys alone](Self::is_of_keys).
     pub(crate) const fn of_keys(&self) -> Option<OfKeys<'_>> {
         match self {
@@ -192,6 +205,20 @@ impl Command {
             | Self::Graph(_)
             | Self::Hand(_)
             | Self::Tick => None,
+        }
+    }
+
+    /// The namespace whose shard decides the transaction that it prepares a
+    /// part of on the shard of `namespace` that holds the keys in `held`:
+    /// `None` if it prepares none, or this shard decides it itself.
+    #[must_use]
+    pub fn decided_elsewhere(&self, namespace: NamespaceId, held: &Spans) -> Option<NamespaceId> {
+        if let Self::Prepare(prepare) = self {
+            prepare.primary().elsewhere(namespace, held)
+        } else if let Self::Ahead(ahead) = self {
+            ahead.decided_elsewhere(namespace, held)
+        } else {
+            None
         }
     }
 
@@ -491,8 +518,26 @@ mod tests {
         assert!(Command::Kv(WriteBatch::new()).is_of_keys());
         assert!(Command::Script(Script::new()).is_of_keys());
         let primary = Primary::new(NamespaceId::DEFAULT, "a");
-        let decide = Decide::new(TxnId::new(1), primary, Deadline::new(1), Decision::Abort);
+        let decide = Decide::new(
+            TxnId::new(1),
+            primary,
+            Deadline::from_millis(1),
+            Decision::Abort,
+        );
         assert!(!Command::Decide(decide).is_of_keys());
+    }
+
+    #[test]
+    fn only_removes_what_sets_no_key() {
+        let removes = WriteBatch::new().delete("a");
+        let sets = removes.clone().put("b", "v");
+        for (batch, wanted) in [(removes, true), (sets, false)] {
+            let reads = ReadSet::new(BTreeSet::from([b"c".to_vec()]), vec![]);
+            let transaction = Transaction::new(Version::new(1), reads, batch.clone());
+            assert_eq!(Command::Kv(batch).only_removes(), wanted);
+            assert_eq!(Command::Txn(transaction).only_removes(), wanted);
+        }
+        assert!(!Command::Tick.only_removes(), "of no key");
     }
 
     #[test]
@@ -514,7 +559,7 @@ mod tests {
     }
 
     fn decision() -> impl Strategy<Value = Decision> {
-        let moment = || any::<u64>().prop_map(Deadline::new);
+        let moment = || any::<u64>().prop_map(Deadline::from_millis);
         prop_oneof![
             moment().prop_map(Decision::Commit),
             moment().prop_map(Decision::Committed),
@@ -562,8 +607,9 @@ mod tests {
                 |(key, value, deadline)| KvOp::Put {
                     key,
                     value,
-                    lifetime: deadline
-                        .map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at))),
+                    lifetime: deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(
+                        Deadline::from_millis(at)
+                    )),
                 }
             ),
             bytes().prop_map(|key| KvOp::Delete { key }),
@@ -779,11 +825,11 @@ mod tests {
         ) {
             let primary = Primary::new(NamespaceId::new(namespace), key.clone());
             for command in [
-                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction.clone())).unwrap()),
-                Command::Whole(Whole::new(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap().unwrap()),
-                Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::new(deadline), decision)),
-                Command::Collect(Collect::Fence(Deadline::new(deadline))),
-                Command::Collect(Collect::Forget(Deadline::new(deadline))),
+                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(NamespaceId::new(namespace), transaction.clone())).unwrap()),
+                Command::Whole(Whole::new(TxnId::new(id), primary.clone(), Deadline::from_millis(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap().unwrap()),
+                Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::from_millis(deadline), decision)),
+                Command::Collect(Collect::Fence(Deadline::from_millis(deadline))),
+                Command::Collect(Collect::Forget(Deadline::from_millis(deadline))),
                 Command::Script(Script::new().get(key.clone()).add(key.clone(), 1)),
                 Command::Script(
                     Script::new()

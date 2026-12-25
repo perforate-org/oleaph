@@ -16,7 +16,7 @@ use crate::draft::Draft;
 use crate::lifetime::Lifetime;
 use crate::outcome::Outcome;
 use crate::span::NamespaceId;
-use crate::state::medium::{Fielded, Gathers as _, Housing as _, Lanes, Memory};
+use crate::state::medium::{Fielded, Gathers as _, Housing as _, Keys as _, Lanes, Memory};
 use crate::state::{KvState, KvStateOn, Noted, Notes, Versions};
 use crate::version::{HistoryLimit, Version};
 
@@ -117,11 +117,11 @@ impl Draw {
     /// The command, given the version it applies at.
     fn command(self, version: u64) -> Command {
         let read_at = |behind| Version::new(version.saturating_sub(behind));
-        let deadline = Deadline::new(u64::MAX);
+        let deadline = Deadline::MAX;
         match self {
             Self::Put(writes) => Command::Kv(batch(&writes)),
             Self::Expiring(key, at) => {
-                let lifetime = Lifetime::Until(Deadline::new(at));
+                let lifetime = Lifetime::Until(Deadline::from_millis(at));
                 Command::Kv(WriteBatch::new().put_for([key], "7", lifetime))
             }
             Self::Txn(behind, reads, scan, writes) => {
@@ -252,13 +252,45 @@ impl Notes for Shares {
     }
 }
 
+/// The bytes keys were told to take, and those they took before, added up.
+#[derive(Debug, Default)]
+struct Taken {
+    now: u64,
+    before: u64,
+}
+
+impl Notes for Taken {
+    fn note(&mut self, noted: Noted<'_>) {
+        if let Noted::Took(_, before, now) = noted {
+            self.before = self.before.checked_add(before).unwrap();
+            self.now = self.now.checked_add(now).unwrap();
+        }
+    }
+
+    fn join(&mut self, later: Self) {
+        self.before = self.before.checked_add(later.before).unwrap();
+        self.now = self.now.checked_add(later.now).unwrap();
+    }
+}
+
+/// The bytes of the keys of `state`, each with its newest value.
+fn newest_bytes(state: &KvState) -> usize {
+    let keys = state.keys.range(Unbounded, Unbounded, state.version());
+    keys.map(|record| {
+        let (key, history) = record.unwrap();
+        let newest = history.at(history.newest());
+        newest.map_or(0, |value| key.len().checked_add(value.len()).unwrap())
+    })
+    .sum()
+}
+
 /// Many commands on keys of their own are shared out alike, and so are the
 /// versions they leave behind.
 #[test]
 fn lanes_take_alike() {
     let mut state = KvState::new(retention(1));
     let hands = NonZeroUsize::new(4).unwrap();
-    let moment = Deadline::new(0);
+    let moment = Deadline::ZERO;
     let mut version = 0;
     for _height in 0..2 {
         // The first time it learns when each key is due.
@@ -290,7 +322,7 @@ fn few_commands_take_no_lane() {
     let commands = stamped(puts.collect(), &mut 0);
     let mut told = Shares::default();
     let hands = NonZeroUsize::new(4).unwrap();
-    let applied = state.apply_apart(Deadline::new(0), commands, hands, &mut told);
+    let applied = state.apply_apart(Deadline::ZERO, commands, hands, &mut told);
     assert_eq!(applied.unwrap().len(), 31);
     assert_eq!((told.own, told.others), (31, Vec::new()));
 }
@@ -307,7 +339,7 @@ fn a_state_with_a_limit_forgets_the_same() {
     for _height in 0..3 {
         let puts = (0..KEYS).map(|key| Draw::Put(vec![(key, Some(key))]));
         let commands = stamped(puts.collect(), &mut version);
-        let _told = apply_both((&mut serial, &mut laned), Deadline::new(0), commands, hands);
+        let _told = apply_both((&mut serial, &mut laned), Deadline::ZERO, commands, hands);
         assert_eq!(laned, serial);
         assert_eq!(encoded(&laned), encoded(&serial));
     }
@@ -328,12 +360,36 @@ fn a_read_ahead_of_the_last_version_aborts() {
     let mut laned = serial.clone();
     let hands = NonZeroUsize::new(4).unwrap();
     let both = (&mut serial, &mut laned);
-    let _told = apply_both(both, Deadline::new(0), commands, hands);
+    let _told = apply_both(both, Deadline::ZERO, commands, hands);
     assert_eq!(laned, serial);
 }
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+    /// What each write says its key takes adds up to what the keys take,
+    /// however many threads tell it, and whoever else is told.
+    #[test]
+    fn what_keys_take_adds_up(
+        heights in proptest::collection::vec(proptest::collection::vec(draw(), 0..220), 1..5),
+        hands in 1..6_usize,
+    ) {
+        let hands = NonZeroUsize::new(hands).unwrap();
+        let mut state = KvState::new(retention(20));
+        let mut version = 0;
+        let mut told = (Taken::default(), Told::default());
+        for (now, draws) in (0..).zip(heights) {
+            let commands = stamped(draws, &mut version);
+            let _outcomes = state
+                .apply_apart(Deadline::from_millis(now), commands, hands, &mut told)
+                .unwrap();
+            state.forget_apart(hands, &mut told).unwrap();
+            let grown = told.0.now.checked_sub(told.0.before);
+            prop_assert_eq!(grown, u64::try_from(newest_bytes(&state)).ok());
+        }
+        let keys = told.1.keys.into_iter().filter(|(_, versions)| versions.is_some());
+        prop_assert_eq!(keys.count(), usize::try_from(state.keys.count()).unwrap());
+    }
 
     /// However many lanes there are, a state in memory, and one whose keys
     /// are in fields, comes to what it does without any.
@@ -355,7 +411,7 @@ proptest! {
         let (mut version, mut now) = (0, 0_u64);
         for (later, draws, gathers) in heights {
             now = now.checked_add(later).unwrap();
-            let moment = Deadline::new(now);
+            let moment = Deadline::from_millis(now);
             let commands = stamped(draws, &mut version);
             let told = apply_both((&mut serial, &mut laned), moment, commands.clone(), hands);
             prop_assert!(apply_both((&mut other, &mut fielded), moment, commands, hands) == told);

@@ -3,7 +3,7 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, db, defineMap, every, Failed, fired, procedures, sockets, t } from "@oleaph/app";
+import { Card, db, defineMap, every, Failed, fired, GraphError, type NodeId, procedures, sockets, t } from "@oleaph/app";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's space. */
@@ -96,6 +96,11 @@ app.post("/jobs/:name/:verb", (c) => {
 serve(app, ["/"]);
 export { incomingHandler } from "@oleaph/app/hono";
 
+/** `value` in JSON, its bigints as literals are written. */
+function shown(value: unknown): string {
+  return JSON.stringify(value, (_, held) => (typeof held === "bigint" ? `${held}n` : held));
+}
+
 export const { call, catalog } = procedures(
   {
     rang(call) {
@@ -110,7 +115,63 @@ export const { call, catalog } = procedures(
     /** The rows of the query of the first argument, whose `$name` is the second. */
     ask(call) {
       const { columns, rows } = db.gql(call.text(0), { name: call.text(1), at: 7n });
-      return JSON.stringify({ columns, rows }, (_, value) => (typeof value === "bigint" ? `${value}n` : value));
+      return shown({ columns, rows });
+    },
+    /** What the graph's methods make of two nodes, which it adds, in turn. */
+    graph() {
+      const { graph } = db;
+      const moss = graph.addNode({ labels: ["Market"], properties: { name: "Moss" } });
+      const ann = graph.addNode({ labels: ["Person"], near: [moss] });
+      graph.addEdge(ann, moss, "FOLLOWS", { since: 2026n });
+      graph.setProperties(ann, { name: "ann" });
+      graph.addLabels(ann, ["Keeper"]);
+      graph.removeLabels(ann, ["Person"]);
+      const named = (id: NodeId) => graph.getNode(id)?.properties.name;
+      const seen = {
+        labels: graph.getNode(ann)?.labels,
+        follows: graph.neighbors(ann, { label: "FOLLOWS" }).map(named),
+        followers: graph.neighbors(moss, { direction: "in" }).map(named),
+        edges: graph.edges(ann).map(({ label, properties }) => [label, properties]),
+        degree: graph.degree(moss, { direction: "both" }),
+        back: graph.traverse([ann], [{}, { direction: "in" }]).map(named),
+        has: [graph.hasEdge(ann, moss, "FOLLOWS"), graph.hasEdge(moss, ann, "FOLLOWS")],
+        asked: db.gql("MATCH (k:Keeper)-[:FOLLOWS]->(m) RETURN k.name AS k, m.name AS m").rows,
+        removed: [graph.removeEdges(ann, moss, "FOLLOWS"), graph.removeNode(moss), graph.removeNode(moss)],
+        gone: graph.getNodes([moss, ann]).map((node) => node?.properties.name ?? null),
+      };
+      return shown(seen);
+    },
+    /** How a change to a node that is not there fails, and a query that does not parse. */
+    failing() {
+      const { graph } = db;
+      const gone = graph.addNode();
+      graph.removeNode(gone);
+      const failures = [() => graph.addLabels(gone, ["A"]), () => db.gql("MATCH")].map((fail) => {
+        try {
+          return fail();
+        } catch (error) {
+          return error instanceof GraphError ? error.code : `${error}`;
+        }
+      });
+      return shown(failures);
+    },
+    /** What a query says of dates and times, by the `Temporal` the build adds. */
+    dated() {
+      const zoned = Temporal.ZonedDateTime.from("2026-12-25T09:30+09:00[+09:00]");
+      const given = { day: Temporal.PlainDate.from("2026-12-31").add({ months: 2 }), zoned };
+      const { rows } = db.gql("RETURN $day AS day, $zoned AS zoned", given);
+      const refused = [
+        () => zoned.withTimeZone("Asia/Tokyo"),
+        () => given.day.toLocaleString(),
+      ].map((ask) => {
+        try {
+          return `${ask()}`;
+        } catch (error) {
+          return (error as Error).name;
+        }
+      });
+      const clock = [Temporal.Now.timeZoneId(), Temporal.Now.instant().epochMilliseconds === Date.now()];
+      return JSON.stringify([rows, clock, refused]);
     },
   },
   [Card.update("rang", "Takes a timer's firing: adds ten to the count.").reads(counts)],

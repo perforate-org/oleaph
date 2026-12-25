@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 use oleaph_gql::{Page, Stretch};
-use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Roster, Vgp};
+use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::group::{holds_partition, holds_partitions};
 use oleaph_storage::{Deadline, End, KeyValue, Keys, Limit, Span, Unsettled, Version, Window};
@@ -31,6 +31,9 @@ impl<E> From<Unsettled> for Unread<E> {
         Self::Unsettled(unsettled)
     }
 }
+
+/// What each of some `A` finds, or why the graph read nothing.
+type Answers<A> = Vec<Result<<A as Ask>::Found, Refusal>>;
 
 /// A shard's part of a namespace, as of a moment.
 #[derive(Debug)]
@@ -76,9 +79,23 @@ impl<'s, M: Keys> Part<'s, M> {
         self.state.shard().keys().contains(key)
     }
 
-    /// What `read` finds of its vertex.
-    pub(super) fn vertex(&self, read: &GraphRead) -> Result<Finding, Unread<M::Error>> {
-        Ok(self.state.graph_as_of(self.moment, read)?)
+    /// What each of `reads` finds of its vertex, in their order.
+    pub(super) fn vertex_each(
+        &self,
+        reads: &[GraphRead],
+    ) -> Result<Vec<Finding>, Unread<M::Error>> {
+        Ok(self.state.graph_each_as_of(self.moment, reads)?)
+    }
+
+    /// What each of `asks` finds of its vertex, in their order.
+    pub(super) fn answers<A: Ask>(&self, asks: &[A]) -> Result<Answers<A>, Unread<M::Error>> {
+        let reads: Vec<_> = asks.iter().map(|ask| ask.read()).collect();
+        let found = self.vertex_each(&reads)?.into_iter();
+        let found = found.map(|found| match found {
+            Ok(found) => Ok(Ok(A::found(found).ok_or(Unread::Unlike)?)),
+            Err(refusal) => Ok(Err(refusal)),
+        });
+        found.collect()
     }
 
     /// The vertices that `roster` lists.
@@ -133,8 +150,11 @@ mod tests {
         let mut state = ShardState::new(whole, KvState::default());
         let batch = ["a", "b", "c", "d"].into_iter();
         let batch = batch.fold(WriteBatch::new(), |batch, key| batch.put(key, "v"));
-        let now = Deadline::new(10);
-        for (at, moment, some) in [(1, now, batch), (2, Deadline::new(20), WriteBatch::new())] {
+        let now = Deadline::from_millis(10);
+        for (at, moment, some) in [
+            (1, now, batch),
+            (2, Deadline::from_millis(20), WriteBatch::new()),
+        ] {
             let command = Command::Kv(some);
             let _put = state
                 .apply_noting(Version::new(at), moment, command, |_| {})

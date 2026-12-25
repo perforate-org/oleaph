@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::thread;
 
-use oleaph_gql::{Answer, Answered, Broken, Catalog, Named, Parsed, Query, Refused, Unfit, Value};
+use oleaph_gql::{
+    Answer, Answered, Broken, Catalog, Named, Parsed, Query, Refused, ResultColumn, Unfit, Value,
+};
 use oleaph_graph::GlobalVertexId;
 
 use crate::graph::{Failed, Held, Link, Node, name};
@@ -430,6 +432,11 @@ const FAILING: &[(&str, &str)] = &[
         "MATCH (a:Person) RETURN a.name LIMIT $least",
         "LIMIT and OFFSET want a number of rows",
     ),
+    // One digit more than a decimal has.
+    (
+        "RETURN 99999999999999999999999999999999999999M + 1M",
+        "numeric overflow",
+    ),
 ];
 
 /// Queries that are refused, and what for.
@@ -827,7 +834,8 @@ fn columns_are_named_as_the_query_says() {
     let (held, _known) = people();
     let text = "MATCH (n:Admin) RETURN n.name, n.age AS age";
     let answer = held.gql(text, &BTreeMap::new()).unwrap();
-    assert_eq!(answer.columns(), ["n.name", "age"]);
+    let names: Vec<_> = answer.columns().iter().map(ResultColumn::name).collect();
+    assert_eq!(names, ["n.name", "age"]);
 }
 
 #[test]

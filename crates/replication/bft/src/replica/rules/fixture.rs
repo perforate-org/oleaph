@@ -67,7 +67,7 @@ impl Interpret for Shop {
                 if !given.is_empty() {
                     prefixes = given;
                 }
-                Recipient::Later(Deadline::new(due.unwrap_or(0)))
+                Recipient::Later(Deadline::from_millis(due.unwrap_or(0)))
             }
             Some(b"tell") => {
                 let mut words = text.split(' ');
@@ -94,7 +94,7 @@ impl Interpret for Shop {
             }
             // What it asks for is handled among the keys that start with `said`.
             Some(b"hear") if text == "far" => {
-                let far = Outcall::to(Recipient::Later(Deadline::new(0)), b"note");
+                let far = Outcall::to(Recipient::Later(Deadline::ZERO), b"note");
                 session.call_out(far.with_prefixes(vec![b"said".to_vec()]));
                 return Interpreted::Replied(b"heard far".to_vec());
             }
@@ -211,7 +211,11 @@ pub(crate) fn proving() -> Terms {
     [1, 2]
         .into_iter()
         .fold(Terms::first().with(Setting::Prove), |terms, id| {
-            terms.with(Setting::Peer(ShardId::new(id), peer(id)))
+            terms.with(Setting::Peer(
+                ShardId::new(id),
+                NamespaceId::DEFAULT,
+                peer(id),
+            ))
         })
 }
 

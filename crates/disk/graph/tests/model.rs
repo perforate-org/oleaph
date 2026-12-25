@@ -8,8 +8,11 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use lara_graph::{Direction, EdgeLabel};
-use oleaph_graph::{Applied, Change, Ends, Error, GHOST, GlobalVertexId, Partitions, Removed, Vgp};
+use lara_graph::{Direction, EdgeLabel, NodeId};
+use oleaph_graph::{
+    Applied, Change, Ends, Error, GHOST, GlobalVertexId, GraphRead, Neighbors, Partitions, Removed,
+    Vgp,
+};
 use proptest::prelude::*;
 
 const PARTITIONS: u16 = 3;
@@ -219,7 +222,7 @@ fn an_edge_to_a_vertex_not_there_is_refused_whole() {
         panic!()
     };
     let before = partitions.clone();
-    let elsewhere = GlobalVertexId::new(Vgp::new(PARTITIONS), lara_graph::NodeId::new(0));
+    let elsewhere = GlobalVertexId::new(Vgp::new(PARTITIONS), NodeId::new(0));
     assert!(matches!(
         partitions.apply(&Change::AddEdge(Ends::new(a, EdgeLabel::new(0), elsewhere))),
         Err(Error::Graph { vgp, .. }) if vgp == Vgp::new(PARTITIONS)
@@ -252,4 +255,45 @@ fn a_change_holds_the_partitions_it_names() {
             .unwrap(),
         []
     );
+}
+
+/// More of them than are listed at once, with edges of none to a hundred
+/// here and elsewhere, and among them a ghost, one gone and one never there.
+#[test]
+fn many_read_together_find_what_each_does_alone() {
+    let label = EdgeLabel::new(0);
+    let mut graph: Partitions = Partitions::default();
+    // A partition numbers its nodes from 0.
+    let vertex = |vgp, node| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node));
+    let near: Vec<_> = (0..150).map(|node| vertex(1, node)).collect();
+    let far = vertex(2, 0);
+    for of in near.iter().chain([&far]) {
+        let labels = Vec::new();
+        let added = graph.apply(&Change::AddNode {
+            vgp: of.vgp(),
+            labels,
+        });
+        assert_eq!(added, Ok(Applied::Added(*of)));
+    }
+    for (at, from) in near.iter().enumerate() {
+        let degree = if at == 70 { 100 } else { at.rem_euclid(5) };
+        let others = near.iter().cycle().skip(at).step_by(3).take(degree);
+        for to in others.chain([&far]) {
+            let edge = Change::AddEdge(Ends::new(*from, label, *to));
+            let _linked = graph.apply(&edge).unwrap();
+        }
+    }
+    let gone = near.get(65).copied().unwrap();
+    let _removed = graph.apply(&Change::RemoveNode(gone)).unwrap();
+
+    // The nodes past those of the vertices: a ghost, and none.
+    let of = (0..160).map(|node| vertex(1, node));
+    let of = of.chain([far, vertex(9, 0)]);
+    let reads: Vec<_> = of
+        .map(|of| Neighbors::new(of, label, Direction::Outgoing))
+        .map(GraphRead::Neighbors)
+        .collect();
+    let alone: Vec<_> = reads.iter().map(|read| graph.read(read)).collect();
+    assert_eq!(alone.iter().filter(|found| found.is_err()).count(), 12);
+    assert_eq!(graph.read_each(&reads), alone);
 }

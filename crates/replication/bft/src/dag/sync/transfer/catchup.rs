@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::{Digest, Path, Twig};
-use oleaph_storage::{Mend, StateLeaves};
+use oleaph_storage::{Fielded, Mend, StateLeaves};
 
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part};
 use crate::replica::Haul;
@@ -89,7 +89,7 @@ impl Keys {
     /// `way`. Says whether they are.
     fn leaves(&mut self, way: &Path, leaves: StateLeaves) -> bool {
         let wanted = self.wanted.get(way).copied();
-        let made = Twig::over(&leaves).filter(|twig| wanted == Some(twig.hash()));
+        let made = Twig::over(&leaves, Fielded::named).filter(|twig| wanted == Some(twig.hash()));
         let Some(twig) = made else {
             return false;
         };
@@ -315,7 +315,7 @@ impl<C> Catchup<C> {
 mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::{Path, Twig};
-    use oleaph_storage::{Mend, StateLeaves};
+    use oleaph_storage::{Fielded, Mend, StateLeaves};
 
     use super::{Catchup, Spare, WINDOW};
     use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
@@ -416,15 +416,20 @@ mod tests {
 
     const HEIGHT: Height = Height::new(9);
 
-    /// `count` keys that hold `content`.
+    /// The versions of a key that version `at` alone wrote, encoded.
+    fn wrote(at: u8) -> Vec<u8> {
+        [&[1, 0, 0, 0, at, 0, 0, 0, 0, 0, 0, 0, 1][..], &[0; 4]].concat()
+    }
+
+    /// `count` keys that version `content` wrote.
     fn leaves(count: u8, content: u8) -> StateLeaves {
-        (0..count).map(|key| (vec![key], vec![content])).collect()
+        (0..count).map(|key| (vec![key], wrote(content))).collect()
     }
 
     /// Starts taking the state of the keys `leaves`, and takes in all of
     /// it but those.
     fn taking(leaves: &StateLeaves, spare: Spare) -> Catchup<()> {
-        let keys = Twig::over(leaves).unwrap().hash();
+        let keys = Twig::over(leaves, Fielded::named).unwrap().hash();
         let manifest = Manifest::over([b"head".as_slice()], keys);
         let state = Milestone::new(HEIGHT, manifest.root());
         let mut catchup = Catchup::new((), state, spare);
@@ -436,7 +441,10 @@ mod tests {
     /// Those of `leaves` in runs of `each`, as subtrees, if they are, with
     /// the way to each.
     fn cut(leaves: &StateLeaves, each: usize) -> (Vec<Twig>, Vec<Path>) {
-        let twigs: Vec<_> = leaves.chunks(each).filter_map(Twig::over).collect();
+        let runs = leaves.chunks(each);
+        let twigs: Vec<_> = runs
+            .filter_map(|run| Twig::over(run, Fielded::named))
+            .collect();
         let (_, ways) = Twig::unfold(&twigs).unwrap();
         (twigs, ways)
     }
@@ -494,7 +502,10 @@ mod tests {
         let ((), haul) = catchup.finish(|_| false).unwrap();
         let all: Vec<_> = (0..4).map(|at| Mend::Are(run(at))).collect();
         assert_eq!(haul.parts(), all, "in the order of the keys");
-        assert_eq!(haul.keys(), Twig::over(&whole).unwrap().hash());
+        assert_eq!(
+            haul.keys(),
+            Twig::over(&whole, Fielded::named).unwrap().hash()
+        );
     }
 
     #[test]
@@ -524,7 +535,7 @@ mod tests {
         }
         let spare = catchup.into_spare();
         assert_eq!(spare.len(), 2);
-        before[15].1 = vec![2];
+        before[15].1 = wrote(2);
         let (now, there) = cut(&before, 8);
         let mut again = taking(&before, spare);
         assert!(again.twigs((HEIGHT, Path::TOP), now, |_| false));

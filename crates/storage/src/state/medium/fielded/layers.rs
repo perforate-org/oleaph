@@ -7,11 +7,11 @@ use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_field::{FieldError, FieldId, Fields};
+use oleaph_cow::{CowMap, Mark, Weight};
+use oleaph_field::{FieldError, FieldId, Fields, Naming};
 
 use super::label::{key_of, label};
 use crate::state::medium::PagedError;
-use crate::state::medium::cow::{CowMap, HEAD, Pack, Parts, Weigh, Weight};
 use crate::state::medium::paged::{decode, encode};
 use crate::state::{Version, Versions};
 
@@ -74,37 +74,6 @@ enum Held {
     Writing(u64),
     /// These, oldest first.
     Layers(Vec<Layer>),
-}
-
-/// That a key is of a set.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Mark;
-
-impl Mark {
-    /// Has `key` be of the set `marks`.
-    fn set(marks: &mut CowMap<Self>, key: &[u8]) {
-        marks.update(key, |_mark| {});
-    }
-}
-
-impl Weigh for Mark {
-    fn weight(&self, _key: &[u8]) -> Weight {
-        Weight::new(1, 0)
-    }
-}
-
-impl Pack for Mark {
-    fn pack(&self) -> Option<Parts<'_>> {
-        Some(([0; HEAD], &[]))
-    }
-
-    fn unpack(_nothing: Parts<'_>) -> Self {
-        Self
-    }
-
-    fn weight_of(_nothing: Parts<'_>, key: &[u8]) -> Weight {
-        Self.weight(key)
-    }
 }
 
 /// What a [`Fielded`] knows of its layers.
@@ -243,7 +212,7 @@ impl Layers {
         let mut layers = Vec::with_capacity(shelf.layers.len());
         let mut changed = CowMap::default();
         for (ids, keys) in &shelf.layers {
-            let layer = fields.beside(ids)?;
+            let layer = fields.beside(ids, Naming::WHOLE)?;
             put(&mut changed, &layer, newest)?;
             layers.push(Layer {
                 fields: layer,
@@ -326,7 +295,7 @@ impl Shelving {
             keys = keys.saturating_add(1);
             leaf.map_err(|error| failed = Some(error)).ok()
         };
-        let mut fields = self.fields.beside(&[])?;
+        let mut fields = self.fields.beside(&[], Naming::WHOLE)?;
         let merging = fields.merging(0..0);
         let merged = match self.taken {
             Taken::All => {
@@ -508,18 +477,4 @@ fn read_ids(reader: &mut Reader<'_>) -> Result<Vec<FieldId>, DecodeError> {
     (0..count)
         .map(|_| reader.read().map(FieldId::new))
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{HEAD, Mark, Pack as _, Weigh as _, Weight};
-
-    #[test]
-    fn a_mark_takes_no_more_than_its_key() {
-        assert_eq!(Mark.pack(), Some(([0; HEAD], [].as_slice())));
-        assert_eq!(Mark::unpack(([0; HEAD], &[])), Mark);
-        assert_eq!(Mark.weight(b"key"), Weight::new(1, 0), "one key");
-        let parts = Mark.pack().unwrap();
-        assert_eq!(Mark::weight_of(parts, b"key"), Weight::new(1, 0), "packed");
-    }
 }

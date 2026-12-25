@@ -21,8 +21,7 @@ fn foresight(weather: Weather, absent: &[u64], rounds: u64) -> Vec<Option<usize>
         if event.is_multiple_of(16) {
             tag = tag.wrapping_add(1);
             let seat = usize::from(tag % 4).min(network.seats.len().saturating_sub(1));
-            let given = vec![command(tag, 8).into()];
-            network.act(seat, Event::Given(given));
+            network.act(seat, Event::given(command(tag, 8)));
         }
         if event % 64 == 63 || network.sent.is_empty() {
             network.expire();

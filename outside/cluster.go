@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,56 +22,106 @@ type Shape struct {
 	// Clients is how many keys of clients the nodes trust.
 	Clients int
 	Medium  Medium
+	Stands  Assurance
 	Keep    Durability
-	// Net has the nodes at 127.0.Net.1 to 3.
+	// Net has the nodes at 127.0.Net.1 and on.
 	Net int
 }
 
-// Cluster is three nodes and the keys of the clients they trust.
+// Cluster is a few nodes and the keys of the clients they trust.
 type Cluster struct {
 	Shape
-	Nodes   []*Node
-	clients []string
+	Nodes    []*Node
+	Doors    []Door
+	Network  *Network
+	clients  []string
+	gateways []*Gateway
 }
 
 func (s Shape) clientDir(i int) string { return filepath.Join(s.Dir, fmt.Sprintf("client%d", i)) }
 
-// keyOf is the public key of the node or client at dir, made if new.
-func (s Shape) keyOf(dir string) (string, error) {
-	out, err := exec.Command(s.Binary, "key", dir).Output()
+// keyOf is the public key of the node or client at dir, made if new: the
+// one it speaks to others with, unless which says another.
+func (s Shape) keyOf(dir string, which ...string) (string, error) {
+	out, err := exec.Command(s.Binary, append([]string{"key", dir}, which...)...).Output()
 	if err != nil {
 		return "", fmt.Errorf("the key of %s: %w", dir, err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Found starts a cluster of three nodes, and waits until it takes writes.
+// Found starts a cluster, and waits until it takes writes.
 func Found(s Shape) (*Cluster, error) {
-	c := &Cluster{Shape: s}
-	for i := range s.Clients {
+	c := &Cluster{Shape: s, Network: NewNetwork()}
+	for i := range s.Clients + gateways {
 		key, err := s.keyOf(s.clientDir(i))
 		if err != nil {
 			return nil, err
 		}
 		c.clients = append(c.clients, key)
 	}
-	for id := 1; id <= 3; id++ {
+	for id := 1; id <= s.Stands.size(); id++ {
 		n, err := s.newNode(id)
 		if err != nil {
 			return c, err
 		}
 		c.Nodes = append(c.Nodes, n)
+		if err := c.Network.Serve(n.host); err != nil {
+			return c, err
+		}
 	}
-	err := errors.Join(c.Start(c.Nodes[0], "--found"), c.Start(c.Nodes[1]), c.Start(c.Nodes[2]))
+	found := c.foundCrash
+	if s.Stands == Byzantine {
+		found = c.foundByzantine
+	}
+	return c, found()
+}
+
+func (c *Cluster) startAll() error {
+	failed := c.Start(c.Nodes[0], "--found")
+	for _, n := range c.Nodes[1:] {
+		failed = errors.Join(failed, c.Start(n))
+	}
+	return failed
+}
+
+func (c *Cluster) foundCrash() error {
+	for _, n := range c.Nodes {
+		c.Doors = append(c.Doors, Door{addr: n.Redis(), sight: All, node: n})
+	}
+	err := c.startAll()
 	if err == nil {
-		err = c.AwaitWrites(60 * time.Second)
+		err = c.AwaitWrites(c.Doors, 60*time.Second)
 	}
-	if err == nil && s.Keep != Sync {
-		c.Tell(s.Keep.line())
+	if err == nil && c.Keep != Sync {
+		c.Tell(c.Keep.line())
 		// Each node hears of it within five seconds.
 		time.Sleep(6 * time.Second)
 	}
-	return c, err
+	return err
+}
+
+func (c *Cluster) foundByzantine() error {
+	if err := c.charters(); err != nil {
+		return err
+	}
+	if err := c.startAll(); err != nil {
+		return err
+	}
+	for i := range gateways {
+		door, err := c.guard(i)
+		if err != nil {
+			return err
+		}
+		c.Doors = append(c.Doors, door)
+	}
+	for _, n := range c.Nodes {
+		c.Doors = append(c.Doors, Door{addr: n.Redis(), database: 1, sight: Old, node: n})
+	}
+	if err := c.AwaitWrites(c.Doors, 60*time.Second); err != nil {
+		return err
+	}
+	return errors.Join(c.estranged(), c.acquaint())
 }
 
 func (s Shape) newNode(id int) (*Node, error) {
@@ -93,9 +144,15 @@ func (c *Cluster) Start(n *Node, extra ...string) error {
 	if n.live != nil {
 		return nil
 	}
-	args := []string{"run", "--id", fmt.Sprint(n.ID), "--dir", n.disk.Dir, "--listen", n.host + ":7000", "--redis", n.Redis()}
+	args := []string{"run", "--id", fmt.Sprint(n.ID), "--dir", n.disk.Dir, "--listen", n.host + ":" + inner, "--redis", n.Redis()}
+	if c.Stands == Byzantine {
+		args = append(args, "--redis-db", "1="+ledger)
+		for _, one := range committees {
+			args = append(args, "--bft", c.charter(one.name))
+		}
+	}
 	for _, other := range c.Nodes {
-		if other != n {
+		if other.ID != n.ID {
 			args = append(args, "--peer", other.peer())
 		}
 	}
@@ -127,13 +184,13 @@ func (c *Cluster) Tell(line string) {
 	}
 }
 
-// AwaitWrites waits until every node has taken a write from a client.
-func (c *Cluster) AwaitWrites(limit time.Duration) error {
+// AwaitWrites waits until each door has taken a write from a client.
+func (c *Cluster) AwaitWrites(doors []Door, limit time.Duration) error {
 	deadline := time.Now().Add(limit)
-	for _, n := range c.Nodes {
-		for err := n.write(); err != nil; err = n.write() {
+	for _, d := range doors {
+		for err := d.write(2 * time.Second); err != nil; err = d.write(2 * time.Second) {
 			if time.Now().After(deadline) {
-				return fmt.Errorf("node %d takes no write after %v without a fault: %w", n.ID, limit, err)
+				return fmt.Errorf("%s takes no write after %v without a fault: %w", d.addr, limit, err)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -141,20 +198,58 @@ func (c *Cluster) AwaitWrites(limit time.Duration) error {
 	return nil
 }
 
+// Recovered waits until the cluster is whole again, once faults ended. A
+// Byzantine one has to do without each member in turn, for which all the
+// others must have caught up; or without the one that lied, for good.
+func (c *Cluster) Recovered(liar *Node) error {
+	const limit = 30 * time.Second
+	if c.Stands == Crash {
+		return c.AwaitWrites(c.Doors, limit)
+	}
+	if liar != nil {
+		liar.Kill()
+		return c.AwaitWrites(c.without(liar), limit)
+	}
+	for _, n := range c.Nodes {
+		n.Pause()
+		err := c.AwaitWrites(c.without(n), limit)
+		n.Resume()
+		if err != nil {
+			return fmt.Errorf("without node %d: %w", n.ID, err)
+		}
+	}
+	return c.AwaitWrites(c.Doors, limit)
+}
+
+// without are the doors that n does not keep.
+func (c *Cluster) without(n *Node) []Door {
+	return slices.DeleteFunc(slices.Clone(c.Doors), func(d Door) bool { return d.node == n })
+}
+
 // Close ends every process and gives its disk back.
 func (c *Cluster) Close() {
+	for _, g := range c.gateways {
+		g.Close()
+	}
 	for _, n := range c.Nodes {
 		n.Kill()
 		n.disk.Close()
 		_ = n.log.Close()
 	}
+	c.Network.Close()
 }
 
 // Transact runs `oleaph client` once: its operations are one transaction.
 func (c *Cluster) Transact(client int, operations []string, limit time.Duration) (string, error) {
 	args := []string{"client", "--dir", c.clientDir(client)}
-	for _, n := range c.Nodes {
-		args = append(args, "--peer", n.peer())
+	if c.Stands == Byzantine {
+		for _, one := range committees {
+			args = append(args, "--charter", c.charter(one.name))
+		}
+	} else {
+		for _, n := range c.Nodes {
+			args = append(args, "--peer", n.peer())
+		}
 	}
 	var out bytes.Buffer
 	cmd := exec.Command(c.Binary, append(args, operations...)...)

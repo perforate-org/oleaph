@@ -15,6 +15,7 @@ use oleaph_data::PropertyId;
 use super::Refused;
 use super::names::Scope;
 use crate::catalog::name::Name;
+use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::Repeats;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
@@ -131,6 +132,17 @@ impl<'q> Terms<'q> {
         let number = |catalog: &Catalog, known: &Name| catalog.property(known).map(PropertyId::get);
         let number = self.numbered(name, number, Named::Property)?;
         Ok(PropertyId::new(number))
+    }
+
+    /// The columns of the table of `rows` that have a default, with it.
+    pub(super) fn presets(&self, rows: Rows) -> Result<Vec<(PropertyId, Expr)>, Refused> {
+        let table = self.catalog.table(rows);
+        let columns = table.into_iter().flat_map(Table::columns);
+        let presets = columns.filter_map(|column| {
+            let preset = preset(column.preset()?, self.catalog);
+            Some(preset.map(|preset| (column.property(), preset)))
+        });
+        presets.collect()
     }
 
     /// The label `name` of nodes, if the catalog has a number for it.
@@ -494,6 +506,14 @@ impl<'q> Terms<'q> {
             .map(Expr::Bound)
             .ok_or_else(|| Refused::unsupported("an aggregate outside a result"))
     }
+}
+
+/// What `preset`, the default of a column, is for any row, by the names in
+/// `catalog`.
+pub(crate) fn preset(preset: &ast::Expr, catalog: &Catalog) -> Result<Expr, Refused> {
+    let parameters = BTreeMap::new();
+    let mut terms = Terms::new(catalog, &parameters);
+    terms.expr(preset, &mut Scope::default())
 }
 
 /// Not `expr`.

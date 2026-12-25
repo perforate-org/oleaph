@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Answer, Text, Unfit, Value};
+use oleaph_gql::{Answer, ResultColumn, Text, Unfit, Value};
 
 use crate::graph::{Failed, Held};
 
@@ -232,9 +232,10 @@ fn sql_that_cannot_be_asked_is_refused() {
     ] {
         assert!(matches!(refused(text), Unfit::Sql(_)), "{text}");
     }
-    for text in ["CREATE TABLE t (a int)", "DELETE FROM person"] {
-        assert!(matches!(refused(text), Unfit::Refused(_)), "{text}");
-    }
+    let defines = refused("CREATE TABLE t (a int)");
+    assert!(matches!(defines, Unfit::Defining(_)), "{defines:?}");
+    let edits = refused("DELETE FROM person");
+    assert!(matches!(edits, Unfit::Refused(_)), "{edits:?}");
 }
 
 #[test]
@@ -242,7 +243,8 @@ fn sql_calls_columns_the_same() {
     let held = towns();
     let text = "SELECT a.name, b.name FROM person a, person b WHERE a.age > b.age ORDER BY 2";
     let [answer, _] = held.sql(text, &BTreeMap::new()).unwrap();
-    assert_eq!(answer.columns(), ["name", "name"]);
+    let names: Vec<_> = answer.columns().iter().map(ResultColumn::name).collect();
+    assert_eq!(names, ["name", "name"]);
     assert_eq!(told(&answer), "Ada, Bob");
 }
 

@@ -103,12 +103,10 @@ impl Afar<'_> {
     /// A partition drawn by the call and the moment it runs at: every member
     /// of a committee that runs it again draws the same.
     fn drawn(&self) -> Result<Vgp, Abort> {
-        let mut seed = Vec::new();
-        self.now.encode(&mut seed);
-        let encoded = self.call.encode(&mut seed);
+        let drawn = self.call.draws(self.now);
         // One too large to write down never came here.
-        encoded.map_err(|_too_large| Abort::Ungraphed)?;
-        Ok(Vgp::new(Slot::of(Digest::of(&seed).bytes()).get()))
+        let drawn = drawn.map_err(|_too_large| Abort::Ungraphed)?;
+        Ok(Vgp::new(Slot::of(drawn.bytes()).get()))
     }
 }
 
@@ -463,6 +461,16 @@ impl Ahead {
         self.id
     }
 
+    /// The namespace whose shard decides it, unless that is the one of
+    /// `namespace` that holds the keys in `held`.
+    pub(crate) fn decided_elsewhere(
+        &self,
+        namespace: NamespaceId,
+        held: &Spans,
+    ) -> Option<NamespaceId> {
+        self.primary.elsewhere(namespace, held)
+    }
+
     /// By when its coordinator means to have decided it.
     #[must_use]
     pub const fn deadline(&self) -> Deadline {
@@ -602,6 +610,7 @@ mod tests {
     use oleaph_graph::{EdgeIntent, Ends, Found, Neighbors};
 
     use super::*;
+    use crate::command::Command;
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::script::asked::Asked;
     use crate::outcome::Interpreted;
@@ -624,7 +633,7 @@ mod tests {
             };
             let mut afar = Afar {
                 call: &call,
-                now: Deadline::new(0),
+                now: Deadline::ZERO,
                 settling: Settling::Beside,
                 gathered: Gathered::default(),
                 apart: Apart::default(),
@@ -647,6 +656,26 @@ mod tests {
         let many: Vec<u32> = (1..=1025).collect();
         let (_, told) = lacking(&many, 0);
         assert_eq!(told, lacks(&many[..1024]));
+    }
+
+    /// A part a shard prepares of a transaction tells which namespace's
+    /// shard decides it, where that is another.
+    #[test]
+    fn a_part_tells_whether_another_shard_decides_it() {
+        let [ours, theirs] = [1, 2].map(NamespaceId::new);
+        let [held, beside] = [("", End::Before(b"m".to_vec())), ("m", End::Unbounded)]
+            .map(|(start, end)| Spans::from(Span::new(start, end).unwrap()));
+        let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+        let ran = (Digest::component(b"asks"), Deadline::ZERO);
+        let mut read = Scout::default();
+        read.read(b"a".to_vec(), None);
+        let shards = [held.clone(), beside].map(|keys| (keys, Version::new(1)));
+        let claim = Claim::new((ours, call), ran, read, shards.to_vec()).unwrap();
+        let of = (TxnId::new(7), Primary::new(theirs, "a"), Deadline::ZERO);
+        let part = Command::Ahead(Box::new(Ahead::new(of, claim, 0).unwrap()));
+        assert_eq!(part.decided_elsewhere(ours, &held), Some(theirs));
+        assert_eq!(part.decided_elsewhere(theirs, &held), None, "here");
+        assert_eq!(Command::Tick.decided_elsewhere(ours, &held), None);
     }
 
     /// A call away counts the edges it is told of, and asks for their number
@@ -676,7 +705,7 @@ mod tests {
             );
             let mut afar = Afar {
                 call: &call,
-                now: Deadline::new(0),
+                now: Deadline::ZERO,
                 settling: Settling::Beside,
                 gathered,
                 apart: Apart::default(),
@@ -715,7 +744,7 @@ mod tests {
             });
             let claim = Claim::new(
                 (NamespaceId::DEFAULT, made.clone()),
-                (Digest::component(b"shop"), Deadline::new(0)),
+                (Digest::component(b"shop"), Deadline::ZERO),
                 scout,
                 vec![(Spans::from(held.clone()), Version::ZERO)],
             );
@@ -729,7 +758,7 @@ mod tests {
         assert_eq!(parts(&[2], &[1], &[1]), None, "a key read of none");
         assert_eq!(parts(&[1], &[2], &[1]), None, "one written of none");
         assert_eq!(parts(&[1], &[1], &[2]), None, "an edge of none");
-        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(1));
+        let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(1));
         let taken = call.clone().delivering(delivery);
         let homeless = parts_of(&taken, (&[1], &[1], &[1]));
         assert_eq!(homeless, None, "none keeps that it took the message");

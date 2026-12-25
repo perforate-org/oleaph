@@ -29,7 +29,6 @@
 //! [`Attesting::WINDOW`] of the ledger's time, until the next: more
 //! than `f` say the same, and that ledger is certified.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::iter;
@@ -50,8 +49,8 @@ use super::picture::Picture;
 use super::sync::{Asked, Namer, Taken, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
-    Journal, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait, Waits, Weight,
-    Words, asks,
+    Journal, Lane, Laned, Message, Presence, Reach, Reply, Round, Standing, Step, Subdag, Wait,
+    Waits, Weight, Words, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
@@ -124,14 +123,14 @@ pub enum Told {
     /// It has waited for the leaders of a round as long as it was to.
     Expired(Round),
     /// Clients give it these commands, in this order.
-    Given(Vec<Given>),
+    Given(Vec<Laned>),
 }
 
 impl Told {
-    /// A client gives it `command`.
+    /// Its node gives it `command`.
     #[must_use]
     pub fn given(command: impl Into<Given>) -> Self {
-        Self::Given(vec![command.into()])
+        Self::Given(vec![Laned::new(Lane::Node, command)])
     }
 }
 
@@ -641,6 +640,11 @@ impl Member {
         &self.trust
     }
 
+    /// The name of the shard's namespace, if it has one.
+    pub(super) const fn name(&self) -> Option<&Arc<str>> {
+        self.reached.name()
+    }
+
     /// The chains of keys its ledger's writers sent lately.
     pub(crate) const fn callers(&self) -> &Callers {
         self.reached.callers()
@@ -689,7 +693,7 @@ impl Member {
         self.config.key().is_some()
     }
 
-    /// Whether a command it was given waits for its next block
+    /// Whether a command its node gave it waits for its next block
     /// ([`Core::loaded`]).
     #[must_use]
     pub fn loaded(&self) -> bool {
@@ -790,7 +794,7 @@ impl Member {
                 asked @ (Message::Want(_)
                 | Message::Round(..)
                 | Message::All(_)
-                | Message::Holds(_)
+                | Message::Holds(..)
                 | Message::Need(_)),
             ) => {
                 let shown = self.shows(&asked);
@@ -1051,7 +1055,7 @@ impl Member {
     /// it says how far it holds blocks and lacks those this member let
     /// go: what shows the state this member settled on.
     fn shows(&self, asked: &Message) -> Option<Message> {
-        let Message::Holds(held) = asked else {
+        let Message::Holds(_, held) = asked else {
             return None;
         };
         let last = held.values().copied().max().unwrap_or(Round::FIRST);
@@ -1310,8 +1314,8 @@ impl Member {
         let Self { core, applier, .. } = self;
         applier.foretell(self.handed.0, core.foreseen(), |subdag| {
             let at = subdag.height().zip(subdag.time())?;
-            let commands = core.commands(subdag).map(Cow::into_owned);
-            Some(Load::new(at, commands.collect()))
+            let commands = core.commands(subdag);
+            Some(Load::new(at, commands))
         });
     }
 
@@ -1358,8 +1362,8 @@ impl Member {
                 continue;
             }
             self.handed = (height, time);
-            let commands = self.core.commands(subdag).map(Cow::into_owned);
-            let load = Load::new((height, time), commands.collect());
+            let commands = self.core.commands(subdag);
+            let load = Load::new((height, time), commands);
             let changes = load.changes();
             let due = Due::new(load, named(height));
             let based = changes || self.course.falls(height);
@@ -1529,7 +1533,7 @@ impl Member {
         }
         self.core
             .commands(subdag)
-            .find_map(|command| match Order::decode(&command) {
+            .find_map(|command| match Order::decode(command.as_bytes()) {
                 Ok(Order::Change(change)) => {
                     let admits = self.holding.consent(|consent| consent.admits(&change));
                     admits.ok().map(|()| change.change().clone())

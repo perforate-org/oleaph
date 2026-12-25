@@ -101,6 +101,16 @@ impl GraphRead {
         }
     }
 
+    /// Whether it and `next` read the neighbors of vertices of one partition
+    /// along one step, which are found faster together.
+    pub(crate) fn goes_with(&self, next: &Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Neighbors(one), Self::Neighbors(other))
+                if one.vertex.vgp() == other.vertex.vgp() && one.step == other.step
+        )
+    }
+
     /// The bytes it travels as, which name it among others.
     pub(crate) fn key(&self) -> Vec<u8> {
         let mut key = Vec::new();
@@ -455,6 +465,24 @@ mod tests {
         }
         for other in [GraphRead::Degree(of), GraphRead::Labels(vertex(1, 2))] {
             assert_eq!(other.degree(), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn neighbors_of_one_partition_along_one_step_go_together() {
+        let along = |vertex, label, direction| {
+            GraphRead::Neighbors(Neighbors::new(vertex, EdgeLabel::new(label), direction))
+        };
+        let one = along(vertex(1, 2), 3, Direction::Outgoing);
+        assert!(one.goes_with(&along(vertex(1, 9), 3, Direction::Outgoing)));
+        for other in [
+            along(vertex(2, 2), 3, Direction::Outgoing),
+            along(vertex(1, 2), 4, Direction::Outgoing),
+            along(vertex(1, 2), 3, Direction::Incoming),
+            GraphRead::Labels(vertex(1, 2)),
+        ] {
+            assert!(!one.goes_with(&other), "{other:?}");
+            assert!(!other.goes_with(&one), "{other:?}");
         }
     }
 

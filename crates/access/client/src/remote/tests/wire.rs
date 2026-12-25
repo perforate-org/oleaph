@@ -138,7 +138,7 @@ fn txn() -> impl Strategy<Value = Call> {
 fn query() -> impl Strategy<Value = Call> {
     (any::<(u64, u64)>(), any::<String>()).prop_map(|((at, now), arg)| {
         let call = crate::fixture::call("get", &[&arg]).with_access(oleaph_storage::Access::Read);
-        let now = Deadline::new(now);
+        let now = Deadline::from_millis(now);
         Call::Query(Box::new(Query::new(Version::new(at), now, call).unwrap()))
     })
 }
@@ -162,7 +162,7 @@ fn scout() -> impl Strategy<Value = Scout> {
 fn rehearse() -> impl Strategy<Value = Call> {
     (any::<(u64, u64)>(), any::<String>(), scout()).prop_map(|((at, now), arg, read)| {
         let call = crate::fixture::call("get", &[&arg]);
-        let when = (Version::new(at), Deadline::new(now));
+        let when = (Version::new(at), Deadline::from_millis(now));
         Call::Rehearse(Box::new(Rehearse::new(when, call, read).unwrap()))
     })
 }
@@ -201,16 +201,15 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
             let roster = oleaph_storage::group::roster(label.map(lara_graph::NodeLabel::new));
             Rehearsed::Lacks(oleaph_storage::Missing::Listed(roster))
         }),
-        Just(Rehearsed::Lacks(oleaph_storage::Missing::Span(
-            left().keys().iter().next().unwrap()
-        ))),
+        proptest::collection::vec(window(), 1..3)
+            .prop_map(|windows| Rehearsed::Lacks(oleaph_storage::Missing::Windows(windows))),
     ]
     .prop_map(|rehearsed| Reply::Rehearsed(Box::new(rehearsed)))
 }
 
 fn looking() -> impl Strategy<Value = AsOf> {
     (any::<u64>(), proptest::collection::vec(look(), 0..4))
-        .prop_map(|(moment, looks)| AsOf::new(Deadline::new(moment), looks))
+        .prop_map(|(moment, looks)| AsOf::new(Deadline::from_millis(moment), looks))
 }
 
 /// Reads of keys by their places.
@@ -371,7 +370,7 @@ fn lock(id: u64) -> oleaph_storage::Lock {
     oleaph_storage::Lock::new(
         oleaph_storage::TxnId::new(id.into()),
         primary,
-        Deadline::new(id),
+        Deadline::from_millis(id),
     )
 }
 
@@ -410,7 +409,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         any::<u64>().prop_map(|id| Reply::Locked(vec![(b"k".to_vec(), lock(id))])),
         Just(Reply::Unsettled(Unsettled::Forgotten)),
         any::<u64>().prop_map(|closed| Reply::Unsettled(Unsettled::Open {
-            closed: Deadline::new(closed)
+            closed: Deadline::from_millis(closed)
         })),
         proptest::collection::vec((bytes(), any::<u16>(), ".{0,8}", any::<u64>()), 0..3).prop_map(
             |hits| Reply::Found(
@@ -421,7 +420,7 @@ fn reply() -> impl Strategy<Value = Reply> {
             )
         ),
         (any::<u64>(), any::<u64>()).prop_map(|(at, moment)| {
-            let at = Stamp::new(Version::new(at), Deadline::new(moment));
+            let at = Stamp::new(Version::new(at), Deadline::from_millis(moment));
             Reply::Applied(Outcome::Prepared(at))
         }),
         node.clone().prop_map(Reply::NotLeader),
@@ -518,6 +517,18 @@ fn what_became_of_a_step_of_an_import_reads_back() {
         Err(oleaph_codec::DecodeError::Tag(99)),
         "an unknown reason"
     );
+}
+
+#[test]
+fn a_query_and_a_run_ahead_run_an_app() {
+    let call = crate::fixture::call("get", &["k"]);
+    let when = (Version::ZERO, Deadline::from_millis(1));
+    let ahead = Rehearse::new(when, call.clone(), Scout::default()).unwrap();
+    let query = call.with_access(oleaph_storage::Access::Read);
+    let query = Query::new(when.0, when.1, query).unwrap();
+    assert!(Call::Rehearse(Box::new(ahead)).runs_an_app(), "ahead");
+    assert!(Call::Query(Box::new(query)).runs_an_app(), "a query");
+    assert!(!Call::Procedures.runs_an_app(), "a lookup");
 }
 
 #[test]
@@ -639,7 +650,7 @@ fn a_call_reads_at_most_so_many_vertices_as_of_a_moment() {
         lara_graph::EdgeLabel::new(2),
         lara_graph::Direction::Outgoing,
     );
-    let moment = Deadline::new(4);
+    let moment = Deadline::from_millis(4);
     let reads = |count| Call::AsOf(AsOf::new(moment, vec![Look::Vertex(read); count]));
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), reads(count)),
