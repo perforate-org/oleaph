@@ -31,7 +31,7 @@ fn ingress(expiry: Time, command: Vec<u8>) -> Ingress {
 /// The command that carries a request `by` signed.
 fn asking(by: &SigningKey) -> Vec<u8> {
     let post = ("POST", "node", "/games/shop/buy?arg=1");
-    let request = RequestHead::new(post, Vec::new(), Deadline::new(9))
+    let request = RequestHead::new(post, Vec::new(), Deadline::from_millis(9))
         .sign(b"", Chain::direct(by.verifying_key()), by)
         .unwrap();
     let app = "shop".parse().unwrap();

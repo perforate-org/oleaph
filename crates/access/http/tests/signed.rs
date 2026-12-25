@@ -40,7 +40,7 @@ fn key(signed: &Json) -> (SigningKey, Deadline) {
     let seed = u8::try_from(signed["seed"].as_u64().unwrap()).unwrap();
     (
         SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]).repeatable(),
-        Deadline::new(signed["expiry"].as_u64().unwrap()),
+        Deadline::from_millis(signed["expiry"].as_u64().unwrap()),
     )
 }
 

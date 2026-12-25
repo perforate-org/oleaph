@@ -85,7 +85,7 @@ impl Lua51 {
         call: &Call,
         session: &mut Calling<'_, '_>,
     ) -> Result<Reply, Reply> {
-        let now = session.now().millis();
+        let now = session.now().nanos();
         let kept = KEPT.with(|kept| {
             let mut kept = kept.borrow_mut();
             if kept

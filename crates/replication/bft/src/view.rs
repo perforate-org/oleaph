@@ -6,6 +6,8 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oleaph_storage::Deadline;
+
 /// One of a shard's committees in turn: the first, the charter's, is
 /// epoch 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -60,6 +62,18 @@ impl Time {
     pub fn of(system: SystemTime) -> Self {
         let since = system.duration_since(UNIX_EPOCH).unwrap_or_default();
         Self(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+    }
+
+    /// The time `moment` is, which the clocks of other shards tell alike.
+    #[must_use]
+    pub const fn at(moment: Deadline) -> Self {
+        Self(moment.nanos())
+    }
+
+    /// The moment it is on the clock shards share.
+    #[must_use]
+    pub const fn moment(self) -> Deadline {
+        Deadline::from_nanos(self.0)
     }
 
     /// The nanoseconds since the Unix epoch.

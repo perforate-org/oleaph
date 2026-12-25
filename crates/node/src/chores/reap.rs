@@ -107,7 +107,7 @@ mod tests {
     fn state() -> ShardStateOn<AnyMedium> {
         let mut kv = KvStateOn::<AnyMedium>::default();
         let batch = ["a", "z"].iter().fold(WriteBatch::new(), |batch, key| {
-            batch.put_for(*key, "1", Lifetime::Until(Deadline::new(5)))
+            batch.put_for(*key, "1", Lifetime::Until(Deadline::from_millis(5)))
         });
         let applied = kv.apply(Version::new(1), Command::Kv(batch));
         assert!(matches!(applied, Ok(Outcome::Committed(_))), "{applied:?}");
@@ -118,12 +118,12 @@ mod tests {
 
     #[test]
     fn only_keys_the_shard_holds_are_reaped() {
-        let (state, now) = (state(), Deadline::new(6));
+        let (state, now) = (state(), Deadline::from_millis(6));
         assert_eq!(
             expired(&state, &[], now).unwrap(),
             (vec![b"a".to_vec()], None)
         );
-        let early = expired(&state, &[], Deadline::new(4)).unwrap();
+        let early = expired(&state, &[], Deadline::from_millis(4)).unwrap();
         assert_eq!(early, (Vec::new(), None), "in time");
     }
 }

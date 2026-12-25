@@ -10,9 +10,9 @@ use oleaph_storage::{
 use super::{Unasked, Unproven, is_signed, proven, unescaped, vouched};
 
 /// The moment the tests' requests are taken in.
-const NOW: Deadline = Deadline::new(1_800_000_000_000);
+const NOW: Deadline = Deadline::from_millis(1_800_000_000_000);
 /// When they expire: a minute later.
-const SOON: Deadline = Deadline::new(1_800_000_060_000);
+const SOON: Deadline = Deadline::from_millis(1_800_000_060_000);
 
 const TRUST: Trust = Trust::keys_only();
 
@@ -92,7 +92,10 @@ fn a_call_s_signature_is_checked_whatever_namespace_it_is_for() {
     let signed_at = |call: &Call, now| is_signed(call, now, &TRUST);
     let call = buying();
     assert!(signed_at(&call, NOW));
-    assert!(!signed_at(&call, Deadline::new(1_800_000_060_001)), "late");
+    assert!(
+        !signed_at(&call, Deadline::from_millis(1_800_000_060_001)),
+        "late"
+    );
     let post = posting("node", "/games/site/new").unwrap();
     assert!(signed_at(&post, NOW), "a handler's");
     let request = call.proof().unwrap().clone();
@@ -209,7 +212,7 @@ fn a_request_counts_until_it_expires_and_not_from_too_far_ahead() {
         vouched(
             &call,
             ("games", Face::Procedures),
-            (Deadline::new(now), &TRUST),
+            (Deadline::from_millis(now), &TRUST),
         )
     };
     let untimely = Err(Unproven::Forged(Forged::Expiry));
@@ -220,7 +223,7 @@ fn a_request_counts_until_it_expires_and_not_from_too_far_ahead() {
     assert_eq!(at(SOON.millis() - 360_001), untimely, "too far ahead");
     // The node that takes it in gives no such minute.
     let request = call.proof().unwrap();
-    let taken = |now: u64| request.verify(b"{}", Clock::Node(Deadline::new(now)), &TRUST);
+    let taken = |now: u64| request.verify(b"{}", Clock::Node(Deadline::from_millis(now)), &TRUST);
     assert_eq!(taken(SOON.millis() - 300_000), Ok(signer()));
     assert_eq!(taken(SOON.millis() - 300_001), Err(Forged::Expiry));
 }

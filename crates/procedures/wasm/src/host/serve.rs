@@ -235,7 +235,7 @@ pub(crate) fn schedule(
     }
     session.call_out(
         Outcall::to(
-            Recipient::Later(Deadline::new(timer.at)),
+            Recipient::Later(Deadline::from_millis(timer.at)),
             timer.handler.as_bytes(),
         )
         .with_prefixes(timer.prefixes)

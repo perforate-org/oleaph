@@ -57,8 +57,8 @@ impl Pledge {
     pub(crate) const fn new() -> Self {
         Self {
             term: Term::ZERO,
-            upto: Deadline::new(0),
-            floor: Deadline::new(0),
+            upto: Deadline::ZERO,
+            floor: Deadline::ZERO,
         }
     }
 
@@ -105,7 +105,7 @@ impl Pledge {
 
     /// With every command from now on past what was pledged, if anything.
     fn passed(self) -> Self {
-        if self.upto == Deadline::new(0) {
+        if self.upto == Deadline::ZERO {
             return self;
         }
         Self {
@@ -116,7 +116,7 @@ impl Pledge {
 
     /// Writes `term u64 | upto u64 | floor u64`.
     pub(super) fn put(self, out: &mut Vec<u8>) {
-        for part in [self.term.get(), self.upto.micros(), self.floor.micros()] {
+        for part in [self.term.get(), self.upto.nanos(), self.floor.nanos()] {
             out.extend_from_slice(&part.to_le_bytes());
         }
     }
@@ -125,8 +125,8 @@ impl Pledge {
     pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             term: Term::new(reader.read()?),
-            upto: Deadline::from_micros(reader.read()?),
-            floor: Deadline::from_micros(reader.read()?),
+            upto: Deadline::from_nanos(reader.read()?),
+            floor: Deadline::from_nanos(reader.read()?),
         })
     }
 }
@@ -160,15 +160,15 @@ impl Answered {
     /// Nothing.
     pub(super) const fn nothing() -> Self {
         Self {
-            last: RwLock::new(Deadline::new(0)),
-            asked: Mutex::new(Deadline::new(0)),
+            last: RwLock::new(Deadline::ZERO),
+            asked: Mutex::new(Deadline::ZERO),
         }
     }
 
     /// A stamp for a command proposed at `now`, past every answer.
     pub(super) fn stamp(&self, now: Deadline) -> Stamp<'_> {
         let held = self.last.read();
-        let first = if *held == Deadline::new(0) {
+        let first = if *held == Deadline::ZERO {
             *held
         } else {
             held.next()
@@ -191,20 +191,14 @@ impl Answered {
     /// The moment to pledge next at `now`, where the log holds `pledged`:
     /// once half of that is over, unless it asked for one already.
     pub(super) fn next_pledge(&self, now: Deadline, pledged: Deadline) -> Option<Deadline> {
-        let soon = later(now, HALF);
+        let soon = now.after(HALF);
         let mut asked = self.asked.lock();
         if pledged.max(*asked) >= soon {
             return None;
         }
-        *asked = later(now, AHEAD);
+        *asked = now.after(AHEAD);
         Some(*asked)
     }
-}
-
-/// The moment `wait` after `moment`.
-fn later(moment: Deadline, wait: Duration) -> Deadline {
-    let wait = u64::try_from(wait.as_micros()).unwrap_or(u64::MAX);
-    Deadline::from_micros(moment.micros().saturating_add(wait))
 }
 
 /// How long until `moment` at `now`, if it is ahead by no more than a leader
@@ -216,7 +210,7 @@ pub(super) fn until(moment: Deadline, now: Deadline) -> Option<Duration> {
 
 /// How far `moment` is ahead of `now`, if it is.
 const fn ahead(moment: Deadline, now: Deadline) -> Duration {
-    Duration::from_micros(moment.micros().saturating_sub(now.micros()))
+    moment.since(now)
 }
 
 #[cfg(test)]

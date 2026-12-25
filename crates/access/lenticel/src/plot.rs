@@ -2,6 +2,7 @@
 
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::time::Duration;
 
 use lenticel_core::{
     Arrival, CursorAdvance, EffectRecord, EffectSlot, FencedCommand, FencedReply, Generation,
@@ -440,8 +441,8 @@ fn lives(expiry: KeyExpiry) -> Result<Lives, PlotError> {
     Ok(match expiry {
         KeyExpiry::Persistent => Lives::Ending(Ends::Never),
         KeyExpiry::PreserveExisting => Lives::AsBefore,
-        KeyExpiry::AfterMs(millis) => Lives::Ending(Ends::After(millis)),
-        KeyExpiry::AtUnixMs(at) => Lives::Ending(Ends::At(Deadline::new(at))),
+        KeyExpiry::AfterMs(millis) => Lives::Ending(Ends::After(Duration::from_millis(millis))),
+        KeyExpiry::AtUnixMs(at) => Lives::Ending(Ends::At(Deadline::from_millis(at))),
         _ => return Err(unexpected(&expiry)),
     })
 }
