@@ -19,7 +19,7 @@ use crate::catalog::index::entry::Numbered;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::with_properties;
-use crate::plan::{Along, Taken};
+use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::graph::{Graph, Listing, RecordOf};
 
@@ -222,11 +222,17 @@ impl Facts {
         vertices
     }
 
-    /// Whether `index` is to go by, now that the graph says what `listing`
-    /// does of its indexes.
-    pub(super) fn trusts(&mut self, index: &Readable, listing: &Listing) -> bool {
-        self.mark = Some(listing.mark);
-        index.is_whole_by(listing.mark)
+    /// Takes note of a `mark` of the graph: the newest tells whether there
+    /// are newer indexes.
+    pub(super) fn meet(&mut self, mark: Option<Mark>) {
+        self.mark = self.mark.max(mark);
+    }
+
+    /// Whether `index` is to go by, now that a partition of the graph is
+    /// marked `mark`.
+    pub(super) fn trusts(&mut self, index: &Readable, mark: Mark) -> bool {
+        self.meet(Some(mark));
+        index.is_whole_by(mark)
     }
 
     /// The vertices that carry `label`, or all of them without one, where the
@@ -237,7 +243,7 @@ impl Facts {
         listed: Vec<GlobalVertexId>,
         listing: &Listing,
     ) -> Vec<GlobalVertexId> {
-        self.mark = Some(listing.mark);
+        self.meet(Some(listing.mark));
         self.vertices(label, listed)
     }
 
@@ -354,12 +360,7 @@ impl Facts {
         along: Along,
         taken: &Taken,
     ) -> Result<Edges, Broken<G::Error>> {
-        let ways: &[Way] = match along {
-            Along::Out => &[Way::Out],
-            Along::In => &[Way::In],
-            Along::Either => &[Way::Out, Way::Back],
-            Along::Neither => &[],
-        };
+        let ways = ways(along);
         let old: Vec<_> = vertices
             .iter()
             .copied()
@@ -375,6 +376,23 @@ impl Facts {
             edges.entry(*vertex).or_default().extend(linked);
         }
         Ok(edges)
+    }
+
+    /// The edges without properties that `hop` takes from each of `vertices`,
+    /// of a graph that nothing changes.
+    pub(super) async fn bare_edges<G: Graph>(
+        graph: &G,
+        vertices: &BTreeSet<GlobalVertexId>,
+        hop: &Hop,
+    ) -> Result<Edges, Broken<G::Error>> {
+        let Taken::Of(label) = hop.taken else {
+            return Ok(Edges::new());
+        };
+        let sides = vertices.iter().flat_map(|vertex| {
+            let ways = ways(hop.along).iter();
+            ways.map(|way| (*vertex, *way, label))
+        });
+        Ok(told_apart(bare(graph, sides.collect()).await?))
     }
 
     /// The edges between each two that `all` say, by their label, whatever
@@ -436,6 +454,16 @@ impl Way {
             Self::In => Some(Ends::new(other, label, vertex)),
             Self::Back => (other != vertex).then(|| Ends::new(other, label, vertex)),
         }
+    }
+}
+
+/// The ways that a hop `along` takes edges.
+const fn ways(along: Along) -> &'static [Way] {
+    match along {
+        Along::Out => &[Way::Out],
+        Along::In => &[Way::In],
+        Along::Either => &[Way::Out, Way::Back],
+        Along::Neither => &[],
     }
 }
 

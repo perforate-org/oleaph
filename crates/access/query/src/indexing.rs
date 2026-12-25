@@ -8,14 +8,15 @@ use std::sync::Arc;
 
 use futures_util::future::try_join_all;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
+use oleaph_codec::Order;
 use oleaph_gql::{
-    Carriers, Catalog, Changes, IndexChange, IndexId, Labeled, Name, Named, Numbered, Otherwise,
-    Phase, Sharing, Unindexed, entries, fill, fill_edges, numbered_edges,
+    Carriers, Catalog, Changes, Graph as _, IndexChange, IndexId, Labeled, Name, Named, Numbered,
+    Otherwise, Page, Paged, Phase, Sharing, Stretch, Unindexed, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{GlobalVertexId, Roster, Vgp};
 use oleaph_shard::NamespaceId;
+use oleaph_storage::WriteBatch;
 use oleaph_storage::group::Slot;
-use oleaph_storage::{End, Limit, Order, Span, Window, WriteBatch};
 
 use crate::catalogs::{Catalogs, Error};
 use crate::unanswered::{Broken, Unanswered};
@@ -23,8 +24,8 @@ use crate::unanswered::{Broken, Unanswered};
 /// How many partitions or vertices one transaction marks or adds.
 const EACH: usize = 512;
 
-/// About how many bytes of entries one transaction removes.
-const PAGE: u64 = 1 << 20;
+/// How many entries of a stretch are looked for at once, to be removed.
+const AT_A_TIME: u32 = 1024;
 
 /// How many transactions are under way at once.
 const AT_ONCE: usize = 8;
@@ -157,7 +158,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         // Whoever changes something from here on keeps its entry.
         let label = match carriers {
             Carriers::Nodes(label) => Some(label),
-            Carriers::Edges(_) => None,
+            Carriers::Edges(_) | Carriers::EdgesAt(..) => None,
         };
         let mut left = vec![Snapshot::<S>::roster(label)];
         while !left.is_empty() {
@@ -165,9 +166,10 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
             for some in vertices.chunks(IN_A_GO) {
                 let edges = self.edges(carriers, some).await?;
+                let enter = |each| Work::Enter(id, each);
                 let work = match carriers {
                     Carriers::Nodes(_) => Work::each(some, |each| Work::Fill(id, each)),
-                    Carriers::Edges(_) => Work::each(&edges, |each| Work::Enter(id, each)),
+                    Carriers::Edges(_) | Carriers::EdgesAt(..) => Work::each(&edges, enter),
                 };
                 self.carry_out(&work, &catalog).await?;
             }
@@ -179,6 +181,7 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
 
     /// Has index `id` go, and its entries, whatever became of it so far.
     async fn end(&self, id: IndexId) -> Result<(), Unanswered> {
+        let mut stretches = Vec::new();
         for phase in [Phase::Leaving, Phase::Gone] {
             let catalog = match self.advance(id, phase).await {
                 Err(Unanswered::Catalog(Error::Unindexed(Unindexed::Missing(_)))) => {
@@ -187,9 +190,10 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
                 }
                 catalog => catalog?,
             };
+            stretches = catalog.stretches(id);
             self.mark(&Arc::new(catalog)).await?;
         }
-        self.clear(id).await?;
+        self.clear(&stretches).await?;
         let forget = |catalog: &Catalog| match catalog.forget(id) {
             Err(Unindexed::Missing(_)) => Ok(catalog.clone()),
             forgotten => forgotten,
@@ -216,26 +220,66 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         self.carry_out(&work.collect::<Vec<_>>(), catalog).await
     }
 
-    /// Removes every entry of index `id`, to which none is added any more.
-    async fn clear(&self, id: IndexId) -> Result<(), Unanswered> {
-        let direct = Direct::new(self.shards);
-        let Some(stretch) = entries(id) else {
-            return Ok(());
-        };
-        let mut left = Span::new(stretch.start, End::Before(stretch.end));
-        while let Some(span) = left {
-            let page = Window::new(span, Order::Ascending, Limit::bytes(PAGE));
-            let held = direct.window(self.namespace, &page).await;
-            let held = held.map_err(Broken::Unread)?;
-            left = held.last().and_then(|(last, _)| page.past(last));
-            let batch = held.into_iter().map(|(key, _)| key);
-            let batch = batch.fold(WriteBatch::new(), WriteBatch::delete);
-            if !batch.ops().is_empty() {
-                let gone = direct.write(self.namespace, batch).await;
-                let _at = gone.map_err(Broken::Unread)?;
+    /// Removes every entry in `stretches`, which are of an index to which none
+    /// is added any more.
+    async fn clear(&self, stretches: &[(Vgp, Stretch)]) -> Result<(), Unanswered> {
+        let pages = stretches.iter().map(|(partition, stretch)| Page {
+            partition: *partition,
+            stretch: stretch.clone(),
+            order: Order::Ascending,
+            most: AT_A_TIME,
+        });
+        let pages: Vec<_> = pages.collect();
+        for some in pages.chunks(EACH) {
+            let mut left = some.to_vec();
+            while !left.is_empty() {
+                left = self.clear_first(left).await?;
             }
         }
         Ok(())
+    }
+
+    /// Removes the entries of `pages`, and says where there may be others.
+    async fn clear_first(&self, pages: Vec<Page>) -> Result<Vec<Page>, Unanswered> {
+        let found = self.paged(&pages).await?;
+        let mut rest = Vec::new();
+        let mut keys = Vec::new();
+        for (mut page, there) in pages.into_iter().zip(found) {
+            let is_full = u32::try_from(there.entries.len()) == Ok(page.most);
+            if let Some((last, _)) = there.entries.last()
+                && is_full
+            {
+                page.stretch.start.clone_from(last);
+                rest.push(page);
+            }
+            keys.extend(there.entries.into_iter().map(|(key, _)| key));
+        }
+        self.remove(&keys).await?;
+        Ok(rest)
+    }
+
+    /// Removes `keys`.
+    async fn remove(&self, keys: &[Vec<u8>]) -> Result<(), Unanswered> {
+        let direct = Direct::new(self.shards);
+        for some in keys.chunks(EACH) {
+            let batch = some.iter().cloned();
+            let batch = batch.fold(WriteBatch::new(), WriteBatch::delete);
+            let gone = direct.write(self.namespace, batch).await;
+            let _at = gone.map_err(Broken::Unread)?;
+        }
+        Ok(())
+    }
+
+    /// What there is now where each of `pages` is.
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Unanswered> {
+        let mut tries = Tries::default();
+        loop {
+            let graph = Moment::now(self.shards, self.namespace);
+            match graph.paged(pages).await {
+                Ok(found) => return Ok(found),
+                Err(error) => tries.again(self.shards, error.into()).await?,
+            }
+        }
     }
 
     /// The next vertices that `left` list, and what lists the others.

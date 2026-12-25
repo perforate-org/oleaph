@@ -6,11 +6,13 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
+use leaph_gql::Value;
 use leaph_gql_eval::sort_order::{compare_sort_keys, try_sort_by};
 
 use super::group::{Groups, counted};
 use super::{Broken, is_within_bounds, within_bounds};
 use crate::plan::expr::{Expr, Order};
+use crate::plan::ranked::{first_of, sliced};
 use crate::plan::{Repeats, Slot, Step};
 use crate::row::Row;
 
@@ -39,12 +41,7 @@ impl<'s> Wanted<'s> {
             [Step::Project(columns, Repeats::Dropped), ..] => Self::Unlike(columns),
             [Step::Fold { times, .. }, ..] => Self::Counted(*times),
             [Step::Sort(keys), after @ ..] => {
-                // These make one row of each, in the same order.
-                let is_even =
-                    |step: &&Step| matches!(step, Step::Let(..) | Step::Project(_, Repeats::Kept));
-                let next = after.iter().find(|step| !is_even(step));
-                next.and_then(sliced)
-                    .map_or(Self::All, |most| Self::First(most, keys))
+                first_of(after).map_or(Self::All, |most| Self::First(most, keys))
             }
             [next, ..] => sliced(next).map_or(Self::All, Self::Any),
             [] => Self::All,
@@ -138,22 +135,6 @@ const fn held(expr: &Expr) -> Option<Slot> {
     }
 }
 
-/// How many rows `step` looks at, if it is one that takes some by number.
-fn sliced(step: &Step) -> Option<usize> {
-    let number = |expr: &Expr| {
-        let Expr::Constant(value) = expr else {
-            return None;
-        };
-        usize::try_from(value.as_i128()?).ok()
-    };
-    if let Step::Slice { skip, most } = step {
-        let skip = skip.as_ref().map_or(Some(0), number)?;
-        skip.checked_add(number(most.as_ref()?)?)
-    } else {
-        None
-    }
-}
-
 /// The first `most` of `rows` by `keys`: all of them if these are not in
 /// the rows, or cannot be compared, for whoever has all rows to say.
 fn first(most: usize, keys: &[(Expr, Order)], rows: Vec<Row>) -> Vec<Row> {
@@ -175,6 +156,23 @@ fn first(most: usize, keys: &[(Expr, Order)], rows: Vec<Row>) -> Vec<Row> {
     rows.filter(|(_, at)| kept.contains(at))
         .map(|(row, _)| row)
         .collect()
+}
+
+/// What the last of `rows` by `keys` has for these, if they are `most`.
+pub(crate) fn last(most: usize, keys: &[(Expr, Order)], rows: &[Row]) -> Option<Vec<Value>> {
+    if rows.len() != most {
+        return None;
+    }
+    let slots: Vec<_> = keys
+        .iter()
+        .map(|(key, _)| held(key))
+        .collect::<Option<_>>()?;
+    let orders: Vec<_> = keys.iter().map(|(_, order)| *order).collect();
+    let key = |row: &Row| -> Vec<_> { slots.iter().map(|slot| row.get(*slot).clone()).collect() };
+    let sorted = try_sort_by(rows.iter().map(key).collect(), |left, right| {
+        compare_sort_keys(left, right, &orders)
+    });
+    sorted.ok()?.pop()
 }
 
 #[cfg(test)]

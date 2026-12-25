@@ -9,8 +9,8 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_consensus::Route;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Broken, Carried, Catalog, Fragment, Graph, Listing, Mark, Name, Named, Parsed, Parted, Query,
-    RecordOf, Stretch, Value,
+    Broken, Carried, Catalog, Fragment, Graph, Listing, Mark, Name, Named, Page, Paged, Parsed,
+    Parted, Query, RecordOf, Stretch, Value,
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, Ends, GlobalVertexId, Refusal, Vgp};
 use oleaph_meta::Assurance;
@@ -361,6 +361,10 @@ impl Graph for Caught {
             mark: Mark::default(),
             entries: Vec::new(),
         })
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
+        panic!("there is no index: {pages:?}")
     }
 }
 

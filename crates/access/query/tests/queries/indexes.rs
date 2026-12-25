@@ -18,11 +18,23 @@ const MAKE: &str = "CREATE INDEX ages FOR (n:Person) ON (n.age)";
 const DROP: &str = "DROP INDEX ages";
 const ONLY: &str = "CREATE CONSTRAINT names FOR (n:Person) REQUIRE n.name IS UNIQUE";
 
-/// Every entry of an index that there is, in order.
+/// Every entry of an index of all that there is, in order.
 async fn entries(cluster: &Cluster) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let start = b"\xFF\xFFX".to_vec();
-    let span = Span::new(start, End::Before(b"\xFF\xFFY".to_vec())).unwrap();
+    range(cluster, b"\xFF\xFFX", b"\xFF\xFFY").await
+}
+
+async fn range(cluster: &Cluster, from: &[u8], to: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let span = Span::new(from.to_vec(), End::Before(to.to_vec())).unwrap();
     Direct::new(cluster).range(HERE, &span).await.unwrap()
+}
+
+/// Every entry that lies beside a vertex.
+async fn entries_beside(cluster: &Cluster) -> Vec<(Vec<u8>, Vec<u8>)> {
+    // Each half is of one of the two shards.
+    let mut all = range(cluster, b"\xFF", b"\xFF\0\x08").await;
+    all.extend(range(cluster, b"\xFF\0\x08", b"\xFF\xFF").await);
+    all.retain(|(key, _)| key.get(3..6) == Some(b"\0\0X"));
+    all
 }
 
 /// Asserts that the index `of` tells of each person with a `property` once
@@ -44,27 +56,48 @@ async fn assert_whole(cluster: &Cluster, of: &str, property: &str, why: &str) {
     assert_eq!(told, wanted, "{why}");
 }
 
-/// As [`assert_whole`], of the edges that people are tied by, with their ends.
-async fn assert_tied(cluster: &Cluster, why: &str) {
+/// Asserts that the index `of` has `entries`, one of each of the edges that
+/// people are tied by of which `is` is true, with their ends.
+async fn assert_edges(
+    cluster: &Cluster,
+    (of, is): (&str, &str),
+    entries: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>,
+    why: &str,
+) {
     let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
-    let (_, index) = catalog.indexes().named(&name("since")).unwrap();
-    let entries = entries(cluster).await;
-    let told = entries.iter().map(|(key, value)| {
-        let ends = index.edge(key, value).unwrap().ends;
+    let (_, index) = catalog.indexes().named(&name(of)).unwrap();
+    let told = entries.into_iter().map(|(key, value)| {
+        let ends = index.edge(&key, &value).unwrap().ends;
         [ends.from(), ends.to()].map(|end| Value::Uint64(end.to_bits()))
     });
     let mut told: Vec<_> = told.collect();
-    let text = "MATCH (a)-[e:TIED]->(b) WHERE e.at IS NOT NULL \
-                RETURN ELEMENT_ID(a) AS a, ELEMENT_ID(b) AS b, e.at AS at ORDER BY at";
-    let rows = ask(cluster, text).await;
-    let mut wanted: Vec<_> = rows
-        .into_iter()
-        .map(|row| [row[0].clone(), row[1].clone()])
-        .collect();
+    let text =
+        format!("MATCH (a)-[e:TIED]->(b) WHERE {is} RETURN ELEMENT_ID(a) AS a, ELEMENT_ID(b) AS b");
+    let rows = ask(cluster, &text).await.into_iter();
+    let mut wanted: Vec<_> = rows.map(|row| [row[0].clone(), row[1].clone()]).collect();
     let in_order = |ends: &[Value; 2]| format!("{ends:?}");
     told.sort_by_key(in_order);
     wanted.sort_by_key(in_order);
     assert_eq!(told, wanted, "{why}");
+}
+
+/// Asserts that the index `since` tells of each edge with a time once.
+async fn assert_tied(cluster: &Cluster, why: &str) {
+    let of = ("since", "e.at IS NOT NULL");
+    assert_edges(cluster, of, entries(cluster).await, why).await;
+}
+
+/// As [`assert_tied`], of each edge with a `turn` once beside the vertex it
+/// leaves, and once beside the one it comes to.
+async fn assert_tied_beside(cluster: &Cluster, why: &str) {
+    let all = entries_beside(cluster).await;
+    let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+    for of in ["leaving", "coming"] {
+        let (id, _) = catalog.indexes().named(&name(of)).unwrap();
+        let number = id.to_string().parse::<u32>().unwrap().to_be_bytes();
+        let own = all.iter().filter(|(key, _)| key[6..10] == number).cloned();
+        assert_edges(cluster, (of, "e.turn IS NOT NULL"), own, why).await;
+    }
 }
 
 fn failed(answer: Result<oleaph_query::Answer, Unanswered>) -> Unanswered {
@@ -139,6 +172,101 @@ fn an_index_of_edges_holds_what_was_there_and_what_comes() {
         assert_eq!(ends.await, [named]);
         change(&cluster, "DROP INDEX since").await;
         assert_eq!(entries(&cluster).await, []);
+    });
+}
+
+const BESIDE: [&str; 2] = [
+    "CREATE INDEX leaving FOR (n)-[e:TIED]->() ON (n, e.at)",
+    "CREATE INDEX coming FOR (n)<-[e:TIED]-() ON (n, e.at)",
+];
+
+#[test]
+fn an_index_beside_the_vertices_holds_what_was_there_and_what_comes() {
+    SimRuntime::with_seed(83).block_on(async {
+        let cluster = cluster(83).await;
+        change(
+            &cluster,
+            "INSERT (a:Person {name: 'Ann'})-[:TIED {at: 1, turn: 0}]->(b:Person {name: 'Bob'}), \
+             (b)-[:TIED {turn: 0}]->(a), (b)-[:TIED]->(c:Person {name: 'Cy'}), \
+             (a)-[:TIED {at: 4, turn: 0}]->(a), (a)-[:OTHER {at: 1}]->(c)",
+        )
+        .await;
+        for text in BESIDE {
+            change(&cluster, text).await;
+        }
+        assert_eq!(entries_beside(&cluster).await.len(), 6);
+        assert_tied_beside(&cluster, "what was there").await;
+        for text in [
+            "MATCH (a:Person {name: 'Ann'}) \
+             INSERT (a)-[:TIED {at: 2, turn: 1}]->(:Person {name: 'Di'})",
+            "MATCH ()-[e:TIED]->(:Person {name: 'Cy'}) SET e.at = 7, e.turn = 1",
+            "MATCH ()-[e:TIED]->() WHERE e.at = 1 SET e.at = 3",
+            "MATCH ()-[e:TIED]->(:Person {name: 'Cy'}) REMOVE e.at",
+            "MATCH ()-[e:TIED {at: 3}]->() DELETE e",
+            "MATCH (n:Person {name: 'Bob'}) DETACH DELETE n",
+        ] {
+            change(&cluster, text).await;
+            assert_tied_beside(&cluster, text).await;
+        }
+        assert_eq!(
+            entries_beside(&cluster).await.len(),
+            4,
+            "two edges are left"
+        );
+        // One that has nothing any more is told of without a value.
+        change(
+            &cluster,
+            "MATCH ()-[e:TIED {at: 4}]->() REMOVE e.at, e.turn",
+        )
+        .await;
+        for (pattern, wanted) in [
+            ("(n)-[e:TIED]->(m)", vec!["Ann", "Di"]),
+            ("(m)-[e:TIED]->(n)", vec!["Ann"]),
+        ] {
+            let text = format!(
+                "MATCH (n:Person {{name: 'Ann'}}) MATCH {pattern} \
+                 RETURN m.name ORDER BY e.at NULLS FIRST LIMIT 2"
+            );
+            let named = wanted
+                .iter()
+                .map(|name| vec![Value::Text((*name).to_owned())]);
+            assert_eq!(ask(&cluster, &text).await, named.collect::<Vec<_>>());
+        }
+        for text in ["DROP INDEX leaving", "DROP INDEX coming"] {
+            change(&cluster, text).await;
+        }
+        assert_eq!(entries_beside(&cluster).await, []);
+    });
+}
+
+#[test]
+fn an_index_goes_whole_from_beside_a_vertex_of_many_edges() {
+    SimRuntime::with_seed(85).block_on(async {
+        let cluster = cluster(85).await;
+        let all: Vec<_> = (0..1100).collect();
+        let tie = format!("MATCH (a:Person) FOR i IN {all:?} INSERT (a)-[:TIED {{at: i}}]->(a)");
+        for text in ["INSERT (:Person {name: 'Ann'})", BESIDE[0], &tie] {
+            change(&cluster, text).await;
+        }
+        assert_eq!(entries_beside(&cluster).await.len(), 1100);
+        change(&cluster, "DROP INDEX leaving").await;
+        let left = entries_beside(&cluster).await.len();
+        assert_eq!(left, 0, "it goes in more than one part");
+    });
+}
+
+#[test]
+fn an_index_beside_the_vertices_is_made_and_dropped_while_others_write() {
+    SimRuntime::with_seed(84).block_on(async {
+        let cluster = cluster(84).await;
+        let busy = |some: std::ops::Range<usize>| join_all(some.map(|who| tying(&cluster, who)));
+        let made = join_all(BESIDE.map(|text| change(&cluster, text)));
+        let _made = join(busy(0..2), made).await;
+        assert_tied_beside(&cluster, "they were made meanwhile").await;
+        let dropped = ["DROP INDEX leaving", "DROP INDEX coming"];
+        let dropped = join_all(dropped.map(|text| change(&cluster, text)));
+        let _dropped = join(busy(2..4), dropped).await;
+        assert_eq!(entries_beside(&cluster).await, [], "they went meanwhile");
     });
 }
 
@@ -269,7 +397,13 @@ fn whoever_meets_a_newer_index_goes_by_it_from_then_on() {
     SimRuntime::with_seed(77).block_on(async {
         let cluster = cluster(77).await;
         change(&cluster, "INSERT (:Person {name: 'Ann', age: 3})").await;
+        let ids = ask(&cluster, "MATCH (n) RETURN ELEMENT_ID(n)").await;
+        let Value::Uint64(id) = ids[0][0] else {
+            panic!("{ids:?}")
+        };
+        let by_id = format!("MATCH (n) WHERE ELEMENT_ID(n) = {id} RETURN n.name");
         for text in [
+            by_id.as_str(),
             "MATCH (n:Person) WHERE n.age = 3 RETURN n.name",
             "MATCH (n:Person) WHERE n.age = 3 SET n.name = 'Bo'",
         ] {

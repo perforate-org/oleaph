@@ -70,6 +70,20 @@ pub trait Shelf {
 }
 
 impl Subdag {
+    /// One that `leader` commits alone, as the ledger's height `height` if
+    /// it is one.
+    #[cfg(test)]
+    pub(super) fn alone(leader: BlockId, height: Option<Height>) -> Self {
+        let time = Time::new(1);
+        Self {
+            slot: Slot::new(Round::new(1), Rank::TOP),
+            leader,
+            blocks: vec![leader],
+            votes: Vec::new(),
+            entry: height.map(|height| Entry { height, time }),
+        }
+    }
+
     /// The leader slot whose block commits it.
     #[must_use]
     pub const fn slot(&self) -> Slot {
@@ -258,6 +272,22 @@ pub struct Base {
 }
 
 impl Base {
+    /// The one at `height`, with no block committed.
+    #[cfg(test)]
+    pub(super) fn at(height: Height) -> Self {
+        Self {
+            slot: Slot::new(Round::new(1), Rank::TOP),
+            height,
+            time: Time::new(height.get()),
+            done: BTreeMap::new(),
+            led: BTreeMap::new(),
+            scores: Scores::default(),
+            epoch: Epoch::FIRST,
+            led_by: Scores::default(),
+            began: Height::ZERO,
+        }
+    }
+
     /// The slot of the leader block that committed the height: the last
     /// slot decided there.
     #[must_use]
@@ -544,6 +574,23 @@ impl Ledger {
                 Decision::Commit(leader) => Some(self.subdag(dag, held, *slot, *leader)),
                 Decision::Skip | Decision::Undecided => None,
             })
+            .collect()
+    }
+
+    /// The sub-DAGs it would commit next, if `leaders`, the leader blocks of
+    /// the slots after those given before, all commit: as [`Ledger::commit`]
+    /// does, but it commits none.
+    #[must_use]
+    pub fn foresee(
+        &self,
+        dag: &Dag,
+        held: &impl Shelf,
+        leaders: impl IntoIterator<Item = (Slot, BlockId)>,
+    ) -> Vec<Subdag> {
+        let mut ahead = self.clone();
+        let leaders = leaders.into_iter();
+        leaders
+            .map(|(slot, leader)| ahead.subdag(dag, held, slot, leader))
             .collect()
     }
 

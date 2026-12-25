@@ -66,6 +66,7 @@ mod moving;
 mod places;
 mod procedure;
 mod search;
+mod swept;
 
 pub use self::answering::answer;
 use self::answering::query;
@@ -73,7 +74,7 @@ pub use self::answering::query::Query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub(crate) use self::as_of::Reached;
-pub use self::as_of::{AsOf, Common, Look, Sight, Sweep, Swept, Walk, Walked};
+pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
@@ -86,6 +87,7 @@ pub use self::search::{
     ASKED_PASSAGES, Answered, Hit, JUDGE_PATIENCE, Judging, MOST_HITS, MOST_JUDGED, Placed,
     Quality, Search, UnknownQuality,
 };
+pub use self::swept::Swept;
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
@@ -203,6 +205,10 @@ const _: () = assert!(
 
 /// The most keys a [`Call::Latest`] reads.
 pub const MOST_LATEST: usize = 1 << 10;
+
+/// The most bytes of entries that one shard answers a call's [`Look::Sweep`]
+/// with, but for the entry that comes to more.
+pub(crate) const MOST_SWEPT: u64 = 1 << 18;
 
 /// The most digests a [`Reply::Digests`] lists: a shard that holds more
 /// parcels of a span lists the first.

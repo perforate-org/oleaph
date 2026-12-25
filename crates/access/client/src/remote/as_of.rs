@@ -14,15 +14,13 @@
 //!           | 5 shard u64(version) | 6 walked
 //!           | 8 swept
 //! walked    = u32(taken) finding
-//! sweep     = u32(bytes) span
+//! sweep     = window
 //! swept     = count u32 (bytes(key) bytes(value))* value(next)
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
 //!
 //! `step` is as [`Step::encode`] writes it, and `finding` as
 //! [`found`](oleaph_graph::found) does.
-
-mod sweep;
 
 use std::io;
 
@@ -31,9 +29,9 @@ use oleaph_graph::{
     Ask as _, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, found,
 };
 use oleaph_shard::Shard;
-use oleaph_storage::{Deadline, Unsettled, Version};
+use oleaph_storage::{Deadline, Unsettled, Version, Window};
 
-pub use self::sweep::{Sweep, Swept};
+use super::swept::Swept;
 use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
 
 const VERTEX: u8 = 1;
@@ -73,7 +71,7 @@ pub enum Look {
     Common(Common),
     /// Of the entries of a span, the first of whose keys the shard holds: a
     /// [`Sight::Swept`].
-    Sweep(Sweep),
+    Sweep(Window),
 }
 
 /// Hops one after another, from some vertices on.
@@ -175,11 +173,6 @@ impl Common {
         Self { of, step }
     }
 
-    /// The two it leads from.
-    pub(crate) const fn of(&self) -> [GlobalVertexId; 2] {
-        self.of
-    }
-
     /// What is read of each of the two.
     pub(crate) fn reads(&self) -> [Neighbors; 2] {
         self.of.map(|vertex| Neighbors::along(vertex, self.step))
@@ -270,9 +263,9 @@ impl Look {
                 out.push(COMMON);
                 common.encode(out);
             }
-            Self::Sweep(sweep) => {
+            Self::Sweep(window) => {
                 out.push(SWEEP);
-                sweep.encode(out)?;
+                window.encode(out)?;
             }
         }
         Ok(())
@@ -287,7 +280,7 @@ impl Look {
             START => Ok(Self::Start(reader.bytes()?.to_vec())),
             WALK => Ok(Self::Walk(Walk::decode(reader)?)),
             COMMON => Ok(Self::Common(Common::decode(reader)?)),
-            SWEEP => Ok(Self::Sweep(Sweep::decode(reader)?)),
+            SWEEP => Ok(Self::Sweep(Window::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
