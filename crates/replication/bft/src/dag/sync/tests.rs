@@ -411,7 +411,8 @@ fn a_message_reads_as_it_was_written() {
     let outline = Ledger::new(ShardState::default()).outline();
     let manifest = Manifest::over([b"one".as_slice(), b"two"], Digest::new([6; 32]));
     let leaves: Vec<_> = (0_u8..9).map(|key| (vec![key], vec![7; 9])).collect();
-    let twigs: Vec<_> = leaves.chunks(1).filter_map(Twig::over).collect();
+    let whole = |leaf: &[_]| Twig::over(leaf, |content| Some(Digest::of(content)));
+    let twigs: Vec<_> = leaves.chunks(1).filter_map(whole).collect();
     let (_, ways) = Twig::unfold(&twigs).unwrap();
     let way = ways[8].clone();
     let height = Height::new(u64::MAX);
