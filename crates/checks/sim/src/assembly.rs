@@ -16,6 +16,7 @@
 //! them, and a member that lacks them asks the block's author.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -23,15 +24,15 @@ use oleaph_bft::dag::{
     Base, Block, BlockId, Cadence, Command, Config, Decision, Depth, Event, Message, Parcel, Quota,
     Round, Scores, Slot, Subdag,
 };
-use oleaph_bft::{Change, Committee, Domain, Epoch, Height, Succession, Vouchers};
+use oleaph_bft::{Change, Committee, Domain, Epoch, Height, Milestone, Succession, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{KeyPurpose, SigningKey};
+use oleaph_crypto::{KeyPurpose, SigningKey, VoteSecret};
 use oleaph_shard::ShardId;
 
 use self::record::Record;
 use self::seat::Seat;
 use crate::Rng;
-use crate::cluster::{secret, signing_key};
+use crate::cluster::{drawn, secret};
 
 mod record;
 mod seat;
@@ -110,6 +111,15 @@ pub enum Discord {
     /// No committee has this many members.
     #[error("no committee of {0} members")]
     NoCommittee(u64),
+}
+
+/// The key member `id` votes with in `epoch`. It signs alike in every run.
+fn vote(id: NodeId, epoch: Epoch) -> SigningKey {
+    let Ok(secret) = VoteSecret::draw(|bytes| {
+        *bytes = drawn(id, epoch.get());
+        Ok::<_, Infallible>(())
+    });
+    secret.signing_key().repeatable()
 }
 
 /// A committee of the DAG consensus on a seeded network.
@@ -238,14 +248,14 @@ impl Assembly {
         let ids: BTreeSet<NodeId> = (1..=members).map(NodeId::new).collect();
         let keys = ids
             .iter()
-            .map(|id| (*id, secret(*id).public_key(KeyPurpose::Consensus)))
+            .map(|id| (*id, vote(*id, Epoch::FIRST).verifying_key()))
             .collect();
         let committee = Committee::new(keys).map_err(|_unfit| Discord::NoCommittee(members))?;
         let vouchers = Vouchers::new(committee.clone(), Domain::of(SHARD, &committee));
         let seats: Vec<Seat> = ids
             .iter()
             .map(|id| {
-                let key = signing_key(*id, KeyPurpose::Consensus);
+                let key = vote(*id, Epoch::FIRST);
                 let config = conduct(Config::new(*id, key, vouchers.clone(), Epoch::FIRST));
                 let mut others = ids.clone();
                 let _own = others.remove(id);
@@ -329,7 +339,7 @@ impl Assembly {
             .map_or(Ok(()), |seat| self.act(*seat, Event::given(command)))
     }
 
-    /// The committee is to go on as it is in the next epoch, and
+    /// The committee is to go on in the next epoch, under new keys, and
     /// a client gives `member` the command that ends this one,
     /// `command`: the height that runs it is the epoch's last, and what
     /// the committee commits after it is no height. The members then
@@ -343,22 +353,29 @@ impl Assembly {
     /// When a member that follows the rules breaks one.
     pub fn end_epoch(&mut self, member: NodeId, command: Command) -> Result<(), Discord> {
         let members: Vec<NodeId> = self.vouchers.committee().members().collect();
-        let key = |id: &NodeId| signing_key(*id, KeyPurpose::Consensus);
         let listens = |id: &NodeId| {
             let port = u16::try_from(id.get()).unwrap_or(u16::MAX);
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            (*id, Peer::new(addr, key(id).verifying_key()))
+            (
+                *id,
+                Peer::new(addr, secret(*id).public_key(KeyPurpose::Transport)),
+            )
         };
         let peers = members.iter().map(listens).collect();
         let now = Epoch::new(u64::try_from(self.record.newest()).unwrap_or(u64::MAX));
         let next = now.next().unwrap_or(now);
-        let committee = self.vouchers.committee().clone();
+        let renewed = members
+            .iter()
+            .map(|id| (*id, vote(*id, next).verifying_key()));
+        let Ok(committee) = Committee::new(renewed.collect()) else {
+            return Ok(());
+        };
         let Some(change) = Change::new(next, committee, peers) else {
             return Ok(());
         };
-        let keys: Vec<SigningKey> = members.iter().map(key).collect();
+        let keys: Vec<SigningKey> = members.iter().map(|id| vote(*id, now)).collect();
         let signers = members.iter().copied().zip(&keys);
-        let succession = Succession::sign(change, self.vouchers.domain(), signers);
+        let succession = Succession::sign(change, Milestone::NONE, self.vouchers.domain(), signers);
         if let Ok(vouchers) = succession.follow(&self.vouchers, now) {
             self.vouchers = vouchers;
         }

@@ -173,8 +173,8 @@ impl<M: Housing> Housing for KvStateOn<M> {
         self.keys.shelved(shelved);
     }
 
-    fn tidy(&mut self, last: &Shelf) -> Result<(), PagedError> {
-        self.keys.tidy(last)
+    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
+        self.keys.tidy(kept)
     }
 }
 
@@ -1253,7 +1253,7 @@ impl<M: Keys> KvStateOn<M> {
     /// When `at` is behind [`KvState::horizon`] or ahead of
     /// [`KvState::version`].
     pub fn view(&self, at: Version) -> Result<View<'_, M>, Unreadable> {
-        self.view_by(at, Deadline::new(0))
+        self.view_by(at, Deadline::ZERO)
     }
 
     /// As [`KvState::view`], at `moment` if that is later: for a reader that
@@ -1278,7 +1278,7 @@ impl<M: Keys> KvStateOn<M> {
     /// which commits past the moment it was prepared at.
     #[must_use]
     pub fn closed(&self) -> Deadline {
-        self.closed_by(Deadline::new(0))
+        self.closed_by(Deadline::ZERO)
     }
 
     /// As [`KvState::closed`], where every command from now on applies past
@@ -1310,7 +1310,7 @@ impl<M: Keys> KvStateOn<M> {
     /// When `moment` is past [`KvState::closed`], or behind the
     /// [`KvState::horizon`].
     pub fn as_of(&self, moment: Deadline) -> Result<View<'_, M>, Unsettled> {
-        self.as_of_by(moment, Deadline::new(0))
+        self.as_of_by(moment, Deadline::ZERO)
     }
 
     /// As [`KvState::as_of`], where the shard's leader sees to it that every

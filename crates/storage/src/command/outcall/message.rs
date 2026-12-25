@@ -31,11 +31,6 @@ use crate::version::Version;
 /// How long a message may wait to be delivered.
 pub const LIFE: Duration = Duration::from_secs(60 * 60);
 
-/// [`LIFE`] in milliseconds, as a [`Deadline`] counts.
-fn life() -> u64 {
-    u64::try_from(LIFE.as_millis()).unwrap_or(u64::MAX)
-}
-
 /// A call of the procedure `procedure` of the app `app`, on the keys
 /// under the prefixes `prefixes` of its space, given `args`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +83,7 @@ impl Message {
         named.extend_from_slice(&index.to_le_bytes());
         self.delivery = Some(Delivery {
             id: MessageId(sha1_smol::Sha1::from(&named).digest().bytes()),
-            until: Deadline::new(now.millis().saturating_add(life())),
+            until: now.after(LIFE),
         });
         self
     }
@@ -185,7 +180,7 @@ impl Delivery {
     /// The moment the call that sent the message applied, on its shard's
     /// clock.
     pub(crate) fn sent(self) -> Deadline {
-        Deadline::new(self.until.millis().saturating_sub(life()))
+        self.until.ago(LIFE)
     }
 
     /// Appends `0` for none, or `1 | id [20] | until u64`.

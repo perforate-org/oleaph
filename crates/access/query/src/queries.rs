@@ -748,7 +748,7 @@ pub(crate) fn timed<'a>(
 
 /// `moment` as a query is told of it, in UTC.
 fn time(moment: Deadline) -> Value {
-    let since = Duration::from_micros(moment.micros());
+    let since = Duration::from_nanos(moment.nanos());
     let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
     Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
 }

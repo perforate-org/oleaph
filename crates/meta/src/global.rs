@@ -63,7 +63,7 @@ pub use self::anchor::{Anchor, AnchorCertificate};
 pub use self::conveying::ConveyanceCertificate;
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::division::DivisionCertificate;
-pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
+pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate, Pledge, PledgeCertificate};
 pub use self::feeding::{Feeding, FeedingCertificate};
 pub use self::finding::{Between, Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};
@@ -72,5 +72,7 @@ pub use self::mutation::{Charter, CharterCertificate, Mutation};
 pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};
 pub use self::registry::{Listings, Refusal, Registry, Side, Standing};
-pub use self::requirement::{BadShare, Requirements, RequirementsCertificate, Share, Shortfall};
+pub use self::requirement::{
+    BadShare, BadTerm, Requirements, RequirementsCertificate, Share, Shortfall, Term,
+};
 pub use self::standby::Standby;

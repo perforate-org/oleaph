@@ -10,6 +10,13 @@
 //! that root (see [`Proof`](crate::Proof)). The certificate is as fresh
 //! as the oldest header in it, since that one may be the honest one's.
 //!
+//! That one of `f + 1` is honest holds while the committee sits. Once its
+//! epoch ended and its members went on, whoever gathers the keys they left
+//! behind may have more than `f` of them, but never those of a quorum
+//! (`specs/tenure/tenure.qnt`). So whoever cannot tell whether the
+//! committee sits still, as a shard's ledger, asks for the word of a quorum
+//! ([`Weight::Quorum`]).
+//!
 //! A header is as long whatever its block refers to and carries, so a
 //! certificate brings neither references nor commands along.
 
@@ -21,7 +28,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::Signature;
 use oleaph_crypto::merkle::Digest;
 
-use crate::committee::{Committee, Domain};
+use crate::committee::{Vouchers, Weight};
 use crate::rejection::Rejection;
 use crate::vertex::{Applied, Block, BlockHeader};
 use crate::view::{Height, Time};
@@ -70,14 +77,15 @@ impl Certificate {
             .unwrap_or(Time::ZERO)
     }
 
-    /// Checks that more than `f` members of `committee` signed its
-    /// headers in `domain`.
+    /// Checks that as many members of the committee of `vouchers` as
+    /// `weight` asks for signed its headers.
     ///
     /// # Errors
     ///
-    /// When it has `f` headers or fewer, or one is not its author's.
-    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
-        let need = committee.tolerance().one_honest();
+    /// When it has fewer headers, or one is not its author's.
+    pub fn verify(&self, vouchers: &Vouchers, weight: Weight) -> Result<(), Rejection> {
+        let (committee, domain) = (vouchers.committee(), vouchers.domain());
+        let need = weight.of(committee.tolerance());
         let have = self.vouched.len();
         if have < need {
             return Err(Rejection::Short { have, need });
@@ -149,7 +157,8 @@ mod tests {
     use oleaph_crypto::merkle::Digest;
 
     use super::Certificate;
-    use crate::fixture::{DOMAIN, committee, key};
+    use crate::committee::{Domain, Vouchers, Weight};
+    use crate::fixture::{DOMAIN, key, vouchers};
     use crate::header::Round;
     use crate::rejection::Rejection;
     use crate::vertex::{Applied, Attested, Block, BlockHeader, Claims, Origin, Payload};
@@ -202,7 +211,12 @@ mod tests {
         assert_eq!(nine.applied(), applied(9));
         assert_eq!(nine.vouched.len(), 2, "as its latest, or as the pinned one");
         assert_eq!(nine.time(), Time::new(30), "its oldest block's");
-        assert_eq!(nine.verify(&committee(), DOMAIN), Ok(()));
+        assert_eq!(nine.verify(&vouchers(), Weight::OneHonest), Ok(()));
+        assert_eq!(
+            nine.verify(&vouchers(), Weight::Quorum),
+            Err(Rejection::Short { have: 2, need: 3 }),
+            "no quorum"
+        );
         assert_eq!(rewritten(&nine).as_ref(), Ok(&nine), "round trip");
 
         let ten = Certificate::of(applied(10), &blocks);
@@ -217,7 +231,7 @@ mod tests {
         let alone = [block(1, 50, applied(9), applied(8))];
         let short = Certificate::of(applied(9), &alone);
         assert_eq!(
-            short.verify(&committee(), DOMAIN),
+            short.verify(&vouchers(), Weight::OneHonest),
             Err(Rejection::Short { have: 1, need: 2 })
         );
         assert_eq!(short.time(), Time::new(50));
@@ -230,8 +244,10 @@ mod tests {
             block(2, 30, applied(9), applied(8)),
         ];
         let sound = Certificate::of(applied(9), &pair);
+        let elsewhere = Domain::new([9; 32]);
+        let elsewhere = Vouchers::new(vouchers().committee().clone(), elsewhere);
         assert_eq!(
-            sound.verify(&committee(), crate::committee::Domain::new([9; 32])),
+            sound.verify(&elsewhere, Weight::OneHonest),
             Err(Rejection::Forged(NodeId::new(1))),
             "signed in another domain"
         );

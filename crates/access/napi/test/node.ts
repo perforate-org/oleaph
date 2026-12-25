@@ -57,7 +57,7 @@ export class Node implements AsyncDisposable {
     this.peer = `1=${listen},${transport}`;
     writeFileSync(
       this.charter,
-      `shard 40\nnamespace 7 ledger\nmember 1 ${listen} ${transport} ${key(home, "--consensus")} alice\n`,
+      `shard 40\nnamespace 7 ledger\nmember 1 ${listen} ${transport} ${key(home, "--vote", "40")} alice\n`,
     );
     const args = ["run", "--id", "1", "--dir", home, "--listen", listen];
     args.push("--client", clientKey(this.client), "--bft", this.charter, "--found");

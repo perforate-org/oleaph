@@ -157,6 +157,12 @@ fn what_was_there_is_made_to_keep_to_a_table_or_there_is_none() {
             .writes("MATCH (p:person {name: 'X'}) SET p.no = 2")
             .await;
         asked.sql_fails(PERSON, "only one may").await;
+        // All of it is looked at before anything is made of it, an index too.
+        asked.writes("INSERT (:person {no: 'y', name: 'Y'})").await;
+        asked
+            .sql_fails(PERSON, "a value for no of the table person")
+            .await;
+        asked.writes("MATCH (p:person {name: 'Y'}) DELETE p").await;
         asked
             .writes("MATCH (p:person {name: 'X'}) SET p.no = 3")
             .await;

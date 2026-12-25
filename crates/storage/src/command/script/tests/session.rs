@@ -46,7 +46,7 @@ fn entries(
 #[test]
 fn each_operation_sees_those_before_and_a_failure_ends_nothing() {
     let mut held = living();
-    let mut session = Session::new(Deadline::new(0), &mut held);
+    let mut session = Session::new(Deadline::ZERO, &mut held);
     assert_eq!(ran(&mut session, &set("z", "x")), Ok(Answer::Value(None)));
     assert_eq!(
         ran(&mut session, &add("z", 1)),
@@ -58,7 +58,7 @@ fn each_operation_sees_those_before_and_a_failure_ends_nothing() {
         Ok(Answer::Integer(2)),
         "the session goes on after a failure"
     );
-    assert_eq!(session.now(), Deadline::new(0));
+    assert_eq!(session.now(), Deadline::ZERO);
     let ops: Vec<KvOp> = session.into_batch().into_ops().collect();
     assert_eq!(
         ops,
@@ -77,7 +77,7 @@ fn each_operation_sees_those_before_and_a_failure_ends_nothing() {
 #[test]
 fn entries_are_the_keys_living_now_as_the_session_left_them() {
     let mut held = living();
-    let mut session = Session::new(Deadline::new(7), &mut held);
+    let mut session = Session::new(Deadline::from_millis(7), &mut held);
     let removed = Op::Take { key: b"a".to_vec() };
     assert!(ran(&mut session, &removed).is_ok());
     assert!(ran(&mut session, &set("bb", "2")).is_ok());
@@ -100,7 +100,7 @@ fn entries_are_the_keys_living_now_as_the_session_left_them() {
 #[test]
 fn a_run_of_ops_that_fails_undoes_its_own_writes_and_no_others() {
     let mut held = living();
-    let mut session = Session::new(Deadline::new(0), &mut held);
+    let mut session = Session::new(Deadline::ZERO, &mut held);
     assert!(ran(&mut session, &set("k", "1")).is_ok());
     let failing = [set("k", "2"), set("m", "x"), add("m", 1)];
     let all: Result<_, Infallible> = session.run_all(&failing);
@@ -121,7 +121,7 @@ fn a_run_of_ops_that_fails_undoes_its_own_writes_and_no_others() {
 #[test]
 fn reads_see_writes_and_batches_applied_to_the_session() {
     let mut held = living();
-    let mut session = Session::new(Deadline::new(7), &mut held);
+    let mut session = Session::new(Deadline::from_millis(7), &mut held);
     session.write(
         crate::command::txn::WriteBatch::new()
             .put("ab", "w")
@@ -143,7 +143,7 @@ fn reads_see_writes_and_batches_applied_to_the_session() {
 #[test]
 fn a_session_shows_its_moment() {
     let mut held = living();
-    let session = Session::new(Deadline::new(7), &mut held);
+    let session = Session::new(Deadline::from_millis(7), &mut held);
     let shown = format!("{session:?}");
     assert!(
         shown.starts_with("Session") && shown.contains('7'),
@@ -154,7 +154,7 @@ fn a_session_shows_its_moment() {
 #[test]
 fn a_forgotten_session_sees_the_keys_as_it_began() {
     let mut held = living();
-    let mut session = Session::new(Deadline::new(0), &mut held);
+    let mut session = Session::new(Deadline::ZERO, &mut held);
     assert!(!session.has_written());
     assert!(ran(&mut session, &set("n", "5")).is_ok());
     assert!(session.has_written());

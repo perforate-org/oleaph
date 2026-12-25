@@ -152,7 +152,7 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
 /// that nothing more commits by then ([`Replicated::pledge`]) and reads
 /// again, so an idle shard is read in one call too.
 pub(super) async fn lead(replica: &impl Replicated, asked: &AsOf) -> Reply {
-    let reply = answer(replica, asked, Deadline::new(0)).await;
+    let reply = answer(replica, asked, Deadline::ZERO).await;
     if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
         return reply;
     }

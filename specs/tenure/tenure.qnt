@@ -12,7 +12,14 @@
 /// - Each member draws the key of the next epoch at random and posts it in
 ///   the shard's blocks, or in the registry if it does not sit in the
 ///   committee yet. The change names the key of each seat. A member that
-///   posted none carries its key over, but at most `f` seats do.
+///   posted none carries its key over, but at most `f` seats do. One that
+///   lost its key posts its next in the registry too; those seats and the
+///   ones that carry theirs over are at most `f` together in the code.
+/// - A committee hands over to itself in this way now and then, as the
+///   registry's requirements say, so that whoever is to gather more than
+///   `f` keys of one epoch has only so long to. Time alone erases no key.
+/// - The committee of a shard that a division makes has keys drawn for that
+///   shard: its line starts afresh, as `init` does.
 /// - A committee may consent to several changes and makes one of them. Its
 ///   consent is no evidence of which. A member that applied the change
 ///   signs nothing more in the epoch but its closing: that the epoch ended
@@ -26,6 +33,8 @@
 ///   knows for a state signed just now, and again whenever its last such
 ///   check is older than `Window`. In between, `f + 1` members vouch for
 ///   a state, as one of them is honest.
+/// - A shard's ledger has no clock to ask by, and may know a committee long
+///   succeeded. It takes the word of a quorum, which counts for good.
 ///
 /// The model is at the level of whole epochs:
 ///
@@ -350,7 +359,13 @@ module tenures {
   /// one is honest.
   val vouched: bool = trusting implies lost(client.epoch).size() <= F
 
-  val safety: bool = and { oneLine, quiet, provable, closes, vouched }
+  /// A quorum of an epoch, however long ago it ended, has an honest member
+  /// whose key the thief does not have: whoever cannot tell whether a
+  /// committee sits still, as another shard's ledger or a member that lags,
+  /// takes its word for a state from a quorum (`Weight::Quorum`).
+  val lasting: bool = epochs.forall(e => lost(e).size() < Quorum)
+
+  val safety: bool = and { oneLine, quiet, provable, closes, vouched, lasting }
 
   // Witnesses: states the simulations should reach.
   val neverRenewed: bool = tip < 2

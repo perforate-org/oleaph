@@ -8,7 +8,7 @@ import { DecodeError } from "../decode-error.ts";
 import type { NodeId } from "../node.ts";
 import * as data from "../type.ts";
 import { Decimal } from "./decimal.ts";
-import { TemporalValue } from "./temporal.ts";
+import { isNamed, isTemporal, nameOf, type Named } from "./named.ts";
 import { Uuid } from "./uuid.ts";
 import type { QueryValue } from "./value.ts";
 
@@ -62,8 +62,8 @@ function shown(value: QueryValue): string {
   if (value === null) return "NULL";
   if (value instanceof Uint8Array) return "a value of bytes";
   if (value instanceof Decimal) return "a decimal";
-  if (value instanceof TemporalValue) return `a ${value.parts.kind}`;
   if (value instanceof Uuid) return "a UUID";
+  if (typeof value === "object" && isTemporal(value)) return `a ${nameOf(value)}`;
   if (Array.isArray(value)) return "a list";
   return typeof value === "object" ? "a record" : `a ${typeof value}`;
 }
@@ -127,15 +127,40 @@ export const json = <T>(): data.ValueType<T> & ColumnType<T> => ({
   read: (value) => value as T,
 });
 
-/** A date, a time or a duration. */
-export const temporal: ColumnType<TemporalValue> = type("a date, a time or a duration", (value) =>
-  value instanceof TemporalValue ? value : undefined,
-);
+/** `value` as the type that goes by `name`, if it is of that one. */
+function named<N extends keyof Named>(value: QueryValue, name: N): Named[N] | undefined {
+  return typeof value === "object" && value !== null && isNamed(value, name) ? value : undefined;
+}
 
-/** The moment a date or a datetime is, to the millisecond, as a `Date`. */
-export const date: ColumnType<Date> = type("a moment", (value) =>
-  value instanceof TemporalValue ? value.toDate() : undefined,
-);
+const temporal = <N extends keyof Named>(name: N): ColumnType<Named[N]> =>
+  type(`a ${name}`, (value) => named(value, name));
+
+/** A `DATE`. */
+export const plainDate: ColumnType<Named["Temporal.PlainDate"]> = temporal("Temporal.PlainDate");
+
+/** A `LOCAL TIME`. */
+export const plainTime: ColumnType<Named["Temporal.PlainTime"]> = temporal("Temporal.PlainTime");
+
+/** A `LOCAL DATETIME`. */
+export const plainDateTime: ColumnType<Named["Temporal.PlainDateTime"]> = temporal("Temporal.PlainDateTime");
+
+/** A `DATETIME`. */
+export const instant: ColumnType<Named["Temporal.Instant"]> = temporal("Temporal.Instant");
+
+/** A `ZONED DATETIME`. */
+export const zonedDateTime: ColumnType<Named["Temporal.ZonedDateTime"]> = temporal("Temporal.ZonedDateTime");
+
+/** A `DURATION`. */
+export const duration: ColumnType<Named["Temporal.Duration"]> = temporal("Temporal.Duration");
+
+/** A `TIME` or a `ZONED TIME`. */
+export const zonedTime: ColumnType<Named["ZonedTime"]> = temporal("ZonedTime");
+
+/** The moment a `DATETIME` or a `ZONED DATETIME` is, to the millisecond, as a `Date`. */
+export const date: ColumnType<Date> = type("a moment", (value) => {
+  const moment = named(value, "Temporal.Instant") ?? named(value, "Temporal.ZonedDateTime");
+  return moment === undefined ? undefined : new Date(moment.epochMilliseconds);
+});
 
 /** A `T`, or `null`. */
 export const nullable = <T>(of: ColumnType<T>): ColumnType<T | null> => ({
@@ -203,6 +228,7 @@ export function row<S extends Shape>(
 }
 
 function isRecord(value: QueryValue): value is { readonly [field: string]: QueryValue } {
-  const others = [Uint8Array, Decimal, TemporalValue, Uuid, Array];
-  return typeof value === "object" && value !== null && !others.some((of) => value instanceof of);
+  const others = [Uint8Array, Decimal, Uuid, Array];
+  if (typeof value !== "object" || value === null || isTemporal(value)) return false;
+  return !others.some((of) => value instanceof of);
 }

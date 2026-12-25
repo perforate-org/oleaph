@@ -73,7 +73,7 @@ fn an_app_runs_the_version_installed_as_it_applies() {
     assert_eq!(
         apply(&mut state, 3, of_shop()),
         Outcome::Called {
-            at: Stamp::new(Version::new(3), Deadline::new(0)),
+            at: Stamp::new(Version::new(3), Deadline::ZERO),
             reply: Interpreted::Replied(echoed)
         }
     );
@@ -165,7 +165,7 @@ fn a_call_of_an_app_carries_who_made_it() {
     let message = Message::new(shop(), b"p", Vec::new(), Vec::new());
     let sent = Sent::new(shop(), Outcall::to(Recipient::App(message), b"h"));
     assert_eq!(Call::delivered(&sent), None, "not yet kept");
-    let sent = sent.stamped(b"home", (Version::new(1), 0), Deadline::new(0));
+    let sent = sent.stamped(b"home", (Version::new(1), 0), Deadline::ZERO);
     assert_eq!(
         Call::delivered(&sent).map(|call| call.caller()),
         Some(Caller::Shard),
@@ -449,7 +449,7 @@ pub(super) fn prepare(
     };
     let primary = Primary::new(NamespaceId::DEFAULT, first);
     let txn = TxnId::new(u128::from(version));
-    let prepared = Prepare::alone(txn, primary, Deadline::new(100), part).unwrap();
+    let prepared = Prepare::alone(txn, primary, Deadline::from_millis(100), part).unwrap();
     command(state, version, Command::Prepare(prepared))
 }
 
@@ -469,7 +469,7 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
     );
     assert_eq!(
         prepare(&mut state, 4, own(b"b"), Some(digest)),
-        Outcome::Prepared(Stamp::new(Version::new(4), Deadline::new(0))),
+        Outcome::Prepared(Stamp::new(Version::new(4), Deadline::ZERO)),
         "the app's own space"
     );
     let outside = WriteBatch::new().put(b"elsewhere".to_vec(), b"x".to_vec());
@@ -532,7 +532,7 @@ fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
     let decided = Decide::new(
         TxnId::new(3),
         Primary::new(NamespaceId::DEFAULT, in_shop(b"n")),
-        Deadline::new(100),
+        Deadline::from_millis(100),
         Decision::Abort,
     );
     let _released = command(&mut state, 5, Command::Decide(decided));
@@ -552,17 +552,17 @@ fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() 
     let at = |on: &mut KvState, version: u64, moment: u64, call: Call| {
         on.apply_noting(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Call(call),
             |_| {},
         )
         .unwrap_or_else(|never| match never {})
     };
     let replied = |version, moment| Outcome::Called {
-        at: Stamp::new(Version::new(version), Deadline::new(moment)),
+        at: Stamp::new(Version::new(version), Deadline::from_millis(moment)),
         reply: Interpreted::Replied(Vec::new()),
     };
-    let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::new(100));
+    let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(100));
     let first = of_shop().delivering(delivery(1));
     assert_eq!(at(&mut state, 2, 10, first.clone()), replied(2, 10));
     let _new = install(&mut state, 3, version("set n w"));

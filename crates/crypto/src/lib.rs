@@ -72,4 +72,4 @@ pub use principal::{InvalidPrincipal, Principal};
 pub use resistant::{
     Classical, DualKey, DualSecret, DualSignature, InvalidResistantKey, ResistantKey,
 };
-pub use secret::{KeyPurpose, NodeSecret};
+pub use secret::{KeyPurpose, NodeSecret, VoteSecret};

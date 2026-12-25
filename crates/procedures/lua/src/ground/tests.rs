@@ -33,7 +33,7 @@ const LIMITS: Limits = Limits::new(64 << 20);
 /// What `body` comes to in `ground`, and what it allocated.
 fn run(ground: &Ground, body: &str) -> (Result<Reply, Reply>, usize) {
     let mut nothing = Nothing;
-    let mut session = Session::new(Deadline::new(0), &mut nothing);
+    let mut session = Session::new(Deadline::ZERO, &mut nothing);
     let call = Call::new(Digest::of(body.as_bytes()), Vec::new(), Vec::new());
     let ran = ground.run(
         Task::new(
@@ -77,7 +77,7 @@ fn a_kept_state_comes_to_what_a_new_one_does_and_allocates_little_less() {
 fn a_run_near_the_limit_or_refused_does_not_settle() {
     let ground = Ground::new(Limits::new(4 << 20)).unwrap();
     let mut nothing = Nothing;
-    let mut session = Session::new(Deadline::new(0), &mut nothing);
+    let mut session = Session::new(Deadline::ZERO, &mut nothing);
     let local = Local::new(&mut session);
     let settles = |body: &str| {
         let call = Call::new(Digest::of(body.as_bytes()), Vec::new(), Vec::new());
@@ -125,7 +125,7 @@ fn a_script_runs_within_its_shards_budget() {
     let interpreted = |fuel: Fuel| {
         let mut nothing = Nothing;
         let holding: &mut (dyn Holding<Error = Unread> + Send) = &mut nothing;
-        let mut session = Session::new(Deadline::new(0), holding);
+        let mut session = Session::new(Deadline::ZERO, holding);
         matches!(
             Lua51::new(LIMITS).interpret(
                 Body::new(Digest::of(body.as_bytes()), body.as_bytes(), fuel),

@@ -162,7 +162,7 @@ impl Shards for OneShard {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(self.now.load(Ordering::Relaxed))
+        Deadline::from_millis(self.now.load(Ordering::Relaxed))
     }
 
     fn next_txn(&self) -> TxnId {

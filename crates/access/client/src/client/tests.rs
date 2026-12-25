@@ -411,7 +411,7 @@ impl Stopped {
 
 impl Time for Stopped {
     fn now(&self) -> Deadline {
-        Deadline::new(self.moved.lock().checked_add(10).unwrap())
+        Deadline::from_millis(self.moved.lock().checked_add(10).unwrap())
     }
 
     async fn pause(&self, _length: Duration) {
@@ -587,9 +587,9 @@ fn a_client_names_the_writes_it_gave_up_on_until_one_after_applied() {
     assert!(seqs(&fifth).is_empty(), "a write that named them applied");
     client.finished(&fifth, Ended::GaveUp);
     // The fifth write was number 5: skip to the last write within its window.
-    let _skipped = client
-        .fasts
-        .fetch_add(FastId::WINDOW - 2, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..FastId::WINDOW - 2 {
+        drop(client.fast(fast.id()));
+    }
     let within = client.fast(fast.id()).unwrap();
     assert_eq!(within.id().seq(), FastId::WINDOW + 4);
     assert_eq!(seqs(&within), [5], "the window still holds it");
@@ -1331,7 +1331,7 @@ fn a_transaction_s_proof_is_passed_on_once_it_came_as_far_as_asked() {
     draft.put("d", "d");
     let namespace = ledger().namespace();
     let (primary, part) = (Primary::new(namespace, "d"), draft.into_part(namespace));
-    let prepare = Prepare::alone(id, primary, Deadline::new(1_000), part).unwrap();
+    let prepare = Prepare::alone(id, primary, Deadline::from_millis(1_000), part).unwrap();
     let kept = ledger_after(ledger(), Some(Command::Prepare(prepare)));
     let proof = encoded(&certified(&kept, &oleaph_bft::Claim::Txn(id), ATTESTED));
     let proves = Node::Proves(proof.clone());
@@ -1475,7 +1475,11 @@ fn transaction_ids_carry_the_origin() {
     let origin = 7_u128 << 64;
     assert_eq!(client.next_txn(), TxnId::new(origin | 1), "first");
     assert_eq!(client.next_txn(), TxnId::new(origin | 2), "second");
-    assert_eq!(client.now(), Deadline::new(10), "the runtime's clock");
+    assert_eq!(
+        client.now(),
+        Deadline::from_millis(10),
+        "the runtime's clock"
+    );
 }
 
 /// `registry`, in which `judges` run a judge.

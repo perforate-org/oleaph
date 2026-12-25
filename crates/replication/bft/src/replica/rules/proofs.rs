@@ -4,6 +4,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{End, Span, Window};
 
 use super::grounds::Grounds;
+use crate::committee::Weight;
 use crate::replica::certified::Keys;
 use crate::replica::terms::Terms;
 
@@ -44,9 +45,10 @@ impl<'order> Proofs<'order> {
     /// first proof that shows it does; `None` when none shows it held
     /// anything.
     ///
-    /// A proof stays good however old: the rules rely on it only for a key
-    /// whose value never changes or only grows, or that says itself when it
-    /// is from.
+    /// A proof stays good however old, on the word of a quorum: fewer may
+    /// be as many as lost their keys since their epoch ended. The rules
+    /// rely on it only for a key whose value never changes or only grows,
+    /// or that says itself when it is from.
     #[must_use]
     pub fn value(&self, shard: ShardId, key: &[u8]) -> Option<Vec<u8>> {
         let alone = Window::from(Span::new(key, End::Before([key, &[0]].concat()))?);
@@ -55,7 +57,7 @@ impl<'order> Proofs<'order> {
             if certified.claimed() != shard {
                 return None;
             }
-            let vouched = certified.open(vouchers).ok()?;
+            let vouched = certified.open(vouchers, Weight::Quorum).ok()?;
             let at = vouched.state().ok()?.version();
             let Keys::Read(entries) = vouched.keys(at, &alone).ok()? else {
                 return None;
