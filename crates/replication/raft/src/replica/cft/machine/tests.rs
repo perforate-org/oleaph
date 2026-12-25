@@ -197,15 +197,19 @@ fn the_right_half_opens_as_the_split_left_it() {
     };
     let seed = &replica.layout.seed_snapshot(*sown_id).unwrap();
     let (held, sown) = seed.decode::<Held>().unwrap();
-    // Its home holds no snapshot: what it opens on is what the split kept.
+    // Mail may open it before its seed is planted: it holds nothing then,
+    // and what the split kept waits.
+    let early = replica.open_shard(ShardId::new(9));
+    assert_eq!(early.applied(), Index::ZERO, "before any entry");
+    let _planted = replica.layout.plant_snapshot(ShardId::new(9)).unwrap();
     let right = replica.open_shard(ShardId::new(9));
     assert_eq!(right.applied(), held.applied);
     assert_eq!(right.peers(), held.peers);
     assert_eq!(keys(&right), sown, "the state the seed holds");
     assert!(replica.nursery.take(ShardId::new(9)).is_none(), "taken");
-    // Opened again, it has only its home to open on: nothing yet.
+    // Opened again, it has only its home to open on: the seed, planted.
     let again = replica.open_shard(ShardId::new(9));
-    assert_eq!(keys(&again).kv().len(), Ok(0));
+    assert_eq!(keys(&again), sown);
 }
 
 #[test]
@@ -220,6 +224,21 @@ fn a_forgotten_right_half_opens_on_its_home_alone() {
     replica.nursery.forget(ShardId::new(9));
     let right = replica.open_shard(ShardId::new(9));
     assert_eq!(keys(&right).kv().len(), Ok(0), "its home holds no snapshot");
+}
+
+#[test]
+fn a_right_half_whose_home_is_in_pages_does_not_open_on_the_one_in_memory() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 4);
+    assert!(
+        machine
+            .apply(Index::new(7), &split(9).encode().unwrap())
+            .is_ok()
+    );
+    let right = ShardId::new(9);
+    replica.layout.keep_in_pages(right).unwrap();
+    let _early = replica.open_shard(right);
+    assert!(replica.nursery.take(right).is_none(), "forgotten");
 }
 
 #[test]
@@ -596,6 +615,7 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
     let seed = &replica.layout.seed_snapshot(*sown_id).unwrap();
     let (held, sown) = seed.decode::<Held>().unwrap();
     assert_eq!(held.applied, Index::new(7), "as of the split");
+    let _planted = replica.layout.plant_snapshot(ShardId::new(9)).unwrap();
     let right = replica.open_shard(ShardId::new(9));
     assert_eq!(keys(&right), sown, "the state the seed holds");
 }

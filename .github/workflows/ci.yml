@@ -406,6 +406,59 @@ jobs:
           OLEAPH_SIM_SHARD: ${{ matrix.shard }}
           TESTS: ${{ matrix.tests }}
 
+  # Three real nodes, broken from outside, with the verdicts of Porcupine and
+  # Elle on what their clients saw: see outside/README.md.
+  outside:
+    name: real nodes, broken from outside
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked -p oleaph-node
+        # Quicker to build than what ships.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: outside/go.mod
+          cache-dependency-path: outside/go.sum
+      - name: The judges find what they should
+        working-directory: outside
+        run: |
+          ./elle.sh
+          test -z "$(gofmt -l ./*.go)"
+          go vet ./...
+          go test -c -o "$RUNNER_TEMP/judges" .
+          sudo "$RUNNER_TEMP/judges" -test.v
+          go build -o "$RUNNER_TEMP/outside" .
+          sudo "$RUNNER_TEMP/outside" -binary ../target/release/oleaph -prove
+      # A new seed each run, printed first: more runs, more ground.
+      - name: Nodes killed, paused and cut off
+        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/cut" -for 90s -faults kill,pause,part,split
+      - name: Nodes that lose power
+        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/power" -for 90s -faults power,part,split -durability fast
+      - name: What happened, for a look
+        if: failure()
+        run: |
+          mkdir "$RUNNER_TEMP/seen"
+          for run in cut power; do
+            sudo tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/seen/$run.tar.gz" --wildcards "$run/*.json" "$run/*.log" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: outside
+          path: ${{ runner.temp }}/seen
+          retention-days: 7
+
   # Which of the slower workflows a pull request's change concerns: each
   # runs from here, so that `all checks` waits for it, and the merge queue
   # takes no pull request before they pass.
@@ -535,6 +588,7 @@ jobs:
       - quint
       - simulation-build
       - simulation
+      - outside
       - changes
       - lattices
       - mutants

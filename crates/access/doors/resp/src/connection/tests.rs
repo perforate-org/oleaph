@@ -821,6 +821,29 @@ fn a_transaction_runs_only_while_what_it_watched_stands() {
 }
 
 #[test]
+fn a_transaction_of_nothing_still_tells_whether_what_it_watched_stands() {
+    let memory = Memory::default();
+    check_two(
+        &memory,
+        &[
+            (0, "MULTI", "+OK\r\n"),
+            (0, "EXEC", "*0\r\n"),
+            (0, "WATCH gold", "+OK\r\n"),
+            (0, "GET gold", "$-1\r\n"),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "EXEC", "*0\r\n"),
+            (0, "WATCH gold", "+OK\r\n"),
+            (1, "SET gold 1", "+OK\r\n"),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "EXEC", "*-1\r\n"),
+            // What was watched is forgotten.
+            (0, "MULTI", "+OK\r\n"),
+            (0, "EXEC", "*0\r\n"),
+        ],
+    );
+}
+
+#[test]
 fn keys_watched_or_queued_on_several_shards_are_refused() {
     let memory = Memory::split(b"d");
     check_two(
