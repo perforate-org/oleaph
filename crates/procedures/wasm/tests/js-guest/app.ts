@@ -36,13 +36,19 @@ const room = sockets({
 });
 
 /** What the host is asked for while the app is built, where there is none. */
-const built = (() => {
+const built = [
+  () => performance.now(),
+  () => Math.random() < 1,
+  () => crypto.randomUUID(),
+  () => db.get(counts, "count"),
+  () => db.gql("RETURN 1 AS one"),
+].map((ask) => {
   try {
-    return [performance.now(), Math.random() < 1, crypto.randomUUID()];
+    return ask();
   } catch (error) {
-    return (error as Error).message;
+    return (error as Error).message.split(" ", 1)[0];
   }
-})();
+});
 
 const app = new Hono();
 app.get("/", (c) => c.text("hello"));
@@ -97,7 +103,7 @@ app.get("/standard", async (c) => {
   const normal = "e\u0301".normalize() === "\u00e9";
   return c.json([URL.canParse("/a", "http://b"), URL.canParse("/a"), set, normal, later]);
 });
-app.get("/built", (c) => c.json([built, crypto.randomUUID().length]));
+app.get("/built", (c) => c.json([...built, crypto.randomUUID().length]));
 app.post("/say", async (c) => {
   db.publish("room", await c.req.text());
   return c.text("said");

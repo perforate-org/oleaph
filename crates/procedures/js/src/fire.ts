@@ -5,7 +5,7 @@
 
 import { fire, incomingHandler as adapted } from "@bytecodealliance/jco-std/wasi/0.2.6/http/adapters/hono/server";
 
-import { begin } from "./begin.ts";
+import { begin } from "./build.ts";
 
 type Handler = typeof adapted;
 

@@ -5,19 +5,27 @@
  * A handler's `GET` and `HEAD` and a query only read: a write refuses.
  */
 
-import * as callers from "oleaph:db/caller@0.1.0";
-import * as channels from "oleaph:db/channels@0.1.0";
-import * as clock from "oleaph:db/clock@0.1.0";
-import * as outcalls from "oleaph:db/outcalls@0.1.0";
-import * as own from "oleaph:db/keys@0.1.0";
-import * as granted from "oleaph:db/shared@0.1.0";
+import * as callerHost from "oleaph:db/caller@0.1.0";
+import * as channelsHost from "oleaph:db/channels@0.1.0";
+import * as clockHost from "oleaph:db/clock@0.1.0";
+import * as outcallsHost from "oleaph:db/outcalls@0.1.0";
+import * as keysHost from "oleaph:db/keys@0.1.0";
+import * as sharedHost from "oleaph:db/shared@0.1.0";
 
 import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
+import { hosted } from "./build.ts";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
 export { gql, GraphError } from "./gql.ts";
 export * as graph from "./graph.ts";
+
+const callers = hosted(callerHost);
+const channels = hosted(channelsHost);
+const clock = hosted(clockHost);
+const outcalls = hosted(outcallsHost);
+const own = hosted(keysHost);
+const granted = hosted(sharedHost);
 
 /** Why the host refused a read or a write. */
 export type Refusal = "undeclared" | "read-only" | "not-an-integer" | "overflow" | "misnamed";

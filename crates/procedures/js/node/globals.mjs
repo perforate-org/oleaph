@@ -18,7 +18,7 @@ globalThis.setImmediate ??= (run, ...args) => {
 // would stop the build with a trap that names nothing. `performance.now()`
 // stands at 0, as it stands still in a call, and `Math.random()` draws from
 // a sequence of its own, so that a page can be drawn to warm the app. The
-// rest throw: a secret made there would be the same in every call after.
+// rest throw, and so do reads and writes of the app's data (src/db.ts): a secret made there would be the same in every call after.
 let drawn = 1;
 const refused = (name) => () => {
   throw new Error(`${name} asks the host, and there is none while the app is built: use it in a call`);
@@ -39,7 +39,5 @@ const building = [
   };
 });
 
-/** Ends the build, as the first call begins: src/begin.ts calls it. */
-globalThis[Symbol.for("oleaph.begin")] = () => {
-  for (const restore of building.splice(0)) restore();
-};
+/** What ends the build, as the first call begins: src/build.ts adds to it, and runs it. */
+globalThis[Symbol.for("oleaph.building")] = building;
