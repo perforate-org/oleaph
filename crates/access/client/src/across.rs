@@ -969,10 +969,22 @@ impl<S: Shards> Across<'_, S> {
     /// coordinator. `Committed` carries the version of the commit on the
     /// primary.
     pub async fn commit(self) -> Transacted {
+        self.try_commit().await.unwrap_or(Transacted::Aborted)
+    }
+
+    /// Commits the transaction as [`Across::commit`] does, and tells an
+    /// abort that running it again would only repeat from one it may pass.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for [`Abort::Unheard`], when a shard could never
+    /// be shown how the transaction ended. It wrote nothing then.
+    pub async fn try_commit(self) -> Result<Transacted, Error> {
         match self.settle().await {
-            Ending::Out(transacted) => transacted,
-            Ending::Refused(Abort::Barred(why)) => Transacted::Barred(why),
-            Ending::Refused(_) => Transacted::Aborted,
+            Ending::Out(transacted) => Ok(transacted),
+            Ending::Refused(Abort::Barred(why)) => Ok(Transacted::Barred(why)),
+            Ending::Refused(abort @ Abort::Unheard(_)) => Err(Error::Refused(abort)),
+            Ending::Refused(_) => Ok(Transacted::Aborted),
         }
     }
 
@@ -1007,6 +1019,7 @@ impl<S: Shards> Across<'_, S> {
             Ending::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
                 Ok(Err(Error::Refused(abort)))
             }
+            Ending::Refused(abort @ Abort::Unheard(_)) => Err(Error::Refused(abort)),
             Ending::Out(Transacted::Aborted | Transacted::Rejected) | Ending::Refused(_) => {
                 Ok(Err(Error::Contended))
             }

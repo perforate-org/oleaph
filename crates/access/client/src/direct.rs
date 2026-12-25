@@ -1783,7 +1783,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         loop {
             let mut txn = Coordinator::new(self.shards).begin(namespace);
             stage(&mut txn, namespace, batch).await?;
-            match txn.commit().await {
+            match txn.try_commit().await? {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::Unanswered),
                 Transacted::Barred(why) => return Err(Error::Refused(why.into())),

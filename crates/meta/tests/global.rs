@@ -1813,7 +1813,11 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
     );
     let shard = Shard::whole(NamespaceId::new(1), ShardId::new(7));
     let terms = Terms::first()
-        .with(Setting::Peer(ShardId::META, self::meta()))
+        .with(Setting::Peer(
+            ShardId::META,
+            NamespaceId::DEFAULT,
+            self::meta(),
+        ))
         .with(Setting::Follow(ShardId::META));
     let mut follower = Ledger::new(ShardState::new(shard, KvState::default()))
         .on(terms)
@@ -1862,7 +1866,11 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
         )
         .unwrap();
     let terms = Terms::first()
-        .with(Setting::Peer(ShardId::META, self::meta()))
+        .with(Setting::Peer(
+            ShardId::META,
+            NamespaceId::DEFAULT,
+            self::meta(),
+        ))
         .with(Setting::Follow(ShardId::META));
     let mut follower = Ledger::new(ShardState::new(Shard::whole(namespace, shard), kv))
         .on(terms)

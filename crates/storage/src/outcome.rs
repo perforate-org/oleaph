@@ -38,6 +38,7 @@ use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::lifetime::Lifetime;
+use crate::span::NamespaceId;
 use crate::version::{Unreadable, Version};
 
 const COMMITTED: u8 = 1;
@@ -102,6 +103,8 @@ const REDRAWN: u8 = 33;
 const DELIVERED: u8 = 34;
 /// The tag of [`Abort::Barred`].
 const BARRED: u8 = 35;
+/// The tag of [`Abort::Unheard`].
+const UNHEARD: u8 = 36;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -493,6 +496,13 @@ pub enum Abort {
     /// again answers with what that one replied.
     #[error("the shard took the message before")]
     Delivered,
+    /// The transaction across shards is decided in this namespace, of
+    /// which the shard believes no proof, so it could never tell how the
+    /// transaction ended: it locked nothing. Running it again fails the
+    /// same way until the shard's committee believes a shard of the
+    /// namespace.
+    #[error("the shard believes no proof from {0}, where the transaction would be decided")]
+    Unheard(NamespaceId),
     /// A transaction across shards commits at a moment too far past the
     /// shard's clock to move it there: the shard keeps the part prepared.
     /// Deciding it again once the clock is closer may succeed.
@@ -642,6 +652,10 @@ impl Abort {
                 out.push(BARRED);
                 why.encode(out);
             }
+            Self::Unheard(namespace) => {
+                out.push(UNHEARD);
+                out.extend_from_slice(&namespace.get().to_le_bytes());
+            }
             Self::Undeclared(key) => {
                 out.push(UNDECLARED);
                 put_bytes(out, key)?;
@@ -708,6 +722,7 @@ impl Abort {
             UNRECALLED => Self::Unrecalled,
             DELIVERED => Self::Delivered,
             BARRED => Self::Barred(Barred::decode(reader)?),
+            UNHEARD => Self::Unheard(NamespaceId::new(reader.read()?)),
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
@@ -1076,6 +1091,7 @@ mod tests {
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),
             Just(Abort::Barred(Barred::Spent)),
+            any::<u32>().prop_map(|id| Abort::Unheard(NamespaceId::new(id))),
         ]
     }
 

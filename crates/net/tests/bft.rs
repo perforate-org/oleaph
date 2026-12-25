@@ -167,7 +167,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
     // The shard follows itself as its registry, so that it splits as
     // its own keys say.
     let terms = Terms::first()
-        .with(Setting::Peer(SHARD, vouchers))
+        .with(Setting::Peer(SHARD, NamespaceId::DEFAULT, vouchers))
         .with(Setting::Follow(SHARD));
     let ledger = Ledger::new(state)
         .named("ledger")

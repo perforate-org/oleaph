@@ -232,7 +232,9 @@ mod handed {
     /// holds `conveyance` open.
     fn terms(conveyance: Option<Conveyance>) -> Terms {
         let peers = [1, 2].into_iter().fold(Peers::none(), |peers, id| {
-            peers.with(ShardId::new(id), Vouchers::new(committee(), domain(id)))
+            let shard = ShardId::new(id);
+            let peers = peers.with(shard, Vouchers::new(committee(), domain(id)));
+            peers.keeping(shard, SPACE)
         });
         let mut terms = Terms::first()
             .with(Setting::Prove)

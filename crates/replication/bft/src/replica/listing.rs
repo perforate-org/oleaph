@@ -628,7 +628,11 @@ mod tests {
     }
 
     fn believing() -> Terms {
-        Terms::first().with(Setting::Peer(ShardId::new(1), vouchers()))
+        Terms::first().with(Setting::Peer(
+            ShardId::new(1),
+            NamespaceId::DEFAULT,
+            vouchers(),
+        ))
     }
 
     /// What `ledger` makes of `listed`, alone in its next block.
@@ -645,7 +649,7 @@ mod tests {
         assert_eq!(take(&mut ledger, &first), Settled::Listed(1, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
-            "0: on word, peer s1, mix ns3, follow s1 at 1",
+            "0: on word, peer s1 of ns0, mix ns3, follow s1 at 1",
             "the registry's listing"
         );
         assert_eq!(
@@ -657,7 +661,7 @@ mod tests {
         assert_eq!(take(&mut ledger, &later), Settled::Listed(2, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
-            "0: on word, peer s1, mix ns4, mix ns5, follow s1 at 2",
+            "0: on word, peer s1 of ns0, mix ns4, mix ns5, follow s1 at 2",
             "in place of the last"
         );
     }
@@ -703,14 +707,14 @@ mod tests {
         };
         assert_eq!(
             ledger.terms().to_string(),
-            "0: on word, peer s1, mix ns3, follow s1 at 3"
+            "0: on word, peer s1 of ns0, mix ns3, follow s1 at 3"
         );
         let [right] = parted.as_slice() else {
             panic!("one new shard: {parted:?}");
         };
         assert_eq!(
             Ledger::born(right.clone()).unwrap().terms().to_string(),
-            "0: on word, peer s1, mix ns5, follow s1 at 3",
+            "0: on word, peer s1 of ns0, mix ns5, follow s1 at 3",
             "its own leaves, at the same version"
         );
     }
@@ -986,7 +990,7 @@ mod tests {
         );
         assert_eq!(
             ledger.terms().to_string(),
-            "0: on word, peer s1, peer s2, follow s1 at 1",
+            "0: on word, peer s1 of ns0, peer s2, follow s1 at 1",
             "the registry's committee, which the listing left out, and its peer"
         );
         let block = Tick::untimed(vec![Order::List(vec![1, 0, 0, 0]).encode()]);

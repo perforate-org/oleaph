@@ -1612,6 +1612,7 @@ impl Directory for Listings {
         [
             version,
             under(SHARDS),
+            under(SPANS),
             under(LEAVES),
             under(FEEDS),
             under(&splits_key(here)),
@@ -1625,6 +1626,7 @@ impl Directory for Listings {
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
         let mut version = 0;
         let mut shards = BTreeMap::new();
+        let mut kept = Vec::new();
         let mut leaves: BTreeMap<ShardId, BTreeSet<NamespaceId>> = BTreeMap::new();
         let mut feeds: BTreeMap<ShardId, Feeds> = BTreeMap::new();
         let mut splits = Vec::new();
@@ -1635,6 +1637,9 @@ impl Directory for Listings {
             } else if key.starts_with(SHARDS) {
                 let (shard, standing) = shard_of(key, bytes).map_err(Disallowed::new)?;
                 drop(shards.insert(shard, standing.vouchers().clone()));
+            } else if key.starts_with(SPANS) {
+                let shard = whole(bytes, Shard::decode).map_err(Disallowed::new)?;
+                kept.push((shard.id(), shard.namespace()));
             } else if key.starts_with(SPLITS) {
                 let turn = whole(bytes, Turn::decode).map_err(Disallowed::new)?;
                 splits.extend(turn.into_split());
@@ -1655,6 +1660,9 @@ impl Directory for Listings {
             .fold(Peers::none(), |peers, (shard, vouchers)| {
                 peers.with(shard, vouchers)
             });
+        let peers = kept.into_iter().fold(peers, |peers, (shard, namespace)| {
+            peers.keeping(shard, namespace)
+        });
         let granted = |shard| {
             Granted::new(
                 leaves.get(&shard).cloned().unwrap_or_default(),

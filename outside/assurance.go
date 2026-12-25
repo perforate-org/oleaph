@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -94,6 +95,26 @@ func (c *Cluster) charters() error {
 	return nil
 }
 
+// estranged shows that committees which believe no proof of each other lock
+// no key for a transaction across both, whichever of them would decide it:
+// they could never be shown how it ended.
+func (c *Cluster) estranged() error {
+	const key, value = "stranger", "danger"
+	for _, order := range [][2]string{{ledger, audit}, {audit, ledger}} {
+		both := []string{"put", key, value, "in", order[0], "put", key, value, "in", order[1]}
+		if out, err := c.Transact(0, both, 10*time.Second); err == nil || !strings.Contains(out, "believes no proof") {
+			return fmt.Errorf("strangers are not told apart: %v: %s", err, lastLine(out))
+		}
+		for _, namespace := range order {
+			out, err := c.Transact(0, []string{"put", key, value, "in", namespace}, 10*time.Second)
+			if last := lastLine(out); err != nil || !strings.HasPrefix(last, "committed at") {
+				return fmt.Errorf("a key of %s stays locked: %v: %s", namespace, err, last)
+			}
+		}
+	}
+	return nil
+}
+
 // acquaint has each committee believe the proofs of the other, without
 // which no transaction spans both.
 func (c *Cluster) acquaint() error {
@@ -105,7 +126,7 @@ func (c *Cluster) acquaint() error {
 // sign the words of the other, and one of them hands them in.
 func (c *Cluster) introduce(one, other committee) error {
 	first := c.Nodes[0]
-	told, err := first.Ask("vouchers", fmt.Sprintf("peer %d ", other.shard), len(c.Nodes)+1)
+	told, err := first.Ask("vouchers", fmt.Sprintf("peer %d %d ", other.shard, other.namespace), len(c.Nodes)+1)
 	if err != nil {
 		return err
 	}

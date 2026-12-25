@@ -231,9 +231,11 @@ fn principal(key: &SigningKey) -> Principal {
 
 /// The ledger of `shard`, which believes the committee of `peer`.
 fn ledger(shard: ShardId, peer: ShardId) -> Ledger {
-    let terms = Terms::first()
-        .with(Setting::Prove)
-        .with(Setting::Peer(peer, vouchers()));
+    let terms = Terms::first().with(Setting::Prove).with(Setting::Peer(
+        peer,
+        NamespaceId::DEFAULT,
+        vouchers(),
+    ));
     let whole = Shard::whole(NamespaceId::DEFAULT, shard);
     Ledger::new(ShardState::new(whole, KvState::default())).on(terms)
 }
