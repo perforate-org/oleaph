@@ -37,7 +37,7 @@ use self::waiting::Waiting;
 use self::witnesses::Witnesses;
 use super::{
     Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Quota, Refusal, Rota,
-    Round, Scores, Slot, Subdag, Turns,
+    Round, Scope, Scores, Slot, Subdag, Turns,
 };
 use crate::checkpoint::Height;
 use crate::committee::{Change, Domain, Endorsement, Reshaping, Vouchers};
@@ -937,6 +937,36 @@ impl Core {
             let own = own.map(|command| Cow::Borrowed(command.as_bytes()));
             own.chain(parcel.map(|parcel| Cow::Owned(parcel.bytes())))
         })
+    }
+
+    /// The sub-DAGs it is likely to commit next, in order, before any slot of
+    /// theirs is decided: those of the leader blocks it holds of the slots not
+    /// decided yet, up to the first slot whose leader made none that is here,
+    /// or two. It holds all that their blocks carry.
+    ///
+    /// While the members hear each other in time, every leader block
+    /// commits, and they are the ones it commits.
+    #[must_use]
+    pub fn foreseen(&self) -> Vec<Subdag> {
+        let (open, given) = self.open;
+        let rounds = std::iter::successors(Some(open.max(Round::new(1))), |round| round.next());
+        let ranks = |round| {
+            let ranks = self.config.rota.ranks();
+            ranks.map(move |rank| Slot::new(round, rank))
+        };
+        let leaders = rounds.flat_map(ranks).skip(given).map_while(|slot| {
+            let made = self.dag.candidates(slot, &self.config.rota, Scope::All);
+            let [leader] = made.into_iter().collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            Some((slot, leader))
+        });
+        let mut ahead = self.ledger.foresee(&self.dag, &self.blocks, leaders);
+        // It took none in without the parcel the block names.
+        let whole = |subdag: &&Subdag| subdag.blocks().iter().all(|id| self.block(*id).is_some());
+        let held = ahead.iter().take_while(whole).count();
+        ahead.truncate(held);
+        ahead
     }
 
     /// The members that made the blocks of `subdag`, of those blocks

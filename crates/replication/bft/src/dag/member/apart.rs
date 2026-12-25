@@ -7,6 +7,9 @@
 //! Whoever waits for a command hears of it as soon as its height ran, from
 //! the thread itself: the consensus may be busy.
 //!
+//! While heights take long, those the consensus is likely to commit next run
+//! before it does ([`Ahead`]), on another thread.
+//!
 //! A height that may end the epoch, the consensus waits for: who decides
 //! the next one depends on it.
 
@@ -21,10 +24,15 @@ use std::thread::{self, JoinHandle};
 
 use oleaph_consensus::NodeId;
 
+use self::ahead::{Ahead, Foretold, Warmth};
 use super::holding::Holding;
-use super::runner::{Due, Executed};
+use super::runner::{By, Due, Executed, Load};
 use super::{Ran, Settling};
+use crate::checkpoint::Height;
+use crate::dag::Subdag;
 use crate::replica::Parted;
+
+mod ahead;
 
 #[cfg(test)]
 mod tests;
@@ -95,8 +103,12 @@ pub(super) enum Until {
 #[derive(Debug)]
 pub(super) struct Applier {
     does: Does,
+    /// The heights that run ahead, if any do.
+    ahead: Option<Arc<Ahead>>,
     /// How many heights it was handed that the consensus did not learn of.
     owed: usize,
+    foretold: Foretold,
+    warmth: Warmth,
 }
 
 /// What does the work.
@@ -117,14 +129,21 @@ impl Applier {
         holding: Holding,
         audience: Arc<dyn Audience>,
     ) -> Self {
-        let stage = Stage { holding, audience };
+        let ahead = match applying {
+            Applying::AtOnce => None,
+            Applying::Deferred | Applying::Apart(_) => Some(Arc::new(Ahead::of(holding.height()))),
+        };
+        let stage = Stage {
+            holding,
+            audience,
+            ahead: ahead.clone(),
+        };
         let runs = match applying {
             Applying::AtOnce => Until::Committed,
             Applying::Deferred => Until::Told,
             Applying::Apart(wake) => {
                 if let Ok(worker) = Worker::start(node, stage.clone(), wake) {
-                    let does = Does::Worker(worker);
-                    return Self { does, owed: 0 };
+                    return Self::by(Does::Worker(worker), ahead);
                 }
                 Until::Committed
             }
@@ -135,9 +154,59 @@ impl Applier {
             queue: VecDeque::new(),
             done: VecDeque::new(),
         };
+        Self::by(Does::Asker(asker), ahead)
+    }
+
+    fn by(does: Does, ahead: Option<Arc<Ahead>>) -> Self {
         Self {
-            does: Does::Asker(asker),
+            does,
+            ahead,
             owed: 0,
+            foretold: Foretold::default(),
+            warmth: Warmth::default(),
+        }
+    }
+
+    /// Whether the heights to come are to be foretold, by how long the last
+    /// took.
+    pub(super) const fn foretells(&self) -> bool {
+        self.ahead.is_some() && self.warmth.holds()
+    }
+
+    /// Learns that the consensus, which handed over the heights up to
+    /// `handed`, foresees `foreseen` next, of which `what` says what each
+    /// runs: they may run ahead.
+    pub(super) fn foretell(
+        &mut self,
+        handed: Height,
+        foreseen: Vec<Subdag>,
+        what: impl Fn(&Subdag) -> Option<Load>,
+    ) {
+        let Some((from, fresh)) = self.foretold.learn(handed, foreseen) else {
+            return;
+        };
+        // Who decides after a change, is not known before it.
+        let loads = fresh.iter().map_while(what);
+        let loads: Vec<Load> = loads.take_while(|load| !load.changes()).collect();
+        if let Some(ahead) = &self.ahead {
+            ahead.expect(from, loads);
+        }
+        self.rehearse();
+    }
+
+    /// Lets go of all that was foretold, as the ledger moved on to
+    /// `height`, or into another epoch there.
+    pub(super) fn restart(&mut self, height: Height) {
+        self.foretold.clear();
+        if let Some(ahead) = &self.ahead {
+            ahead.restart(height);
+        }
+    }
+
+    /// Runs what may run ahead, if no thread does.
+    fn rehearse(&self) {
+        if let (Does::Asker(asker), Some(ahead)) = (&self.does, &self.ahead) {
+            ahead.run_all(&asker.stage.holding);
         }
     }
 
@@ -171,10 +240,13 @@ impl Applier {
             (Does::Worker(worker), None) => worker.ran()?,
         };
         let Some(executed) = next else {
+            self.rehearse();
             return Ok(None);
         };
         self.owed = self.owed.saturating_sub(1);
-        executed.map(Some)
+        let executed = executed?;
+        self.warmth.learn(executed.burned());
+        Ok(Some(executed))
     }
 }
 
@@ -183,6 +255,8 @@ impl Applier {
 struct Stage {
     holding: Holding,
     audience: Arc<dyn Audience>,
+    /// The heights that run ahead, if any do.
+    ahead: Option<Arc<Ahead>>,
 }
 
 impl Stage {
@@ -196,7 +270,16 @@ impl Stage {
 
     /// Applies `due`, of which the audience is yet to hear.
     fn apply(&self, due: Due) -> io::Result<Executed> {
-        self.holding.run(due, |parted| self.audience.part(parted))
+        let ahead = self.ahead.as_deref();
+        let rehearsal = ahead.and_then(|ahead| ahead.take(due.load()));
+        let refused = rehearsal.as_ref().and(ahead);
+        let part = |parted: &Parted| self.audience.part(parted);
+        let executed = self.holding.run(due, rehearsal, part)?;
+        // What ran after one the ledger did not take, it does not either.
+        if executed.by() == By::Ledger {
+            refused.map(Ahead::forget).unwrap_or_default();
+        }
+        Ok(executed)
     }
 }
 
@@ -234,11 +317,15 @@ impl Asker {
 /// The thread that applies heights.
 #[derive(Debug)]
 struct Worker {
+    /// The heights that run ahead.
+    ahead: Option<Arc<Ahead>>,
     queue: Option<SyncSender<Due>>,
     done: Receiver<io::Result<Executed>>,
     /// Whether it called for the member to be told, which was not yet.
     called: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// The one that runs heights ahead, if it could start.
+    forerunner: Option<JoinHandle<()>>,
 }
 
 impl Worker {
@@ -249,6 +336,7 @@ impl Worker {
         let (tell, done) = mpsc::channel();
         let called = Arc::new(AtomicBool::new(false));
         let calling = Arc::clone(&called);
+        let (ahead, holding) = (stage.ahead.clone(), stage.holding.clone());
         let work = move || {
             let calls = || !calling.swap(true, Ordering::AcqRel);
             let call = || calls().then(&wake).unwrap_or_default();
@@ -256,11 +344,17 @@ impl Worker {
         };
         let name = format!("oleaph-apply-{}", node.get());
         let thread = thread::Builder::new().name(name).spawn(work)?;
+        let forerunner = ahead.clone().and_then(|ahead| {
+            let named = thread::Builder::new().name(format!("oleaph-ahead-{}", node.get()));
+            named.spawn(move || ahead.work(&holding)).ok()
+        });
         Ok(Self {
+            ahead,
             queue: Some(queue),
             done,
             called,
             thread: Some(thread),
+            forerunner,
         })
     }
 
@@ -297,6 +391,9 @@ impl Drop for Worker {
         drop(self.queue.take());
         if let Some(thread) = self.thread.take() {
             let _ended = thread.join();
+        }
+        if let (Some(ahead), Some(forerunner)) = (&self.ahead, self.forerunner.take()) {
+            ahead.finish(forerunner);
         }
     }
 }

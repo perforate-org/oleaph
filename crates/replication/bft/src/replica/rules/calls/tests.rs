@@ -97,7 +97,9 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
     let ticked = Settled::Applied(Applied::Data(Outcome::Committed(Version::new(4))));
     let anyone = Caller::Anonymous;
     assert_eq!(ended, [told(anyone, 2), told(anyone, 3), crowded, ticked]);
+    assert_eq!(ledger.burned(), HEIGHT_FUEL);
     let next = settled(&mut ledger, 9, vec![Command::Call(burning(0))]);
+    assert_eq!(ledger.burned(), 0);
     assert_eq!(next, [told(anyone, 5)], "the next height has its own");
 }
 

@@ -22,7 +22,7 @@ use crate::{Annals, Settled};
 
 /// What one ingress asks.
 #[derive(Debug, Clone)]
-enum Ask {
+pub(super) enum Ask {
     Put(u8, u8),
     Move(u8, u8),
     /// What was read this many versions before the first of all.
@@ -39,7 +39,7 @@ enum Ask {
     Vertex,
 }
 
-fn ask() -> impl Strategy<Value = Ask> {
+pub(super) fn ask() -> impl Strategy<Value = Ask> {
     let key = || any::<u8>();
     prop_oneof![
         60 => (key(), any::<u8>()).prop_map(|(key, value)| Ask::Put(key, value)),
@@ -96,7 +96,7 @@ impl Ask {
 }
 
 /// A block of what is asked, in batches, whose nonces start at `nonce`.
-fn block(asks: &[Ask], (time, nonce): (u64, &mut u64)) -> Tick {
+pub(super) fn block(asks: &[Ask], (time, nonce): (u64, &mut u64)) -> Tick {
     let expiry = Time::new(1_000_000);
     let sender = Principal::of(&caller().verifying_key());
     let mut last = None;
@@ -125,7 +125,7 @@ fn block(asks: &[Ask], (time, nonce): (u64, &mut u64)) -> Tick {
 }
 
 /// A ledger that keeps `kept` versions.
-fn ledger(kept: u64) -> Ledger {
+pub(super) fn ledger(kept: u64) -> Ledger {
     let kept = Retention::new(NonZeroU64::new(kept).unwrap());
     let writer = Principal::of(&caller().verifying_key());
     Ledger::new(ShardState::new(shard(), KvState::new(kept)))
