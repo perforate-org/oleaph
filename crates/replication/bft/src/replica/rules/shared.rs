@@ -211,7 +211,7 @@ mod tests {
     use crate::order::SignedIngress;
     use crate::rejection::Undone;
     use crate::replica::rules::fixture::{apply, proving, side, vouched};
-    use crate::replica::{Grounds, Ledger, Rules as _, Settled};
+    use crate::replica::{Grounds, Ledger, Rehearsing, Rules as _, Settled};
     use crate::view::Time;
 
     /// The rules of a shard whose errands shard 2 gives.
@@ -363,7 +363,14 @@ mod tests {
                 order(&ingress(2 * SECOND, nonce, command.payload().to_vec()))
             });
             let block = Tick::at(Time::new(second * SECOND), writes.collect());
+            let copy = Rehearsing::of(&ledger).unwrap();
+            let ran = copy.run(block.time(), block.commands(), &vouchers());
+            let mut other = ledger.clone();
             let settled = ledger.apply(&block, &vouchers());
+            let foretold = ran.unwrap().adopted_by(&mut other);
+            assert_eq!(foretold.as_ref(), Some(&settled), "as a copy of it says");
+            other.name().unwrap();
+            assert!(other == ledger, "a copy counts the same");
             let refused: Vec<_> = settled.iter().filter_map(refused_with).collect();
             let spent = Outcome::Aborted(Barred::Spent.into());
             assert!(refused.iter().all(|why| *why == spent), "{refused:?}");
