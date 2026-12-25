@@ -1521,9 +1521,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        Contents, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest, Prepare, Way,
+        Contents, Decided, Decisions, Handing, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
+        Prepare, Record, Way,
     };
-    use crate::across::{Deadline, Primary, TxnId};
+    use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::txn::{ReadSet, Transaction, WriteBatch};
     use crate::span::{End, NamespaceId, Span, Spans};
     use crate::version::Version;
@@ -1536,6 +1537,66 @@ mod tests {
 
     fn digest(byte: u8) -> PartDigest {
         PartDigest([byte; 32])
+    }
+
+    /// Decisions on transactions of these ids, primary keys and deadlines,
+    /// each committed at version 9.
+    fn made(those: &[(u128, &str, u64)]) -> Decisions {
+        let mut decisions = Decisions::none();
+        for (id, key, deadline) in those {
+            let primary = Primary::new(NamespaceId::DEFAULT, *key);
+            let at = Stamp::new(Version::new(9), Deadline::new(1));
+            let committed = Decided::Committed(at);
+            let record = Record::new(primary, Deadline::new(*deadline), None, committed);
+            decisions.record(TxnId::new(*id), record);
+        }
+        decisions
+    }
+
+    /// The ids of `decisions`, with the versions they were made at.
+    fn versions(decisions: &Decisions) -> Vec<(u128, u64)> {
+        let made_at = |decided| match decided {
+            Decided::Committed(at) => at.version().get(),
+            Decided::Aborted => 0,
+        };
+        let all = decisions.iter();
+        all.map(|(id, decided)| (id.get(), made_at(decided)))
+            .collect()
+    }
+
+    #[test]
+    fn a_decision_is_forgotten_once_the_horizon_passed_its_deadline() {
+        let mut decisions = made(&[(1, "a", 7), (2, "a", 5), (3, "a", 6)]);
+        let mut forgot = Vec::new();
+        decisions.forget(Deadline::new(6), |id| forgot.push(id.get()));
+        assert_eq!(forgot, [2], "not the one at the horizon");
+        assert_eq!(versions(&decisions), [(1, 9), (3, 9)]);
+        assert_eq!(decisions.forgotten(), Deadline::new(6));
+        decisions.forget(Deadline::new(2), |id| forgot.push(id.get()));
+        assert_eq!(decisions.forgotten(), Deadline::new(6), "it moves on only");
+    }
+
+    #[test]
+    fn decisions_go_with_the_span_of_their_primary_keys() {
+        let mut decisions = made(&[(1, "a", 5), (2, "m", 5), (3, "p", 5)]);
+        let span = Span::new("m", End::Before("p".into())).unwrap();
+        let theirs = decisions.within(&span);
+        let mut went = Vec::new();
+        decisions.drop_in(&span, |id| went.push(id.get()));
+        assert_eq!(went, [2]);
+        assert_eq!(versions(&decisions), [(1, 9), (3, 9)]);
+        assert_eq!(versions(&theirs), [(2, 0)], "their versions say nothing");
+    }
+
+    #[test]
+    fn decisions_that_join_are_those_wanted_and_not_known() {
+        let mut decisions = made(&[(1, "a", 5)]);
+        let mut others = made(&[(1, "m", 5), (2, "m", 5), (3, "m", 5)]);
+        others.forget(Deadline::new(4), drop);
+        let (fence, version) = (Deadline::new(3), Version::new(12));
+        decisions.join(&others, version, fence, |id| id != TxnId::new(3));
+        assert_eq!(versions(&decisions), [(1, 9), (2, 12)]);
+        assert_eq!(decisions.forgotten(), fence, "no further than the fence");
     }
 
     fn decode(encoded: &[u8]) -> Result<Outline, DecodeError> {

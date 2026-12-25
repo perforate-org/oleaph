@@ -653,21 +653,21 @@ fn put(writes: WriteBatch, key: Vec<u8>, value: &[u8]) -> WriteBatch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arrival, Decisions, Handing, Kept, Moving, Passage, Prepare, Procedures};
-    use super::{Transit, Unhanded, Way};
+    use super::{Abort, Arrival, Decisions, Hand, Handing, Kept, Mover, Moving, Passage, Prepare};
+    use super::{Procedures, Transit, Unhanded, Way};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::Command;
     use crate::command::call::Call;
     use crate::command::install::{Fuel, Install};
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::script::asked::Asked;
-    use crate::command::two_phase::Contents;
+    use crate::command::two_phase::{Contents, Decided, Record};
     use crate::command::txn::WriteBatch;
     use crate::draft::Draft;
     use crate::lifetime::{Lifetime, Parcel, Stored};
     use crate::outcome::Interpreted;
     use crate::span::{End, NamespaceId, Span, Spans};
-    use crate::state::{KvState, Sure as _};
+    use crate::state::{KvState, Locks, Sure as _};
     use crate::version::Version;
 
     fn span(start: &str, end: &str) -> Span {
@@ -712,6 +712,74 @@ mod tests {
         };
         assert_eq!(left, swept(Spans::from(span("a", "c"))));
         assert_eq!(right, swept(rest), "with the span that did not come");
+    }
+
+    #[test]
+    fn a_span_given_is_litter_and_one_taken_is_here() {
+        let id = TxnId::new(1);
+        let primary = Primary::new(NamespaceId::DEFAULT, "n");
+        let mut decisions = Decisions::none();
+        let record = Record::new(primary.clone(), Deadline::new(9), None, Decided::Aborted);
+        decisions.record(TxnId::new(7), record);
+        let passage = Passage::new(id, primary, Deadline::new(9), span("m", "p"));
+        let mut transit = Transit {
+            arrival: Some(Arrival { passage, decisions }),
+            ..Transit::EMPTY
+        };
+        let mut locks = Locks::none();
+        let mut change = |way, from, to| {
+            let handing = Handing::new(way, span(from, to), Contents::new([0; 32]));
+            let mut noted = Vec::new();
+            let at = (id, Version::new(4));
+            transit.change_hands(&mut locks, at, &handing, |one: TxnId| noted.push(one.get()));
+            (transit.clone(), noted)
+        };
+        let litter = Spans::from(span("a", "c"));
+        let (gave, noted) = change(Way::Give, "a", "c");
+        assert_eq!((gave.litter, noted), (litter.clone(), Vec::new()));
+        let taken = Transit {
+            arrival: None,
+            litter,
+            floor: Version::new(4),
+        };
+        let came = change(Way::Take, "m", "p");
+        assert_eq!(came, (taken, vec![7]), "with its decisions");
+        let went = change(Way::Give, "m", "p");
+        assert_eq!(went.1, [7], "which go with it again");
+    }
+
+    #[test]
+    fn a_span_is_expected_once_it_is_opened_and_no_other_beside_it() {
+        let state = state(&[]);
+        let passage = |id| {
+            let primary = Primary::new(NamespaceId::DEFAULT, "z");
+            Passage::new(TxnId::new(id), primary, Deadline::new(9), span("m", "p"))
+        };
+        let mut transit = Transit {
+            litter: Spans::from(span("m", "z")),
+            ..Transit::EMPTY
+        };
+        let mut locks = Locks::none();
+        let mut open = |arriving| {
+            let kept = Kept::new(&state.keys, Version::ZERO);
+            let mut mover = Mover::new(kept, &mut transit, &mut locks, Deadline::new(1));
+            mover.hand(Hand::Open(arriving)).sure()
+        };
+        assert_eq!(open(passage(1)), Ok(WriteBatch::new()));
+        let beside = open(passage(2));
+        assert!(
+            matches!(beside, Err(Abort::Held { by, .. }) if by == TxnId::new(1)),
+            "{beside:?}"
+        );
+        let expected = Transit {
+            arrival: Some(Arrival {
+                passage: passage(1),
+                decisions: Decisions::none(),
+            }),
+            litter: Spans::from(span("p", "z")),
+            ..Transit::EMPTY
+        };
+        assert_eq!(transit, expected, "what is left there is staged over");
     }
 
     #[test]
