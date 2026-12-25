@@ -6,20 +6,16 @@
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
+use oleaph_doors::Guest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 
 use crate::connection::{After, Connection, Databases, Server};
 use crate::frame::{self, Malformed, Parsed, Request};
 use crate::keyspace::Keyspace;
 use crate::refusal::Refusal;
 use crate::reply::Reply;
-
-/// How long the server waits after it fails to take a client, as when it
-/// has no file descriptors left, before it tries again.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// How much a connection reads at once, at most.
 const READ_SIZE: usize = 16 << 10;
@@ -34,10 +30,7 @@ pub async fn serve<K: Keyspace + Send + 'static>(
 ) {
     let mut last = 0_u64;
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            tokio::time::sleep(ACCEPT_PAUSE).await;
-            continue;
-        };
+        let stream = oleaph_doors::next(&listener).await;
         last = last.wrapping_add(1);
         let id = last;
         let databases = Arc::clone(&databases);
@@ -51,12 +44,11 @@ pub async fn serve<K: Keyspace + Send + 'static>(
 
 /// Answers the client on `stream`, connection `id`, until it closes.
 async fn answer<K: Keyspace>(
-    mut stream: TcpStream,
+    mut stream: Guest,
     databases: &Databases<K>,
     server: &Server,
     id: u64,
 ) -> io::Result<()> {
-    stream.set_nodelay(true)?;
     let mut connection = databases.connect(server, id);
     let mut arrived: Vec<u8> = Vec::new();
     let mut read = [0_u8; READ_SIZE];
