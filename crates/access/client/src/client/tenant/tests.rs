@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_bft::{
-    Claim, Epoch, IngressId, Ledger, Listed as Proofs, Onward, Order, Presence, Residence, Setting,
-    Shared, SignedIngress, Tenant, Terms, Time as Moment,
+    Claim, Credits, Epoch, IngressId, Ledger, Listed as Proofs, Onward, Order, Presence, Prices,
+    Residence, Setting, Shared, SignedIngress, Tenant, Terms, Till, Time as Moment,
 };
 use oleaph_codec::Order as Way;
 use oleaph_consensus::{NodeId, Peer};
@@ -21,7 +21,9 @@ use oleaph_meta::NamespaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::{Ask, Tenants};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Deadline, End, KvState, Limit, Span, Version, Window, WriteBatch};
+use oleaph_storage::{
+    Abort, Barred, Deadline, End, KvState, Limit, Span, Version, Window, WriteBatch,
+};
 use parking_lot::Mutex;
 
 use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Unopened};
@@ -55,9 +57,20 @@ struct Roads(Arc<Town>);
 
 impl Town {
     fn new() -> Arc<Self> {
-        let rules = Tenants::new([principal(&key(STEWARD))]);
-        let directory = ledger(DIRECTORY, [EAST, WEST]).ruled(Arc::new(rules));
-        let sharing = || Arc::new(Shared::new(DIRECTORY));
+        Self::under(Shared::new(DIRECTORY))
+    }
+
+    /// One whose namespaces pay the steward: a credit for each unit.
+    fn charging() -> Arc<Self> {
+        let till = Till::new(principal(&key(STEWARD)), Prices::new(1, 0, 1));
+        Self::under(Shared::new(DIRECTORY).paid_at(till))
+    }
+
+    /// One whose shards but the directory have `rules`.
+    fn under(rules: Shared) -> Arc<Self> {
+        let tenants = Tenants::new([principal(&key(STEWARD))]);
+        let directory = ledger(DIRECTORY, [EAST, WEST]).ruled(Arc::new(tenants));
+        let sharing = || Arc::new(rules);
         let east = ledger(EAST, [DIRECTORY, WEST]).ruled(sharing());
         let west = ledger(WEST, [DIRECTORY, EAST]).ruled(sharing());
         let ledgers = [(DIRECTORY, directory), (EAST, east), (WEST, west)];
@@ -604,6 +617,77 @@ fn a_steward_moves_a_namespace_at_once() {
         Ok(()),
         "there already"
     );
+}
+
+#[test]
+fn whom_the_namespaces_pay_says_how_much_was_paid() {
+    let town = Town::charging();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let shop = ready(ann.open(&name("shop"))).unwrap();
+    let unpaid = put(&ann, shop, "a", "apple");
+    let why = Abort::Barred(Barred::Unpaid);
+    assert!(
+        matches!(&unpaid, Err(Error::Refused(abort)) if *abort == why),
+        "{unpaid:?}"
+    );
+
+    let steward = steward(&town);
+    let pay = |by: &Client<_, _>, called, paid| ready(by.pay(&name(called), Credits::new(paid)));
+    assert_eq!(pay(&ann, "shop", 9), Err(Unopened::Unentrusted));
+    assert_eq!(pay(&steward, "game", 9), Err(Unopened::Unnamed));
+    for paid in [1, 1, 0] {
+        assert_eq!(pay(&steward, "shop", paid), Ok(()), "{paid}");
+    }
+    put(&ann, shop, "a", "apple").unwrap();
+    assert!(put(&ann, shop, "a", "pear").is_err(), "one was paid for");
+
+    // It is paid for where it goes, with all that was paid before.
+    assert_eq!(ready(steward.rehouse(&name("shop"), WEST)), Ok(()));
+    assert_eq!(pay(&steward, "shop", 2), Ok(()));
+    let (shard, tenancy) = ready(ann.tenancy(&name("shop"))).unwrap();
+    let account = tenancy.account();
+    assert_eq!(
+        (shard, account.paid(), account.left()),
+        (WEST, Credits::new(2), Credits::new(1))
+    );
+    put(&ann, shop, "a", "pear").unwrap();
+    assert_eq!(
+        ready(ann.tenancy(&name("game"))).err(),
+        Some(Unopened::Unnamed)
+    );
+}
+
+#[test]
+fn a_deposit_that_is_not_answered_is_not_said_to_be_refused() {
+    let town = Town::charging();
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    let steward = steward(&town);
+    let mut paid = 0;
+    // Losing the first calls loses the deposit, or also what is read after it.
+    for lost in 0..32 {
+        paid += 1;
+        town.lost.store(lost, Ordering::Relaxed);
+        let told = ready(steward.pay(&name("shop"), Credits::new(paid)));
+        town.lost.store(0, Ordering::Relaxed);
+        assert_ne!(told, Err(Unopened::Unentrusted), "{lost} calls lost");
+    }
+}
+
+#[test]
+fn what_is_paid_for_a_namespace_that_moves_waits_until_it_came() {
+    let town = Town::charging();
+    asked(&town, &Ask::Share(WEST));
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    asked(&town, &Ask::Move(SHOP, WEST));
+    run_errands(&town);
+    let steward = steward(&town);
+    let paid = ready(steward.pay(&name("shop"), Credits::new(5)));
+    assert_eq!(paid, Err(Unopened::Pending));
+    let (shard, _) = ready(ann.tenancy(&name("shop"))).unwrap();
+    assert_eq!(shard, EAST, "which gave it, and tells of it still");
 }
 
 #[test]

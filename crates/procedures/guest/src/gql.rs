@@ -1,4 +1,4 @@
-//! GQL, as a procedure asks it of the namespace's graph.
+//! GQL and SQL, as a procedure asks it of the namespace's graph.
 //!
 //! The engine is linked into the component that asks, so that every replica
 //! runs the same one, and what it does counts against the call's fuel.
@@ -19,7 +19,7 @@ use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
 pub use oleaph_gql::{
     Answer, BadName, Cause, Fault, Hop, Missing, Name, Refused, Statement, Text, Unfit, Value, Way,
-    Why,
+    Why, numbered,
 };
 
 use crate::__bindings::oleaph::db::engine as host;

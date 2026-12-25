@@ -36,13 +36,19 @@ const room = sockets({
 });
 
 /** What the host is asked for while the app is built, where there is none. */
-const built = (() => {
+const built = [
+  () => performance.now(),
+  () => Math.random() < 1,
+  () => crypto.randomUUID(),
+  () => db.get(counts, "count"),
+  () => db.gql("RETURN 1 AS one"),
+].map((ask) => {
   try {
-    return [performance.now(), Math.random() < 1, crypto.randomUUID()];
+    return ask();
   } catch (error) {
-    return (error as Error).message;
+    return (error as Error).message.split(" ", 1)[0];
   }
-})();
+});
 
 const app = new Hono();
 app.get("/", (c) => c.text("hello"));
@@ -97,7 +103,7 @@ app.get("/standard", async (c) => {
   const normal = "e\u0301".normalize() === "\u00e9";
   return c.json([URL.canParse("/a", "http://b"), URL.canParse("/a"), set, normal, later]);
 });
-app.get("/built", (c) => c.json([built, crypto.randomUUID().length]));
+app.get("/built", (c) => c.json([...built, crypto.randomUUID().length]));
 app.post("/say", async (c) => {
   db.publish("room", await c.req.text());
   return c.text("said");
@@ -153,6 +159,20 @@ export const { call, catalog } = procedures(
     ask(call) {
       const { columns, rows } = db.gql(call.text(0), { name: call.text(1), at: 7n });
       return shown({ columns, rows });
+    },
+    /** What SQL makes of a table, a row of which it changes, in turn. */
+    tables() {
+      db.sql("INSERT INTO shop (name, since) VALUES ($1, $2), ('south', 2020)", ["north", 2019n]);
+      db.sql("UPDATE shop SET since = since + 1 WHERE name = $1", ["north"]);
+      const { columns, rows } = db.sql("SELECT name, since FROM shop ORDER BY since, name");
+      const asked = db.gql("MATCH (s:shop) RETURN count(*) AS many").rows;
+      let refused;
+      try {
+        db.sql("CREATE TABLE more (name TEXT)");
+      } catch (error) {
+        refused = (error as GraphError).code;
+      }
+      return shown({ columns, rows, asked, refused });
     },
     /** What the graph's methods make of two nodes, which it adds, in turn. */
     graph() {

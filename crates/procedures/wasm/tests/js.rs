@@ -164,11 +164,11 @@ fn a_js_app_has_what_its_engine_lacks_of_the_web() {
 #[test]
 fn a_js_app_asks_the_host_in_its_calls_and_not_while_it_is_built() {
     let mut state = installed();
-    let refused = "crypto.randomUUID asks the host, and there is none while the app is built: use it in a call";
-    assert_eq!(
-        get(&mut state, 2, "/built").1,
-        format!(r#"["{refused}",36]"#)
-    );
+    let built = r#"[0,true,"crypto.randomUUID","get","query",36]"#;
+    assert_eq!(get(&mut state, 2, "/built").1, built);
+    let mut state = installed_as(js_node());
+    let hello = get(&mut state, 2, "/files").1;
+    assert_eq!(get(&mut state, 3, "/built").1, hello);
 }
 
 #[test]
@@ -730,6 +730,19 @@ fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
     };
     let why = String::from_utf8(why).unwrap();
     assert!(why.contains("may not write"), "{why}");
+}
+
+#[test]
+fn a_js_app_asks_sql_of_the_engine_it_carries() {
+    let mut state = granted();
+    let call = Call::app(js(), "tables".into(), Vec::new(), Vec::new());
+    let wanted = concat!(
+        r#"{"columns":["name","since"],"#,
+        r#""rows":[{"name":"north","since":"2020n"},{"name":"south","since":"2020n"}],"#,
+        r#""asked":[{"many":"2n"}],"refused":"invalid-argument"}"#,
+    );
+    let said = replied(&mut state, 3, Access::Write, call);
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
 }
 
 #[test]
