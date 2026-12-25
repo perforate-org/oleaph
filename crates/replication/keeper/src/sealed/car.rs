@@ -37,7 +37,9 @@ pub(crate) fn put_block(out: &mut Vec<u8>, block: &[u8]) -> Cid {
     }
     let mut left = cid.len().saturating_add(block.len());
     while left > 0x7f {
-        out.push(u8::try_from(left & 0x7f).unwrap_or_default() | 0x80);
+        let seven = u8::try_from(left & 0x7f).unwrap_or_default();
+        // More follow.
+        out.push(seven.saturating_add(0x80));
         left >>= 7;
     }
     out.push(u8::try_from(left).unwrap_or_default());
@@ -53,7 +55,8 @@ pub(crate) fn block(bytes: &[u8]) -> Option<&[u8]> {
     let mut shift = 0_u32;
     loop {
         let (byte, after) = rest.split_first()?;
-        len |= usize::from(byte & 0x7f).checked_shl(shift)?;
+        let seven = usize::from(byte & 0x7f).checked_shl(shift)?;
+        len = len.checked_add(seven)?;
         rest = after;
         shift = shift.checked_add(7)?;
         if byte & 0x80 == 0 {
@@ -95,6 +98,9 @@ mod tests {
             out.push(0);
             assert_eq!(block(&out), None, "{len}");
         }
+        let mut longest = Vec::new();
+        let _name = put_block(&mut longest, &[7; 91]);
+        assert_eq!(longest.len(), 1 + 127, "its length takes one byte");
         assert_eq!(block(&[]), None);
         assert_eq!(block(&[0x80; 20]), None);
         assert_eq!(block(&[1, 1]), None, "shorter than a CID");

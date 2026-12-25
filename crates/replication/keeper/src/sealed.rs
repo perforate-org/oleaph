@@ -193,12 +193,6 @@ impl<'a> Reading<'a> {
         let packed = u128::from_le_bytes(*trailer);
         let start = u64::try_from(packed & u128::from(u64::MAX)).unwrap_or(u64::MAX);
         let end = u64::try_from(packed >> 64).unwrap_or(u64::MAX);
-        let holds = number
-            .saturating_mul(wide(FRAME))
-            .saturating_add(wide(frame.len()));
-        if start > end || end > holds {
-            return Err(damaged("the index lies outside"));
-        }
         Ok(Some(Self {
             ring,
             part,
@@ -235,19 +229,19 @@ impl<'a> Reading<'a> {
         let first = range.start.div_euclid(frame);
         let past = range.end.div_ceil(frame);
         let (last, ref tail) = self.last;
-        let sealed = past.min(last);
+        let sealed = first..past.min(last);
         let mut frames = Vec::new();
-        if first < sealed {
-            let (from, to) = (starts(first), starts(sealed));
+        if !sealed.is_empty() {
+            let (from, to) = (starts(sealed.start), starts(sealed.end));
             let blocks = (self.part)(from, to.saturating_sub(from))?
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "it is gone"))?;
-            for (number, bytes) in (first..sealed).zip(blocks.chunks(BLOCK)) {
+            for (number, bytes) in sealed.zip(blocks.chunks(BLOCK)) {
                 let block = car::block(bytes).ok_or_else(|| damaged("a block is cut short"))?;
                 let place = format!("{}/{number}", self.place);
                 frames.extend(self.ring.open(&place, block).map_err(damaged)?);
             }
         }
-        if past > last {
+        if (first..past).contains(&last) {
             frames.extend_from_slice(tail);
         }
         let before = first.min(last).saturating_mul(frame);
@@ -267,7 +261,7 @@ mod tests {
 
     use oleaph_seal::Keyring;
 
-    use super::{BLOCK, FRAME, File, HEADER, Reading, Writing, blurred};
+    use super::{BLOCK, FRAME, File, HEADER, Reading, TRAILER, Writing, blurred};
 
     fn ring(digits: &str) -> Keyring {
         digits.repeat(32).parse().unwrap()
@@ -370,6 +364,13 @@ mod tests {
         let (one, other) = swapped[HEADER..].split_at_mut(BLOCK);
         one.swap_with_slice(&mut other[..BLOCK]);
         assert!(!opens(&swapped, at));
+    }
+
+    #[test]
+    fn a_frame_takes_all_that_fits() {
+        let [full, more] = [0, 1].map(|more| file(&body(FRAME - TRAILER + more), &[]));
+        assert_eq!(full.bytes.len(), HEADER + BLOCK);
+        assert!(more.bytes.len() > full.bytes.len());
     }
 
     #[test]
