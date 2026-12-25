@@ -832,7 +832,7 @@ mod tests {
         let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "z"),
-            Deadline::new(0),
+            Deadline::ZERO,
             draft.into_part(NamespaceId::DEFAULT),
         );
         let _outcome = kv

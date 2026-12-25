@@ -152,7 +152,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(0)
+            Deadline::from_millis(0)
         }
 
         async fn pause(&self, _length: Duration) {}

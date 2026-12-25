@@ -402,10 +402,10 @@ async fn a_state_that_holds_a_later_change_is_none_to_start_from() {
     let mut draft = Draft::new(at);
     draft.put("a", "2");
     let part = draft.into_part(NamespaceId::DEFAULT);
-    let (id, until) = (TxnId::new(1), Deadline::new(u64::MAX));
+    let (id, until) = (TxnId::new(1), Deadline::MAX);
     let prepare = Prepare::alone(id, primary(), until, part).unwrap();
     let ahead = alone.replica.now().after(Duration::from_secs(5));
-    let commit = Decision::Commit(Deadline::new(ahead.get().div_euclid(1_000_000)));
+    let commit = Decision::Commit(Deadline::from_millis(ahead.get().div_euclid(1_000_000)));
     let decide = Decide::new(id, primary(), until, commit);
     for command in [Command::Prepare(prepare), Command::Decide(decide)] {
         let _outcome = alone.replica.propose(command).await.unwrap();

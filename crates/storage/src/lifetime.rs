@@ -307,7 +307,7 @@ mod tests {
             [0, b'v'],
             "lasting"
         );
-        let until = Stored::new(b"v", Lifetime::Until(Deadline::from_micros(2))).encode();
+        let until = Stored::new(b"v", Lifetime::Until(Deadline::from_nanos(2))).encode();
         assert_eq!(until, [1, 2, 0, 0, 0, 0, 0, 0, 0, b'v'], "until");
         for bad in [&[][..], &[2, b'v'], &[1, 2, 0, 0]] {
             assert_eq!(Stored::read(bad), None, "{bad:?}");
@@ -316,22 +316,22 @@ mod tests {
 
     #[test]
     fn a_value_is_gone_at_its_deadline() {
-        let stored = Stored::new(b"v", Lifetime::Until(Deadline::new(5)));
-        assert_eq!(stored.at(Deadline::new(4)), Some(b"v".as_slice()), "before");
-        assert_eq!(stored.at(Deadline::new(5)), None, "at");
-        assert_eq!(stored.at(Deadline::new(6)), None, "after");
-        let lasting = Stored::new(b"v", Lifetime::Lasting);
+        let stored = Stored::new(b"v", Lifetime::Until(Deadline::from_millis(5)));
         assert_eq!(
-            lasting.at(Deadline::new(u64::MAX)),
+            stored.at(Deadline::from_millis(4)),
             Some(b"v".as_slice()),
-            "lasting"
+            "before"
         );
+        assert_eq!(stored.at(Deadline::from_millis(5)), None, "at");
+        assert_eq!(stored.at(Deadline::from_millis(6)), None, "after");
+        let lasting = Stored::new(b"v", Lifetime::Lasting);
+        assert_eq!(lasting.at(Deadline::MAX), Some(b"v".as_slice()), "lasting");
     }
 
     proptest! {
         #[test]
         fn stored_values_roundtrip(value in proptest::collection::vec(any::<u8>(), 0..16), deadline in proptest::option::of(any::<u64>())) {
-            let lifetime = deadline.map_or(Lifetime::Lasting, |millis| Lifetime::Until(Deadline::new(millis)));
+            let lifetime = deadline.map_or(Lifetime::Lasting, |millis| Lifetime::Until(Deadline::from_millis(millis)));
             let encoded = Stored::new(&value, lifetime).encode();
             prop_assert_eq!(Stored::read(&encoded), Some(Stored::new(&value, lifetime)));
         }

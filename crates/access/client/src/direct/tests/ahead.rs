@@ -183,10 +183,10 @@ impl Shards for Pair {
         let replica = self.replica(shard);
         Some(match call {
             Call::Txn(..) => Reply::Certified(vec![1]),
-            Call::Query(asked) => asked.answer(replica, Deadline::new(NOW)).await,
+            Call::Query(asked) => asked.answer(replica, Deadline::from_millis(NOW)).await,
             Call::Rehearse(asked) => {
                 self.count_rehearsal();
-                asked.answer(replica, Deadline::new(NOW)).await
+                asked.answer(replica, Deadline::from_millis(NOW)).await
             }
             Call::Propose(command) => {
                 self.sent.lock().push((shard, command.clone()));
@@ -208,7 +208,7 @@ impl Shards for Pair {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(NOW)
+        Deadline::from_millis(NOW)
     }
 
     async fn pause(&self, _length: std::time::Duration) {
@@ -310,7 +310,7 @@ fn hold(pair: &Pair, name: &str) {
     let part = draft.into_part(NamespaceId::DEFAULT);
     let part = part.by(crate::fixture::shop(), Digest::component(b"shop"));
     let outline = Outline::of([part.digest().unwrap()]).unwrap();
-    let (id, deadline) = (TxnId::new(99), Deadline::new(NOW + 10_000));
+    let (id, deadline) = (TxnId::new(99), Deadline::from_millis(NOW + 10_000));
     let primary = Primary::new(NamespaceId::DEFAULT, b"app/shop/a".to_vec());
     let prepare = Prepare::new(id, primary.clone(), deadline, outline, part);
     let replica = pair.replica(ShardId::new(2));
@@ -577,7 +577,7 @@ fn an_app_changes_the_graph_across_shards_as_it_is_granted() {
 
 /// `call`, delivering a message.
 fn delivering(call: oleaph_storage::Call) -> oleaph_storage::Call {
-    let until = Deadline::new(NOW.checked_add(60_000).unwrap());
+    let until = Deadline::from_millis(NOW.checked_add(60_000).unwrap());
     call.delivering(Delivery::new(MessageId::new([1; 20]), until))
 }
 
@@ -605,7 +605,7 @@ fn a_message_across_shards_tells_the_clock_of_its_first_key() {
     let home = pair.locate(NamespaceId::DEFAULT, b"app/shop/z").unwrap();
     // It commits after the shards prepared it, and being told of it again
     // moves no clock.
-    let shown = Deadline::new(NOW.checked_add(5).unwrap()).next();
+    let shown = Deadline::from_millis(NOW.checked_add(5).unwrap()).next();
     for after in [5, 9] {
         let clock = NOW.checked_add(after).unwrap();
         pair.replica(home).tick(clock);

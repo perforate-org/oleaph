@@ -225,12 +225,14 @@ impl Found {
             Part::Single(Single::Cursor) => self.cursor = Some(decoded(value)?),
             Part::Single(Single::Session) => self.session = Some(decoded(value)?),
             Part::Single(Single::Began) => {
-                self.began = Some(Deadline::new(decoded(value)?));
+                self.began = Some(Deadline::from_millis(decoded(value)?));
                 let _new = self.passing.insert(key);
             }
             Part::Seen => {
                 let (seen, value, deadline) = decoded(value)?;
-                let _none = self.seen.insert(seen, (value, Deadline::new(deadline)));
+                let _none = self
+                    .seen
+                    .insert(seen, (value, Deadline::from_millis(deadline)));
                 let _new = self.passing.insert(key);
             }
             Part::Known(digest) => {

@@ -74,7 +74,7 @@ fn put(key: &[u8]) -> Vec<u8> {
 }
 
 fn order(command: Command) -> Vec<u8> {
-    Order::Command(Proposal::new(command, Deadline::new(1)).unwrap())
+    Order::Command(Proposal::new(command, Deadline::from_millis(1)).unwrap())
         .encode()
         .unwrap()
 }
@@ -412,7 +412,7 @@ fn held_reads_back_as_written() {
     let mut gates = super::Gates::default();
     let _new = gates.admit(oleaph_cft::FastId::new(2, 7));
     let mut pledge = super::Pledge::new();
-    pledge.raise(Deadline::new(8));
+    pledge.raise(Deadline::from_millis(8));
     let unfounded = Held {
         applied: Index::new(9),
         peers: peers.clone().into(),
@@ -626,7 +626,7 @@ fn vertex(vgp: u16) -> Vec<u8> {
         vgp: oleaph_graph::Vgp::new(vgp),
         labels: Vec::new(),
     };
-    Order::Command(Proposal::new(Command::Graph(change), Deadline::new(1)).unwrap())
+    Order::Command(Proposal::new(Command::Graph(change), Deadline::from_millis(1)).unwrap())
         .encode()
         .unwrap()
 }

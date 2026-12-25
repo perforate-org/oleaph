@@ -68,7 +68,7 @@ fn called(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Int
     let outcome = state
         .apply_at(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Call(call),
         )
         .unwrap_or_else(|never| match never {});
@@ -221,7 +221,7 @@ fn a_hono_app_sets_a_timer_whose_firing_its_procedure_takes() {
     let outcome = state
         .apply_at(
             Version::new(3),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -250,7 +250,7 @@ fn fire(
     let outcome = state
         .apply_at(
             Version::new(version),
-            Deadline::new(moment),
+            Deadline::from_millis(moment),
             Command::Outcalled(Outcalled::fired(id)),
         )
         .unwrap_or_else(|never| match never {});
@@ -372,7 +372,7 @@ fn published(state: &mut KvState, version: u64, command: Command) -> Vec<(String
     let _outcome = state
         .apply_noting(
             Version::new(version),
-            Deadline::new(5_000),
+            Deadline::from_millis(5_000),
             command,
             |noted| {
                 if let Noted::Published(_, published) = noted {
@@ -615,7 +615,12 @@ fn express_and_hono_apps_share_their_engines_code() {
 
 /// What `command` comes to on `state`, a shard that keeps a graph.
 fn done(state: &mut ShardState, version: u64, command: Command) -> Outcome {
-    let applied = state.apply_noting(Version::new(version), Deadline::new(1_000), command, |_| {});
+    let applied = state.apply_noting(
+        Version::new(version),
+        Deadline::from_millis(1_000),
+        command,
+        |_| {},
+    );
     let Applied::Data(outcome) = applied.sure() else {
         panic!("a command of the data")
     };

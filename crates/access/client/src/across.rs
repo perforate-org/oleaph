@@ -1157,7 +1157,7 @@ fn outline(parts: BTreeMap<ShardId, Part>, by: Option<&Author>) -> Option<(Outli
 fn proposed<'answers>(answers: impl IntoIterator<Item = &'answers Prepared>) -> Decision {
     answers
         .into_iter()
-        .try_fold(Deadline::new(0), |past, prepared| match prepared {
+        .try_fold(Deadline::ZERO, |past, prepared| match prepared {
             Prepared::Locked(at) => Some(past.max(at.next())),
             Prepared::Refused | Prepared::Aborted(_) | Prepared::Unknown => None,
         })
@@ -1225,11 +1225,14 @@ mod tests {
     use super::{Coordinator, Mixed, Transacted};
 
     /// When every transaction here commits.
-    const COMMITTED: Stamp = Stamp::new(Version::new(3), Deadline::new(90));
+    const COMMITTED: Stamp = Stamp::new(Version::new(3), Deadline::from_millis(90));
 
     /// When shard `id` prepares its part of any transaction.
     fn prepared_on(id: ShardId) -> Stamp {
-        Stamp::new(Version::new(2), Deadline::new(id.get().saturating_mul(10)))
+        Stamp::new(
+            Version::new(2),
+            Deadline::from_millis(id.get().saturating_mul(10)),
+        )
     }
     use crate::remote::{Call, Progress, Reply};
     use crate::shards::{Error, Shards};
@@ -1387,7 +1390,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(0)
+            Deadline::ZERO
         }
 
         fn next_txn(&self) -> TxnId {
@@ -1483,7 +1486,7 @@ mod tests {
             };
             assert_eq!(put_a_and_z(&shards), Transacted::Committed(Version::new(3)));
             let millis = u64::try_from(ttl.as_millis()).unwrap();
-            let deadline = Deadline::new(millis);
+            let deadline = Deadline::from_millis(millis);
             let deadlines = shards.deadlines.lock().clone();
             assert_eq!(deadlines, [deadline, deadline], "{assurance:?}");
         }
@@ -1620,7 +1623,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(0)
+            Deadline::ZERO
         }
 
         fn next_txn(&self) -> TxnId {
@@ -1639,7 +1642,7 @@ mod tests {
         let shut = Abort::Held {
             by: TxnId::new(7),
             primary: Primary::new(NamespaceId::DEFAULT, "a"),
-            deadline: Deadline::new(5),
+            deadline: Deadline::from_millis(5),
         };
         let lost = || Reply::Failed("lost".into());
         let committed = Some(Transacted::Committed(Version::new(3)));
@@ -1755,7 +1758,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(0)
+            Deadline::ZERO
         }
 
         fn next_txn(&self) -> TxnId {
@@ -1873,7 +1876,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(0)
+            Deadline::ZERO
         }
 
         fn next_txn(&self) -> TxnId {

@@ -59,7 +59,7 @@ impl Pair {
 
     /// Applies `command` to both, which come to the same.
     fn apply(&mut self, version: u64, command: Command) {
-        let (version, now) = (Version::new(version), Deadline::new(0));
+        let (version, now) = (Version::new(version), Deadline::ZERO);
         let mut in_memory = Vec::new();
         let expected = self
             .memory

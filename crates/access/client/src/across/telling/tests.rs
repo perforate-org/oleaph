@@ -116,7 +116,13 @@ impl Late {
         let part = draft.into_part(SPACE);
         let outline = Outline::of([part.digest().unwrap()]).unwrap();
         let primary = Primary::new(SPACE, b"a".to_vec());
-        let prepare = Prepare::new(TxnId::new(9), primary, Deadline::new(1_000), outline, part);
+        let prepare = Prepare::new(
+            TxnId::new(9),
+            primary,
+            Deadline::from_millis(1_000),
+            outline,
+            part,
+        );
         let _prepared = self.shards[1].apply(Command::Prepare(prepare));
         assert!(self.is_locked());
     }
@@ -155,7 +161,7 @@ impl Shards for Late {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(100)
+        Deadline::from_millis(100)
     }
 
     async fn pause(&self, _length: Duration) {

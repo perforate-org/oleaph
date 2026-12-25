@@ -258,7 +258,7 @@ fn no_two_edges_go_by_one_number() {
     // in another at the same moment.
     for (version, many) in [(4, 9), (5, 1)] {
         let call = Command::Call(asking(&vec![one.clone(); many]));
-        let (at, moment) = (Version::new(version), Deadline::new(9));
+        let (at, moment) = (Version::new(version), Deadline::from_millis(9));
         let applied = state.apply_noting(at, moment, call, |_| {}).sure();
         let Applied::Data(outcome) = applied else {
             panic!("{applied:?}");

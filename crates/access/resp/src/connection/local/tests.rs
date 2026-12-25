@@ -16,7 +16,7 @@ fn command(words: &[&str]) -> Command {
 }
 
 fn run_all(held: &mut Living, commands: &[&[&str]]) -> (Vec<Reply>, Vec<KvOp>) {
-    let mut session = Session::new(Deadline::new(0), held);
+    let mut session = Session::new(Deadline::ZERO, held);
     let replies = {
         let local = Local::new(&mut session);
         commands
@@ -166,7 +166,7 @@ fn the_keyspace_answers_from_the_session() {
 
     let mut held = Living::new();
     let _old = held.insert(b"k".to_vec(), (b"v".to_vec(), Lifetime::Lasting));
-    let mut session = Session::new(Deadline::new(0), &mut held);
+    let mut session = Session::new(Deadline::ZERO, &mut held);
     let local = Local::new(&mut session);
     let found = local.get(b"k").now_or_never().unwrap();
     assert_eq!(found.unwrap(), Some(b"v".to_vec()));

@@ -109,7 +109,7 @@ impl Shards for Scripted {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(100)
+        Deadline::from_millis(100)
     }
 
     async fn pause(&self, length: Duration) {
@@ -303,7 +303,7 @@ fn run_call(shards: &Scripted) -> Result<Interpreted, Error> {
 #[test]
 fn a_call_is_one_command_and_gives_its_reply() {
     let shards = Scripted::new([Reply::Applied(Outcome::Called {
-        at: Stamp::new(Version::new(5), Deadline::new(0)),
+        at: Stamp::new(Version::new(5), Deadline::ZERO),
         reply: Interpreted::Replied(b":1\r\n".to_vec()),
     })]);
     assert_eq!(
@@ -352,7 +352,7 @@ fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
     let shards = Scripted::new([
         Reply::Misrouted(halves.right().clone()),
         Reply::Applied(Outcome::Called {
-            at: Stamp::new(Version::new(5), Deadline::new(0)),
+            at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
         }),
     ]);
@@ -396,13 +396,13 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
     let prepared = || {
         Reply::Applied(Outcome::Prepared(Stamp::new(
             Version::new(5),
-            Deadline::new(0),
+            Deadline::ZERO,
         )))
     };
     let committed = || {
         Reply::Applied(Outcome::Decided(Stamp::new(
             Version::new(6),
-            Deadline::new(1),
+            Deadline::from_millis(1),
         )))
     };
     let shards = Scripted {
@@ -471,7 +471,7 @@ fn an_app_s_call_on_a_byzantine_namespace_waits_for_another_height() {
     };
     let crowded = || Reply::Applied(Outcome::Aborted(Abort::Crowded));
     let done = Reply::Applied(Outcome::Called {
-        at: Stamp::new(Version::new(2), Deadline::new(0)),
+        at: Stamp::new(Version::new(2), Deadline::ZERO),
         reply: Interpreted::Replied(b"ok".to_vec()),
     });
     assert_eq!(
@@ -550,7 +550,7 @@ fn a_script_tries_again_past_a_lock_and_a_split() {
         key: b"k".to_vec(),
         by: TxnId::new(9),
         primary: Primary::new(NamespaceId::DEFAULT, "k"),
-        deadline: Deadline::new(1_000),
+        deadline: Deadline::from_millis(1_000),
     }));
     let answer = vec![Answer::Value(None)];
     let shards = Scripted::new([locked, begun(), misrouted(), ran(answer.clone())]);
@@ -1166,7 +1166,7 @@ fn a_write_no_leader_settles_is_uncertain_after_its_tries() {
 fn a_write_that_fails_otherwise_says_so() {
     let ran = Reply::Applied(Outcome::Prepared(Stamp::new(
         Version::new(5),
-        Deadline::new(0),
+        Deadline::ZERO,
     )));
     let shards = fast([Witnessed::Recorded(3); 2], [ran.clone()]);
     let batch = WriteBatch::new().put("a", "1");
@@ -1177,7 +1177,7 @@ fn a_write_that_fails_otherwise_says_so() {
 #[test]
 fn a_write_whose_values_expire_or_that_the_namespace_keeps_otherwise_goes_as_any() {
     let committed = || Reply::Applied(Outcome::Committed(Version::new(5)));
-    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::new(9)));
+    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::from_millis(9)));
     let shards = fast([Witnessed::Recorded(3); 2], [committed()]);
     assert_eq!(store(&shards, expiring.clone()), Ok(()));
     assert_eq!(*shards.calls.lock(), [Call::Propose(Command::Kv(expiring))]);
@@ -1204,7 +1204,7 @@ fn a_write_withheld_never_applies_and_says_so() {
 #[test]
 fn a_write_off_the_fast_path_follows_one_that_names_the_writes_given_up_on() {
     let committed = || Reply::Applied(Outcome::Committed(Version::new(5)));
-    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::new(9)));
+    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::from_millis(9)));
     let shards = Scripted {
         given_up: std::iter::once(4).collect::<GivenUp>(),
         ..fast([Witnessed::Recorded(3); 2], [committed(), committed()])
@@ -1576,7 +1576,7 @@ fn a_question_a_procedure_answers_is_answered_with_its_reply() {
     let shards = Scripted::new([
         Reply::Routed(Routed::Call(about_tea())),
         Reply::Applied(Outcome::Called {
-            at: Stamp::new(Version::new(5), Deadline::new(0)),
+            at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"green".to_vec()),
         }),
     ]);
@@ -1847,7 +1847,7 @@ fn a_procedure_is_invoked_with_its_arguments_by_name() {
     let shards = Scripted::new([
         Reply::Procedures(vec![notes_about()]),
         Reply::Applied(Outcome::Called {
-            at: Stamp::new(Version::new(5), Deadline::new(0)),
+            at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"green".to_vec()),
         }),
     ]);
