@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Console, awaited, consensus_key_of, key_of, principal_of};
+use super::{Console, awaited, client, consensus_key_of, key_of, once, principal_of};
 
 /// Has s`shard` believe the committee of its peer, whose lines are `peer`.
 fn believe(console: &mut Console, dir: &Path, shard: u64, peer: &str) {
@@ -19,33 +19,28 @@ fn believe(console: &mut Console, dir: &Path, shard: u64, peer: &str) {
     );
 }
 
-#[test]
-fn the_nodes_carry_what_opens_and_erases_a_namespace() {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
-    let member = format!(
-        "member 1 127.0.0.1:7001 {} {} alice",
-        key_of(dir),
-        consensus_key_of(dir)
-    );
-    let steward = principal_of(dir);
+/// A node with the keys in `dir`, which lets the clients of the transport
+/// keys `clients` in. It keeps a directory of
+/// namespaces, shard 90, and shard 91, which they share, each believing the
+/// other's committee. The charters of the two come with it.
+fn landlord(dir: &Path, clients: &[String]) -> (Console, [String; 2]) {
+    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let listen = socket.local_addr().unwrap().to_string();
     let charter = |name: &str, lines: &str| {
         let file = dir.join(name);
+        let member = format!("member 1 {listen} {transport} {consensus} alice");
         std::fs::write(&file, format!("{lines}\n{member}\n")).unwrap();
         file.to_str().unwrap().to_owned()
     };
-    let directory = charter("directory", &format!("shard 90\nsteward {steward}"));
+    let steward = format!("shard 90\nsteward {}", principal_of(dir));
+    let directory = charter("directory", &steward);
     let shared = charter("shared", "shard 91\nshared 90");
-    let args = [
-        "--id",
-        "1",
-        "--listen",
-        "127.0.0.1:0",
-        "--bft",
-        &directory,
-        "--bft",
-        &shared,
-    ];
+    let mut args = vec!["--id", "1", "--listen", &listen];
+    args.extend(["--bft", &directory, "--bft", &shared]);
+    args.extend(clients.iter().flat_map(|key| ["--client", key]));
+    // Held until now, so that no test beside this one takes the port.
+    drop(socket);
     let mut console = Console::start(&args, dir);
     // Each shard's lines: its peer line, and its one voter's.
     let vouchers = console.ask("vouchers", 4);
@@ -53,6 +48,73 @@ fn the_nodes_carry_what_opens_and_erases_a_namespace() {
     let (of_directory, of_shared) = lines.split_at(2);
     believe(&mut console, dir, 90, &of_shared.join("\n"));
     believe(&mut console, dir, 91, &of_directory.join("\n"));
+    (console, [directory, shared])
+}
+
+#[test]
+fn whoever_opens_a_namespace_reads_and_writes_it_alone() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let keys = [&ann, &bob].map(|dir| key_of(dir.path()));
+    let (mut console, [directory, shared]) = landlord(node.path(), &keys);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+
+    let joins = |who: &tempfile::TempDir, args: &[&str]| -> Vec<String> {
+        let dir = who.path().to_str().unwrap();
+        let joins = ["--dir", dir, "--charter", &directory, "--charter", &shared];
+        [&joins[..], args]
+            .concat()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+    let lodge = |who, verb, name| {
+        let args = joins(who, &[verb, name]);
+        once(
+            "namespace",
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    // What `who` is shown of `ops` on the namespace `name`.
+    let ask = |who, name, ops: &[&str]| {
+        let args = joins(who, &[&["--namespace", name], ops].concat());
+        client(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let opened = |name| (true, format!("ok: {name} is open"));
+    assert_eq!(lodge(&ann, "open", "shop"), opened("shop"));
+    assert_eq!(lodge(&bob, "open", "game"), opened("game"));
+    let taken = (false, "oleaph: the name is taken".to_owned());
+    assert_eq!(lodge(&bob, "open", "shop"), taken);
+
+    let starts = |(who, name, ops): (_, _, &[&str]), with: &str| {
+        let (_, shown) = ask(who, name, ops);
+        assert!(shown.starts_with(with), "{name} {ops:?}: {shown}");
+    };
+    let hers = ["put", "a", "apple", "put", "b", "box"];
+    starts((&ann, "shop", &hers), "committed at");
+    starts((&bob, "game", &["put", "a", "axe"]), "committed at");
+    let both = ["get", "a", "get", "b"];
+    starts((&ann, "shop", &both), "a = apple\nb = box\n");
+    starts((&bob, "game", &both), "a = axe\nb = (none)\n");
+
+    // Not his to write to, nor to erase.
+    let (_, stolen) = ask(&bob, "shop", &["put", "a", "stolen"]);
+    assert!(!stolen.contains("committed"), "{stolen}");
+    assert_eq!(lodge(&bob, "erase", "shop"), taken);
+    starts((&ann, "shop", &both), "a = apple\nb = box\n");
+
+    let erased = (true, "ok: shop is erased".to_owned());
+    assert_eq!(lodge(&ann, "erase", "shop"), erased);
+    let (found, why) = ask(&ann, "shop", &both);
+    assert!(!found, "gone: {why}");
+    starts((&bob, "game", &both), "a = axe\nb = (none)\n");
+}
+
+#[test]
+fn the_nodes_carry_what_opens_and_erases_a_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let steward = principal_of(dir);
+    let (mut console, _charters) = landlord(dir, &[]);
 
     assert_eq!(
         console.ask("tenant 90 open shop", 1),

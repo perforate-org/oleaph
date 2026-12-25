@@ -7,6 +7,7 @@ use proptest::prelude::*;
 mod list;
 mod members;
 mod pick;
+mod prefixed;
 mod scores;
 mod session;
 

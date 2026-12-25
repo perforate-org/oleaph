@@ -518,6 +518,26 @@ member 1 127.0.0.1:7001 <通信鍵> <合意鍵> alice
 定足数がそろったら、誰か 1 人が `change <file>` で出す。新しいメンバーは同じ charter で
 起動すれば、他のメンバーから追いつく。
 
+### 多くの名前空間で 1 つのシャードを分け合う
+
+小さな名前空間ごとにシャードを立てると、使わない間も費用がかかる。1 つの BFT シャードを
+多くの名前空間で分け合うには、それらを載せるシャードと、名前とシャードを対応づける台帳の
+シャードを立てる。台帳の charter には `steward <principal>` 行(載せるシャードを足せる人。
+`oleaph key <dir> --caller` が表示する)、載せるシャードの charter には `shared <台帳のシャード>`
+行を書く。2 つの委員会は、互いの `vouchers` を `amend` で信じておく。steward が台帳のノードの
+コンソールで `tenant 90 share 91` を打つと、シャード 91 に載せられるようになる。
+
+```sh
+oleaph namespace --dir me --charter directory --charter shared open shop
+oleaph client --dir me --charter directory --charter shared --namespace shop put apple red
+oleaph namespace --dir me --charter directory --charter shared erase shop
+```
+
+開いた名前空間は `--dir` の鍵の持ち主のもので、書けるのも消せるのもその鍵だけ。クライアントは
+自分だけのシャードと同じように読み書きし、キーの範囲の外は見えない。使えるのはキーの読み書きと、
+その名前空間の中で済むトランザクション。グラフ・アプリ・ほかの名前空間とのトランザクションは
+まだ使えない。`erase` は中身をすべて消し、元に戻せない。
+
 ### 全体の登録簿(s0)とクライアントの振り分け
 
 BFT を使う構成では、全体の登録簿を持つ BFT シャード(全体 s0)を 1 つ立てる。登録簿には
