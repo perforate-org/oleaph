@@ -3,7 +3,7 @@ use std::time::Duration;
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, MessageId, NamespaceId,
-    OutcallId, Outcalled, Outcome, Primary, Scout, Stamp, TxnId, Version,
+    OutcallId, Outcalled, Outcome, Primary, Scout, Span, Spans, Stamp, TxnId, Version,
 };
 
 use super::{Due, Handler, Handlers};
@@ -527,4 +527,17 @@ fn a_handler_whose_answer_no_app_awaits_is_owed_nothing() {
     assert_eq!(owed, kept);
     owed.clear_but((here.shard(), there.kv()));
     assert_eq!(owed, Handlers::new());
+}
+
+#[test]
+fn a_handlers_part_tells_whether_another_shard_decides_it() {
+    let (ours, theirs) = (NamespaceId::DEFAULT, NamespaceId::new(9));
+    let held = Spans::from(Span::FULL);
+    assert_eq!(Command::Tick.decided_elsewhere(ours, &held), None);
+    let args = vec![b"0 count said".to_vec()];
+    let call = Call::app(shop(), b"later".to_vec(), vec![b"count".to_vec()], args);
+    for part in parts_at(&Primary::new(theirs, "a"), &call, 1) {
+        assert_eq!(part.decided_elsewhere(ours, &held), Some(theirs));
+        assert_eq!(part.decided_elsewhere(theirs, &held), None, "here");
+    }
 }

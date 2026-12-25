@@ -134,6 +134,14 @@ impl Disallowed {
         }
     }
 
+    /// Disallowed for `reason`, as its namespace holds as much as it may.
+    pub(crate) fn full(reason: impl fmt::Display) -> Self {
+        Self {
+            barred: Barred::Full,
+            ..Self::new(reason)
+        }
+    }
+
     /// What its sender is told became of the command.
     #[must_use]
     pub const fn outcome(&self) -> Outcome {

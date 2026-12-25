@@ -122,14 +122,16 @@ fn read_text(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::DecodeError;
-    use oleaph_gql::{Answer, Value};
+    use oleaph_gql::{Answer, ResultColumn, Value};
 
     use super::{Report, decode};
 
     #[test]
     fn a_report_comes_back_as_it_was() {
         let answer = Answer::new(
-            vec!["a".to_owned(), "b".to_owned()],
+            ["a", "b"]
+                .map(|name| ResultColumn::new(name.to_owned()))
+                .to_vec(),
             vec![vec![Value::Uint64(1), Value::Null]; 2],
         );
         for report in [

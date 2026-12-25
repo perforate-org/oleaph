@@ -9,12 +9,11 @@
 
 use std::io;
 
-use oleaph_codec::put_bytes;
-
 use crate::query::answer::Answer;
 use crate::row::put_count;
 
-/// How many columns `answer` has and what they are called, how many rows,
+/// How many columns `answer` has, what each is called and, in a byte, how many
+/// digits after the point its decimals are shown with at least; how many rows,
 /// then each value of each row.
 ///
 /// # Errors
@@ -24,7 +23,7 @@ pub fn answer(answer: &Answer) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     put_count(&mut out, answer.columns().len())?;
     for column in answer.columns() {
-        put_bytes(&mut out, column.as_bytes())?;
+        column.encode(&mut out)?;
     }
     put_count(&mut out, answer.rows().len())?;
     for value in answer.rows().iter().flatten() {
@@ -38,16 +37,18 @@ mod tests {
     use leaph_gql::Value;
 
     use super::answer;
+    use crate::plan::column::ResultColumn;
     use crate::query::answer::Answer;
 
     #[test]
     fn an_answer_lies_as_its_columns_then_its_rows() {
+        let column = |name: &str| ResultColumn::new(name.to_owned());
         let rows = vec![
             vec![Value::Null, Value::Bool(true)],
             vec![Value::Int8(7); 2],
         ];
-        let laid = answer(&Answer::new(vec!["a".to_owned(), "b".to_owned()], rows));
-        let columns = [2, 0, 0, 0, 1, 0, 0, 0, b'a', 1, 0, 0, 0, b'b'];
+        let laid = answer(&Answer::new(vec![column("a"), column("b").scaled(2)], rows));
+        let columns = [2, 0, 0, 0, 1, 0, 0, 0, b'a', 0, 1, 0, 0, 0, b'b', 2];
         let values = [2, 0, 0, 0, 0, 1, 1, 2, 7, 2, 7];
         assert_eq!(laid.unwrap(), [&columns[..], &values].concat());
     }

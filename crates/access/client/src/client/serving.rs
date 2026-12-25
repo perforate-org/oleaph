@@ -12,6 +12,7 @@ use oleaph_storage::{Span, Version};
 
 use super::agree::Asks;
 use super::carry::{Carries, Lands};
+use super::hand::{Budget, Hands};
 use super::tenant::{At, Home, Lodges, Unresolved};
 use super::{Client, Missed, Time};
 use crate::remote::{Call, Reach, Reply, Request};
@@ -123,10 +124,10 @@ impl<R: Reach, T: Time> Asks for Client<R, T> {
     fn in_turn(&self, committee: &BTreeSet<NodeId>, shard: ShardId) -> Vec<(NodeId, Peer)> {
         let first = self.beside.filter(|me| committee.contains(me));
         let first = first.or_else(|| committee.first().copied());
-        let present = self.present(committee);
+        let now = self.time.now();
         let mut members: Vec<_> = committee
             .iter()
-            .map(|id| (!present(id), Some(*id) < first, *id))
+            .map(|id| (self.absent.away(*id, now), Some(*id) < first, *id))
             .collect();
         members.sort_unstable();
         members
@@ -135,10 +136,13 @@ impl<R: Reach, T: Time> Asks for Client<R, T> {
             .collect()
     }
 
+    fn probed(&self, members: &[(NodeId, Peer)]) -> BTreeSet<NodeId> {
+        let members = members.iter().map(|(id, _)| *id);
+        self.absent.probed(members, self.time.now())
+    }
+
     async fn answer(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
-        let answer = self.ask_once(id, peer, request).await;
-        self.note(id, &answer);
-        answer
+        self.ask_noting(id, peer, request).await
     }
 
     fn missed(&self, members: &BTreeSet<NodeId>) {
@@ -146,5 +150,32 @@ impl<R: Reach, T: Time> Asks for Client<R, T> {
         for id in members {
             self.absent.missed(*id, now);
         }
+    }
+}
+
+impl<R: Reach, T: Time> Hands for Client<R, T> {
+    fn by_turn(
+        &self,
+        shard: ShardId,
+        committee: &BTreeSet<NodeId>,
+        first: usize,
+    ) -> Vec<(NodeId, Peer)> {
+        self.absent
+            .by_turn(committee, first, self.time.now())
+            .filter_map(|id| self.keeper(shard, id))
+            .collect()
+    }
+
+    async fn hears(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
+        let answer = match self.ask_once(id, peer, request).await {
+            Ok(Reply::NoReplica) => Err(Missed::Unanswered),
+            answer => answer,
+        };
+        self.note(id, &answer);
+        answer
+    }
+
+    fn budget(&self) -> &Budget {
+        &self.hands
     }
 }

@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Twig};
-use oleaph_storage::{Mend, StateLeaves};
+use oleaph_storage::{Fielded, Mend, StateLeaves};
 
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
 use crate::replica::{Haul, Larder, States};
@@ -153,7 +153,7 @@ impl Picture {
         let Some(leaves) = self.keys.leaves(hash).ok()? else {
             return self.states.held(name).ok().flatten();
         };
-        let held = Twig::over(&leaves).is_some_and(|twig| twig.hash() == hash);
+        let held = Twig::over(&leaves, Fielded::named).is_some_and(|twig| twig.hash() == hash);
         held.then(|| write_leaves(&leaves).ok()).flatten()
     }
 }

@@ -4,8 +4,10 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 
 use oleaph_codec::put_bytes;
-use oleaph_crypto::merkle::{Content, Digest};
+use oleaph_crypto::merkle::Digest;
 
+use super::leaf::{KeyLeaf, Older};
+use crate::state::versions::{Entry, Row, row};
 use crate::state::{Footprint, Version, Versions};
 
 /// The versions of a key's value that a medium keeps, to read.
@@ -114,14 +116,41 @@ impl<'a> History<'a> {
         }
     }
 
-    /// The digest of the versions as they are encoded: what a tree over a
-    /// state has for the key's leaf.
+    /// The digest of the key's [leaf](KeyLeaf): what a tree over a state has
+    /// for it.
     #[must_use]
     pub fn digest(&self) -> Digest {
-        let mut content = Content::new();
-        // Versions that do not encode could not have been written.
-        let _encoded = self.encode(&mut content);
-        content.digest()
+        let (newest, older) = self.rows();
+        KeyLeaf::of(newest, older.iter().map(row)).digest()
+    }
+
+    /// The key's leaf, where `older` are its versions before the newest, as
+    /// they were some time before: it brings them up to date.
+    #[must_use]
+    pub fn leaf(&self, older: &mut Older) -> KeyLeaf<'_> {
+        let (newest, rows) = self.rows();
+        older.fit(rows);
+        KeyLeaf::over(newest, older)
+    }
+
+    /// The newest version with what it wrote, and those before it. A key
+    /// without any was never written: as if it was removed at the start.
+    pub(in crate::state) fn rows(&self) -> (Row<'_>, &[Entry]) {
+        self.until(self.newest()).unwrap_or_default()
+    }
+
+    /// The newest version at or before `at` with what it wrote, and those
+    /// before it, if there is one.
+    pub(in crate::state) fn until(&self, at: Version) -> Option<(Row<'_>, &[Entry])> {
+        match &self.0 {
+            Held::Lone(version, value) => {
+                (*version <= at).then_some(((*version, Some(value)), &[]))
+            }
+            Held::Whole(versions) => {
+                let (newest, older) = versions.until(at).split_last()?;
+                Some((row(newest), older))
+            }
+        }
     }
 
     /// The versions themselves, copied unless they are lent as such.

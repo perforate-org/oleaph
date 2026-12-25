@@ -11,6 +11,7 @@ use crate::bounds::Bounds;
 use crate::field::{Field, FieldId, Leaf};
 use crate::leaves::{Leaves, which};
 use crate::merge::{Merged, Merging};
+use crate::naming::Naming;
 use crate::nursery::Nursery;
 use crate::{FieldError, Page};
 
@@ -33,25 +34,31 @@ pub struct Fields {
 impl Fields {
     /// The fields `ids` of the files in `dir`, in the order of their keys:
     /// `dir` may hold others too. Together they are of
-    /// the keys within `bounds`, or there are none yet.
+    /// the keys within `bounds`, or there are none yet. `naming` names what
+    /// they hold, those written later too.
     ///
     /// # Errors
     ///
     /// When a file is not there or cannot be read, or the fields are not of
     /// every key within `bounds`.
-    pub fn open(dir: &Path, bounds: Bounds, ids: &[FieldId]) -> Result<Self, FieldError> {
-        Self::opened(Nursery::open(dir)?, bounds, ids)
+    pub fn open(
+        dir: &Path,
+        bounds: Bounds,
+        ids: &[FieldId],
+        naming: Naming,
+    ) -> Result<Self, FieldError> {
+        Self::opened(Nursery::open(dir, naming)?, bounds, ids)
     }
 
     /// Others of the files in the same directory, `ids`, of keys within the
-    /// same bounds: none, for no `ids`. What is written
-    /// of either is numbered apart from the other's.
+    /// same bounds, whose contents `naming` names: none, for no `ids`. What
+    /// is written of either is numbered apart from the other's.
     ///
     /// # Errors
     ///
     /// As [`Fields::open`].
-    pub fn beside(&self, ids: &[FieldId]) -> Result<Self, FieldError> {
-        Self::opened(self.nursery.clone(), self.bounds.clone(), ids)
+    pub fn beside(&self, ids: &[FieldId], naming: Naming) -> Result<Self, FieldError> {
+        Self::opened(self.nursery.named(naming), self.bounds.clone(), ids)
     }
 
     /// The fields `ids` whose files are in `nursery`, as [`Fields::open`]
@@ -59,7 +66,7 @@ impl Fields {
     fn opened(nursery: Nursery, bounds: Bounds, ids: &[FieldId]) -> Result<Self, FieldError> {
         let held = ids
             .iter()
-            .map(|&id| Ok(Arc::new(Field::open(&nursery.path(id), id)?.0)))
+            .map(|&id| Ok(Arc::new(nursery.opened(id)?)))
             .collect::<Result<_, FieldError>>()?;
         let fields = Self {
             nursery,

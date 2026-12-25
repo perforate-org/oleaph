@@ -173,6 +173,11 @@ pub(super) trait Asks {
     /// ask them, and where each is reached.
     fn in_turn(&self, committee: &BTreeSet<NodeId>, shard: ShardId) -> Vec<(NodeId, Peer)>;
 
+    /// Those of `members`, not needed for a call, to ask all the same,
+    /// beside those that are: they went away, and it is time to see
+    /// whether they are back.
+    fn probed(&self, members: &[(NodeId, Peer)]) -> BTreeSet<NodeId>;
+
     /// What `id`, reached at `peer`, answers to `request`, or why nothing.
     fn answer(
         &self,
@@ -251,7 +256,8 @@ impl Canvass {
 /// when they do not agree. It asks as many as must agree, and once
 /// they all answered without agreeing, or none did for a while, one more
 /// at a time: in place of one that was silent, behind, or answered
-/// otherwise. The shard is one this client saw at the version beside it.
+/// otherwise. Members that went away are asked now and then beside the
+/// others, and none waits for them. The shard is one this client saw at the version beside it.
 pub(super) async fn agree(
     through: &(impl Asks + Sync),
     time: &impl Time,
@@ -262,14 +268,19 @@ pub(super) async fn agree(
     let mut canvass = Canvass::new(committee.len(), floor)?;
     let wanted = canvass.wants(&call);
     let request = Request::Shard(shard, call);
-    let mut members = through.in_turn(committee, shard).into_iter();
+    let mut members = through.in_turn(committee, shard);
+    let rest = members.split_off(wanted.min(members.len()));
+    let probed = through.probed(&rest);
+    let (beside, rest): (Vec<_>, Vec<_>) =
+        rest.into_iter().partition(|(id, _)| probed.contains(id));
+    let mut rest = rest.into_iter();
     let asking = &request;
     let ask = |(id, peer): (NodeId, Peer)| async move {
         let answer = through.answer(id, peer.clone(), asking).await;
         (id, peer, answer)
     };
     let mut asked = FuturesUnordered::new();
-    for member in members.by_ref().take(wanted) {
+    for member in beside.into_iter().chain(members) {
         canvass.ask(member.0);
         asked.push(ask(member));
     }
@@ -278,7 +289,7 @@ pub(super) async fn agree(
         let heard = heard.flatten();
         // One that went away would keep the caller waiting: another is
         // asked beside it.
-        let more = heard.is_none() || asked.is_empty();
+        let silent = heard.is_none();
         let agreed = if let Some(heard) = heard {
             canvass.hear(heard)
         } else {
@@ -288,7 +299,8 @@ pub(super) async fn agree(
         if agreed.is_some() {
             return agreed;
         }
-        let next = || members.next().or_else(|| canvass.again());
+        let more = silent || canvass.waiting().is_subset(&probed);
+        let next = || rest.next().or_else(|| canvass.again());
         if let Some(member) = more.then(next).flatten() {
             canvass.ask(member.0);
             asked.push(ask(member));

@@ -5,28 +5,52 @@
 //! declare one: a label is a table once anything carries it. One that is
 //! declared has the columns that it says.
 
-use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::ast::{Keyword, StatementBlock, ValueType};
+use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{PhysicalPlan, build_statement_plan_with_schema};
-use leaph_sql::{Lowered, Shape, SqlError};
+use leaph_sql::{Lowered, Shape, Source, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::{Rows, Table};
+use crate::plan::lower::Refused;
 
-/// The plan of `sql` over the tables that `catalog` names, and what SQL calls
-/// each column of its answer: some the same, which the plan names apart.
-pub(super) fn plan(
-    sql: &leaph_sql::Parsed,
-    catalog: &Catalog,
-) -> Result<(PhysicalPlan, Vec<String>), Unfit> {
+/// SQL that has a plan.
+pub(super) struct Planned {
+    /// The GQL that does the same.
+    pub block: StatementBlock,
+    pub plan: PhysicalPlan,
+    /// What SQL calls each column of the answer: some the same, which the
+    /// plan names apart.
+    pub columns: Vec<String>,
+}
+
+/// The plan of `sql` over the tables that `catalog` names.
+pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned, Unfit> {
     let tables = &Named(catalog);
-    let Lowered::Gql { statement, columns } = sql.lower(tables)? else {
+    let Lowered::Gql {
+        statement,
+        columns,
+        source,
+    } = sql.lower(tables)?
+    else {
         return Err(SqlError::SchemaStatement.into());
     };
+    if source == Source::System {
+        return Err(Refused::Unsupported("a table of the system".to_owned()).into());
+    }
     let plan = build_statement_plan_with_schema(&statement, None, tables)?;
-    Ok((plan, columns))
+    Ok(Planned {
+        block: StatementBlock {
+            span: Span::DUMMY,
+            first: statement,
+            next: Vec::new(),
+        },
+        plan,
+        columns,
+    })
 }
 
 /// What `sql` takes and gives over the tables that `catalog` names.

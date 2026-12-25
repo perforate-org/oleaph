@@ -211,7 +211,11 @@ pub(crate) fn proving() -> Terms {
     [1, 2]
         .into_iter()
         .fold(Terms::first().with(Setting::Prove), |terms, id| {
-            terms.with(Setting::Peer(ShardId::new(id), peer(id)))
+            terms.with(Setting::Peer(
+                ShardId::new(id),
+                NamespaceId::DEFAULT,
+                peer(id),
+            ))
         })
 }
 

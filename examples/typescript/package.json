@@ -1,0 +1,15 @@
+{
+  "name": "oleaph-examples",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@oleaph/client": "file:../../crates/access/napi"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7"
+  }
+}

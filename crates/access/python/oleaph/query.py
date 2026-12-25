@@ -7,9 +7,9 @@ side.
 from dataclasses import dataclass
 from typing import Any
 
-from ._frame import UNSIGNED, Reader
+from ._frame import BYTE, UNSIGNED, Reader
 from ._shape import row_reader
-from ._value import QueryValue, decode_value
+from ._value import QueryValue, decode_value, padded
 from .nodes import NodeId
 
 
@@ -46,7 +46,10 @@ class QueryResult:
 
     A node, an edge and a path are records,
     which :meth:`into` reads as a :class:`Node`, an :class:`Edge` and a
-    :class:`Path`.
+    :class:`Path`. A ``Decimal`` has at least the digits after the point that
+    its column is declared with: 2.5 is ``Decimal("2.50")`` in one of
+    ``DECIMAL(10, 2)``. It may have up to 38 digits, and Python's own
+    arithmetic rounds to 28 unless ``decimal.getcontext().prec`` is higher.
     """
 
     columns: tuple[str, ...]
@@ -77,7 +80,10 @@ class QueryResult:
 
 def decode_result(read: Reader) -> QueryResult:
     """The result that ``read`` holds."""
-    columns = (*read.many(Reader.text),)
+    columns = read.many(lambda each: (each.text(), each.one(BYTE)))
     count = read.one(UNSIGNED)
-    rows = [{column: decode_value(read) for column in columns} for _ in range(count)]
-    return QueryResult(columns, rows)
+    rows = [
+        {name: padded(decode_value(read), scale) for name, scale in columns}
+        for _ in range(count)
+    ]
+    return QueryResult((*(name for name, _ in columns),), rows)

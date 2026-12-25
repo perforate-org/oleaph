@@ -6,7 +6,7 @@ use std::{fmt, io};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::span::NamespaceId;
+use crate::span::{NamespaceId, Spans};
 use crate::version::Version;
 
 /// A transaction across shards, named by its coordinator. Ids must not
@@ -266,6 +266,15 @@ impl Primary {
         &self.key
     }
 
+    /// The namespace, unless the shard of `namespace` that holds the keys in
+    /// `held` holds the key too: whose shard it is that decides, where that
+    /// one does not.
+    #[must_use]
+    pub fn elsewhere(&self, namespace: NamespaceId, held: &Spans) -> Option<NamespaceId> {
+        let here = self.namespace == namespace && held.contains(&self.key);
+        (!here).then_some(self.namespace)
+    }
+
     /// Whether the key is at or after `at`: which half of a split at `at`
     /// keeps what is decided here.
     pub(crate) fn is_from(&self, at: &[u8]) -> bool {
@@ -297,7 +306,18 @@ impl Primary {
 mod tests {
     use std::time::Duration;
 
-    use super::Deadline;
+    use super::{Deadline, Primary};
+    use crate::span::{End, NamespaceId, Span, Spans};
+
+    #[test]
+    fn a_primary_is_elsewhere_unless_the_shard_holds_its_key() {
+        let [ours, theirs] = [5, 9].map(NamespaceId::new);
+        let held = Spans::from(Span::new("a", End::Before(b"m".to_vec())).unwrap());
+        let decided = |of, key: &str| Primary::new(of, key).elsewhere(ours, &held);
+        assert_eq!(decided(ours, "a"), None, "here");
+        assert_eq!(decided(ours, "z"), Some(ours), "on a shard beside it");
+        assert_eq!(decided(theirs, "a"), Some(theirs), "in another namespace");
+    }
 
     #[test]
     fn a_leader_follows_another_shard_as_far_as_clocks_may_differ() {

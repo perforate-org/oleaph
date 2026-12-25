@@ -947,7 +947,7 @@ impl Ledger {
     fn joined(&self, parts: &[Mend]) -> Option<Digest> {
         let twigs = parts.iter().map(|part| match part {
             Mend::Stay(first, last) => self.tree.twig(first, last),
-            Mend::Are(leaves) => Twig::over(leaves),
+            Mend::Are(leaves) => Twig::over(leaves, Fielded::named),
             _ => None,
         });
         Twig::root(&twigs.collect::<Option<Vec<_>>>()?)
@@ -1083,7 +1083,7 @@ impl Ledger {
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
         let leaves = super::states::leaves(&self.state);
-        let keys = Twig::over(&leaves).map(|twig| twig.hash());
+        let keys = Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
         let keys = keys.unwrap_or_else(|| Twig::root(&[]).unwrap());
         let all = (!leaves.is_empty()).then_some(Mend::Are(leaves));
         Haul::new(framed, keys, all.into_iter().collect())
@@ -1582,7 +1582,10 @@ impl Ledger {
             // what the one before used is not the new one's.
             self.record_used()?;
         }
-        let applied = if let Some(abort) = self.apps.holds_back(&whole) {
+        let held_back = self
+            .unheard(&whole)
+            .or_else(|| self.apps.holds_back(&whole));
+        let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
         } else if let Some(applied) = self.write(whole)? {
             applied
@@ -1699,6 +1702,14 @@ impl Ledger {
         };
         let prepared = self.state.kv().prepared(decide.id());
         grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds)
+    }
+
+    /// Why the shard prepares no part of a transaction across shards for
+    /// `command`: it could never tell how the transaction ended.
+    fn unheard(&self, command: &Command) -> Option<Abort> {
+        let here = self.state.shard();
+        let decides = command.decided_elsewhere(here.namespace(), here.keys())?;
+        (!grounds::hears(&self.terms, decides)).then_some(Abort::Unheard(decides))
     }
 
     /// `command`, if it is no handler's part of a transaction whose answer
