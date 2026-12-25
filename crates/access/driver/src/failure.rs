@@ -6,7 +6,9 @@ use std::io;
 use oleaph_client::Error as ClientError;
 use oleaph_codec::DecodeError;
 use oleaph_join::Error as JoinError;
-use oleaph_query::{Broken, Cause, Error as CatalogError, Misread, Missing, Unanswered, Unindexed};
+use oleaph_query::{
+    Broken, Cause, Error as CatalogError, Misread, Missing, Unanswered, Undeclared, Unindexed,
+};
 use oleaph_sdk::Error as SdkError;
 use oleaph_storage::{Abort, Failure as Held};
 
@@ -67,6 +69,10 @@ codes! {
     NodeNotFound = "node-not-found",
     /// A property, or the edges of a label, hold values of another type.
     TypeMismatch = "type-mismatch",
+    /// It would leave a row or an edge that is not as its table declares:
+    /// without a value that it needs, with a column that there is not, or
+    /// between nodes that it may not go between.
+    ConstraintViolation = "constraint-violation",
     /// The part of the graph a node lies in, or the node, holds no more.
     LimitExceeded = "limit-exceeded",
     /// A shard no longer knows what it held at a snapshot's moment: a new
@@ -152,6 +158,7 @@ impl From<Cause> for Code {
             Cause::Taken => Self::AlreadyExists,
             Cause::Missing => Self::NodeNotFound,
             Cause::Mistyped => Self::TypeMismatch,
+            Cause::Undeclared => Self::ConstraintViolation,
             Cause::Full => Self::LimitExceeded,
             Cause::Failed => Self::QueryFailed,
             Cause::Refused => Self::Rejected,
@@ -166,6 +173,7 @@ impl From<Unanswered> for Failure {
             Unanswered::Catalog(error) => return error.into(),
             Unanswered::Broken(Broken::Unread(error)) => return error.into(),
             Unanswered::Broken(ref broken) => broken.why(|_unread| Cause::Damaged).into(),
+            Unanswered::Breach { ref why, .. } => Cause::from(why).into(),
             Unanswered::Unfit(ref unfit) => Cause::from(unfit).into(),
             Unanswered::Unheard => Code::ResultLost,
             _ => Code::Internal,
@@ -179,12 +187,17 @@ impl From<CatalogError> for Failure {
         let code = match error {
             CatalogError::Client(error) => return error.into(),
             CatalogError::Unnamed(ref unnamed) => Cause::from(unnamed).into(),
-            CatalogError::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_)) => {
+            CatalogError::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_))
+            | CatalogError::Undeclared(Undeclared::Exists(_) | Undeclared::ColumnExists(_)) => {
                 Code::AlreadyExists
             }
             CatalogError::Unindexed(Unindexed::Full) => Code::LimitExceeded,
-            CatalogError::Unindexed(Unindexed::Untimely(_)) => Code::Conflict,
-            CatalogError::Unindexed(_) => Code::InvalidArgument,
+            CatalogError::Unindexed(Unindexed::Untimely(_))
+            | CatalogError::Undeclared(Undeclared::Busy(_)) => Code::Conflict,
+            CatalogError::Undeclared(Undeclared::Occupied(_) | Undeclared::Needed(_)) => {
+                Code::ConstraintViolation
+            }
+            CatalogError::Unindexed(_) | CatalogError::Undeclared(_) => Code::InvalidArgument,
             CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Internal,
         };
         Self::new(code, &error)
@@ -246,11 +259,12 @@ impl From<io::Error> for Failure {
 mod tests {
     use oleaph_client::Error as ClientError;
     use oleaph_codec::DecodeError;
+    use oleaph_data::PropertyId;
     use oleaph_graph::{Refusal, Vgp};
     use oleaph_join::Error as JoinError;
     use oleaph_query::{
-        Broken, Cause, Error as CatalogError, Fault, Name, Refused, Unanswered, Unfit, Unindexed,
-        Unnamed,
+        Broken, Cause, Error as CatalogError, Fault, Name, NotStored, Refused, Unanswered,
+        Undeclared, Unfit, Unindexed, Unnamed, Why,
     };
     use oleaph_shard::NamespaceId;
     use oleaph_storage::{Abort, Failure as Held, Unsettled};
@@ -280,6 +294,7 @@ mod tests {
             (Cause::Taken, Code::AlreadyExists),
             (Cause::Missing, Code::NodeNotFound),
             (Cause::Mistyped, Code::TypeMismatch),
+            (Cause::Undeclared, Code::ConstraintViolation),
             (Cause::Full, Code::LimitExceeded),
             (Cause::Failed, Code::QueryFailed),
             (Cause::Refused, Code::Rejected),
@@ -298,12 +313,33 @@ mod tests {
             name: "a".parse().unwrap(),
         };
         let refusal = Refusal::Unheld(Vgp::new(1));
+        let property = PropertyId::new(1);
+        let breach = |why| Unanswered::Breach {
+            why,
+            told: "why".to_owned(),
+        };
         for (unanswered, code) in [
             (Broken::Unread(client()).into(), Code::Unavailable),
             (Broken::Graph(refusal).into(), Code::NodeNotFound),
             (Broken::Fault(Fault::NotAList).into(), Code::QueryFailed),
             (Broken::Fault(Fault::Taken).into(), Code::AlreadyExists),
             (Broken::TooMany.into(), Code::QueryFailed),
+            (breach(Why::Null(property)), Code::ConstraintViolation),
+            (breach(Why::Undeclared(property)), Code::ConstraintViolation),
+            (breach(Why::Ends), Code::ConstraintViolation),
+            (breach(Why::Leaving), Code::ConstraintViolation),
+            (
+                breach(Why::Value(property, NotStored::Mistyped)),
+                Code::TypeMismatch,
+            ),
+            (Undeclared::Exists(ages()).into(), Code::AlreadyExists),
+            (Undeclared::Busy(ages()).into(), Code::Conflict),
+            (
+                Undeclared::Occupied(ages()).into(),
+                Code::ConstraintViolation,
+            ),
+            (Undeclared::Needed(ages()).into(), Code::ConstraintViolation),
+            (Undeclared::Missing(ages()).into(), Code::InvalidArgument),
             (Unindexed::Alike(ages()).into(), Code::AlreadyExists),
             (Unindexed::Full.into(), Code::LimitExceeded),
             (Unindexed::Untimely(ages()).into(), Code::Conflict),

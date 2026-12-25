@@ -9,8 +9,8 @@ use futures_util::future::{Either, join, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, IndexChange, Mark, Named, Parsed, Query,
-    Refused, Text, Unfit, Unplaced, Value, numbered,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Fault, IndexChange, Mark, Named, Parsed,
+    Query, Refused, Text, Unfit, Unplaced, Value, numbered,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
@@ -20,6 +20,7 @@ use oleaph_storage::Deadline;
 use crate::catalogs::{self, Catalogs};
 use crate::indexing::Indexing;
 use crate::sent::{self, Asked, Report};
+use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
 
 /// How often a query is begun again, at a new moment, when a shard no
@@ -84,7 +85,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// it ran then, or none. Names that it writes and the namespace does not
     /// have yet are given numbers first, for good.
     ///
-    /// One that makes or drops indexes answers nothing, once they are whole
+    /// One that makes or drops indexes or tables answers nothing, once they are whole
     /// or gone. Everyone reads and writes meanwhile, and whoever asks again
     /// goes on with what was left half done.
     ///
@@ -136,6 +137,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let parsed = match Parsed::of(text) {
             Err(Unfit::Indexing(changes)) => {
                 return Box::pin(self.index(namespace, changes)).await;
+            }
+            Err(Unfit::Defining(defining)) => {
+                let tabling = Tabling::new(self.shards, namespace);
+                Box::pin(tabling.change(&defining)).await?;
+                let _newer = self.catalog(namespace).await?;
+                return Ok(Answer::default());
             }
             parsed => parsed?,
         };
@@ -224,43 +231,60 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parsed: &Parsed,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let catalog = self.known.get(namespace);
-        let query = Query::new(parsed, &catalog, parameters)?;
+        let asked = (parsed, parameters);
+        let known = self.known.get(namespace);
+        let Ok(query) = Query::new(parsed, &known, parameters) else {
+            // It may be right by what was declared since.
+            let newer = self.catalog(namespace).await?;
+            let query = Query::new(parsed, &newer, parameters)?;
+            return self.now(namespace, asked, (query, newer)).await;
+        };
         if query.unknown().is_empty() {
-            return self.now(namespace, &query, &catalog).await;
+            return self.now(namespace, asked, (query, known)).await;
         }
         // It may be the field of a record or a name that nothing has, and
         // then the answer stands.
+        let unknown = query.unknown().to_vec();
         let (answer, newer) = join(
-            self.now(namespace, &query, &catalog),
+            self.now(namespace, asked, (query, Arc::clone(&known))),
             self.catalog(namespace),
         )
         .await;
         let newer = newer?;
         let again = Query::new(parsed, &newer, parameters)?;
-        if again.unknown() == query.unknown() {
+        if again.unknown() == unknown {
             answer
         } else {
-            self.now(namespace, &again, &newer).await
+            self.now(namespace, asked, (again, newer)).await
         }
     }
 
-    /// The answer of `namespace`, as it is now, to `query`, by the names in
-    /// `catalog` or a newer one.
+    /// The answer of `namespace`, as it is now, to `parsed` with `parameters`:
+    /// it is `query` by the names in `catalog`. None if whatever it met was
+    /// newer each time.
     async fn now(
         &self,
         namespace: NamespaceId,
-        query: &Query,
-        catalog: &Catalog,
+        (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
+        (mut query, mut catalog): (Query, Arc<Catalog>),
     ) -> Result<Answer, Unanswered> {
         let now = || (namespace, Moment::now(self.shards, namespace));
-        for _ in 1..TRIES {
-            match self.run(now(), query, catalog).await {
-                Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_)))) => {}
-                answered => return answered,
+        for _ in 0..TRIES {
+            let answered = self.run(now(), &query, &catalog).await;
+            // What a statement in SQL means is for the tables to say, and it
+            // met something of newer ones.
+            let newest = self.known.get(namespace);
+            if parsed.text().is_sql() && newest.mark() > catalog.mark() {
+                query = Query::new(parsed, &newest, parameters)?;
+                catalog = newest;
+            } else if !matches!(
+                answered,
+                Err(Unanswered::Broken(Broken::Unread(Error::Unsettled(_))))
+            ) {
+                return answered;
             }
         }
-        self.run(now(), query, catalog).await
+        Err(Broken::Unread(Contended).into())
     }
 
     /// `parsed` by the names of `namespace`, and the names.
@@ -271,12 +295,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Query, Arc<Catalog>), Unanswered> {
         let mut catalog = self.known.get(namespace);
-        let mut query = Query::new(parsed, &catalog, parameters)?;
-        if !query.unknown().is_empty() {
+        let mut query = Query::new(parsed, &catalog, parameters);
+        // One that is refused may be right by what was declared since.
+        if query
+            .as_ref()
+            .map_or(true, |query| !query.unknown().is_empty())
+        {
             catalog = self.catalog(namespace).await?;
-            query = Query::new(parsed, &catalog, parameters)?;
+            query = Query::new(parsed, &catalog, parameters);
         }
-        Ok((query, catalog))
+        Ok((query?, catalog))
     }
 
     /// The answer of `graph`, that of `namespace`, to `query`, by the names in
@@ -344,10 +372,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<(Vec<Edit>, Arc<Catalog>), Unanswered> {
         let mut catalog = self.known.get(namespace);
         let mut edits = edits(asked, &catalog);
-        let is_behind = match &edits {
-            Ok(edits) => has_unknown(edits),
-            Err(unfit) => unlearned(unfit).is_some(),
-        };
+        // One that is refused may be right by what was declared since.
+        let is_behind = edits.as_ref().map_or(true, |edits| has_unknown(edits));
         // Names are learned only once the newest catalog lacks them: SQL
         // means a label that is there already, whatever its case.
         if is_behind {
@@ -491,6 +517,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let mut edited = match Box::pin(edit.run(draft)).await {
                 Ok(edited) => edited,
                 Err(Broken::Unread(error)) => return Ok(Err(error.into())),
+                Err(broken @ Broken::Fault(Fault::Breach(_))) => {
+                    return self.breached(basis.namespace(), broken, &catalog).await;
+                }
                 Err(broken) => return Err(broken.into()),
             };
             // It is answered before anything changes, so that nothing can go
@@ -507,6 +536,22 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             draft = edited.into_draft();
         }
         Ok(Ok((answers, changes)))
+    }
+
+    /// What becomes of edits by `catalog` that `broken` says do not keep to a
+    /// table: they run again when it may be one that is there no more.
+    async fn breached<T>(
+        &self,
+        namespace: NamespaceId,
+        broken: Broken,
+        catalog: &Catalog,
+    ) -> Result<Result<T, Unmade>, Unanswered> {
+        let newer = self.catalog(namespace).await?;
+        if *newer == *catalog {
+            Err(Unanswered::from(broken).told(catalog))
+        } else {
+            Ok(Err(Unmade::Outdated))
+        }
     }
 
     /// Has the next queries of `namespace` go by its newest indexes, when one

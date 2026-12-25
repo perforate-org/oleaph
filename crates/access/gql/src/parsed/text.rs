@@ -52,6 +52,12 @@ impl Text {
         }
     }
 
+    /// Whether it is SQL.
+    #[must_use]
+    pub fn is_sql(&self) -> bool {
+        self.language == Language::Sql
+    }
+
     /// It without its language.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -114,7 +120,8 @@ mod tests {
             let mut bytes = Vec::new();
             text.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);
-            assert_eq!(Text::decode(&mut reader), Ok(text));
+            assert_eq!(Text::decode(&mut reader), Ok(text.clone()));
+            assert_eq!(text.is_sql(), text.as_str() != "RETURN 1");
             reader.finish().unwrap();
         }
         let read = |bytes: &[u8]| Text::decode(&mut Reader::new(bytes));

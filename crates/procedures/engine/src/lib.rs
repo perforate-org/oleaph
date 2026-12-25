@@ -38,6 +38,7 @@ fn failure(cause: Cause, why: &impl ToString) -> Failure {
         Cause::Taken => Code::AlreadyExists,
         Cause::Missing => Code::NodeNotFound,
         Cause::Mistyped => Code::TypeMismatch,
+        Cause::Undeclared => Code::ConstraintViolation,
         Cause::Full => Code::LimitExceeded,
         Cause::Failed => Code::QueryFailed,
         Cause::Refused => Code::Rejected,

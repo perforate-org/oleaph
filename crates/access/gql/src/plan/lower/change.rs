@@ -1,5 +1,7 @@
 //! From the planner's operators that change the graph to steps.
 
+use std::sync::Arc;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{ExprKind, PropertyMapWrite};
 use leaph_gql::types::EdgeDirection;
@@ -9,8 +11,9 @@ use oleaph_data::PropertyId;
 use super::Refused;
 use super::expr::Terms;
 use super::names::Scope;
+use crate::catalog::table::Rows;
 use crate::plan::change::{Change, Leaving, Merge, Rewrite};
-use crate::plan::expr::Expr;
+use crate::plan::expr::{Expr, Property};
 use crate::plan::{Landing, Slot, Step};
 
 /// Adds the step of `op`, which changes the graph, to `steps`.
@@ -140,10 +143,12 @@ fn added(
 ) -> Result<Change, Refused> {
     if let PlanOp::InsertVertex { labels, .. } = op {
         let labels = labels.iter().map(|label| terms.new_node_label(label));
+        let labels: Vec<_> = labels.collect::<Result<_, _>>()?;
+        let tables: Vec<_> = labels.iter().copied().map(Rows::Nodes).collect();
         return Ok(Change::Node {
             slot,
-            labels: labels.collect::<Result<_, _>>()?,
-            properties,
+            labels,
+            properties: with_presets(terms, properties, &tables)?,
         });
     }
     let PlanOp::InsertEdge {
@@ -171,13 +176,31 @@ fn added(
             return Err(Refused::unsupported("an undirected edge"));
         }
     };
+    let label = terms.new_edge_label(label)?;
     Ok(Change::Edge {
         slot,
         from,
-        label: terms.new_edge_label(label)?,
+        label,
         to,
-        properties,
+        properties: with_presets(terms, properties, &[Rows::Edges(label)])?,
     })
+}
+
+/// `properties`, and the defaults of the columns of `tables` that they say
+/// nothing of, of the first table that has one.
+fn with_presets(
+    terms: &Terms<'_>,
+    mut properties: Vec<(PropertyId, Expr)>,
+    tables: &[Rows],
+) -> Result<Vec<(PropertyId, Expr)>, Refused> {
+    for table in tables {
+        for (property, preset) in terms.presets(*table)? {
+            if properties.iter().all(|(given, _)| *given != property) {
+                properties.push((property, preset));
+            }
+        }
+    }
+    Ok(properties)
 }
 
 /// What `items` of a `SET` write.
@@ -190,7 +213,53 @@ fn sets(
     for item in items {
         all.extend(set(terms, item, scope)?);
     }
+    let presets = presets(terms, &all)?;
+    all.extend(presets);
     Ok(all)
+}
+
+/// What a vertex that gets a label in `written` has from then on in the
+/// columns of the label that have a default, where it has nothing and
+/// `written` says nothing of them.
+fn presets(
+    terms: &Terms<'_>,
+    written: &[(Slot, Rewrite)],
+) -> Result<Vec<(Slot, Rewrite)>, Refused> {
+    let mut presets: Vec<(Slot, Rewrite)> = Vec::new();
+    for (slot, rewrite) in written {
+        let Rewrite::Label(label) = rewrite else {
+            continue;
+        };
+        for (property, preset) in terms.presets(Rows::Nodes(*label))? {
+            let says = |(place, other): &(Slot, Rewrite)| {
+                place == slot
+                    && match other {
+                        Rewrite::Property(given, _) => *given == property,
+                        Rewrite::Properties(all) => all.iter().any(|(given, _)| *given == property),
+                        Rewrite::Label(_) | Rewrite::Unlabel(_) => false,
+                    }
+            };
+            let is_whole = |(place, other): &(Slot, Rewrite)| {
+                place == slot && matches!(other, Rewrite::Properties(_))
+            };
+            if written.iter().chain(&presets).any(says) {
+                continue;
+            }
+            // Nothing is left of what it had where all is written anew.
+            let value = if written.iter().any(is_whole) {
+                preset
+            } else {
+                let held = Property {
+                    name: Arc::from(""),
+                    number: Some(property),
+                };
+                let held = Expr::Property(Box::new(Expr::Bound(*slot)), held);
+                Expr::Coalesce(vec![held, preset])
+            };
+            presets.push((*slot, Rewrite::Property(property, value)));
+        }
+    }
+    Ok(presets)
 }
 
 /// What `item` of a `SET` writes.

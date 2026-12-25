@@ -201,6 +201,12 @@ impl Index {
         self.of
     }
 
+    /// The property whose values it orders.
+    #[must_use]
+    pub const fn property(&self) -> PropertyId {
+        self.property
+    }
+
     /// How many may have one value.
     #[must_use]
     pub const fn sharing(&self) -> Sharing {
@@ -211,6 +217,11 @@ impl Index {
     #[must_use]
     pub const fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// The mark of the catalog in which it came that far.
+    pub(super) const fn since(&self) -> Mark {
+        self.since
     }
 
     /// Whether whoever last changed a partition marked `mark` knew how far
@@ -331,6 +342,15 @@ impl Indexes {
     #[must_use]
     pub const fn mark(&self) -> Mark {
         self.mark
+    }
+
+    /// These, by a mark of their own: something else changed that whoever
+    /// writes has to know of.
+    pub(super) fn renewed(&self) -> Self {
+        Self {
+            mark: self.mark.next(),
+            ..self.clone()
+        }
     }
 
     /// Each index, by its number.

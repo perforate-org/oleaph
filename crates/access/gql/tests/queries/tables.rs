@@ -232,9 +232,10 @@ fn sql_that_cannot_be_asked_is_refused() {
     ] {
         assert!(matches!(refused(text), Unfit::Sql(_)), "{text}");
     }
-    for text in ["CREATE TABLE t (a int)", "DELETE FROM person"] {
-        assert!(matches!(refused(text), Unfit::Refused(_)), "{text}");
-    }
+    let defines = refused("CREATE TABLE t (a int)");
+    assert!(matches!(defines, Unfit::Defining(_)), "{defines:?}");
+    let edits = refused("DELETE FROM person");
+    assert!(matches!(edits, Unfit::Refused(_)), "{edits:?}");
 }
 
 #[test]

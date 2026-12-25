@@ -59,6 +59,7 @@ declare module "oleaph:db/gql@0.1.0" {
     | "already-exists"
     | "node-not-found"
     | "type-mismatch"
+    | "constraint-violation"
     | "limit-exceeded"
     | "query-failed"
     | "rejected"

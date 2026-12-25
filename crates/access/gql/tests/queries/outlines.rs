@@ -199,3 +199,50 @@ fn a_node_has_each_label_once() {
     let told = held.told(&Outline::of(&changes)).unwrap();
     assert_eq!(told.added[0].labels, labels, "in order, each once");
 }
+
+/// [`linked`], with tables of the people and of whom they meet.
+fn declared() -> Held {
+    let mut held = linked();
+    for text in [
+        "CREATE TABLE \"Person\" (name TEXT NOT NULL, age INT)",
+        "CREATE EDGE TABLE \"MEETS\" (FROM \"Person\" TO \"Person\", age INT NOT NULL)",
+    ] {
+        held.define(text)
+            .unwrap_or_else(|failed| panic!("{text}: {failed}"));
+    }
+    held
+}
+
+#[test]
+fn what_a_program_says_keeps_to_the_tables() {
+    // What it wrote where nothing was declared.
+    let free = linked();
+    for (text, why) in [
+        ("INSERT (:Person {age: 1})", "Null"),
+        ("MATCH (n:Admin) REMOVE n.name", "Null"),
+        ("MATCH (n:Admin) SET n.age = 'old'", "Value"),
+        ("INSERT (:Person {name: 'Eve', age: 'old'})", "Value"),
+        (
+            "INSERT (:City {name: 'Oslo'})-[:MEETS {age: 1}]->(:City)",
+            "Ends",
+        ),
+        (
+            "MATCH (a:Person), (b:City {name: 'Rome'}) INSERT (a)-[:MEETS {age: 1}]->(b)",
+            "Ends",
+        ),
+        (
+            "MATCH (a {name: 'Ada'}), (b {name: 'Bob'}) INSERT (b)-[:MEETS]->(a)",
+            "Null",
+        ),
+        ("MATCH ()-[e:MEETS]->() SET e.age = 'old'", "Value"),
+        ("MATCH (n {name: 'Bob'}) REMOVE n:Person", "Ends"),
+    ] {
+        let outline = Outline::of(&wrote(&mut free.clone(), text));
+        assert!(free.told(&outline).is_ok(), "{text}");
+        let Some(Fault::Breach(breach)) = fault(&declared(), &outline) else {
+            panic!("{text}: it is believed")
+        };
+        let told = format!("{:?}", breach.why());
+        assert!(told.starts_with(why), "{text}: {told}");
+    }
+}

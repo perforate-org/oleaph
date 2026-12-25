@@ -201,6 +201,21 @@ async def test_the_graph_is_asked_in_sql_as_well(node: Node) -> None:
             await db.sql("SELECT")
 
 
+async def test_a_table_refuses_what_it_does_not_hold(node: Node) -> None:
+    async with opened(node) as db:
+        await db.sql("CREATE TABLE owners (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        add = "INSERT INTO owners (id, name) VALUES ($1, $2)"
+        await db.sql(add, 1, "Ann")
+        with pytest.raises(errors.AlreadyExistsError):
+            await db.sql(add, 1, "Bob")
+        with pytest.raises(errors.ConstraintViolationError):
+            await db.sql(add, 2, None)
+        with pytest.raises(errors.TypeMismatchError):
+            await db.sql(add, "two", "Bob")
+        rows = (await db.sql("SELECT * FROM owners")).rows
+        assert rows == [{"id": 1, "name": "Ann"}]
+
+
 def test_narrow_numbers_are_read_by_their_width() -> None:
     def read(*values: int) -> list[Any]:
         column = [1, 0, 0, 0, 1, 0, 0, 0, 97]

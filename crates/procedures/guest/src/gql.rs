@@ -19,6 +19,7 @@ use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
 pub use oleaph_gql::{
     Answer, BadName, Cause, Fault, Hop, Missing, Name, Refused, Statement, Text, Unfit, Value, Way,
+    Why,
 };
 
 use crate::__bindings::oleaph::db::engine as host;
@@ -38,6 +39,14 @@ pub enum Error {
     /// It was to change a node that is not there.
     #[error(transparent)]
     Missing(#[from] Missing),
+    /// It would leave something that does not keep to a table.
+    #[error("{told}")]
+    Breach {
+        /// What does not keep to it.
+        why: Why,
+        /// It in words.
+        told: String,
+    },
     /// It came to nothing as it ran.
     #[error("{0}")]
     Broken(#[from] Broken<Refusal>),
@@ -51,6 +60,7 @@ impl Error {
             Self::Unfit(unfit) => unfit.into(),
             Self::Unnamed(unnamed) => unnamed.into(),
             Self::Missing(missing) => missing.into(),
+            Self::Breach { why, .. } => why.into(),
             Self::Broken(broken) => broken.why(|refusal| (*refusal).into()),
         }
     }
@@ -159,9 +169,22 @@ fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
         let answered = edited.answer(&catalog).await?;
         Ok::<_, Broken<Refusal>>((answered, edited.changes()?))
     };
-    let (answered, changes) = edited.now_or_never().ok_or(Refusal::Declined)??;
+    let edited = edited.now_or_never().ok_or(Refusal::Declined)?;
+    let (answered, changes) = edited.map_err(|broken| told(broken, &catalog))?;
     let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
     Ok(answer.placed(&change(&changes)?))
+}
+
+/// `broken`, in the names of `catalog` where it knew numbers alone.
+fn told(broken: Broken<Refusal>, catalog: &Catalog) -> Error {
+    if let Broken::Fault(Fault::Breach(breach)) = broken {
+        Error::Breach {
+            why: breach.why(),
+            told: breach.told(catalog),
+        }
+    } else {
+        broken.into()
+    }
 }
 
 /// Has the host make `changes`: the number that each vertex they add has got.

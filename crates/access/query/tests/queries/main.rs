@@ -11,6 +11,7 @@
 
 #[cfg(feature = "gql-guest")]
 mod app;
+mod declared;
 mod edits;
 mod graph;
 mod indexes;
