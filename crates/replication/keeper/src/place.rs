@@ -237,11 +237,23 @@ mod tests {
 
     use oleaph_vault::{Directory, Ranged, Vault};
 
-    use super::{CHECKED, Files};
+    use super::{CHECKED, Files, Place, Shelf};
+    use crate::name::{FileName, Sheet};
 
-    /// A place whose disk changes the byte at `.1` of every file.
+    /// A place whose disk changes the byte at `.1` of every file, and that finds
+    /// out by itself that what lies in `damaged` is, and does not give what
+    /// lies in `refused`.
     #[derive(Debug)]
     struct Failing(Directory, usize);
+
+    /// Whether a [`Failing`] gives what lies in `folder`.
+    fn gives(folder: &str) -> io::Result<()> {
+        match folder.split_once('/') {
+            Some(("damaged", _)) => Err(io::ErrorKind::InvalidData.into()),
+            Some(("refused", _)) => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Ok(()),
+        }
+    }
 
     impl Vault for Failing {
         fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -253,6 +265,7 @@ mod tests {
         }
 
         fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+            gives(folder)?;
             self.0.get(folder, name)
         }
 
@@ -279,6 +292,7 @@ mod tests {
 
     impl Ranged for Failing {
         fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
+            gives(folder)?;
             self.0.part(folder, name, range)
         }
     }
@@ -301,5 +315,32 @@ mod tests {
         }
         let error = put(2 * checked, 3 * checked).unwrap_err();
         assert!(error.to_string().contains("file"), "{error}");
+    }
+
+    #[test]
+    fn only_a_file_that_was_read_is_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Failing(Directory::new(dir.path().to_owned()), usize::MAX);
+        let files = Files::new("here".parse().unwrap(), Arc::new(vault));
+        let sheet = Sheet::Bundle(FileName::of([7; 16], b"whole"));
+        let whole = |folder: &str| files.whole(folder, &sheet).map_err(|error| error.kind());
+        assert_eq!(whole("copy"), Ok(None));
+        for bytes in [b"whole", b"other"] {
+            files.put("copy/bundle", &sheet.to_string(), bytes).unwrap();
+            let kept = (bytes == b"whole").then(|| bytes.to_vec());
+            assert_eq!(whole("copy"), Ok(kept));
+        }
+        assert_eq!(whole("damaged"), Ok(None));
+        assert_eq!(whole("refused"), Err(io::ErrorKind::PermissionDenied));
+
+        let ring = Arc::new("01".repeat(32).parse().unwrap());
+        let sound = |folder: &str| {
+            let place = Place::new(files.clone(), Arc::clone(&ring));
+            let shelf = Shelf::list(place, folder.to_owned()).unwrap();
+            shelf.is_sound(&sheet, 0).map_err(|error| error.kind())
+        };
+        assert_eq!(sound("copy"), Ok(false), "no key sealed it");
+        assert_eq!(sound("damaged"), Ok(false));
+        assert_eq!(sound("refused"), Err(io::ErrorKind::PermissionDenied));
     }
 }

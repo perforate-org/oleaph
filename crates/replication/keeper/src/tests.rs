@@ -861,7 +861,7 @@ async fn all_that_lies_at_a_place_is_read_back() {
             panic!("one file: {fared:?}");
         };
         let file = bundle.strip_prefix(world.path("here")).unwrap();
-        let shown = format!("here: {} was lost or damaged: ", file.display());
+        let shown = format!("here: {} was lost or damaged: it was ", file.display());
         assert!(found.to_string().starts_with(&shown), "{found}");
         assert_eq!(fared.is_mended(), found.mended != Mended::Not);
         found.mended
