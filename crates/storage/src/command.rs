@@ -608,8 +608,8 @@ mod tests {
         let watches = Command::Script(Script::new().watching(watch))
             .encode()
             .unwrap();
-        let decoded = Encoded::decode(watches.payload().to_vec()).unwrap();
-        assert_eq!(decoded, watches, "a script that only watches");
+        let reread = Encoded::decode(watches.payload().to_vec()).unwrap();
+        assert_eq!(reread, watches, "a script that only watches");
     }
 
     #[test]
