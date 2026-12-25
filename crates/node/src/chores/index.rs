@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use oleaph_client::Hit;
@@ -247,14 +247,8 @@ impl Indexes {
             replica.unfollow_changes();
             drop(held.index.remove());
         }
-        // One saved before this node started. The replica may not be back
-        // where it was then, and still learn that it is searchable.
         let dir = self.dir_of(replica.shard().namespace(), shard);
-        let at = || replica.read_local(|state| state.kv().version());
-        if Index::saved_at(&dir).is_some_and(|saved| saved <= at()) {
-            // Tried again on the next round.
-            drop(fs::remove_dir_all(dir));
-        }
+        remove_saved(&dir, || replica.read_local(|state| state.kv().version()));
     }
 
     /// Drops the indexes, held or saved, of shards that are not `here`.
@@ -288,6 +282,16 @@ impl Indexes {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<ShardId, Held>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Removes the index saved in `dir` before this node started, of a replica
+/// that is now `at` a version and not searchable there. One that is not back
+/// where it was then may still learn that it is searchable.
+fn remove_saved(dir: &Path, at: impl FnOnce() -> Version) {
+    if Index::saved_at(dir).is_some_and(|saved| saved <= at()) {
+        // Tried again on the next round.
+        drop(fs::remove_dir_all(dir));
     }
 }
 
@@ -338,23 +342,17 @@ impl Tidying {
             return;
         }
         let indexes = self.indexes.clone();
-        let is_due = self.saved.elapsed() >= SAVE_EVERY;
-        if is_due {
+        let saves = is_due(self.saved.elapsed());
+        if saves {
             self.saved = Instant::now();
         }
         let going = Arc::downgrade(&self.going);
         self.round = Some(spawn_blocking(move || {
-            if is_due {
+            if saves {
                 indexes.save();
             }
             let began = Instant::now();
-            indexes.tidy();
-            while indexes.embed() == Embedded::Some
-                && going.strong_count() > 0
-                && began.elapsed() < SAVE_EVERY
-            {
-                indexes.tidy();
-            }
+            Round { going }.run(&indexes, || began.elapsed());
         }));
     }
 
@@ -372,6 +370,35 @@ impl Tidying {
         }
         // One that failed left the indexes as they were last saved.
         drop(spawn_blocking(move || indexes.save()).await);
+    }
+}
+
+/// Whether it is time to save, so long after the last time.
+fn is_due(since: Duration) -> bool {
+    since >= SAVE_EVERY
+}
+
+/// Merging and embedding, a step at a time.
+struct Round {
+    /// Dropped once no step is to follow.
+    going: Weak<()>,
+}
+
+impl Round {
+    /// Merges and embeds until nothing is left to do or the round, which has
+    /// lasted `so_far`, is over.
+    fn run(&self, indexes: &Indexes, so_far: impl Fn() -> Duration) {
+        while self.goes_on(so_far()) {
+            indexes.tidy();
+            match indexes.embed() {
+                Embedded::Some => {}
+                Embedded::All => return,
+            }
+        }
+    }
+
+    fn goes_on(&self, so_far: Duration) -> bool {
+        self.going.upgrade().is_some() && !is_due(so_far)
     }
 }
 
@@ -459,6 +486,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use oleaph_index::{Embedded, Encoder, Index};
     use oleaph_infer::{Digest, Embedder, ModelFile};
@@ -466,7 +494,7 @@ mod tests {
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardStateOn};
     use oleaph_storage::{AnyMedium, Command, End, KvStateOn, Outcome, Span, Version, WriteBatch};
 
-    use super::{Indexes, take};
+    use super::{Indexes, Round, SAVE_EVERY, remove_saved, take};
 
     /// A shard of the keys before `m`, whose state keeps `a` and, on its way
     /// between two shards, `z`.
@@ -549,6 +577,18 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_index_stays_until_its_replica_is_back_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (indexes, _index) = indexes(Encoder::Lexical, dir.path(), 2);
+        indexes.save();
+        let at = indexes.dir_of(NamespaceId::DEFAULT, ShardId::FIRST);
+        remove_saved(&at, || Version::new(1));
+        assert!(at.exists(), "it may still learn that it is searchable");
+        remove_saved(&at, || Version::new(2));
+        assert!(!at.exists());
+    }
+
+    #[test]
     fn tidying_merges_what_the_rounds_left() {
         let dir = tempfile::tempdir().unwrap();
         let (indexes, index) = indexes(Encoder::Lexical, dir.path(), 0);
@@ -581,20 +621,45 @@ mod tests {
         assert!(!at.exists(), "removed");
     }
 
-    #[test]
-    fn embedding_goes_on_until_all_is() {
-        let dir = tempfile::tempdir().unwrap();
-        let (lexical, _) = indexes(Encoder::Lexical, &dir.path().join("words"), 1);
-        assert_eq!(lexical.embed(), Embedded::All, "embeds nothing");
+    /// An encoder of a small model.
+    fn embedded() -> Encoder {
         let model = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../search/infer/tests/tiny.glevemb1"
         );
         let digest = Digest::of(&fs::read(model).unwrap());
         let model = Embedder::open(&ModelFile::new(model, digest)).unwrap();
-        let encoder = Encoder::Embedded(Arc::new(model));
-        let (embedded, _) = indexes(encoder, &dir.path().join("both"), 1);
+        Encoder::Embedded(Arc::new(model))
+    }
+
+    #[test]
+    fn embedding_goes_on_until_all_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lexical, _) = indexes(Encoder::Lexical, &dir.path().join("words"), 1);
+        assert_eq!(lexical.embed(), Embedded::All, "embeds nothing");
+        let (embedded, _) = indexes(embedded(), &dir.path().join("both"), 1);
         assert_eq!(embedded.embed(), Embedded::Some);
         assert_eq!(embedded.embed(), Embedded::All);
+    }
+
+    #[test]
+    fn a_round_embeds_all_unless_it_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let (indexes, index) = indexes(embedded(), dir.path(), 0);
+        // More than are embedded at a time.
+        let documents = (0..600).map(|n| {
+            let text = format!("tea {n}").into_bytes();
+            (text.clone(), Some(text))
+        });
+        let _applied = index.apply(Version::new(1), documents).unwrap();
+        let node = Arc::new(());
+        let round = Round {
+            going: Arc::downgrade(&node),
+        };
+        assert!(!round.goes_on(SAVE_EVERY), "it is time to save");
+        round.run(&indexes, || Duration::ZERO);
+        assert_eq!(indexes.embed(), Embedded::All, "none is left");
+        drop(node);
+        assert!(!round.goes_on(Duration::ZERO), "the node stops");
     }
 }
