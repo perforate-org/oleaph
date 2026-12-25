@@ -24,11 +24,13 @@ DISCORD_TOKEN_FILE=~/.config/lenticel/discord-token node trial.mjs
 | `MODE` | `kill` (daemon and node), `stop` (SIGTERM to the daemon), `pause` (SIGSTOP until replaced), or, on separate machines, `cut` (from the network) or `crash` (reset of the machine) | `kill` |
 | `CUT` | what `cut` keeps the machine from: `cluster` (the other machines), `discord` or `all` | `cluster` |
 | `HOLD` | how long `cut` lasts, in milliseconds | `12000` |
+| `RUNTIME` | what runs the bot on this machine, such as `bun` | Node.js |
 | `PORT` | the nodes listen on the three ports after it, or on it on separate machines | `7100` |
 | `HOSTS` | the addresses of three machines, separated by commas | none: all on this machine |
 | `SSH_KEY` | the key for them | what `ssh` picks |
 
-`DISCORD_API` and `DISCORD_GATEWAY` point it at a simulated Discord. The logs and the data stay in a
+`DISCORD_API` and `DISCORD_GATEWAY` point it at a simulated Discord, such as
+[Lenticel's](https://github.com/wiyota/lenticel/blob/main/trials/discord/discord.mjs). The logs and the data stay in a
 temporary directory, whose path is printed.
 
 ## On separate machines
@@ -56,6 +58,13 @@ At the real Discord on 2026-12-24: three nodes and three daemons on one Mac, deb
 | `pause` | 30 of 30 | all 30 | 6 | 6.0 s (5.0–6.7) |
 
 Takeover is from the strike until the bot of the next daemon is ready.
+
+The same bot in Bun 1.5 at a simulated Discord on 2026-12-25, on one Linux machine:
+
+| Redis client of the bot | `MODE` | Handled once | Bot's own counts | Strikes | Takeover, median (range) |
+| --- | --- | --- | --- | --- | --- |
+| ioredis | `kill` | 40 of 40 | all 40 | 4 | 5.9 s (5.4–6.1) |
+| Bun's own | `kill` | 40 of 40 | all 40 | 5 | 5.9 s (5.2–6.1) |
 
 A network that splits was tried at a simulated Discord on the same day: three network namespaces of
 one Linux machine, each with a node and a daemon, and `iptables` that dropped every packet of the

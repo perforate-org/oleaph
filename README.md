@@ -269,17 +269,20 @@ $K client --dir client --peer $P1 get apple get melon
 ### 常駐プログラムを動かす
 
 Oleaph Daemons のコマンド `oleaph daemon` は、書き換えていない Discord bot・Slack アプリ・
-Telegram bot・Twitch bot を動かし(Node.js か Python)、その状態を CFT の名前空間に置く。
+Telegram bot・Twitch bot を動かし(Node.js・Bun・Python)、その状態を CFT の名前空間に置く。
 動かしてよい機械のそれぞれで同じ名前(ここでは `support-bot`)を付けて起動しておくと、
 1 つだけが bot を動かし、ほかは待つ。動かしている機械が落ちると、数秒でほかの機械が
 続きから動かす。発言の処理は、途中で落ちても最後まで行われる。Discord では返信は二重にならない。
 
 ```sh
 $K daemon support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js
-$K daemon support-app --dir client --peer $P1 --slack-tokens tokens.txt -- node app.js
+$K daemon support-app --dir client --peer $P1 --slack-tokens tokens.txt -- bun app.ts
 $K daemon telegram-bot --dir client --peer $P1 --telegram-token token.txt -- python3 bot.py
 $K daemon twitch-bot --dir client --peer $P1 --twitch-credentials credentials.txt -- node bot.js
 ```
+
+Bun は 1.5 以上に限る。`bun build --compile` で作った実行ファイルと、`Bun.fetch`・`Bun.connect` を直接呼ぶ
+プログラムは動かせない(ふつうの `fetch` は使える)。
 
 Slack アプリは Socket Mode を使うものに限る。`tokens.txt` には、1 行目に `xapp-`、2 行目に `xoxb-` で
 始まるトークンを書く。Telegram bot は `getUpdates` で更新を取りに行くもの(ライブラリの既定の動かし方)に

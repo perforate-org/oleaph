@@ -47,7 +47,7 @@
 //! with its caller key, so it is run by whoever owns the writes.
 //!
 //! `oleaph daemon` runs a resident program, an unmodified Discord bot,
-//! Slack app, Telegram or Twitch bot in Node.js or Python, whose state a CFT namespace keeps under
+//! Slack app, Telegram or Twitch bot in Node.js, Bun or Python, whose state a CFT namespace keeps under
 //! the name `<daemon>`: see [`oleaph_lenticel`]. Run it beside every node
 //! that may run the program. One of them starts it; when that one dies, another
 //! goes on within seconds, and each message is still handled. The bot's
