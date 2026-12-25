@@ -25,6 +25,8 @@ pub(crate) enum Standing {
 pub(crate) struct Column {
     pub name: String,
     pub kind: Kind,
+    /// How long or precise its values are, or -1.
+    pub precision: i32,
 }
 
 impl Replies {
@@ -112,7 +114,7 @@ impl Replies {
                 body.extend_from_slice(&[0; 6]);
                 body.extend_from_slice(&column.kind.oid().to_be_bytes());
                 body.extend_from_slice(&column.kind.size().to_be_bytes());
-                body.extend_from_slice(&(-1_i32).to_be_bytes());
+                body.extend_from_slice(&column.precision.to_be_bytes());
                 body.extend_from_slice(&u16::from(format(place) == Format::Binary).to_be_bytes());
             }
         });

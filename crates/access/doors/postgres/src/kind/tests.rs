@@ -24,13 +24,31 @@ fn each_type_goes_by_its_number() {
             }
             Scalar::Int2Vector => Kind::Many(Scalar::Int2),
             Scalar::ObjectVector => Kind::Many(Scalar::Object),
-            itself => Kind::One(itself),
+            itself @ (Scalar::Bool
+            | Scalar::Bytes
+            | Scalar::Int8
+            | Scalar::Int2
+            | Scalar::Int4
+            | Scalar::Text
+            | Scalar::Object
+            | Scalar::Json
+            | Scalar::Float4
+            | Scalar::Float8
+            | Scalar::Date
+            | Scalar::Time
+            | Scalar::Timestamp
+            | Scalar::TimestampTz
+            | Scalar::Interval
+            | Scalar::TimeTz
+            | Scalar::Numeric
+            | Scalar::Uuid
+            | Scalar::Jsonb) => Kind::One(itself),
         };
-        let stored = match declared(scalar) {
-            ValueType::List { element_type, .. } => {
-                Type::TypedList(Box::new(Type::Scalar(*element_type)))
-            }
-            other => Type::Scalar(other),
+        let declared = declared(scalar);
+        let stored = if let ValueType::List { element_type, .. } = declared {
+            Type::TypedList(Box::new(Type::Scalar(*element_type)))
+        } else {
+            Type::Scalar(declared)
         };
         assert_eq!(Kind::of_type(&stored), Some(told));
     }

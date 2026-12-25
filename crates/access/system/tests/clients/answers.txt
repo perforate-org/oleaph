@@ -111,9 +111,9 @@ person | - | - | - | -
 403 | btree
 -- alembic, sa-reflect, 35
 -- alembic, sa-reflect, 36
-335544320 | person_email_key | true | true | true | 0 | - | 403 | - | 1 | false | {email} | {false} | {3126}
-335544320 | person_name | false | true | false | 0 | - | 403 | - | 1 | false | {name} | {false} | {3126}
-469762048 | knows_w_key | true | true | true | 0 | - | 403 | - | 1 | false | {w} | {false} | {3123}
+335544320 | person_email_key | true | true | true | {0} | - | 403 | - | 1 | false | {email} | {false} | {3126}
+335544320 | person_name | false | true | false | {0} | - | 403 | - | 1 | false | {name} | {false} | {3126}
+469762048 | knows_w_key | true | true | true | {0} | - | 403 | - | 1 | false | {w} | {false} | {3123}
 -- sa-reflect, 37
 person | -
 knows | -
@@ -145,8 +145,8 @@ a | smallint | - | true | person | - |  | {"cache": 1, "cycle": false, "start": 
 -- sa-reflect, 43
 person | - | - | - | -
 -- sa-reflect, 44
-335544320 | person_email_key | true | true | true | 0 | - | 403 | - | 1 | false | {email} | {false} | {3126}
-335544320 | person_name | false | true | false | 0 | - | 403 | - | 1 | false | {name} | {false} | {3126}
+335544320 | person_email_key | true | true | true | {0} | - | 403 | - | 1 | false | {email} | {false} | {3126}
+335544320 | person_name | false | true | false | {0} | - | 403 | - | 1 | false | {name} | {false} | {3126}
 -- sa-reflect, 45
 person | - | - | -
 -- sa-reflect, 46
@@ -308,9 +308,9 @@ _knows | b | 738197505 | 0 | - | - | -
 -- sequelize, 75
 person
 -- sequelize, 76
-person_email_key | false | true | 2 | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE UNIQUE INDEX person_email_key ON public.person USING btree (email)
-person_name | false | false | 3 | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE INDEX person_name ON public.person USING btree (name)
-person_pkey | true | true | 1 | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
+person_email_key | false | true | {2} | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE UNIQUE INDEX person_email_key ON public.person USING btree (email)
+person_name | false | false | {3} | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE INDEX person_name ON public.person USING btree (name)
+person_pkey | true | true | {1} | {1,2,3,4,5,6,7,8,9,10,11,12,13,14} | {id,email,name,score,born,seen,ok,n,u,j,tags,r,k,a} | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
 -- sequelize, 77
 PRIMARY KEY | id | nextval('person_id_seq'::regclass) | NO | bigint | - | -
 - | email | - | NO | text | - | -

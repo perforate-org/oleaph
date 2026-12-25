@@ -252,12 +252,12 @@ source = "git+https://github.com/perforate-org/lara?rev=70dcd669474db2799c9dba1c
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=4000764a0d314f11555b1128994e2466d8e5ffd3#4000764a0d314f11555b1128994e2466d8e5ffd3"
+source = "git+https://github.com/perforate-org/leaph?rev=bd868bd2f911ce5dfed1f95e5dc2b2105905031f#bd868bd2f911ce5dfed1f95e5dc2b2105905031f"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=4000764a0d314f11555b1128994e2466d8e5ffd3#4000764a0d314f11555b1128994e2466d8e5ffd3"
+source = "git+https://github.com/perforate-org/leaph?rev=bd868bd2f911ce5dfed1f95e5dc2b2105905031f#bd868bd2f911ce5dfed1f95e5dc2b2105905031f"
 dependencies = [
  "ethnum",
  "half",
@@ -274,22 +274,23 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=4000764a0d314f11555b1128994e2466d8e5ffd3#4000764a0d314f11555b1128994e2466d8e5ffd3"
+source = "git+https://github.com/perforate-org/leaph?rev=bd868bd2f911ce5dfed1f95e5dc2b2105905031f#bd868bd2f911ce5dfed1f95e5dc2b2105905031f"
 dependencies = [
  "half",
  "leaph-decimal",
  "leaph-gql",
+ "regex-lite",
 ]
 
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=4000764a0d314f11555b1128994e2466d8e5ffd3#4000764a0d314f11555b1128994e2466d8e5ffd3"
+source = "git+https://github.com/perforate-org/leaph?rev=bd868bd2f911ce5dfed1f95e5dc2b2105905031f#bd868bd2f911ce5dfed1f95e5dc2b2105905031f"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=4000764a0d314f11555b1128994e2466d8e5ffd3#4000764a0d314f11555b1128994e2466d8e5ffd3"
+source = "git+https://github.com/perforate-org/leaph?rev=bd868bd2f911ce5dfed1f95e5dc2b2105905031f#bd868bd2f911ce5dfed1f95e5dc2b2105905031f"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -300,7 +301,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=4000764a0d314f11555b1128994e2466d8e5ffd3#4000764a0d314f11555b1128994e2466d8e5ffd3"
+source = "git+https://github.com/perforate-org/leaph?rev=bd868bd2f911ce5dfed1f95e5dc2b2105905031f#bd868bd2f911ce5dfed1f95e5dc2b2105905031f"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -309,7 +310,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=4000764a0d314f11555b1128994e2466d8e5ffd3#4000764a0d314f11555b1128994e2466d8e5ffd3"
+source = "git+https://github.com/perforate-org/leaph?rev=bd868bd2f911ce5dfed1f95e5dc2b2105905031f#bd868bd2f911ce5dfed1f95e5dc2b2105905031f"
 dependencies = [
  "ethnum",
  "half",
@@ -323,7 +324,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=4000764a0d314f11555b1128994e2466d8e5ffd3#4000764a0d314f11555b1128994e2466d8e5ffd3"
+source = "git+https://github.com/perforate-org/leaph?rev=bd868bd2f911ce5dfed1f95e5dc2b2105905031f#bd868bd2f911ce5dfed1f95e5dc2b2105905031f"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
@@ -517,6 +518,12 @@ checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
 dependencies = [
  "rustversion",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "rustc_version"

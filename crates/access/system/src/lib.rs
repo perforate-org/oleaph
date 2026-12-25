@@ -23,6 +23,7 @@ mod schema;
 mod session;
 mod tell;
 
+pub use kind::modifier;
 pub use scalar::Scalar;
 pub use session::SETTINGS;
 pub use tell::Told;

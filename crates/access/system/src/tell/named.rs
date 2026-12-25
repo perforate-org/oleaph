@@ -60,6 +60,16 @@ pub(super) fn home(name: &str) -> Option<Home> {
     Home::ALL.into_iter().find(|home| home.name() == name)
 }
 
+/// The type of the system called `name`, which `text` names in whole, in the
+/// schema `place` if that is said. One without a schema may have spaces.
+fn own(place: Option<Home>, name: &str, text: &str) -> Option<Kind> {
+    match place {
+        None => Kind::named(text).or_else(|| Kind::named(name)),
+        Some(Home::System) => Kind::named(name),
+        Some(Home::Public | Home::Information | Home::Toast) => None,
+    }
+}
+
 impl Asked {
     /// What there is none of, where nothing is found.
     pub(super) const fn missed(self) -> Missed {
@@ -71,8 +81,10 @@ impl Asked {
         }
     }
 
-    /// The one that `text` names, or the number that it is.
-    pub(super) fn named(self, text: &str, schema: &Schema) -> Option<Oid> {
+    /// The one that `text` names, or the number that it is, for a connection
+    /// to `database`: a name may begin with that of the database, if it is
+    /// this one.
+    pub(super) fn named(self, text: &str, schema: &Schema, database: &str) -> Option<Oid> {
         if text == "-" {
             return Some(Oid::NONE);
         }
@@ -83,6 +95,7 @@ impl Asked {
         let (place, name) = match parts.as_deref() {
             Some([name]) => (None, name.as_str()),
             Some([place, name]) => (Some(home(place)?), name.as_str()),
+            Some([whole, place, name]) if whole == database => (Some(home(place)?), name.as_str()),
             // The name of a type may have spaces.
             _ if self == Self::Type => (None, text),
             _ => return None,
@@ -90,7 +103,7 @@ impl Asked {
         match self {
             Self::Relation => schema.named(place, name).map(super::Relation::id),
             Self::Schema => home(name).map(Home::oid),
-            Self::Type => Kind::named(text).map(Kind::oid).or_else(|| {
+            Self::Type => own(place, name, text).map(Kind::oid).or_else(|| {
                 let table = schema.named(place, name)?;
                 match *table.shape() {
                     Shape::Table(row, _) => Some(row),

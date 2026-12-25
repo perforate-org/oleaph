@@ -44,7 +44,9 @@ const TOLD: [(&str, &str); 11] = [
 ];
 
 /// The other ones that it may ask for.
-const ASKED: [(&str, &str); 5] = [
+const ASKED: [(&str, &str); 6] = [
+    // Nothing is compiled before it runs.
+    ("jit", "off"),
     ("default_table_access_method", "heap"),
     ("server_version_num", "160000"),
     ("transaction_isolation", "serializable"),
@@ -156,8 +158,9 @@ impl Settings {
                 return Ok(Heard::Quiet);
             }
             let said = format!("{called} is always {only}");
-            // Times say their zone, so a client reads them right in any.
-            return if name == "timezone" {
+            // Times say their zone, so a client reads them right in any, and
+            // what is compiled is as fast as it is.
+            return if matches!(name.as_str(), "timezone" | "jit") {
                 Ok(Heard::Idle(Refusal::notice(said)))
             } else {
                 Err(Refusal::new(State::BadSetting, said))
@@ -221,7 +224,10 @@ fn is_same(name: &str, value: &str, only: &str) -> bool {
         "client_encoding" => matches!(value.as_str(), "utf8" | "unicode"),
         // The order of day and month is that of dates which are not ISO.
         "datestyle" => value.starts_with("iso"),
-        "timezone" => matches!(value.as_str(), "utc" | "gmt" | "etc/utc" | "0" | "z"),
+        "timezone" => matches!(
+            value.as_str(),
+            "utc" | "gmt" | "etc/utc" | "0" | "z" | "<+00>00"
+        ),
         _ => {
             let is_on = matches!(value.as_str(), "on" | "true" | "1" | "yes");
             let is_off = matches!(value.as_str(), "off" | "false" | "0" | "no");

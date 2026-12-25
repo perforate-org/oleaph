@@ -22,33 +22,43 @@ const SECOND_MICROS: i64 = 1_000_000;
 /// Appends `value` as `kind` has it; `None` when it is of another type.
 pub(super) fn write(kind: Kind, value: &Value, out: &mut Vec<u8>) -> Option<()> {
     match (kind, value) {
-        (Kind::One(scalar), value) => one(scalar, value, out),
-        (Kind::Many(scalar), Value::List(entries)) => {
-            let has_null = entries.contains(&Value::Null);
-            let count = i32::try_from(entries.len()).ok()?;
-            // Of one dimension, but of none when it is empty.
-            out.extend_from_slice(&i32::from(count > 0).to_be_bytes());
-            out.extend_from_slice(&i32::from(has_null).to_be_bytes());
-            out.extend_from_slice(&Kind::One(scalar).oid().to_be_bytes());
-            if count == 0 {
-                return Some(());
-            }
-            out.extend_from_slice(&count.to_be_bytes());
-            out.extend_from_slice(&1_i32.to_be_bytes());
-            for entry in entries {
-                if *entry == Value::Null {
-                    out.extend_from_slice(&(-1_i32).to_be_bytes());
-                    continue;
-                }
-                let mut written = Vec::new();
-                one(scalar, entry, &mut written)?;
-                out.extend_from_slice(&i32::try_from(written.len()).ok()?.to_be_bytes());
-                out.append(&mut written);
-            }
-            Some(())
+        (Kind::One(Scalar::Int2Vector), Value::List(entries)) => {
+            list(Scalar::Int2, 0, entries, out)
         }
+        (Kind::One(Scalar::ObjectVector), Value::List(entries)) => {
+            list(Scalar::Object, 0, entries, out)
+        }
+        (Kind::One(scalar), value) => one(scalar, value, out),
+        (Kind::Many(scalar), Value::List(entries)) => list(scalar, 1, entries, out),
         (Kind::Many(_), _) => None,
     }
+}
+
+/// Appends an array of `entries`, each a `scalar`, whose places are counted
+/// from `first`.
+fn list(scalar: Scalar, first: i32, entries: &[Value], out: &mut Vec<u8>) -> Option<()> {
+    let has_null = entries.contains(&Value::Null);
+    let count = i32::try_from(entries.len()).ok()?;
+    // Of one dimension, but of none when it is empty.
+    out.extend_from_slice(&i32::from(count > 0).to_be_bytes());
+    out.extend_from_slice(&i32::from(has_null).to_be_bytes());
+    out.extend_from_slice(&Kind::One(scalar).oid().to_be_bytes());
+    if count == 0 {
+        return Some(());
+    }
+    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&first.to_be_bytes());
+    for entry in entries {
+        if *entry == Value::Null {
+            out.extend_from_slice(&(-1_i32).to_be_bytes());
+            continue;
+        }
+        let mut written = Vec::new();
+        one(scalar, entry, &mut written)?;
+        out.extend_from_slice(&i32::try_from(written.len()).ok()?.to_be_bytes());
+        out.append(&mut written);
+    }
+    Some(())
 }
 
 fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {

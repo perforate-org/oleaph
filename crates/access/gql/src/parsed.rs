@@ -19,7 +19,7 @@ use leaph_gql::ast::{
 };
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
-use leaph_sql::{Effect, Shape, Source, SqlError, Verb};
+use leaph_sql::{Effect, Set, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
 use self::indexing::IndexChange;
@@ -151,6 +151,16 @@ impl Parsed {
         match &self.0.body {
             Body::Planned(..) | Body::Keyed(..) => None,
             Body::Sql(sql) => Some(sql.verb()),
+        }
+    }
+
+    /// What it sets of the connection that it comes by, by `set_config`: for
+    /// whoever holds that to see to, once it is answered.
+    #[must_use]
+    pub fn sets(&self) -> &[Set] {
+        match &self.0.body {
+            Body::Planned(..) | Body::Keyed(..) => &[],
+            Body::Sql(sql) => sql.sets(),
         }
     }
 

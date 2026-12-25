@@ -27,14 +27,20 @@ const UNSAID: i32 = -1;
 /// What `PostgreSQL` adds to the modifiers of a type that says more.
 const SAID: i32 = 4;
 
-/// How long or precise the values of `declared` are.
+/// How long or precise the values of `declared` are, as `PostgreSQL` has it.
+#[must_use]
+pub fn modifier(declared: &ValueType) -> i32 {
+    said(declared).unwrap_or(UNSAID)
+}
+
+/// The same, if it says.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "no other type says anything that PostgreSQL can"
 )]
-fn modifier(declared: &ValueType) -> Option<i32> {
+fn said(declared: &ValueType) -> Option<i32> {
     let modifier = match *declared {
-        ValueType::NotNull(ref inner) => return modifier(inner),
+        ValueType::NotNull(ref inner) => return said(inner),
         ValueType::Char { length, .. } => i32::try_from(length.unwrap_or(1)).ok()?,
         ValueType::Varchar { max_length, .. } => i32::try_from(max_length?).ok()?,
         ValueType::Decimal {
@@ -68,7 +74,7 @@ impl Kind {
         Self {
             element: one,
             form,
-            modifier: modifier(element).unwrap_or(UNSAID),
+            modifier: modifier(element),
         }
     }
 
@@ -230,6 +236,7 @@ impl From<ColumnType> for Kind {
     fn from(column: ColumnType) -> Self {
         let one = match column {
             ColumnType::Objects => return Self::many(Scalar::Object),
+            ColumnType::Names => return Self::many(Scalar::Name),
             ColumnType::Texts => return Self::many(Scalar::Text),
             ColumnType::Int2s => return Self::many(Scalar::Int2),
             ColumnType::Float4s => return Self::many(Scalar::Float4),

@@ -749,7 +749,7 @@ const fn is_for_good(unfit: &Unfit) -> bool {
 
 /// Whether every type in `shape` is known.
 fn is_whole(shape: &Shape) -> bool {
-    let columns = shape.columns.iter().map(|(_, ty)| ty);
+    let columns = shape.columns.iter().map(|column| &column.value_type);
     let mut types = shape.parameters.values().chain(columns);
     types.all(|ty| *ty != Type::Unknown)
 }

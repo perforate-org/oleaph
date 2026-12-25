@@ -282,13 +282,17 @@ impl<'a, S: Shards> Connection<'a, S> {
     ) -> Result<(), Refusal> {
         let run = async |asked: Asked<'_>| match asked {
             Asked::Session(session) => self.session(session, replies).await,
-            Asked::Data(verb, text, parameters) => {
+            Asked::Data(data, parameters) => {
                 let with = (company, &self.entry);
+                let statement = (data.verb(), data.text());
                 let answer = self
                     .block
-                    .ask((verb, text), parameters, with, &self.settings)
+                    .ask(statement, parameters, with, &self.settings)
                     .await?;
-                Ok(Outcome::new(verb, answer))
+                for (name, value) in data.sets(parameters) {
+                    self.set(name, value, replies)?;
+                }
+                Ok(Outcome::new(data.verb(), answer))
             }
         };
         portal.run(run).await

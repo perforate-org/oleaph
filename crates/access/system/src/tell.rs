@@ -104,7 +104,7 @@ impl Told {
     /// What is asked for that `value` names; `None` when there is none.
     fn find(&self, asked: Asked, value: &Value) -> Result<Option<Oid>, Untold> {
         if let Value::Text(text) = value {
-            Ok(asked.named(text, &self.schema))
+            Ok(asked.named(text, &self.schema, self.session.database()))
         } else {
             object(value).map(Some)
         }
@@ -223,6 +223,7 @@ impl Told {
             (CatalogFunction::Setting, [Value::Text(name), others @ ..]) => {
                 self.setting(name, others)
             }
+            (CatalogFunction::SetSetting, [_, value, ..]) => Ok(value.clone()),
             _ => self.defined(function, arguments),
         }
     }

@@ -5,8 +5,11 @@
 
 use leaph_gql::ast::{Keyword, ValueType};
 use leaph_gql::type_check::Type;
+use leaph_sql::Column;
+use leaph_sql::catalog::ColumnType;
 use oleaph_gql::Value;
 pub(crate) use oleaph_system::Scalar;
+use oleaph_system::modifier;
 
 /// A type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,22 @@ pub(crate) fn declared(scalar: Scalar) -> ValueType {
         Scalar::Interval => ValueType::Duration,
         Scalar::Int2Vector => listed(Scalar::Int2),
         Scalar::ObjectVector => listed(Scalar::Object),
+    }
+}
+
+/// How long or precise the values of `ty` are, as `PostgreSQL` has it, those
+/// in an array too; -1 where that is not said.
+pub(crate) fn precision(ty: &Type) -> i32 {
+    match ty {
+        Type::NonNull(inner) | Type::TypedList(inner) => precision(inner),
+        Type::Scalar(scalar) => modifier(scalar),
+        Type::Record(_)
+        | Type::Path(_)
+        | Type::Node(_)
+        | Type::Edge(_)
+        | Type::Union(_)
+        | Type::Unknown
+        | Type::Never => -1,
     }
 }
 
@@ -172,6 +191,19 @@ impl Kind {
                 Some(Self::One(Scalar::Json))
             }
             Type::Union(_) | Type::Unknown | Type::Never => None,
+        }
+    }
+
+    /// The one whose values are written as those of `column`, as far as that is
+    /// known.
+    pub(crate) fn of_column(column: &Column) -> Option<Self> {
+        match column.system {
+            Some(ColumnType::Name) => Some(Self::One(Scalar::Name)),
+            Some(ColumnType::Names) => Some(Self::Many(Scalar::Name)),
+            Some(ColumnType::Letter) => Some(Self::One(Scalar::Letter)),
+            Some(ColumnType::Int2Vector) => Some(Self::One(Scalar::Int2Vector)),
+            Some(ColumnType::ObjectVector) => Some(Self::One(Scalar::ObjectVector)),
+            _ => Self::of_type(&column.value_type),
         }
     }
 

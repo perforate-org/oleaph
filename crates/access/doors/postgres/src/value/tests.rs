@@ -212,6 +212,37 @@ fn a_column_of_text_holds_any_value() {
     assert_eq!(null, Ok(Filled::Null));
 }
 
+#[test]
+fn a_vector_is_counted_from_nothing() {
+    let entries = |entry: fn(u8) -> Value| Value::List(vec![entry(3), entry(1)]);
+    for (scalar, value, element) in [
+        (
+            Scalar::Int2Vector,
+            entries(|entry| Value::Int16(entry.into())),
+            21_u32,
+        ),
+        (
+            Scalar::ObjectVector,
+            entries(|entry| Value::Uint32(entry.into())),
+            26,
+        ),
+    ] {
+        let kind = Kind::One(scalar);
+        let mut spelt = Vec::new();
+        assert!(write(kind, Format::Text, &value, &mut spelt).is_ok());
+        assert_eq!(spelt, b"3 1", "{scalar:?}");
+        let mut bytes = Vec::new();
+        assert!(write(kind, Format::Binary, &value, &mut bytes).is_ok());
+        let head = [1, 0, element, 2, 0].map(u32::to_be_bytes).concat();
+        assert_eq!(bytes.get(..20), Some(head.as_slice()), "{scalar:?}");
+        assert_eq!(
+            read(kind, Format::Binary, &bytes, None),
+            Ok(value),
+            "{scalar:?}"
+        );
+    }
+}
+
 /// The numbers of the types that are no arrays.
 const ONES: [u32; 19] = [
     16, 17, 20, 21, 23, 25, 114, 700, 701, 1043, 1082, 1083, 1114, 1184, 1186, 1266, 1700, 2950,
