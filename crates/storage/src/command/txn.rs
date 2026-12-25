@@ -133,6 +133,12 @@ impl WriteBatch {
         self.ops.is_empty()
     }
 
+    /// Whether it sets no value.
+    pub(crate) fn only_removes(&self) -> bool {
+        let mut ops = self.ops.iter();
+        ops.all(|op| matches!(op, KvOp::Delete { .. }))
+    }
+
     /// Whether every value it sets lasts until it is overwritten or
     /// removed: none expires.
     #[must_use]

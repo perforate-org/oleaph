@@ -3,6 +3,7 @@
 pub(crate) mod defining;
 pub(crate) mod indexing;
 mod kept;
+mod returned;
 mod said;
 mod tables;
 pub(crate) mod text;
@@ -24,8 +25,10 @@ use leaph_sql::{Effect, Shape, SqlError, Verb};
 use self::defining::Defining;
 use self::indexing::IndexChange;
 use self::kept::Kept;
+use self::returned::Scales;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
+use crate::plan::column::ResultColumn;
 use crate::plan::given::NOW;
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
@@ -73,7 +76,7 @@ struct Read {
 #[derive(Debug)]
 enum Body {
     /// GQL, which is planned without knowing the names, and how it ends.
-    Planned(Box<PhysicalPlan>, Ending),
+    Planned(Box<Planned>),
     /// GQL that says what comes of what is there already by a unique property,
     /// and how it ends. Which properties are unique is for a catalog to say,
     /// and only then is there a plan. It changes the graph.
@@ -81,6 +84,15 @@ enum Body {
     /// SQL. Whether a table's rows are vertices or edges is for a catalog
     /// to say, and only then is there a plan.
     Sql(Box<leaph_sql::Parsed>),
+}
+
+/// GQL that has a plan.
+#[derive(Debug)]
+struct Planned {
+    /// What it says, which its plan no longer has the types of.
+    block: StatementBlock,
+    plan: PhysicalPlan,
+    ending: Ending,
 }
 
 impl Parsed {
@@ -185,7 +197,8 @@ impl Parsed {
     /// How it ends.
     pub(crate) fn ending(&self) -> Ending {
         match &self.0.body {
-            Body::Planned(_, ending) | Body::Keyed(_, ending) => *ending,
+            Body::Planned(gql) => gql.ending,
+            Body::Keyed(_, ending) => *ending,
             Body::Sql(sql) if sql.returns() => Ending::Result,
             Body::Sql(_) if self.0.text.language() == Language::Counted => Ending::Counted,
             Body::Sql(_) => Ending::Silent,
@@ -201,19 +214,48 @@ impl Parsed {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Lowered, Unfit> {
         Ok(match &self.0.body {
-            Body::Planned(plan, _) => lower::lower(plan, purpose, catalog, parameters)?,
+            Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
             Body::Keyed(block, _) => {
                 let plan = tables::keyed(block, catalog)?;
                 lower::lower(&plan, purpose, catalog, parameters)?
             }
             Body::Sql(sql) => {
-                let (plan, names) = tables::plan(sql, catalog)?;
-                let mut lowered = lower::lower(&plan, purpose, catalog, parameters)?;
-                for ((called, _), name) in lowered.plan.columns.iter_mut().zip(names) {
-                    *called = name;
-                }
-                lowered.plan = lowered.plan.enlisting();
-                lowered
+                let sql = tables::plan(sql, catalog)?;
+                enlisted(&sql.plan, purpose, catalog, parameters)?
+            }
+        })
+    }
+
+    /// As [`Self::lowered`], with the columns of the answer: those of the
+    /// plan, in their order.
+    pub(crate) fn answered(
+        &self,
+        purpose: Purpose,
+        catalog: &Catalog,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
+        Ok(match &self.0.body {
+            Body::Planned(gql) => {
+                let lowered = lower::lower(&gql.plan, purpose, catalog, parameters)?;
+                let scales = Scales::of(&gql.block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan);
+                (lowered, columns)
+            }
+            Body::Keyed(block, _) => {
+                let plan = tables::keyed(block, catalog)?;
+                let lowered = lower::lower(&plan, purpose, catalog, parameters)?;
+                let scales = Scales::of(block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan);
+                (lowered, columns)
+            }
+            Body::Sql(sql) => {
+                let sql = tables::plan(sql, catalog)?;
+                let lowered = enlisted(&sql.plan, purpose, catalog, parameters)?;
+                let scales = Scales::of(&sql.block, catalog, parameters);
+                let columns = scales.columns(&lowered.plan).into_iter();
+                let columns = columns.zip(sql.columns);
+                let columns = columns.map(|(column, name)| column.called(name)).collect();
+                (lowered, columns)
             }
         })
     }
@@ -288,7 +330,11 @@ impl Body {
         let planned = if is_keyed(&block) {
             Self::Keyed(Box::new(block), ending)
         } else {
-            Self::Planned(Box::new(build_block_plan(&block, None)?), ending)
+            Self::Planned(Box::new(Planned {
+                ending,
+                plan: build_block_plan(&block, None)?,
+                block,
+            }))
         };
         if is_read_only && planned.is_edit() {
             return Err(refuse("a change in a READ ONLY transaction").into());
@@ -299,7 +345,7 @@ impl Body {
     /// Whether it changes the graph.
     fn is_edit(&self) -> bool {
         match self {
-            Self::Planned(plan, _) => plan.has_dml(),
+            Self::Planned(gql) => gql.plan.has_dml(),
             Self::Keyed(..) => true,
             Self::Sql(sql) => sql.effect() == Effect::Writes,
         }
@@ -358,4 +404,15 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
 fn time(since: Duration) -> Value {
     let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
     Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
+}
+/// The plan of SQL as [`lower::lower`] has it, which is to list what it finds.
+fn enlisted(
+    plan: &PhysicalPlan,
+    purpose: Purpose,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Lowered, Unfit> {
+    let mut lowered = lower::lower(plan, purpose, catalog, parameters)?;
+    lowered.plan = lowered.plan.enlisting();
+    Ok(lowered)
 }

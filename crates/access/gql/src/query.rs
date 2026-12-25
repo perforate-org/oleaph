@@ -18,6 +18,7 @@ use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::Plan;
+use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::row::Row;
 use crate::run::changed::Changes;
@@ -33,6 +34,7 @@ use crate::spread::{Parted, Spread};
 pub struct Query {
     asked: Asked,
     lowered: Lowered,
+    columns: Vec<ResultColumn>,
 }
 
 impl Query {
@@ -47,9 +49,13 @@ impl Query {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Self, Unfit> {
-        let lowered = parsed.lowered(Purpose::Read, catalog, parameters)?;
+        let (lowered, columns) = parsed.answered(Purpose::Read, catalog, parameters)?;
         let asked = Asked::new(parsed.text(), parameters, catalog, &lowered);
-        Ok(Self { asked, lowered })
+        Ok(Self {
+            asked,
+            lowered,
+            columns,
+        })
     }
 
     /// The names in it that the catalog has no number for. Nothing goes by
@@ -86,7 +92,12 @@ impl Query {
                 vec![Row::default()],
             )
             .await?;
-        Ok(Found { run, plan, rows })
+        Ok(Found {
+            run,
+            columns: &self.columns,
+            plan,
+            rows,
+        })
     }
 
     /// What it finds in `graph`, all of which is read from here.
@@ -99,7 +110,7 @@ impl Query {
         graph: &'q G,
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         let Lowered { plan, layouts, .. } = &self.lowered;
-        Found::of(plan, Run::new(graph, layouts.clone())).await
+        Found::of(plan, &self.columns, Run::new(graph, layouts.clone())).await
     }
 }
 
@@ -107,19 +118,26 @@ impl Query {
 #[derive(Debug)]
 pub struct Found<'q, 'run, G> {
     run: Run<'run, G>,
+    columns: &'q [ResultColumn],
     plan: &'q Plan,
     rows: Vec<Row>,
 }
 
 impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
-    /// What `plan` finds in the graph as `run` knows it, all of which is read
-    /// from here.
+    /// What `plan`, which returns `columns`, finds in the graph as `run`
+    /// knows it, all of which is read from here.
     pub(crate) async fn of(
         plan: &'q Plan,
+        columns: &'q [ResultColumn],
         mut run: Run<'run, G>,
     ) -> Result<Self, Broken<G::Error>> {
         let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
-        Ok(Self { run, plan, rows })
+        Ok(Self {
+            run,
+            columns,
+            plan,
+            rows,
+        })
     }
 
     /// The mark that the graph had for whoever queries it, if any was read:
@@ -151,9 +169,12 @@ impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
         &mut self,
         catalog: &Catalog,
     ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
-        let (rows, columns) = (self.rows.as_slice(), self.plan.columns.as_slice());
+        let rows = self.rows.as_slice();
         match self.plan.ending {
-            Ending::Result => answer::answer(self.run.known(), columns, rows, catalog).await,
+            Ending::Result => {
+                let places = &self.plan.columns;
+                answer::answer(self.run.known(), self.columns, places, rows, catalog).await
+            }
             Ending::Counted => Ok(Answered::Named(Unplaced::counting(rows.len()))),
             Ending::Silent => Ok(Answered::Named(Unplaced::counting(0))),
         }

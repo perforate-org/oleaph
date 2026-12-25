@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Hit, Quality, Search};
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
-use oleaph_query::{Answer, Broken, Fault, Refused, Unanswered, Unfit, Value};
+use oleaph_query::{Answer, Broken, Fault, Refused, ResultColumn, Unanswered, Unfit, Value};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Access, AppName, Call, Face, Incoming, Interpreted, Method, Response};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -222,7 +222,8 @@ impl Apps for Echo {
                 let (names, mut values): (Vec<_>, Vec<_>) =
                     query.parameters().clone().into_iter().unzip();
                 values.push(Value::Text(text.to_owned()));
-                let columns = names.into_iter().chain(["query".to_owned()]).collect();
+                let names = names.into_iter().chain(["query".to_owned()]);
+                let columns = names.map(ResultColumn::new).collect();
                 Ok(Answer::new(columns, vec![values]))
             }
         }

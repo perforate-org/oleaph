@@ -44,7 +44,7 @@ use super::rules::apps::{
     Unbrought,
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::shared::{Meter, Quota};
+use super::rules::shared::{Grown, Meter, Quota};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
@@ -203,6 +203,9 @@ pub struct Ledger {
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
     touched: Touched,
+    /// By how much what the namespaces that share the shard hold grew in the
+    /// height it is applying: empty between heights.
+    grown: Grown,
     /// The commands of the height it is applying that wait to apply
     /// together: empty between heights.
     group: Group,
@@ -269,6 +272,7 @@ impl Ledger {
             directing: Directing::Unread,
             course: Course::CHARTERED,
             touched: Touched::default(),
+            grown: Grown::default(),
             group: Group::default(),
             hands: oleaph_hands::most(),
             meter: None,
@@ -587,13 +591,15 @@ impl Ledger {
     }
 
     /// Writes down what the namespaces that share the shard used in the
-    /// height, once, after its commands.
+    /// height, and what they hold after it: once, after its commands, and
+    /// before each errand among them.
     fn record_used(&mut self) -> Result<(), Fault> {
+        let grown = mem::take(&mut self.grown);
         let Some(meter) = self.meter.take() else {
             return Ok(());
         };
         // A record that does not read is of no namespace that wrote.
-        if let Ok(batch) = Undone::apart(meter.close(self.state.kv()))?
+        if let Ok(batch) = Undone::apart(meter.close(self.state.kv(), &grown))?
             && !batch.is_empty()
         {
             let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
@@ -941,7 +947,7 @@ impl Ledger {
     fn joined(&self, parts: &[Mend]) -> Option<Digest> {
         let twigs = parts.iter().map(|part| match part {
             Mend::Stay(first, last) => self.tree.twig(first, last),
-            Mend::Are(leaves) => Twig::over(leaves),
+            Mend::Are(leaves) => Twig::over(leaves, Fielded::named),
             _ => None,
         });
         Twig::root(&twigs.collect::<Option<Vec<_>>>()?)
@@ -1077,7 +1083,7 @@ impl Ledger {
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
         let leaves = super::states::leaves(&self.state);
-        let keys = Twig::over(&leaves).map(|twig| twig.hash());
+        let keys = Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
         let keys = keys.unwrap_or_else(|| Twig::root(&[]).unwrap());
         let all = (!leaves.is_empty()).then_some(Mend::Are(leaves));
         Haul::new(framed, keys, all.into_iter().collect())
@@ -1536,6 +1542,7 @@ impl Ledger {
         let credence = credence.owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
         let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
+        let is_shown = !proofs.is_empty();
         let command = match wanted.read(seen, signed, &proofs) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
@@ -1570,13 +1577,25 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
-        let applied = if let Some(abort) = self.apps.holds_back(&whole) {
+        if is_shown {
+            // An errand may erase a namespace, and the next open it anew:
+            // what the one before used is not the new one's.
+            self.record_used()?;
+        }
+        let held_back = self
+            .unheard(&whole)
+            .or_else(|| self.apps.holds_back(&whole));
+        let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
         } else if let Some(applied) = self.write(whole)? {
             applied
         } else {
             return Ok(Settled::Exhausted);
         };
+        if is_shown {
+            // What it erased, no namespace holds any more.
+            self.grown = Grown::default();
+        }
         if installs {
             self.apps.installed(self.state.kv());
         }
@@ -1685,6 +1704,14 @@ impl Ledger {
         grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds)
     }
 
+    /// Why the shard prepares no part of a transaction across shards for
+    /// `command`: it could never tell how the transaction ended.
+    fn unheard(&self, command: &Command) -> Option<Abort> {
+        let here = self.state.shard();
+        let decides = command.decided_elsewhere(here.namespace(), here.keys())?;
+        (!grounds::hears(&self.terms, decides)).then_some(Abort::Unheard(decides))
+    }
+
     /// `command`, if it is no handler's part of a transaction whose answer
     /// another shard awaits, or `grounds` show that one prepared its own: as
     /// [`grounds::heard`].
@@ -1769,9 +1796,12 @@ impl Ledger {
     fn write_gathered(&mut self) -> Result<(), Fault> {
         let commands = self.group.take();
         let now = moment(self.receipts.now());
+        let mut notes = (mem::take(&mut self.touched), mem::take(&mut self.grown));
         let applied = self
             .state
-            .apply_apart(now, commands, self.hands, &mut self.touched)?;
+            .apply_apart(now, commands, self.hands, &mut notes);
+        (self.touched, self.grown) = notes;
+        let applied = applied?;
         for ((id, expiry), receipt) in self.group.keep(applied) {
             self.keep(id, expiry, &receipt);
         }
@@ -1798,6 +1828,7 @@ impl Ledger {
         }
         let Self {
             touched,
+            grown,
             apps,
             height,
             ..
@@ -1808,6 +1839,7 @@ impl Ledger {
             .apply_owing((next, now), command, |change| match change {
                 Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                 Noted::Published(app, published) => apps.publish(*height, app, published),
+                Noted::Took(..) => grown.note(change),
                 Noted::Key(..)
                 | Noted::Txn(_)
                 | Noted::Moment(_)

@@ -12,7 +12,7 @@ use leaph_gql::value::json::{JsonRef, Node};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::{Answer, Text, numbered};
+use crate::{Answer, ResultColumn, Text, numbered};
 
 /// A query as a client writes it: `{"query": "…", "parameters": …}`, the
 /// parameters or none.
@@ -98,9 +98,23 @@ pub fn read(json: &Json) -> Value {
 /// `answer` as `{"columns": […], "rows": [[…], …]}`.
 #[must_use]
 pub fn answer(answer: &Answer) -> Json {
-    let rows = answer.rows().iter();
-    let rows: Vec<Vec<_>> = rows.map(|row| row.iter().map(written).collect()).collect();
-    serde_json::json!({ "columns": answer.columns(), "rows": rows })
+    let columns = answer.columns();
+    let row = |row: &Vec<Value>| -> Vec<_> {
+        let values = columns.iter().zip(row);
+        values.map(|(column, value)| told(column, value)).collect()
+    };
+    let rows: Vec<_> = answer.rows().iter().map(row).collect();
+    let columns: Vec<_> = columns.iter().map(ResultColumn::name).collect();
+    serde_json::json!({ "columns": columns, "rows": rows })
+}
+
+/// `value` as `column` shows it.
+fn told(column: &ResultColumn, value: &Value) -> Json {
+    if let Value::Decimal(number) = value {
+        Json::String(number.shown(column.scale().into()).to_string())
+    } else {
+        written(value)
+    }
 }
 
 /// `value` as JSON.
@@ -158,7 +172,7 @@ mod tests {
     use serde_json::json;
 
     use super::{Request, answer};
-    use crate::{Answer, Text, Value};
+    use crate::{Answer, ResultColumn, Text, Value};
 
     #[test]
     fn a_request_holds_a_query_and_its_parameters() {
@@ -240,7 +254,8 @@ mod tests {
         let columns = (0..row.len())
             .map(|at| format!("c{at}"))
             .collect::<Vec<_>>();
-        let written = answer(&Answer::new(columns.clone(), vec![row]));
+        let called = columns.iter().cloned().map(ResultColumn::new).collect();
+        let written = answer(&Answer::new(called, vec![row]));
         assert_eq!(written["columns"], json!(columns));
         assert_eq!(
             written["rows"],
@@ -250,5 +265,15 @@ mod tests {
                 { "a": [1, null, "b", 0.5, true], "c": "1e+999" },
             ]])
         );
+    }
+
+    #[test]
+    fn a_decimal_has_the_digits_of_its_column() {
+        let column = |name: &str| ResultColumn::new(name.to_owned());
+        let columns = vec![column("price").scaled(2), column("plain")];
+        let number = Value::Decimal("2.5".parse().unwrap());
+        let rows = vec![vec![number.clone(), number], vec![Value::Null, Value::Null]];
+        let written = answer(&Answer::new(columns, rows));
+        assert_eq!(written["rows"], json!([["2.50", "2.5"], [null, null]]));
     }
 }

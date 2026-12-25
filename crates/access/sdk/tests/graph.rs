@@ -321,6 +321,74 @@ async fn records(db: Db<'_, Cluster>, nodes: [NodeId; 3]) {
     );
 }
 
+/// Many edges at once, within a shard and between the two: all of them, or
+/// those before the first that cannot be.
+async fn many(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
+    let (likes, weighs) = (EdgeLabel::new(20), EdgeLabel::<u32>::new(21));
+    let round = [(alice, bob), (bob, carol), (carol, alice)];
+    let edges = |count| round.into_iter().cycle().take(count);
+    let all = edges(300).map(|(a, b)| (a, b, likes));
+    graph.extend_with_edges(all).await.unwrap();
+    let valued = edges(30).zip(0..).map(|((a, b), at)| (a, b, weighs, at));
+    graph.extend_with_valued_edges(valued).await.unwrap();
+    for (a, b) in round {
+        assert_eq!(
+            graph.neighbors(a, likes).await.unwrap(),
+            [b; 100],
+            "a third"
+        );
+        let into = Direction::Incoming;
+        assert_eq!(
+            graph.degree(b, likes, into).await.unwrap(),
+            100,
+            "at the other end"
+        );
+        assert_eq!(
+            graph.degree(a, weighs, into).await.unwrap(),
+            10,
+            "those that carry a value"
+        );
+    }
+    let mut weighed = graph
+        .edges_directed(bob, weighs, Direction::Outgoing)
+        .await
+        .unwrap();
+    weighed.sort_unstable();
+    let expected: Vec<_> = (1..30).step_by(3).map(|at| (carol, at)).collect();
+    assert_eq!(weighed, expected, "each with its value");
+
+    let nobody = NodeId::new(alice.partition(), u32::MAX - 1);
+    let before = edges(7).map(|(a, b)| (a, b, likes));
+    let after = edges(9).map(|(a, b)| (a, b, likes));
+    let list = before.chain([(carol, nobody, likes)]).chain(after);
+    let unfinished = graph.extend_with_edges(list).await.unwrap_err();
+    assert_eq!(unfinished.edges(), &(7..8), "the one to nobody");
+    assert!(unfinished.to_string().contains("7 to 8"), "{unfinished}");
+    let is_missing = |error: &Error| {
+        matches!(
+            error,
+            Error::Refused(Refusal::Failed {
+                failure: Failure::Missing,
+                ..
+            })
+        )
+    };
+    assert!(is_missing(unfinished.error()), "{unfinished}");
+    assert!(is_missing(&unfinished.into_error()), "the same");
+    let out = Direction::Outgoing;
+    let added = [
+        graph.degree(alice, likes, out).await.unwrap(),
+        graph.degree(bob, likes, out).await.unwrap(),
+        graph.degree(carol, likes, out).await.unwrap(),
+    ];
+    assert_eq!(added, [103, 102, 102], "those before it, and no others");
+
+    let none = [(alice, bob, EdgeLabel::new(22), ())];
+    let unkept = graph.extend_with_valued_edges(none).await.unwrap_err();
+    assert!(matches!(unkept.error(), Error::Unkept(_)), "{unkept}");
+    assert_eq!(unkept.edges(), &(0..1), "the first");
+}
+
 /// Whether `outcome` is a refusal for a node that is not there.
 fn missing<T>(outcome: &Result<T, Error>) -> bool {
     refused(outcome, Failure::Missing)
@@ -366,6 +434,7 @@ fn a_graph_reads_and_changes_across_a_split() {
 
         contents(graph, nodes).await;
         values(graph, nodes).await;
+        many(graph, nodes).await;
         removals(graph, nodes).await;
         records(db, nodes).await;
 

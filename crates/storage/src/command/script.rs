@@ -449,6 +449,27 @@ impl Op {
         }
     }
 
+    /// Whether it gives no key or member a value or a lifetime.
+    pub(crate) const fn only_removes(&self) -> bool {
+        match self {
+            Self::Get { .. }
+            | Self::Take { .. }
+            | Self::Lifetime { .. }
+            | Self::Reap { .. }
+            | Self::Clear { .. }
+            | Self::Refuse { .. }
+            | Self::Pick { .. } => true,
+            Self::Member { act, .. } => matches!(act, Act::Get | Act::Take),
+            Self::Score { mark, .. } => matches!(mark, Mark::Get | Mark::Take),
+            Self::List { edit, .. } => edit.only_removes(),
+            Self::Put { .. }
+            | Self::Add { .. }
+            | Self::Append { .. }
+            | Self::Expire { .. }
+            | Self::ExpireMembers { .. } => false,
+        }
+    }
+
     /// The keys it acts on beside [`Op::key`]: the head of each of its
     /// members, and where they begin.
     fn others(&self) -> impl Iterator<Item = &[u8]> {

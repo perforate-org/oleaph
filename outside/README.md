@@ -40,6 +40,7 @@ faults and operations, though not their timing.
 | `GET`, `SET`, `SET … GET` on one key, through any node | linearizable (`bft`: `SET`s through any door, and `GET`s among all that goes through the same `oleaph redis`) |
 | `MULTI` with `GET` and `APPEND` on a slot's keys, half of them after `WATCH` and reads outside it | serializable, and no acknowledged append is lost |
 | `oleaph client` transactions on keys of several shards, or of both committees | serializable |
+| the same, on two committees not introduced to each other yet (`bft`) | refused, and no key stays locked |
 | any | nodes end only when killed, and all take writes again within 30 seconds of the last fault: in a `bft` cluster, without each member in turn |
 
 What is not promised, that transactions keep to real time, is told and is no

@@ -181,6 +181,7 @@ impl From<ExprEvaluationError> for State {
     fn from(why: ExprEvaluationError) -> Self {
         match why {
             ExprEvaluationError::DivisionByZero => Self::DivisionByZero,
+            ExprEvaluationError::MoreThanOne => Self::Twice,
             ExprEvaluationError::NumericOverflow
             | ExprEvaluationError::NumericPrecisionOverflow
             | ExprEvaluationError::NonFiniteNumeric => Self::OutOfRange,

@@ -11,7 +11,7 @@ use std::num::NonZeroU64;
 use oleaph_cow::{Id, Sharing};
 
 use crate::state::medium::{Medium, Swept};
-use crate::state::versions::Forgot;
+use crate::state::versions::{Entry, Forgot};
 use crate::state::{Noted, Versions};
 use crate::version::Version;
 
@@ -238,16 +238,24 @@ impl Forgetting {
         due.is_some_and(|due| due <= self.lax)
     }
 
-    /// Forgets what `history` holds behind the horizon, if it reaches it.
-    pub(in crate::state) fn forget(self, history: &mut Versions) {
-        if self.reaches(history.due()) {
-            let _forgot = history.forget(self.horizon);
+    /// Forgets what `history`, the versions of `key`, holds behind the
+    /// horizon, if it reaches it, telling `noted` of each version it forgets.
+    pub(in crate::state) fn forget(
+        self,
+        key: &[u8],
+        history: &mut Versions,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Forgot {
+        if !self.reaches(history.due()) {
+            return Forgot::Nothing;
         }
+        tell(key, history.behind(self.horizon), noted);
+        history.forget(self.horizon)
     }
 
     /// Forgets what `history`, the versions of `key`, holds behind the
-    /// horizon, if it reaches it, telling `noted` of `key` if that changes
-    /// it: says whether the key stays, and when what stays is due (see
+    /// horizon, if it reaches it, telling `noted` of each version it forgets,
+    /// and of `key` if that changes it: says whether the key stays, and when what stays is due (see
     /// [`Due`]).
     pub(in crate::state) fn sweep(
         self,
@@ -258,8 +266,9 @@ impl Forgetting {
         if !self.reaches(history.due()) {
             return (Swept::Same, history.due());
         }
-        let forgot = history.forget(self.horizon);
+        let forgot = self.forget(key, history, noted);
         let swept = if history.is_gone(self.horizon) {
+            tell(key, history.until(self.horizon), noted);
             Swept::Gone
         } else if forgot == Forgot::Some {
             Swept::Changed
@@ -269,6 +278,13 @@ impl Forgetting {
         let left = (swept != Swept::Gone).then_some(&*history);
         noted(Noted::Key(key, left));
         (swept, left.and_then(Versions::due))
+    }
+}
+
+/// Tells `noted` of `forgotten`, versions of `key` that go.
+fn tell(key: &[u8], forgotten: &[Entry], noted: &mut impl FnMut(Noted<'_>)) {
+    for (version, value) in forgotten {
+        noted(Noted::Forgot(key, *version, value.as_deref()));
     }
 }
 

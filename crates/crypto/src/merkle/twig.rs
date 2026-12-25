@@ -37,12 +37,18 @@ impl Twig {
     }
 
     /// The subtree over `leaves`, each a key with its content, in the order
-    /// of their keys: `None` when there are none, or they are out of order.
+    /// of their keys, where `digest` gives the digest of a content, unless it
+    /// is none: `None` when there are no leaves, one holds no content, or they
+    /// are out of order.
     #[must_use]
-    pub fn over<K: AsRef<[u8]>, C: AsRef<[u8]>>(leaves: &[(K, C)]) -> Option<Self> {
+    pub fn over<K: AsRef<[u8]>, C: AsRef<[u8]>>(
+        leaves: &[(K, C)],
+        digest: impl Fn(&[u8]) -> Option<Digest>,
+    ) -> Option<Self> {
         let leaves = leaves.iter();
-        let stands =
-            leaves.map(|(key, content)| Stand::leaf(key.as_ref(), Digest::of(content.as_ref())));
+        let stands = leaves
+            .map(|(key, content)| Some(Stand::leaf(key.as_ref(), digest(content.as_ref())?)))
+            .collect::<Option<Vec<_>>>()?;
         Stand::over(stands).as_ref().map(Self::from)
     }
 
@@ -272,7 +278,7 @@ mod tests {
     /// A twig for each of `leaves`.
     fn singles(leaves: &[Leaf]) -> Vec<Twig> {
         let each = leaves.chunks(1);
-        each.map(|leaf| Twig::over(leaf).unwrap()).collect()
+        each.map(|leaf| grown(leaf).unwrap()).collect()
     }
 
     fn root(leaves: &[Leaf]) -> Digest {
@@ -283,15 +289,27 @@ mod tests {
         tree.root()
     }
 
+    /// The subtree of `leaves`, each named by its whole content.
+    fn grown<K: AsRef<[u8]>, C: AsRef<[u8]>>(leaves: &[(K, C)]) -> Option<Twig> {
+        Twig::over(leaves, |content| Some(Digest::of(content)))
+    }
+
+    #[test]
+    fn a_leaf_without_a_name_makes_no_subtree() {
+        let named = |content: &[u8]| (content != b"x").then(|| Digest::of(content));
+        assert!(Twig::over(&[("a", ""), ("b", "y")], named).is_some());
+        assert_eq!(Twig::over(&[("a", ""), ("b", "x")], named), None);
+    }
+
     #[test]
     fn leaves_out_of_order_or_none_make_no_twig() {
-        assert_eq!(Twig::over::<&[u8], &[u8]>(&[]), None, "none");
-        assert_eq!(Twig::over(&[("b", ""), ("a", "")]), None, "out of order");
+        assert_eq!(grown::<&[u8], &[u8]>(&[]), None, "none");
+        assert_eq!(grown(&[("b", ""), ("a", "")]), None, "out of order");
     }
 
     #[test]
     fn a_twig_alone_unfolds_nothing() {
-        let one = Twig::over(&[("a", "")]).unwrap();
+        let one = grown(&[("a", "")]).unwrap();
         assert_eq!(Twig::unfold(&[]), None, "none");
         assert_eq!(Twig::unfold(std::slice::from_ref(&one)), None, "one");
         assert_eq!(Twig::root(&[one.clone(), one.clone()]), None, "no tree");
@@ -322,7 +340,7 @@ mod tests {
             let twigs = Twig::bundle(&singles, most);
             prop_assert!(twigs.len() <= most, "no more than asked for");
             prop_assert_eq!(twigs.len() < most, twigs.len() == leaves.len().min(most) && leaves.len() < most);
-            prop_assert_eq!(Twig::over(&leaves).unwrap().hash(), root(&leaves));
+            prop_assert_eq!(grown(&leaves).unwrap().hash(), root(&leaves));
             let Some((hash, ways)) = Twig::unfold(&twigs) else {
                 prop_assert_eq!(leaves.len(), 1);
                 return Ok(());
@@ -332,7 +350,7 @@ mod tests {
             for (twig, way) in twigs.iter().zip(&ways) {
                 let (below, rest) = way.follow(&leaves, |(key, _)| key);
                 prop_assert!(rest.is_done(), "led all the way");
-                prop_assert_eq!(&Twig::over(below).unwrap(), twig);
+                prop_assert_eq!(&grown(below).unwrap(), twig);
                 // Over larger parts the way ends in one of them.
                 let (part, left) = way.follow(&twigs, Twig::first);
                 prop_assert_eq!(part, std::slice::from_ref(twig));
@@ -351,7 +369,7 @@ mod tests {
                 let keys = leaves.iter().map(|(key, _)| key.as_slice());
                 keys.filter(|key| (first..=last).contains(key)).count()
             };
-            let whole = Twig::over(&leaves).unwrap();
+            let whole = grown(&leaves).unwrap();
             let ends = (whole.first(), whole.last());
             prop_assert_eq!(tree.twigs(ends, |_, _| false), Some(vec![whole.clone()]));
             let twigs = tree.twigs(ends, |first, last| held(first, last) > most).unwrap();
@@ -393,13 +411,13 @@ mod tests {
                 let inside: Vec<Leaf> = leaves.iter().filter(within).cloned().collect();
                 let (leaf, over) = rest.follow(&inside, |(key, _)| key);
                 prop_assert!(over.is_done(), "nothing left");
-                prop_assert_eq!(&Twig::over(leaf).unwrap(), single);
+                prop_assert_eq!(&grown(leaf).unwrap(), single);
             }
         }
 
         #[test]
         fn what_is_written_reads_back(leaves in leaves()) {
-            let twig = Twig::over(&leaves).unwrap();
+            let twig = grown(&leaves).unwrap();
             let mut bytes = Vec::new();
             twig.encode(&mut bytes).unwrap();
             prop_assert_eq!(Twig::decode(&mut Reader::new(&bytes)).unwrap(), twig);

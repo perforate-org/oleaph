@@ -6,6 +6,11 @@
 //! share comes out of an allowance for all: a busy one so uses what is idle,
 //! and leaves the others their shares.
 //!
+//! What a namespace holds is counted too: the bytes of each of its keys with
+//! its newest value, and for how long it held them, which it is billed by as
+//! well. One that holds as much as it may still reads and removes, so that
+//! it can make room, and writes nothing else until it did.
+//!
 //! The counts are part of the shard's state, so that every replica refuses
 //! the same commands. A [`Meter`] judges the commands of one height in their
 //! order, and what they used is written once, at the height's end.
@@ -14,7 +19,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, FieldedState, WriteBatch};
+use oleaph_storage::{Command, FieldedState, Noted, Notes, WriteBatch};
 
 use super::tenant::{SPARE_USED, Tenant};
 use super::{Disallowed, Tenancy};
@@ -29,24 +34,39 @@ fn units(bytes: usize) -> u64 {
     u64::try_from(whole).map_or(u64::MAX, |whole| whole.saturating_add(1))
 }
 
-/// How many units the namespaces of a shard may use in a second.
+/// How many units the namespaces of a shard may use in a second, and how
+/// much each may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quota {
     each: u64,
     past: u64,
+    most: u64,
 }
 
 impl Quota {
     /// A hundred units each, and a thousand past those for all of them
     /// together: about what a committee of four decides in a second of
-    /// commands that as many clients sign, each its own.
+    /// commands that as many clients sign, each its own. And 32 MiB each: a
+    /// quarter of what a shard holds that splits, which this one does not.
     pub const DEFAULT: Self = Self::new(100, 1000);
 
     /// `each` units for each namespace, its share, and `past` those for all
-    /// of them together.
+    /// of them together; each may hold what it may by [`Quota::DEFAULT`].
     #[must_use]
     pub const fn new(each: u64, past: u64) -> Self {
-        Self { each, past }
+        Self {
+            each,
+            past,
+            most: 32 << 20,
+        }
+    }
+
+    /// The same, where each namespace may hold `most` bytes, as
+    /// [`Stored::bytes`] counts them. What a height writes counts at its
+    /// end: the last one to write may go past that by what it used.
+    #[must_use]
+    pub const fn holding(self, most: u64) -> Self {
+        Self { most, ..self }
     }
 }
 
@@ -101,6 +121,7 @@ pub struct Usage {
     /// Of its share.
     spent: Spent,
     total: u64,
+    stored: Stored,
 }
 
 impl Usage {
@@ -110,10 +131,18 @@ impl Usage {
         self.total
     }
 
-    /// Writes what it spent of its share, then the total, `u64`.
+    /// What it holds, and held.
+    #[must_use]
+    pub const fn stored(self) -> Stored {
+        self.stored
+    }
+
+    /// Writes what it spent of its share, then the total, `u64`, then what
+    /// it holds.
     pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
         self.spent.encode(out)?;
-        out.write_all(&self.total.to_le_bytes())
+        out.write_all(&self.total.to_le_bytes())?;
+        self.stored.encode(out)
     }
 
     /// Reads what [`Usage::encode`] wrote.
@@ -121,7 +150,101 @@ impl Usage {
         Ok(Self {
             spent: Spent::decode(reader)?,
             total: reader.read()?,
+            stored: Stored::decode(reader)?,
         })
+    }
+}
+
+/// The bytes a namespace holds, and held: of each of its keys, as the shard
+/// keeps it, and its newest value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stored {
+    bytes: u64,
+    /// The second in which that was last counted.
+    second: u64,
+    /// The bytes held in each second until then, added up.
+    held: u128,
+}
+
+impl Stored {
+    /// The bytes it holds.
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        self.bytes
+    }
+
+    /// The bytes it held in each second before `second` of the shard's clock,
+    /// added up: one that held 5 bytes for 3 seconds held 15.
+    #[must_use]
+    pub fn held(self, second: u64) -> u128 {
+        let seconds = u128::from(second.saturating_sub(self.second));
+        let since = u128::from(self.bytes).saturating_mul(seconds);
+        self.held.saturating_add(since)
+    }
+
+    /// The same, once it grew by `growth` in `second`.
+    fn grown(self, growth: Growth, second: u64) -> Self {
+        let grown = self.bytes.saturating_add(growth.put);
+        Self {
+            bytes: grown.saturating_sub(growth.gone),
+            second: self.second.max(second),
+            held: self.held(second),
+        }
+    }
+
+    /// Writes the bytes and the second, `u64` each, then the sum, `u128`.
+    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.bytes.to_le_bytes())?;
+        out.write_all(&self.second.to_le_bytes())?;
+        out.write_all(&self.held.to_le_bytes())
+    }
+
+    /// Reads what [`Stored::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            bytes: reader.read()?,
+            second: reader.read()?,
+            held: reader.read()?,
+        })
+    }
+}
+
+/// The bytes put in the keys of a namespace, and those that went from them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Growth {
+    put: u64,
+    gone: u64,
+}
+
+/// By how much what each namespace holds grew in a height.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Grown(BTreeMap<Tenant, Growth>);
+
+impl Grown {
+    fn add(&mut self, tenant: Tenant, more: Growth) {
+        let growth = self.0.entry(tenant).or_default();
+        growth.put = growth.put.saturating_add(more.put);
+        growth.gone = growth.gone.saturating_add(more.gone);
+    }
+
+    fn of(&self, tenant: Tenant) -> Growth {
+        self.0.get(&tenant).copied().unwrap_or_default()
+    }
+}
+
+impl Notes for Grown {
+    fn note(&mut self, noted: Noted<'_>) {
+        if let Noted::Took(key, gone, put) = noted
+            && let Some((tenant, _own)) = Tenant::split(key)
+        {
+            self.add(tenant, Growth { put, gone });
+        }
+    }
+
+    fn join(&mut self, later: Self) {
+        for (tenant, growth) in later.0 {
+            self.add(tenant, growth);
+        }
     }
 }
 
@@ -164,8 +287,9 @@ impl Meter {
     ///
     /// # Errors
     ///
-    /// When neither its share nor the allowance for all pays for it: then
-    /// it counts for nothing. Also when `kv` cannot be read, or the
+    /// When it writes and its namespace held as much as it may before the
+    /// height, or neither its share nor the allowance for all pays for it:
+    /// then it counts for nothing. Also when `kv` cannot be read, or the
     /// namespace's record does not read.
     pub fn charge(
         &mut self,
@@ -176,11 +300,15 @@ impl Meter {
         let Some(tenant) = Tenant::of(command) else {
             return Ok(());
         };
-        let units = units(bytes);
         let usage = match self.used.get(&tenant) {
             Some(usage) => *usage,
             None => Tenancy::of(kv, tenant)?.unwrap_or_default().usage(),
         };
+        if usage.stored.bytes >= self.quota.most && !command.only_removes() {
+            let why = format_args!("{tenant} holds as much as the shard lets it");
+            return Err(Disallowed::full(why).into());
+        }
+        let units = units(bytes);
         let spent = usage.spent.at(self.second);
         let own = units.min(spent.left(self.quota.each));
         let past = units.saturating_sub(own);
@@ -192,30 +320,40 @@ impl Meter {
         let after = Usage {
             spent: spent.plus(own),
             total: usage.total.saturating_add(units),
+            ..usage
         };
         let _before = self.used.insert(tenant, after);
         Ok(())
     }
 
     /// What records in `kv`, as the height's commands left it, what they
-    /// used: nothing of a namespace erased since.
+    /// used and by how much what the namespaces hold has `grown`: nothing of
+    /// a namespace erased since.
     ///
     /// # Errors
     ///
     /// When `kv` cannot be read, or a record does not read or encode.
-    pub fn close(self, kv: &FieldedState) -> Result<WriteBatch, Undone<Disallowed>> {
-        if self.used.is_empty() {
-            return Ok(WriteBatch::new());
-        }
+    pub(crate) fn close(
+        self,
+        kv: &FieldedState,
+        grown: &Grown,
+    ) -> Result<WriteBatch, Undone<Disallowed>> {
         let unwritten = |error: io::Error| Disallowed::new(error);
-        let mut spare = Vec::new();
-        self.spare.encode(&mut spare).map_err(unwritten)?;
-        let batch = WriteBatch::new().put(SPARE_USED, spare);
+        let mut batch = WriteBatch::new();
+        if !self.used.is_empty() {
+            let mut spare = Vec::new();
+            self.spare.encode(&mut spare).map_err(unwritten)?;
+            batch = batch.put(SPARE_USED, spare);
+        }
         self.used
             .into_iter()
-            .try_fold(batch, |batch, (tenant, usage)| {
+            .try_fold(batch, |batch, (tenant, used)| {
                 let Some(tenancy) = Tenancy::of(kv, tenant)? else {
                     return Ok(batch);
+                };
+                let usage = Usage {
+                    stored: used.stored.grown(grown.of(tenant), self.second),
+                    ..used
                 };
                 let mut record = Vec::new();
                 tenancy
@@ -229,10 +367,13 @@ impl Meter {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
+    use oleaph_storage::{
+        Barred, Command, FieldedState, Noted, Notes as _, Outcome, Version, WriteBatch,
+    };
     use proptest::prelude::*;
 
-    use super::{Meter, Quota, SPARE_USED, Tenancy, Tenant, UNIT_BYTES, units};
+    use super::{Grown, Meter, Quota, SPARE_USED, Stored, Tenancy, Tenant, UNIT_BYTES, units};
+    use crate::rejection::Undone;
 
     const SHOP: Tenant = Tenant::new(7);
     const GAME: Tenant = Tenant::new(8);
@@ -272,7 +413,7 @@ mod tests {
             .iter()
             .map(|(tenant, bytes)| meter.charge(kv, &write(*tenant), *bytes).is_ok());
         let taken = taken.collect();
-        let batch = meter.close(kv).unwrap();
+        let batch = meter.close(kv, &Grown::default()).unwrap();
         put(kv, batch);
         taken
     }
@@ -319,16 +460,127 @@ mod tests {
         let mut meter = Meter::new(&kv, 1, QUOTA).unwrap();
         meter.charge(&kv, &write(SHOP), 0).unwrap();
         put(&mut kv, WriteBatch::new().delete(SHOP.record()));
-        let batch = meter.close(&kv).unwrap();
+        let batch = meter.close(&kv, &Grown::default()).unwrap();
         let keys: Vec<_> = batch.ops().iter().map(|op| op.key().to_vec()).collect();
         assert_eq!(keys, [SPARE_USED.to_vec()]);
+    }
+
+    /// What `tenant` holds.
+    fn stored(kv: &FieldedState, tenant: Tenant) -> Stored {
+        Tenancy::of(kv, tenant).unwrap().unwrap().usage().stored()
+    }
+
+    /// Records in `kv` that what the namespaces hold has `grown` by the
+    /// commands of a height in `second`, one of each.
+    fn grow(kv: &mut FieldedState, second: u64, grown: &Grown) {
+        let mut meter = Meter::new(kv, second, QUOTA).unwrap();
+        for tenant in [SHOP, GAME] {
+            meter.charge(kv, &write(tenant), 0).unwrap();
+        }
+        let batch = meter.close(kv, grown).unwrap();
+        put(kv, batch);
+    }
+
+    /// Has a height in `second` record that each of the keys, of so many
+    /// bytes before and after, was written.
+    fn hold(kv: &mut FieldedState, second: u64, keys: &[(Vec<u8>, (u64, u64))]) {
+        let mut grown = Grown::default();
+        for (key, (before, now)) in keys {
+            grown.note(Noted::Took(key, *before, *now));
+        }
+        grow(kv, second, &grown);
+    }
+
+    #[test]
+    fn a_namespace_is_counted_the_bytes_it_holds_and_for_how_long() {
+        let mut kv = shard();
+        let (one, two) = (SHOP.key(b"1"), SHOP.key(b"2"));
+        let both = [
+            (one.clone(), (0, 30)),
+            (two, (0, 12)),
+            (GAME.key(b"1"), (0, 5)),
+        ];
+        hold(&mut kv, 10, &both);
+        assert_eq!(stored(&kv, SHOP).bytes(), 42);
+        assert_eq!(stored(&kv, SHOP).held(10), 0, "for no time yet");
+        assert_eq!(stored(&kv, SHOP).held(13), 126);
+        // In one height it is written twice, and shrinks.
+        hold(
+            &mut kv,
+            20,
+            &[(one.clone(), (30, 40)), (one.clone(), (40, 0))],
+        );
+        assert_eq!(stored(&kv, SHOP).bytes(), 12);
+        assert_eq!(stored(&kv, SHOP).held(21), 432);
+        // A clock that stands counts no second twice.
+        hold(&mut kv, 15, &[(one, (0, 1))]);
+        assert_eq!(stored(&kv, SHOP).held(20), 420);
+        assert_eq!(stored(&kv, SHOP).held(21), 433);
+        assert_eq!(stored(&kv, GAME).held(20), 50);
+    }
+
+    #[test]
+    fn a_full_namespace_only_removes_until_it_made_room() {
+        let quota = QUOTA.holding(9);
+        let remove = Command::Kv(WriteBatch::new().delete(SHOP.key(b"1")));
+        let judged = |held: &FieldedState, command: &Command| {
+            let mut meter = Meter::new(held, 1, quota).unwrap();
+            match meter.charge(held, command, 0) {
+                Ok(()) => None,
+                Err(Undone::Refused(why)) => Some(why.outcome()),
+                Err(Undone::Fault(fault)) => panic!("{fault}"),
+            }
+        };
+        let full = Some(Outcome::Aborted(Barred::Full.into()));
+        for (held, wanted) in [(8, None), (9, full.clone()), (10, full)] {
+            let mut kv = shard();
+            hold(&mut kv, 1, &[(SHOP.key(b"1"), (0, held))]);
+            assert_eq!(judged(&kv, &write(SHOP)), wanted, "{held}");
+            assert_eq!(judged(&kv, &remove), None, "{held}");
+            assert_eq!(judged(&kv, &write(GAME)), None, "another, {held}");
+            hold(&mut kv, 1, &[(SHOP.key(b"1"), (held, 0))]);
+            assert_eq!(judged(&kv, &write(SHOP)), None, "made room");
+        }
+    }
+
+    #[test]
+    fn what_is_the_shards_own_is_held_by_no_namespace() {
+        let mut kv = shard();
+        let keys = [SHOP.record(), SHOP.fence(), b"plain".to_vec()].map(|key| (key, (0, 9)));
+        hold(&mut kv, 1, &keys);
+        assert_eq!(stored(&kv, SHOP).bytes(), 0);
+    }
+
+    #[test]
+    fn what_a_namespace_uses_leaves_what_it_holds_as_it_is() {
+        let mut kv = shard();
+        hold(&mut kv, 1, &[(SHOP.key(b"1"), (0, 7))]);
+        assert_eq!(height(&mut kv, 3, &[(SHOP, 0)]), [true]);
+        assert_eq!((stored(&kv, SHOP).bytes(), total(&kv, SHOP)), (7, 2));
+        assert_eq!(stored(&kv, SHOP).held(4), 21);
+        hold(&mut kv, 4, &[(SHOP.key(b"1"), (7, 0))]);
+        assert_eq!((stored(&kv, SHOP).bytes(), total(&kv, SHOP)), (0, 3));
+        assert_eq!(stored(&kv, SHOP).held(9), 21);
+    }
+
+    #[test]
+    fn what_several_threads_noted_adds_up() {
+        let mut kv = shard();
+        let (mut one, mut two) = (Grown::default(), Grown::default());
+        one.note(Noted::Took(&SHOP.key(b"1"), 0, 7));
+        two.note(Noted::Took(&SHOP.key(b"2"), 0, 4));
+        two.note(Noted::Took(&GAME.key(b"1"), 0, 3));
+        one.join(two);
+        grow(&mut kv, 1, &one);
+        assert_eq!(stored(&kv, SHOP).bytes(), 11);
+        assert_eq!(stored(&kv, GAME).bytes(), 3);
     }
 
     #[test]
     fn a_height_that_used_nothing_writes_nothing() {
         let kv = shard();
         let meter = Meter::new(&kv, 1, QUOTA).unwrap();
-        assert!(meter.close(&kv).unwrap().is_empty());
+        assert!(meter.close(&kv, &Grown::default()).unwrap().is_empty());
     }
 
     #[test]
@@ -337,7 +589,7 @@ mod tests {
         let mut meter = Meter::new(&kv, 1, Quota::new(0, 0)).unwrap();
         meter.charge(&kv, &Command::Tick, 0).unwrap();
         assert!(meter.charge(&kv, &write(SHOP), 0).is_err());
-        assert!(meter.close(&kv).unwrap().is_empty());
+        assert!(meter.close(&kv, &Grown::default()).unwrap().is_empty());
     }
 
     #[test]

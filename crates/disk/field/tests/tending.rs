@@ -13,7 +13,7 @@ use std::path::Path;
 use oleaph_codec::Order;
 use oleaph_crypto::merkle::{Digest, Sealed, Tree};
 use oleaph_field::{
-    Bounds, FieldError, FieldId, Fields, Merged, Written, leaves, plant, replant, tend,
+    Bounds, FieldError, FieldId, Fields, Merged, Naming, Written, leaves, plant, replant, tend,
 };
 use proptest::prelude::*;
 use {crc32c as _, thiserror as _};
@@ -65,7 +65,7 @@ struct State {
 
 impl State {
     fn new(dir: &Path, bounds: Bounds) -> Self {
-        let fields = Fields::open(dir, bounds.clone(), &[]).unwrap();
+        let fields = Fields::open(dir, bounds.clone(), &[], Naming::WHOLE).unwrap();
         assert_eq!(fields.plots().unwrap(), [], "there are no fields yet");
         Self {
             bounds,
@@ -225,7 +225,7 @@ proptest! {
         let ids: Vec<FieldId> = state.fields.ids().collect();
         state.fields.sweep(&[]).unwrap();
         prop_assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), ids.len());
-        let fields = Fields::open(dir.path(), bounds, &ids).unwrap();
+        let fields = Fields::open(dir.path(), bounds, &ids, Naming::WHOLE).unwrap();
         let mut tree = Tree::new();
         for (key, held) in state.model.iter().filter(|(key, _)| !state.holds(key)) {
             let _new = tree.insert(key, Digest::of(held));
@@ -283,7 +283,7 @@ fn fields_are_merged_one_at_a_time() {
     // The one before the merge stays while asked to, and reads as it was.
     state.fields.sweep(&ids).unwrap();
     assert_eq!(
-        Fields::open(dir.path(), Bounds::ALL, &ids)
+        Fields::open(dir.path(), Bounds::ALL, &ids, Naming::WHOLE)
             .unwrap()
             .ids()
             .count(),
@@ -291,14 +291,19 @@ fn fields_are_merged_one_at_a_time() {
     );
     state.fields.sweep(&[]).unwrap();
     assert!(
-        Fields::open(dir.path(), Bounds::ALL, &ids).is_err(),
+        Fields::open(dir.path(), Bounds::ALL, &ids, Naming::WHOLE).is_err(),
         "taken out"
     );
     let key = spread(7);
     assert_eq!(before.get(&key).unwrap(), Some(vec![1; 400]), "still open");
-    let partial = Fields::open(dir.path(), Bounds::ALL, &now[..2]);
+    let partial = Fields::open(dir.path(), Bounds::ALL, &now[..2], Naming::WHOLE);
     assert!(matches!(partial, Err(FieldError::Order)), "not all");
-    let wider = Fields::open(dir.path(), Bounds::new(vec![], Some(vec![9])), &now);
+    let wider = Fields::open(
+        dir.path(),
+        Bounds::new(vec![], Some(vec![9])),
+        &now,
+        Naming::WHOLE,
+    );
     assert!(matches!(wider, Err(FieldError::Order)), "of others too");
     let from: Vec<_> = state
         .fields
@@ -372,7 +377,7 @@ fn split_fields_hold_what_each_side_does() {
     let at = at.clone();
     // A file no field is of, left there by another.
     std::fs::write(right_dir.path().join("00000002.field"), "stray").unwrap();
-    let none = |bounds| Fields::open(right_dir.path(), bounds, &[]).unwrap();
+    let none = |bounds| Fields::open(right_dir.path(), bounds, &[], Naming::WHOLE).unwrap();
     let mut narrower = none(Bounds::new(vec![1], None));
     let refused = state.fields.split_off(&at, &mut narrower);
     assert!(matches!(refused, Err(FieldError::Order)), "of other keys");
@@ -418,7 +423,7 @@ fn split_fields_hold_what_each_side_does() {
     assert_eq!(linked, ids[2..], "linked as they were");
     for (its, fields) in [(&dir, &state.fields), (&right_dir, &right)] {
         let numbers: Vec<FieldId> = fields.ids().collect();
-        let opened = Fields::open(its.path(), Bounds::ALL, &numbers).unwrap();
+        let opened = Fields::open(its.path(), Bounds::ALL, &numbers, Naming::WHOLE).unwrap();
         assert_eq!(held(&opened), held(fields), "opened again");
     }
     // What it writes next is numbered apart from those linked.

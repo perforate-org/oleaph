@@ -68,7 +68,15 @@ impl Digest {
     #[must_use]
     #[verifier::external]
     pub fn of(content: &[u8]) -> Self {
-        Self(CONTENT_KEY.hash([content]))
+        Self::of_parts([content])
+    }
+
+    /// The hash of the content that is `parts` one after another, as
+    /// [`Digest::of`] gives it.
+    #[must_use]
+    #[verifier::external]
+    pub fn of_parts<const N: usize>(parts: [&[u8]; N]) -> Self {
+        Self(CONTENT_KEY.hash(parts))
     }
 
     /// The 32 bytes.
