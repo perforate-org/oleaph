@@ -1965,7 +1965,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=26cec2e70597fffbb0344328dc54963cbc284788#26cec2e70597fffbb0344328dc54963cbc284788"
+source = "git+https://github.com/perforate-org/lara?rev=b1889aaa69ec95a14fdf28f569705d2f1a3224b9#b1889aaa69ec95a14fdf28f569705d2f1a3224b9"
 dependencies = [
  "vstd",
 ]
@@ -3173,6 +3173,7 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "futures-util",
  "hmac",
  "http-body-util",
  "hyper",
@@ -3181,7 +3182,9 @@ dependencies = [
  "md-5",
  "oleaph-client",
  "oleaph-codec",
+ "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-meta",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",
