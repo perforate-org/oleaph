@@ -223,7 +223,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         };
         let graph = own.counting(self.queries.numbering(&self.basis), counted);
         let latest = own.latest();
-        let failed = |broken: Broken| Unanswered::from(broken).told(latest);
+        let failed = |broken| own.told(broken);
         let mut draft = Draft::resumed(&graph, before).by(latest);
         let mut answer = None;
         for edit in &edits {

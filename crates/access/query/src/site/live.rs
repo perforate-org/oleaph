@@ -4,6 +4,7 @@
 //! Each step may be taken again: who makes or drops something that someone
 //! left half made or half dropped goes on with it.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use futures_util::future::try_join_all;
@@ -317,7 +318,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
 
     /// Does `work` in one transaction, by `catalog` or a newer one.
     async fn transact(&self, work: Work<'_>, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
-        let mut catalog = Arc::clone(catalog);
+        let mut catalog = Cow::Borrowed(&**catalog);
         let numbers = Numbers::none();
         let mut tries = Tries::default();
         loop {
@@ -328,16 +329,26 @@ impl<'shards, S: Shards> Live<'shards, S> {
                     Ok(_numbers) => return Ok(()),
                     Err(unmade) => unmade,
                 },
-                Err(Unanswered::Broken(Broken::Unread(error))) => error.into(),
-                // A table that came to hold since says what some edges have.
-                Err(Unanswered::Broken(Broken::Fault(Fault::Unlaid))) => Unmade::Outdated,
+                Err(Unanswered::Broken(broken)) => unmade(broken)?,
                 Err(other) => return Err(other),
             };
-            if unmade == Unmade::Outdated {
-                catalog = Arc::new(Catalogs::new(self.shards).read(self.namespace).await?);
-            }
-            tries.again(self.shards, unmade).await?;
+            self.again(&mut tries, unmade, &mut catalog).await?;
         }
+    }
+
+    /// Has what came to be `unmade` be tried again, by the newest catalog if
+    /// `catalog` is outdated.
+    async fn again(
+        &self,
+        tries: &mut Tries,
+        unmade: Unmade,
+        catalog: &mut Cow<'_, Catalog>,
+    ) -> Result<(), Unanswered> {
+        if unmade == Unmade::Outdated {
+            let newest = Catalogs::new(self.shards).read(self.namespace).await?;
+            *catalog = Cow::Owned(newest);
+        }
+        Ok(tries.again(self.shards, unmade).await?)
     }
 
     /// The greatest numbers in each of `parts`, all of which can keep to the
@@ -363,14 +374,17 @@ impl<'shards, S: Shards> Live<'shards, S> {
         catalog: &Catalog,
         part: Part<'_>,
     ) -> Result<Greatest, Unanswered> {
+        // Other indexes may have come since, or tables that have columns with
+        // the vertices themselves.
+        let mut catalog = Cow::Borrowed(catalog);
         let mut tries = Tries::default();
         loop {
             let graph = Moment::now(self.shards, self.namespace);
-            match adapt(&graph, (catalog, rows), part).await {
+            let unmade = match adapt(&graph, (&catalog, rows), part).await {
                 Ok(adapted) => return Ok(adapted.greatest().clone()),
-                Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
-                Err(other) => return Err(other.into()),
-            }
+                Err(broken) => unmade(broken)?,
+            };
+            self.again(&mut tries, unmade, &mut catalog).await?;
         }
     }
 
@@ -388,6 +402,16 @@ impl<'shards, S: Shards> Live<'shards, S> {
                 Err(other) => return Err(other.into()),
             }
         }
+    }
+}
+
+/// Why something that `broken` stopped may be done again, if it may.
+fn unmade(broken: Broken) -> Result<Unmade, Unanswered> {
+    match broken {
+        Broken::Unread(error) => Ok(error.into()),
+        // What came since says what some vertices and edges have.
+        Broken::Fault(Fault::Unlaid) => Ok(Unmade::Outdated),
+        other => Err(other.into()),
     }
 }
 

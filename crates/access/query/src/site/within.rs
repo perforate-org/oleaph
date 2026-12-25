@@ -11,9 +11,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use oleaph_client::{Basis, Shards, Tries};
+use oleaph_client::{Basis, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Draft, Extent, Graph, IndexId, Mark, Phase, Rows, Sequence,
+    Carriers, Catalog, Changes, Draft, Extent, Fault, Graph, IndexId, Mark, Phase, Rows, Sequence,
     Sharing, Unindexed, Written,
 };
 use oleaph_storage::group;
@@ -53,6 +53,17 @@ impl Own {
     /// It as it is now.
     pub(crate) const fn latest(&self) -> &Arc<Catalog> {
         &self.latest
+    }
+
+    /// Why a query by it has no answer that `broken` stopped, in its names. If
+    /// it met what a newer one says than there was when the transaction began,
+    /// that is to be begun anew.
+    pub(crate) fn told(&self, broken: Broken) -> Unanswered {
+        if matches!(broken, Broken::Fault(Fault::Unlaid)) {
+            Unmade::Outdated.into()
+        } else {
+            Unanswered::from(broken).told(&self.latest)
+        }
     }
 
     /// `graph`, which goes on from `counts` to number the rows of the tables
@@ -178,8 +189,7 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         } = self;
         let draft = Draft::resumed(&graph, written).by(own.latest());
         let concluded = Box::pin(draft.conclude()).await;
-        let mut changes =
-            concluded.map_err(|broken| Unanswered::from(broken).told(own.latest()))?;
+        let mut changes = concluded.map_err(|broken| own.told(broken))?;
         own.beside(basis, &graph.into_counts(), &mut changes)?;
         // Whoever changes tables seldom asks again, and others may write to the
         // same partitions all the time.
@@ -195,11 +205,6 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
     /// catalog.
     fn draft<'g, G: Graph>(&self, graph: &'g G) -> Draft<'g, G> {
         Draft::resumed(graph, self.written.clone()).by(&self.own.latest)
-    }
-
-    /// `broken` in the names of the latest catalog.
-    fn told(&self, broken: Broken) -> Unanswered {
-        Unanswered::from(broken).told(&self.own.latest)
     }
 }
 
@@ -237,12 +242,12 @@ impl<S: Shards> Site for Within<'_, '_, S> {
                 let graph = Looked::new(&self.graph);
                 let mut draft = self.draft(&graph);
                 let greatest = Box::pin(draft.adapt(of, extent)).await;
-                greatest.map_err(|broken| self.told(broken))
+                greatest.map_err(|broken| self.own.told(broken))
             }
             Pass::Adapt => {
                 let mut draft = self.draft(&self.graph);
                 let greatest = Box::pin(draft.adapt(of, extent)).await;
-                let greatest = greatest.map_err(|broken| self.told(broken))?;
+                let greatest = greatest.map_err(|broken| self.own.told(broken))?;
                 self.written = draft.into_written();
                 Ok(greatest)
             }
@@ -252,7 +257,8 @@ impl<S: Shards> Site for Within<'_, '_, S> {
     async fn is_occupied(&mut self, rows: Rows) -> Result<bool, Unanswered> {
         let extent = self.own.extent(rows);
         let mut draft = self.draft(&self.graph);
-        let is_any = Box::pin(draft.is_any(rows, extent)).await?;
+        let is_any = Box::pin(draft.is_any(rows, extent)).await;
+        let is_any = is_any.map_err(|broken| self.own.told(broken))?;
         self.written = draft.into_written();
         Ok(is_any)
     }
@@ -264,7 +270,8 @@ impl<S: Shards> Site for Within<'_, '_, S> {
     ) -> Result<(), Unanswered> {
         let extent = self.own.extent(Rows::under(carriers));
         let mut draft = self.draft(&self.graph);
-        Box::pin(draft.fill((id, carriers), extent)).await?;
+        let filled = Box::pin(draft.fill((id, carriers), extent)).await;
+        filled.map_err(|broken| self.own.told(broken))?;
         let written = draft.into_written();
         if catalog.sharing(id) == Some(Sharing::One) {
             // Whether two have the same is seen once all entries are there.

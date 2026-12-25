@@ -174,6 +174,8 @@ fn changes(session: &mut Calling<'_, '_>, outline: &Outline) -> Result<Changes, 
     changes.map_err(|broken| {
         if let Broken::Unread(unserved) = broken {
             unserved
+        } else if matches!(broken, Broken::Fault(Fault::Unlaid)) {
+            session.stop(Abort::Redrawn).into()
         } else if matches!(broken, Broken::Fault(Fault::Taken)) {
             Refusal::Taken.into()
         } else if matches!(broken, Broken::Fault(Fault::Gone)) {

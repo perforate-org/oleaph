@@ -176,17 +176,24 @@ fn a_column_stays_for_what_it_has_once_it_is_declared_no_more() {
 fn who_does_not_know_of_a_column_says_so() {
     let mut asked = Asked::default();
     asked.does("CREATE TABLE item (no INTEGER, much BIGINT)");
-    asked.changes("INSERT INTO item (no, much) VALUES (1, 3)");
+    asked.changes("INSERT INTO item (no, much) VALUES (1, NULL)");
     let old = asked.held().catalog().clone();
     asked.does("ALTER TABLE item ADD COLUMN size INTEGER STORAGE INLINE");
     asked.changes("INSERT INTO item (no, much, size) VALUES (2, 4, 5)");
     let newer = asked.held().catalog().mark();
     let held = asked.held().by(old).marked(newer);
     let none = BTreeMap::new();
-    for text in ["MATCH (i:item) RETURN i", "MATCH (i:item) RETURN i.no"] {
+    for text in ["MATCH (i:item) RETURN i", "MATCH (i:item) RETURN i.much"] {
         assert!(is_unlaid(&held.gql(text, &none)), "{text}");
         assert!(is_unlaid(&held.spread(text, &none)), "{text}");
     }
+    // What is in the record is nowhere else, and who is near it looks no
+    // further.
+    let there = held.spread("MATCH (i:item) RETURN i.no ORDER BY i.no", &none);
+    assert_eq!(
+        there.unwrap().rows(),
+        [[Value::Int32(1)], [Value::Int32(2)]]
+    );
     let many = held.gql("MATCH (i:item) RETURN count(*)", &none);
     assert_eq!(many.unwrap().rows(), [[Value::Int64(2)]]);
 }
@@ -219,7 +226,9 @@ impl Doing {
             Self::Naming => "SET n.name = 'name'".to_owned(),
             // Another kind of value than the one that is declared.
             Self::Telling => {
-                return format!("MATCH (n:loner {{no: {no}}}) SET n.size = 'big', n.much = 'some'");
+                return format!(
+                    "MATCH (n:loner&!item {{no: {no}}}) SET n.size = 'big', n.much = 'some'"
+                );
             }
             Self::Joining => {
                 return format!("MATCH (n:loner {{no: {no}}}) SET n.much = 2, n.size = 3, n:item");

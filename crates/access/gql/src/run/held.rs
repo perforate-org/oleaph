@@ -13,7 +13,7 @@ use oleaph_graph::{
 
 use super::Broken;
 use super::fault::Fault;
-use super::graph::{Distance, Graph, Page, RecordOf};
+use super::graph::{Distance, Graph, Page, Paged, RecordOf};
 use crate::catalog::bond::Bond;
 use crate::catalog::columns::{Cell, Laying};
 use crate::catalog::layout::Layouts;
@@ -119,9 +119,8 @@ impl Properties {
         if let Some(record) = self.record(owner) {
             return Ok(record.get(property));
         }
-        let vertex = match owner {
-            Owner::Node(vertex) if self.have_columns() => vertex,
-            Owner::Node(_) | Owner::Edge(_) => return Err(Want::Record(owner)),
+        let Owner::Node(vertex) = owner else {
+            return Err(Want::Record(owner));
         };
         let unknown = Want::Property(vertex, property);
         let is_apart = self.columns_of(property).next().is_some();
@@ -132,8 +131,11 @@ impl Properties {
         if is_apart && apart.is_none() {
             return Err(unknown);
         }
-        let rest = self.rests.get(&vertex).ok_or(unknown)?;
-        Ok(rest.get(property))
+        match self.rests.get(&vertex).ok_or(unknown)?.get(property) {
+            // It may lie where only a newer catalog says.
+            None if !self.is_marked(vertex.vgp()) => Err(unknown),
+            value => Ok(value),
+        }
     }
 
     /// All that `owner` has, if that is known.
@@ -199,17 +201,15 @@ impl Properties {
         self.layouts.are_older(mark)
     }
 
-    /// Whether it is known what the record of `vertex` says.
-    fn is_rest_known(&self, vertex: GlobalVertexId) -> bool {
-        self.rests.contains_key(&vertex)
+    /// The record of `vertex`, whatever it has in columns, if it is known.
+    fn rest(&self, vertex: GlobalVertexId) -> Option<&Record> {
+        self.rests.get(&vertex)
     }
 
-    /// Those of `partitions` of which it is not known whether their vertices
-    /// have something in columns that there are none of here.
-    fn unmarked(&self, partitions: impl Iterator<Item = Vgp>) -> BTreeSet<Vgp> {
-        partitions
-            .filter(|partition| !self.marked.contains(partition))
-            .collect()
+    /// Whether it is known that the vertices of `partition` have nothing in
+    /// columns that there are none of here.
+    fn is_marked(&self, partition: Vgp) -> bool {
+        self.marked.contains(&partition)
     }
 
     /// `partition` is marked `mark`.
@@ -264,15 +264,9 @@ impl Properties {
         Ok(())
     }
 
-    /// `vertex` has what is in the record that the graph keeps as `bytes`,
-    /// whatever it has in columns.
-    fn add_rest<E>(
-        &mut self,
-        vertex: GlobalVertexId,
-        bytes: Option<Vec<u8>>,
-    ) -> Result<(), Broken<E>> {
-        let _none = self.rests.insert(vertex, kept(bytes)?);
-        Ok(())
+    /// `vertex` has what is in `record`, whatever it has in columns.
+    fn add_rest(&mut self, vertex: GlobalVertexId, record: Record) {
+        let _none = self.rests.insert(vertex, record);
     }
 
     /// What `owner` has, as [`Self::add`] says, for whoever has them in the
@@ -314,7 +308,7 @@ pub(crate) struct Read {
     /// Properties, each of a vertex, of which it is told what is in columns.
     apart: BTreeSet<(GlobalVertexId, PropertyId)>,
     /// The records of vertices, whatever they have in columns.
-    rests: Vec<(GlobalVertexId, Option<Vec<u8>>)>,
+    rests: BTreeMap<GlobalVertexId, Record>,
     /// What vertices have in columns, of those of which all is told or that.
     cells: BTreeMap<GlobalVertexId, Vec<Cell>>,
     /// What partitions are marked with that properties were read in.
@@ -334,7 +328,8 @@ struct Asked {
 impl Read {
     /// Reads `missing`, some of which is not `known`, from `graph`: all at once,
     /// unless it is so near that one look is worth waiting for if it may save
-    /// another.
+    /// another. What is found anywhere is what there is, so that marks are only
+    /// looked at for what is not.
     pub(crate) async fn of<G: Graph>(
         graph: &G,
         missing: BTreeSet<Want>,
@@ -343,15 +338,12 @@ impl Read {
         let mut read = Self::default();
         let asked = read.sorted(missing);
         let asks: Vec<_> = read.looks(&asked, known).map(AnyRead::new).collect();
-        let pages: Vec<_> = read
-            .unmarked(&asked, known)
-            .into_iter()
-            .map(Page::nothing)
-            .collect();
-        let rests = match G::DISTANCE {
-            Distance::Far => read.unread(known),
-            Distance::Near => BTreeSet::new(),
+        let (rests, absent) = match G::DISTANCE {
+            Distance::Far => (read.unread(known), read.absent(known)),
+            Distance::Near => Default::default(),
         };
+        let unsure = asked.vertices.iter().chain(&absent).copied();
+        let pages = unmarked(unsure, known);
         let vertices = asked.vertices.iter().chain(&rests).copied();
         let edges = asked.edges.iter().map(|(_, record)| *record);
         let records: Vec<_> = vertices.map(RecordOf::vertex).chain(edges).collect();
@@ -363,16 +355,14 @@ impl Read {
         .await
         .map_err(Broken::Unread)?;
 
-        let marks = marks.into_iter().map(|page| page.mark);
-        let partitions = pages.iter().map(|page| page.partition);
-        read.marks = partitions.zip(marks).collect();
+        read.marked(&pages, marks);
         for (ask, finding) in asks.into_iter().zip(found) {
             read.found(ask.read(), finding)?;
         }
         let mut records = records.into_iter();
         let nodes = asked.vertices.into_iter().map(Owner::Node);
         read.wholes.extend(nodes.zip(records.by_ref()));
-        read.rests.extend(rests.into_iter().zip(records.by_ref()));
+        read.add_rests(rests, records.by_ref())?;
         let linked = asked.edges.into_iter().map(|(edge, _)| Owner::Edge(edge));
         read.wholes.extend(linked.zip(records));
 
@@ -419,27 +409,28 @@ impl Read {
         labels.chain(vertices).chain(apart)
     }
 
-    /// The partitions that properties are read in and whose marks are not
-    /// `known`.
-    fn unmarked(&self, asked: &Asked, known: &Properties) -> BTreeSet<Vgp> {
-        let of = self.apart.iter().map(|(vertex, _)| vertex);
-        let vertices = asked.vertices.iter().chain(of);
-        known.unmarked(vertices.map(|vertex| vertex.vgp()))
-    }
-
-    /// The vertices whose records may say what no column does, as far as it was
-    /// told so far, and that are not `known`.
-    fn unread(&self, known: &Properties) -> BTreeSet<GlobalVertexId> {
-        let unread = self.apart.iter().filter(|(vertex, property)| {
+    /// The vertices that have nothing under a property that is wanted, as far
+    /// as it was told so far or is `known`.
+    fn absent(&self, known: &Properties) -> BTreeSet<GlobalVertexId> {
+        let absent = self.apart.iter().filter(|(vertex, property)| {
             let cells = self.cells.get(vertex).into_iter().flatten();
             let mut told = cells.filter_map(|cell| known.read(cell));
-            !known.is_rest_known(*vertex) && !told.any(|(of, _)| of == *property)
+            let rest = self.rests.get(vertex).or_else(|| known.rest(*vertex));
+            !told.any(|(of, _)| of == *property)
+                && rest.is_none_or(|rest| rest.get(*property).is_none())
         });
-        unread.map(|(vertex, _)| *vertex).collect()
+        absent.map(|(vertex, _)| *vertex).collect()
     }
 
-    /// Reads the records of vertices whose columns do not say all, one look
-    /// after the other.
+    /// Those of them whose records may say it, as these are not `known`.
+    fn unread(&self, known: &Properties) -> BTreeSet<GlobalVertexId> {
+        let mut unread = self.absent(known);
+        unread.retain(|vertex| known.rest(*vertex).is_none());
+        unread
+    }
+
+    /// Reads the records of vertices whose columns do not say all, and the
+    /// marks where those do not either, one look after the other.
     async fn rest<G: Graph>(
         &mut self,
         graph: &G,
@@ -449,9 +440,33 @@ impl Read {
         if !rests.is_empty() {
             let records: Vec<_> = rests.iter().copied().map(RecordOf::vertex).collect();
             let held = graph.records(&records).await.map_err(Broken::Unread)?;
-            self.rests.extend(rests.into_iter().zip(held));
+            self.add_rests(rests, held)?;
+        }
+        let pages = unmarked(self.absent(known).into_iter(), known);
+        if !pages.is_empty() {
+            let marks = graph.paged(&pages).await.map_err(Broken::Unread)?;
+            self.marked(&pages, marks);
         }
         Ok(())
+    }
+
+    /// The records of `vertices`, whatever they have in columns, are `held`.
+    fn add_rests(
+        &mut self,
+        vertices: BTreeSet<GlobalVertexId>,
+        held: impl IntoIterator<Item = Option<Vec<u8>>>,
+    ) -> Result<(), Malformed> {
+        for (vertex, bytes) in vertices.into_iter().zip(held) {
+            let _none = self.rests.insert(vertex, kept(bytes)?);
+        }
+        Ok(())
+    }
+
+    /// `pages` were `found`, with the marks of their partitions.
+    fn marked(&mut self, pages: &[Page], found: Vec<Paged>) {
+        let marks = found.into_iter().map(|page| page.mark);
+        let partitions = pages.iter().map(|page| page.partition);
+        self.marks.extend(partitions.zip(marks));
     }
 
     /// Takes in what `read` found.
@@ -510,8 +525,8 @@ impl Read {
                 known.add_cell(*vertex, cell)?;
             }
         }
-        for (vertex, bytes) in self.rests {
-            known.add_rest(vertex, bytes)?;
+        for (vertex, record) in self.rests {
+            known.add_rest(vertex, record);
         }
         let doubted = self.doubted;
         let labels = self.labels.into_iter().map(|(vertex, labels)| {
@@ -574,6 +589,14 @@ pub(crate) fn place(owner: Owner) -> Option<RecordOf> {
         Owner::Node(vertex) => Some(RecordOf::vertex(vertex)),
         Owner::Edge(edge) => Some(RecordOf::edge(edge.from(), edge.number()?)),
     }
+}
+
+/// What reads the marks of the partitions of `vertices`, but for those that are
+/// `known`.
+fn unmarked(vertices: impl Iterator<Item = GlobalVertexId>, known: &Properties) -> Vec<Page> {
+    let partitions = vertices.map(GlobalVertexId::vgp);
+    let unmarked: BTreeSet<_> = partitions.filter(|one| !known.is_marked(*one)).collect();
+    unmarked.into_iter().map(Page::nothing).collect()
 }
 
 /// The record that a graph keeps as `bytes`: one without properties is none.

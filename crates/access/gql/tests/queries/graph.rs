@@ -14,10 +14,10 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes, End,
-    Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed,
-    Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed,
-    Unkept, Value,
+    Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes, Distance,
+    End, Fault, Fragment, Graph, Listing, Mark, Name, Named, Numbered, Outline, Page, Paged,
+    Parsed, Parted, Phase, Query, RecordOf, Seen, Sharing, Stretch, Text, Undeclared, Unfit,
+    Unindexed, Unkept, Value,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, GlobalVertexId, GraphRead, Neighbors,
@@ -568,6 +568,8 @@ impl Half<'_> {
 
 impl Graph for Half<'_> {
     type Error = Apart<Infallible>;
+
+    const DISTANCE: Distance = Distance::Near;
 
     async fn read<A: Ask + Send + Sync>(
         &self,

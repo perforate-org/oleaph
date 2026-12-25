@@ -391,12 +391,15 @@ fn an_index_is_not_gone_by_where_the_graph_says_another_thing() {
         let looks = [Mark::default(), building, newer].map(|mark| {
             let held = indexed().ready().marked(mark);
             let answer = ask(&held, text, &bob());
-            if mark == newer {
-                // Nor is what a vertex has, where it may have it in a column.
-                let unlaid = Failed::Broken(Broken::Fault(Fault::Unlaid));
-                assert_eq!(format!("{:?}", answer.unwrap_err()), format!("{unlaid:?}"));
-            } else {
-                assert_eq!(names(&answer.unwrap()), "Bob");
+            match answer {
+                Ok(answer) => assert_eq!(names(&answer), "Bob"),
+                // Who asks from afar hears at once that a vertex may have
+                // something in a column.
+                Err(error) => {
+                    let unlaid = Failed::Broken(Broken::Fault(Fault::Unlaid));
+                    assert_eq!(format!("{error:?}"), format!("{unlaid:?}"));
+                    assert_eq!(mark, newer);
+                }
             }
             [held.looks(), held.scans()]
         });
