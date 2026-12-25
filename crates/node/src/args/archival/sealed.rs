@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use oleaph_raft::{Archive, Vault};
-use oleaph_seal::{Hidden, Keyring};
+use oleaph_seal::{COPIES, Hidden, Keyring};
 
 /// The files of `files`, each sealed with `ring` for its place there. The
 /// hash that a name ends in, that of what it names, is sealed too.
@@ -14,12 +14,9 @@ use oleaph_seal::{Hidden, Keyring};
 pub(super) struct Sealed {
     files: Archive,
     ring: Keyring,
-    /// Set once the keys have their copies in [`RECOVERY`].
+    /// Set once the keys have their copies in [`COPIES`].
     copied: OnceLock<()>,
 }
-
-/// The folder of the copies of the keys, which recovery keys open.
-pub(super) const RECOVERY: &str = "recovery";
 
 /// What became of the files of an archive that the first key was to seal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -133,13 +130,7 @@ impl Sealed {
         if self.copied.get().is_some() {
             return Ok(());
         }
-        let vault = self.files.vault();
-        for copy in self.ring.copies() {
-            if !vault.holds(RECOVERY, copy.name())? {
-                let sealed = copy.seal().map_err(io::Error::other)?;
-                vault.put(RECOVERY, copy.name(), &sealed)?;
-            }
-        }
+        self.ring.leave_copies(self.files.vault())?;
         let _set = self.copied.set(());
         Ok(())
     }
@@ -199,7 +190,7 @@ impl Sealed {
             let names = self.files.vault().names(&folder)?.into_iter();
             let inner = names.filter(|name| !files.iter().any(|(file, _)| file == name));
             let inner = inner.map(|name| at(&folder, &name));
-            folders.extend(inner.filter(|name| name != RECOVERY));
+            folders.extend(inner.filter(|name| name != COPIES));
             for file in &files {
                 resealed.count(self.renew(&folder, file, now)?);
             }
