@@ -3008,6 +3008,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-keeper"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "futures-util",
+ "getrandom 0.4.3",
+ "oleaph-client",
+ "oleaph-codec",
+ "oleaph-objects",
+ "oleaph-seal",
+ "oleaph-vault",
+ "proptest",
+ "sha2 0.11.2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-lenticel"
 version = "0.0.1"
 dependencies = [
@@ -3142,6 +3161,7 @@ dependencies = [
  "oleaph-infer",
  "oleaph-join",
  "oleaph-judge",
+ "oleaph-keeper",
  "oleaph-lenticel",
  "oleaph-lua",
  "oleaph-mcp",

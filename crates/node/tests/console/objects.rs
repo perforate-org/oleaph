@@ -11,8 +11,8 @@ use super::archive::{archived, archived_until, chartered, past, rewound};
 use super::{ANSWER_TIMEOUT, Console, SLOW_ROUNDS, ask_for};
 
 /// The access key the node takes, and its secret.
-const KEY: &str = "NODETESTKEY";
-const SECRET: &str = "0123456789abcdef0123";
+pub(super) const KEY: &str = "NODETESTKEY";
+pub(super) const SECRET: &str = "0123456789abcdef0123";
 
 /// `bytes` in lowercase hex.
 fn hex(bytes: &[u8]) -> String {
@@ -64,7 +64,7 @@ fn stamp(addr: &str) -> (String, String) {
 
 /// Sends `method` of `path` to the S3 entry point at `addr` with `body`,
 /// signed by `secret` of [`KEY`]: the whole response.
-fn s3(addr: &str, (method, path): (&str, &str), secret: &str, body: &str) -> String {
+pub(super) fn s3(addr: &str, (method, path): (&str, &str), secret: &str, body: &str) -> String {
     let (at, day) = stamp(addr);
     let digest = hex(&Sha256::digest(body.as_bytes()));
     let scope = format!("{day}/auto/s3/aws4_request");
@@ -117,7 +117,7 @@ fn answering(dir: &Path, args: &[&str]) -> (Console, String) {
 }
 
 /// The same, which founds a cluster and keeps a bucket, `notes`.
-fn keeping(dir: &Path, args: &[&str]) -> (Console, String) {
+pub(super) fn keeping(dir: &Path, args: &[&str]) -> (Console, String) {
     let (mut console, addr) = answering(dir, &[&["--found"], args].concat());
     // The cluster takes writes once its shard has a leader.
     let mut made = String::new();
@@ -298,7 +298,7 @@ fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
 }
 
 /// A file in `dir` of a key that seals an archive.
-fn sealing(dir: &Path) -> String {
+pub(super) fn sealing(dir: &Path) -> String {
     let seal = dir.join("archive.seal");
     std::fs::write(&seal, "5e".repeat(32)).unwrap();
     seal.to_str().unwrap().to_owned()

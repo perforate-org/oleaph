@@ -6,6 +6,7 @@
 //! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
 mod faces;
+pub mod keeping;
 pub mod worker;
 
 use std::collections::{BTreeMap, BTreeSet};

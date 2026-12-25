@@ -17,15 +17,15 @@ use crate::recovery::{Closing, Copy};
 use crate::{COPIES, RECOVERY, SECRET, Unopened, Unsealable, hex};
 
 /// What every sealed file starts with: `OLSE`, version 1.
-const HEAD: [u8; 6] = *b"OLSE\x01\x00";
+pub(crate) const HEAD: [u8; 6] = *b"OLSE\x01\x00";
 
 /// What each derivation is for. Never changed: doing so changes the keys.
 const FILE: &[u8] = b"oleaph 2026-12 sealed file";
 const NAME: &[u8] = b"oleaph 2026-12 sealed name";
 const ID: &[u8] = b"oleaph 2026-12 sealed id";
 
-const SALT: usize = 32;
-const COMMITMENT: usize = 32;
+pub(crate) const SALT: usize = 32;
+pub(crate) const COMMITMENT: usize = 32;
 
 /// A hash, sealed.
 pub type Hidden = [u8; 40];

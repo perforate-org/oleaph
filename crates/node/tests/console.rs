@@ -14,6 +14,8 @@ use std::time::Duration;
 mod apps;
 #[path = "console/archive.rs"]
 mod archive;
+#[path = "console/kept.rs"]
+mod kept;
 #[path = "console/ledger.rs"]
 mod ledger;
 #[path = "console/objects.rs"]

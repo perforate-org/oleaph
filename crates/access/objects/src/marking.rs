@@ -13,11 +13,12 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_client::ChunkName;
 
-use crate::catalog::{Catalog, Refused, Store, keys_of, uploads_of};
+use crate::catalog::{Catalog, Refused, keys_of, uploads_of};
 use crate::entry::{Body, Entry, Moment};
-use crate::multipart::begun;
 use crate::name::BucketName;
+use crate::store::Store;
 use crate::upload::UploadId;
+use crate::view::multipart::begun;
 
 /// How long a chunk, or an upload's part, that nothing names is kept
 /// before it is swept: longer than any put takes.

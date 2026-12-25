@@ -13,6 +13,10 @@
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
 //! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
+//! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
+//! oleaph kept <places> --seal <file> [--at <moment>]
+//! oleaph bring <copy> from <places> --seal <file> [--at <moment>] to <bucket> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>]
 //! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
@@ -45,6 +49,20 @@
 //! `--listen`, `127.0.0.1:6379` unless given: see [`oleaph_resp`]. It
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
+//!
+//! `oleaph keep` has a bucket copied to the places it names, outside the
+//! cluster, or `nowhere`, and says where it is copied and what the copies
+//! hold. `oleaph keeper` makes the copies, every hour unless told: it knows
+//! the places by the file `<places>`, a place on each line,
+//! `<name> <directory>` or `<name> <url> <access key file>`, the URL being
+//! that of a bucket of an S3 server and what its keys start with there. It
+//! joins as a client does, so whoever owns the buckets runs it: only they
+//! need the access keys and the file that `--seal` names, whose first key
+//! seals what is copied (`oleaph seal` makes one). The access key needs no
+//! leave to delete. `oleaph kept` lists the copies at the places, and
+//! `oleaph bring` puts the objects of one, as of `--at` or as last copied,
+//! into a bucket: neither needs the cluster they came from. See
+//! [`oleaph_keeper`].
 //!
 //! `oleaph worker` runs a resident program, an unmodified Discord bot,
 //! Slack app, Telegram or Twitch bot in Node.js or Python, whose state a CFT namespace keeps under
@@ -204,6 +222,7 @@ use oleaph_storage::{End, Keeping, Medium, Span};
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Installation;
+use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::moment::Moment;
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
@@ -211,6 +230,7 @@ use crate::args::seating::Seating;
 pub mod archival;
 mod http;
 pub mod installation;
+pub mod keeping;
 pub mod moment;
 pub mod platform;
 pub mod seating;
@@ -263,6 +283,14 @@ pub enum Invocation {
     /// Serve a namespace of a cluster to an AI as an MCP server, over
     /// standard input and output.
     Mcp(Joining),
+    /// Say where a bucket is copied to.
+    Keep(Assigning),
+    /// Copy the buckets of a namespace to where they are to be copied.
+    Keeper(Rounds),
+    /// Show the copies at some places.
+    Kept(Showing),
+    /// Bring a bucket back from its copies.
+    Bring(Bringing),
     /// Run a resident program whose state a namespace of a cluster keeps.
     Worker(Working),
 }
@@ -869,6 +897,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("namespace") => lodger(args).map(Invocation::Namespace),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
+        Some("keep") => Assigning::parse(args).map(Invocation::Keep),
+        Some("keeper") => Rounds::parse(args).map(Invocation::Keeper),
+        Some("kept") => Showing::parse(args).map(Invocation::Kept),
+        Some("bring") => Bringing::parse(args).map(Invocation::Bring),
         Some("worker") => worker(args).map(Invocation::Worker),
         Some(_) | None => Err(UsageError::Command),
     }

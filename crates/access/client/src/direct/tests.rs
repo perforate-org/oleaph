@@ -4,6 +4,7 @@
 mod ahead;
 mod flushed;
 mod graph;
+mod held;
 mod installs;
 mod listing;
 mod queries;
@@ -67,6 +68,8 @@ struct Scripted {
     readiness: Option<BTreeMap<NodeId, Mutex<VecDeque<Reply>>>>,
     /// What the replica beside this client applied, if there is one.
     applied: Option<(Shard, Version)>,
+    /// How often this client looks before it knows who holds a shard.
+    unplaced: Mutex<usize>,
     /// The version of each app installed, and the fuel of a call.
     installed: Option<(oleaph_storage::Digest, oleaph_storage::Fuel)>,
 }
@@ -100,6 +103,10 @@ impl Shards for Scripted {
     }
 
     async fn refresh(&self) -> Vec<Shard> {
+        {
+            let mut unplaced = self.unplaced.lock();
+            *unplaced = unplaced.saturating_sub(1);
+        }
         self.looks.lock().pop_front().unwrap_or_default()
     }
 
@@ -127,7 +134,11 @@ impl Shards for Scripted {
     }
 
     fn holders(&self, _shard: ShardId) -> Option<BTreeSet<NodeId>> {
-        Some(self.readiness.as_ref()?.keys().copied().collect())
+        if *self.unplaced.lock() > 0 {
+            return None;
+        }
+        let replicas = self.readiness.as_ref()?.keys();
+        Some(replicas.copied().collect())
     }
 
     async fn call_on(&self, _shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {

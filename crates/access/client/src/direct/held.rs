@@ -14,6 +14,7 @@ use super::Direct;
 use crate::Shards;
 use crate::remote::{Call, Chunk, ChunkName, Reply};
 use crate::shards::Error;
+use crate::shards::pauses::pauses;
 
 impl<S: Shards> Direct<'_, S> {
     /// Has the replicas of the shard that holds `key` of `namespace` keep
@@ -107,18 +108,26 @@ impl<S: Shards> Direct<'_, S> {
     }
 
     /// The nodes that hold a replica of `shard`, of `namespace`: as the
-    /// client knows them, or, when it knows none, as it learns afresh.
+    /// client knows them, or, when it knows none, as it learns afresh. A
+    /// young cluster, such as one that is brought back what another lost,
+    /// tells of a shard some seconds before it tells of who holds it.
     async fn holders(
         self,
         namespace: NamespaceId,
         shard: ShardId,
     ) -> Result<BTreeSet<NodeId>, Error> {
-        let known = |shards: &S| shards.holders(shard).filter(|holders| !holders.is_empty());
-        if let Some(holders) = known(self.shards) {
-            return Ok(holders);
+        let mut pauses = pauses();
+        loop {
+            let known = self.shards.holders(shard);
+            if let Some(holders) = known.filter(|holders| !holders.is_empty()) {
+                return Ok(holders);
+            }
+            let Some(pause) = pauses.next() else {
+                return Err(Error::Unmapped(namespace));
+            };
+            self.shards.pause(pause).await;
+            let _shards = self.shards.refresh().await;
         }
-        let _shards = self.shards.refresh().await;
-        known(self.shards).ok_or(Error::Unmapped(namespace))
     }
 }
 

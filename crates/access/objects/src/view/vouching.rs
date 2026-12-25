@@ -21,9 +21,10 @@ use oleaph_client::{Chunk, ChunkName};
 use oleaph_crypto::Principal;
 use oleaph_storage::AppName;
 
-use crate::catalog::{Catalog, Failed, Filling, Found, Put, Refused, Store, When, voucher_key};
+use crate::catalog::{Catalog, Filling, Refused, voucher_key};
 use crate::entry::{Entry, Moment, Upload};
 use crate::name::{BucketName, ObjectKey};
+use crate::store::{Failed, Found, Put, Store, When};
 use crate::voucher::{Access, Secret, Voucher, VoucherId};
 
 /// The vouchers of a [`Catalog`].

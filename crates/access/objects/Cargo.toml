@@ -10,6 +10,10 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# A catalog in memory, for the tests of what reads one.
+memory = []
+
 [dependencies]
 base64.workspace = true
 blake3.workspace = true
