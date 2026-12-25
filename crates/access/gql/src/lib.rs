@@ -51,7 +51,7 @@ pub use leaph_gql::value::uuid::Uuid;
 pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use leaph_sql::{Shape, Verb};
-pub use parsed::defining::{Defining, Definition, TableChange};
+pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
 pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};

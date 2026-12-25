@@ -205,10 +205,21 @@ fn agreed(columns: &[(Rows, &Column)], value: &[u8]) -> Result<Vec<u8>, Breach> 
 /// What `column`, one of the table of `rows`, keeps where `value` is written,
 /// both as bytes.
 fn keep(column: &Column, rows: Rows, value: &[u8]) -> Result<Vec<u8>, Breach> {
+    kept_by(column, rows, value, Column::stored)
+}
+
+/// What `column`, one of the table of `rows`, has `value` be by `how`, both as
+/// bytes.
+fn kept_by(
+    column: &Column,
+    rows: Rows,
+    value: &[u8],
+    how: impl Fn(&Column, Value) -> Result<Value, NotStored>,
+) -> Result<Vec<u8>, Breach> {
     let refuse = |why| Breach::new(rows, Why::Value(column.property, why));
     let given = Value::from_binary_bytes(value);
     let given = given.map_err(|_| refuse(NotStored::Mistyped))?;
-    let stored = column.stored(given).map_err(refuse)?;
+    let stored = how(column, given).map_err(refuse)?;
     let stored = stored.to_binary_bytes();
     stored.map_err(|_| refuse(NotStored::Mistyped))
 }
@@ -289,6 +300,9 @@ pub(crate) fn adapted(
     rows: Rows,
     (now, mut whole): (Seen<'_>, Record),
 ) -> Result<Record, Breach> {
+    if let Some(converted) = converted(tables.get(rows).and_then(Table::altered), rows, &whole)? {
+        whole = converted;
+    }
     // What another table says of a value it has had is not asked here.
     let alone = tables.only(|other| other == rows);
     if let Some(typed) = typed(&alone, None, now.keeping(&whole))? {
@@ -298,6 +312,26 @@ pub(crate) fn adapted(
         whole = typed;
     }
     holds(tables, rows, now.keeping(&whole)).map(|()| whole)
+}
+
+/// What a row of the table of `rows` that keeps `record` is to keep where its
+/// `altered` column was of another type; `None` if it has nothing there.
+fn converted(
+    altered: Option<&Column>,
+    rows: Rows,
+    record: &Record,
+) -> Result<Option<Record>, Breach> {
+    let held = altered.and_then(|column| Some((column, record.get(column.property)?)));
+    let Some((column, held)) = held else {
+        return Ok(None);
+    };
+    let converted = kept_by(column, rows, held, Column::converted)?;
+    let others = record.iter();
+    let others = others.filter(|(property, _)| *property != column.property);
+    let others = others.map(|(property, value)| (property, value.to_vec()));
+    let whole = Record::of(others.chain([(column.property, converted)]));
+    let is_large = |_| Breach::new(rows, Why::Value(column.property, NotStored::TooLong));
+    whole.map(Some).map_err(is_large)
 }
 
 /// The properties that one of `tables` has a column for which `seen` is in.

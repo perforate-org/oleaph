@@ -66,9 +66,9 @@ enum Names {
 }
 
 /// What changes tables and indexes.
-enum Definition {
-    Indexes(Vec<IndexChange>),
-    Tables(Defining),
+enum Change<'a> {
+    Indexes(&'a [IndexChange]),
+    Tables(&'a Defining),
 }
 
 impl<'shards, S: Shards> Transaction<'shards, S> {
@@ -103,10 +103,10 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
         let parsed = match Parsed::of(text) {
             Err(Unfit::Indexing(changes)) => {
-                return self.define(so_far, Definition::Indexes(changes)).await;
+                return self.define(so_far, Change::Indexes(&changes)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                return self.define(so_far, Definition::Tables(defining)).await;
+                return self.define(so_far, Change::Tables(&defining)).await;
             }
             parsed => parsed?,
         };
@@ -157,13 +157,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         Ok(answer)
     }
 
-    /// Makes the change that `definition` says to what it has `so_far`, by a
+    /// Makes `change` to what it has `so_far`, by a
     /// catalog of its own from here on.
-    async fn define(
-        &mut self,
-        so_far: SoFar,
-        definition: Definition,
-    ) -> Result<Answer, Unanswered> {
+    async fn define(&mut self, so_far: SoFar, change: Change<'_>) -> Result<Answer, Unanswered> {
         let graph = self.queries.numbering(&self.basis);
         let held = match so_far.0 {
             Some(Edits {
@@ -184,17 +180,18 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             }
         };
         let site = Within::new(graph, held);
-        let site = match definition {
-            Definition::Indexes(changes) => {
+        let site = match change {
+            Change::Indexes(changes) => {
                 let mut indexing = Indexing::new(site);
-                for change in &changes {
-                    Box::pin(indexing.change(change)).await?;
+                for one in changes {
+                    Box::pin(indexing.change(one)).await?;
                 }
                 indexing.into_site()
             }
-            Definition::Tables(defining) => {
+            Change::Tables(defining) => {
                 let mut tabling = Tabling::new(site);
-                Box::pin(tabling.change(&defining)).await?;
+                let definition = tabling.definition(defining).await?;
+                Box::pin(tabling.change(&definition)).await?;
                 tabling.into_site()
             }
         };
@@ -315,10 +312,10 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         };
         let Edits { written, names } = edits;
         let graph = self.queries.numbering(&self.basis);
-        let draft = Draft::resumed(&graph, written);
         let namespace = self.basis.namespace();
-        let (own, counts) = match names {
+        match names {
             Names::Shared(catalog) => {
+                let draft = Draft::resumed(&graph, written);
                 let concluded = self.queries.conclude(namespace, draft, &catalog);
                 let changes = Box::pin(concluded).await??;
                 let made = Box::pin(self.basis.commit(&changes, &self.tries)).await;
@@ -328,22 +325,15 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                     let _newer = self.queries.catalog(namespace).await;
                 }
                 let _numbers = made?;
-                return Ok(());
             }
-            Names::Own(own, counts) => (own, counts),
-        };
-        let concluded = Box::pin(draft.by(own.latest()).conclude()).await;
-        let mut changes =
-            concluded.map_err(|broken| Unanswered::from(broken).told(own.latest()))?;
-        own.beside(&self.basis, &counts, &mut changes)?;
-        // Whoever changes tables seldom asks again, and others may write to the
-        // same partitions all the time.
-        Box::pin(self.basis.insist(&changes, self.tries)).await?;
-        self.queries.keep(namespace, own.latest());
-        // All of it came to pass. Indexes that are left half dropped are as
-        // those of whoever stopped while dropping them.
-        let _finished = Box::pin(own.finish(self.queries.live(namespace))).await;
-        let _newer = self.queries.catalog(namespace).await;
+            Names::Own(own, counts) => {
+                let site = Within::new(graph, (written, own, counts));
+                let live = self.queries.live(namespace);
+                let latest = Box::pin(site.commit((&self.basis, self.tries), live)).await?;
+                self.queries.keep(namespace, &latest);
+                let _newer = self.queries.catalog(namespace).await;
+            }
+        }
         Ok(())
     }
 }

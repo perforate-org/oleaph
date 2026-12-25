@@ -26,7 +26,7 @@ fn keys_and_indexes_of_a_table_come_and_go() {
         let key = "ALTER TABLE page ADD PRIMARY KEY (book, nth)";
         asked.sql_fails(key, "only one may").await;
         asked
-            .sql_fails("ALTER TABLE page ADD PRIMARY KEY (says)", "NOT NULL")
+            .sql_fails("ALTER TABLE page ADD PRIMARY KEY (says)", "may not be null")
             .await;
         // Nothing of it is left behind.
         asked.does("INSERT INTO page VALUES (1, 2, 'c')").await;

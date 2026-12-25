@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    By, Carriers, Catalog, Column, Direction, End, Name, Nulls, Parsed, Phase, Query, Rows,
-    Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
+    By, Carriers, Catalog, Column, Definition, Direction, End, Name, Nulls, Parsed, Phase, Query,
+    Rows, Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
 };
 use oleaph_system::{SETTINGS, Told};
 
@@ -55,9 +55,15 @@ fn declared(catalog: &Catalog, text: &str) -> Catalog {
     let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(text)) else {
         panic!("{text} declares no table");
     };
-    let definition = defining.definition(catalog).unwrap();
+    let definition = Definition::of(&defining, catalog).unwrap();
     let catalog = catalog.learn(&definition.names().unwrap()).unwrap();
-    let TableChange::Make(rows, table, _) = definition.change(&catalog).unwrap() else {
+    let TableChange::Make(rows, table, _) = definition
+        .pieces()
+        .next()
+        .unwrap()
+        .change(&catalog)
+        .unwrap()
+    else {
         panic!("{text} makes no table");
     };
     let mut catalog = catalog.declare(rows, &table).unwrap();

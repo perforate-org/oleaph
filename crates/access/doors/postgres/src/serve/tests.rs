@@ -382,6 +382,49 @@ fn a_transaction_that_only_reads_sees_one_moment() {
 }
 
 #[test]
+fn a_table_is_changed_as_a_statement_says_or_told_why_not() {
+    over(21, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let script = [
+            (
+                "ALTER TABLE t ADD COLUMN n TEXT DEFAULT '7', ALTER COLUMN v DROP NOT NULL",
+                "ALTER TABLE, idle",
+            ),
+            ("INSERT INTO t (k) VALUES (3)", "INSERT 0 1, idle"),
+            (
+                "ALTER TABLE t ALTER COLUMN v SET NOT NULL",
+                "error 23502, idle",
+            ),
+            ("ALTER TABLE t ALTER n DROP DEFAULT", "ALTER TABLE, idle"),
+            ("ALTER TABLE t ALTER n TYPE INT", "ALTER TABLE, idle"),
+            (
+                "SELECT k, v, n FROM t WHERE k = 3",
+                "gives [k:23 v:25 n:23], (3 - 7), SELECT 1, idle",
+            ),
+            ("ALTER TABLE t ADD PRIMARY KEY (n)", "error 42P16, idle"),
+            ("ALTER TABLE t ALTER k DROP NOT NULL", "error 42P16, idle"),
+            (
+                "ALTER TABLE t ADD CONSTRAINT one UNIQUE (n)",
+                "error 23505, idle",
+            ),
+            (
+                "ALTER TABLE t ADD CONSTRAINT one UNIQUE (v)",
+                "ALTER TABLE, idle",
+            ),
+            (
+                "ALTER TABLE t ADD CONSTRAINT one UNIQUE (k, v)",
+                "error 42710, idle",
+            ),
+            ("ALTER TABLE t DROP CONSTRAINT two", "error 42704, idle"),
+            ("DROP INDEX two", "error 42704, idle"),
+            ("CREATE INDEX one ON t (n)", "error 42P07, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
 fn of_two_transactions_that_meet_one_is_refused() {
     over(5, async |server| {
         let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);

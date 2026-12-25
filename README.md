@@ -558,6 +558,10 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
 - `CREATE TABLE` や `CREATE INDEX` などの宣言も、取引の中でほかの文と一緒にでき、`ROLLBACK` で
   なかったことになる。先に入っている行が多い表(約 6 万行から)を変える宣言は 1 つの取引に
   収まらないので、取引の外で 1 文だけで送る。
+- `ALTER TABLE` は、`ADD`・`DROP`・`ALTER COLUMN` をカンマで並べて 1 文にでき、全部できるか
+  1 つもされないかになる。`ALTER COLUMN` では型・`NOT NULL`・`DEFAULT` を変えられる。型を変えると、
+  入っている値は `CAST` と同じように変わる(`USING` はまだない)。列の型を変える文と、変更を並べた
+  文は、入っている行が多い表(約 6 万行から)ではできない。
 - `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
 - 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、
   `jsonb`、日付と時刻、`interval` と、それらの配列。

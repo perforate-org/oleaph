@@ -1,6 +1,7 @@
 //! Tables that are declared, of a graph on two shards: whoever writes keeps
 //! to them, in either language, and what was there before is made to.
 
+mod altered;
 mod keys;
 mod references;
 mod together;

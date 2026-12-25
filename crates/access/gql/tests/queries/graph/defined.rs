@@ -2,9 +2,10 @@
 //! keeps a graph on shards takes them.
 
 use oleaph_gql::{
-    By, Carriers, Catalog, Changes, Column, Dependents, IndexChange, IndexId, Key, Labeled, Mark,
-    More, Name, Otherwise, Parsed, Part, Phase, Reference, Rows, Sharing, Table, TableChange, Text,
-    Undeclared, Unfit, Unindexed, Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
+    By, Carriers, Catalog, Changes, Column, Definition, Dependents, IndexChange, IndexId, Key,
+    Labeled, Mark, More, Name, Otherwise, Parsed, Part, Phase, Reference, Rows, Sharing, Table,
+    TableChange, Text, Undeclared, Unfit, Unindexed, Wanted, adapt, ends_from, fill, fill_edges,
+    numbered_edges,
 };
 
 use super::edited::{changed, learn, now};
@@ -18,23 +19,27 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
         Err(unfit) => return Err(unfit.into()),
         Ok(_) => return Err(Failed::Undefined),
     };
-    let definition = defining.definition(&held.catalog).map_err(Unfit::from)?;
+    let definition = Definition::of(&defining, &held.catalog).map_err(Unfit::from)?;
     learn(held, &definition.names().map_err(Unfit::from)?);
     let mut after = held.clone();
-    let change = definition.change(&after.catalog).map_err(Unfit::from)?;
-    loop {
-        match (once(&mut after, &change), change.dependents()) {
-            (Err(Failed::Undeclared(Undeclared::Referred(rows, name))), Dependents::Go) => {
-                unbind(&mut after, rows, &name)?;
-            }
-            (done, _) => {
-                done?;
-                break;
-            }
-        }
+    for piece in definition.pieces() {
+        let change = piece.change(&after.catalog).map_err(Unfit::from)?;
+        one(&mut after, &change)?;
     }
     *held = after;
     Ok(())
+}
+
+/// Makes `change`, and what is in its way go if it says so.
+fn one(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
+    loop {
+        match (once(held, change), change.dependents()) {
+            (Err(Failed::Undeclared(Undeclared::Referred(rows, name))), Dependents::Go) => {
+                unbind(held, rows, &name)?;
+            }
+            (done, _) => return done,
+        }
+    }
 }
 
 /// Makes `change`, unless something else is in its way.
@@ -49,6 +54,7 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         TableChange::Narrow(rows, column, _, otherwise) => {
             (narrow(held, *rows, column), *otherwise)
         }
+        TableChange::Alter(rows, columns) => (alter(held, *rows, columns), Otherwise::Fails),
         TableChange::Bind(rows, key) => (bind(held, *rows, key), Otherwise::Fails),
         TableChange::Refer(rows, reference) => (refer(held, *rows, reference), Otherwise::Fails),
         TableChange::Unbind(rows, name, _, otherwise) => (unbind(held, *rows, name), *otherwise),
@@ -112,7 +118,24 @@ fn refer(held: &mut Held, rows: Rows, reference: &Reference) -> Result<(), Faile
     settle(held, rows, &[])
 }
 
+fn alter(held: &mut Held, rows: Rows, [before, after]: &[Column; 2]) -> Result<(), Failed> {
+    held.catalog = held.catalog.alter(rows, [before, after])?;
+    if held.catalog.table(rows).is_some_and(Table::is_settled) {
+        held.mark = held.catalog.mark();
+        return Ok(());
+    }
+    settle(held, rows, &[])
+}
+
 fn bind(held: &mut Held, rows: Rows, key: &Key) -> Result<(), Failed> {
+    let table = held.catalog.table(rows);
+    let lax = table.into_iter().flat_map(|table| table.lax(key));
+    let lax: Vec<_> = lax
+        .map(|column| [column.clone(), column.required()])
+        .collect();
+    for columns in &lax {
+        alter(held, rows, columns)?;
+    }
     match held.catalog.bind(rows, key) {
         Ok(_) | Err(Undeclared::Unkept(_)) => {}
         Err(error) => return Err(error.into()),

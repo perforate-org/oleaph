@@ -81,7 +81,7 @@ fn a_key_comes_and_goes() {
     asked.does("CREATE TABLE page (a INTEGER NOT NULL, b INTEGER NOT NULL, c INTEGER)");
     asked.changes("INSERT INTO page VALUES (1, 1, 1), (1, 2, 1), (1, 2, 2)");
     asked.sql_fails("ALTER TABLE page ADD UNIQUE (a, b)", "only one may");
-    asked.sql_fails("ALTER TABLE page ADD PRIMARY KEY (a, c)", "NOT NULL");
+    asked.sql_fails("ALTER TABLE page ADD PRIMARY KEY (a, c)", "only one may");
     asked.changes("DELETE FROM page WHERE c = 2");
     asked.does("ALTER TABLE page ADD CONSTRAINT pair UNIQUE (a, b)");
     asked.change_fails("INSERT INTO page VALUES (1, 2, 3)", "only one may");

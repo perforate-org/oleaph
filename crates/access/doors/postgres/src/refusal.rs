@@ -21,6 +21,10 @@ pub(crate) enum State {
     AmbiguousColumn,
     Ungrouped,
     DuplicateTable,
+    /// A constraint of a name that the table has one of.
+    DuplicateObject,
+    /// What no table is declared like.
+    InvalidTable,
     /// Two tables of one query with one name.
     DuplicateAlias,
     DuplicateColumn,
@@ -68,7 +72,7 @@ pub(crate) enum State {
     NoPortal,
     NoDatabase,
     NoSchema,
-    /// No type or setting of the name.
+    /// No type, setting, index or constraint of the name.
     NoSetting,
     BadSetting,
     Canceled,
@@ -92,6 +96,8 @@ impl State {
             Self::AmbiguousColumn => "42702",
             Self::Ungrouped => "42803",
             Self::DuplicateTable => "42P07",
+            Self::DuplicateObject => "42710",
+            Self::InvalidTable => "42P16",
             Self::DuplicateAlias => "42712",
             Self::DuplicateColumn => "42701",
             Self::WrongObject => "42809",

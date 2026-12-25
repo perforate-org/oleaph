@@ -5,7 +5,7 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_planner::PlannerError;
 use leaph_sql::SqlError;
 use oleaph_client::Error as Failure;
-use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Untold, Why};
+use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Unindexed, Untold, Why};
 use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
 
 use super::State;
@@ -21,7 +21,7 @@ impl From<&Unanswered> for State {
             Unanswered::Catalog(Uncataloged::Client(why))
             | Unanswered::Broken(Broken::Unread(why)) => Self::from(why),
             Unanswered::Catalog(Uncataloged::Undeclared(why)) => Self::from(why),
-            Unanswered::Catalog(Uncataloged::Unindexed(_)) => Self::Unsupported,
+            Unanswered::Catalog(Uncataloged::Unindexed(why)) => Self::from(why),
             Unanswered::Broken(Broken::Fault(why)) => Self::from(why),
             Unanswered::Broken(Broken::TooMany) => Self::TooLarge,
             Unanswered::Breach { why, .. } => Self::from(*why),
@@ -133,7 +133,26 @@ impl From<&Undeclared> for State {
             | Undeclared::Referred(..) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
+            Undeclared::KeyExists(_) => Self::DuplicateObject,
+            Undeclared::NoKey(_) => Self::NoSetting,
+            Undeclared::Keyed(_) | Undeclared::Nullable(_) => Self::InvalidTable,
+            Undeclared::Laid(_) => Self::Unsupported,
             _ => Self::WrongObject,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Unindexed> for State {
+    fn from(why: &Unindexed) -> Self {
+        match why {
+            Unindexed::Named(_) => Self::DuplicateTable,
+            Unindexed::Unknown(_) => Self::NoSetting,
+            Unindexed::Untimely(_) => Self::Busy,
+            _ => Self::Unsupported,
         }
     }
 }

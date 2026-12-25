@@ -3,6 +3,7 @@
 //! That two rows do not have the same is for the shards to see to, once an
 //! index is there.
 
+mod altered;
 mod inline;
 mod keys;
 mod references;

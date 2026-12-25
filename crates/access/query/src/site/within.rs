@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use oleaph_client::{Basis, Shards};
+use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
     Carriers, Catalog, Changes, Draft, Extent, Graph, IndexId, Mark, Phase, Rows, Sequence,
     Sharing, Unindexed, Written,
@@ -83,7 +83,7 @@ impl Own {
     /// Has `changes`, those of the transaction over `basis`, change it as well,
     /// with the `counts` of its new tables, and be made only if nobody else
     /// changed it.
-    pub(crate) fn beside<S: Shards>(
+    fn beside<S: Shards>(
         &self,
         basis: &Basis<'_, S>,
         counts: &Counts,
@@ -110,7 +110,7 @@ impl Own {
 
     /// Does what could not be done before the transaction came to pass, in
     /// `live`, its namespace.
-    pub(crate) async fn finish<S: Shards>(self, mut live: Live<'_, S>) -> Result<(), Unanswered> {
+    async fn finish<S: Shards>(self, mut live: Live<'_, S>) -> Result<(), Unanswered> {
         for id in self.ending {
             live.end(id).await?;
         }
@@ -152,9 +152,43 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         }
     }
 
+    /// That of `graph`, of which nothing is changed, whose catalog is `own`.
+    pub(crate) fn begun(graph: Numbering<'a, 'shards, S>, own: Own) -> Self {
+        let written = Draft::of(&graph, own.latest()).into_written();
+        Self::new(graph, (written, own, Counts::default()))
+    }
+
     /// What is changed of it now, its catalog, and how far it counted.
     pub(crate) fn into_parts(self) -> (Written, Own, Counts) {
         (self.written, self.own, self.graph.into_counts())
+    }
+
+    /// Makes all that is changed of it, over `basis`, unless something else is
+    /// there by now after `tries`; and in `live`, the same namespace, what
+    /// could not be done before. The catalog that it has then.
+    pub(crate) async fn commit(
+        self,
+        (basis, tries): (&Basis<'_, S>, Tries),
+        live: Live<'_, S>,
+    ) -> Result<Arc<Catalog>, Unanswered> {
+        let Self {
+            graph,
+            written,
+            own,
+        } = self;
+        let draft = Draft::resumed(&graph, written).by(own.latest());
+        let concluded = Box::pin(draft.conclude()).await;
+        let mut changes =
+            concluded.map_err(|broken| Unanswered::from(broken).told(own.latest()))?;
+        own.beside(basis, &graph.into_counts(), &mut changes)?;
+        // Whoever changes tables seldom asks again, and others may write to the
+        // same partitions all the time.
+        Box::pin(basis.insist(&changes, tries)).await?;
+        let latest = Arc::clone(&own.latest);
+        // All of it came to pass. Indexes that are left half dropped are as
+        // those of whoever stopped while dropping them.
+        let _finished = Box::pin(own.finish(live)).await;
+        Ok(latest)
     }
 
     /// `graph` with what was written so far, which is to go by the latest

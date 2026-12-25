@@ -159,6 +159,17 @@ impl Column {
         Self { need, ..self }
     }
 
+    /// The same, where each row has something.
+    #[must_use]
+    pub fn required(&self) -> Self {
+        self.clone().needed(Need::Required)
+    }
+
+    /// It, whose values are of `kind`.
+    pub(crate) fn of_kind(self, kind: Source<ValueType>) -> Self {
+        Self { kind, ..self }
+    }
+
     /// It, whose values are kept as `storage` says.
     pub(crate) fn stored_in(self, storage: Storage) -> Self {
         Self { storage, ..self }
@@ -207,6 +218,11 @@ impl Column {
     /// What it keeps where `value` is written.
     fn stored(&self, value: Value) -> Result<Value, NotStored> {
         self.kind.stored(value)
+    }
+
+    /// What it keeps of `value`, which was written when it was of another type.
+    fn converted(&self, value: Value) -> Result<Value, NotStored> {
+        self.kind.converted(value)
     }
 
     /// What a row that says nothing of it computes for it, unless that is
@@ -305,6 +321,9 @@ enum Stage {
     Declared,
     /// As [`Self::Declared`], for this column alone.
     Widened(PropertyId),
+    /// As [`Self::Declared`], for what this column says now that it did not
+    /// say before.
+    Altered(PropertyId),
     /// As [`Self::Declared`], for the last of its references alone.
     Referring,
     /// All rows are as it says.
@@ -440,7 +459,8 @@ impl Table {
     }
 
     /// Whether all that it says holds of each row.
-    pub(crate) fn is_settled(&self) -> bool {
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
         self.stage == Stage::Settled
     }
 
@@ -459,6 +479,32 @@ impl Table {
     /// was there before as it was: all of it, or `property` alone.
     pub(super) fn is_new(&self, property: PropertyId) -> bool {
         self.stage == Stage::Declared || self.stage == Stage::Widened(property)
+    }
+
+    /// The columns that rows may lack only since they were there before those
+    /// were declared.
+    pub(crate) fn new_columns(&self) -> impl Iterator<Item = &Column> {
+        let columns = self.columns.iter();
+        columns.filter(|column| self.is_new(column.property))
+    }
+
+    /// The column whose values may be of the type that it had before.
+    pub(super) fn altered(&self) -> Option<&Column> {
+        if let Stage::Altered(property) = self.stage {
+            self.column(property)
+        } else {
+            None
+        }
+    }
+
+    /// The columns of `key` that a row may have nothing in, which goes for no
+    /// primary key.
+    pub fn lax(&self, key: &Key) -> impl Iterator<Item = &Column> {
+        let columns = self.columns.iter();
+        let is_primary = key.rank() == Rank::Primary;
+        columns.filter(move |column| {
+            is_primary && column.need == Need::Optional && key.by().has(column.property)
+        })
     }
 
     /// Whether an edge may go between vertices of these labels.
@@ -484,6 +530,10 @@ impl Table {
             Stage::Settled => out.push(2),
             Stage::Leaving => out.push(3),
             Stage::Referring => out.push(4),
+            Stage::Altered(property) => {
+                out.push(5);
+                out.extend_from_slice(&property.get().to_le_bytes());
+            }
         }
         out.extend_from_slice(&self.since.encode());
         out.push(match self.openness {
@@ -517,6 +567,7 @@ impl Table {
             2 => Stage::Settled,
             3 => Stage::Leaving,
             4 => Stage::Referring,
+            5 => Stage::Altered(PropertyId::new(reader.read()?)),
             _ => return Err(DecodeError::Invalid),
         };
         let since = Mark::read(reader)?;
@@ -563,7 +614,7 @@ impl Table {
             Stage::Declared => true,
             Stage::Widened(property) => reference.by().has(property),
             Stage::Referring => *place == last,
-            Stage::Settled | Stage::Leaving => false,
+            Stage::Settled | Stage::Leaving | Stage::Altered(_) => false,
         };
         self.references.iter().enumerate().filter(is_so)
     }
@@ -666,6 +717,9 @@ pub(super) enum Step<'a> {
     Narrow(PropertyId, &'a Name),
     /// It has this key as well, which an index sees to already.
     Bind(&'a Key),
+    /// Its column that is the first is to be the second, which goes by the
+    /// name.
+    Alter([&'a Column; 2], &'a Name),
     /// Its rows name others by this as well.
     Refer(&'a Reference),
     /// It is to be without the key or the reference of this name.
@@ -749,6 +803,7 @@ impl Tables {
                 self.widen(rows, (column, more), (name, called, mark))
             }
             Step::Narrow(property, called) => self.narrow(rows, property, (name, called, mark)),
+            Step::Alter(columns, called) => self.alter(rows, columns, (name, called, mark)),
             Step::Bind(key) => self.bind(rows, key, name),
             Step::Refer(reference) => self.refer(rows, reference, (name, mark)),
             Step::Unbind(key) => self.unbind(rows, key, (name, mark)),
@@ -852,11 +907,80 @@ impl Tables {
         narrower.stage = match held.stage {
             Stage::Settled => Stage::Settled,
             Stage::Widened(widened) if widened == property => Stage::Settled,
-            Stage::Declared | Stage::Widened(_) | Stage::Referring | Stage::Leaving => {
+            Stage::Declared
+            | Stage::Widened(_)
+            | Stage::Altered(_)
+            | Stage::Referring
+            | Stage::Leaving => {
                 return Err(Undeclared::Busy(table.clone()));
             }
         };
         Ok(self.having(rows, narrower))
+    }
+
+    /// These with the column `before` of the table of `rows` as `after` has it,
+    /// which the rows there are may still have to be looked through for: they
+    /// alone, when it is so already.
+    ///
+    /// One that asks no more of a row than the rows are known to keep to holds
+    /// at once. So it takes back one that never came to hold.
+    fn alter(
+        &self,
+        rows: Rows,
+        [before, after]: [&Column; 2],
+        (table, name, since): (&Name, &Name, Mark),
+    ) -> Result<Self, Undeclared> {
+        let held = self.held.get(&rows);
+        let held = held.ok_or_else(|| Undeclared::Missing(table.clone()))?;
+        let property = after.property;
+        let there = held.column(property);
+        let there = there.ok_or_else(|| Undeclared::NoColumn(name.clone()))?;
+        let is_begun = held.stage == Stage::Altered(property);
+        if there == after {
+            return Ok(self.clone());
+        }
+        if there != before || !(held.is_settled() || is_begun) {
+            return Err(Undeclared::Busy(table.clone()));
+        }
+        let is_keyed = held.primary().is_some_and(|key| key.by().has(property));
+        if after.need == Need::Optional && is_keyed {
+            return Err(Undeclared::Nullable(table.clone()));
+        }
+        let is_retyped = after.kind != there.kind;
+        if is_retyped {
+            self.is_unnamed(rows, property)?;
+        }
+        if there.storage == Storage::Inline && (is_retyped || after.need != there.need) {
+            return Err(Undeclared::Laid(table.clone()));
+        }
+        let is_sure = !is_begun && there.need == Need::Required;
+        let mut altered = held.clone();
+        altered.stage = if is_retyped || (after.need == Need::Required && !is_sure) {
+            Stage::Altered(property)
+        } else {
+            Stage::Settled
+        };
+        let mut columns = altered.columns.iter_mut();
+        if let Some(column) = columns.find(|column| column.property == property) {
+            column.clone_from(after);
+        }
+        altered.since = since;
+        Ok(self.having(rows, altered))
+    }
+
+    /// Nothing, unless some rows name others by the property that the rows of
+    /// `rows` keep in the column for `property`, on either side.
+    fn is_unnamed(&self, rows: Rows, property: PropertyId) -> Result<(), Undeclared> {
+        let mut references = self.references();
+        let is_by = |(naming, reference): &(Rows, &Reference)| {
+            let is_own = *naming == rows && reference.by().has(property);
+            let is_named = Rows::Nodes(reference.to()) == rows && reference.key().has(property);
+            is_own || is_named
+        };
+        let found = references.find(is_by);
+        found.map_or(Ok(()), |(naming, reference)| {
+            Err(Undeclared::Referred(naming, reference.name().clone()))
+        })
     }
 
     /// These with `key` of the table of `rows`, called `name`, as well: they
@@ -921,7 +1045,7 @@ impl Tables {
             .clone();
         match table.stage {
             Stage::Leaving => return Ok(self.clone()),
-            Stage::Declared | Stage::Widened(_) | Stage::Referring => {
+            Stage::Declared | Stage::Widened(_) | Stage::Altered(_) | Stage::Referring => {
                 return Err(Undeclared::Busy(name.clone()));
             }
             Stage::Settled => {}
@@ -955,7 +1079,7 @@ impl Tables {
     fn without(&self, rows: Rows, (name, since): (&Name, Mark)) -> Result<Self, Undeclared> {
         match self.since(rows, (name, since))?.stage {
             Stage::Declared | Stage::Leaving => {}
-            Stage::Widened(_) | Stage::Referring | Stage::Settled => {
+            Stage::Widened(_) | Stage::Altered(_) | Stage::Referring | Stage::Settled => {
                 return Err(Undeclared::Busy(name.clone()));
             }
         }
@@ -1165,7 +1289,7 @@ pub(crate) mod tests {
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::parsed::{Parsed, Unfit};
-    use crate::{TableChange, Text};
+    use crate::{Definition, TableChange, Text};
 
     const PERSON: &str = "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, \
                           age SMALLINT DEFAULT 18)";
@@ -1181,9 +1305,10 @@ pub(crate) mod tests {
         let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(sql)) else {
             panic!("{sql} declares nothing");
         };
-        let definition = defining.definition(catalog).unwrap();
+        let definition = Definition::of(&defining, catalog).unwrap();
         let named = catalog.learn(&definition.names().unwrap()).unwrap();
-        (definition.change(&named).unwrap(), named)
+        let piece = definition.pieces().next().unwrap();
+        (piece.change(&named).unwrap(), named)
     }
 
     /// `catalog` once `sql` is begun, and what it is of.
@@ -1201,6 +1326,9 @@ pub(crate) mod tests {
             TableChange::Refer(rows, reference) => (catalog.refer(rows, &reference), rows),
             TableChange::Narrow(rows, column, ..) => {
                 (catalog.narrow(rows, column.property()), rows)
+            }
+            TableChange::Alter(rows, columns) => {
+                (catalog.alter(rows, [&columns[0], &columns[1]]), rows)
             }
             TableChange::Bind(rows, key) => (catalog.bind(rows, &key), rows),
             TableChange::Unbind(rows, name, ..) => (catalog.unbind(rows, &name), rows),

@@ -6,7 +6,8 @@ use lara_graph::{EdgeLabel, NodeId, NodeLabel};
 use oleaph_codec::Reader;
 use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_gql::{
-    Catalog, Mark, Name, Named, Parsed, Phase, RecordOf, Sharing, TableChange, Text, Unfit, Value,
+    Catalog, Definition, Mark, Name, Named, Parsed, Phase, RecordOf, Sharing, TableChange, Text,
+    Unfit, Value,
 };
 use oleaph_graph::{Ends, Found, GHOST, GlobalVertexId, GraphRead, Vgp, found};
 use oleaph_shard::{Applied, ShardState};
@@ -134,8 +135,14 @@ fn numbered() -> (Catalog, Vec<u8>) {
     let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(made)) else {
         panic!("a table");
     };
-    let definition = defining.definition(&names()).unwrap();
-    let TableChange::Make(rows, table, _) = definition.change(&names()).unwrap() else {
+    let definition = Definition::of(&defining, &names()).unwrap();
+    let TableChange::Make(rows, table, _) = definition
+        .pieces()
+        .next()
+        .unwrap()
+        .change(&names())
+        .unwrap()
+    else {
         panic!("a new table");
     };
     let catalog = names().declare(rows, &table).unwrap();

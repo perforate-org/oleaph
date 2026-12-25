@@ -25,7 +25,10 @@
 /// nothing, and then reads the mark.
 ///
 /// A column that is added to a table comes about like the table: `Declared`
-/// stands for the table with it, `Absent` for the one without. Edges with a
+/// stands for the table with it, `Absent` for the one without. So does a column
+/// that is to have something in each row: `Absent` stands for the table where it
+/// was not. One that is to be of another type changes at `once`, as its values
+/// are of one type to whoever reads them. Edges with a
 /// label are as vertices with one, each in the partition of the vertex it
 /// leaves; one that carries columns is in that of its other end as well, whose
 /// mark is read and raised alike. That a transaction is as good as one step is what `specs/txn` and

@@ -436,6 +436,22 @@ impl Catalog {
         Ok(self.tabled(tables, &self.left_by(rows, Some(property))))
     }
 
+    /// The next catalog, in which the first of `columns`, one of the table of
+    /// `rows`, is the second: this one, when it is.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::NoColumn`],
+    /// [`Undeclared::Nullable`] when it is of a primary key,
+    /// [`Undeclared::Referred`] and [`Undeclared::Laid`] when it is to stay of
+    /// its type, and [`Undeclared::Busy`], also when it is not the first.
+    pub fn alter(&self, rows: Rows, columns: [&Column; 2]) -> Result<Self, Undeclared> {
+        let [_, after] = columns;
+        let name = self.property_called(after.property());
+        let tables = self.after(rows, Step::Alter(columns, &name))?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
     /// The next catalog, with `key` in the table of `rows` as well, which an
     /// index sees to by now: this one, when it has it.
     ///
@@ -734,6 +750,12 @@ impl Catalog {
     #[must_use]
     pub fn sharing(&self, id: IndexId) -> Option<Sharing> {
         self.indexes.get(id).map(Index::sharing)
+    }
+
+    /// Whether some index of `rows` goes by `property`.
+    pub(crate) fn is_indexed(&self, rows: Rows, property: PropertyId) -> bool {
+        let mut indexes = self.indexes.iter();
+        indexes.any(|(_, index)| rows.are(index.carriers()) && index.by().has(property))
     }
 
     /// Whether the label of `rows` has a name.
