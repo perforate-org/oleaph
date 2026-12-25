@@ -21,7 +21,7 @@ use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState};
 
-use super::{Disallowed, Proofs, Rules};
+use super::{Disallowed, Proofs, Rules, Sight};
 use crate::rejection::{Faulty as _, Undone};
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
@@ -191,6 +191,12 @@ impl Rules for Shared {
 
     fn quota(&self) -> Option<Quota> {
         Some(self.quota)
+    }
+
+    /// The records of the namespaces, which only errands change: a
+    /// [`Tenant`]'s command reaches no record.
+    fn sight(&self) -> Sight {
+        Sight::Apart
     }
 }
 
@@ -366,7 +372,9 @@ mod tests {
             let copy = Rehearsing::of(&ledger).unwrap();
             let ran = copy.run(block.time(), block.commands(), &vouchers());
             let mut other = ledger.clone();
+            let mut watching = ledger.clone().watching(Time::new(u64::MAX));
             let settled = ledger.apply(&block, &vouchers());
+            assert_eq!(watching.apply(&block, &vouchers()), settled, "one by one");
             let foretold = ran.unwrap().adopted_by(&mut other);
             assert_eq!(foretold.as_ref(), Some(&settled), "as a copy of it says");
             other.name().unwrap();

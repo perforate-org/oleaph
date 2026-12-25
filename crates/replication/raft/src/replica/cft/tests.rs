@@ -11,7 +11,9 @@ use std::time::Duration;
 use std::pin::{Pin, pin};
 use std::task::Poll;
 
-use oleaph_cft::{Index, Members, Standing};
+use oleaph_cft::{
+    Base, Hard, Index, Journal, Members, Position, Record, Recovered, Standing, Term,
+};
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Replicated, Role, Route, Wait, Witnessed,
 };
@@ -23,8 +25,8 @@ use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
-use super::machine::{Ground, Held, Heralds, Nursery};
-use super::{Directory, Reach, Replica};
+use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
+use super::{Directory, Planted, Reach, Replica, founded};
 use crate::config::Settings;
 use crate::error::Error;
 use crate::keys::empty;
@@ -890,4 +892,52 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
             "it applies and aborts: {applied:?}"
         );
     });
+}
+
+/// What a replica opens its log on when its state is a seed founded at
+/// index 1 and its journal holds `records`.
+fn opened_on_a_seed(records: &[Record<'_>]) -> (Recovered, Planted) {
+    let root = tempfile::tempdir().unwrap();
+    let layout = Layout::open(root.path()).unwrap();
+    let members = Members::new([id(1)].into(), [].into());
+    let held = Held::founding(Index::new(1), members, BTreeMap::new());
+    layout.sow_state(SHARD, &held, &empty(SHARD)).unwrap();
+    let _planted = layout.plant_snapshot(SHARD).unwrap();
+    let home = layout.home(SHARD);
+    let log = home.log();
+    let ground = Ground::new(home, Nursery::default(), Heralds::default());
+    let machine = ShardMachine::open(ground, SHARD).unwrap();
+    let open = || Journal::open(log.clone(), oleaph_wal::Options::default());
+    let (mut journal, _) = open().unwrap();
+    journal.write(records.iter().copied()).unwrap();
+    journal.sync().unwrap();
+    drop(journal);
+    let ((after, recovered), planted) = founded(open(), &machine).unwrap();
+    drop(after);
+    let (_, kept) = open().unwrap();
+    assert_eq!(kept, recovered, "it is in the journal");
+    (recovered, planted)
+}
+
+#[test]
+fn a_journal_starts_after_the_seed_only_while_it_holds_no_log() {
+    let (new, first) = opened_on_a_seed(&[]);
+    assert_eq!(new.base.last().index(), Index::new(1), "after the seed");
+    assert_eq!(first, Planted::Now);
+
+    let voted = Hard::new(Term::new(3), Some(id(2)));
+    let (early, again) = opened_on_a_seed(&[Record::Hard(voted)]);
+    assert_eq!(early.base, new.base, "after the seed, too");
+    assert_eq!(early.hard, voted, "its vote stands");
+    assert_eq!(again, Planted::Before, "it may have heard a leader");
+
+    let later = Base::new(Position::new(Index::new(9), Term::new(3)), None);
+    let (older, planted) = opened_on_a_seed(&[Record::Restart {
+        hard: voted,
+        base: &later,
+        entries: &[],
+        testimony: &[],
+    }]);
+    assert_eq!(older.base, later, "its log goes on where it was");
+    assert_eq!(planted, Planted::Before);
 }

@@ -1180,15 +1180,24 @@ fn progress(status: &Status, id: NodeId) -> Progress {
 }
 
 /// The journal `opened`, which starts after the base `machine`'s first
-/// state names, when it holds nothing yet: that base is synced into it
-/// first, and the replica is [`Planted::Now`].
+/// state names, when it holds no log yet: that base is synced into it
+/// first. The replica is [`Planted::Now`] if it held nothing at all. One
+/// that mail opened before the seed was in place may hold a term and a
+/// vote, which it keeps: without the base it would have the state and not
+/// know who its members are.
 fn founded(
     opened: std::result::Result<(Journal, oleaph_cft::Recovered), oleaph_cft::JournalError>,
     machine: &ShardMachine,
 ) -> Result<((Journal, oleaph_cft::Recovered), Planted)> {
     let (mut journal, mut recovered) = opened.map_err(journal_failed)?;
-    let fresh = recovered == oleaph_cft::Recovered::default();
-    let Some(base) = machine.founding().filter(|_| fresh) else {
+    let planted = if recovered == oleaph_cft::Recovered::default() {
+        Planted::Now
+    } else {
+        Planted::Before
+    };
+    let logs_nothing =
+        recovered.base == oleaph_cft::Base::default() && recovered.entries.is_empty();
+    let Some(base) = machine.founding().filter(|_| logs_nothing) else {
         return Ok(((journal, recovered), Planted::Before));
     };
     journal
@@ -1196,12 +1205,12 @@ fn founded(
             hard: recovered.hard,
             base: &base,
             entries: &[],
-            testimony: &[],
+            testimony: &recovered.testimony,
         }])
         .and_then(|()| journal.sync())
         .map_err(journal_failed)?;
     recovered.base = base;
-    Ok(((journal, recovered), Planted::Now))
+    Ok(((journal, recovered), planted))
 }
 
 /// Whether a replica opens on its seed for the first time.

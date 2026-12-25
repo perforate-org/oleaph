@@ -530,13 +530,27 @@ impl Ledger {
         Ok(settled)
     }
 
-    /// Counts `command`, of `bytes`, against `quota`, for the namespace of
-    /// this shard that it is of.
+    /// Counts `command`, which ingress `id` carries, against the quota and by
+    /// the length in `metered`, if any, for the namespace of this shard that
+    /// it is of. What becomes of one past the quota is the inner error.
     fn charge(
         &mut self,
-        quota: Quota,
+        (id, expiry): (IngressId, Time),
+        metered: Option<(Quota, usize)>,
         command: &Command,
-        bytes: usize,
+    ) -> Result<Result<(), Settled>, Fault> {
+        let counted = metered.map_or(Ok(()), |metered| self.count(metered, command));
+        Ok(Undone::apart(counted)?.map_err(|disallowed| {
+            self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
+            Settled::Disallowed(disallowed)
+        }))
+    }
+
+    /// Counts `command`, of `bytes`, against `quota`.
+    fn count(
+        &mut self,
+        (quota, bytes): (Quota, usize),
+        command: &Command,
     ) -> Result<(), Undone<Disallowed>> {
         let kv = self.state.kv();
         let meter = match &mut self.meter {
@@ -1405,10 +1419,15 @@ impl Ledger {
             }
         }
         let wanted = self.commands.wanted(ingress.into_command());
+        let metered = wanted.metered(grounds);
+        let wanted = wanted.apart(self.state.kv(), sender, grounds);
         // One that watches for a moment looks at each command.
         let watches = matches!(self.brink, Brink::Ahead(_));
         match wanted {
             Wanted::Own(command) if command.is_of_keys() && !watches => {
+                if let Err(refused) = self.charge((id, expiry), metered, &command)? {
+                    return Ok(refused.into());
+                }
                 let Some(version) = self.allot() else {
                     return Ok(Settled::Exhausted.into());
                 };
@@ -1417,7 +1436,7 @@ impl Ledger {
             }
             alone @ (Wanted::Own(_) | Wanted::Ruled(..) | Wanted::Garbled) => {
                 self.write_gathered()?;
-                let settled = self.command((id, expiry, sender), alone, grounds)?;
+                let settled = self.command((id, expiry, sender), (alone, metered), grounds)?;
                 Ok(settled.into())
             }
         }
@@ -1458,14 +1477,13 @@ impl Ledger {
     fn command(
         &mut self,
         (id, expiry, sender): (IngressId, Time, Principal),
-        wanted: Wanted,
+        (wanted, metered): (Wanted, Option<(Quota, usize)>),
         grounds: &Grounds,
     ) -> Result<Settled, Fault> {
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
         let credence = self.credence().owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
         let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
-        let metered = wanted.metered().filter(|_| proofs.is_empty());
         let command = match wanted.read(seen, signed, &proofs) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
@@ -1478,11 +1496,8 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
-        if let Some((quota, bytes)) = metered
-            && let Err(disallowed) = Undone::apart(self.charge(quota, &command, bytes))?
-        {
-            self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
-            return Ok(Settled::Disallowed(disallowed));
+        if let Err(refused) = self.charge((id, expiry), metered, &command)? {
+            return Ok(refused);
         }
         if let Err(ungrounded) = self.grounded(&command, grounds) {
             return Ok(Settled::Ungrounded(ungrounded));
