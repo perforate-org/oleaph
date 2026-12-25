@@ -4,9 +4,10 @@
 //! words:   a concorde segment of the passages' words
 //! records: each passage's record, by docid
 //! ends:    where each record ends among them, u64 each
-//! vectors: each passage's embedding, when the index embeds, by docid
+//! dense:   the docids of the embedded passages, u32 each, in order
+//! vectors: the embedding of each of those
 //! footer:  "OLIP" | version | flags | words len u64 | records len u64
-//!          | count u32 | vector len u32 | crc32c of all before it u32
+//!          | count u32 | dense count u32 | vector len u32 | crc32c of all before it u32
 //!          | crc32c of the footer u32
 //! record:  value hash [32] | passages of its document u16
 //!          | text len u32 | text | late-interaction vectors u32 each
@@ -27,7 +28,7 @@ use crate::index::stored::Stored;
 
 const FORMAT: Format = Format::new(*b"OLIP", 1);
 /// The framed footer: its header, body and checksum.
-const FOOTER: u64 = 40;
+const FOOTER: u64 = 44;
 /// How much of a file is checked at a time.
 const CHECKED: u64 = 1 << 20;
 
@@ -43,17 +44,18 @@ pub(in crate::index) struct Record {
 }
 
 impl Record {
-    pub(super) const fn new(
-        text: String,
-        late: Option<LateVectors>,
-        (count, value): (u16, Hash),
-    ) -> Self {
+    pub(super) const fn new(text: String, (count, value): (u16, Hash)) -> Self {
         Self {
             text,
-            late,
+            late: None,
             count,
             value,
         }
+    }
+
+    /// Has it keep the late-interaction vectors `late` of its text.
+    pub(super) fn answer_by(&mut self, late: Option<LateVectors>) {
+        self.late = late;
     }
 
     pub(in crate::index) fn text(&self) -> &str {
@@ -102,12 +104,12 @@ impl Record {
 
 /// Writes to `out` the image of the part with the segment `words`, and the
 /// encoded `records` and `vectors` of its passages, by docid: a vector for
-/// each passage or for none.
+/// each passage that is embedded.
 pub(super) fn write<'a>(
     out: &mut dyn Write,
     words: &[u8],
     records: impl Iterator<Item = Result<Cow<'a, [u8]>, IndexError>>,
-    vectors: impl Iterator<Item = &'a [u8]>,
+    vectors: impl Iterator<Item = Option<&'a [u8]>> + Clone,
 ) -> Result<(), IndexError> {
     let mut out = Summed { out, sum: 0 };
     out.write_all(words)?;
@@ -122,8 +124,15 @@ pub(super) fn write<'a>(
     for each in &ends {
         out.write_all(&each.to_le_bytes())?;
     }
+    let vectors = (0_u32..).zip(vectors);
+    let vectors = vectors.filter_map(|(docid, vector)| Some((docid, vector?)));
+    let mut dense = 0_u32;
+    for (docid, _) in vectors.clone() {
+        dense = dense.saturating_add(1);
+        out.write_all(&docid.to_le_bytes())?;
+    }
     let mut vector = 0;
-    for bytes in vectors {
+    for (_, bytes) in vectors {
         vector = bytes.len();
         out.write_all(bytes)?;
     }
@@ -133,6 +142,7 @@ pub(super) fn write<'a>(
         out.write_all(&length(words)?.to_le_bytes())?;
         out.write_all(&end.to_le_bytes())?;
         out.write_all(&count.to_le_bytes())?;
+        out.write_all(&dense.to_le_bytes())?;
         out.write_all(&vector.to_le_bytes())?;
         out.write_all(&sum.to_le_bytes())
     })?;
@@ -172,6 +182,7 @@ pub(super) struct Layout {
     words: Range<u64>,
     records: Range<u64>,
     ends: Range<u64>,
+    dense: Range<u64>,
     vectors: Range<u64>,
     count: u32,
     /// The bytes of one vector, 0 when there are none.
@@ -186,14 +197,16 @@ impl Layout {
         let framed = stored.read(body..len)?;
         let mut footer = FORMAT.read(&framed)?;
         let (words, records): (u64, u64) = (footer.read()?, footer.read()?);
-        let (count, vector): (u32, u32) = (footer.read()?, footer.read()?);
+        let (count, dense): (u32, u32) = (footer.read()?, footer.read()?);
+        let vector: u32 = footer.read()?;
         let sum: u32 = footer.read()?;
         footer.finish()?;
         if summed(stored, body)? != sum {
             return Err(DecodeError::Checksum.into());
         }
         let ends = u64::from(count).saturating_mul(8);
-        let vectors = u64::from(count).saturating_mul(u64::from(vector));
+        let vectors = u64::from(dense).saturating_mul(u64::from(vector));
+        let dense = u64::from(dense).saturating_mul(4);
         let mut at = 0_u64;
         let mut next = |piece: u64| {
             let start = at;
@@ -204,6 +217,7 @@ impl Layout {
             words: next(words)?,
             records: next(records)?,
             ends: next(ends)?,
+            dense: next(dense)?,
             vectors: next(vectors)?,
             count,
             vector,
@@ -226,6 +240,11 @@ impl Layout {
 
     pub(super) fn ends(&self) -> Range<u64> {
         self.ends.clone()
+    }
+
+    /// The docids of the passages that have a vector.
+    pub(super) fn dense(&self) -> Range<u64> {
+        self.dense.clone()
     }
 
     pub(super) fn vectors(&self) -> Range<u64> {
@@ -264,7 +283,7 @@ mod tests {
     use super::{CHECKED, Layout, Record, write};
     use crate::index::stored::Stored;
 
-    fn image(words: &[u8], records: &[&[u8]], vectors: &[&[u8]]) -> Vec<u8> {
+    fn image(words: &[u8], records: &[&[u8]], vectors: &[Option<&[u8]>]) -> Vec<u8> {
         let mut out = Vec::new();
         let records = records.iter().map(|record| Ok(Cow::Borrowed(*record)));
         write(&mut out, words, records, vectors.iter().copied()).unwrap();
@@ -273,14 +292,16 @@ mod tests {
 
     #[test]
     fn an_image_lays_its_pieces_end_to_end() {
-        let bytes = image(b"words", &[b"one", b"four"], &[b"vv", b"ww"]);
-        assert_eq!(bytes.len(), 5 + 7 + 16 + 4 + 40);
+        let bytes = image(b"words", &[b"one", b"four"], &[None, Some(b"ww")]);
+        assert_eq!(bytes.len(), 5 + 7 + 16 + 4 + 2 + 44);
+        assert_eq!(&bytes[28..34], b"\x01\0\0\0ww", "the second alone");
         let layout = Layout::read(&Stored::Memory(bytes)).unwrap();
         let expected = Layout {
             words: 0..5,
             records: 5..12,
             ends: 12..28,
-            vectors: 28..32,
+            dense: 28..32,
+            vectors: 32..34,
             count: 2,
             vector: 2,
         };
@@ -319,7 +340,8 @@ mod tests {
             count: u16,
             value: [u8; 32],
         ) {
-            let record = Record::new(text, late.map(LateVectors::from_words), (count, value.into()));
+            let mut record = Record::new(text, (count, value.into()));
+            record.answer_by(late.map(LateVectors::from_words));
             prop_assert_eq!(Record::decode(&record.encode().unwrap()), Ok(record));
         }
 

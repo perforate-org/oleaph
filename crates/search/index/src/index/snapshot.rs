@@ -10,12 +10,12 @@ use concorde_segment::{CorruptSegment, View, search};
 use oleaph_storage::Version;
 use sextant_index::F32Row;
 
-use super::dense::{Dense, Encoder};
+use super::dense::Encoder;
 use super::folder::{Folder, Listed, Saved};
 use super::fuse::{self, Scored};
 use super::held::{Held, Merged};
 use super::key;
-use super::part::{Part, Record, TEXT};
+use super::part::{Cut, Part, Record, TEXT};
 use super::stored::Section;
 use super::tiers::{Fill, pick};
 use super::{Hit, IndexError};
@@ -73,20 +73,42 @@ impl Snapshot {
         Ok(values)
     }
 
-    /// The embedding of each passage of the documents at `keys` it holds, by
-    /// the passage's text.
-    pub(super) fn embeddings_at(
-        &self,
-        keys: &BTreeSet<&[u8]>,
-    ) -> Result<BTreeMap<String, Dense>, IndexError> {
-        let mut embeddings = BTreeMap::new();
+    /// The passages of the documents at `keys` it holds, as they were cut.
+    pub(super) fn cut_at(&self, keys: &BTreeSet<&[u8]>) -> Result<Cut, IndexError> {
+        let mut passages = Vec::new();
         for held in &self.parts {
-            embeddings.extend(held.embedded_at(keys)?.into_iter().map(|(record, vector)| {
-                let dense = Dense::new(vector.to_vec(), record.late().cloned());
-                (record.text().to_owned(), dense)
-            }));
+            passages.extend(held.cut_at(keys)?);
         }
-        Ok(embeddings)
+        Ok(passages.into_iter().collect())
+    }
+
+    /// The keys of some documents to embed next, of no more than `most`
+    /// passages that are not embedded: the newest first. None is left when
+    /// it is empty.
+    pub(super) fn unembedded(&self, most: usize) -> Result<BTreeSet<Vec<u8>>, CorruptSegment> {
+        for held in self.parts.iter().rev() {
+            let keys = held.unembedded(most)?;
+            if !keys.is_empty() {
+                return Ok(keys);
+            }
+        }
+        Ok(BTreeSet::new())
+    }
+
+    /// This snapshot with the documents of `part`, which are at `keys`, in
+    /// place of the same it holds; those that changed since `part` was cut
+    /// stay as they are here.
+    pub(super) fn embedded(&self, keys: &BTreeSet<&[u8]>, part: Part) -> Result<Self, IndexError> {
+        let part = Held::new(part);
+        let now = self.values_at(keys)?;
+        let (same, changed): (Vec<_>, Vec<_>) = part
+            .values_at(keys)?
+            .into_iter()
+            .partition(|(key, value)| now.get(key) == Some(value));
+        let at = |documents: Vec<(_, _)>| documents.into_iter().map(|(key, _)| key).collect();
+        let mut next = self.after(self.watermark, &at(same), None)?;
+        next.parts.push(part.without(&at(changed))?);
+        Ok(next)
     }
 
     /// The keys of the documents it holds.
@@ -235,10 +257,8 @@ impl Snapshot {
             .iter()
             .enumerate()
             .flat_map(|(place, held)| {
-                held.live().filter_map(move |docid| {
-                    let vector = held.passage(docid).vector()?;
-                    Some((F32Row::new(vector).dot(query), place, docid))
-                })
+                held.vectors()
+                    .map(move |(docid, vector)| (F32Row::new(vector).dot(query), place, docid))
             })
             .collect();
         let near = first(all, wanted);
@@ -298,14 +318,13 @@ mod tests {
     /// (none: deleted).
     fn after(snapshot: &Snapshot, at: u64, documents: &[(&str, &[&str])]) -> Snapshot {
         let changed: BTreeSet<&[u8]> = documents.iter().map(|(key, _)| key.as_bytes()).collect();
-        let cuts = documents
-            .iter()
-            .map(|(key, passages)| {
-                let passages = passages.iter().map(|&text| (text.to_owned(), None));
-                Cut::new(key.as_bytes(), blake3::hash(b"value"), passages.collect()).unwrap()
-            })
-            .collect();
-        let part = Part::of(cuts).unwrap();
+        let mut cut = Cut::default();
+        for (key, passages) in documents {
+            let passages = passages.iter().map(|&text| text.to_owned()).collect();
+            cut.add(key.as_bytes(), blake3::hash(b"value"), passages)
+                .unwrap();
+        }
+        let part = Part::of(cut).unwrap();
         snapshot.after(Version::new(at), &changed, part).unwrap()
     }
 

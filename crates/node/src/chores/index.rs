@@ -10,9 +10,10 @@
 //! holds, and indexes those that differ. A shard that is
 //! no longer searchable drops its index.
 //!
-//! Each round leaves a part in the index. Merging them takes long on a large
-//! index, so it goes on beside the rounds ([`Indexes::tidy`]), and searches
-//! wait for neither.
+//! Each round leaves a part in the index, whose passages are found by their
+//! words. Embedding them, for searches to find them by meaning, and merging
+//! the parts take long, so both go on beside the rounds ([`Tidying`]), and
+//! searches wait for none of it.
 //!
 //! What the indexes hold is saved every [`SAVE_EVERY`] and as the node stops,
 //! each in the directory `<dir>/index/<namespace>/<shard>`. A node that
@@ -30,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_client::Hit;
 use oleaph_consensus::Replicated as _;
-use oleaph_index::{Encoder, Index, IndexError};
+use oleaph_index::{Embedded, Encoder, Index, IndexError};
 use oleaph_net::{Replica, Unsearched};
 use oleaph_raft::Followed;
 use oleaph_shard::{NamespaceId, ShardId};
@@ -78,7 +79,8 @@ impl Indexes {
 
     /// Brings the index of each searchable shard of `replicas` (those a
     /// store holds) up to its replica, and drops those of shards that are
-    /// not, or that it no longer holds. Embedding is slow: run it off the node's event loop.
+    /// not, or that it no longer holds. A round may read every key: run it off
+    /// the node's event loop.
     ///
     /// How many shards it indexes.
     #[must_use]
@@ -112,25 +114,38 @@ impl Indexes {
     /// One that failed to merge is tried again the next time, and answers
     /// searches as before; a damaged one is dropped, to be made again.
     pub fn tidy(&self) {
-        self.each(Index::tidy);
+        let _tidied = self.each(Index::tidy);
     }
 
     /// Saves the indexes. Off the node's event loop too. One that could not
     /// be is as it was last saved, and is tried again the next time.
     pub fn save(&self) {
-        self.each(Index::save);
+        let _saved = self.each(Index::save);
     }
 
-    /// Does `work` on each index, and drops those it finds damaged.
-    fn each(&self, work: impl Fn(&Index) -> Result<(), IndexError>) {
+    /// Embeds some passages of each index that has any left to embed. Off
+    /// the node's event loop too: it takes as long as the model does.
+    pub fn embed(&self) -> Embedded {
+        // An index that failed is tried again on the next round.
+        if self.each(Index::embed).contains(&Embedded::Some) {
+            Embedded::Some
+        } else {
+            Embedded::All
+        }
+    }
+
+    /// Does `work` on each index, and drops those it finds damaged: what it
+    /// came to on those it did not fail on.
+    fn each<T>(&self, work: impl Fn(&Index) -> Result<T, IndexError>) -> Vec<T> {
         let indexes: Vec<Arc<Index>> = self
             .lock()
             .values()
             .map(|held| Arc::clone(&held.index))
             .collect();
-        for index in indexes {
-            let _to_try_again = self.mended(&index, work(&index));
-        }
+        indexes
+            .iter()
+            .filter_map(|index| self.mended(index, work(index)).ok())
+            .collect()
     }
 
     /// `worked`, what became of work on `index`. An index
@@ -287,12 +302,14 @@ fn saved(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(indexes)
 }
 
-/// Merging and saving the indexes, one round at a time, off the node's event
-/// loop.
+/// Merging, embedding and saving the indexes, one round at a time, off the
+/// node's event loop.
 #[derive(Debug)]
 pub struct Tidying {
     indexes: Indexes,
     round: Option<JoinHandle<()>>,
+    /// Held while rounds may go on.
+    going: Arc<()>,
     saved: Instant,
 }
 
@@ -304,12 +321,14 @@ impl Tidying {
         Self {
             indexes,
             round: None,
+            going: Arc::default(),
             saved: Instant::now(),
         }
     }
 
-    /// Begins a round, unless one is under way: it merges, and saves if it
-    /// is time to.
+    /// Begins a round, unless one is under way: it saves if it is time to,
+    /// then merges and embeds until nothing is left to do or it is time to
+    /// save again.
     pub fn next(&mut self) {
         if self
             .round
@@ -323,17 +342,34 @@ impl Tidying {
         if is_due {
             self.saved = Instant::now();
         }
+        let going = Arc::downgrade(&self.going);
         self.round = Some(spawn_blocking(move || {
-            indexes.tidy();
             if is_due {
                 indexes.save();
+            }
+            let began = Instant::now();
+            indexes.tidy();
+            while indexes.embed() == Embedded::Some
+                && going.strong_count() > 0
+                && began.elapsed() < SAVE_EVERY
+            {
+                indexes.tidy();
             }
         }));
     }
 
     /// Saves the indexes as they are now, once the round under way ends.
     pub async fn end(self) {
-        let indexes = self.indexes;
+        let Self {
+            indexes,
+            round,
+            going,
+            ..
+        } = self;
+        drop(going);
+        if let Some(round) = round {
+            drop(round.await);
+        }
         // One that failed left the indexes as they were last saved.
         drop(spawn_blocking(move || indexes.save()).await);
     }

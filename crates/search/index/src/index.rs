@@ -15,13 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 
-use blake3::Hash;
 use oleaph_storage::Version;
 
 use crate::passage::{CUTTING, passages};
 use crate::text::text_of;
 
-use dense::Dense;
 pub use dense::Encoder;
 pub use error::IndexError;
 use folder::Folder;
@@ -30,6 +28,9 @@ use snapshot::Snapshot;
 
 /// The most documents [`Index::settle`] takes in before searches see them.
 const AT_ONCE: usize = 1024;
+/// The passages [`Index::embed`] embeds before searches see them, about: few
+/// enough that what a save or merge waits for is short.
+const EMBEDDED_AT_ONCE: usize = 256;
 
 /// Changed documents by key: each with its value now, or `None` where it was
 /// deleted.
@@ -99,6 +100,17 @@ impl Hit {
     pub const fn score(&self) -> u32 {
         self.score
     }
+}
+
+/// How far [`Index::embed`] came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+#[expect(clippy::exhaustive_enums, reason = "a caller goes on for one alone")]
+pub enum Embedded {
+    /// It embedded some passages, and others may be left.
+    Some,
+    /// Every passage is embedded, or the index does not embed.
+    All,
 }
 
 /// What became of the index's files.
@@ -183,14 +195,15 @@ impl Index {
     /// watermark changes nothing.
     ///
     /// Searches see the whole batch once it is in, and none of it before.
-    /// A passage whose document held the same text before is not embedded
-    /// again.
+    /// They find its passages by their words from then on, and by meaning
+    /// once [`Index::embed`] comes to them; a passage whose document held the
+    /// same text before keeps its embedding.
     /// Each batch leaves a part behind; [`Index::tidy`] keeps them few.
     ///
     /// # Errors
     ///
-    /// The model failed on a passage, or a lexical segment could not be
-    /// written or read. The index is then as it was.
+    /// A lexical segment could not be written or read. The index is then as
+    /// it was.
     pub fn apply(
         &self,
         at: Version,
@@ -209,8 +222,7 @@ impl Index {
     /// version: for a state that took another's place, where what changed is
     /// not known.
     ///
-    /// Only documents whose value is not the one indexed are read and
-    /// embedded. Searches stop finding those that are gone first, then see
+    /// Only documents whose value is not the one indexed are read. Searches stop finding those that are gone first, then see
     /// the others a few at a time, and the watermark moves once all are in.
     ///
     /// # Errors
@@ -288,6 +300,34 @@ impl Index {
         Ok(())
     }
 
+    /// Embeds some of the passages that batches left to be embedded, the
+    /// newest first, so that searches find them by meaning too. It takes as
+    /// long as the model does: batches and searches go on meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// The model failed on a passage, or a lexical segment could not be read
+    /// or written. The index then holds what it held.
+    pub fn embed(&self) -> Result<Embedded, IndexError> {
+        let filed = held(&self.tidying);
+        let snapshot = self.snapshot();
+        let keys = match (&self.encoder, &*filed) {
+            (Encoder::Lexical, _) | (_, Filed::Removed) => BTreeSet::new(),
+            (Encoder::Embedded(_), Filed::Saved(_)) => snapshot.unembedded(EMBEDDED_AT_ONCE)?,
+        };
+        if keys.is_empty() {
+            return Ok(Embedded::All);
+        }
+        let keys: BTreeSet<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+        let mut documents = snapshot.cut_at(&keys)?;
+        documents.encode(&self.encoder)?;
+        if let Some(part) = Part::of(documents)? {
+            self.change(|current| current.embedded(&keys, part))?;
+        }
+        drop(filed);
+        Ok(Embedded::Some)
+    }
+
     /// Saves the index in its directory, if it has one, for [`Index::open`].
     /// The parts it had in memory are read from files from then on, all but
     /// their embeddings. Batches and searches go on meanwhile.
@@ -347,42 +387,19 @@ impl Index {
     }
 
     /// The documents of `changes`, which are at `keys`, that have text, cut
-    /// into passages and embedded.
-    fn cut(&self, changes: &Changes, keys: &BTreeSet<&[u8]>) -> Result<Vec<Cut>, IndexError> {
-        let texts: Vec<(&[u8], Hash, Vec<String>)> = changes
-            .iter()
-            .filter_map(|(key, value)| {
-                let value = value.as_deref()?;
-                Some((
-                    key.as_slice(),
-                    blake3::hash(value),
-                    passages(&text_of(value)?),
-                ))
-            })
-            .collect();
-        let mut embeddings = self.snapshot().embeddings_at(keys)?;
-        let all = texts.iter().flat_map(|(_, _, passages)| passages);
-        let fresh = unembedded(all, &embeddings);
-        let embedded = self.encoder.encode(&fresh)?;
-        embeddings.extend(
-            fresh
-                .into_iter()
-                .zip(embedded)
-                .filter_map(|(text, dense)| Some((text.to_owned(), dense?))),
-        );
-        texts
-            .into_iter()
-            .map(|(key, value, passages)| {
-                let passages = passages
-                    .into_iter()
-                    .map(|text| {
-                        let dense = embeddings.get(&text).cloned();
-                        (text, dense)
-                    })
-                    .collect();
-                Cut::new(key, value, passages)
-            })
-            .collect()
+    /// into passages: those the documents had before with their embeddings.
+    fn cut(&self, changes: &Changes, keys: &BTreeSet<&[u8]>) -> Result<Cut, IndexError> {
+        let mut cut = Cut::default();
+        for (key, value) in changes {
+            let Some(value) = value else {
+                continue;
+            };
+            if let Some(text) = text_of(value) {
+                cut.add(key, blake3::hash(value), passages(&text))?;
+            }
+        }
+        cut.embed(&self.snapshot().cut_at(keys)?.embeddings());
+        Ok(cut)
     }
 
     /// The index as the last change left it.
@@ -402,18 +419,6 @@ impl Index {
     }
 }
 
-/// Those of `texts` with no embedding among `embeddings`, each once.
-fn unembedded<'t>(
-    texts: impl Iterator<Item = &'t String>,
-    embeddings: &BTreeMap<String, Dense>,
-) -> Vec<&'t str> {
-    let fresh: BTreeSet<&str> = texts
-        .filter(|&text| !embeddings.contains_key(text))
-        .map(String::as_str)
-        .collect();
-    fresh.into_iter().collect()
-}
-
 /// `turn`, taken. A thread that panicked with it left nothing half done.
 fn held<T>(turn: &Mutex<T>) -> MutexGuard<'_, T> {
     turn.lock().unwrap_or_else(PoisonError::into_inner)
@@ -421,22 +426,25 @@ fn held<T>(turn: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use oleaph_storage::Version;
 
     use super::dense::{Dense, Encoder, tests::tiny};
-    use super::{Applied, Index, unembedded};
+    use super::{Applied, Embedded, Index, Part};
 
     fn put(key: &str, value: &str) -> (Vec<u8>, Vec<u8>) {
         (key.as_bytes().to_vec(), value.as_bytes().to_vec())
     }
 
-    /// The embeddings the index keeps of the document at `key`, by text.
-    fn embeddings(index: &Index, key: &str) -> BTreeMap<String, Dense> {
-        let keys: BTreeSet<&[u8]> = [key.as_bytes()].into();
-        index.snapshot().embeddings_at(&keys).unwrap()
+    /// The texts of the passages the index has embedded.
+    fn embedded(index: &Index) -> Vec<String> {
+        let snapshot = index.snapshot();
+        let keys = snapshot.documents().unwrap();
+        let keys = keys.iter().map(Vec::as_slice).collect();
+        let embeddings = snapshot.cut_at(&keys).unwrap().embeddings();
+        embeddings.into_keys().collect()
     }
 
     #[test]
@@ -457,17 +465,69 @@ mod tests {
     }
 
     #[test]
-    fn a_passage_left_as_it_was_is_not_embedded_again() {
+    fn a_passage_keeps_its_embedding_while_its_document_has_its_text() {
         let index = Index::new(Encoder::Embedded(tiny().unwrap()));
         // A line each too long to share a passage.
         let [a, b, c] = ["a", "b", "c"].map(|letter| letter.repeat(200));
-        let (key, value) = put("doc", &format!("{a}\n{b}"));
-        let applied = index.apply(Version::new(1), [(key, Some(value))]).unwrap();
-        assert_eq!(applied, Applied::Indexed);
-        let kept = embeddings(&index, "doc");
-        assert_eq!(kept.keys().collect::<Vec<_>>(), [&a, &b]);
-        let texts = [a, c.clone(), c.clone()];
-        assert_eq!(unembedded(texts.iter(), &kept), [&c], "once");
+        let apply = |at: u64, key: &str, value: &str| {
+            let (key, value) = put(key, value);
+            let applied = index.apply(Version::new(at), [(key, Some(value))]);
+            assert_eq!(applied.unwrap(), Applied::Indexed);
+        };
+        apply(1, "doc", &format!("{a}\n{b}"));
+        assert!(embedded(&index).is_empty(), "words alone at first");
+        assert_eq!(index.embed().unwrap(), Embedded::Some);
+        assert_eq!(embedded(&index), [&*a, &*b]);
+        assert_eq!(index.embed().unwrap(), Embedded::All);
+        apply(2, "doc", &format!("{c}\n{a}"));
+        assert_eq!(embedded(&index), [&*a], "though it moved");
+        assert_eq!(index.embed().unwrap(), Embedded::Some);
+        assert_eq!(embedded(&index), [&*a, &*c]);
+        assert_eq!(index.len(), 2, "no passage twice");
+    }
+
+    #[test]
+    fn a_document_that_changes_while_it_is_embedded_stays_changed() {
+        let encoder = Encoder::Embedded(tiny().unwrap());
+        let index = Index::new(encoder);
+        let first = [put("a", "ship"), put("b", "nerve"), put("c", "brain")];
+        index.settle(Version::new(1), first).unwrap();
+        let before = index.snapshot();
+        let keys: BTreeSet<&[u8]> = [b"a".as_slice(), b"b", b"c"].into();
+        let mut documents = before.cut_at(&keys).unwrap();
+        let dense = |text: &str| (text.to_owned(), Dense::new(vec![0; 4], None));
+        documents.embed(&["ship", "nerve", "brain"].map(dense).into());
+        let part = Part::of(documents).unwrap().unwrap();
+        // `a` stays, `b` changes and `c` goes.
+        let now = [put("a", "ship"), put("b", "signal")];
+        index.settle(Version::new(2), now).unwrap();
+        index
+            .change(|current| current.embedded(&keys, part))
+            .unwrap();
+        assert_eq!(index.watermark(), Version::new(2));
+        assert_eq!(index.len(), 2);
+        assert_eq!(embedded(&index), ["ship"]);
+        let found = |query: &str| index.search(query, 10).unwrap().len();
+        assert_eq!((found("brain"), found("signal")), (1, 2), "`a` is near");
+    }
+
+    #[test]
+    fn many_passages_are_embedded_some_at_a_time() {
+        let index = Index::new(Encoder::Embedded(tiny().unwrap()));
+        let documents = (0..300_u32).map(|n| put(&format!("{n:03}"), "ship"));
+        index.settle(Version::new(1), documents).unwrap();
+        assert_eq!(index.embed().unwrap(), Embedded::Some);
+        let left = index.snapshot().unembedded(1000).unwrap().len();
+        assert_eq!(left, 300 - 256);
+        assert_eq!(index.embed().unwrap(), Embedded::Some);
+        assert_eq!(index.embed().unwrap(), Embedded::All);
+    }
+
+    #[test]
+    fn an_index_of_words_has_nothing_to_embed() {
+        let index = Index::new(Encoder::Lexical);
+        index.settle(Version::new(1), [put("a", "ship")]).unwrap();
+        assert_eq!(index.embed().unwrap(), Embedded::All);
     }
 
     #[test]

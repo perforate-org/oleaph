@@ -11,7 +11,7 @@ use concorde_segment::{CorruptSegment, DeletedDocs, Deletions as _, Key, View, m
 use super::error::IndexError;
 use super::folder::{FileId, Folder, Listed};
 use super::key;
-use super::part::{Part, Passage, Record};
+use super::part::{Kept, Part, Passage};
 use super::stored::{Section, Stored};
 use super::tiers::Fill;
 
@@ -119,19 +119,42 @@ impl Held {
             .collect())
     }
 
-    /// The records and embeddings of the live passages of the documents at
-    /// `keys`.
-    pub(super) fn embedded_at(
-        &self,
-        keys: &BTreeSet<&[u8]>,
-    ) -> Result<Vec<(Record, &[u8])>, IndexError> {
-        self.part
-            .passages_at(keys)?
+    /// The live passages of the documents at `keys`, as they were cut.
+    pub(super) fn cut_at(&self, keys: &BTreeSet<&[u8]>) -> Result<Vec<Kept>, IndexError> {
+        let mut docids = self.part.passages_at(keys)?;
+        docids.retain(|&docid| self.is_live(docid));
+        docids.sort_unstable();
+        self.keys_of(&docids)?
             .into_iter()
-            .filter(|&docid| self.is_live(docid))
-            .filter_map(|docid| Some((docid, self.passage(docid).vector()?)))
-            .map(|(docid, vector)| Ok((self.passage(docid).record()?, vector)))
+            .zip(docids)
+            .map(|(key, docid)| {
+                let passage = self.passage(docid);
+                let vector = passage.vector().map(<[u8]>::to_vec);
+                Ok((key.to_vec(), passage.record()?, vector))
+            })
             .collect()
+    }
+
+    /// The docid and embedding of each of its live passages that has one.
+    pub(super) fn vectors(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        self.part
+            .vectors()
+            .filter(|&(docid, _)| self.is_live(docid))
+    }
+
+    /// The keys of the documents of its first `most` live passages that are
+    /// not embedded.
+    pub(super) fn unembedded(&self, most: usize) -> Result<BTreeSet<Vec<u8>>, CorruptSegment> {
+        let docids: Vec<u32> = self
+            .live()
+            .filter(|&docid| self.passage(docid).vector().is_none())
+            .take(most)
+            .collect();
+        Ok(self
+            .keys_of(&docids)?
+            .iter()
+            .filter_map(|key| Some(key::split(key)?.0.to_vec()))
+            .collect())
     }
 
     /// The key and docid of each of its live passages, in order.
@@ -248,12 +271,11 @@ mod tests {
 
     #[test]
     fn deleted_passages_are_told_as_runs() {
-        let documents = (0..8)
-            .map(|n| {
-                let passages = vec![("ship".to_owned(), None)];
-                Cut::new(&[n], Hash::from_bytes([n; 32]), passages).unwrap()
-            })
-            .collect();
+        let mut documents = Cut::default();
+        for n in 0..8 {
+            let value = Hash::from_bytes([n; 32]);
+            documents.add(&[n], value, vec!["ship".to_owned()]).unwrap();
+        }
         let held = Held::new(Part::of(documents).unwrap().unwrap());
         assert_eq!(held.deleted(), []);
         assert_eq!(held.less([0, 1, 4, 7]).deleted(), [0..2, 4..5, 7..8]);

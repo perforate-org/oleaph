@@ -173,13 +173,10 @@ fn a_node_with_an_embedder_searches_with_it() {
     ));
     let found = indexed(&mut console, "search notes 緑茶", "tea #0");
     assert_eq!(found, "tea #0 緑茶の淹れ方", "{found}");
-    // Words alone would find nothing for this: the model finds the
-    // nearest passage anyway.
-    assert_eq!(
-        console.ask("search notes coffee", 1),
-        "tea #0 緑茶の淹れ方",
-        "the model's nearest"
-    );
+    // Words alone would find nothing for this: the model finds the nearest
+    // passage anyway, once it embedded it.
+    let nearest = indexed(&mut console, "search notes coffee", "tea #0");
+    assert_eq!(nearest, "tea #0 緑茶の淹れ方", "{nearest}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

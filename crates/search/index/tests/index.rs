@@ -6,7 +6,7 @@ use std::error::Error;
 use std::fs;
 use std::sync::Arc;
 
-use oleaph_index::{Applied, Encoder, Index, IndexError};
+use oleaph_index::{Applied, Embedded, Encoder, Index, IndexError};
 use oleaph_infer::{Digest, Embedder, ModelFile};
 use oleaph_storage::Version;
 use proptest::prelude::*;
@@ -29,6 +29,12 @@ fn put(key: &str, value: &str) -> (Vec<u8>, Option<Vec<u8>>) {
 
 fn delete(key: &str) -> (Vec<u8>, Option<Vec<u8>>) {
     (key.as_bytes().to_vec(), None)
+}
+
+/// Embeds every passage `index` has left to embed.
+fn embed(index: &Index) -> Result<(), IndexError> {
+    while index.embed()? == Embedded::Some {}
+    Ok(())
 }
 
 /// The keys of the documents `query` finds, best first.
@@ -143,6 +149,9 @@ fn embeddings_find_what_words_find_and_follow_changes() {
             .unwrap(),
         Applied::Indexed
     );
+    assert_eq!(found(&index, "harbour").unwrap(), ["ship"], "words at once");
+    embed(&index).unwrap();
+    assert_eq!(found(&index, "harbour").unwrap().len(), 2, "then the rest");
     let hits = index.search("the ship opened the harbour", 2).unwrap();
     assert_eq!(
         hits.first().map(oleaph_index::Hit::key),
@@ -174,6 +183,7 @@ fn embeddings_find_passages_that_share_no_word_with_the_query() {
             .unwrap(),
         Applied::Indexed
     );
+    embed(&index).unwrap();
     let mut keys = found(&index, "opened signal").unwrap();
     keys.sort();
     assert_eq!(keys, ["nerve", "ship"], "words find each through one word");

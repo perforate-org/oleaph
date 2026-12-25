@@ -1,5 +1,6 @@
 //! A part of the index: passages written together and never changed.
 
+mod cut;
 mod image;
 
 use std::borrow::Cow;
@@ -14,45 +15,16 @@ use concorde_segment::{
 };
 use oleaph_codec::DecodeError;
 
-use super::dense::Dense;
 use super::error::IndexError;
 use super::key;
 use super::stored::{Section, Stored};
 use crate::analyze::{ANALYZER, terms};
+pub(super) use cut::{Cut, Kept};
 use image::Layout;
 pub(super) use image::Record;
 
 /// The one field a passage has: its words.
 pub(super) const TEXT: FieldId = FieldId::new(0);
-
-/// A document cut into passages, each with its embedding when the index
-/// makes them.
-#[derive(Debug)]
-pub(super) struct Cut {
-    /// Each passage's key and what is kept of it.
-    passages: Vec<(Vec<u8>, Record, Vec<u8>)>,
-}
-
-impl Cut {
-    /// The document at `key`, whose value hashes to `value` and whose text
-    /// is `passages`.
-    pub(super) fn new(
-        key: &[u8],
-        value: Hash,
-        passages: Vec<(String, Option<Dense>)>,
-    ) -> Result<Self, IndexError> {
-        let count = u16::try_from(passages.len()).map_err(|_| IndexError::TooManyPassages)?;
-        let passages = (0..count)
-            .zip(passages)
-            .map(|(number, (text, dense))| {
-                let (row, late) = dense.map_or_else(Default::default, Dense::into_parts);
-                let record = Record::new(text, late, (count, value));
-                (key::passage(key, number), record, row)
-            })
-            .collect();
-        Ok(Self { passages })
-    }
-}
 
 /// A document's key, the docid of its first passage in a part, and the hash
 /// of its value.
@@ -69,7 +41,9 @@ pub(super) struct Part {
     records: Section,
     /// Where each record ends.
     ends: Vec<u64>,
-    /// The passages' embeddings end to end, `vector` bytes each.
+    /// The docids of the embedded passages, in order.
+    dense: Vec<u32>,
+    /// Their embeddings end to end, `vector` bytes each.
     vectors: Vec<u8>,
     vector: usize,
 }
@@ -77,16 +51,12 @@ pub(super) struct Part {
 impl Part {
     /// A part of `documents`, in memory, or `None` when they have no
     /// passage.
-    pub(super) fn of(documents: Vec<Cut>) -> Result<Option<Self>, IndexError> {
-        let mut passages: Vec<(Vec<u8>, Record, Vec<u8>)> = documents
-            .into_iter()
-            .flat_map(|document| document.passages)
-            .collect();
+    pub(super) fn of(documents: Cut) -> Result<Option<Self>, IndexError> {
+        // Docids follow the keys' order, and so must the rest.
+        let passages = documents.into_passages();
         if passages.is_empty() {
             return Ok(None);
         }
-        // Docids follow the keys' order, and so must the rest.
-        passages.sort_by(|a, b| a.0.cmp(&b.0));
         let mut writer = SegmentWriter::new(schema()?);
         for (key, record, _) in &passages {
             let mut document = Document::new(key.clone());
@@ -100,7 +70,7 @@ impl Part {
             passages
                 .iter()
                 .map(|(_, record, _)| Ok(Cow::Owned(record.encode()?))),
-            passages.iter().map(|(_, _, row)| row.as_slice()),
+            passages.iter().map(|(_, _, row)| row.as_deref()),
         )?;
         Self::open(Stored::Memory(bytes)).map(Some)
     }
@@ -114,6 +84,13 @@ impl Part {
             .0
             .iter()
             .map(|end| u64::from_le_bytes(*end))
+            .collect();
+        let dense: Vec<u32> = stored
+            .read(layout.dense())?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|docid| u32::from_le_bytes(*docid))
             .collect();
         let Range { start, end } = layout.vectors();
         let mut vectors = stored.split_off(start)?;
@@ -129,6 +106,7 @@ impl Part {
             words,
             records: Section::new(&stored, layout.records())?,
             ends,
+            dense,
             vectors,
             vector: usize::try_from(layout.vector()).map_err(|_| DecodeError::Invalid)?,
         })
@@ -147,7 +125,7 @@ impl Part {
             passages
                 .clone()
                 .map(|passage| passage.part.encoded(passage.docid)),
-            passages.filter_map(Passage::vector),
+            passages.map(Passage::vector),
         )
     }
 
@@ -206,11 +184,17 @@ impl Part {
         Passage { part: self, docid }
     }
 
+    /// The docid and embedding of each embedded passage, as little-endian
+    /// `f32`s, in order.
+    pub(super) fn vectors(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        let vectors = self.vectors.chunks_exact(self.vector.max(1));
+        self.dense.iter().copied().zip(vectors)
+    }
+
     fn vector(&self, docid: u32) -> Option<&[u8]> {
-        let start = usize::try_from(docid).ok()?.checked_mul(self.vector)?;
-        self.vectors
-            .get(start..start.checked_add(self.vector)?)
-            .filter(|vector| !vector.is_empty())
+        let at = self.dense.binary_search(&docid).ok()?;
+        let start = at.checked_mul(self.vector)?;
+        self.vectors.get(start..start.checked_add(self.vector)?)
     }
 
     fn encoded(&self, docid: u32) -> Result<Cow<'_, [u8]>, IndexError> {
@@ -237,7 +221,7 @@ impl<'a> Passage<'a> {
         Ok(Record::decode(&self.part.encoded(self.docid)?)?)
     }
 
-    /// Its embedding, as little-endian `f32`s, when the index embeds.
+    /// Its embedding, as little-endian `f32`s, once it is embedded.
     pub(super) fn vector(self) -> Option<&'a [u8]> {
         self.part.vector(self.docid)
     }

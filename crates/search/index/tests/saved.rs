@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_index::{Encoder, Index, IndexError};
+use oleaph_index::{Embedded, Encoder, Index, IndexError};
 use oleaph_infer::{Digest, Embedder, ModelFile};
 use oleaph_storage::Version;
 use proptest::prelude::*;
@@ -69,7 +69,9 @@ fn an_index_opens_as_it_was_saved() {
         let index = Index::open(encoder.clone(), &dir).unwrap();
         assert!(index.is_empty(), "nothing was saved in {name}");
         index.settle(Version::new(7), documents(0..20)).unwrap();
+        while index.embed().unwrap() == Embedded::Some {}
         index.save().unwrap();
+        assert_ne!(index.embed().unwrap(), Embedded::Some, "all of {name}");
         let kept: Documents = documents(3..20);
         index.settle(Version::new(8), kept).unwrap();
         let before = found(&index, "ship w5").unwrap();
