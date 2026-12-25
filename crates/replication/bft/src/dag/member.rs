@@ -75,7 +75,7 @@ use self::eras::{Eras, Tracks};
 pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
 pub use self::replica::{Host, Parting, Replica, Txn};
-use self::runner::{Due, Leap, Naming, Reached, Runner, Went};
+use self::runner::{Due, Leap, Load, Naming, Reached, Runner, Went};
 
 mod ahead;
 mod apart;
@@ -1119,6 +1119,7 @@ impl Member {
         self.course = self.holding.ledger().course();
         self.handed = (reached.applied().height(), reached.time());
         self.unshown = None;
+        self.applier.restart(self.handed.0);
         self.reached = reached;
         Ok(true)
     }
@@ -1296,7 +1297,22 @@ impl Member {
             events.extend(applied);
             events.append(&mut self.due);
         }
+        self.foretell();
         Ok(())
+    }
+
+    /// Has the heights it is likely to commit next run before it does, while
+    /// they take long.
+    fn foretell(&mut self) {
+        if !self.applier.foretells() {
+            return;
+        }
+        let Self { core, applier, .. } = self;
+        applier.foretell(self.handed.0, core.foreseen(), |subdag| {
+            let at = subdag.height().zip(subdag.time())?;
+            let commands = core.commands(subdag).map(Cow::into_owned);
+            Some(Load::new(at, commands.collect()))
+        });
     }
 
     /// Adds to `done` what `step`, which is written down, leaves to do,
@@ -1343,8 +1359,9 @@ impl Member {
             }
             self.handed = (height, time);
             let commands = self.core.commands(subdag).map(Cow::into_owned);
-            let due = Due::new(time, commands.collect(), named(height));
-            let changes = due.changes();
+            let load = Load::new((height, time), commands.collect());
+            let changes = load.changes();
+            let due = Due::new(load, named(height));
             let based = changes || self.course.falls(height);
             let base = based.then(|| self.core.base(height)).flatten();
             let due = due.from(base).with(self.word());
@@ -1470,6 +1487,7 @@ impl Member {
         let key = self.keyring.enter(handover.epoch(), known)?;
         self.config = handover.seat(self.config.clone(), key);
         self.holding.enter(self.config.clone(), consents);
+        self.applier.restart(self.handed.0);
         self.vouchers = self.config.vouchers().clone();
         self.core = Core::resume(self.config.clone(), base.clone(), [], []);
         self.core.tick(self.now);

@@ -1834,6 +1834,7 @@ fn brisk(node: u64, brief: u64, linger: u64) -> Config {
     config(node).led_by_all().paced(cadence)
 }
 
+mod foreseen;
 mod pace;
 mod parcels;
 mod resting;

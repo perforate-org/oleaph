@@ -16,7 +16,7 @@ use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 use super::Config;
 use super::archive::Offered;
 use super::consents::{Consent, Consents};
-use super::runner::{Due, Executed, Leap, Reached, Runner};
+use super::runner::{By, Due, Executed, Leap, Reached, Rehearsal, Rehearsing, Runner};
 use crate::checkpoint::Height;
 use crate::dag::Message;
 use crate::dag::sync::Taken;
@@ -43,19 +43,35 @@ impl Holding {
         }
     }
 
-    /// Applies `due`, the ledger's next height, and calls `part` with each
+    /// Applies `due`, the ledger's next height, by what it came to when it
+    /// ran ahead, if it did, and that still holds, and calls `part` with each
     /// shard a split it records made, before anyone can read of it.
     ///
     /// # Errors
     ///
-    /// As [`Runner::run`].
-    pub(super) fn run(&self, due: Due, part: impl Fn(&Parted)) -> io::Result<Executed> {
+    /// As [`Runner::pass`] and [`Runner::finish`].
+    pub(super) fn run(
+        &self,
+        due: Due,
+        ahead: Option<Rehearsal>,
+        part: impl Fn(&Parted),
+    ) -> io::Result<Executed> {
         let mut runner = self.runner.write();
-        let executed = runner.run(due)?;
+        let came = match ahead.and_then(|ahead| runner.adopt(ahead)) {
+            Some(settled) => (By::Copy, settled),
+            None => (By::Ledger, runner.pass(due.load())?),
+        };
+        let executed = runner.finish(due, came)?;
         let ran = executed.settling().ran().iter();
         ran.flat_map(|each| each.settled().parted()).for_each(part);
         drop(runner);
         Ok(executed)
+    }
+
+    /// A copy of the ledger to run its next height on, as
+    /// [`Runner::rehearsing`] says.
+    pub(super) fn rehearsing(&self) -> Option<Rehearsing> {
+        self.runner.read().rehearsing()
     }
 
     /// Moves on to `taken`, a state of the others', as [`Runner::leap`] does, and
