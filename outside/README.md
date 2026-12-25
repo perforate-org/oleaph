@@ -85,7 +85,7 @@ anomaly. `-prove` goes the whole way: it has all nodes lose power under
 `interval`, which gives up the last second of writes, and fails unless the
 judges say so. With `-assurance bft` it runs two of the four nodes twice, one
 more liar than such a cluster stands, and the other two are led to commit
-different histories.
+different histories, which one of the judges has to notice.
 
 ## Limits
 

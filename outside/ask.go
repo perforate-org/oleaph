@@ -15,8 +15,12 @@ type Purpose int
 const (
 	// Test breaks a cluster within its promises, and judges them.
 	Test Purpose = iota
-	// Prove breaks one past its promises: the judges must find it.
+	// Prove breaks one past its promises: each judge must find it.
 	Prove
+	// Forked has a committee with too many liars commit two histories: a
+	// judge must find it. Which one does depends on where they part, and
+	// on whether the members ever agree again to show the last of them.
+	Forked
 	// Again only judges the histories a run left.
 	Again
 )
@@ -48,7 +52,7 @@ func ask() (asked, error) {
 	case *again:
 		a.purpose = Again
 	case *prove && a.Stands == Byzantine:
-		a.purpose = Prove
+		a.purpose = Forked
 	case *prove:
 		a.purpose, a.Keep, a.Medium = Prove, Interval, Image
 	default:

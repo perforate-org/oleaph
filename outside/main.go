@@ -91,7 +91,7 @@ func (a asked) liar(c *Cluster) *Node {
 func (a asked) breaks(cluster *Cluster) error {
 	storm := Storm{cluster: cluster, random: rand.New(rand.NewSource(a.seed)), say: say}
 	switch {
-	case a.purpose == Prove && a.Stands == Byzantine:
+	case a.purpose == Forked:
 		return storm.Fork()
 	case a.purpose == Prove:
 		return storm.Darken()
