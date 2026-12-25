@@ -19,6 +19,7 @@ pub(crate) use self::credence::Credence;
 pub use self::proofs::Proofs;
 use super::terms::Terms;
 use crate::committee::Passing;
+use grounds::Grounds;
 
 pub(crate) mod apps;
 mod calls;
@@ -38,6 +39,18 @@ const DECISIONS_KEPT: u64 = 300_000;
 
 /// Why a shard does not hand keys over.
 const UNRECORDED: &str = "the registry the shard follows records no such handover";
+
+/// What a shard's rules read a command by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sight {
+    /// All the shard holds: what one command changes, the next is read by.
+    Whole,
+    /// What no command of [keys alone](Command::is_of_keys) changes that
+    /// they read out of what its sender signed: they read each such command
+    /// alike before and after another applied.
+    Apart,
+}
 
 /// How a shard reads the commands its senders sign into changes to its
 /// key-value state.
@@ -73,6 +86,13 @@ pub trait Rules: fmt::Debug + Send + Sync {
         _command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
         Err(Disallowed::new("the shard's rules take no proofs").into())
+    }
+
+    /// What they read a command that came with no proofs by. Commands they
+    /// read [apart](Sight::Apart) from one another may apply in several
+    /// threads at once.
+    fn sight(&self) -> Sight {
+        Sight::Whole
     }
 }
 
@@ -169,6 +189,22 @@ pub(crate) enum Wanted {
 }
 
 impl Wanted {
+    /// The same, which came with `grounds`: as a command of the key-value
+    /// model, if it came with none and the shard's rules read it as one of
+    /// keys alone out of `kv`, whatever the commands of keys do that came
+    /// before it and are not in `kv` yet.
+    pub(crate) fn apart(self, kv: &FieldedState, sender: Principal, grounds: &Grounds) -> Self {
+        let Self::Ruled(rules, command) = self else {
+            return self;
+        };
+        let read = match rules.sight() {
+            Sight::Apart if grounds.proofs().is_empty() => rules.read(kv, sender, &command).ok(),
+            Sight::Apart | Sight::Whole => None,
+        };
+        let own = read.filter(Command::is_of_keys);
+        own.map_or_else(|| Self::Ruled(rules, command), Self::Own)
+    }
+
     /// What it does to `kv` at `now`, signed by `asker`,
     /// where only what `passing` lets moves keys between shards, and
     /// `credence` tells whose word on a call's caller to take. The `proofs`
