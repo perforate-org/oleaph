@@ -1,15 +1,17 @@
-//! Where an archive's files are.
+//! Whole files at a place that whoever needs them reaches, such as the
+//! archive of a cluster or the copies of its buckets: a [`Directory`], or what
+//! else is a [`Vault`].
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use oleaph_wal::disk;
 
-/// Files by folder and name, that every node of a cluster reaches: each is
-/// put whole or not at all, and whoever looks after it was put finds it.
+/// Files by folder and name: each is put whole or not at all, and whoever looks
+/// after it was put finds it.
 ///
 /// A folder may hold folders, `<folder>/<name>`. Folders need not be made
 /// before something is put into them. Each call may take long: make them
@@ -45,23 +47,41 @@ pub trait Vault: fmt::Debug + Send + Sync {
     fn place(&self, folder: &str, name: &str) -> String;
 }
 
+/// A [`Vault`] that reads parts of its files alone, where only some of a long
+/// one is needed.
+pub trait Ranged: Vault {
+    /// The bytes of `name` in `folder` in `range`, from where on and how many,
+    /// or as many as there are, if it is there. Whoever asks checks them.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be reached.
+    fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>>;
+}
+
 /// What the name of a file not whole yet starts with.
 const TEMP_PREFIX: &str = ".part-";
 
 /// The files in a directory, such as one of a network file system.
 #[derive(Debug, Clone)]
-pub(super) struct Directory {
+pub struct Directory {
     root: PathBuf,
 }
 
 impl Directory {
     /// The files under `root`, which need not exist yet.
-    pub(super) const fn new(root: PathBuf) -> Self {
+    #[must_use]
+    pub const fn new(root: PathBuf) -> Self {
         Self { root }
     }
 
     fn path(&self, folder: &str, name: &str) -> PathBuf {
         self.root.join(Path::new(folder)).join(name)
+    }
+
+    /// The file `name` in `folder`, if it is there.
+    fn open(&self, folder: &str, name: &str) -> io::Result<Option<fs::File>> {
+        missing(fs::File::open(self.path(folder, name)))
     }
 
     /// The whole files and the folders in `folder`, by name, in order.
@@ -108,12 +128,7 @@ impl Vault for Directory {
     fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
         let mut dated = Vec::new();
         for (name, entry) in self.entries(folder)? {
-            // Another may have removed it since.
-            if let Some(about) = missing(entry.metadata())?
-                && about.is_file()
-            {
-                dated.push((name, about.modified()?));
-            }
+            dated.extend(put_last(&entry)?.map(|put| (name, put)));
         }
         Ok(dated)
     }
@@ -125,6 +140,30 @@ impl Vault for Directory {
     fn place(&self, folder: &str, name: &str) -> String {
         self.path(folder, name).display().to_string()
     }
+}
+
+impl Ranged for Directory {
+    fn part(
+        &self,
+        folder: &str,
+        name: &str,
+        (start, len): (u64, u64),
+    ) -> io::Result<Option<Vec<u8>>> {
+        let Some(mut file) = self.open(folder, name)? else {
+            return Ok(None);
+        };
+        let _at = file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        let _read = file.take(len).read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+}
+
+/// When the file `entry` was put last: `None` for a folder, and for what
+/// another removed since.
+fn put_last(entry: &fs::DirEntry) -> io::Result<Option<SystemTime>> {
+    let file = missing(entry.metadata())?.filter(fs::Metadata::is_file);
+    file.map(|file| file.modified()).transpose()
 }
 
 /// `found`, or `None` when there was nothing to find.
@@ -139,8 +178,9 @@ fn missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::time::{Duration, SystemTime};
 
-    use super::{Directory, Vault as _};
+    use super::{Directory, Ranged as _, Vault as _};
 
     #[test]
     fn a_vault_holds_what_was_put_whole() {
@@ -155,5 +195,34 @@ mod tests {
         assert_eq!(vault.names("log").unwrap(), ["a", "b"], "in order");
         assert_eq!(vault.get("log", "a").unwrap(), Some(b"one".to_vec()));
         assert_eq!(vault.get("log", "c").unwrap(), None);
+    }
+
+    #[test]
+    fn a_file_is_as_old_as_its_last_put() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Directory::new(root.path().to_owned());
+        vault.put("log", "a", b"one").unwrap();
+        vault.put("log/deeper", "b", b"two").unwrap();
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(9);
+        let file = fs::File::options().write(true).open(vault.path("log", "a"));
+        file.unwrap().set_modified(long_ago).unwrap();
+        let dated = vault.dated("log").unwrap();
+        assert_eq!(dated, [("a".to_owned(), long_ago)], "not the folder");
+        assert_eq!(vault.names("log").unwrap(), ["a", "deeper"]);
+        assert_eq!(vault.dated("none").unwrap(), []);
+    }
+
+    #[test]
+    fn a_part_of_a_file_is_read_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Directory::new(root.path().to_owned());
+        vault.put("log", "a", b"abcdef").unwrap();
+        let part = |start, len| vault.part("log", "a", (start, len)).unwrap().unwrap();
+        assert_eq!(part(0, 2), b"ab");
+        assert_eq!(part(2, 3), b"cde");
+        assert_eq!(part(4, 9), b"ef", "as many as there are");
+        assert_eq!(part(9, 1), b"");
+        assert_eq!(part(1, u64::MAX), b"bcdef");
+        assert_eq!(vault.part("log", "b", (0, 1)).unwrap(), None);
     }
 }

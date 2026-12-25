@@ -31,12 +31,11 @@ function leb128(number: bigint): Bytes {
 }
 
 /**
- * What a passkey is asked to sign so that `session` speaks for it until
- * `expiration`, in nanoseconds since the Unix epoch: the SHA-256 of an
- * Internet Computer delegation, its domain separator and the hash of the
- * map `{pubkey, expiration}`.
+ * What a key signs to let `session` speak for it until `expiration`, in
+ * nanoseconds since the Unix epoch: an Internet Computer delegation, its
+ * domain separator and the hash of the map `{pubkey, expiration}`.
  */
-export function challengeOf(session: PublicKey, expiration: bigint): Bytes {
+export function delegationOf(session: PublicKey, expiration: bigint): Bytes {
   // The map's fields go in the order of their names' hashes.
   const fields = concat(
     sha256(utf8("expiration")),
@@ -45,7 +44,12 @@ export function challengeOf(session: PublicKey, expiration: bigint): Bytes {
     sha256(spki(session)),
   );
   const domain = utf8("\x1Aic-request-auth-delegation");
-  return new Uint8Array(sha256(concat(domain, sha256(fields))));
+  return concat(domain, sha256(fields));
+}
+
+/** What a passkey is asked to sign to do so: the SHA-256 of the delegation. */
+export function challengeOf(session: PublicKey, expiration: bigint): Bytes {
+  return new Uint8Array(sha256(delegationOf(session, expiration)));
 }
 
 /** The number a DER integer `der` holds, in 32 bytes. */

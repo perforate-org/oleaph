@@ -100,6 +100,7 @@ Oleaph DB はそのデータベース本体を指す。
 | `crates/disk/wal` | 追記型 WAL。チェックサム版と署名版 |
 | `crates/disk/pages` | 4 KiB ページの記憶域: 書き換えたページをメモリに溜め、チェックポイントごとに不変の overlay ファイルへ書き、溜まった overlay を裏でベースへ畳む。読みはメモリ、overlay(新しい順)、ベースの順に探す |
 | `crates/disk/field` | 状態の木の葉をディスクに置くファイル: 鍵の範囲ごとに、値とハッシュを木の一部(数 KiB)ずつまとめて書き、書いた後は変えない。木の根は切り分け方に依らない |
+| `crates/disk/vault` | ファイルを丸ごと置いて読む場所の境界 `Vault`(復元用の記録やバケットの写しの置き場)と、ディレクトリの実装 |
 | `crates/storage` | 版付きの状態、トランザクション(二相コミットの準備と決定を含む)、キー範囲 `Span`、group commit、スナップショット、`Db` |
 | `crates/shard` | シャード記述子(ID・範囲・エポック)、分割、`ShardMap`、シャードの状態 |
 | `crates/consensus` | 合意層の境界(BFT 委員会で何台が揃えばよいかを数える `Tolerance` を含む。Verus がすべての委員会の大きさについて証明する): `Replicated`・`Transaction`(上位層が見るレプリカ)、`NodeId`・`Peer`・`Role`・`Members`。今は Raft が実装し、将来は BFT に差し替える |
