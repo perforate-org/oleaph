@@ -390,13 +390,24 @@ mod tests {
         out
     }
 
+    /// Term `n`, in the order of the numbers (the first byte is at most 20):
+    /// most begin as the one before, some with another byte.
+    fn term(n: u16) -> Vec<u8> {
+        [
+            &n.div_euclid(50).to_le_bytes(),
+            &b"field"[..],
+            &n.to_be_bytes(),
+        ]
+        .concat()
+    }
+
     /// Terms, a few hundred, that share what they begin with; each with some
     /// docids, in order.
     fn terms() -> impl Strategy<Value = BTreeMap<Vec<u8>, Vec<u32>>> {
         let docids = prop::collection::btree_set(0..COUNT, 1..6);
-        let term = (0_u16..500).prop_map(|n| [&b"field"[..], &n.to_be_bytes()].concat());
+        let terms = (0_u16..500).prop_map(term);
         prop::collection::btree_map(
-            term,
+            terms,
             docids.prop_map(|set| set.into_iter().collect()),
             0..300,
         )
@@ -414,8 +425,7 @@ mod tests {
             let columns = open(image(&terms)).unwrap();
             let read: Vec<Posted> = columns.terms().collect::<Result<_, _>>().unwrap();
             prop_assert_eq!(&read, &terms.clone().into_iter().collect::<Vec<_>>());
-            let [start, end] = [from, from.saturating_add(len)]
-                .map(|n| [&b"field"[..], &n.to_be_bytes()].concat());
+            let [start, end] = [from, from.saturating_add(len)].map(term);
             let found = columns.having(&(start.clone()..end.clone())).unwrap();
             let had: Vec<u32> = terms.range(start..end).flat_map(|(_, docids)| docids).copied().collect();
             for docid in 0..COUNT {
