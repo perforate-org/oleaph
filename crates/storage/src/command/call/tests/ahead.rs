@@ -85,7 +85,7 @@ fn within(states: &[KvState; 2], span: &Span) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// it.
 fn read(states: &[KvState; 2], body: &str) -> Scout {
     let digest = Digest::component(body.as_bytes());
-    let kept = Kept::installed(states[0].procedure(digest), states[0].fuel(), digest);
+    let kept = Kept::installed(states[0].procedure(digest), states[0].allowance(), digest);
     let mut scout = Scout::default();
     // Each run reads one key or span more than the one before.
     for _ in 0..64 {

@@ -8,11 +8,11 @@ mod objects;
 mod reach;
 mod serve;
 
-use oleaph_storage::{Caller, Deadline, Order};
+use oleaph_storage::{Caller, Deadline, Heap, Order};
+use wasmtime::ResourceLimiter;
 use wasmtime::component::Instance;
-use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
-use crate::limits::Limits;
+use crate::heap::Held;
 use crate::mailbox::Mailbox;
 use objects::Objects;
 use serve::{Naming, Within};
@@ -36,7 +36,7 @@ pub(crate) struct Host {
     mailbox: Mailbox,
     now: Deadline,
     caller: Caller,
-    limits: StoreLimits,
+    held: Held,
     /// The engine the call's app carries, once the call asked it.
     engine: Option<Instance>,
     /// How many edits of the graph an engine asked for.
@@ -58,18 +58,12 @@ impl Hosting for Host {
 impl Host {
     /// A call's store data: its mailbox, the moment it runs at and who
     /// made it, and how much memory it may hold.
-    pub(crate) fn new(
-        mailbox: Mailbox,
-        (now, caller): (Deadline, Caller),
-        limits: &Limits,
-    ) -> Self {
+    pub(crate) fn new(mailbox: Mailbox, (now, caller): (Deadline, Caller), heap: Heap) -> Self {
         Self {
             mailbox,
             now,
             caller,
-            limits: StoreLimitsBuilder::new()
-                .memory_size(limits.memory())
-                .build(),
+            held: Held::within(heap),
             engine: None,
             edits: 0,
         }
@@ -95,7 +89,7 @@ impl Host {
 
     /// What limits the store's memory.
     pub(crate) fn limits(&mut self) -> &mut dyn ResourceLimiter {
-        &mut self.limits
+        &mut self.held
     }
 
     /// Where its host calls leave what they ask of the session.

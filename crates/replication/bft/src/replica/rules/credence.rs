@@ -99,7 +99,7 @@ fn met(kv: &FieldedState, call: &Call) -> Face {
     let kept = kv.resolve(call).ok();
     let installed = kept
         .as_ref()
-        .and_then(|kept| Some(Body::new(kept.digest()?, kept.body()?, kept.fuel())));
+        .and_then(|kept| Some(Body::new(kept.digest()?, kept.body()?, kept.allowance())));
     match installed {
         Some(body) => face(Language::Wasm, body),
         // A call that cannot run is taken for what it says it is: it comes

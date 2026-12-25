@@ -72,7 +72,7 @@ use self::speaker::{Speaker, Told};
 use crate::answer::Answer;
 use crate::asked::{Channel, Visit};
 use crate::signed::target_of;
-use crate::{Apps, MOST_BODY};
+use crate::{Apps, MOST_MESSAGE};
 
 pub use self::channels::{Channels, Relay};
 pub use self::speaker::{SIGNED, Speaking};
@@ -213,7 +213,7 @@ impl Opening {
         let ears = channels.ears();
         drop(tokio::spawn(async move {
             if let Ok(upgraded) = upgrade.await {
-                let mut kept = Kept::new(socket(upgraded, MOST_BODY).await, ears, grip);
+                let mut kept = Kept::new(socket(upgraded, MOST_MESSAGE).await, ears, grip);
                 kept.keep(apps.as_ref(), &asking, after).await;
             }
         }));
@@ -232,7 +232,7 @@ impl Opening {
             let Ok(upgraded) = upgrade.await else {
                 return;
             };
-            let socket = socket(upgraded, MOST_BODY.saturating_add(MOST_SIGNATURE)).await;
+            let socket = socket(upgraded, MOST_MESSAGE.saturating_add(MOST_SIGNATURE)).await;
             let mut kept = Kept::new(socket, ears, None);
             kept.keep_signed(apps.as_ref(), &mut asking, line).await;
         }));
