@@ -18,7 +18,7 @@ use oleaph_gql::{
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
 pub use oleaph_gql::{
-    Answer, BadName, Cause, Fault, Hop, Missing, Name, Refused, Statement, Unfit, Value, Way,
+    Answer, BadName, Cause, Fault, Hop, Missing, Name, Refused, Statement, Text, Unfit, Value, Way,
 };
 
 use crate::__bindings::oleaph::db::engine as host;
@@ -114,7 +114,7 @@ type Parameters = BTreeMap<String, Value>;
 /// What `answer` answers to `statement`.
 fn ask(
     statement: &Statement,
-    answer: fn(&str, &Parameters) -> Result<Answer, Error>,
+    answer: fn(Text, &Parameters) -> Result<Answer, Error>,
 ) -> Result<Answer, Error> {
     let answered = statement.answered(|text, parameters| ready(answer(text, parameters)));
     // Nothing here waits: a host call returns with what it found.
@@ -122,7 +122,7 @@ fn ask(
 }
 
 /// The answer to the query `text`, which only reads, for `parameters`.
-fn find_out(text: &str, parameters: &Parameters) -> Result<Answer, Error> {
+fn find_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
     found(&Parsed::of(text)?, parameters)
 }
 
@@ -139,7 +139,7 @@ fn found(parsed: &Parsed, parameters: &Parameters) -> Result<Answer, Error> {
 
 /// The answer to the query `text`, which may change the graph, for
 /// `parameters`.
-fn carry_out(text: &str, parameters: &Parameters) -> Result<Answer, Error> {
+fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
     let parsed = Parsed::of(text)?;
     if !parsed.is_edit() {
         // It has better ways to read what none of its parts changes; the host

@@ -1,4 +1,4 @@
-//! GQL over a graph, from the text of a query to its answer.
+//! GQL and SQL over a graph, from the text of a query to its answer.
 //!
 //! The crate knows no shard and no client: whoever asks says how the graph
 //! is read ([`Graph`]), so a query runs the same wherever that is.
@@ -9,8 +9,8 @@
 //! A query goes through four forms,
 //! each in a module of its own:
 //!
-//! 1. [`Parsed`]: its text, which `leaph-gql` parses and
-//!    `leaph-gql-planner` plans;
+//! 1. [`Parsed`]: its [`Text`], which `leaph-gql` or `leaph-sql` parses and
+//!    `leaph-gql-planner` plans, whichever the language;
 //! 2. [`Query`]: the plan in steps of this crate, its names resolved to
 //!    numbers. What is not supported is refused here;
 //! 3. [`Found`]: rows through the steps, reading the graph;
@@ -36,6 +36,7 @@ pub use catalog::name::{BadName, Name};
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
 pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
+pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};

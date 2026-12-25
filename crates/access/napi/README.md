@@ -86,6 +86,14 @@ await db.gql("INSERT (:Person {name: $name})", { name: "Carol" });
 await db.gql("MATCH (a:Person) WHERE a.name = $name SET a.age = 30", { name: "Carol" });
 ```
 
+The same graph answers SQL, in which each label is a table. The parameters are
+`$1`, `$2` and so on:
+
+```ts
+await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", ["Dan", 41]);
+const older = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
+```
+
 - `keyDir` keeps the client's secret key, made when there is none.
   `clientKey(keyDir)` is the public key a node lets it in by
   (`oleaph run --client <key>`).

@@ -200,7 +200,7 @@ fn a_change_stands_on_every_entry_that_was_read_and_on_none_besides() {
 fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
     let labels = Named::NodeLabel(Name::new("Person").unwrap());
     let catalog = Catalog::default().learn([&labels]).unwrap();
-    let parsed = Parsed::of("INSERT (:Person), (:Person)").unwrap();
+    let parsed = Parsed::gql("INSERT (:Person), (:Person)").unwrap();
     let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
     let shards = Scripted::default();
     let graph = Basis::now(&shards, NamespaceId::DEFAULT);

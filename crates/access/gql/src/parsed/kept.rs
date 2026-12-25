@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 use std::mem;
 
+use super::text::Text;
+
 /// The most bytes of text that one half of a [`Kept`] holds. A plan takes
 /// some dozens of times as much.
 const MOST_TEXT: usize = 1 << 16;
@@ -19,8 +21,8 @@ const MOST_TEXT: usize = 1 << 16;
 /// that is full it is the old half, whose own things are forgotten.
 #[derive(Debug)]
 pub(super) struct Kept<T> {
-    young: BTreeMap<String, T>,
-    old: BTreeMap<String, T>,
+    young: BTreeMap<Text, T>,
+    old: BTreeMap<Text, T>,
     /// How many bytes of text the young half holds.
     text: usize,
 }
@@ -37,39 +39,39 @@ impl<T: Clone> Kept<T> {
 
     /// That of `text`, if it is in the young half: nothing is to be kept for
     /// it anew.
-    pub(super) fn young(&self, text: &str) -> Option<T> {
+    pub(super) fn young(&self, text: &Text) -> Option<T> {
         self.young.get(text).cloned()
     }
 
     /// That of `text`, if it is in the old half.
-    pub(super) fn old(&self, text: &str) -> Option<T> {
+    pub(super) fn old(&self, text: &Text) -> Option<T> {
         self.old.get(text).cloned()
     }
 
     /// Keeps `thing` for `text` in the young half, unless the text alone would
     /// fill it.
-    pub(super) fn keep(&mut self, text: &str, thing: T) {
-        if text.len() > MOST_TEXT || self.young.contains_key(text) {
+    pub(super) fn keep(&mut self, text: &Text, thing: T) {
+        if text.as_str().len() > MOST_TEXT || self.young.contains_key(text) {
             return;
         }
-        let held = self.text.saturating_add(text.len());
+        let held = self.text.saturating_add(text.as_str().len());
         if held > MOST_TEXT {
             self.old = mem::take(&mut self.young);
-            self.text = text.len();
+            self.text = text.as_str().len();
         } else {
             self.text = held;
         }
-        let _none = self.young.insert(text.to_owned(), thing);
+        let _none = self.young.insert(text.clone(), thing);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, MOST_TEXT};
+    use super::{Kept, MOST_TEXT, Text};
 
     /// A text of a quarter of what a half holds, told apart by `name`.
-    fn quarter(name: char) -> String {
-        name.to_string().repeat(MOST_TEXT >> 2)
+    fn quarter(name: char) -> Text {
+        Text::gql(name.to_string().repeat(MOST_TEXT >> 2))
     }
 
     #[test]
@@ -102,13 +104,15 @@ mod tests {
         }
         kept.keep(&quarter('b'), 2);
         assert_eq!(kept.young(&quarter('a')), Some(1));
+        let other = Text::sql(quarter('a').as_str());
+        assert_eq!(kept.young(&other), None, "it is in another language");
     }
 
     #[test]
     fn a_text_that_fills_a_half_alone_is_not_kept() {
         let mut kept = Kept::new();
-        let most = "a".repeat(MOST_TEXT);
-        let more = "a".repeat(MOST_TEXT + 1);
+        let most = Text::gql("a".repeat(MOST_TEXT));
+        let more = Text::gql("a".repeat(MOST_TEXT + 1));
         kept.keep(&most, 1);
         kept.keep(&more, 2);
         assert_eq!(kept.young(&most), Some(1), "one that just fits");

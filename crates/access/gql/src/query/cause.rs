@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(Cause::from(&Missing), Cause::Missing);
         let misread = Misread::Frame(DecodeError::Invalid);
         assert_eq!(Cause::from(&misread), Cause::Unfit);
-        let unfit: Unfit = crate::Parsed::of("nonsense").unwrap_err();
+        let unfit: Unfit = crate::Parsed::gql("nonsense").unwrap_err();
         assert_eq!(Cause::from(&unfit), Cause::Unfit);
     }
 }

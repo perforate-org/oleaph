@@ -8,7 +8,7 @@ import { type Reader, Writer } from "../frame.ts";
 import type { NodeId } from "../node.ts";
 import * as t from "./column.ts";
 import { type QueryResult, readResult } from "./result.ts";
-import { type QueryParameter, putRecord } from "./value.ts";
+import { putParameter, putRecord, type QueryParameter } from "./value.ts";
 
 /** Something to ask: the `frame` that does, and what `read` makes of the answer. */
 export type Ask<T> = { readonly frame: Uint8Array; readonly read: (answer: Reader) => T };
@@ -52,6 +52,7 @@ const Tag = {
   degrees: 11,
   linked: 12,
   follow: 13,
+  sql: 14,
 } as const;
 
 const asking = (what: keyof typeof Tag): Writer => new Writer().byte(Tag[what]);
@@ -85,9 +86,14 @@ function count(result: QueryResult, name: string): number {
   return result.as({ [name]: t.number })[0]?.[name] ?? 0;
 }
 
-/** The query `text`, whose parameters `$name` are the values of `parameters`. */
+/** The query `text`, in GQL, whose parameters `$name` are the values of `parameters`. */
 export function gql(text: string, parameters: Properties): Ask<QueryResult> {
   return ask(putRecord(asking("gql").text(text), parameters), (result) => result);
+}
+
+/** The query `text`, in SQL, whose parameters `$1`, `$2`, … are `parameters` in order. */
+export function sql(text: string, parameters: readonly QueryParameter[]): Ask<QueryResult> {
+  return ask(putParameter(asking("sql").text(text), parameters), (result) => result);
 }
 
 export function addNode({ labels = [], properties = {}, near = [] }: NewNode): Ask<NodeId> {

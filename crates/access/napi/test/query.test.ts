@@ -88,6 +88,15 @@ test("an integral number is an integer, and a date a datetime", async () => {
   await assert.rejects(db.gql("RETURN $n", { n: new Date(NaN) }), RangeError);
 });
 
+test("the graph is asked in SQL as well", async () => {
+  await db.sql("INSERT INTO pets (name, age) VALUES ($1, $2), ('Tom', 3)", ["Rex", 5]);
+  const older = "SELECT name FROM pets WHERE age > $1";
+  assert.deepEqual((await db.sql(older, [4])).rows, [{ name: "Rex" }]);
+  assert.deepEqual((await db.graph.snapshot().sql(older, [9])).rows, []);
+  assert.deepEqual((await db.gql("MATCH (p:pets) RETURN count(*) AS n")).rows, [{ n: 2n }]);
+  await assert.rejects(db.sql("SELECT"), failing("invalid-argument"));
+});
+
 for (const kind of ["default", "ledger"]) {
   test(`${kind}: a query sees nodes, edges and paths by their names`, async () => {
     const here = await cluster.namespace(kind);

@@ -6,7 +6,7 @@ use std::slice::from_ref;
 use oleaph_client::Snapshot;
 use oleaph_gql::{Hop, Statement, Way};
 use oleaph_graph::GlobalVertexId;
-use oleaph_query::{Name, Queries, Value};
+use oleaph_query::{Name, Queries, Text, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
@@ -17,8 +17,10 @@ use crate::graph::{HERE, cluster, name};
 /// The rows that `statement` comes to.
 async fn rows(cluster: &Cluster, statement: &Statement) -> Vec<Vec<Value>> {
     let (text, parameters) = statement.query();
-    let answer = Queries::new(cluster).gql(HERE, text, parameters).await;
-    let answer = answer.unwrap_or_else(|error| panic!("{text}: {error}"));
+    let answer = Queries::new(cluster)
+        .ask(HERE, text.clone(), parameters)
+        .await;
+    let answer = answer.unwrap_or_else(|error| panic!("{text:?}: {error}"));
     let mut rows = answer.rows().to_vec();
     rows.sort_by_key(|row| format!("{row:?}"));
     rows
@@ -235,12 +237,15 @@ fn what_was_at_a_moment_stays_so() {
         assert_eq!(count(&cluster, &Statement::set(node, &age(2))).await, 1);
         let text = "MATCH (n:Person) RETURN n.age AS age";
         let given = BTreeMap::new();
-        let was = queries.read_at((HERE, then), text, &given).await.unwrap();
+        let was = queries
+            .read_at((HERE, then), Text::gql(text), &given)
+            .await
+            .unwrap();
         assert_eq!(was.rows(), [vec![Value::Int64(1)]]);
-        let is = queries.read(HERE, text, &given).await.unwrap();
+        let is = queries.read(HERE, Text::gql(text), &given).await.unwrap();
         assert_eq!(is.rows(), [vec![Value::Int64(2)]]);
         let edit = queries
-            .read_at((HERE, then), "INSERT (:Person)", &given)
+            .read_at((HERE, then), Text::gql("INSERT (:Person)"), &given)
             .await;
         assert!(edit.is_err());
     });

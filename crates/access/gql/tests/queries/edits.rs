@@ -559,7 +559,7 @@ fn edits_at_once_are_all_made_or_none() {
 
 #[test]
 fn a_text_may_be_a_whole_transaction() {
-    let is = |text: &str| Parsed::of(text).map(|parsed| parsed.is_edit());
+    let is = |text: &str| Parsed::gql(text).map(|parsed| parsed.is_edit());
     for (text, is_edit) in [
         ("START TRANSACTION INSERT (:Robot) COMMIT", true),
         ("START TRANSACTION READ WRITE INSERT (:Robot) COMMIT", true),
@@ -677,7 +677,7 @@ fn a_value_that_has_no_place_in_an_index_is_not_kept() {
 
 #[test]
 fn an_edit_tells_the_names_that_nothing_goes_by() {
-    let parsed = Parsed::of("MATCH (n:Ghost) SET n.x = 1").unwrap();
+    let parsed = Parsed::gql("MATCH (n:Ghost) SET n.x = 1").unwrap();
     let x = Named::Property("x".parse().unwrap());
     let catalog = Catalog::default().learn(&[x]).unwrap();
     let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
@@ -686,7 +686,7 @@ fn an_edit_tells_the_names_that_nothing_goes_by() {
 
 #[test]
 fn a_text_says_whether_it_is_an_edit() {
-    let is_edit = |text: &str| Parsed::of(text).unwrap().is_edit();
+    let is_edit = |text: &str| Parsed::gql(text).unwrap().is_edit();
     assert!(is_edit("MATCH (n) SET n.x = 1 RETURN n"));
     assert!(!is_edit("MATCH (n) RETURN n"));
 }

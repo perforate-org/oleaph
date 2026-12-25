@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use futures_util::future::join_all;
 use oleaph_client::{Direct, Error};
-use oleaph_query::{Queries, Value, frame};
+use oleaph_query::{Queries, Text, Value, frame};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::{Call, Interpreted};
@@ -65,7 +65,10 @@ async fn look(cluster: &Cluster) -> Vec<Vec<u8>> {
     let queries = Queries::new(cluster);
     let mut shown = Vec::new();
     for text in LOOKS {
-        let seen = queries.read(HERE, text, &BTreeMap::new()).await.unwrap();
+        let seen = queries
+            .read(HERE, Text::gql(text), &BTreeMap::new())
+            .await
+            .unwrap();
         shown.push(frame::answer(&seen).unwrap());
     }
     shown
@@ -136,7 +139,10 @@ fn an_app_changes_the_graph_by_the_engine_it_carries() {
 /// The first value of the first row that `text` answers.
 async fn first(cluster: &Cluster, text: &str) -> Value {
     let queries = Queries::new(cluster);
-    let answer = queries.read(HERE, text, &BTreeMap::new()).await.unwrap();
+    let answer = queries
+        .read(HERE, Text::gql(text), &BTreeMap::new())
+        .await
+        .unwrap();
     answer.rows()[0][0].clone()
 }
 

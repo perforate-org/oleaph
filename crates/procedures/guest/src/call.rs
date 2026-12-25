@@ -201,7 +201,10 @@ impl Query<'_> {
     ) -> Result<gql::Answer, gql::Error> {
         let parameters = parameters.into_iter();
         let parameters = parameters.map(|(name, value)| (name.into(), value));
-        self.ask(&gql::Statement::new(text.to_owned(), parameters.collect()))
+        self.ask(&gql::Statement::new(
+            gql::Text::gql(text),
+            parameters.collect(),
+        ))
     }
 
     /// The answer to `statement`, as [`Query::gql`] gives it: what may be asked
@@ -311,7 +314,10 @@ impl Update<'_> {
     ) -> Result<gql::Answer, gql::Error> {
         let parameters = parameters.into_iter();
         let parameters = parameters.map(|(name, value)| (name.into(), value));
-        self.ask(&gql::Statement::new(text.to_owned(), parameters.collect()))
+        self.ask(&gql::Statement::new(
+            gql::Text::gql(text),
+            parameters.collect(),
+        ))
     }
 
     /// The answer to `statement`, as [`Update::gql`] gives it: what may be asked

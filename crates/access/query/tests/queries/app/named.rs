@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use oleaph_client::{Direct, Error};
 use oleaph_gql::Statement;
 use oleaph_graph::GlobalVertexId;
-use oleaph_query::{Queries, Value, frame};
+use oleaph_query::{Queries, Text, Value, frame};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::{Call, Interpreted};
@@ -49,7 +49,7 @@ fn record(name: &str, value: Value) -> Vec<u8> {
 async fn answered(cluster: &Cluster, frame: &[u8]) -> Interpreted {
     let statement = Statement::decode(frame).unwrap();
     let (text, parameters) = statement.query();
-    let answer = Queries::new(cluster).gql(HERE, text, parameters).await;
+    let answer = Queries::new(cluster).ask(HERE, text, parameters).await;
     Interpreted::Replied(frame::answer(&answer.unwrap()).unwrap())
 }
 
@@ -59,7 +59,7 @@ async fn apart(cluster: &Cluster) -> [GlobalVertexId; 2] {
     for _ in 0..2 {
         let add = Statement::add_node(&[], &BTreeMap::new(), &[]);
         let (text, parameters) = add.query();
-        let added = Queries::new(cluster).gql(HERE, text, parameters).await;
+        let added = Queries::new(cluster).ask(HERE, text, parameters).await;
         let added = added.unwrap();
         let [Value::Uint64(bits)] = added.rows()[0].as_slice() else {
             panic!("{added:?}")
@@ -104,7 +104,7 @@ fn an_app_changes_nodes_and_edges_across_shards_by_their_names() {
             let there = Queries::new(&cluster)
                 .read(
                     HERE,
-                    "MATCH (p:Person {name: 'bob'}) RETURN count(*) AS many",
+                    Text::gql("MATCH (p:Person {name: 'bob'}) RETURN count(*) AS many"),
                     &BTreeMap::new(),
                 )
                 .await
@@ -128,12 +128,12 @@ fn an_app_that_changes_a_node_that_is_not_there_changes_nothing() {
             let failed = refused(edit(&cluster, engine, asked).await);
             let statement = Statement::decode(&of(5, &[gone], &name)).unwrap();
             let (text, parameters) = statement.query();
-            let none = Queries::new(&cluster).gql(HERE, text, parameters).await;
+            let none = Queries::new(&cluster).ask(HERE, text, parameters).await;
             assert_eq!(none.unwrap().rows(), [[Value::Int64(0)]]);
             assert!(failed.contains("node"), "{engine}: {failed}");
             let named = "MATCH (n) WHERE n.name = 'ann' RETURN count(*) AS many";
             let named = Queries::new(&cluster)
-                .read(HERE, named, &BTreeMap::new())
+                .read(HERE, Text::gql(named), &BTreeMap::new())
                 .await;
             assert_eq!(named.unwrap().rows(), [[Value::Int64(0)]], "{engine}");
         }

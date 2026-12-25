@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_client::Direct;
-use oleaph_query::{Queries, Value, frame};
+use oleaph_query::{Queries, Text, Value, frame};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::{Call, End, Interpreted, Span, WriteBatch};
@@ -27,7 +27,7 @@ async fn same<const N: usize>(cluster: &Cluster, texts: [&str; N], right: fn(usi
     let queries = Queries::new(cluster);
     let none = BTreeMap::new();
     for text in texts {
-        let wanted = queries.read(HERE, text, &none).await.unwrap();
+        let wanted = queries.read(HERE, Text::gql(text), &none).await.unwrap();
         assert!(right(wanted.rows().len()), "{text}: {wanted:?}");
         let wanted = Interpreted::Replied(frame::answer(&wanted).unwrap());
         for engine in ENGINES {
@@ -150,7 +150,10 @@ fn an_app_finds_the_newest_edges_as_its_call_left_them() {
                 "{engine}: {answered:?}"
             );
             let reader = Queries::new(&cluster);
-            let wanted = reader.read(HERE, BESIDE[0], &none).await.unwrap();
+            let wanted = reader
+                .read(HERE, Text::gql(BESIDE[0]), &none)
+                .await
+                .unwrap();
             let names = wanted.rows().iter().map(|row| row[0].clone());
             let two = ["bob", "dan"].map(|name| Value::Text(name.into()));
             assert_eq!(names.collect::<Vec<_>>(), two, "{engine}");
@@ -184,7 +187,7 @@ fn an_app_finds_by_an_index_what_its_call_wrote() {
             let answered = Direct::new(&cluster).run_call(HERE, &call).await;
             let text = "MATCH (p:Person) WHERE p.name = $name RETURN p.age AS age";
             let wanted = Queries::new(&cluster)
-                .read(HERE, text, &name)
+                .read(HERE, Text::gql(text), &name)
                 .await
                 .unwrap();
             assert_eq!(wanted.rows(), [vec![Value::Int64(10)]], "{engine}");
