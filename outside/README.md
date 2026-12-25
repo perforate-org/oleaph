@@ -53,8 +53,8 @@ still has it. For `power` each node keeps its files on a file system of its own
 in an image, and wakes up on what had reached the image.
 
 `-durability` has the nodes keep writes as the namespace's `durability` says.
-Under `interval` only one node loses power at a time, as two may lose the last
-second.
+Under `interval` only one node is killed or loses power at a time: nodes hold
+the last second of writes in their processes alone, so two may lose it.
 
 ## Do the judges work?
 

@@ -11,7 +11,7 @@ const (
 	// Fast does too, and lets clients write in one round trip.
 	Fast Durability = "fast"
 	// Interval has it in the memory of two nodes, and on disk within a
-	// second: two that lose power at once may lose it.
+	// second: two that die at once may lose it.
 	Interval Durability = "interval"
 )
 

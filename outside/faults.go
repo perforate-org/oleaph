@@ -54,8 +54,18 @@ func start(c *Cluster, nodes []*Node) func() error {
 	}
 }
 
-func killSome(c *Cluster, r *rand.Rand) (string, func() error) {
+// mortal are nodes that may die at once: fewer than a quorum under
+// Interval, whose nodes hold the last writes in their processes alone.
+func mortal(c *Cluster, r *rand.Rand) []*Node {
 	nodes := some(c, r)
+	if c.Keep == Interval {
+		return nodes[:1]
+	}
+	return nodes
+}
+
+func killSome(c *Cluster, r *rand.Rand) (string, func() error) {
+	nodes := mortal(c, r)
 	for _, n := range nodes {
 		n.Kill()
 	}
@@ -89,10 +99,7 @@ func black(nodes []*Node) (failed error) {
 }
 
 func losePower(c *Cluster, r *rand.Rand) (string, func() error) {
-	nodes := some(c, r)
-	if c.Keep == Interval {
-		nodes = nodes[:1]
-	}
+	nodes := mortal(c, r)
 	failed := black(nodes)
 	return names(nodes), func() error {
 		return errors.Join(failed, start(c, nodes)())
