@@ -1,4 +1,4 @@
-//! OleaphDB procedures in Rust.
+//! Oleaph DB procedures in Rust.
 //!
 //! A procedure runs inside the database, as a shard applies a call: on
 //! every replica alike, on the keys under the prefixes the call declares,
@@ -84,8 +84,14 @@
 //! )?;
 //! ```
 //!
-//! It sees what the call changed before. A [`Statement`](gql::Statement) asks
-//! or changes one thing without a word of GQL, by the same names:
+//! [`Query::sql`] asks the same graph in SQL, in which each label is a table:
+//!
+//! ```ignore
+//! let young = call.query().sql("SELECT name FROM player WHERE age < $1", [30_i64.into()])?;
+//! ```
+//!
+//! Both see what the call changed before. A [`Statement`](gql::Statement) asks
+//! or changes one thing without a word of either, by the same names:
 //!
 //! ```ignore
 //! let friend = "FRIEND".parse()?;

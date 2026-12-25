@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-node"
-description = "An OleaphDB replica as a process: the signed-WAL Raft replica on the QUIC transport, driven from a console"
+description = "An Oleaph DB replica as a process: the signed-WAL Raft replica on the QUIC transport, driven from a console"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -46,6 +46,7 @@ oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
 futures-util.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-seal"
-description = "Seals the files OleaphDB keeps where others may look, with keys that only the cluster's operator holds"
+description = "Seals the files Oleaph DB keeps where others may look, with keys that only the cluster's operator holds"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,12 +12,14 @@ categories.workspace = true
 
 [dependencies]
 aws-lc-rs.workspace = true
+oleaph-vault.workspace = true
 thiserror.workspace = true
 x-wing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -19,10 +19,10 @@ use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::filter::LevelFilter;
 
 use crate::NodeError;
-use crate::args::Working;
+use crate::args::Resident;
 use crate::args::platform::{self, Platform as Named};
 
-/// How long after a worker's last sign of life another may take its place.
+/// How long after a daemon's last sign of life another may take its place.
 const LEASE: Duration = Duration::from_secs(6);
 
 /// Runs a resident program whenever no other process runs it, until a
@@ -33,16 +33,16 @@ const LEASE: Duration = Duration::from_secs(6);
 /// When it cannot join the cluster, the cluster has no such CFT
 /// namespace, a token cannot be read, or the program cannot go on
 /// without its operator.
-pub async fn run(working: &Working) -> Result<(), NodeError> {
+pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     tracing_subscriber::fmt()
         .with_max_level(LevelFilter::INFO)
         .with_writer(std::io::stderr)
         .init();
-    let joining = working.joining();
+    let joining = resident.joining();
     let hooks = Hooks::unpack(&joining.entry().dir().join("lenticel"))?;
-    let (command, args) = working.program();
+    let (command, args) = resident.program();
     let mut program = args.iter().fold(Program::new(command), Program::arg);
-    let redis = working
+    let redis = resident
         .redis()
         .map(std::net::TcpListener::bind)
         .transpose()?;
@@ -57,11 +57,11 @@ pub async fn run(working: &Working) -> Result<(), NodeError> {
         return Err(NodeError::Untrusting(joining.namespace().clone()));
     }
     let (shards, runtime) = (Arc::new(client), Handle::current());
-    let name = working.worker();
+    let name = resident.daemon();
     let board = OleaphBoard::new(Arc::clone(&shards), namespace, name, runtime.clone());
     let worker = Worker::new(
         program.hooked(&hooks)?,
-        connected(working.platform(), board)?,
+        connected(resident.platform(), board)?,
     )
     // Discord knows a second message by its nonce, and its other
     // requests change nothing the second time. Slack and Telegram

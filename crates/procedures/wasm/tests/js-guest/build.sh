@@ -12,4 +12,4 @@ for package in ../../../../access/data/js ../../../js; do
   (cd "$package" && npm ci --no-audit --no-fund)
 done
 npm ci --no-audit --no-fund
-npx oleaph-js build app.ts ../js-guest.wasm
+npx oleaph-js build app.ts ../js-guest.wasm --locales en,ja

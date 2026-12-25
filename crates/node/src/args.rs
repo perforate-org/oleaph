@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]...] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -11,9 +11,9 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
-//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | erase <name>)
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
-//! oleaph worker <worker> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -46,9 +46,9 @@
 //! writes to Byzantine fault tolerant shards as its own client, signing
 //! with its caller key, so it is run by whoever owns the writes.
 //!
-//! `oleaph worker` runs a resident program, an unmodified Discord bot,
+//! `oleaph daemon` runs a resident program, an unmodified Discord bot,
 //! Slack app, Telegram or Twitch bot in Node.js or Python, whose state a CFT namespace keeps under
-//! the name `<worker>`: see [`oleaph_lenticel`]. Run it beside every node
+//! the name `<daemon>`: see [`oleaph_lenticel`]. Run it beside every node
 //! that may run the program. One of them starts it; when that one dies, another
 //! goes on within seconds, and each message is still handled. The bot's
 //! token is in the file `--discord-token` or `--telegram-token` names, or those
@@ -112,6 +112,11 @@
 //! names its caller checks out only when every key of the caller's chain
 //! stands against a quantum computer, unless `--http-callers classical`
 //! lets classical keys sign too, as the P-256 keys of most passkeys do.
+//! With it, `--http-ic-root-key` trusts the Internet Computer whose root
+//! key it names (`mainnet`, or a local network's DER in hex), so that
+//! users who sign in with Internet Identity call apps. The members of a
+//! BFT namespace check callers by its charter instead, which has the same
+//! two lines ([`oleaph_charter`]).
 //! `--http-apps <origin>` serves each app's handler at an origin of its
 //! own, `<app>.<namespace>.<base>` below the origin
 //! `<scheme>://<base>[:<port>]` ([`oleaph_http::Hosting`]), as
@@ -190,11 +195,12 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
-use oleaph_lenticel::WorkerName;
+use oleaph_lenticel::DaemonName;
 use oleaph_meta::NamespaceName;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
@@ -264,7 +270,7 @@ pub enum Invocation {
     /// standard input and output.
     Mcp(Joining),
     /// Run a resident program whose state a namespace of a cluster keeps.
-    Worker(Working),
+    Daemon(Resident),
 }
 
 /// How a BFT shard is taken back to a moment.
@@ -430,8 +436,9 @@ impl Installing {
     }
 }
 
-/// Who opens or erases a namespace that shares its shard with others: how
-/// it joins the cluster, to work in that namespace, and which of the two.
+/// Who opens, moves, pays for or erases a namespace that shares its shard with
+/// others: how it joins the cluster, to work in that namespace, and which of
+/// these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lodger {
     joining: Joining,
@@ -439,8 +446,7 @@ pub struct Lodger {
 }
 
 impl Lodger {
-    /// How it joins its cluster, and the namespace it opens, moves or
-    /// erases.
+    /// How it joins its cluster, and the namespace it is about.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
@@ -461,6 +467,10 @@ pub enum Lodges {
     Open,
     /// It is moved to this shard, which others share too.
     Move(ShardId),
+    /// Its shard is told that so much was paid for it in all.
+    Pay(Credits),
+    /// What is left of that is shown.
+    Balance,
     /// It is erased, with all it holds.
     Erase,
 }
@@ -495,16 +505,16 @@ impl Gateway {
 /// A resident program, a Discord or Telegram bot or Slack app, and how it joins the
 /// cluster that keeps its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Working {
+pub struct Resident {
     joining: Joining,
-    worker: WorkerName,
+    daemon: DaemonName,
     platform: Platform,
     redis: Option<SocketAddr>,
     program: String,
     args: Vec<String>,
 }
 
-impl Working {
+impl Resident {
     /// How it joins its cluster, and the namespace that keeps its state.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
@@ -513,8 +523,8 @@ impl Working {
 
     /// The name its state is under.
     #[must_use]
-    pub const fn worker(&self) -> &WorkerName {
-        &self.worker
+    pub const fn daemon(&self) -> &DaemonName {
+        &self.daemon
     }
 
     /// The service whose events the program handles.
@@ -779,7 +789,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `worker <worker> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -869,7 +879,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("namespace") => lodger(args).map(Invocation::Namespace),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
-        Some("worker") => worker(args).map(Invocation::Worker),
+        Some("daemon") => daemon(args).map(Invocation::Daemon),
         Some(_) | None => Err(UsageError::Command),
     }
 }
@@ -928,6 +938,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             }
             "--http" => http.at(&value("--http")?)?,
             "--http-callers" => http.callers(&value("--http-callers")?)?,
+            "--http-ic-root-key" => http.root_key(&value("--http-ic-root-key")?)?,
             "--http-apps" => http.apps(&value("--http-apps")?)?,
             "--http-gql" => http.gql(&value("--http-gql")?)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
@@ -1134,6 +1145,15 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
                 let to = args.next().ok_or(UsageError::Missing("move <name>"))?;
                 Lodges::Move(read("move", &to, |to| to.parse().ok().map(ShardId::new))?)
             }
+            "pay" => {
+                joins.name("pay", args.next())?;
+                let paid = args.next().ok_or(UsageError::Missing("pay <name>"))?;
+                Lodges::Pay(read("pay", &paid, |paid| paid.parse().ok())?)
+            }
+            "balance" => {
+                joins.name("balance", args.next())?;
+                Lodges::Balance
+            }
             "erase" => {
                 joins.name("erase", args.next())?;
                 Lodges::Erase
@@ -1142,7 +1162,9 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
         });
     }
     Ok(Lodger {
-        lodges: told.ok_or(UsageError::Missing("namespace (open | move | erase)"))?,
+        lodges: told.ok_or(UsageError::Missing(
+            "namespace (open | move | pay | balance | erase)",
+        ))?,
         joining: joins.joining()?,
     })
 }
@@ -1178,9 +1200,9 @@ fn mcp(mut args: impl Iterator<Item = String>) -> Result<Joining, UsageError> {
     joins.joining()
 }
 
-fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError> {
-    let name = args.next().ok_or(UsageError::Missing("worker"))?;
-    let worker = read("worker", &name, |name| name.parse().ok())?;
+fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError> {
+    let name = args.next().ok_or(UsageError::Missing("daemon"))?;
+    let daemon = read("daemon", &name, |name| name.parse().ok())?;
     let mut joins = Joins::default();
     let mut given = platform::Given::default();
     let mut redis = None;
@@ -1200,9 +1222,9 @@ fn worker(mut args: impl Iterator<Item = String>) -> Result<Working, UsageError>
             _ => return Err(UsageError::Option(arg)),
         }
     }
-    Ok(Working {
+    Ok(Resident {
         joining: joins.joining()?,
-        worker,
+        daemon,
         platform: given.platform()?,
         redis,
         program: args.next().ok_or(UsageError::Missing("--"))?,

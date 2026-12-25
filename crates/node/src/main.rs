@@ -79,7 +79,7 @@ async fn main() -> ExitCode {
             .await
             .map(|()| None)
             .map_err(|error| error.to_string()),
-        Ok(Invocation::Worker(working)) => oleaph_node::client::worker::run(&working)
+        Ok(Invocation::Daemon(resident)) => oleaph_node::client::daemon::run(&resident)
             .await
             .map(|()| None)
             .map_err(|error| error.to_string()),

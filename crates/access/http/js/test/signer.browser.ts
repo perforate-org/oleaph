@@ -12,14 +12,18 @@ import { after, before, test } from "node:test";
 import { type Browser, type Page, chromium } from "playwright-core";
 import { rolldown } from "rolldown";
 
-import type { SessionKey } from "../src/index.ts";
+import type { SessionKey, Signer } from "../src/index.ts";
+import { InternetComputer } from "./internet-computer.ts";
 import { Node } from "./node.ts";
 
 declare global {
   /** The package, as the test's page loads it. */
   var signing: typeof import("../src/index.ts");
+  /** Who signs in, once its button is clicked. */
+  var signedIn: Promise<Signer>;
 }
 
+let computer: InternetComputer;
 let node: Node;
 let browser: Browser;
 let script: string;
@@ -31,12 +35,14 @@ before(async () => {
   script = output[0].code;
   const executablePath = process.env["CHROME_BIN"];
   browser = await chromium.launch(executablePath === undefined ? {} : { executablePath });
-  node = await Node.start();
+  computer = await InternetComputer.start();
+  node = await Node.start(computer.rootKey);
 });
 
 after(async () => {
   await browser?.close();
   await node?.[Symbol.asyncDispose]();
+  await computer?.[Symbol.asyncDispose]();
 });
 
 /** Who makes the ML-DSA signatures: the browser, or the page where it cannot. */
@@ -177,4 +183,68 @@ test("a passkey signs in for a while, and the app is told of its principal", asy
   }
   assert.equal(said.ended, undefined, "a session that ended is not recalled");
   await page.context().close();
+});
+
+/** Signs in at the Internet Identity at `url` from a click, and asks the app who calls. */
+async function identified(
+  page: Page,
+  url: string,
+  derivationOrigin?: string,
+): Promise<{ readonly principal: string; readonly caller: string; readonly again: string }> {
+  await page.evaluate((identifying) => {
+    const button = document.createElement("button");
+    button.id = "sign-in";
+    button.addEventListener("click", () => {
+      const { InternetIdentity } = signing;
+      globalThis.signedIn = new InternetIdentity(identifying).signIn(60_000);
+      // The test awaits it later.
+      globalThis.signedIn.catch(() => undefined);
+    });
+    document.body.replaceChildren(button);
+    button.textContent = "Sign in";
+  }, { url, ...(derivationOrigin === undefined ? {} : { derivationOrigin }) });
+  await page.click("#sign-in");
+  return page.evaluate(async () => {
+    const { keep, recall } = signing;
+    const signer = await globalThis.signedIn;
+    await keep("me", signer);
+    const { principal } = signer;
+    const caller = await (await signer.fetch("/default/web/caller")).text();
+    const kept = await recall("me");
+    const again = await (await kept?.fetch("/default/web/caller"))?.text();
+    return { principal, caller, again: again ?? "" };
+  });
+}
+
+test("an app is told of the principal Internet Identity knows its user by", async () => {
+  const page = await opened("browser");
+  const elsewhere = "https://notes.example";
+  for (const [how, origin] of [
+    ["", undefined],
+    ["?through", undefined],
+    ["", elsewhere],
+  ] as const) {
+    const said = await identified(page, computer.url + how, origin);
+    assert.equal(said.principal, computer.principalAt(origin ?? node.origin));
+    assert.ok(said.caller.includes(shown(said.principal)), said.caller);
+    assert.equal(said.again, said.caller, "kept");
+  }
+  assert.equal(page.context().pages().length, 1, "its window is closed");
+  await page.context().close();
+});
+
+test("a user may refuse to sign in with Internet Identity", async () => {
+  const page = await opened("browser");
+  await assert.rejects(identified(page, `${computer.url}?refuse`), /AbortError|Action aborted/);
+  await page.context().close();
+});
+
+test("a delegation of another Internet Computer speaks for no one", async () => {
+  const other = await InternetComputer.start();
+  const page = await opened("browser");
+  const said = await identified(page, other.url);
+  assert.equal(said.principal, other.principalAt(node.origin));
+  assert.match(said.caller, /certificate|signature/);
+  await page.context().close();
+  await other[Symbol.asyncDispose]();
 });

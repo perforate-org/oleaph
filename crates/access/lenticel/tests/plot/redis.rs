@@ -82,15 +82,15 @@ fn request(command: &[&str]) -> Request {
     )
 }
 
-/// A worker whose turns a test begins and ends.
-struct Worker {
+/// A daemon whose turns a test begins and ends.
+struct Daemon {
     plot: OleaphPlot<OneShard>,
     addr: SocketAddr,
     generation: Generation,
     ended: u16,
 }
 
-impl Worker {
+impl Daemon {
     fn new(cluster: &Cluster) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -285,16 +285,16 @@ fn a_set_that_ended_leaves_no_member_to_the_next_one() {
     // it, however much of the set it wrote.
     for begin in 0..3 {
         let cluster = Cluster::new();
-        let mut worker = Worker::new(&cluster);
-        let mut client = worker.client();
+        let mut daemon = Daemon::new(&cluster);
+        let mut client = daemon.client();
         for (at, command) in ["ZADD a 2 m", "PEXPIRE a 1", "SET b 0"].iter().enumerate() {
             if at == begin {
-                worker.open();
+                daemon.open();
             }
             let _reply = client.ask(command);
         }
         let _before = cluster.shard.now.fetch_add(1, Ordering::Relaxed);
-        worker.end().unwrap();
+        daemon.end().unwrap();
         assert_eq!(client.ask("ZADD a 3 m"), ":1\r\n", "a new set, {begin}");
         assert_eq!(client.ask("ZRANGE a 1 2"), "*0\r\n", "one member, {begin}");
     }
@@ -310,8 +310,8 @@ proptest! {
         steps in prop::collection::vec(steps(), 1..80),
     ) {
         let cluster = Cluster::new();
-        let mut worker = Worker::new(&cluster);
-        let mut client = worker.client();
+        let mut daemon = Daemon::new(&cluster);
+        let mut client = daemon.client();
         let mut keys = Keys::new();
         // The keys as the open turn found them.
         let mut before: Option<Keys> = None;
@@ -329,22 +329,22 @@ proptest! {
                     );
                 }
                 Step::Open if before.is_none() => {
-                    worker.open();
+                    daemon.open();
                     before = Some(keys.clone());
                 }
                 Step::End if before.is_some() => {
-                    worker.end().unwrap();
+                    daemon.end().unwrap();
                     before = None;
                 }
                 Step::Skip => if let Some(then) = before.take() {
-                    worker.skip();
+                    daemon.skip();
                     keys = then;
                 },
                 Step::Crash => {
-                    client = worker.crash();
+                    client = daemon.crash();
                     if let Some(then) = before.take() {
-                        worker.open();
-                        worker.skip();
+                        daemon.open();
+                        daemon.skip();
                         keys = then;
                     }
                 }
@@ -369,7 +369,7 @@ proptest! {
         away in 0..30_u64,
     ) {
         let cluster = Cluster::new();
-        let mut worker = Worker::new(&cluster);
+        let mut daemon = Daemon::new(&cluster);
         let wait = |millis| {
             let _before = cluster.shard.now.fetch_add(millis, Ordering::Relaxed);
         };
@@ -384,15 +384,15 @@ proptest! {
             }
             replies
         };
-        let mut client = worker.client();
+        let mut client = daemon.client();
         let _replies = run(&mut client, &before);
-        worker.open();
+        daemon.open();
         let first = run(&mut client, &turn);
-        worker.send();
+        daemon.send();
         for _ in 0..2 {
             wait(away);
-            client = worker.crash();
-            worker.open();
+            client = daemon.crash();
+            daemon.open();
             let again = run(&mut client, &turn);
             prop_assert_eq!(&again, &first);
         }
@@ -402,8 +402,8 @@ proptest! {
 #[test]
 fn a_turn_reaches_the_shard_as_it_ends() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     let kept = |key: &[u8]| {
         let state = &cluster.shard.state.lock().0;
         let latest = state.latest_by(cluster.shard.now());
@@ -412,10 +412,10 @@ fn a_turn_reaches_the_shard_as_it_ends() {
     let total = group::key(b"{bot}:kv:total", b"s");
     assert_eq!(client.ask("SET total 1"), "+OK\r\n");
     assert_eq!(kept(&total).as_deref(), Some(&b"1"[..]), "between turns");
-    worker.open();
+    daemon.open();
     assert_eq!(client.ask("INCR total"), ":2\r\n");
     assert_eq!(kept(&total).as_deref(), Some(&b"1"[..]), "during a turn");
-    worker.end().unwrap();
+    daemon.end().unwrap();
     assert_eq!(kept(&total).as_deref(), Some(&b"2"[..]), "after it");
     assert_eq!(client.ask("SELECT 3"), "+OK\r\n");
     assert_eq!(client.ask("GET total"), "$-1\r\n", "another database");
@@ -427,17 +427,17 @@ fn a_turn_reaches_the_shard_as_it_ends() {
 #[test]
 fn an_older_owner_can_store_nothing() {
     let cluster = Cluster::new();
-    let mut old = Worker::new(&cluster);
+    let mut old = Daemon::new(&cluster);
     let mut client = old.client();
     old.open();
     assert_eq!(client.ask("SET k old"), "+OK\r\n", "only in the runner");
-    let new = Worker::new(&cluster);
+    let new = Daemon::new(&cluster);
     let lost = old.end();
     assert!(
         matches!(lost, Err(PlotError::StaleGeneration { .. })),
         "{lost:?}"
     );
-    let newest = Worker::new(&cluster);
+    let newest = Daemon::new(&cluster);
     let mut fresh = newest.client();
     assert_eq!(fresh.ask("GET k"), "$-1\r\n");
     // Between turns, too.
@@ -449,26 +449,26 @@ fn an_older_owner_can_store_nothing() {
 #[test]
 fn a_write_whose_answer_is_lost_stops_the_program() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     cluster.shard.lose_next_answer();
     let lost = client.ask("INCR k");
     assert!(lost.starts_with('-'), "{lost}");
     let after = client.ask("GET k");
     assert!(after.starts_with('-'), "{after}");
-    let check = worker.plot.verify_generation(worker.generation);
+    let check = daemon.plot.verify_generation(daemon.generation);
     assert!(matches!(check, Err(PlotError::Backend(_))), "{check:?}");
-    assert_eq!(worker.crash().ask("GET k"), "$1\r\n1\r\n", "it had applied");
+    assert_eq!(daemon.crash().ask("GET k"), "$1\r\n1\r\n", "it had applied");
 }
 
 #[test]
 fn the_program_is_cut_off_when_a_claim_fails() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     assert_eq!(client.ask("PING"), "+PONG\r\n");
     cluster.shard.lose_every_answer();
-    let claimed = worker.plot.claim();
+    let claimed = daemon.plot.claim();
     assert!(matches!(claimed, Err(PlotError::Backend(_))), "{claimed:?}");
     let end = client.0.read(&mut [0]).map_err(|error| error.kind());
     assert!(
@@ -480,9 +480,9 @@ fn the_program_is_cut_off_when_a_claim_fails() {
 #[test]
 fn a_transaction_sees_what_was_written_since_it_watched() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let (mut one, mut other) = (worker.client(), worker.client());
-    worker.open();
+    let mut daemon = Daemon::new(&cluster);
+    let (mut one, mut other) = (daemon.client(), daemon.client());
+    daemon.open();
     let mut transact = |meanwhile: &str| {
         assert_eq!(one.ask("WATCH k"), "+OK\r\n");
         let _reply = other.ask(meanwhile);
@@ -497,9 +497,9 @@ fn a_transaction_sees_what_was_written_since_it_watched() {
 #[test]
 fn a_client_waits_for_a_value_that_another_pushes() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let (mut waiting, mut pushing) = (worker.client(), worker.client());
-    worker.open();
+    let mut daemon = Daemon::new(&cluster);
+    let (mut waiting, mut pushing) = (daemon.client(), daemon.client());
+    daemon.open();
     waiting.send(&["BLPOP", "jobs", "0"]);
     assert_eq!(pushing.ask("PING"), "+PONG\r\n", "others go on");
     assert_eq!(pushing.ask("RPUSH jobs a"), ":1\r\n");
@@ -509,13 +509,13 @@ fn a_client_waits_for_a_value_that_another_pushes() {
 #[test]
 fn every_key_is_listed_once() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     let _elsewhere = cluster.plot("bot2").claim().unwrap();
     for number in 0..20 {
         assert_eq!(client.ask(&format!("SET key{number} v")), "+OK\r\n");
     }
-    worker.open();
+    daemon.open();
     assert_eq!(client.ask("DEL key3"), ":1\r\n");
     assert_eq!(client.ask("HSET drafted f v"), ":1\r\n");
     let mut names: Vec<_> = (0..20)
@@ -551,21 +551,21 @@ fn every_key_is_listed_once() {
 #[test]
 fn a_turn_that_runs_again_finds_what_expired_since() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     assert_eq!(client.ask("SET cooldown 1 PX 3000"), "+OK\r\n");
     let wait = |millis| {
         let _before = cluster.shard.now.fetch_add(millis, Ordering::Relaxed);
     };
-    worker.open();
+    daemon.open();
     wait(100);
     assert_eq!(client.ask("GET cooldown"), "$1\r\n1\r\n");
     assert_eq!(client.ask("SET next 1 PX 5000"), "+OK\r\n");
-    worker.send();
+    daemon.send();
     wait(6000);
-    client = worker.crash();
+    client = daemon.crash();
     assert_eq!(client.ask("GET cooldown"), "$-1\r\n", "no turn is open");
-    worker.open();
+    daemon.open();
     wait(100);
     assert_eq!(client.ask("PTTL cooldown"), ":2900\r\n");
     assert_eq!(client.ask("KEYS *"), "*1\r\n$8\r\ncooldown\r\n");
@@ -573,18 +573,18 @@ fn a_turn_that_runs_again_finds_what_expired_since() {
     wait(2900);
     assert_eq!(client.ask("GET cooldown"), "$-1\r\n", "time goes on");
     assert_eq!(client.ask("KEYS *"), "*1\r\n$4\r\nnext\r\n");
-    worker.send();
-    worker.end().unwrap();
+    daemon.send();
+    daemon.end().unwrap();
     assert_eq!(client.ask("GET next"), "$-1\r\n", "since the first run");
-    worker.open();
+    daemon.open();
     assert_eq!(client.ask("GET cooldown"), "$-1\r\n", "another turn");
 }
 
 #[test]
 fn keys_of_one_command_are_read_together() {
     let cluster = Cluster::new();
-    let worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     assert_eq!(client.ask("MSET a 1 b 2 c 3"), "+OK\r\n");
     let before = cluster.shard.asked.load(Ordering::Relaxed);
     let read = client.ask("MGET a b c");
@@ -598,8 +598,8 @@ fn keys_of_one_command_are_read_together() {
 #[test]
 fn a_command_reads_no_more_than_it_needs() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     let numbers: Vec<_> = (0..1000).map(|number| number.to_string()).collect();
     let mut push = vec!["RPUSH", "list"];
     push.extend(numbers.iter().map(String::as_str));
@@ -618,7 +618,7 @@ fn a_command_reads_no_more_than_it_needs() {
         let after = cluster.shard.asked.load(Ordering::Relaxed);
         (reply, after.checked_sub(before).unwrap())
     };
-    worker.open();
+    daemon.open();
     for (command, reply, most) in [
         ("LPOP list", one("0"), 2),
         ("RPOP list", one("999"), 2),
@@ -634,7 +634,7 @@ fn a_command_reads_no_more_than_it_needs() {
         assert_eq!(found, reply, "{command}");
         assert!(calls <= most, "{command}: {calls} calls");
     }
-    worker.end().unwrap();
+    daemon.end().unwrap();
     assert_eq!(client.ask("LINDEX list -1"), one("990"));
 }
 
@@ -659,8 +659,8 @@ fn told(cluster: &Cluster, client: &mut Client, command: &str) -> (String, u64) 
 #[test]
 fn a_list_that_ends_soon_is_kept_whole_for_the_next_run() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     for (name, seconds) in [("soon", 60), ("late", 7_200)] {
         push(&mut client, name, 2_500);
         assert_eq!(client.ask(&format!("EXPIRE {name} {seconds}")), ":1\r\n");
@@ -672,29 +672,29 @@ fn a_list_that_ends_soon_is_kept_whole_for_the_next_run() {
         keys
     };
     assert!(index("soon") < 10, "no turn runs again");
-    worker.open();
+    daemon.open();
     assert!(index("late") < 10, "it is there when the turn runs again");
     let keys = index("soon");
     assert!((2_500..2_510).contains(&keys), "all of them once: {keys}");
-    worker.send();
+    daemon.send();
 
     let _before = cluster.shard.now.fetch_add(61_000, Ordering::Relaxed);
-    client = worker.crash();
+    client = daemon.crash();
     assert_eq!(client.ask("LLEN soon"), ":0\r\n", "no turn is open");
-    worker.open();
+    daemon.open();
     assert_eq!(client.ask("LINDEX soon 1200"), middle);
     assert_eq!(client.ask("LINDEX soon -1"), "$4\r\n2499\r\n");
     assert_eq!(client.ask("LLEN soon"), ":2500\r\n");
 }
 
 #[test]
-fn many_unsent_writes_are_counted_by_the_worker() {
+fn many_unsent_writes_are_counted_by_the_daemon() {
     for (writes, whole) in [(1_024, false), (1_025, true)] {
         let cluster = Cluster::new();
-        let mut worker = Worker::new(&cluster);
-        let mut client = worker.client();
+        let mut daemon = Daemon::new(&cluster);
+        let mut client = daemon.client();
         push(&mut client, "list", 1_100);
-        worker.open();
+        daemon.open();
         let more = vec!["x"; writes];
         client.send(&[&["RPUSH", "list"], more.as_slice()].concat());
         let _length = client.reply();
@@ -707,10 +707,10 @@ fn many_unsent_writes_are_counted_by_the_worker() {
 #[test]
 fn a_long_list_is_read_a_page_at_a_time() {
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
     push(&mut client, "list", 2_500);
-    worker.open();
+    daemon.open();
     let values = |numbers: std::ops::Range<u32>| {
         let head = format!("*{}\r\n", numbers.len());
         numbers.fold(head, |reply, number| {
@@ -729,14 +729,14 @@ fn a_long_list_is_read_a_page_at_a_time() {
 fn a_turn_that_runs_again_is_told_the_time_of_its_first_run() {
     let cluster = Cluster::new();
     cluster.shard.now.store(5_000, Ordering::Relaxed);
-    let mut worker = Worker::new(&cluster);
+    let mut daemon = Daemon::new(&cluster);
     let first = "*2\r\n$1\r\n5\r\n$1\r\n0\r\n";
-    assert_eq!(worker.client().ask("TIME"), first);
-    worker.open();
+    assert_eq!(daemon.client().ask("TIME"), first);
+    daemon.open();
     cluster.shard.now.store(9_000, Ordering::Relaxed);
-    let mut client = worker.crash();
+    let mut client = daemon.crash();
     assert_eq!(client.ask("TIME"), "*2\r\n$1\r\n9\r\n$1\r\n0\r\n");
-    worker.open();
+    daemon.open();
     assert_eq!(client.ask("TIME"), first);
 }
 
@@ -745,9 +745,9 @@ fn scripts_and_functions_run_on_the_data() {
     let lua = Arc::new(oleaph_lua::Lua51::default());
     let _already = interpret_with(Language::Lua, lua);
     let cluster = Cluster::new();
-    let mut worker = Worker::new(&cluster);
-    let mut client = worker.client();
-    worker.open();
+    let mut daemon = Daemon::new(&cluster);
+    let mut client = daemon.client();
+    daemon.open();
     let mut ask = |command: &[&str]| {
         client.send(command);
         String::from_utf8(client.reply()).unwrap()
@@ -761,6 +761,6 @@ fn scripts_and_functions_run_on_the_data() {
     assert!(again.starts_with('-'), "it is there already: {again}");
     assert_eq!(ask(&["FCALL", "add", "1", "total", "2"]), ":9\r\n");
     assert_eq!(ask(&["GET", "total"]), "$1\r\n9\r\n");
-    worker.end().unwrap();
-    assert_eq!(worker.crash().ask("GET total"), "$1\r\n9\r\n", "stored");
+    daemon.end().unwrap();
+    assert_eq!(daemon.crash().ask("GET total"), "$1\r\n9\r\n", "stored");
 }

@@ -1,4 +1,4 @@
-//! What OleaphDB's clients for other languages share.
+//! What Oleaph DB's clients for other languages share.
 //!
 //! Each is the Rust client behind a binding of its language: the
 //! connections, the routing to shards, the signatures and the checking of
