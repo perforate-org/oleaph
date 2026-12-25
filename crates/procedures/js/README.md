@@ -45,7 +45,8 @@ npx oleaph-js build app.ts app.wasm
   timer waits forever (set one with `db.schedule`).
 - While the app is built there is no call and no host to ask:
   `Math.random()` draws from a fixed sequence, `performance.now()` stands at
-  0, and `crypto` and timers throw. Make secrets and ids in a call.
+  0, and `crypto`, timers and `db` throw. Make secrets and ids in a call.
+  `fs` reads the files the app was built with.
 - A `GET` or `HEAD` is a query: a write refuses.
 - A response may be a stream: it is read to its end within the call, and
   answered whole.
@@ -56,7 +57,7 @@ npx oleaph-js build app.ts app.wasm
   a period skips to the next moment due.
 - `sockets(handlers)` answers the events of WebSockets opened to the
   handler (see below).
-- `db.gql` asks the namespace's graph in GQL, and `db.graph` reads and
+- `db.gql` asks the namespace's graph in GQL, `db.sql` in SQL, and `db.graph` reads and
   changes it without (see below).
 - The component holds a JS engine, about 12 MB. Apps built with the same
   SDK share its compiled code on a node.
@@ -88,7 +89,7 @@ calendars, `Collator` and the rest) it does not guess: an option throws a
 `String.prototype.normalize` is added likewise, about 140 kB, to an app that
 calls it.
 
-## The graph, in GQL
+## The graph, in GQL and SQL
 
 `db.gql` asks the graph the namespace keeps, as `@oleaph/client` does, and
 answers within the call: the rows, each an object by the names of its
@@ -119,6 +120,14 @@ app.get("/following/:name", (c) => {
 - An integer is a `bigint`, which `JSON.stringify` refuses.
   `result.as({ name: t.text, age: t.number })` checks the columns, types
   them, and reads integers as numbers.
+- `db.sql` asks the same graph in SQL, in which each label is a table. The
+  parameters are `$1`, `$2`, … in order, and all of the above holds for it too:
+
+  ```ts
+  db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", ["Dan", 41]);
+  const { rows } = db.sql("SELECT name FROM person WHERE age > $1", [30]);
+  ```
+
 - `db.graph` does one thing at a time without a query, to the same graph by the
   same names, with the methods that `@oleaph/client`'s graph has:
 
@@ -130,10 +139,10 @@ app.get("/following/:name", (c) => {
 
 - Dates, times and durations are JavaScript's own `Temporal`, as
   `@oleaph/client` has them. The engine an app runs in has none, so the build
-  adds one to an app that uses it or `db.gql`, about 60 kB. An app's clock is
+  adds one to an app that uses it, `db.gql` or `db.sql`, about 60 kB. An app's clock is
   in UTC and it knows no time zone by name: give an offset, as `+09:00`.
 - The app carries the engine that answers it, 3 MB, only if it uses
-  `db.gql` or `db.graph`. So every replica runs the same one, and what it does counts
+  `db.gql`, `db.sql` or `db.graph`. So every replica runs the same one, and what it does counts
   against the call's fuel.
 
 ## WebSockets

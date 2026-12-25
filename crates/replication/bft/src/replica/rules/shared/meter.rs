@@ -9,7 +9,9 @@
 //! What a namespace holds is counted too: the bytes of each of its keys with
 //! its newest value, and for how long it held them, which it is billed by as
 //! well. One that holds as much as it may still reads and removes, so that
-//! it can make room, and writes nothing else until it did.
+//! it can make room, and writes nothing else until it did. So does one that
+//! has no more left of what was paid for it than it is to keep aside, where
+//! the shard has [`Prices`].
 //!
 //! The counts are part of the shard's state, so that every replica refuses
 //! the same commands. A [`Meter`] judges the commands of one height in their
@@ -23,7 +25,7 @@ use oleaph_storage::{Command, FieldedState, Noted, Notes, WriteBatch};
 use super::strain::Tally;
 use super::tenant::{SPARE_USED, Tenant};
 use super::usage::{Growth, Usage};
-use super::{Disallowed, Residence};
+use super::{Account, Disallowed, Prices, Residence, Tenancy};
 use crate::rejection::{Faulty as _, Undone};
 
 /// The bytes of a command that count as one more unit.
@@ -35,13 +37,14 @@ fn units(bytes: usize) -> u64 {
     u64::try_from(whole).map_or(u64::MAX, |whole| whole.saturating_add(1))
 }
 
-/// How many units the namespaces of a shard may use in a second, and how
-/// much each may hold.
+/// How many units the namespaces of a shard may use in a second, how much
+/// each may hold, and what they pay for both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quota {
     each: u64,
     past: u64,
     most: u64,
+    prices: Option<Prices>,
 }
 
 impl Quota {
@@ -59,6 +62,7 @@ impl Quota {
             each,
             past,
             most: 32 << 20,
+            prices: None,
         }
     }
 
@@ -68,6 +72,14 @@ impl Quota {
     #[must_use]
     pub const fn holding(self, most: u64) -> Self {
         Self { most, ..self }
+    }
+
+    /// The same, at `prices`.
+    pub(super) const fn priced(self, prices: Prices) -> Self {
+        Self {
+            prices: Some(prices),
+            ..self
+        }
     }
 }
 
@@ -102,13 +114,52 @@ impl Notes for Grown {
     }
 }
 
+/// What a namespace used, as of the last of its commands in a height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Tab {
+    usage: Usage,
+    account: Account,
+    /// How long those commands are that may have it hold more: what they put
+    /// is counted at the height's end.
+    coming: u64,
+}
+
+impl Tab {
+    /// Of one that `tenancy` is of, billed by `quota` for what it held until
+    /// `second`.
+    fn open(tenancy: &Tenancy, quota: Quota, second: u64) -> Self {
+        let (usage, account) = (tenancy.usage(), tenancy.account());
+        let billed = |prices| account.held(prices, usage.stored(), second);
+        Self {
+            usage,
+            account: quota.prices.map_or(account, billed),
+            coming: 0,
+        }
+    }
+
+    /// The same, billed at `prices` for a command that uses `units` and has it
+    /// hold about so many bytes `more`, or none, when it only removes; `None`
+    /// when it has too little left.
+    fn billed(self, prices: Prices, units: u64, more: Option<u64>) -> Option<Self> {
+        let coming = self.coming.saturating_add(more.unwrap_or(0));
+        let holds = self.usage.stored().bytes().saturating_add(coming);
+        let keep = more.map(|_| prices.reserve(holds)).unwrap_or_default();
+        let account = self.account.charged(prices.units(units), keep)?;
+        Some(Self {
+            account,
+            coming,
+            ..self
+        })
+    }
+}
+
 /// Judges what the commands of one height use, in their order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Meter {
     quota: Quota,
     second: u64,
     spare: Tally,
-    used: BTreeMap<Tenant, Usage>,
+    used: BTreeMap<Tenant, Tab>,
 }
 
 impl Meter {
@@ -138,9 +189,9 @@ impl Meter {
     /// # Errors
     ///
     /// When it writes and its namespace held as much as it may before the
-    /// height, or neither its share nor the allowance for all pays for it:
-    /// then it counts for nothing. Also when `kv` cannot be read, or the
-    /// namespace's record does not read.
+    /// height, or has too little left of what was paid for it, or neither its
+    /// share nor the allowance for all covers it: then it counts for nothing.
+    /// Also when `kv` cannot be read, or the namespace's record does not read.
     pub fn charge(
         &mut self,
         kv: &FieldedState,
@@ -150,15 +201,29 @@ impl Meter {
         let Some(tenant) = Tenant::of(command) else {
             return Ok(());
         };
-        let usage = match self.used.get(&tenant) {
-            Some(usage) => *usage,
-            None => Residence::tenancy(kv, tenant)?.unwrap_or_default().usage(),
+        let tab = if let Some(tab) = self.used.get(&tenant) {
+            *tab
+        } else {
+            let tenancy = Residence::tenancy(kv, tenant)?.unwrap_or_default();
+            Tab::open(&tenancy, self.quota, self.second)
         };
-        if usage.stored().bytes() >= self.quota.most && !command.only_removes() {
+        let usage = tab.usage;
+        let length = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let more = (!command.only_removes()).then_some(length);
+        if usage.stored().bytes() >= self.quota.most && more.is_some() {
             let why = format_args!("{tenant} holds as much as the shard lets it");
             return Err(Disallowed::full(why).into());
         }
         let units = units(bytes);
+        let billed = self
+            .quota
+            .prices
+            .map_or(Some(tab), |prices| tab.billed(prices, units, more));
+        let billed = billed.ok_or_else(|| {
+            Disallowed::unpaid(format_args!(
+                "too little is left of what was paid for {tenant}"
+            ))
+        })?;
         let own = units.min(usage.spent(self.second).left(self.quota.each));
         let past = units.saturating_sub(own);
         if past > self.spare.second().left(self.quota.past) {
@@ -168,7 +233,13 @@ impl Meter {
         let minute = self.spare.minute();
         let after = usage.spending((self.second, own), (minute, past));
         self.spare = self.spare.plus(past, (tenant, after.past(minute).units()));
-        let _before = self.used.insert(tenant, after);
+        let _before = self.used.insert(
+            tenant,
+            Tab {
+                usage: after,
+                ..billed
+            },
+        );
         Ok(())
     }
 
@@ -193,12 +264,12 @@ impl Meter {
         }
         self.used
             .into_iter()
-            .try_fold(batch, |batch, (tenant, used)| {
+            .try_fold(batch, |batch, (tenant, tab)| {
                 let Some(residence) = Residence::of(kv, tenant)? else {
                     return Ok(batch);
                 };
-                let usage = used.grown(grown.of(tenant), self.second);
-                residence.having_used(usage).put(tenant, batch)
+                let usage = tab.usage.grown(grown.of(tenant), self.second);
+                residence.having_used(usage, tab.account).put(tenant, batch)
             })
     }
 }
@@ -211,8 +282,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::super::strain::Strain;
-    use super::super::{Stored, Tenancy};
-    use super::{Grown, Meter, Quota, Residence, SPARE_USED, Tenant, UNIT_BYTES, units};
+    use super::super::{Credits, Stored, Tenancy};
+    use super::{Grown, Meter, Prices, Quota, Residence, SPARE_USED, Tenant, UNIT_BYTES, units};
     use crate::rejection::Undone;
     use crate::view::Time;
 
@@ -410,6 +481,125 @@ mod tests {
             hold(&mut kv, 1, &[(SHOP.key(b"1"), (held, 0))]);
             assert_eq!(judged(&kv, &write(SHOP)), None, "made room");
         }
+    }
+
+    /// 7 credits a unit, one for each GiB held for a second, and a day of that
+    /// kept: 86400 of 2^30 bytes, a credit for each 12428 or a part of them.
+    const PRICES: Prices = Prices::new(7, 1, 1);
+
+    /// Says in `kv` that `paid` was paid for `SHOP` in all.
+    fn pay(kv: &mut FieldedState, paid: u128) {
+        let Some(Residence::Here { since, tenancy }) = Residence::of(kv, SHOP).unwrap() else {
+            panic!("it is there");
+        };
+        let tenancy = tenancy.having_paid(Credits::new(paid)).unwrap();
+        let batch = Residence::Here { since, tenancy }.put(SHOP, WriteBatch::new());
+        put(kv, batch.unwrap());
+    }
+
+    /// What `SHOP` was billed in all.
+    fn cost(kv: &FieldedState) -> u128 {
+        let tenancy = Residence::tenancy(kv, SHOP).unwrap().unwrap();
+        tenancy.account().cost().get()
+    }
+
+    /// Has a height in `second` judge `commands`, each with its length, at
+    /// `PRICES`, and what `SHOP` holds grow by `grown`: which it takes.
+    fn priced(
+        kv: &mut FieldedState,
+        (second, commands): (u64, &[(Command, usize)]),
+        grown: u64,
+    ) -> Vec<Option<Outcome>> {
+        let mut meter =
+            Meter::new(kv, second, Quota::new(9, 9).holding(2 << 30).priced(PRICES)).unwrap();
+        let mut judged = Vec::new();
+        for (command, bytes) in commands {
+            judged.push(match meter.charge(kv, command, *bytes) {
+                Ok(()) => None,
+                Err(Undone::Refused(why)) => Some(why.outcome()),
+                Err(Undone::Fault(fault)) => panic!("{fault}"),
+            });
+        }
+        let mut notes = Grown::default();
+        notes.note(Noted::Took(&SHOP.key(b"1"), 0, grown));
+        let batch = meter.close(kv, &notes).unwrap();
+        put(kv, batch);
+        judged
+    }
+
+    #[test]
+    fn a_namespace_writes_for_what_was_paid_and_keeps_some() {
+        let unpaid = || Some(Outcome::Aborted(Barred::Unpaid.into()));
+        let remove = Command::Kv(WriteBatch::new().delete(SHOP.key(b"1")));
+        let mut kv = shard();
+        let one = |command: &Command, bytes| [(command.clone(), bytes)];
+        let write = write(SHOP);
+        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 0), [unpaid()]);
+        // A unit, and a credit for the day that one byte would be held.
+        pay(&mut kv, 7);
+        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 0), [unpaid()]);
+        pay(&mut kv, 8);
+        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 12_427), [None]);
+        assert_eq!(cost(&kv), 7);
+        // It holds 12427 bytes: one more is a second credit to keep.
+        pay(&mut kv, 7 + 8);
+        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 0), [unpaid()]);
+        pay(&mut kv, 7 + 9);
+        assert_eq!(priced(&mut kv, (1, &one(&write, 1)), 0), [None]);
+        // What it keeps pays for making room, but for no more than there is.
+        pay(&mut kv, 2 * 7 + 7);
+        let both = [(write, 1), (remove.clone(), 1), (remove, 1)];
+        let judged = priced(&mut kv, (1, &both), 0);
+        assert_eq!(judged, [unpaid(), None, unpaid()]);
+        assert_eq!(cost(&kv), 3 * 7);
+    }
+
+    #[test]
+    fn the_commands_of_a_height_count_what_the_others_bring() {
+        let mut kv = shard();
+        pay(&mut kv, 3 * 7 + 1);
+        // Each keeps a credit more, as all of their bytes may come.
+        let commands = [(write(SHOP), 1023), (write(SHOP), 1023)];
+        let mut meter = Meter::new(&kv, 1, Quota::new(9, 9).priced(Prices::new(7, 11, 1))).unwrap();
+        let taken = commands.map(|(command, bytes)| meter.charge(&kv, &command, bytes).is_ok());
+        assert_eq!(taken, [true, true]);
+        assert!(meter.charge(&kv, &write(SHOP), 1023).is_err());
+    }
+
+    #[test]
+    fn a_namespace_is_billed_for_what_it_held_when_it_writes() {
+        let mut kv = shard();
+        pay(&mut kv, 1 << 40);
+        let write = [(write(SHOP), 0), (write(SHOP), 0)];
+        assert_eq!(priced(&mut kv, (10, &write), 1 << 30), [None, None]);
+        assert_eq!(cost(&kv), 2 * 7, "nothing held before");
+        assert_eq!(priced(&mut kv, (15, &write), 0), [None, None]);
+        assert_eq!(cost(&kv), 4 * 7 + 5, "five seconds, once");
+        assert_eq!(priced(&mut kv, (15, &write[..1]), 0), [None]);
+        assert_eq!(cost(&kv), 5 * 7 + 5, "for no second twice");
+    }
+
+    #[test]
+    fn what_is_refused_costs_nothing() {
+        let mut kv = shard();
+        pay(&mut kv, 1000);
+        let spent = Some(Outcome::Aborted(Barred::Spent.into()));
+        let long = [(write(SHOP), 18 * UNIT_BYTES)];
+        assert_eq!(priced(&mut kv, (1, &long), 0), [spent]);
+        assert_eq!(cost(&kv), 0);
+    }
+
+    #[test]
+    fn what_was_paid_while_a_height_ran_stays_paid() {
+        let mut kv = shard();
+        pay(&mut kv, 100);
+        let mut meter = Meter::new(&kv, 1, QUOTA.priced(PRICES)).unwrap();
+        meter.charge(&kv, &write(SHOP), 0).unwrap();
+        pay(&mut kv, 200);
+        let batch = meter.close(&kv, &Grown::default()).unwrap();
+        put(&mut kv, batch);
+        let tenancy = Residence::tenancy(&kv, SHOP).unwrap().unwrap();
+        assert_eq!(tenancy.account().left(), Credits::new(193));
     }
 
     #[test]
