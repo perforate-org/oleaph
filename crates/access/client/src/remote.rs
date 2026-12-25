@@ -895,12 +895,7 @@ impl Call {
                 put_bytes(out, proof)?;
             }
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
-            Self::Listed(windows, since) => {
-                out.push(LIST);
-                out.extend_from_slice(&since.nanos().to_le_bytes());
-                put_count(out, windows.len())?;
-                windows.iter().try_for_each(|window| window.encode(out))?;
-            }
+            Self::Listed(windows, since) => put_listed(out, windows, *since)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
@@ -1347,6 +1342,14 @@ impl Reply {
 fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
     out.push(FATE);
     lock.encode(out)
+}
+
+/// Appends [`Call::Listed`] of `windows`, as of `since` or later.
+fn put_listed(out: &mut Vec<u8>, windows: &[Window], since: Deadline) -> io::Result<()> {
+    out.push(LIST);
+    out.extend_from_slice(&since.nanos().to_le_bytes());
+    put_count(out, windows.len())?;
+    windows.iter().try_for_each(|window| window.encode(out))
 }
 
 /// Appends [`Call::Grounded`] of `command` and `proofs`.
