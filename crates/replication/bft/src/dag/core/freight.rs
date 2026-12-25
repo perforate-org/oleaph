@@ -1,4 +1,4 @@
-//! The parcels a member holds, gives and waits for: the commands that
+//! The parcels a member holds and waits for: the commands that
 //! travel apart from the blocks that name them ([`Parcel`]).
 //!
 //! A member takes a block in once it holds the parcel the block names,
@@ -6,12 +6,8 @@
 //! sent that no block it waits with names, it keeps the last of each
 //! member, for the block that comes after its parcel: with more, anyone
 //! could fill it.
-//!
-//! A parcel a member is given goes with the first of its blocks that
-//! has room for it, once the commands it was given before have gone.
-//! Commands given after a parcel may go before it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use oleaph_consensus::NodeId;
 
@@ -23,9 +19,6 @@ use crate::dag::{Carried, Parcel};
 pub(super) struct Freight {
     /// The parcels held, by what a header names them.
     held: BTreeMap<Carried, Parcel>,
-    /// The parcels given that no block names yet, in the order they
-    /// came, each with how many commands go before it.
-    given: VecDeque<(usize, Parcel)>,
     /// The blocks that wait for a parcel, each with its author and what
     /// it names.
     awaited: BTreeMap<BlockId, (NodeId, Carried)>,
@@ -37,38 +30,6 @@ impl Freight {
     /// Holds `parcel`, whoever names it: one of the member's own.
     pub(super) fn keep(&mut self, parcel: Parcel) {
         let _held = self.held.entry(parcel.named()).or_insert(parcel);
-    }
-
-    /// Takes `parcel`, which it was given, to go after the `ahead`
-    /// commands given before it.
-    pub(super) fn give(&mut self, parcel: Parcel, ahead: usize) {
-        self.given.push_back((ahead, parcel));
-    }
-
-    /// Notes that `count` commands have gone with a block.
-    pub(super) fn drained(&mut self, count: usize) {
-        for (ahead, _) in &mut self.given {
-            *ahead = ahead.saturating_sub(count);
-        }
-    }
-
-    /// The parcel that goes with a block with room for `room` bytes, if
-    /// one does: the first given, when no command goes before it and it
-    /// is no longer than that. The member holds it from then on.
-    pub(super) fn next(&mut self, room: u64) -> Option<Carried> {
-        let named = self
-            .given
-            .front()
-            .filter(|(ahead, parcel)| 0.eq(ahead) && u64::from(parcel.named().size()).le(&room))
-            .map(|(_, parcel)| parcel.named())?;
-        let (_, parcel) = self.given.pop_front()?;
-        self.keep(parcel);
-        Some(named)
-    }
-
-    /// Whether every parcel given has gone with a block.
-    pub(super) fn idle(&self) -> bool {
-        self.given.is_empty()
     }
 
     /// The parcel `named`, if held.
@@ -126,19 +87,6 @@ impl Freight {
         let _parcel = self.held.remove(&named);
     }
 
-    /// Takes back what one of the member's blocks carried, which never
-    /// commits: `count` commands, which go before every parcel given,
-    /// and the parcel `named`, which goes first.
-    pub(super) fn reload(&mut self, count: usize, named: Option<Carried>) {
-        for (ahead, _) in &mut self.given {
-            *ahead = ahead.saturating_add(count);
-        }
-        let parcel = named.and_then(|named| self.held.get(&named).cloned());
-        if let Some(parcel) = parcel {
-            self.given.push_front((0, parcel));
-        }
-    }
-
     /// The parcels that blocks wait for, each with the author of a block
     /// that names it: to ask that member for.
     pub(super) fn lacking(&self) -> impl Iterator<Item = (NodeId, Carried)> + '_ {
@@ -156,30 +104,6 @@ mod tests {
 
     fn parcel(fill: u8, over: usize) -> Parcel {
         Parcel::new(&vec![fill; Batch::LIMIT.saturating_add(over)]).unwrap()
-    }
-
-    #[test]
-    fn a_parcel_goes_once_the_commands_before_it_have_and_a_block_has_room() {
-        let mut freight = Freight::default();
-        assert!(freight.idle());
-        let (first, second) = (parcel(1, 1), parcel(2, 2));
-        let size = u64::from(first.named().size());
-        freight.give(first.clone(), 3);
-        freight.give(second.clone(), 3);
-        assert!(!freight.idle());
-        assert_eq!(freight.next(u64::MAX), None, "three commands go before");
-        freight.drained(2);
-        assert_eq!(freight.next(u64::MAX), None, "one command goes before");
-        freight.drained(5);
-        assert_eq!(freight.next(size - 1), None, "no room");
-        assert_eq!(freight.get(first.named()), None, "not held before it goes");
-        assert_eq!(freight.next(size), Some(first.named()));
-        assert_eq!(freight.get(first.named()), Some(&first));
-        assert_eq!(freight.next(size), None, "the second is a byte longer");
-        assert!(!freight.idle());
-        assert_eq!(freight.next(size + 1), Some(second.named()));
-        assert!(freight.idle());
-        assert_eq!(freight.next(u64::MAX), None);
     }
 
     #[test]
@@ -219,23 +143,6 @@ mod tests {
         assert_eq!(freight.get(held.named()), Some(&held));
         freight.forget(held.named());
         assert_eq!(freight.get(held.named()), None);
-    }
-
-    #[test]
-    fn what_a_block_that_never_commits_carried_goes_before_the_rest() {
-        let mut freight = Freight::default();
-        let (first, second) = (parcel(1, 1), parcel(2, 1));
-        freight.give(first.clone(), 0);
-        assert_eq!(freight.next(u64::MAX), Some(first.named()));
-        freight.give(second.clone(), 0);
-        // The block with the parcel, and one before it with two commands.
-        freight.reload(0, Some(first.named()));
-        freight.reload(2, None);
-        assert_eq!(freight.next(u64::MAX), None, "two commands go before");
-        freight.drained(2);
-        assert_eq!(freight.next(u64::MAX), Some(first.named()));
-        assert_eq!(freight.next(u64::MAX), Some(second.named()));
-        assert!(freight.idle());
     }
 
     #[test]

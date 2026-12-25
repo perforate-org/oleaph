@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -27,7 +29,10 @@ type Node struct {
 // Redis is where the node answers Redis clients.
 func (n *Node) Redis() string { return n.host + ":6379" }
 
-func (n *Node) peer() string { return fmt.Sprintf("%d=%s:7000,%s", n.ID, n.host, n.key) }
+// public is where the others are told it listens.
+func (n *Node) public() string { return n.host + ":" + outer }
+
+func (n *Node) peer() string { return fmt.Sprintf("%d=%s,%s", n.ID, n.public(), n.key) }
 
 // Kill stops the process as `kill -9` does: it gets to finish nothing.
 func (n *Node) Kill() {
@@ -77,13 +82,27 @@ func (n *Node) Died() bool {
 	return err == nil && pid == n.live.Process.Pid
 }
 
-// write has the node take one write.
-func (n *Node) write() error {
-	conn, err := Dial(n.Redis(), 2*time.Second)
+// Ask writes a line to the console of the node, and waits for an answer
+// that begins with prefix: so many lines of it.
+func (n *Node) Ask(line, prefix string, lines int) (string, error) {
+	before, err := os.ReadFile(n.log.Name())
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer conn.Close()
-	_, err = conn.Do("SET", "awake", fmt.Sprint(n.ID))
-	return err
+	if _, err := io.WriteString(n.stdin, line+"\n"); err != nil {
+		return "", err
+	}
+	var text []byte
+	for range 100 {
+		time.Sleep(100 * time.Millisecond)
+		if text, err = os.ReadFile(n.log.Name()); err != nil {
+			return "", err
+		}
+		answer := strings.SplitAfter(string(text[len(before):]), "\n")
+		at := slices.IndexFunc(answer, func(s string) bool { return strings.HasPrefix(s, prefix) })
+		if at >= 0 && len(answer) > at+lines {
+			return strings.Join(answer[at:at+lines], ""), nil
+		}
+	}
+	return "", fmt.Errorf("node %d does not answer %q with %q: %s", n.ID, line, prefix, text[len(before):])
 }

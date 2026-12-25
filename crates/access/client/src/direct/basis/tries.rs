@@ -1,5 +1,6 @@
 //! How often a query is tried until its changes are made.
 
+use oleaph_gql::Unkept;
 use oleaph_storage::{Settling, Unsettled};
 
 use crate::shards::pauses::{Pauses, pauses};
@@ -22,6 +23,16 @@ pub enum Unmade {
     /// Running it again would not help, or may make the changes twice.
     #[error(transparent)]
     Failed(Error),
+}
+
+impl From<Unkept> for Unmade {
+    fn from(unkept: Unkept) -> Self {
+        match unkept {
+            Unkept::Outdated => Self::Outdated,
+            Unkept::Taken => Self::Taken,
+            other @ (Unkept::Malformed(_) | _) => Self::Failed(Error::Failed(other.to_string())),
+        }
+    }
 }
 
 /// Another moment may do where a shard forgot what it held at one.

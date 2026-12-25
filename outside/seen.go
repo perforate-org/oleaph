@@ -140,23 +140,30 @@ func judgeTransactions(name string, kind Kind, events []Event[Act]) (found []str
 
 // conclude says whether a run did what it was for.
 func (p Purpose) conclude(found []string) error {
-	if p == Prove {
-		return proved(found)
+	signs := []string{"an append was lost", "transactions on one shard", "not linearizable"}
+	switch p {
+	case Prove:
+		return proved(found, signs, len(signs))
+	case Forked:
+		return proved(found, signs, 1)
+	default:
+		if len(found) > 0 {
+			return fmt.Errorf("%d promises broken:\n%s", len(found), strings.Join(found, "\n"))
+		}
+		fmt.Println("every promise kept")
+		return nil
 	}
-	if len(found) > 0 {
-		return fmt.Errorf("%d promises broken:\n%s", len(found), strings.Join(found, "\n"))
-	}
-	fmt.Println("every promise kept")
-	return nil
 }
 
-// proved says whether the judges found what [Storm.Darken] broke.
-func proved(found []string) error {
+// proved says whether so many of the signs are among what the judges found
+// of what [Storm.Darken] or [Storm.Fork] broke.
+func proved(found, signs []string, wanted int) error {
 	fmt.Println(strings.Join(found, "\n"))
-	for _, sign := range []string{"an append was lost", "transactions on one shard", "not linearizable"} {
-		if !slices.ContainsFunc(found, func(s string) bool { return strings.HasPrefix(s, sign) }) {
-			return fmt.Errorf("every node lost a second of writes, and no judge says %q", sign)
-		}
+	unseen := slices.DeleteFunc(slices.Clone(signs), func(sign string) bool {
+		return slices.ContainsFunc(found, func(s string) bool { return strings.HasPrefix(s, sign) })
+	})
+	if len(signs)-len(unseen) < wanted {
+		return fmt.Errorf("the cluster was broken past its promises, and no judge says %q", unseen)
 	}
 	fmt.Println("the judges found what was broken")
 	return nil

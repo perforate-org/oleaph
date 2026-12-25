@@ -20,6 +20,7 @@
 //! it has to read again.
 
 pub(crate) mod asked;
+mod beside;
 pub(crate) mod graphing;
 mod holding;
 pub(crate) mod library;
@@ -37,8 +38,8 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 pub use self::graphing::{Graphing, MOST_LISTED};
-pub(crate) use self::holding::Held;
 use self::holding::Overlay;
+pub(crate) use self::holding::{Entries, Held};
 pub use self::holding::{Holding, Unread};
 pub use self::list::{Edit, Side};
 pub use self::members::{Act, Member, Members};

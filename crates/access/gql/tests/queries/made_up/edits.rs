@@ -8,9 +8,9 @@ use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
 
+use super::model_of_edits::{At, Clause, Edit, Found, Model, Worth};
+use super::{EDGE_LABELS, NODE_LABELS, drawings, held, number};
 use crate::graph::{Failed, Held};
-use crate::made_up::{EDGE_LABELS, NODE_LABELS, drawings, held, number};
-use crate::model_of_edits::{At, Clause, Edit, Found, Model, Worth};
 
 /// How many nodes or edges a graph has when it is not edited again.
 const MOST_SEEN: usize = 24;

@@ -1130,14 +1130,26 @@ fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
     assert_eq!(applied(&client), newest);
     assert_eq!(client.reach.calls(), [2, 2], "no one else is asked");
     let wrote = |at| Reply::Applied(Outcome::Committed(Version::new(at)));
-    client.provers.lock().wrote(ledger().id(), &wrote(4));
+    client.provers.lock().saw(ledger().id(), &wrote(4));
     assert_eq!(applied(&client), newest, "with this client's writes");
-    client.provers.lock().wrote(ledger().id(), &wrote(5));
+    client.provers.lock().saw(ledger().id(), &wrote(5));
     assert_eq!(applied(&client), None, "without its last");
     // The fixture's state was attested after 1,000 s.
     let stale = committee(&nodes).beside(NodeId::new(2));
     stale.time.move_on(Duration::from_secs(1_021));
     assert_eq!(applied(&stale), None, "the others may be further on");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_reads_nothing_older_than_it_saw() {
+    let latest = |at| Reply::Values(Version::new(at), vec![None]);
+    let newest = || Call::Latest(vec![b"k".to_vec()]);
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(latest(5)))).collect();
+    let client = committee(&nodes);
+    assert_eq!(agreed(&client, newest()), Some(latest(5)));
+    client.provers.lock().saw(ledger().id(), &latest(6));
+    assert_eq!(agreed(&client, newest()), None, "all behind");
 }
 
 #[cfg(feature = "bft")]

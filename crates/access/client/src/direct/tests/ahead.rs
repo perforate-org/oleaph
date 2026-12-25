@@ -15,6 +15,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 use super::super::{Direct, outrun};
+use crate::across::Coordinator;
 use crate::remote::tests::{Fake, NOW, with_app};
 use crate::remote::{Call, Reply, answer};
 use crate::shards::{Error, Shards};
@@ -686,4 +687,27 @@ fn a_handler_runs_across_shards_once() {
         assert_eq!(*pair.shown.lock(), shown, "{assurance:?}: nothing to show");
         assert_eq!(pair.value("b"), b"1", "{assurance:?}: it ran once");
     }
+}
+
+/// A transaction scans both shards, and finds what it wrote itself.
+#[test]
+fn a_transaction_scans_a_span_that_crosses_shards() {
+    let pair = Pair::halved(HALF, Assurance::Cft);
+    let mut txn = Coordinator::new(&pair).begin(NamespaceId::DEFAULT);
+    let here = NamespaceId::DEFAULT;
+    let span = Span::new("app/shop/", End::Before(b"app/shop/zz".to_vec())).unwrap();
+    let scanned = async {
+        txn.put_in(here, b"app/shop/n", "own").await?;
+        txn.scan_in(here, &span).await
+    };
+    let scanned = scanned.now_or_never().expect("ready").unwrap();
+    let wanted = [
+        ("app/shop/a", "1"),
+        ("app/shop/n", "own"),
+        ("app/shop/z", "26"),
+    ];
+    assert_eq!(
+        scanned,
+        wanted.map(|(key, value)| (key.into(), value.into()))
+    );
 }

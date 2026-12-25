@@ -45,7 +45,6 @@ pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::versions::{Footprint, Versions};
 pub use self::view::{Entry, View};
-pub use self::window::{Limit, Window};
 
 mod chunks;
 mod clock;
@@ -58,7 +57,6 @@ mod standing;
 mod transit;
 mod versions;
 mod view;
-mod window;
 
 /// What applying a command changed, as
 /// [`KvState::apply_noting`] tells it.
