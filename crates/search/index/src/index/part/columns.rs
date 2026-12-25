@@ -278,24 +278,22 @@ impl<'a> Merging<'a> {
     /// The least term that is left, and its docids, if any passage that has
     /// it goes on.
     fn least(&mut self) -> Result<Option<Posted>, IndexError> {
-        let mut least: Option<Vec<u8>> = None;
+        let mut next = Vec::with_capacity(self.inputs.len());
         for input in &mut self.inputs {
             if let Some(Err(error)) = input.terms.next_if(Result::is_err) {
                 return Err(error);
             }
-            if let Some(Ok((term, _))) = input.terms.peek()
-                && least.as_ref().is_none_or(|least| term < least)
-            {
-                least = Some(term.clone());
+            if let Some(Ok((term, _))) = input.terms.peek() {
+                next.push(term.clone());
             }
         }
-        let Some(least) = least else {
+        let Some(least) = next.into_iter().min() else {
             return Ok(None);
         };
         let mut docids = Vec::new();
         for input in &mut self.inputs {
             let same = |posted: &Result<Posted, IndexError>| {
-                posted.as_ref().is_ok_and(|(term, _)| *term == least)
+                posted.as_ref().is_ok_and(|(term, _)| least.eq(term))
             };
             if let Some((_, had)) = input.terms.next_if(same).transpose()? {
                 let new = |was: u32| *input.docids.get(usize::try_from(was).ok()?)?;
