@@ -17,7 +17,7 @@ mod tries;
 use std::collections::BTreeMap;
 
 use lara_graph::NodeLabel;
-use oleaph_gql::{Changes, Graph, Listing, RecordOf, Stretch};
+use oleaph_gql::{Changes, Graph, Listing, Page, Paged, RecordOf, Stretch};
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
 use oleaph_shard::{NamespaceId, Shard};
 use oleaph_storage::group::Slot;
@@ -273,6 +273,12 @@ impl<S: Shards> Graph for Basis<'_, S> {
         let entries = self.graph.indexed(stretches).await?;
         self.noted.lock().entries(&entries)?;
         entries.listing()
+    }
+
+    async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
+        let entries = self.graph.paged(pages).await?;
+        self.noted.lock().entries(&entries)?;
+        entries.paged(pages)
     }
 }
 

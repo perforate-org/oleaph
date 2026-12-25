@@ -21,10 +21,10 @@ use std::fmt;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_data::PropertyId;
-use oleaph_graph::GlobalVertexId;
+use oleaph_data::{PropertyId, Record};
+use oleaph_graph::{GlobalVertexId, Vgp};
 
-use self::entry::{Numbered, Place, Seen, Unordered, Upkeep};
+use self::entry::{Layout, Numbered, Place, Seen, Stretch, Unordered, Upkeep};
 use self::readable::Readable;
 use super::mark::Mark;
 use super::name::Name;
@@ -105,6 +105,16 @@ impl Phase {
     }
 }
 
+/// Which end of an edge a vertex is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "an edge has two")]
+pub enum End {
+    /// The one it leaves.
+    From,
+    /// The one it comes to.
+    To,
+}
+
 /// What carries the label of an index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "a graph has nothing else")]
@@ -113,13 +123,23 @@ pub enum Carriers {
     Nodes(NodeLabel),
     /// Edges, whichever way a query goes along them.
     Edges(EdgeLabel),
+    /// The edges of each vertex that is this end of them, by themselves.
+    EdgesAt(End, EdgeLabel),
 }
 
 impl Carriers {
+    /// The label of the edges, unless they are vertices.
+    pub(crate) const fn edges(self) -> Option<EdgeLabel> {
+        match self {
+            Self::Nodes(_) => None,
+            Self::Edges(label) | Self::EdgesAt(_, label) => Some(label),
+        }
+    }
+
     pub(super) const fn number(self) -> u16 {
         match self {
             Self::Nodes(label) => label.id(),
-            Self::Edges(label) => label.id(),
+            Self::Edges(label) | Self::EdgesAt(_, label) => label.id(),
         }
     }
 
@@ -127,6 +147,8 @@ impl Carriers {
         match self {
             Self::Nodes(_) => 0,
             Self::Edges(_) => 1,
+            Self::EdgesAt(End::From, _) => 2,
+            Self::EdgesAt(End::To, _) => 3,
         }
     }
 
@@ -134,6 +156,8 @@ impl Carriers {
         match tag {
             0 => Some(Self::Nodes(NodeLabel::new(number))),
             1 => Some(Self::Edges(EdgeLabel::new(number))),
+            2 => Some(Self::EdgesAt(End::From, EdgeLabel::new(number))),
+            3 => Some(Self::EdgesAt(End::To, EdgeLabel::new(number))),
             _ => None,
         }
     }
@@ -204,26 +228,37 @@ impl Index {
     /// The edge that its entry at `key`, which keeps `value`, tells of.
     #[must_use]
     pub fn edge(&self, key: &[u8], value: &[u8]) -> Option<Numbered> {
-        match self.of {
-            Carriers::Edges(label) => {
-                entry::edge(with_properties(label)?, self.sharing, key, value)
-            }
-            Carriers::Nodes(_) => None,
+        let label = with_properties(self.of.edges()?)?;
+        match self.layout() {
+            Layout::Whole(sharing) => entry::edge(label, sharing, key, value),
+            Layout::At(end) => entry::near(label, end, key),
         }
     }
 
-    /// What it has of something that is `seen`.
-    fn value_of<'r>(&self, seen: Seen<'r>) -> Option<&'r [u8]> {
-        let (carries, record) = match (self.of, seen) {
-            (Carriers::Nodes(label), Seen::Node(labels, record)) => {
-                (labels.contains(&label), record)
+    /// Where the entries lie that it has as number `id`, each stretch with a
+    /// partition whose shard holds what it begins with.
+    pub(super) fn stretches(&self, id: IndexId) -> Vec<(Vgp, Stretch)> {
+        entry::stretches(id, self.layout())
+    }
+
+    /// How its entries lie.
+    const fn layout(&self) -> Layout {
+        match self.of {
+            Carriers::Nodes(_) | Carriers::Edges(_) => Layout::Whole(self.sharing),
+            Carriers::EdgesAt(end, _) => Layout::At(end),
+        }
+    }
+
+    /// What something that is `seen` keeps, if it is of its label.
+    fn record_of<'r>(&self, seen: Seen<'r>) -> Option<&'r Record> {
+        let (carries, record) = match seen {
+            Seen::Node(labels, record) => {
+                let carries = |label| self.of == Carriers::Nodes(label);
+                (labels.iter().copied().any(carries), record)
             }
-            (Carriers::Edges(label), Seen::Edge(carried, record)) => (label == carried, record),
-            (Carriers::Nodes(_), Seen::Edge(..)) | (Carriers::Edges(_), Seen::Node(..)) => {
-                return None;
-            }
+            Seen::Edge(label, record) => (self.of.edges() == Some(label), record),
         };
-        carries.then(|| record.get(self.property)).flatten()
+        carries.then_some(record)
     }
 }
 
@@ -267,8 +302,11 @@ pub struct Building<'c> {
 impl Building<'_> {
     /// Where the index has what is `seen`; `None` where it does not.
     pub(crate) fn place(self, seen: Seen<'_>) -> Result<Option<Place>, Unordered> {
-        let kept = self.index.value_of(seen);
-        let place = kept.map(|kept| Place::of(self.id, self.index.sharing, kept));
+        let index = self.index;
+        let place = index.record_of(seen).map(|record| {
+            let kept = record.get(index.property);
+            Place::of(self.id, index.layout(), kept)
+        });
         Ok(place.transpose()?.flatten())
     }
 
@@ -330,7 +368,7 @@ impl Indexes {
     /// Whether whoever changes an edge of `label` is to know all of it, as
     /// for a vertex.
     pub(crate) fn are_of_edges(&self, label: EdgeLabel) -> bool {
-        self.kept().any(|of| of == Carriers::Edges(label))
+        self.kept().any(|of| of.edges() == Some(label))
     }
 
     /// What those are of that writers keep.
@@ -353,11 +391,14 @@ impl Indexes {
     ) -> Result<Upkeep, Unordered> {
         let mut upkeep = Upkeep::default();
         for (id, index) in self.iter().filter(|(_, index)| index.phase.is_kept()) {
-            let [was, is] = [before, after].map(|seen| seen.and_then(|seen| index.value_of(seen)));
+            let [was, is] = [before, after].map(|seen| {
+                let record = seen.and_then(|seen| index.record_of(seen));
+                record.map(|record| record.get(index.property))
+            });
             if was == is {
                 continue;
             }
-            let place = |kept| Place::of(id, index.sharing, kept);
+            let place = |kept| Place::of(id, index.layout(), kept);
             // A value that no index can tell of has no entry to lose.
             let was = was.and_then(|was| place(was).ok().flatten());
             let is = is.map(place).transpose()?.flatten();

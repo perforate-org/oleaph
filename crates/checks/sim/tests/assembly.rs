@@ -14,8 +14,8 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_bft::Epoch;
 use oleaph_bft::dag::{Batch, Command, Decision, Depth, Parcel, Quota, Round, Scores, Subdag};
+use oleaph_bft::{Epoch, Height};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
@@ -70,6 +70,19 @@ fn run_until(assembly: &mut Assembly, done: impl Fn(&Assembly) -> bool) {
 /// Runs `assembly` until `count` commands have run.
 fn run_all(assembly: &mut Assembly, count: usize) {
     run_until(assembly, |so_far| so_far.commands().len().ge(&count));
+}
+
+/// The last height `assembly` committed.
+fn top(assembly: &Assembly) -> Option<Height> {
+    let committed = assembly.committed();
+    committed.iter().filter_map(Subdag::height).max()
+}
+
+/// Checks that a member gets a certificate of the last height `assembly`
+/// committed: it may have only just now.
+fn certifies(assembly: &mut Assembly, seed: u64) {
+    run_until(assembly, |so_far| so_far.certified() == top(so_far));
+    assert_eq!(assembly.certified(), top(assembly), "seed {seed}");
 }
 
 /// Runs `assembly` and checks that it commits more than it had.
@@ -280,9 +293,8 @@ mod dag {
             assert_eq!(ledger(&assembly, seed), given, "seed {seed}");
             // The members say what they applied, and on a whole network
             // their word certifies the ledger up to its last height.
-            let last = assembly.committed().iter().filter_map(Subdag::height).max();
-            assert!(last.is_some(), "seed {seed}");
-            assert_eq!(assembly.certified(), last, "seed {seed}");
+            certifies(&mut assembly, seed);
+            assert!(assembly.certified().is_some(), "seed {seed}");
             assert!(
                 assembly
                     .committed()
@@ -648,9 +660,8 @@ mod dag {
                     ledger(&assembly, seed).len(),
                     usize::try_from(last).unwrap()
                 );
-                let top = assembly.committed().iter().filter_map(Subdag::height).max();
-                assert_eq!(top.map(oleaph_bft::Height::get), Some(last), "seed {seed}");
-                assert_eq!(assembly.certified(), top, "seed {seed}");
+                assert_eq!(top(&assembly), Some(Height::new(last)), "seed {seed}");
+                assert_eq!(assembly.certified(), top(&assembly), "seed {seed}");
                 // Then they rest again.
                 let before = rounds(&assembly, members);
                 assembly.run(CALM).unwrap();
@@ -684,8 +695,7 @@ mod dag {
             assembly.run(CALM).unwrap();
             let run = ledger(&assembly, seed);
             assert!(run.contains(&command(PHASES)), "seed {seed}");
-            let top = assembly.committed().iter().filter_map(Subdag::height).max();
-            assert_eq!(assembly.certified(), top, "seed {seed}");
+            certifies(&mut assembly, seed);
         })
         .unwrap();
     }
@@ -712,8 +722,7 @@ mod dag {
             assembly.run(CALM).unwrap();
             let run = ledger(&assembly, seed);
             assert!(run.contains(&command(PHASES)), "seed {seed}");
-            let top = assembly.committed().iter().filter_map(Subdag::height).max();
-            assert_eq!(assembly.certified(), top, "seed {seed}");
+            certifies(&mut assembly, seed);
         })
         .unwrap();
     }

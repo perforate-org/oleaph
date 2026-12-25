@@ -1971,5 +1971,7 @@ fn a_block_that_waits_is_let_go_once_its_round_is_kept_no_more() {
     assert!(!network.seats[0].core.waiting.contains(id), "let go");
 }
 
+mod foreseen;
 mod parcels;
+mod resting;
 mod standing;

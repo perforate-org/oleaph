@@ -1,0 +1,398 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use oleaph_consensus::NodeId;
+use oleaph_shard::ShardState;
+use oleaph_storage::{Command as Write, WriteBatch};
+use parking_lot::Mutex;
+use tempfile::TempDir;
+
+use super::{Ahead, Applier, Applying, Audience, QUEUED, Until};
+use crate::checkpoint::{Height, Interval};
+use crate::dag::member::consents::Consents;
+use crate::dag::member::runner::{By, Due, Load, Naming, Runner};
+use crate::dag::member::{Holding, Ran};
+use crate::dag::{Base, BlockId, Config, Subdag};
+use crate::fixture::{change_to, ingress, key, order, vouchers};
+use crate::order::Order;
+use crate::replica::fixture::{called, installed};
+use crate::replica::{Depot, Ledger, Parted, Settled};
+use crate::view::{Epoch, Time};
+
+/// How long a test waits for a thread at most.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// No height.
+const NONE: [u64; 0] = [];
+
+impl Applier {
+    /// The heights that ran ahead and were not committed yet, each with its
+    /// time.
+    pub(in crate::dag::member) fn ran_ahead(&self) -> Vec<(Height, Time)> {
+        self.ahead.as_deref().map(Ahead::ran_at).unwrap_or_default()
+    }
+}
+
+/// Tells, of each height, that it ran, and what it left at the key `k`.
+#[derive(Debug)]
+struct Told(Mutex<mpsc::Sender<(Height, Vec<u8>)>>);
+
+impl Audience for Told {
+    fn part(&self, _parted: &Parted) {}
+
+    fn hear(&self, holding: &Holding, ran: &[Ran]) {
+        assert!(matches!(ran[0].settled(), Settled::Applied(_)));
+        let ledger = holding.ledger();
+        let value = ledger.kv().get(b"k").unwrap().unwrap().to_vec();
+        self.0.lock().send((ledger.height(), value)).unwrap();
+    }
+}
+
+/// An applier of a ledger that keeps a state every so many heights, with
+/// whoever hears what ran.
+struct Stand {
+    applier: Applier,
+    heard: Receiver<(Height, Vec<u8>)>,
+    dir: TempDir,
+    handed: u8,
+    /// The heights it made, each signed once.
+    loads: BTreeMap<u8, Load>,
+}
+
+impl Stand {
+    fn new(applying: Applying, every: u64) -> Self {
+        let dir = TempDir::new().unwrap();
+        let depot = Depot::open(dir.path().join("states")).unwrap();
+        let ledger =
+            Ledger::new(ShardState::default()).every(Interval::new(every.try_into().unwrap()));
+        let ledger = ledger.housed(&depot.keys()).unwrap();
+        let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+        let runner = Runner::new(ledger, depot, Consents::default(), config);
+        let (sender, heard) = mpsc::channel();
+        let audience = Arc::new(Told(Mutex::new(sender)));
+        let when = (applying, NodeId::new(1));
+        let applier = Applier::new(when, Holding::new(runner), audience);
+        Self {
+            applier,
+            heard,
+            dir,
+            handed: 0,
+            loads: BTreeMap::new(),
+        }
+    }
+
+    /// Hands over the next height, with where to start again from it.
+    fn hand_based(&mut self) {
+        let due = self.due();
+        let base = Base::at(Height::new(self.handed.into()));
+        let due = due.from(Some(base));
+        self.applier.hand(due).unwrap();
+    }
+
+    /// Hands over the next height, which writes its number.
+    fn hand(&mut self) -> io::Result<()> {
+        let due = self.due();
+        self.applier.hand(due)
+    }
+
+    /// The next height, which writes its number.
+    fn due(&mut self) -> Due {
+        self.handed = self.handed.saturating_add(1);
+        Due::new(self.load(self.handed), Naming::Latest)
+    }
+
+    /// The height `number`, which writes its number.
+    fn load(&mut self, number: u8) -> Load {
+        let load = self.loads.entry(number);
+        load.or_insert_with(|| load_of(number)).clone()
+    }
+
+    /// Foretells those from `from` to `to`.
+    fn foretell_all(&mut self, from: u8, to: u8) {
+        let loads: Vec<Load> = (from..=to).map(|number| self.load(number)).collect();
+        self.foretell(from.into(), loads);
+    }
+
+    /// Foretells `loads`, from the height `from` on.
+    fn foretell(&self, from: u64, loads: impl IntoIterator<Item = Load>) {
+        let ahead = self.applier.ahead.as_deref().unwrap();
+        ahead.expect(Height::new(from), loads);
+        self.applier.rehearse();
+    }
+
+    /// What ran each of the heights the consensus learns of when it asks
+    /// for all.
+    fn ran_by(&mut self) -> Vec<By> {
+        std::iter::from_fn(|| self.applier.next(Until::All).unwrap())
+            .map(|executed| executed.by())
+            .collect()
+    }
+
+    /// The next height that ran, as its audience heard.
+    fn hear(&self) -> u8 {
+        let (height, value) = self.heard.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(value, [u8::try_from(height.get()).unwrap()]);
+        value[0]
+    }
+
+    /// The heights the consensus learns of when it asks so.
+    fn learns(&mut self, until: Until) -> Vec<u64> {
+        std::iter::from_fn(|| self.applier.next(until).unwrap())
+            .map(|executed| executed.settling().height().get())
+            .collect()
+    }
+}
+
+/// The height `number`, which writes its number, signed anew.
+fn load_of(number: u8) -> Load {
+    let at = (Height::new(number.into()), Time::new(number.into()));
+    Load::new(at, vec![writing(number)])
+}
+
+/// A command that writes `number` at the key `k`.
+fn writing(number: u8) -> Vec<u8> {
+    let write = Write::Kv(WriteBatch::new().put("k", [number])).encode();
+    let write = write.unwrap().payload().to_vec();
+    order(&ingress(1_000_000_000, number, write))
+}
+
+/// Heights applied on a thread, which tells the receiver as it calls.
+fn threaded(every: u64) -> (Stand, Receiver<()>) {
+    let (sender, calls) = mpsc::channel();
+    let wake = move || sender.send(()).unwrap();
+    (Stand::new(Applying::Apart(Box::new(wake)), every), calls)
+}
+
+#[test]
+fn a_height_runs_as_it_is_handed_over_when_applied_at_once() {
+    let mut stand = Stand::new(Applying::AtOnce, 100);
+    assert_eq!(stand.learns(Until::Committed), NONE);
+    stand.hand().unwrap();
+    assert_eq!(stand.learns(Until::Committed), [1]);
+    assert_eq!(stand.hear(), 1);
+    assert_eq!(stand.learns(Until::All), NONE, "it learned of it");
+}
+
+#[test]
+fn deferred_heights_run_once_told_or_as_too_many_wait() {
+    let mut stand = Stand::new(Applying::Deferred, 100);
+    for _ in 0..QUEUED {
+        stand.hand().unwrap();
+    }
+    assert_eq!(stand.learns(Until::Committed), NONE);
+    assert!(stand.heard.try_recv().is_err(), "none ran");
+    stand.hand().unwrap();
+    stand.hand().unwrap();
+    assert_eq!(
+        [stand.hear(), stand.hear()],
+        [1, 2],
+        "no more than so many wait"
+    );
+    assert!(stand.heard.try_recv().is_err());
+    assert_eq!(stand.learns(Until::Committed), [1, 2]);
+    assert_eq!(stand.learns(Until::Told), (3..=18).collect::<Vec<u64>>());
+    stand.hand().unwrap();
+    assert_eq!(stand.learns(Until::All), [19]);
+}
+
+#[test]
+fn a_thread_runs_the_heights_in_order_and_calls_once_until_it_is_asked() {
+    let (mut stand, calls) = threaded(100);
+    for _ in 0..3 {
+        stand.hand().unwrap();
+    }
+    // Those who wait hear before the consensus asks.
+    assert_eq!([stand.hear(), stand.hear(), stand.hear()], [1, 2, 3]);
+    calls.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(stand.learns(Until::All), [1, 2, 3]);
+    assert!(calls.try_recv().is_err(), "it was called already");
+    // It asks without waiting, and is called for the next.
+    assert_eq!(stand.learns(Until::Told), NONE);
+    stand.hand().unwrap();
+    stand.hand().unwrap();
+    let mut learned = Vec::new();
+    while learned.len() < 2 {
+        calls.recv_timeout(PATIENCE).unwrap();
+        learned.extend(stand.learns(Until::Told));
+    }
+    assert_eq!(learned, [4, 5]);
+}
+
+#[test]
+fn the_consensus_can_learn_of_a_height_once_anyone_heard_of_it() {
+    let (mut stand, _calls) = threaded(100);
+    for height in 1..=50 {
+        stand.hand().unwrap();
+        assert_eq!(stand.hear(), height);
+        assert_eq!(stand.learns(Until::Told), [u64::from(height)]);
+    }
+}
+
+#[test]
+fn a_thread_applies_what_it_holds_before_it_ends() {
+    let (mut stand, _calls) = threaded(100);
+    // Signed before, as that takes longer than to apply one.
+    let heights: Vec<Due> = (0..QUEUED).map(|_| stand.due()).collect();
+    for due in heights {
+        stand.applier.hand(due).unwrap();
+    }
+    let Stand { applier, heard, .. } = stand;
+    drop(applier);
+    let ran: Vec<u64> = heard.try_iter().map(|(height, _)| height.get()).collect();
+    assert_eq!(ran, (1..=16).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_height_that_cannot_be_applied_is_the_last() {
+    // The second is a checkpoint, whose state has nowhere to go.
+    let (mut stand, _calls) = threaded(2);
+    std::fs::remove_dir_all(stand.dir.path().join("states")).unwrap();
+    for _ in 0..3 {
+        // The thread may have stopped by the third.
+        let _handed = stand.hand();
+    }
+    let first = stand.applier.next(Until::All).unwrap().unwrap();
+    assert_eq!(first.settling().height(), Height::new(1));
+    assert!(stand.applier.next(Until::All).is_err(), "the failure");
+    assert_eq!(stand.hear(), 1);
+    assert!(stand.heard.recv().is_err(), "nobody hears of more");
+    // The thread stopped: it takes in no more than may wait.
+    assert!((0..=QUEUED).any(|_| stand.hand().is_err()));
+}
+
+#[test]
+fn a_height_that_ran_ahead_is_not_run_again() {
+    let mut stand = Stand::new(Applying::Deferred, 100);
+    stand.foretell_all(1, 3);
+    for _ in 0..4 {
+        stand.hand().unwrap();
+    }
+    assert_eq!(
+        stand.ran_by(),
+        [By::Copy, By::Copy, By::Copy, By::Ledger],
+        "the last was not foretold"
+    );
+    assert_eq!([(); 4].map(|()| stand.hear()), [1, 2, 3, 4]);
+}
+
+#[test]
+fn a_height_foretold_otherwise_runs_as_it_was_committed_and_so_do_those_after() {
+    let mut stand = Stand::new(Applying::Deferred, 100);
+    let other = Load::new((Height::new(2), Time::new(2)), vec![writing(9)]);
+    let (first, third) = (stand.load(1), stand.load(3));
+    stand.foretell(1, [first, other, third]);
+    for _ in 0..3 {
+        stand.hand().unwrap();
+    }
+    assert_eq!(stand.ran_by(), [By::Copy, By::Ledger, By::Ledger]);
+    assert_eq!([(); 3].map(|()| stand.hear()), [1, 2, 3]);
+}
+
+#[test]
+fn what_ran_ahead_of_a_state_that_was_kept_since_runs_again() {
+    // The second height is one the ledger keeps a state at.
+    let mut stand = Stand::new(Applying::Deferred, 2);
+    stand.foretell_all(1, 4);
+    for _ in 0..4 {
+        stand.hand_based();
+    }
+    assert_eq!(
+        stand.ran_by(),
+        [By::Copy, By::Copy, By::Ledger, By::Ledger],
+        "none is adopted that was copied before"
+    );
+    assert_eq!([(); 4].map(|()| stand.hear()), [1, 2, 3, 4]);
+}
+
+#[test]
+fn a_thread_runs_ahead_what_another_then_takes() {
+    let (mut stand, _calls) = threaded(100);
+    stand.foretell_all(1, 8);
+    let ahead = stand.applier.ahead.as_deref().unwrap();
+    ahead.settle(8);
+    for _ in 0..8 {
+        stand.hand().unwrap();
+    }
+    assert_eq!(stand.ran_by(), [By::Copy; 8]);
+    // One that is taken as it runs is waited for, or never started.
+    for number in 9..=60 {
+        stand.foretell_all(number, number);
+        stand.hand().unwrap();
+        assert_eq!(stand.ran_by().len(), 1);
+    }
+    assert_eq!([(); 60].map(|()| stand.hear()).last(), Some(&60));
+}
+
+#[test]
+fn an_applier_that_starts_again_lets_go_of_what_was_foretold() {
+    let mut stand = Stand::new(Applying::Deferred, 100);
+    stand.foretell_all(1, 2);
+    stand.applier.restart(Height::ZERO);
+    stand.hand().unwrap();
+    assert_eq!(stand.ran_by(), [By::Ledger]);
+}
+
+/// A sub-DAG that is the height `height`.
+fn foreseen(height: u8) -> Subdag {
+    let leader = BlockId::new([height; 32]);
+    Subdag::alone(leader, Some(Height::new(height.into())))
+}
+
+#[test]
+fn heights_are_foretold_as_the_consensus_foresees_them_but_for_a_change() {
+    let mut stand = Stand::new(Applying::Deferred, 100);
+    assert!(stand.applier.foretells(), "at first");
+    let change = Order::Change(change_to(2, &[1, 2, 3, 4])).encode();
+    let height = |subdag: &Subdag| u8::try_from(subdag.height().unwrap().get()).unwrap();
+    let loads = BTreeMap::from([1, 2, 4].map(|number| (number, stand.load(number))));
+    let foreseen = (1..=4).map(foreseen).collect();
+    stand.applier.foretell(Height::ZERO, foreseen, |subdag| {
+        let load = loads.get(&height(subdag)).cloned();
+        let at = (Height::new(3), Time::new(3));
+        load.or_else(|| Some(Load::new(at, vec![change.clone()])))
+    });
+    for _ in 0..3 {
+        stand.hand().unwrap();
+    }
+    assert_eq!(stand.ran_by(), [By::Copy, By::Copy, By::Ledger]);
+    let ahead = stand.applier.ahead.as_deref().unwrap();
+    assert!(ahead.take(&loads[&4]).is_none(), "nor any after it");
+}
+
+#[test]
+fn heights_applied_at_once_are_not_foretold() {
+    let stand = Stand::new(Applying::AtOnce, 100);
+    assert!(!stand.applier.foretells());
+}
+
+#[test]
+fn when_heights_are_applied_says_which_it_is() {
+    let each = [
+        Applying::AtOnce,
+        Applying::Deferred,
+        Applying::Apart(Box::new(|| {})),
+    ];
+    assert_eq!(format!("{each:?}"), "[AtOnce, Deferred, Apart]");
+}
+
+#[test]
+fn a_height_tells_what_fuel_its_calls_burned() {
+    let dir = TempDir::new().unwrap();
+    let depot = Depot::open(dir.path().join("states")).unwrap();
+    let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+    let holding = Holding::new(Runner::new(installed(), depot, Consents::default(), config));
+    let burned = |fuels: &[&str]| {
+        let calls = fuels.iter().zip(1..).map(|(fuel, nonce)| {
+            let call = called("tells", fuel).encode().unwrap();
+            order(&ingress(100, nonce, call.payload().to_vec()))
+        });
+        let at = (holding.height().next().unwrap(), Time::new(1));
+        let due = Due::new(Load::new(at, calls.collect()), Naming::Latest);
+        holding.run(due, None, |_parted| {}).unwrap().burned()
+    };
+    assert_eq!(burned(&["7", "5"]), 12);
+    assert_eq!(burned(&[]), 0);
+}

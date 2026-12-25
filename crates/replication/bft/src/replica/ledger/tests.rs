@@ -2,6 +2,7 @@
 
 mod filed;
 mod outage;
+mod rehearsals;
 mod states;
 mod threads;
 
@@ -606,7 +607,7 @@ fn a_ledger_starts_again_from_the_state_it_kept() {
     let awaited = Ledger::awaiting(oleaph_shard::ShardId::new(1))
         .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
-    assert!(!awaited.awaits(), "it holds the state");
+    assert!(!awaited.course().awaits(), "it holds the state");
     let garbage = Haul::new(b"garbage".to_vec(), Digest::new([0; 32]), Vec::new());
     assert!(
         Ledger::new(ShardState::default())

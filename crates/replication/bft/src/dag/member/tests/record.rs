@@ -76,14 +76,16 @@ fn a_record_gives_each_state_the_committee_signed() {
     }
     assert!(shown >= 2, "{shown}");
     assert_eq!(replay.ledger().height(), Height::new(7));
-    let ledger = table.members[0].ledger();
-    assert_eq!(replay.ledger().attested(), ledger.attested());
+    let own = table.members[0].holding().ledger().attested();
+    assert_eq!(replay.ledger().attested(), own);
 }
 
 /// The state the member at seat 0 kept last, and the heights after it.
 fn halfway(table: &mut Table) -> (Picture, Vec<Passed>) {
-    let _stored = table.members[0].depot.newest().unwrap().unwrap();
-    let picture = table.members[0].picture().unwrap();
+    let member = &mut table.members[0];
+    let _stored = member.holding.runner().depot().newest().unwrap().unwrap();
+    member.whole = member.holding.whole();
+    let picture = member.picture().unwrap();
     let mut record = record(table, 0);
     let state = picture.state();
     let mut kept = record.iter().filter_map(Passed::kept);
@@ -478,12 +480,12 @@ fn a_moment_may_end_within_a_height() {
     }
     table.submit(0, put(1, "d", b"1"));
     table.carry();
-    let to = table.members[0].ledger().now();
+    let to = table.members[0].holding().ledger().now();
     write(&mut table, 2);
     let stretch = past(&mut table, 0, 0, u64::MAX);
     let at_five = Time::new(5_000_000);
     assert!(moment(to) < moment(at_five), "it commits ahead");
-    let now = table.members[0].ledger().kv().now();
+    let now = table.members[0].holding().ledger().kv().now();
     assert_eq!(now, moment(at_five), "and moved the clock");
 
     let mut rewind = Rewind::new(replay(unwritten()), to);
@@ -498,7 +500,7 @@ fn a_moment_may_end_within_a_height() {
     assert_eq!(then.kv().pending().count(), 1, "but for what is prepared");
 
     let late = |ledger: Ledger, moment| Rewind::new(replay(ledger), moment).is_late();
-    let after = table.members[0].ledger().clone();
+    let after = table.members[0].holding().ledger().clone();
     assert!(late(after.clone(), to));
     assert!(!late(after, at_five));
     assert!(!late(then, to));

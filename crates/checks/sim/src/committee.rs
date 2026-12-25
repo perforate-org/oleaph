@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Config, Host, Member, Message, Round};
+use oleaph_bft::dag::{Applying, Config, Host, Member, Message, Parting, Round};
 use oleaph_bft::{
     Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
-    Ledger, Nonce, Pace, Parted, Setting, Settled, SignedIngress, Slack, Time, Vouchers,
+    Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Time, Vouchers,
 };
 use oleaph_client::{
     Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft, patience,
@@ -64,6 +64,10 @@ type SimReplica = oleaph_bft::dag::Replica<Wire>;
 /// How long a member waits for what it asked for before it asks again:
 /// past a message there and its answer back.
 const BEAT: Duration = Duration::from_millis(100);
+
+/// How often a member applies the heights its consensus committed: apart
+/// from it, as real nodes do.
+const APPLIES: Duration = Duration::from_millis(5);
 
 /// How long a member waits for the leaders of a round the first time.
 const PACE: Pace = Pace::new(Duration::from_secs(1));
@@ -587,6 +591,16 @@ fn start(
             }
         }
     }));
+    let applying = Arc::downgrade(&replica);
+    drop(SimRuntime::spawn(async move {
+        loop {
+            SimRuntime::sleep(APPLIES).await;
+            match applying.upgrade() {
+                Some(held) => held.collect(),
+                None => return,
+            }
+        }
+    }));
     Ok(replica)
 }
 
@@ -676,8 +690,14 @@ impl Host for Wire {
         &self.caller
     }
 
+    fn applying(&self) -> Applying {
+        Applying::Deferred
+    }
+
     /// The simulation splits no shard.
-    fn part(&self, _parted: &Parted) {}
+    fn parting(&self) -> Parting {
+        Parting::new(|_parted| {})
+    }
 
     /// No one listens there to what its apps publish.
     fn post(&self, _namespace: NamespaceId, _posted: &oleaph_bft::Posted) {}

@@ -34,7 +34,6 @@
 
 mod arena;
 mod bits;
-mod block;
 mod bunch;
 mod dense;
 mod hash;

@@ -9,16 +9,15 @@ mod branch;
 mod change;
 pub(crate) mod changed;
 pub(crate) mod eval;
-mod facts;
+pub(crate) mod facts;
 pub(crate) mod fault;
 pub(crate) mod fill;
-mod function;
+pub(crate) mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
-pub(crate) mod heading;
 pub(crate) mod known;
 mod lookup;
-mod walk;
+pub(crate) mod shown;
 pub(crate) mod wanted;
 
 use std::collections::BTreeSet;
@@ -31,10 +30,13 @@ use self::changed::Changes;
 use self::facts::Facts;
 use self::fault::Fault;
 use self::known::Known;
+use self::lookup::paged::Ahead;
+use self::lookup::{near, paged, walk};
+use self::wanted::{Wanted, last};
 use crate::catalog::index::Indexes;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::{Expr, Order};
-use crate::plan::{Branch, Listed, Repeats, Slot, Step};
+use crate::plan::{Branch, Leading, Listed, Repeats, Slot, Step};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::graph::Graph;
@@ -186,6 +188,11 @@ impl<'run, G: Graph> Run<'run, G> {
                 Ok(found)
             }
             Step::Hop(hop) => walk::hop(self.known.parts(), hop, &rows).await,
+            Step::Near(hop, lookup) => near::near(&mut self.known, hop, lookup, &rows).await,
+            Step::Page(hop, lookup, paging) => {
+                paged::paged(&mut self.known, hop, (lookup, paging), &rows).await
+            }
+            Step::Leading(leading) => self.leading(within, leading, rows).await,
             Step::Filter(conditions) => self.filter(conditions, rows).await,
             Step::Let(slot, value) => {
                 let mut rows = rows;
@@ -287,6 +294,27 @@ impl<'run, G: Graph> Run<'run, G> {
             out = within_bounds(out)?;
         }
         Ok(out)
+    }
+
+    /// The first few of what becomes of `rows` and those that come after them.
+    async fn leading(
+        &mut self,
+        within: &impl Within<G>,
+        leading: &Leading,
+        mut rows: Vec<Row>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let Leading { by, most, rest, .. } = leading;
+        let mut first = Vec::new();
+        loop {
+            let ahead = Ahead::of(*rest, &mut rows);
+            first.extend(within.steps(self, 1, &leading.steps, rows).await?);
+            first = within_bounds(Wanted::First(*most, by).of(first))?;
+            let ahead = ahead.before(by, last(*most, by, &first).as_deref());
+            if ahead.is_empty() {
+                return Ok(first);
+            }
+            rows = within.steps(self, 0, &leading.more, ahead).await?;
+        }
     }
 
     /// What `expr` is for each of `rows`.

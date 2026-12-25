@@ -10,6 +10,8 @@ mod early;
 pub(crate) mod expr;
 pub(crate) mod lower;
 mod narrow;
+pub(crate) mod ranked;
+pub(crate) mod returned;
 mod seek;
 mod start;
 
@@ -177,6 +179,35 @@ pub(crate) struct Lookup {
     pub by: Vec<(CmpOp, Expr)>,
 }
 
+/// How a hop takes the edges of a vertex a few at a time, by the value that an
+/// index has of them.
+#[derive(Debug, Clone)]
+pub(crate) struct Paging {
+    /// The order of the values.
+    pub order: Order,
+    /// How many it takes first.
+    pub first: u32,
+    /// Where the last row of those of a vertex says what comes after it, if
+    /// anything may.
+    pub rest: Slot,
+}
+
+/// Rows of which only the first few are wanted, taken a few at a time.
+#[derive(Debug, Clone)]
+pub(crate) struct Leading {
+    /// What takes the next, from a row that has something in `rest`.
+    pub more: Vec<Step>,
+    /// The place.
+    pub rest: Slot,
+    /// What becomes of each row.
+    pub steps: Vec<Step>,
+    /// The order of the rows after that. Those that come after a row of the
+    /// first are not before it by the first of these.
+    pub by: Vec<(Expr, Order)>,
+    /// How many are wanted.
+    pub most: usize,
+}
+
 /// Steps carried out for many rows at once, each of which they mark with a
 /// number, so that what came of each can be told apart.
 #[derive(Debug, Clone)]
@@ -212,6 +243,13 @@ pub(crate) enum Step {
     /// from every vertex, for each row. It puts the vertex where the hop
     /// sets out from.
     Along(Hop, Lookup),
+    /// A row for each place a hop leads by an edge that an index tells of,
+    /// among those of the vertex it sets out from.
+    Near(Hop, Lookup),
+    /// As [`Self::Near`], for the next few of these edges.
+    Page(Hop, Lookup, Paging),
+    /// The first few rows of what becomes of these.
+    Leading(Box<Leading>),
     /// The rows for which each of these is true.
     Filter(Vec<Expr>),
     /// Another variable.
@@ -304,6 +342,8 @@ impl Step {
             | Self::Lookup(..)
             | Self::Hop(_)
             | Self::Along(..)
+            | Self::Near(..)
+            | Self::Page(..)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -314,6 +354,7 @@ impl Step {
             | Self::Alike { .. }
             | Self::Project(_, Repeats::Kept) => true,
             Self::Fold { .. }
+            | Self::Leading(_)
             | Self::Project(_, Repeats::Dropped)
             | Self::Sort(_)
             | Self::Slice { .. }
@@ -336,9 +377,10 @@ impl Step {
         match self {
             Self::Filter(all) => all.iter_mut().collect(),
             Self::Seek(_, value) | Self::Let(_, value) => vec![value],
-            Self::Lookup(_, _, lookup) | Self::Along(_, lookup) => {
-                lookup.by.iter_mut().map(|(_, value)| value).collect()
-            }
+            Self::Lookup(_, _, lookup)
+            | Self::Along(_, lookup)
+            | Self::Near(_, lookup)
+            | Self::Page(_, lookup, _) => lookup.by.iter_mut().map(|(_, value)| value).collect(),
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
                 let folds = folds
@@ -348,6 +390,7 @@ impl Step {
             }
             Self::Project(columns, _) => columns.iter_mut().map(|(_, value)| value).collect(),
             Self::Sort(keys) => keys.iter_mut().map(|(key, _)| key).collect(),
+            Self::Leading(leading) => leading.by.iter_mut().map(|(key, _)| key).collect(),
             Self::Slice { skip, most } => [skip, most].into_iter().flatten().collect(),
             Self::Scan(..)
             | Self::Hop(_)
@@ -373,6 +416,7 @@ impl Step {
             Self::Optional(branch) => vec![&mut branch.steps],
             Self::Pair { left, right, .. } => vec![&mut left.steps, &mut right.steps],
             Self::Each { steps, .. } => vec![steps],
+            Self::Leading(leading) => vec![&mut leading.more, &mut leading.steps],
             Self::Combine { with, .. } => vec![with],
             Self::Merge(matcher, _) => vec![&mut matcher.steps],
             Self::Scan(..)
@@ -380,6 +424,8 @@ impl Step {
             | Self::Lookup(..)
             | Self::Hop(_)
             | Self::Along(..)
+            | Self::Near(..)
+            | Self::Page(..)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -404,11 +450,14 @@ impl Step {
             | Self::Seek(slot, _)
             | Self::Lookup(slot, ..)
             | Self::Let(slot, _) => vec![*slot],
-            Self::Hop(hop) | Self::Along(hop, _) => {
+            Self::Hop(hop) | Self::Along(hop, _) | Self::Near(hop, _) | Self::Page(hop, ..) => {
                 let mut places = vec![hop.from, landed(hop.to)];
                 places.extend(hop.edge.map(landed));
                 if let Reach::Many(walks) = &hop.reach {
                     places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
+                }
+                if let Self::Page(.., paging) = self {
+                    places.push(paging.rest);
                 }
                 places
             }
@@ -422,6 +471,7 @@ impl Step {
                 [&[left.mark, right.mark], fills.as_slice()].concat()
             }
             Self::Each { fills, .. } => fills.clone(),
+            Self::Leading(leading) => vec![leading.rest],
             Self::Fold { folds, times, .. } => {
                 let folds = folds.iter().map(|(slot, _)| *slot);
                 folds.chain([*times]).collect()

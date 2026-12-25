@@ -26,7 +26,10 @@ use oleaph_storage::{
     Window,
 };
 
+pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
+use self::rehearsal::Upkeep;
+pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
@@ -55,7 +58,9 @@ use crate::rejection::{Fault, Faulty as _, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod course;
 mod group;
+mod rehearsal;
 mod reunion;
 mod slack;
 
@@ -184,7 +189,8 @@ pub struct Ledger {
     tree: StateTree,
     /// How many blocks it applied.
     height: Height,
-    interval: Interval,
+    /// Where its state comes from, and when it is kept.
+    course: Course,
     writers: Writers,
     trust: Trust,
     /// Its namespace's name, if its charter gives it one.
@@ -193,7 +199,6 @@ pub struct Ledger {
     terms: Terms,
     commands: Commands,
     directing: Directing,
-    origin: Origin,
     /// The leaves of the tree the blocks applied since it last named its
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
@@ -217,6 +222,8 @@ pub struct Ledger {
     /// the root cannot say the state.
     keeping: Option<Milestone>,
     brink: Brink,
+    /// What changed it but heights.
+    upkeep: Upkeep,
 }
 
 /// The ledger as it was before the first change that is of after a moment.
@@ -232,33 +239,6 @@ enum Brink {
     Ahead(Deadline),
     /// One was: this is the ledger before it.
     Passed(Box<Ledger>),
-}
-
-/// Where a ledger's state comes from, which says where its checkpoints
-/// fall and whether it holds the state at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    /// A charter's shard: a checkpoint every interval.
-    Chartered,
-    /// A shard a split made, from the keys the split handed on: a
-    /// checkpoint at its first block too, so that a member that missed
-    /// the split soon has a certified state to take.
-    Parted,
-    /// A shard a split made while the replica took the state of the shard
-    /// it split from, past the split: it holds nothing until it takes the
-    /// state at a checkpoint the shard's committee certified.
-    Awaited,
-}
-
-impl Origin {
-    /// Where the state comes from once the replica took it at a
-    /// checkpoint.
-    const fn taken(self) -> Self {
-        match self {
-            Self::Chartered => Self::Chartered,
-            Self::Parted | Self::Awaited => Self::Parted,
-        }
-    }
 }
 
 impl Ledger {
@@ -280,7 +260,6 @@ impl Ledger {
             apps: Apps::default(),
             callers: Callers::default(),
             height: Height::ZERO,
-            interval: Interval::DEFAULT,
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
             name: None,
@@ -288,7 +267,7 @@ impl Ledger {
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
-            origin: Origin::Chartered,
+            course: Course::CHARTERED,
             touched: Touched::default(),
             group: Group::default(),
             hands: oleaph_hands::most(),
@@ -297,6 +276,7 @@ impl Ledger {
             kept: Milestone::NONE,
             keeping: None,
             brink: Brink::Unasked,
+            upkeep: Upkeep::default(),
         }
     }
 
@@ -312,7 +292,7 @@ impl Ledger {
         let nothing = (&Receipts::new(), &Imports::default());
         let tree = StateTree::of(&state, nothing, apps.all_came_to())?;
         Ok(Self {
-            origin: Origin::Parted,
+            course: Course::PARTED,
             apps,
             ..Self::over(state, tree).on(terms)
         })
@@ -327,15 +307,9 @@ impl Ledger {
     pub fn awaiting(shard: ShardId) -> Self {
         let unknown = Shard::whole(NamespaceId::DEFAULT, shard);
         Self {
-            origin: Origin::Awaited,
+            course: Course::AWAITED,
             ..Self::new(ShardState::new(unknown, KvState::default()))
         }
-    }
-
-    /// Whether it awaits the state of its shard, as [`Ledger::awaiting`]
-    /// says.
-    pub(crate) const fn awaits(&self) -> bool {
-        matches!(self.origin, Origin::Awaited)
     }
 
     /// The same ledger, in which only `writers` write. Every replica of
@@ -433,7 +407,8 @@ impl Ledger {
     /// The same ledger, with a checkpoint every `interval` blocks.
     #[must_use]
     pub fn every(self, interval: Interval) -> Self {
-        Self { interval, ..self }
+        let course = self.course.every(interval);
+        Self { course, ..self }
     }
 
     /// The same ledger, which keeps its keys through a restart from now on,
@@ -468,7 +443,7 @@ impl Ledger {
             callers,
             terms,
             height: held.height(),
-            origin: self.origin.taken(),
+            course: self.course.taken(),
             kept,
             keeping: Some(held),
             ..self
@@ -698,6 +673,11 @@ impl Ledger {
         self.apps.take_posted()
     }
 
+    /// The fuel the calls of the height it applied last burned.
+    pub(crate) const fn burned(&self) -> u64 {
+        self.apps.burned()
+    }
+
     /// The first moment `committee` has something the shard's apps asked
     /// for to do at.
     pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
@@ -760,15 +740,17 @@ impl Ledger {
 
     /// Whether a checkpoint falls at the height it reached.
     pub(crate) fn falls(&self) -> bool {
-        let first = Height::ZERO.next() == Some(self.height);
-        match self.origin {
-            Origin::Parted => first || self.interval.at(self.height),
-            Origin::Chartered | Origin::Awaited => self.interval.at(self.height),
-        }
+        self.course.falls(self.height)
+    }
+
+    /// Where its state comes from, and when it is kept.
+    pub(crate) const fn course(&self) -> Course {
+        self.course
     }
 
     /// As [`Ledger::snapshot`], with where the consensus starts again.
     fn cut(&mut self, annals: &Annals, start: &[u8]) -> io::Result<Snapshot> {
+        self.upkeep.count();
         let own = (
             &mut self.receipts,
             &self.imports,
@@ -799,6 +781,7 @@ impl Ledger {
     /// Learns that the keys of a state it kept were written, as `shelved`
     /// says: later states go by that.
     pub(crate) fn shelved(&mut self, shelved: &Shelved) {
+        self.upkeep.count();
         self.state.shelved(shelved);
     }
 
@@ -824,6 +807,7 @@ impl Ledger {
     ///
     /// When a key cannot be read, or they do not hold what it did.
     pub(crate) fn gathered(&mut self, gathered: &Gathered) -> Result<(), Fault> {
+        self.upkeep.count();
         // The tree is of the keys as they are now before it names the files.
         self.grow()?;
         match self.state.install(gathered) {
@@ -842,6 +826,7 @@ impl Ledger {
     ///
     /// When a file cannot be taken out.
     pub(crate) fn clear(&mut self, last: &Shelf) -> io::Result<()> {
+        self.upkeep.count();
         let cleared = self.state.tidy(last);
         Ok(cleared.map_err(Fault::from)?)
     }
@@ -862,6 +847,7 @@ impl Ledger {
     /// When the state is no further than its own, does not decode, or
     /// is not the one `state` names; the ledger is then as it was.
     pub(crate) fn leap(&mut self, state: Milestone, haul: &Haul) -> io::Result<Snapshot> {
+        self.upkeep.count();
         // What stays of its keys is what they are now.
         self.grow()?;
         let manifest = haul.manifest().map_err(undecodable)?;
@@ -907,7 +893,7 @@ impl Ledger {
         self.callers = callers;
         self.terms = terms;
         self.height = height;
-        self.origin = self.origin.taken();
+        self.course = self.course.taken();
         let chunks = Framed::read(haul.framed()).map_err(undecodable)?.chunks();
         let pieces: Vec<_> = chunks.map(|chunk| Piece::fresh(chunk.to_vec())).collect();
         Snapshot::of(height, pieces, self.keeps())
@@ -950,6 +936,7 @@ impl Ledger {
         kept: Option<Milestone>,
         vouchers: &Vouchers,
     ) -> Result<(), Fault> {
+        self.upkeep.count();
         let _settled = self.pass(time, commands, vouchers)?;
         let _posted = self.take_posted();
         self.keeping = kept;

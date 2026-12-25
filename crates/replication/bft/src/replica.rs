@@ -14,7 +14,9 @@ pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
+pub(crate) use self::ledger::Course;
 pub use self::ledger::{KeysIn, Ledger, Settled, Slack, Unwhole, reunite};
+pub(crate) use self::ledger::{Rehearsed, Rehearsing};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::{Carried, Unbrought};
@@ -27,7 +29,7 @@ pub use self::rules::shared::{Errand, Meter, Quota, Shared, Tenancy, Tenant, Usa
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Rules};
 pub(crate) use self::states::Snapshot;
-pub(crate) use self::states::{Depot, Haul, States, Written, annals, start};
+pub(crate) use self::states::{Depot, Haul, States, Whole, Written, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;

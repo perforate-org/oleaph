@@ -4,10 +4,11 @@ use std::error::Error;
 use std::future::Future;
 
 use lara_graph::NodeLabel;
-use oleaph_data::{Beside, NodeId, edge_record_key};
+use oleaph_codec::Order;
+use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 
-use crate::catalog::index::entry::Stretch;
+use crate::catalog::index::entry::{Stretch, node_of};
 use crate::catalog::mark::Mark;
 
 /// The place of a record, which keeps the properties of a vertex or an edge:
@@ -54,8 +55,7 @@ impl RecordOf {
     /// The key that keeps it.
     #[must_use]
     pub fn key(&self) -> Vec<u8> {
-        let [_, _, high, low, number @ ..] = self.beside.to_bits().to_be_bytes();
-        let node = NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number));
+        let node = node_of(self.beside);
         self.edge.map_or_else(
             || Beside::records().key(node),
             |edge| edge_record_key(node, edge),
@@ -75,6 +75,32 @@ pub struct Listing {
     /// The entries in each stretch that was asked for, their keys and what
     /// they keep, in key order.
     pub entries: Vec<Vec<(Vec<u8>, Vec<u8>)>>,
+}
+
+/// A page of the entries that an index has beside the vertices of a
+/// partition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "it says all that tells it")]
+pub struct Page {
+    /// The partition.
+    pub partition: Vgp,
+    /// Where they lie, all of it in the partition's slot.
+    pub stretch: Stretch,
+    /// From which end on.
+    pub order: Order,
+    /// How many there are at most.
+    pub most: u32,
+}
+
+/// What a graph has where a [`Page`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "a graph says both")]
+pub struct Paged {
+    /// What [`Mark::key`] of the partition holds.
+    pub mark: Mark,
+    /// The entries, their keys and what they keep, in the order that was
+    /// asked for. Fewer than asked for are all there are.
+    pub entries: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// A graph as of one moment, and the keys beside it, however they are
@@ -109,6 +135,10 @@ pub trait Graph: Sync {
         &self,
         stretches: &[Stretch],
     ) -> impl Future<Output = Result<Listing, Self::Error>> + Send;
+
+    /// What it has where each of `pages` is, in their order.
+    fn paged(&self, pages: &[Page])
+    -> impl Future<Output = Result<Vec<Paged>, Self::Error>> + Send;
 }
 
 #[cfg(test)]
