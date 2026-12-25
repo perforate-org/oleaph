@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Console, awaited, client, consensus_key_of, key_of, once, principal_of};
+use super::{Console, alone, awaited, client, key_of, once, principal_of};
 
 /// Has s`shard` believe the committee of its peer, whose lines are `peer`.
 fn believe(console: &mut Console, dir: &Path, shard: u64, peer: &str) {
@@ -25,18 +25,17 @@ fn believe(console: &mut Console, dir: &Path, shard: u64, peer: &str) {
 /// other's committee: each may use 100 units of it in a second, and none is
 /// spare. The charters of the two come with it.
 fn landlord(dir: &Path, clients: &[String]) -> (Console, [String; 2]) {
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let listen = socket.local_addr().unwrap().to_string();
-    let charter = |name: &str, lines: &str| {
+    let charter = |name: &str, shard: u64, lines: &str| {
         let file = dir.join(name);
-        let member = format!("member 1 {listen} {transport} {consensus} alice");
-        std::fs::write(&file, format!("{lines}\n{member}\n")).unwrap();
+        let member = alone(dir, shard, &listen);
+        std::fs::write(&file, format!("shard {shard}\n{lines}\n{member}")).unwrap();
         file.to_str().unwrap().to_owned()
     };
-    let steward = format!("shard 90\nsteward {}", principal_of(dir));
-    let directory = charter("directory", &steward);
-    let shared = charter("shared", "shard 91\nshared 90 100 0");
+    let steward = format!("steward {}", principal_of(dir));
+    let directory = charter("directory", 90, &steward);
+    let shared = charter("shared", 91, "shared 90 100 0");
     let mut args = vec!["--id", "1", "--listen", &listen];
     args.extend(["--bft", &directory, "--bft", &shared]);
     args.extend(clients.iter().flat_map(|key| ["--client", key]));
@@ -154,11 +153,13 @@ fn the_nodes_carry_what_opens_and_erases_a_namespace() {
 }
 
 #[test]
-fn a_node_that_keeps_no_shared_shard_has_no_errands() {
+fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
     let mut console = Console::start(&args, dir.path());
     let answer = console.ask("after errand", 1);
     assert_eq!(answer, "ok: nothing to errand", "no round to wait for");
+    let recorded = console.ask("after record", 1);
+    assert_eq!(recorded, "ok: nothing to record", "it has no charter");
     assert!(console.quit().is_empty(), "nothing more");
 }

@@ -176,7 +176,7 @@ mod tests {
     use crate::parsed::{Parsed, Unfit};
 
     fn changes(text: &str) -> Vec<IndexChange> {
-        match Parsed::of(text) {
+        match Parsed::gql(text) {
             Err(Unfit::Indexing(changes)) => changes,
             other => panic!("{text}: {other:?}"),
         }
@@ -240,10 +240,10 @@ mod tests {
             "CREATE INDEX i FOR (n)-[e:L]->() ON (n, e.p.q)",
             "CREATE INDEX i FOR (n:L) ON (n.p.q)",
         ] {
-            let parsed = Parsed::of(text);
+            let parsed = Parsed::gql(text);
             assert!(matches!(parsed, Err(Unfit::Refused(_))), "{text}");
         }
-        let wrong = Parsed::of("CREATE INDEX i FOR (n) ON (n.p)");
+        let wrong = Parsed::gql("CREATE INDEX i FOR (n) ON (n.p)");
         assert!(matches!(wrong, Err(Unfit::Invalid(_))), "{wrong:?}");
     }
 }

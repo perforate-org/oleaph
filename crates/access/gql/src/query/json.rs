@@ -11,38 +11,61 @@ use leaph_gql::Value;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::Answer;
+use crate::{Answer, Text, numbered};
 
-/// A query as a client writes it: `{"query": "…", "parameters": {…}}`, the
-/// parameters by their names without the `$`, or left out.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A query as a client writes it: `{"query": "…", "parameters": …}`, the
+/// parameters or none.
+///
+/// Those of one in GQL are an object of them by their names without the
+/// `$`, and those of one in SQL an array, of which `$1` is the first.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Request {
+    text: Text,
+    parameters: BTreeMap<String, Value>,
+}
+
+/// The JSON of a request, whose parameters are a `P`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Form<P> {
     query: String,
     #[serde(default)]
-    parameters: BTreeMap<String, Json>,
+    parameters: P,
 }
 
 impl Request {
-    /// The request that `bytes` hold, if they do.
+    /// The request in GQL that `bytes` hold, if they do.
     #[must_use]
-    pub fn read(bytes: &[u8]) -> Option<Self> {
-        serde_json::from_slice(bytes).ok()
+    pub fn gql(bytes: &[u8]) -> Option<Self> {
+        let form: Form<BTreeMap<String, Json>> = serde_json::from_slice(bytes).ok()?;
+        let parameters = form.parameters.iter();
+        let parameters = parameters.map(|(name, value)| (name.clone(), read(value)));
+        Some(Self {
+            text: Text::gql(form.query),
+            parameters: parameters.collect(),
+        })
+    }
+
+    /// The request in SQL that `bytes` hold, if they do.
+    #[must_use]
+    pub fn sql(bytes: &[u8]) -> Option<Self> {
+        let form: Form<Vec<Json>> = serde_json::from_slice(bytes).ok()?;
+        Some(Self {
+            text: Text::sql(form.query),
+            parameters: numbered(form.parameters.iter().map(read)),
+        })
     }
 
     /// The query.
     #[must_use]
-    pub fn query(&self) -> &str {
-        &self.query
+    pub const fn text(&self) -> &Text {
+        &self.text
     }
 
     /// The values of its parameters.
     #[must_use]
-    pub fn parameters(&self) -> BTreeMap<String, Value> {
-        let parameters = self.parameters.iter();
-        parameters
-            .map(|(name, value)| (name.clone(), read(value)))
-            .collect()
+    pub const fn parameters(&self) -> &BTreeMap<String, Value> {
+        &self.parameters
     }
 }
 
@@ -113,7 +136,7 @@ mod tests {
     use serde_json::json;
 
     use super::{Request, answer};
-    use crate::{Answer, Value};
+    use crate::{Answer, Text, Value};
 
     #[test]
     fn a_request_holds_a_query_and_its_parameters() {
@@ -123,9 +146,9 @@ mod tests {
                 "a": 1, "b": u64::MAX, "c": 0.5, "d": "x", "e": [true, null], "f": { "g": -1 },
             },
         });
-        let request = Request::read(body.to_string().as_bytes()).unwrap();
-        assert_eq!(request.query(), "RETURN $a");
-        let parameters: Vec<_> = request.parameters().into_values().collect();
+        let request = Request::gql(body.to_string().as_bytes()).unwrap();
+        assert_eq!(request.text(), &Text::gql("RETURN $a"));
+        let parameters: Vec<_> = request.parameters().values().cloned().collect();
         assert_eq!(
             parameters,
             [
@@ -137,7 +160,21 @@ mod tests {
                 Value::Record(vec![("g".to_owned(), Value::Int64(-1))]),
             ]
         );
-        let bare = Request::read(br#"{"query": "RETURN 1"}"#).unwrap();
+        let bare = Request::gql(br#"{"query": "RETURN 1"}"#).unwrap();
+        assert!(bare.parameters().is_empty(), "they may be left out");
+    }
+
+    #[test]
+    fn the_parameters_of_sql_have_numbers() {
+        let body = r#"{"query": "SELECT $1, $2", "parameters": ["a", 2]}"#;
+        let request = Request::sql(body.as_bytes()).unwrap();
+        assert_eq!(request.text(), &Text::sql("SELECT $1, $2"));
+        let parameters = request.parameters();
+        assert_eq!(parameters.len(), 2);
+        assert_eq!(parameters.get("1"), Some(&Value::Text("a".to_owned())));
+        assert_eq!(parameters.get("2"), Some(&Value::Int64(2)));
+        assert_eq!(Request::gql(body.as_bytes()), None, "GQL's have names");
+        let bare = Request::sql(br#"{"query": "SELECT 1"}"#).unwrap();
         assert!(bare.parameters().is_empty(), "they may be left out");
     }
 
@@ -150,7 +187,8 @@ mod tests {
             r#"{"query": 1}"#,
             r#"{"query": "RETURN 1", "limit": 3}"#,
         ] {
-            assert_eq!(Request::read(body.as_bytes()), None, "{body}");
+            assert_eq!(Request::gql(body.as_bytes()), None, "{body}");
+            assert_eq!(Request::sql(body.as_bytes()), None, "{body}");
         }
     }
 

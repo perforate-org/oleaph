@@ -305,7 +305,7 @@ mod tests {
     /// The member line of node `id`, run by `operator`.
     fn member(id: u8, operator: &str) -> String {
         let transport = secret(id).public_key(KeyPurpose::Transport);
-        let consensus = secret(id).public_key(KeyPurpose::Consensus);
+        let consensus = secret(id).public_key(KeyPurpose::Enrolment);
         format!("member {id} 127.0.0.1:700{id} {transport} {consensus} {operator}")
     }
 

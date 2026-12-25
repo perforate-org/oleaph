@@ -167,7 +167,7 @@ impl Halves {
     }
 
     fn query(&self, text: &str) -> Query {
-        Query::new(&Parsed::of(text).unwrap(), &self.catalog, &BTreeMap::new()).unwrap()
+        Query::new(&Parsed::gql(text).unwrap(), &self.catalog, &BTreeMap::new()).unwrap()
     }
 
     /// The one value that `text` comes to.

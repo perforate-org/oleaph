@@ -21,7 +21,7 @@ struct Guest;
 fn linked(query: &Query<'_>, asked: &[u8]) -> Result<Vec<u8>, String> {
     let asked = Statement::decode(asked).map_err(|error| error.to_string())?;
     let (text, parameters) = asked.query();
-    let answer = query.gql(text, parameters.clone());
+    let answer = query.gql(text.as_str(), parameters.clone());
     let answer = answer.map_err(|error| error.to_string())?;
     frame::answer(&answer).map_err(|error| error.to_string())
 }

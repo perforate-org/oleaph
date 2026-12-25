@@ -141,7 +141,7 @@ impl Answer {
         match unasked {
             Unasked::Unnamed => Self::why(
                 StatusCode::NOT_FOUND,
-                "the path is not /<namespace>/<app>/<procedure>, /<namespace>/_search, /<namespace>/_ask or /<namespace>/_gql"
+                "the path is not /<namespace>/<app>/<procedure>, /<namespace>/_search, /<namespace>/_ask, /<namespace>/_gql or /<namespace>/_sql"
                     .to_owned(),
             ),
             Unasked::Malformed => Self::why(

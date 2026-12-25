@@ -10,15 +10,19 @@ use std::sync::Arc;
 use oleaph_shard::Shard;
 use oleaph_storage::Version;
 
+use super::archive::{Archive, Offered, Word};
 use super::consents::Consents;
 use super::{Config, Event, Ran, Settling};
-use crate::checkpoint::{Height, Milestone};
-use crate::committee::{Change, ChangeCertificate, Vouchers};
-use crate::dag::Base;
+use crate::checkpoint::Height;
+use crate::committee::{Change, ChangeCertificate, Tenure, Vouchers};
+use crate::dag::sync::Taken;
+use crate::dag::{Base, Message};
 use crate::order::Order;
 use crate::order::callers::Callers;
 use crate::rejection::Rejection;
-use crate::replica::{self, Depot, Haul, Ledger, Outline, Rehearsed, Settled, Whole, Written};
+#[cfg(test)]
+use crate::replica::Depot;
+use crate::replica::{self, Ledger, Outline, Rehearsed, Settled};
 use crate::vertex::Applied;
 use crate::view::Time;
 
@@ -129,6 +133,7 @@ pub(super) struct Due {
     /// be kept there.
     base: Option<Base>,
     naming: Naming,
+    word: Option<Word>,
 }
 
 impl Due {
@@ -139,12 +144,19 @@ impl Due {
             load,
             base: None,
             naming,
+            word: None,
         }
     }
 
     /// The same, with where the consensus starts again from it.
     pub(super) fn from(self, base: Option<Base>) -> Self {
         Self { base, ..self }
+    }
+
+    /// The same, with `word`, which the consensus learned since the height
+    /// before, if it did.
+    pub(super) fn with(self, word: Option<Word>) -> Self {
+        Self { word, ..self }
     }
 
     /// What it runs.
@@ -237,8 +249,10 @@ pub(super) enum Went {
         /// The state the height left, if the member names it.
         named: Option<(Naming, Outline)>,
         /// What the height gave the member to tell it: a change to offer,
-        /// and a state that is on disk.
+        /// and a state it settled on.
         told: Vec<Event>,
+        /// The tenures the member is to post a key for.
+        renews: Vec<Tenure>,
     },
     /// Nowhere until the committee closed the epoch, which this ended at the
     /// height.
@@ -259,7 +273,7 @@ pub(super) enum By {
 pub(super) struct Executed {
     settling: Settling,
     reached: Reached,
-    whole: Option<Whole>,
+    offered: Option<Offered>,
     went: Went,
     /// The fuel its calls burned.
     burned: u64,
@@ -283,10 +297,10 @@ impl Executed {
     }
 
     /// What the node learns of the height, where the ledger stands then,
-    /// the last state kept whole, if one was since the height before, and
-    /// where the consensus goes.
-    pub(super) fn parts(self) -> (Settling, Reached, Option<Whole>, Went) {
-        (self.settling, self.reached, self.whole, self.went)
+    /// the state the member settled on, if it did since the height before,
+    /// and where the consensus goes.
+    pub(super) fn parts(self) -> (Settling, Reached, Option<Offered>, Went) {
+        (self.settling, self.reached, self.offered, self.went)
     }
 }
 
@@ -295,7 +309,7 @@ impl Executed {
 pub(super) struct Runner {
     ledger: Ledger,
     /// The states of the ledger it keeps at checkpoints.
-    depot: Depot,
+    archive: Archive,
     /// What the heights of its epoch hold of the members' consent to a
     /// change of the committee, and to a split of the shard.
     consents: Consents,
@@ -305,16 +319,16 @@ pub(super) struct Runner {
 
 impl Runner {
     /// Applies heights to `ledger` for the member of `config`, which keeps
-    /// states of it in `depot`, and whose epoch's heights hold `consents`.
+    /// states of it in `archive`, and whose epoch's heights hold `consents`.
     pub(super) const fn new(
         ledger: Ledger,
-        depot: Depot,
+        archive: Archive,
         consents: Consents,
         config: Config,
     ) -> Self {
         Self {
             ledger,
-            depot,
+            archive,
             consents,
             config,
         }
@@ -331,9 +345,14 @@ impl Runner {
     }
 
     /// The states it keeps.
+    pub(super) const fn archive(&self) -> &Archive {
+        &self.archive
+    }
+
+    /// Where the states it keeps are.
     #[cfg(test)]
     pub(super) const fn depot(&mut self) -> &mut Depot {
-        &mut self.depot
+        self.archive.depot()
     }
 
     /// Who the member is, in the committee of the epoch it sits in.
@@ -344,11 +363,6 @@ impl Runner {
     /// What the heights of the epoch hold of the committee's consent.
     pub(super) const fn consents(&self) -> &Consents {
         &self.consents
-    }
-
-    /// The last state it holds whole.
-    pub(super) fn whole(&self) -> Option<Whole> {
-        self.depot.written().cloned()
     }
 
     /// Goes on in the epoch of `config`, whose heights up to the one it
@@ -396,10 +410,12 @@ impl Runner {
     /// When a key cannot be read, or the state at a checkpoint not kept.
     pub(super) fn finish(
         &mut self,
-        due: Due,
+        mut due: Due,
         (by, mut settled): (By, Vec<Settled>),
     ) -> io::Result<Executed> {
         let burned = self.ledger.burned();
+        // Only now, as what ran ahead holds for the ledger as it was then.
+        let mut saved = self.archive.learn(due.word.take(), &mut self.ledger)?;
         let ended = self.end(&due, &mut settled);
         let mut told = Vec::new();
         for (command, became) in due.load.commands.iter().zip(&settled) {
@@ -407,20 +423,22 @@ impl Runner {
                 self.consents.note(&self.config, command);
             }
         }
-        if ended.is_none() {
+        let renews = if ended.is_none() {
             told.extend(self.consents.urge(&self.config));
-        }
+            let span = self.ledger.shard().epoch();
+            self.consents.renew(&self.config, span)
+        } else {
+            Vec::new()
+        };
         let names = due.naming != Naming::Unnamed;
         if names || ended.is_some() {
             self.ledger.name()?;
         }
-        self.gather()?;
-        let saved = if self.ledger.falls() || ended.is_some() {
-            self.keep(due.base.as_ref(), ended.as_ref())?
-        } else {
-            None
-        };
-        let whole = saved.and_then(|_| self.whole());
+        self.archive.gather(&mut self.ledger)?;
+        if self.ledger.falls() || ended.is_some() {
+            saved = self.keep(due.base.as_ref(), ended.as_ref())?.or(saved);
+        }
+        let offered = saved.and_then(|_| self.archive.offered().cloned());
         told.extend(saved.map(Event::Saved));
         let ran = due.load.commands.into_iter().zip(settled);
         let ran = ran.map(|(command, became)| Ran {
@@ -439,13 +457,14 @@ impl Runner {
             || Went::On {
                 named: names.then(|| (due.naming, self.ledger.outline())),
                 told,
+                renews,
             },
             Went::Ended,
         );
         Ok(Executed {
             settling,
             reached: Reached::by(&self.ledger),
-            whole,
+            offered,
             went,
             burned,
             by,
@@ -487,56 +506,51 @@ impl Runner {
 
     /// Keeps the state at the height the ledger reached, from which the
     /// consensus starts again at `base`, and returns the height of a state
-    /// that is on disk now: the one before, for this one is written behind,
-    /// or this one, if it `ended` the epoch.
+    /// the member settled on now: the one before, if it did, for this one is
+    /// written behind, or waits for the epoch that it `ended` to be closed.
     fn keep(&mut self, base: Option<&Base>, ended: Option<&Change>) -> io::Result<Option<Height>> {
         let base = base.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
         let mut start = Vec::new();
         base.encode(&mut start)?;
+        // The ledger is kept by the files of the state before.
+        let before = self.archive.saved(&mut self.ledger)?;
         // The epoch after one that ended starts with no consent.
         let none = Consents::default();
         let consents = ended.map_or(&self.consents, |_| &none);
-        // The ledger is kept by the files of the state before.
-        let before = saved(&mut self.depot, &mut self.ledger)?;
         let snapshot = consents.snapshot(&mut self.ledger, &start)?;
         if ended.is_none() {
-            self.depot.keep(snapshot)?;
+            self.archive.keep(snapshot)?;
             return Ok(before);
         }
-        // The journal lets the epoch's blocks go next: the state is whole
-        // on disk before that.
-        let written = self.depot.take(snapshot)?;
-        kept(&mut self.ledger, &written)?;
-        Ok(Some(self.ledger.height()))
+        // The member closes the epoch with this state next: it is whole on
+        // disk before that.
+        self.archive.take(snapshot, None, &mut self.ledger)?;
+        Ok(before)
     }
 
-    /// Has the ledger go by the files its keys were written into, once they
-    /// are, and more written if they are due.
-    fn gather(&mut self) -> io::Result<()> {
-        if let Some(gathered) = self.depot.gathered()? {
-            self.ledger.gathered(&gathered)?;
-        }
-        if !self.depot.is_gathering()
-            && let Some(gathering) = self.ledger.gathering()?
-        {
-            self.depot.gather(gathering)?;
-        }
-        Ok(())
+    /// Settles on the newest state it has, which `shown` shows to others.
+    ///
+    /// # Errors
+    ///
+    /// As [`Archive::settle`].
+    pub(super) fn settle(&mut self, shown: Message) -> io::Result<()> {
+        self.archive.settle(shown, &mut self.ledger)
     }
 
-    /// Moves the ledger on to `haul`, the state the shard kept at `state`,
-    /// and keeps it.
+    /// Moves the ledger on to the state `taken`, and keeps it. The member
+    /// [settles](Runner::settle) on it once it wrote down that it starts
+    /// again there.
     ///
     /// # Errors
     ///
     /// When the state cannot be written.
-    pub(super) fn leap(&mut self, state: Milestone, haul: &Haul) -> io::Result<Leap> {
-        let before = saved(&mut self.depot, &mut self.ledger)?;
-        let Ok(snapshot) = self.ledger.leap(state, haul) else {
+    pub(super) fn leap(&mut self, taken: &Taken) -> io::Result<Leap> {
+        let before = self.archive.saved(&mut self.ledger)?;
+        let Ok(snapshot) = self.ledger.leap(taken.state(), taken.haul()) else {
             return Ok(Leap::Stayed(before));
         };
-        let written = self.depot.take(snapshot)?;
-        kept(&mut self.ledger, &written)?;
+        let shown = Some(taken.shown());
+        self.archive.take(snapshot, shown, &mut self.ledger)?;
         Ok(Leap::Moved)
     }
 }
@@ -547,23 +561,6 @@ pub(super) enum Leap {
     /// It did.
     Moved,
     /// It did not: the state is not the one named, or no further than its
-    /// own. One it kept itself at this height, if any, is on disk now.
+    /// own. It settled on one it kept itself at this height, if any.
     Stayed(Option<Height>),
-}
-
-/// Waits for the state that `depot` writes, if it writes one, and returns
-/// the height it was kept at, for `ledger` to keep later ones by.
-fn saved(depot: &mut Depot, ledger: &mut Ledger) -> io::Result<Option<Height>> {
-    let Some(written) = depot.finish()? else {
-        return Ok(None);
-    };
-    kept(ledger, &written)?;
-    Ok(Some(written.height()))
-}
-
-/// Has `ledger` keep later states by `written`, one of its own, and lets go
-/// of the files that no state needs anymore.
-fn kept(ledger: &mut Ledger, written: &Written) -> io::Result<()> {
-    ledger.shelved(written.shelved());
-    ledger.clear(written.shelved().shelf())
 }

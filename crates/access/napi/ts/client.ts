@@ -124,7 +124,25 @@ export class Namespace {
    * values it finds as `"query-failed"`.
    */
   async gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): Promise<QueryResult> {
-    const { frame, read } = asks.gql(query, parameters);
+    return this.#ask(asks.gql(query, parameters));
+  }
+
+  /**
+   * The same in SQL, whose parameters `$1`, `$2`, … are `parameters` in order:
+   *
+   * ```ts
+   * const result = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
+   * ```
+   *
+   * Each label is a table: one of nodes has their properties as its columns,
+   * and one of edges has `id`, `src` and `dst` too. It answers, changes the
+   * graph and fails as {@link Namespace.gql} does.
+   */
+  async sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
+    return this.#ask(asks.sql(query, parameters));
+  }
+
+  async #ask<T>({ frame, read }: asks.Ask<T>): Promise<T> {
     return read(await this.#read((id) => this.#native.query(id, frame)));
   }
 

@@ -213,14 +213,20 @@ impl Layers {
         self.left.extend(&shelved.over);
     }
 
-    /// Takes the files of what is no longer needed, but by `last`, out of
-    /// the directory of `fields`: none while a layer is being written, which
-    /// may need others.
-    pub(super) fn clear(&mut self, fields: &Fields, last: &Shelf) -> Result<(), FieldError> {
+    /// Notes that it needs none of the files of `ids`, which are there for
+    /// others.
+    pub(super) fn leave(&mut self, ids: impl IntoIterator<Item = FieldId>) {
+        self.left.extend(ids);
+    }
+
+    /// Takes the files of what is no longer needed, but by one of `kept`,
+    /// out of the directory of `fields`: none while a layer is being
+    /// written, which may need others.
+    pub(super) fn clear(&mut self, fields: &Fields, kept: &[&Shelf]) -> Result<(), FieldError> {
         if !matches!(self.held, Held::Layers(_)) {
             return Ok(());
         }
-        let needed: BTreeSet<_> = last.ids().collect();
+        let needed: BTreeSet<_> = kept.iter().flat_map(|shelf| shelf.ids()).collect();
         let left = std::mem::take(&mut self.left);
         let (still, gone): (Vec<_>, Vec<_>) = left.into_iter().partition(|id| needed.contains(id));
         self.left = still;

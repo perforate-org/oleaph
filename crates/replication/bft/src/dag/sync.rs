@@ -822,7 +822,7 @@ fn raise(held: &mut Held, author: NodeId, round: Round) {
 mod transfer;
 
 pub use self::transfer::Stated;
-pub(in crate::dag) use self::transfer::{Namer, Transfer};
+pub(in crate::dag) use self::transfer::{Namer, Taken, Transfer};
 
 #[cfg(test)]
 mod tests;

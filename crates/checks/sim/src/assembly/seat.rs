@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{
     Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Handover,
-    Message, Parcel, Reach, Reply, Round, Slot, Step, Subdag, Wait, Waits,
+    Message, Parcel, Reach, Reply, Round, Slot, Step, Subdag, Wait, Waits, Weight,
 };
 use oleaph_bft::{Epoch, Height, Succession, Time, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::Discord;
 use super::record::{self, Record};
+use super::{Discord, vote};
 
 /// What a member did when told of events: the blocks it made, and those it
 /// asks for.
@@ -528,14 +528,16 @@ impl Seat {
             // What the committee commits after the height that ends
             // its epoch is no height: the next committee goes on.
             if let Some((handover, opening)) = self.ended(subdag, record) {
-                self.config = handover.seat(self.config.clone());
+                self.config = self.seated(&handover);
                 self.core = Core::resume(self.config.clone(), opening.clone(), [], []);
                 self.enter(opening);
                 return Ok(Went::On);
             }
         }
-        let certified = step.certified();
-        certified.map_or(Ok(()), |certificate| self.certify(certificate, record))?;
+        for weight in [Weight::OneHonest, Weight::Quorum] {
+            let certified = step.certified().of(weight);
+            certified.map_or(Ok(()), |word| self.certify(word, weight, record))?;
+        }
         Ok(Went::Nowhere)
     }
 
@@ -550,7 +552,8 @@ impl Seat {
             return None;
         }
         let base = self.core.base(height)?;
-        let handover = Handover::after(&self.config, succession, base.scores().clone()).ok()?;
+        let handover =
+            Handover::after(&self.config, &[], succession, base.scores().clone()).ok()?;
         let opening = base.opening(handover.epoch());
         Some((handover, opening))
     }
@@ -571,10 +574,11 @@ impl Seat {
         if !honest || base.epoch() != succession.epoch() {
             return false;
         }
-        let Ok(handover) = Handover::after(&self.config, succession, base.led_by().clone()) else {
+        let Ok(handover) = Handover::after(&self.config, &[], succession, base.led_by().clone())
+        else {
             return false;
         };
-        self.config = handover.seat(self.config.clone());
+        self.config = self.seated(&handover);
         self.core = Core::resume(self.config.clone(), base.clone(), [], []);
         self.enter(base.clone());
         let before = |slot: Slot| slot <= base.slot();
@@ -592,6 +596,13 @@ impl Seat {
     /// first to show.
     pub(super) const fn succession(&self) -> Option<&Base> {
         self.base.as_ref()
+    }
+
+    /// Its settings in the epoch `handover` starts, where it votes with the
+    /// key the committee knows it by.
+    fn seated(&self, handover: &Handover) -> Config {
+        let key = vote(self.node(), handover.epoch());
+        handover.seat(self.config.clone(), Some(key))
     }
 
     /// Sits in the next epoch, which its settings are of already, with
@@ -618,14 +629,18 @@ impl Seat {
     /// Checks that `certificate` holds the word of enough members for a
     /// ledger the members committed, as `record` has them: it is the
     /// highest this member got then, if it got no higher.
-    fn certify(&mut self, certificate: &Certificate, record: &Record) -> Result<(), Discord> {
+    fn certify(
+        &mut self,
+        certificate: &Certificate,
+        weight: Weight,
+        record: &Record,
+    ) -> Result<(), Discord> {
         let ledger = certificate.applied();
         let unsound = Discord::Miscertified {
             member: self.node(),
             height: ledger.height(),
         };
-        let (members, domain) = (self.vouchers.committee(), self.vouchers.domain());
-        if certificate.verify(members, domain).is_err() {
+        if certificate.verify(&self.vouchers, weight).is_err() {
             return Err(unsound);
         }
         let mut ledgers = record.run().filter_map(record::applied);

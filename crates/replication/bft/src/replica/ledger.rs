@@ -833,15 +833,15 @@ impl Ledger {
         }
     }
 
-    /// Lets the files of keys go that neither it nor `last`, the last state
-    /// kept, needs.
+    /// Lets the files of keys go that neither it nor any of `kept`, the
+    /// states kept, needs.
     ///
     /// # Errors
     ///
     /// When a file cannot be taken out.
-    pub(crate) fn clear(&mut self, last: &Shelf) -> io::Result<()> {
+    pub(crate) fn clear(&mut self, kept: &[&Shelf]) -> io::Result<()> {
         self.upkeep.count();
-        let cleared = self.state.tidy(last);
+        let cleared = self.state.tidy(kept);
         Ok(cleared.map_err(Fault::from)?)
     }
 
@@ -1298,7 +1298,7 @@ impl Ledger {
                 }
             }
             Ok(Order::Change(change)) => Settled::Change(change.epoch()),
-            Ok(Order::Endorse(..) | Order::Reshape(..)) => Settled::Endorsed,
+            Ok(Order::Endorse(..) | Order::Reshape(..) | Order::Next(_)) => Settled::Endorsed,
             Ok(Order::Answer(answer, by)) => {
                 self.write_gathered()?;
                 self.answered(&answer, &by, vouchers)

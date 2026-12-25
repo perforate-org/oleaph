@@ -1,4 +1,4 @@
-//! GQL over a graph on two shards of a simulated cluster, as its names are
+//! GQL and SQL over a graph on two shards of a simulated cluster, as its names are
 //! learned and as its partitions move.
 
 #![expect(
@@ -19,3 +19,4 @@ mod led;
 mod moved;
 mod sought;
 mod statements;
+mod tables;

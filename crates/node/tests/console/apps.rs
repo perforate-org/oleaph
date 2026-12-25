@@ -6,8 +6,7 @@ use std::io::{Read as _, Write as _};
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 
 use super::{
-    ANSWER_TIMEOUT, Console, ask_for, consensus_key_of, enrol, enter, key_of, once, principal_of,
-    split_ledger,
+    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, key_of, once, principal_of, split_ledger,
 };
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
@@ -635,7 +634,7 @@ fn an_app_answers_at_an_origin_of_its_own_when_the_node_gives_it_one() {
 
 #[test]
 fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
-    let asked = |flags: &[&str], query: &str, wanted: &str| {
+    let asked = |flags: &[&str], (path, query): (&str, &str), wanted: &str| {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0"];
         args.extend(["--http", "127.0.0.1:0", "--found"]);
@@ -649,7 +648,7 @@ fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
         let mut answer = String::new();
         assert!(
             console.rounds_until("keep", |_| {
-                answer = http(&addr, "POST", "/default/_gql", query);
+                answer = http(&addr, "POST", path, query);
                 answer.starts_with(wanted)
             }),
             "{answer}"
@@ -658,15 +657,22 @@ fn a_node_answers_the_queries_of_a_namespace_it_is_told_to() {
         answer
     };
     let open = ["--http-gql", "default"];
+    let gql = "/default/_gql";
     let query = r#"{"query": "MATCH (n) RETURN count(*) + $x AS n", "parameters": {"x": 1}}"#;
-    let answer = asked(&open, query, "HTTP/1.1 200 ");
+    let answer = asked(&open, (gql, query), "HTTP/1.1 200 ");
     assert!(
         answer.ends_with(r#"{"columns":["n"],"rows":[[1]]}"#),
         "{answer}"
     );
-    let _closed = asked(&[], query, "HTTP/1.1 403 ");
+    let sql = r#"{"query": "SELECT count(*) + $1 AS n FROM person", "parameters": [1]}"#;
+    let same = asked(&open, ("/default/_sql", sql), "HTTP/1.1 200 ");
+    assert!(
+        same.ends_with(r#"{"columns":["n"],"rows":[[1]]}"#),
+        "{same}"
+    );
+    let _closed = asked(&[], (gql, query), "HTTP/1.1 403 ");
     let change = r#"{"query": "INSERT (:Person)"}"#;
-    let _refused = asked(&open, change, "HTTP/1.1 400 ");
+    let _refused = asked(&open, (gql, change), "HTTP/1.1 400 ");
 }
 
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the
@@ -767,7 +773,6 @@ fn committee_of_one(
     dir: &std::path::Path,
     clients: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, String) {
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -778,8 +783,8 @@ fn committee_of_one(
     std::fs::write(
         &charter,
         format!(
-            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n\
-             member 1 {listen} {transport} {consensus} alice\n"
+            "shard 40\nnamespace 7 ledger\ncontroller {controller}\n{}",
+            alone(dir, 40, &listen)
         ),
     )
     .unwrap();
@@ -1033,18 +1038,18 @@ pub(super) fn registered_committee_with(
     more: &[&str],
 ) -> (Console, String, [String; 2]) {
     let (dir, client_dir) = keeps;
-    let (transport, consensus) = (key_of(dir), consensus_key_of(dir));
     let listen = std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .to_string();
-    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    let member = alone(dir, 40, &listen);
+    let seat = alone(dir, 90, &listen);
     let controller = principal_of(client_dir);
     let charter = format!("shard 40\nnamespace 7 ledger\n{member}");
     let [registry, ledger, file] = ["registry", "ledger", "registration"]
         .map(|name| dir.join(name).to_str().unwrap().to_owned());
-    std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
+    std::fs::write(&registry, format!("shard 90\nregistry\n{seat}")).unwrap();
     std::fs::write(&ledger, format!("{charter}controller {controller}\n")).unwrap();
     let client_key = key_of(client_dir);
     let args = [
@@ -1069,7 +1074,7 @@ pub(super) fn registered_committee_with(
         .strip_prefix("calling apps over HTTP at http://")
         .unwrap_or_else(|| panic!("calling: {calling:?}"))
         .to_owned();
-    enrol(&mut console, dir, &file, &consensus);
+    enrol(&mut console, dir, &file);
     enter(&mut console, &file, &charter);
     (console, addr, [registry, file])
 }

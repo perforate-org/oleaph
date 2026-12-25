@@ -275,6 +275,7 @@ fn the_founder_leads_and_the_others_take_the_shard_from_it() {
         let leader = cluster.leader().await;
         assert_eq!(leader.id(), id(1), "only the founder can stand");
         assert_eq!(Replicated::node(&*leader), id(1));
+        assert!(leader.status().term() > 0, "in a term it stood in");
         let mut last = Index::ZERO;
         for key in ["a", "b", "c"] {
             let (index, applied) = leader.replicate(put(key)).await.unwrap();
