@@ -635,9 +635,11 @@ impl Facts {
         let Taken::Of(label) = hop.taken else {
             return Ok(Edges::new());
         };
-        let sides = vertices.iter().flat_map(|vertex| {
-            let ways = ways(hop.along).iter();
-            ways.map(|way| (*vertex, *way, label))
+        // One way after the other, as a graph reads many vertices one way
+        // faster together.
+        let sides = ways(hop.along).iter().flat_map(|way| {
+            let vertices = vertices.iter();
+            vertices.map(move |vertex| (*vertex, *way, label))
         });
         Ok(told_apart(bare(graph, sides.collect()).await?))
     }
@@ -746,9 +748,11 @@ async fn read<G: Graph>(
         Taken::None => (Hops::new(), Hops::new()),
         Taken::Of(label) => {
             let all = |number: EdgeLabel| -> Vec<Side> {
-                let sides = vertices
+                // One way after the other, as a graph reads many vertices one
+                // way faster together.
+                let sides = ways
                     .iter()
-                    .flat_map(|vertex| ways.iter().map(move |way| (*vertex, *way, number)));
+                    .flat_map(|way| vertices.iter().map(move |vertex| (*vertex, *way, number)));
                 sides.collect()
             };
             let with = [Form::Numbered, Form::Packed];

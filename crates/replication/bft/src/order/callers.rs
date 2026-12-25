@@ -32,6 +32,7 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 use std::sync::Arc;
 
+use memchr::memmem;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{Call, SignedRequest};
 
@@ -51,6 +52,10 @@ const OWN: usize = 1;
 /// How far apart the places of two chains in an order are at least, without
 /// the chains.
 const APART: usize = 64;
+
+/// How many bytes of a chain are looked for first: enough to hold some of
+/// its first key, which hardly any other holds.
+const HEAD: usize = 32;
 
 /// How many bytes writers' chains take at most: 4 MiB, two thousand of a
 /// key each.
@@ -195,7 +200,9 @@ impl Callers {
             lent.0.push((side, number, Arc::clone(chain)));
         }
         let mut rest = reader.take(reader.remaining())?;
-        let mut whole = Vec::new();
+        let chains_take = lent.0.iter().map(|(_, _, chain)| chain.len());
+        let length = chains_take.fold(rest.len(), usize::saturating_add);
+        let mut whole = Vec::with_capacity(length);
         let mut passed = 0_usize;
         for (at, (_, _, chain)) in chains.into_iter().zip(&lent.0) {
             let gap = at.saturating_sub(passed);
@@ -258,8 +265,11 @@ impl<'a> Abridging<'a> {
     /// Leaves out the next `chain` there is, with `number` for it, unless
     /// it comes sooner than one may.
     fn leave_out(&mut self, chain: &[u8], number: Number) {
-        let mut windows = self.left.windows(chain.len().max(1));
-        let Some(gap) = windows.position(|window| window == chain) else {
+        // A short needle is found much sooner than one of a key's length.
+        let head = chain.get(..HEAD).unwrap_or(chain);
+        let Some(gap) = memmem::find_iter(self.left, head)
+            .find(|at| self.left.split_at(*at).1.starts_with(chain))
+        else {
             return;
         };
         let (before, from) = self.left.split_at(gap);

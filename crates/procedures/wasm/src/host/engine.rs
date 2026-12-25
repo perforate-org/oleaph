@@ -5,23 +5,19 @@
 //! `oleaph-procedure`, so that all who run the call again run the same one.
 //! It reads through the session, and with no more than the call may.
 
-mod edit;
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
 use oleaph_gql::{Mark, Outline, RecordOf, Stretch};
 use oleaph_graph::{GlobalVertexId, GraphRead, Vgp, found};
-use oleaph_storage::{Calling, End, Limit, Span, Unread, Window, group};
+use oleaph_storage::{Calling, End, Limit, Span, Window, group};
 
-use super::graph::{MOST_READ, on, vertex};
 use crate::host::Host;
+use crate::host::edit;
 use crate::host::oleaph::db::engine::{self, Listing, Named, Page, Paged};
 use crate::host::oleaph::db::graph::Refusal;
-
-/// What a host call answers, once the session could reach the graph.
-type Served<T> = Result<Result<T, Refusal>, Unread>;
+use crate::host::reach::{MOST_READ, Served, on, vertex};
 
 /// The reads that lie one after another in `bytes`, unless they are more than
 /// one call makes.

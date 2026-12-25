@@ -794,7 +794,7 @@ impl Member {
                 asked @ (Message::Want(_)
                 | Message::Round(..)
                 | Message::All(_)
-                | Message::Holds(_)
+                | Message::Holds(..)
                 | Message::Need(_)),
             ) => {
                 let shown = self.shows(&asked);
@@ -1055,7 +1055,7 @@ impl Member {
     /// it says how far it holds blocks and lacks those this member let
     /// go: what shows the state this member settled on.
     fn shows(&self, asked: &Message) -> Option<Message> {
-        let Message::Holds(held) = asked else {
+        let Message::Holds(_, held) = asked else {
             return None;
         };
         let last = held.values().copied().max().unwrap_or(Round::FIRST);

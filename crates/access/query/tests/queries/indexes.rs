@@ -274,7 +274,7 @@ fn an_index_beside_the_vertices_is_made_and_dropped_while_others_write() {
 
 /// Changes ties between those called `who`, by names that no other knows of.
 async fn tying(cluster: &Cluster, who: usize) {
-    let queries = Queries::knowing(cluster, Arc::default());
+    let queries = Queries::knowing(cluster, Arc::new(Known::nothing()));
     let none = BTreeMap::new();
     for turn in 0..8 {
         let at = (turn * 7 + who) % 5;
@@ -313,7 +313,7 @@ fn an_index_of_edges_is_made_while_others_write() {
 
 /// Changes people, as `who`, by names that no other knows of.
 async fn busy(cluster: &Cluster, who: usize) {
-    let known: Arc<Known> = Arc::default();
+    let known = Arc::new(Known::nothing());
     let queries = Queries::knowing(cluster, known);
     let none = BTreeMap::new();
     for turn in 0..12 {
@@ -332,7 +332,7 @@ async fn busy(cluster: &Cluster, who: usize) {
 
 /// Asks for Ann by her age, however the indexes stand.
 async fn sought(cluster: &Cluster) {
-    let queries = Queries::knowing(cluster, Arc::default());
+    let queries = Queries::knowing(cluster, Arc::new(Known::nothing()));
     let none = BTreeMap::new();
     let text = "MATCH (n:Person) WHERE n.age = 3 AND n.name = 'Ann' RETURN n.name";
     for turn in 0..40 {
@@ -409,7 +409,7 @@ fn whoever_meets_a_newer_index_goes_by_it_from_then_on() {
             "MATCH (n:Person) WHERE n.age = 3 RETURN n.name",
             "MATCH (n:Person) WHERE n.age = 3 SET n.name = 'Bo'",
         ] {
-            let known: Arc<Known> = Arc::default();
+            let known = Arc::new(Known::nothing());
             let queries = Queries::knowing(&cluster, Arc::clone(&known));
             let none = BTreeMap::new();
             let is_known = async || {

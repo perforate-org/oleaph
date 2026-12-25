@@ -102,7 +102,7 @@ impl Grounds {
     }
 
     /// The proofs, in the order they came.
-    pub(super) fn proofs(&self) -> &[Certified] {
+    pub(crate) fn proofs(&self) -> &[Certified] {
         &self.proofs
     }
 

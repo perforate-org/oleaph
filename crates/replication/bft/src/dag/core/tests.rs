@@ -577,6 +577,17 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
 }
 
 #[test]
+fn a_member_that_starts_again_does_not_check_what_it_kept_again() {
+    let mut first = Core::new(config(1));
+    let made = first.handle(Event::Start).made()[0].clone();
+    let domain = vouchers().domain();
+    // One it would not take from another: it can tell whether it checks.
+    let unchecked = Block::sign(&key(3), domain, *made.header(), made.cited().clone());
+    let again = Core::recover(config(2), [unchecked], []);
+    assert!(again.block(made.header().id()).is_some(), "it has it");
+}
+
+#[test]
 fn a_member_without_the_key_its_committee_knows_it_by_makes_no_block() {
     let other = Config::new(NodeId::new(1), key(3), vouchers(), Epoch::FIRST);
     let none = Config::follower(NodeId::new(1), vouchers(), Epoch::FIRST);
@@ -1432,6 +1443,8 @@ fn a_block_too_old_to_be_committed_is_let_go() {
     // of its author's.
     let old = one(&Core::new(shallow(4)).handle(Event::Start));
     assert_eq!(old.header().round(), Round::new(1));
+    assert!(member.first_kept() > Round::new(1), "and says so");
+    assert_eq!(Core::new(shallow(1)).first_kept(), Round::FIRST);
     let step = member.handle(Event::Received(Box::new(old.clone())));
     assert_eq!(step.unfit(), None);
     assert!(step.wanted().is_empty() && step.taken().is_empty());

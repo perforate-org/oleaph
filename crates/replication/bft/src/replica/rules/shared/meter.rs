@@ -16,13 +16,14 @@
 //! order, and what they used is written once, at the height's end.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::Reader;
 use oleaph_storage::{Command, FieldedState, Noted, Notes, WriteBatch};
 
 use super::tenant::{SPARE_USED, Tenant};
-use super::{Disallowed, Tenancy};
+use super::usage::{Growth, Spent, Usage};
+use super::{Disallowed, Residence};
 use crate::rejection::{Faulty as _, Undone};
 
 /// The bytes of a command that count as one more unit.
@@ -62,158 +63,12 @@ impl Quota {
     }
 
     /// The same, where each namespace may hold `most` bytes, as
-    /// [`Stored::bytes`] counts them. What a height writes counts at its
+    /// [`Stored::bytes`](super::Stored::bytes) counts them. What a height writes counts at its
     /// end: the last one to write may go past that by what it used.
     #[must_use]
     pub const fn holding(self, most: u64) -> Self {
         Self { most, ..self }
     }
-}
-
-/// Units used in a second, the last in which any were.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Spent {
-    second: u64,
-    units: u64,
-}
-
-impl Spent {
-    /// As of `second`: nothing yet, if that is a later one.
-    const fn at(self, second: u64) -> Self {
-        if self.second < second {
-            Self { second, units: 0 }
-        } else {
-            self
-        }
-    }
-
-    /// The same, with `units` more.
-    const fn plus(self, units: u64) -> Self {
-        Self {
-            units: self.units.saturating_add(units),
-            ..self
-        }
-    }
-
-    /// What is left of `most`.
-    const fn left(self, most: u64) -> u64 {
-        most.saturating_sub(self.units)
-    }
-
-    /// Writes the second, then the units, `u64` each.
-    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.second.to_le_bytes())?;
-        out.write_all(&self.units.to_le_bytes())
-    }
-
-    /// Reads what [`Spent::encode`] wrote.
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            second: reader.read()?,
-            units: reader.read()?,
-        })
-    }
-}
-
-/// What a namespace used of the shard it shares.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Usage {
-    /// Of its share.
-    spent: Spent,
-    total: u64,
-    stored: Stored,
-}
-
-impl Usage {
-    /// The units it ever used, which it is billed by.
-    #[must_use]
-    pub const fn total(self) -> u64 {
-        self.total
-    }
-
-    /// What it holds, and held.
-    #[must_use]
-    pub const fn stored(self) -> Stored {
-        self.stored
-    }
-
-    /// Writes what it spent of its share, then the total, `u64`, then what
-    /// it holds.
-    pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
-        self.spent.encode(out)?;
-        out.write_all(&self.total.to_le_bytes())?;
-        self.stored.encode(out)
-    }
-
-    /// Reads what [`Usage::encode`] wrote.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            spent: Spent::decode(reader)?,
-            total: reader.read()?,
-            stored: Stored::decode(reader)?,
-        })
-    }
-}
-
-/// The bytes a namespace holds, and held: of each of its keys, as the shard
-/// keeps it, and its newest value.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Stored {
-    bytes: u64,
-    /// The second in which that was last counted.
-    second: u64,
-    /// The bytes held in each second until then, added up.
-    held: u128,
-}
-
-impl Stored {
-    /// The bytes it holds.
-    #[must_use]
-    pub const fn bytes(self) -> u64 {
-        self.bytes
-    }
-
-    /// The bytes it held in each second before `second` of the shard's clock,
-    /// added up: one that held 5 bytes for 3 seconds held 15.
-    #[must_use]
-    pub fn held(self, second: u64) -> u128 {
-        let seconds = u128::from(second.saturating_sub(self.second));
-        let since = u128::from(self.bytes).saturating_mul(seconds);
-        self.held.saturating_add(since)
-    }
-
-    /// The same, once it grew by `growth` in `second`.
-    fn grown(self, growth: Growth, second: u64) -> Self {
-        let grown = self.bytes.saturating_add(growth.put);
-        Self {
-            bytes: grown.saturating_sub(growth.gone),
-            second: self.second.max(second),
-            held: self.held(second),
-        }
-    }
-
-    /// Writes the bytes and the second, `u64` each, then the sum, `u128`.
-    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.bytes.to_le_bytes())?;
-        out.write_all(&self.second.to_le_bytes())?;
-        out.write_all(&self.held.to_le_bytes())
-    }
-
-    /// Reads what [`Stored::encode`] wrote.
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            bytes: reader.read()?,
-            second: reader.read()?,
-            held: reader.read()?,
-        })
-    }
-}
-
-/// The bytes put in the keys of a namespace, and those that went from them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Growth {
-    put: u64,
-    gone: u64,
 }
 
 /// By how much what each namespace holds grew in a height.
@@ -223,8 +78,7 @@ pub(crate) struct Grown(BTreeMap<Tenant, Growth>);
 impl Grown {
     fn add(&mut self, tenant: Tenant, more: Growth) {
         let growth = self.0.entry(tenant).or_default();
-        growth.put = growth.put.saturating_add(more.put);
-        growth.gone = growth.gone.saturating_add(more.gone);
+        *growth = growth.and(more);
     }
 
     fn of(&self, tenant: Tenant) -> Growth {
@@ -237,7 +91,7 @@ impl Notes for Grown {
         if let Noted::Took(key, gone, put) = noted
             && let Some((tenant, _own)) = Tenant::split(key)
         {
-            self.add(tenant, Growth { put, gone });
+            self.add(tenant, Growth::new(put, gone));
         }
     }
 
@@ -302,26 +156,21 @@ impl Meter {
         };
         let usage = match self.used.get(&tenant) {
             Some(usage) => *usage,
-            None => Tenancy::of(kv, tenant)?.unwrap_or_default().usage(),
+            None => Residence::tenancy(kv, tenant)?.unwrap_or_default().usage(),
         };
-        if usage.stored.bytes >= self.quota.most && !command.only_removes() {
+        if usage.stored().bytes() >= self.quota.most && !command.only_removes() {
             let why = format_args!("{tenant} holds as much as the shard lets it");
             return Err(Disallowed::full(why).into());
         }
         let units = units(bytes);
-        let spent = usage.spent.at(self.second);
-        let own = units.min(spent.left(self.quota.each));
+        let own = units.min(usage.spent(self.second).left(self.quota.each));
         let past = units.saturating_sub(own);
         if past > self.spare.left(self.quota.past) {
             let why = format_args!("{tenant} used its share of the shard for now");
             return Err(Disallowed::spent(why).into());
         }
         self.spare = self.spare.plus(past);
-        let after = Usage {
-            spent: spent.plus(own),
-            total: usage.total.saturating_add(units),
-            ..usage
-        };
+        let after = usage.spending(self.second, (units, own));
         let _before = self.used.insert(tenant, after);
         Ok(())
     }
@@ -348,19 +197,11 @@ impl Meter {
         self.used
             .into_iter()
             .try_fold(batch, |batch, (tenant, used)| {
-                let Some(tenancy) = Tenancy::of(kv, tenant)? else {
+                let Some(residence) = Residence::of(kv, tenant)? else {
                     return Ok(batch);
                 };
-                let usage = Usage {
-                    stored: used.stored.grown(grown.of(tenant), self.second),
-                    ..used
-                };
-                let mut record = Vec::new();
-                tenancy
-                    .having_used(usage)
-                    .encode(&mut record)
-                    .map_err(unwritten)?;
-                Ok(batch.put(tenant.record(), record))
+                let usage = used.grown(grown.of(tenant), self.second);
+                residence.having_used(usage).put(tenant, batch)
             })
     }
 }
@@ -372,7 +213,8 @@ mod tests {
     };
     use proptest::prelude::*;
 
-    use super::{Grown, Meter, Quota, SPARE_USED, Stored, Tenancy, Tenant, UNIT_BYTES, units};
+    use super::super::{Stored, Tenancy};
+    use super::{Grown, Meter, Quota, Residence, SPARE_USED, Tenant, UNIT_BYTES, units};
     use crate::rejection::Undone;
 
     const SHOP: Tenant = Tenant::new(7);
@@ -386,18 +228,20 @@ mod tests {
 
     /// A shard that `SHOP` and `GAME` share.
     fn shard() -> FieldedState {
-        let mut record = Vec::new();
-        Tenancy::default().encode(&mut record).unwrap();
+        let opened = Residence::opened(Tenancy::default());
         let mut kv = FieldedState::default();
-        let records = WriteBatch::new()
-            .put(SHOP.record(), record.clone())
-            .put(GAME.record(), record);
+        let records = opened.put(SHOP, WriteBatch::new()).unwrap();
+        let records = opened.put(GAME, records).unwrap();
         put(&mut kv, records);
         kv
     }
 
     fn total(kv: &FieldedState, tenant: Tenant) -> u64 {
-        Tenancy::of(kv, tenant).unwrap().unwrap().usage().total()
+        Residence::tenancy(kv, tenant)
+            .unwrap()
+            .unwrap()
+            .usage()
+            .total()
     }
 
     /// A write of a key of `tenant`.
@@ -467,7 +311,11 @@ mod tests {
 
     /// What `tenant` holds.
     fn stored(kv: &FieldedState, tenant: Tenant) -> Stored {
-        Tenancy::of(kv, tenant).unwrap().unwrap().usage().stored()
+        Residence::tenancy(kv, tenant)
+            .unwrap()
+            .unwrap()
+            .usage()
+            .stored()
     }
 
     /// Records in `kv` that what the namespaces hold has `grown` by the

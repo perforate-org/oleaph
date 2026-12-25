@@ -184,10 +184,10 @@ pub enum Error {
     #[error("{0} is already held here")]
     Held(Vgp),
     /// A vertex was given the label ghosts carry.
-    #[error("the ghost label is reserved")]
+    #[error("the label is kept for the database")]
     ReservedLabel,
     /// The property is the one ghosts have.
-    #[error("the ghosts' property is reserved")]
+    #[error("the property is kept for the database")]
     ReservedProperty,
     /// The node is a ghost, not a vertex.
     #[error("{0} is a ghost, not a vertex")]
@@ -818,6 +818,28 @@ impl<M: Memory> Partitions<M> {
         })
     }
 
+    /// Runs each of `reads`: what [`Self::read`] finds of each, in their
+    /// order.
+    ///
+    /// Neighbors of many vertices of one partition along one step, one after
+    /// another in `reads`, are read together: the waits for memory of some
+    /// overlap, where reads one by one wait in turn.
+    #[must_use]
+    pub fn read_each(&self, reads: &[GraphRead]) -> Vec<Finding> {
+        let mut found = Vec::with_capacity(reads.len());
+        for run in reads.chunk_by(GraphRead::goes_with) {
+            match run {
+                [GraphRead::Neighbors(first), _, ..]
+                    if let Some(partition) = self.held.get(&first.vertex().vgp()) =>
+                {
+                    reads::neighbors_each(partition.view(), *first, run, &mut found);
+                }
+                _ => found.extend(run.iter().map(|read| self.read(read))),
+            }
+        }
+        found
+    }
+
     /// The first vertices `roster` asks for that `keeps` holds of, ascending.
     pub(crate) fn list(
         &self,
@@ -1133,11 +1155,10 @@ fn neighbors_in<M: Memory>(
     direction: Direction,
 ) -> Result<Vec<GlobalVertexId>, Error> {
     is_vertex(view.graph(), vertex)?;
-    view.graph()
-        .neighbors_directed(vertex.node(), label, direction)
-        .iter()
-        .map(|node| view.vertex(vertex.vgp(), node))
-        .collect()
+    let nodes = view
+        .graph()
+        .neighbors_directed(vertex.node(), label, direction);
+    view.vertices(vertex.vgp(), nodes.len(), nodes.iter())
 }
 
 /// Checks that `vertex` is a vertex of `graph`, its partition's: not a

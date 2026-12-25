@@ -13,6 +13,7 @@ use oleaph_meta::{Answer, Call, Meta};
 use oleaph_raft::{Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{NamespaceId, ShardId};
 use quinn::crypto::rustls::QuicServerConfig;
+use tokio::task::JoinSet;
 
 use crate::Inbox;
 #[cfg(feature = "bft")]
@@ -49,6 +50,17 @@ const KEEP_ALIVE: Duration = Duration::from_millis(250);
 /// client asks another node: a few elections' worth, not much more, so a
 /// leader's death stops requests for about as long as electing the next.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long a packet and its answer are taken to be under way until one
+/// was timed. QUIC's own guess, a third of a second, is for any path: a
+/// first packet that is lost goes out again after three times that, then
+/// after twice as long, and a peer that does not answer is given up on
+/// after nine times that at the least. One that starts up, or that the
+/// network is whole to again, would wait up to four seconds for others to
+/// speak to it, and a committee that needs it with it. With this one goes
+/// out several times within [`IDLE_TIMEOUT`], and then a connection is
+/// tried anew. A path that is longer only has the first packets sent twice.
+const FIRST_RTT: Duration = Duration::from_millis(100);
 
 /// The socket buffers a replica asks the system for, each way. The usual
 /// default, about 200 KiB, overflows when a committee is busy: datagrams
@@ -87,6 +99,7 @@ impl Endpoint {
         let mut transport = quinn::TransportConfig::default();
         let _tuned = transport
             .keep_alive_interval(Some(KEEP_ALIVE))
+            .initial_rtt(FIRST_RTT)
             .max_idle_timeout(Some(
                 quinn::IdleTimeout::try_from(IDLE_TIMEOUT).map_err(io::Error::other)?,
             ));
@@ -259,12 +272,29 @@ pub struct Near {
     serving: Serving,
 }
 
+impl Near {
+    /// What this node answers to `request`, as a task of its own, which
+    /// ends with the asking: a client that asks this node and others at once
+    /// would otherwise send the others nothing until this one is through.
+    async fn apart(&self, request: Request) -> io::Result<Reply> {
+        let serving = self.serving.clone();
+        let mut task = JoinSet::new();
+        let _handle = task.spawn(async move { answered(request, &serving).await });
+        let unasked = || Err(io::Error::other("nothing was asked"));
+        let reply = task.join_next().await;
+        reply.map_or_else(unasked, |reply| reply.map_err(io::Error::other))
+    }
+}
+
 impl Reach for Near {
     async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
         if node == self.me {
             // Nothing here waits for a network, so a client that asks again
             // and again lets others have the thread now and then.
             tokio::task::coop::consume_budget().await;
+            if matches!(request, Request::Shard(_, call) if call.runs_an_app()) {
+                return self.apart(request.clone()).await;
+            }
             // Boxed: answering may reach other nodes in turn.
             Ok(Box::pin(answered(request.clone(), &self.serving)).await)
         } else {

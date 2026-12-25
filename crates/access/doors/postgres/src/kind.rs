@@ -70,7 +70,7 @@ impl Scalar {
         let mut numbers = Self::NUMBERS.iter();
         let numbers = numbers.find(|(scalar, ..)| *scalar == self);
         // Each is among them, as a test says.
-        numbers.map_or((0, 0, -1), |(_, one, many, size)| (*one, *many, *size))
+        numbers.map_or((0, 0, 0), |(_, one, many, size)| (*one, *many, *size))
     }
 
     /// The type of the language that is closest to it.
@@ -188,13 +188,15 @@ impl Scalar {
         if self == other {
             self
         } else if self.is_number() && other.is_number() {
-            let widths = [Self::Int2, Self::Int4, Self::Int8];
-            let width = |one| widths.iter().position(|width| *width == one);
-            match (width(self), width(other)) {
-                (Some(one), Some(two)) if one > two => self,
-                (Some(_), Some(_)) => other,
-                _ if self == Self::Numeric || other == Self::Numeric => Self::Numeric,
-                _ => Self::Float8,
+            let both = [self, other];
+            let whole = [Self::Int8, Self::Int4, Self::Int2];
+            if both.contains(&Self::Numeric) {
+                Self::Numeric
+            } else if both.iter().all(|one| whole.contains(one)) {
+                let widest = whole.into_iter().find(|one| both.contains(one));
+                widest.unwrap_or(self)
+            } else {
+                Self::Float8
             }
         } else {
             Self::Text
