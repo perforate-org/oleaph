@@ -18,7 +18,7 @@ use crate::version::Version;
 verus! {
 
 /// A version and what it wrote: a value, or none for a removal.
-type Entry = (Version, Option<Box<[u8]>>);
+pub(super) type Entry = (Version, Option<Box<[u8]>>);
 
 /// The versions of one key's value that are still readable, oldest
 /// first, each a value or a removal, each newer than the one before.
@@ -156,6 +156,20 @@ impl Versions {
     #[must_use]
     pub const fn count(&self) -> usize {
         self.0.len()
+    }
+
+    /// The entries written at or before `at`, oldest first.
+    #[verifier::external]
+    pub(super) fn until(&self, at: Version) -> &[Entry] {
+        let count = self.written(at);
+        self.0.get(..count).unwrap_or_default()
+    }
+
+    /// The entries [`Versions::forget`] drops at `horizon`, oldest first.
+    #[verifier::external]
+    pub(super) fn behind(&self, horizon: Version) -> &[Entry] {
+        let seen = self.until(horizon).split_last();
+        seen.map_or(&[], |(_, dropped)| dropped)
     }
 
     /// The only version and its value, if it is one.
@@ -379,25 +393,44 @@ impl Versions {
     /// none, out of order or newer than `newest`.
     #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
-        let count = reader.read::<u32>()?;
-        let mut versions: Vec<Entry> = Vec::new();
-        for _ in 0..count {
-            let version = Version::new(reader.read()?);
-            let value = match reader.read::<u8>()? {
-                0 => None,
-                1 => Some(reader.bytes()?.into()),
-                other => return Err(DecodeError::Tag(other)),
-            };
-            let ordered = versions.last().is_none_or(|(last, _)| *last < version);
-            if !ordered || version > newest {
-                return Err(DecodeError::Invalid);
-            }
-            versions.push((version, value));
-        }
-        if versions.is_empty() {
+        let versions = Self::read(reader, |version, value| (version, value.map(Box::from)))?;
+        if versions.last().is_some_and(|(last, _): &Entry| *last > newest) {
             return Err(DecodeError::Invalid);
         }
         Ok(Self::holding(versions))
+    }
+
+    /// Reads the versions [`Versions::encode`] wrote, oldest first, each as
+    /// `row` makes it of the version and what it wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the input ends early, a tag is unknown, or the versions are none
+    /// or out of order.
+    #[verifier::external]
+    pub(super) fn read<'a, T>(
+        reader: &mut Reader<'a>,
+        row: impl Fn(Version, Option<&'a [u8]>) -> T,
+    ) -> Result<Vec<T>, DecodeError> {
+        let mut rows = Vec::new();
+        let mut last = None;
+        for _ in 0..reader.read::<u32>()? {
+            let version = Version::new(reader.read()?);
+            let value = match reader.read::<u8>()? {
+                0 => None,
+                1 => Some(reader.bytes()?),
+                other => return Err(DecodeError::Tag(other)),
+            };
+            if last.is_some_and(|last| last >= version) {
+                return Err(DecodeError::Invalid);
+            }
+            last = Some(version);
+            rows.push(row(version, value));
+        }
+        if rows.is_empty() {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(rows)
     }
 }
 

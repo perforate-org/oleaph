@@ -4,8 +4,10 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 
 use oleaph_codec::put_bytes;
-use oleaph_crypto::merkle::{Content, Digest};
+use oleaph_crypto::merkle::Digest;
 
+use crate::state::leaf::{KeyLeaf, Older, Row, root, row};
+use crate::state::versions::Entry;
 use crate::state::{Footprint, Version, Versions};
 
 /// The versions of a key's value that a medium keeps, to read.
@@ -114,14 +116,39 @@ impl<'a> History<'a> {
         }
     }
 
-    /// The digest of the versions as they are encoded: what a tree over a
-    /// state has for the key's leaf.
+    /// The digest of the key's [leaf](KeyLeaf): what a tree over a state has
+    /// for it.
     #[must_use]
     pub fn digest(&self) -> Digest {
-        let mut content = Content::new();
-        // Versions that do not encode could not have been written.
-        let _encoded = self.encode(&mut content);
-        content.digest()
+        let (newest, older) = self.rows();
+        let older = older.iter().map(row);
+        KeyLeaf::over(newest, root(older)).digest()
+    }
+
+    /// The key's leaf, where `older` keeps the versions before the newest.
+    #[must_use]
+    pub fn leaf(&self, older: &Older) -> KeyLeaf<'_> {
+        KeyLeaf::over(self.rows().0, older.root())
+    }
+
+    /// The newest version with what it wrote, and those before it. A key
+    /// without any was never written: as if it was removed at the start.
+    pub(in crate::state) fn rows(&self) -> (Row<'_>, &[Entry]) {
+        self.until(self.newest()).unwrap_or_default()
+    }
+
+    /// The newest version at or before `at` with what it wrote, and those
+    /// before it, if there is one.
+    pub(in crate::state) fn until(&self, at: Version) -> Option<(Row<'_>, &[Entry])> {
+        match &self.0 {
+            Held::Lone(version, value) => {
+                (*version <= at).then_some(((*version, Some(value)), &[]))
+            }
+            Held::Whole(versions) => {
+                let (newest, older) = versions.until(at).split_last()?;
+                Some((row(newest), older))
+            }
+        }
     }
 
     /// The versions themselves, copied unless they are lent as such.

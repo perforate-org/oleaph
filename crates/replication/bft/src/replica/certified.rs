@@ -8,8 +8,10 @@
 //! [`Milestone`]) and of the root
 //! of a [`Tree`] that holds
 //!
-//! - each key, under `k` and the key, with its [`Versions`] as they
-//!   encode, so that a read at any version still readable is proved;
+//! - each key, under `k` and the key, with its newest version, what that
+//!   wrote and the root of a tree of the versions before it ([`KeyLeaf`]),
+//!   so that a read of the newest is proved by the leaf, and one at any
+//!   other version still readable by it and that version ([`Past`]);
 //! - each version the state keeps the moment of, under `c` and the
 //!   version, `u64` big-endian, with the moment, `u64`: a read at a
 //!   version judges deadlines at the moment of the last of them at or
@@ -57,9 +59,9 @@ use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
-    Call, Command, Deadline, End, Fielded, FieldedState, History, Limit, MessageId, OutcallId,
-    Outcalled, PagedError, Retention, Sent, Span, Standing, Stored, TxnId, Unreadable, Version,
-    Versions, Window,
+    Call, Command, Deadline, End, Fielded, FieldedState, KeyLeaf, Limit, MessageId, OutcallId,
+    Outcalled, PagedError, Past, Retention, Sent, Span, Standing, Stored, TxnId, Unreadable,
+    Unshown, Version, Window,
 };
 
 pub(crate) use self::tree::{StateTree, Touched};
@@ -74,6 +76,7 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod olders;
 mod tree;
 
 // What labels start with: a key's with `k`, see [`Fielded::label`].
@@ -219,14 +222,6 @@ fn window_labels(window: &Window, cut: Option<&[u8]>) -> (Bound<Vec<u8>>, Bound<
 /// The content of a moment's leaf.
 fn moment_content(moment: Deadline) -> Vec<u8> {
     moment.micros().to_le_bytes().to_vec()
-}
-
-/// The content of a key's leaf.
-pub(super) fn versions_content(versions: &History<'_>) -> Vec<u8> {
-    let mut content = Vec::new();
-    // Versions that do not encode could not have been written.
-    let _encoded = versions.encode(&mut content);
-    content
 }
 
 /// What an attested root says of the shard besides its keys and
@@ -446,6 +441,15 @@ pub enum Unproved {
     Content,
 }
 
+impl From<Unshown> for Unproved {
+    fn from(unshown: Unshown) -> Self {
+        match unshown {
+            Unshown::Witness(invalid) => Self::Witness(invalid),
+            Unshown::Content | _ => Self::Content,
+        }
+    }
+}
+
 /// A summary and a witness of part of the tree, which an attested root
 /// vouches for: see [`Proof::keys`] and [`Proof::status`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -467,15 +471,23 @@ struct Reading {
     /// The last key of a [`Window`] that the keys shown end with, when the
     /// window is full there: the reader checks that it is.
     cut: Option<Vec<u8>>,
+    /// For each key shown whose leaf [looks back](KeyLeaf::looks_back), what
+    /// the version read holds, in the order of the keys.
+    pasts: Vec<Past>,
 }
 
 impl Reading {
     /// Writes the version the moments start from, `u64`, and their witness
-    /// and contents, then `0`, or `1` and the cut, length prefixed.
+    /// and contents, then the count of versions read before the newest of
+    /// their key, `u32`, and each, then `0`, or `1` and the cut, length
+    /// prefixed.
     fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let (from, moments) = &self.clock;
         out.write_all(&from.get().to_le_bytes())?;
         moments.encode(out)?;
+        let count = u32::try_from(self.pasts.len()).map_err(io::Error::other)?;
+        out.write_all(&count.to_le_bytes())?;
+        self.pasts.iter().try_for_each(|past| past.encode(out))?;
         match &self.cut {
             None => out.write_all(&[0]),
             Some(key) => {
@@ -488,12 +500,15 @@ impl Reading {
     /// Reads what [`Reading::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let clock = (Version::new(reader.read()?), Shown::decode(reader)?);
+        let pasts = 0..reader.read::<u32>()?;
+        let pasts = pasts.map(|_| Past::decode(reader));
+        let pasts = pasts.collect::<Result<_, _>>()?;
         let cut = match reader.read::<u8>()? {
             0 => None,
             1 => Some(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         };
-        Ok(Self { clock, cut })
+        Ok(Self { clock, cut, pasts })
     }
 }
 
@@ -714,20 +729,22 @@ impl Proof {
         );
         let leaves = self.leaves(root, range)?;
         let now = self.moment(root, at)?;
+        let mut pasts = self.reading()?.pasts.iter();
         let mut entries = Vec::new();
         for (label, content) in leaves {
             let key = label.get(1..).ok_or(Unproved::Content)?.to_vec();
-            let mut reader = Reader::new(content);
-            let versions =
-                Versions::decode(&mut reader, summary.version).map_err(|_| Unproved::Content)?;
-            reader.finish().map_err(|_| Unproved::Content)?;
-            let stored = versions
-                .at(at)
+            let leaf = KeyLeaf::read(content).map_err(|_| Unproved::Content)?;
+            let past = leaf.looks_back(at).then(|| pasts.next()).flatten();
+            let stored = leaf
+                .at(at, past)?
                 .map(|bytes| Stored::read(bytes).ok_or(Unproved::Content))
                 .transpose()?;
             if let Some(value) = stored.and_then(|stored| stored.at(now)) {
                 entries.push((key, value.to_vec()));
             }
+        }
+        if pasts.next().is_some() {
+            return Err(Unproved::Content);
         }
         if window.order() == Order::Descending {
             entries.reverse();
@@ -1158,6 +1175,8 @@ impl Vouched<'_> {
 
 #[cfg(test)]
 mod tests {
+    mod older;
+
     use std::num::NonZeroU64;
 
     use oleaph_codec::{Order, Reader};
@@ -1406,15 +1425,22 @@ mod tests {
         );
         assert_eq!(
             all.keys(root, Version::new(2), &every()),
+            Err(Unproved::Content),
+            "it shows no older version"
+        );
+        let before = ledger.prove_keys_at(&every(), Version::new(2)).unwrap();
+        assert_eq!(
+            round_trip(&before).keys(root, Version::new(2), &every()),
             Ok(entries(&["a", "b"])),
             "before c"
         );
-        let b = ledger.prove_keys(&one(b"b")).unwrap();
+        let then = ledger.prove_keys_at(&only(b"b"), Version::new(3)).unwrap();
         assert_eq!(
-            b.keys(root, Version::new(3), &only(b"b")),
+            then.keys(root, Version::new(3), &only(b"b")),
             Ok(entries(&["b"])),
             "b then"
         );
+        let b = ledger.prove_keys(&one(b"b")).unwrap();
         assert_eq!(
             b.keys(root, Version::new(4), &only(b"b")),
             Ok(entries(&[])),

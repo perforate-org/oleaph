@@ -326,7 +326,8 @@ pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Res
 pub(crate) fn leaves(state: &FieldedShard) -> oleaph_storage::StateLeaves {
     let all = state.kv().all_versions().map(|record| {
         let (key, versions) = record.unwrap();
-        let content = super::certified::versions_content(&versions);
+        let mut content = Vec::new();
+        versions.encode(&mut content).unwrap();
         (Fielded::label(&key), content)
     });
     all.collect()
@@ -1178,7 +1179,7 @@ mod tests {
 
     use oleaph_crypto::merkle::{Path as Way, Twig};
     use oleaph_shard::{FieldedShard, ShardState};
-    use oleaph_storage::{Command, Gathers as _, Housing as _, Version, WriteBatch};
+    use oleaph_storage::{Command, Fielded, Gathers as _, Housing as _, Version, WriteBatch};
 
     use super::super::imports::Imports;
     use super::super::pieces::{GRAIN, Helping};
@@ -1222,7 +1223,9 @@ mod tests {
         );
         let mut pieces = leading(own, &[], Milestone::NONE).unwrap();
         pieces.extend(cut(state).map(|chunk| Piece::fresh(chunk.unwrap())));
-        let twigs = Twig::over(&leaves(state)).into_iter().collect();
+        let twigs = Twig::over(&leaves(state), Fielded::named)
+            .into_iter()
+            .collect();
         let shelving = state.shelving();
         Snapshot::of(Height::new(height), pieces, Keeps::new(twigs, shelving)).unwrap()
     }

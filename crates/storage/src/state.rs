@@ -31,6 +31,7 @@ pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
 pub use self::lanes::Notes;
+pub use self::leaf::{Earlier, Forgotten, KeyLeaf, Older, Past, Unshown};
 use self::locks::Locks;
 pub use self::medium::{
     AnyMedium, AnyRange, Budget, Checkpoints, Fielded, FieldedRange, Freezing, Gathered, Gathering,
@@ -51,6 +52,7 @@ mod chunks;
 mod clock;
 mod holding;
 mod lanes;
+mod leaf;
 mod locks;
 mod medium;
 mod parcel;
@@ -68,6 +70,9 @@ pub enum Noted<'key> {
     /// The versions of this key, with those it holds now: none when it
     /// went.
     Key(&'key [u8], Option<&'key Versions>),
+    /// A version of this key, with the value it wrote or none for a removal,
+    /// that the state is about to forget: told before the key itself.
+    Forgot(&'key [u8], Version, Option<&'key [u8]>),
     /// Every key of this span: the shard gave it to another, or took it
     /// from one. Their versions stay as they are.
     Handed(&'key Span),
@@ -815,7 +820,7 @@ impl<M: Keys> KvStateOn<M> {
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, value.as_deref());
                 history.write(version, value.map(Vec::into_boxed_slice));
-                forgetting.forget(history);
+                let _forgot = forgetting.forget(&key, history, noted);
                 due.moved(&key, before, history.due());
                 noted(Noted::Key(&key, Some(history)));
             })?;

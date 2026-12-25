@@ -12,7 +12,7 @@ use oleaph_field::{Bounds, FieldError, FieldId, Fields, Written};
 
 pub use self::gathering::{Gathered, Gathering, Gathers};
 pub use self::housing::Housing;
-use self::label::{key_of, keys, label, labels};
+use self::label::{NAMING, key_of, keys, label, labels};
 use self::layers::Layers;
 pub use self::layers::{Shelf, Shelved, Shelving};
 pub use self::mending::Mend;
@@ -25,6 +25,7 @@ use super::{
     History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept, holding_of_all,
     is_ordered, nth_holding_of_all, reaching_of_all,
 };
+use crate::state::leaf::named;
 use crate::state::{Footprint, Version, Versions};
 
 mod gathering;
@@ -116,13 +117,21 @@ impl Fielded {
         label(key)
     }
 
+    /// The digest that tree has for the leaf of a key whose versions
+    /// `content` holds, as [`Versions::encode`] writes them: `None` for bytes
+    /// it does not write.
+    #[must_use]
+    pub fn named(content: &[u8]) -> Option<Digest> {
+        named(content)
+    }
+
     /// No keys yet, whose fields are to be in the directory `dir`.
     ///
     /// # Errors
     ///
     /// When the directory cannot be read.
     pub fn new(dir: &Path) -> Result<Self, PagedError> {
-        let fields = Fields::open(dir, labels(), &[])?;
+        let fields = Fields::open(dir, labels(), &[], NAMING)?;
         Ok(Self {
             changed: Memory::default(),
             kept: Some(Kept {
@@ -194,7 +203,7 @@ impl Fielded {
         beside: &[&Shelf],
         newest: Version,
     ) -> Result<Self, PagedError> {
-        let fields = Fields::open(dir, labels(), shelf.fields())?;
+        let fields = Fields::open(dir, labels(), shelf.fields(), NAMING)?;
         let (mut layers, changed) = Layers::open(&fields, shelf, newest)?;
         let own: BTreeSet<FieldId> = shelf.ids().collect();
         let others = beside.iter().flat_map(|other| other.ids());

@@ -2,7 +2,12 @@
 
 use std::ops::Bound;
 
-use oleaph_field::Bounds;
+use oleaph_field::{Bounds, Naming};
+
+use crate::state::leaf::named;
+
+/// How the tree over a state names the versions of a key: by its leaf.
+pub(super) const NAMING: Naming = Naming::new(named);
 
 /// What the label of a key starts with, before the key itself: those of
 /// other leaves of the tree start with another byte.

@@ -86,13 +86,18 @@ fn assert_alike(filed: &Ledger, memory: &Ledger) {
     }
 }
 
-/// Checks that `filed` shows what `memory` does of each height before.
-fn assert_alike_before(filed: &Ledger, memory: &Ledger) {
+/// Checks that `filed` shows what `memory` does of each height before: all
+/// but what neither holds any more, as `is_held` says of a claim there.
+fn assert_alike_before(
+    (filed, memory): (&Ledger, &Ledger),
+    is_held: impl Fn(&Claim, Height) -> bool,
+) {
     for claim in claims() {
         for height in 1..=memory.height().get() {
             let height = Height::new(height);
             let proof = filed.prove_back(height, &claim).unwrap();
-            assert!(proof.is_some(), "{claim:?} at {height:?}");
+            let held = is_held(&claim, height);
+            assert_eq!(proof.is_some(), held, "{claim:?} at {height:?}");
             assert_eq!(
                 proof,
                 memory.prove_back(height, &claim).unwrap(),
@@ -137,7 +142,7 @@ proptest! {
         }
         settle(&mut files);
         assert_alike(&files, &memory);
-        assert_alike_before(&files, &memory);
+        assert_alike_before((&files, &memory), |_, _| true);
     }
 }
 
@@ -200,5 +205,9 @@ fn a_shard_in_files_splits_as_one_in_memory() {
     settle(&mut files);
     apply_both(&mut files, &mut memory, &block(3, &[1, 776], &[5]));
     assert_alike(&files, &memory);
-    assert_alike_before(&files, &memory);
+    // The keys it gave away show nothing of the heights it held them at.
+    let is_left = |span: &Span| span.start() < &key(777)[..] && !span.contains(&key(777));
+    assert_alike_before((&files, &memory), |claim, height| {
+        height == Height::new(3) || matches!(claim, Claim::Keys(span) if is_left(span))
+    });
 }
