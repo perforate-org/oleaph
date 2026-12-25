@@ -469,3 +469,11 @@ fn a_height_tells_what_fuel_its_calls_burned() {
     assert_eq!(burned(&["7", "5"]), 12);
     assert_eq!(burned(&[]), 0);
 }
+
+#[test]
+fn a_height_is_as_long_as_its_commands() {
+    let at = (Height::new(1), Time::new(1));
+    let load = Load::new(at, vec![vec![0; 300], vec![0; 42]]);
+    assert_eq!(load.size(), 342);
+    assert_eq!(Load::new(at, Vec::<Vec<u8>>::new()).size(), 0);
+}
