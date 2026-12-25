@@ -347,6 +347,7 @@ mod tests {
     fn a_connection_of_another_kind_is_malformed() {
         for other in [
             framed(&[0, 2, 0, 0]),
+            framed(&[0, 2, 0, 0, 0]),
             framed(&[0, 3, 0, 0, b'a']),
             framed(&[]),
             vec![0, 0, 0, 3],

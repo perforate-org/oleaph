@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 
 use crate::cancel::Running;
 use crate::connection::{After, Connection};
-use crate::frame::{self, First, Malformed, Message};
+use crate::frame::{self, First, Key, Malformed, Message};
 use crate::refusal::{Refusal, State};
 use crate::reply::Replies;
 use crate::startup::Startup;
@@ -110,7 +110,10 @@ async fn answer<D: Databases>(
         return line.send(&mut replies).await;
     };
     let asked = (databases.shards(), Arc::clone(databases.known()));
-    let entry = running.enter(getrandom::u64().map_err(io::Error::other)?);
+    let entry = running.enter(Key {
+        process: getrandom::u32().map_err(io::Error::other)?,
+        secret: getrandom::u32().map_err(io::Error::other)?,
+    });
     let mut connection = Connection::new(asked, (namespace, &startup), entry);
     connection.welcome(startup.set, &mut replies);
     line.send(&mut replies).await?;

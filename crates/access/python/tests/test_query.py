@@ -39,9 +39,9 @@ GIVEN: dict[str, QueryParameter] = {
     "widest": (1 << 128) - 1,
     "signed256": -(1 << 255),
     "unsigned256": (1 << 256) - 1,
-    "price": Decimal("-12.50"),
+    "price": Decimal("-12.5"),
     "id": UUID("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
-    "longest": Decimal((1 << 96) - 1).scaleb(-28),
+    "longest": Decimal("0." + "9" * 38),
     "list": [1, "two", [False]],
     "record": {"a": 1, "b": {"c": None}},
     "date": temporal.Date(-1),
@@ -135,8 +135,7 @@ def test_what_is_no_json_document_fails() -> None:
 
 
 async def test_a_parameter_comes_back_as_the_value_it_was(node: Node) -> None:
-    longest = Decimal((0, (*map(int, str((1 << 96) - 1)),), -28))
-    given = {**GIVEN, "longest": longest}
+    given = {**GIVEN, "zeros": Decimal("0.00"), "padded": Decimal("-2.50")}
     asked = ", ".join(f"${name} AS {name}_" for name in given)
     async with opened(node) as db:
         result = await db.gql(f"RETURN {asked}", **given)
@@ -144,7 +143,11 @@ async def test_a_parameter_comes_back_as_the_value_it_was(node: Node) -> None:
     (row,) = result.rows
     for name, held, value in zip(given, row.values(), given.values(), strict=True):
         assert (type(held), held) == (type(value), value), name
-    assert str(row["price_"]) == "-12.50"
+    assert [str(row[name]) for name in ("price_", "zeros_", "padded_")] == [
+        "-12.5",
+        "0",
+        "-2.5",
+    ]
 
 
 @dataclass
@@ -249,8 +252,8 @@ async def test_what_no_query_takes_is_not_sent(node: Node) -> None:
         (1 << 256, OverflowError),
         (object(), TypeError),
         (Decimal("NaN"), ValueError),
-        (Decimal("1e-29"), OverflowError),
-        (Decimal(1 << 96), OverflowError),
+        (Decimal("1e-39"), OverflowError),
+        (Decimal("1e38"), OverflowError),
         (temporal.Date(1 << 31), OverflowError),
     ]
     async with opened(node) as db:

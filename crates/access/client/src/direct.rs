@@ -49,15 +49,6 @@ use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
-/// What of `span` lies beyond `piece`, its first part in `order`.
-fn beyond(span: &Span, piece: &Span, order: Order) -> Option<Span> {
-    match (order, piece.end()) {
-        (Order::Ascending, End::Before(end)) => span.split_at(end).map(|(_, after)| after),
-        (Order::Ascending, _) => None,
-        (Order::Descending, _) => span.split_at(piece.start()).map(|(before, _)| before),
-    }
-}
-
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -586,7 +577,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                         .iter()
                         .fold(limit, |room, (key, value)| room.after(key, value));
                     entries.extend(found);
-                    rest = beyond(&left, &piece, order);
+                    rest = Window::new(left, order, limit).beyond(&piece);
                     continue;
                 }
                 Err(error) => misrouted(error)?,
@@ -1253,6 +1244,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         match across.settle().await {
             Ending::Out(Transacted::Committed(_)) => Ok(Ok(Ok(()))),
             Ending::Out(Transacted::Unknown) => Err(Error::Uncertain),
+            Ending::Out(Transacted::Barred(why)) | Ending::Refused(Abort::Barred(why)) => {
+                Err(Error::Refused(why.into()))
+            }
             Ending::Refused(Abort::Graph(refusal)) => Ok(Ok(Err(refusal))),
             Ending::Refused(abort @ (Abort::Held { .. } | Abort::Locked { .. })) => {
                 Ok(Err(Error::Refused(abort)))
@@ -1472,6 +1466,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
                 Ok(Ok((_, Ending::Out(Transacted::Rejected)))) => {
                     return Err(Error::Failed("the transaction is too large".to_owned()));
+                }
+                Ok(Ok((_, Ending::Out(Transacted::Barred(why))))) => {
+                    return Err(Error::Refused(why.into()));
                 }
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
                 Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
@@ -1794,6 +1791,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             match txn.commit().await {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::Unanswered),
+                Transacted::Barred(why) => return Err(Error::Refused(why.into())),
                 Transacted::Aborted => {}
                 Transacted::Unknown => return Err(Error::Uncertain),
             }

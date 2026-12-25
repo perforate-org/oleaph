@@ -7,6 +7,7 @@ use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::Order;
+use oleaph_cow::{Weigh as _, Weight};
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, FieldError, FieldId, Fields, Written};
 
@@ -18,7 +19,6 @@ pub use self::layers::{Shelf, Shelved, Shelving};
 pub use self::mending::Mend;
 pub use self::range::FieldedRange;
 pub use self::stock::{StateLeaves, Stock};
-use super::cow::{Weigh as _, Weight};
 use super::paged::decode;
 use super::sweeping::sweep_in_batches;
 use super::{

@@ -25,6 +25,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cow::Sharing;
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::charge::Charge;
@@ -51,12 +52,16 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 
 /// The bodies a shard keeps, its apps and who may write it: see the
 /// module docs.
+///
+/// By default none is kept, there are no apps, anyone may write, and calls run
+/// within the default fuel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Digest>,
     settings: Settings,
-    outbox: BTreeMap<OutcallId, Sent>,
+    /// The outcalls that await answers: a copy of the shard shares them.
+    outbox: Sharing<OutcallId, Sent>,
     /// What each app may reach outside its space, for the apps granted
     /// any.
     grants: BTreeMap<AppName, Grants>,
@@ -71,19 +76,6 @@ pub(crate) struct Procedures {
 }
 
 impl Procedures {
-    /// None kept, no apps, anyone may write, and calls run within the
-    /// default fuel.
-    pub(crate) const EMPTY: Self = Self {
-        bodies: BTreeMap::new(),
-        apps: BTreeMap::new(),
-        settings: Settings::DEFAULT,
-        outbox: BTreeMap::new(),
-        grants: BTreeMap::new(),
-        received: Received::EMPTY,
-        usage: Usage::EMPTY,
-        curbs: BTreeMap::new(),
-    };
-
     /// `call` as it runs here, with the body it runs if the shard keeps
     /// it: a call of an app runs the version installed, and carries no
     /// body of its own.
@@ -390,7 +382,7 @@ impl Procedures {
     ) {
         for (index, (home, outcall)) in (0_u32..).zip(sent) {
             let stamped = outcall.stamped(&home, (at, index), now);
-            let _new = self.outbox.insert(OutcallId::new(at, index), stamped);
+            let _new = self.outbox.insert(&OutcallId::new(at, index), stamped);
         }
     }
 
@@ -425,7 +417,7 @@ impl Procedures {
 
     /// The outcalls awaiting answers, in the order they were asked for.
     pub(crate) fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
-        self.outbox.iter().map(|(id, sent)| (*id, sent))
+        self.outbox.iter()
     }
 
     /// The outcall `id`, if it awaits an answer.
@@ -438,12 +430,10 @@ impl Procedures {
     /// then no longer awaits, and the bytes `held` its keys hold, which
     /// this half then no longer counts.
     pub(crate) fn split_off(&mut self, at: &[u8], held: Usage) -> Self {
-        let (kept, moved): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.outbox)
-            .into_iter()
-            .partition(|(_, sent)| Call::handling(sent).home().as_slice() < at);
-        self.outbox = kept;
+        let leaves = |_, sent: &Sent| Call::handling(sent).home().as_slice() >= at;
+        let moved = self.outbox.take(leaves);
         Self {
-            outbox: moved,
+            outbox: moved.into_iter().collect(),
             received: self.received.split_off(at),
             usage: self.usage.split_off(held),
             ..self.clone()
@@ -457,10 +447,10 @@ impl Procedures {
     pub(crate) fn join(&mut self, other: Self, at: Version) {
         self.bodies.extend(other.bodies);
         // No call ran at `at`, so no outcall here has one of these ids.
-        let sent = (0_u32..).zip(other.outbox.into_values());
+        let sent = (0_u32..).zip(other.outbox.iter());
         self.outbox
-            .extend(sent.map(|(index, sent)| (OutcallId::new(at, index), sent)));
-        self.received.join(other.received);
+            .extend(sent.map(|(index, (_, sent))| (OutcallId::new(at, index), sent.clone())));
+        self.received.join(&other.received);
         self.usage.join(&other.usage);
     }
 
@@ -468,8 +458,8 @@ impl Procedures {
     /// took, by a handler whose first key is in `span`: nothing carries either to
     /// another shard.
     pub(crate) fn is_at_work_in(&self, span: &Span, now: Deadline) -> bool {
-        let mut awaited = self.outbox.values();
-        awaited.any(|sent| span.contains(Call::handling(sent).home().as_slice()))
+        let mut awaited = self.outbox.iter();
+        awaited.any(|(_, sent)| span.contains(Call::handling(sent).home().as_slice()))
             || self.received.is_from(span, now)
     }
 
@@ -589,7 +579,7 @@ impl Procedures {
             .map_err(io::Error::other)?;
         let outbox = u32::try_from(self.outbox.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&outbox.to_le_bytes());
-        for (id, sent) in &self.outbox {
+        for (id, sent) in self.outbox.iter() {
             id.encode(&mut buffer);
             sent.encode(&mut buffer).map_err(io::Error::other)?;
         }
@@ -650,16 +640,14 @@ impl Procedures {
         // process may lack: fetch them ahead of their first calls.
         modules::expect(apps.values().copied());
         let settings = Settings::decode(reader)?;
-        let mut outbox: BTreeMap<OutcallId, Sent> = BTreeMap::new();
+        let mut outbox = Sharing::default();
+        let mut newest: Option<OutcallId> = None;
         for _ in 0..reader.read::<u32>()? {
             let id = OutcallId::decode(reader)?;
-            if outbox
-                .last_key_value()
-                .is_some_and(|(before, _)| *before >= id)
-            {
+            if newest.replace(id).is_some_and(|before| before >= id) {
                 return Err(DecodeError::Invalid);
             }
-            let _new = outbox.insert(id, Sent::decode(reader)?);
+            let _new = outbox.insert(&id, Sent::decode(reader)?);
         }
         let mut grants: BTreeMap<AppName, Grants> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {

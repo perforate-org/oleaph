@@ -1,6 +1,7 @@
 //! A client, and what it is told in words.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_query::Known;
 use oleaph_raft::rt::AsyncRuntime as _;
@@ -179,11 +180,11 @@ impl Client {
 
     /// The next byte, which is a message by itself.
     pub(super) async fn byte(&mut self) -> u8 {
-        self.stream.read_u8().await.unwrap()
+        soon(self.stream.read_u8()).await.unwrap()
     }
 
     pub(super) async fn send(&mut self, asks: Asks) {
-        self.stream.write_all(&asks.0).await.unwrap();
+        soon(self.stream.write_all(&asks.0)).await.unwrap();
     }
 
     /// What it is told of `sql`.
@@ -199,6 +200,10 @@ impl Client {
 
     /// What it is told up to the message `tag`, or until the server leaves.
     pub(super) async fn until(&mut self, tag: u8) -> String {
+        soon(self.heard(tag)).await
+    }
+
+    async fn heard(&mut self, tag: u8) -> String {
         let mut told = Vec::new();
         loop {
             let Ok(next) = self.stream.read_u8().await else {
@@ -219,6 +224,13 @@ impl Client {
         }
         told.join(", ")
     }
+}
+
+/// What `answer` gives, which must not take long: a server that forgets to
+/// answer fails the test, rather than keep it waiting for good.
+async fn soon<T>(answer: impl Future<Output = T> + Send) -> T {
+    let answer = SimRuntime::timeout(Duration::from_mins(1), answer).await;
+    answer.expect("the server answers")
 }
 
 /// The message `tag` in words.
