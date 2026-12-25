@@ -68,6 +68,32 @@ const ANSWERS: &[(&str, &str)] = &[
     // declares as it is written.
     ("SELECT \"name\" FROM PERSON WHERE age > 30", "Ada"),
     ("SELECT name FROM ghosts", ""),
+    // Integers divide towards zero, and only they do.
+    ("SELECT 5 / 2, -5 / 2, 5 / 2.0, 5 / 0.5", "2, -2, 2.5, 10"),
+    ("SELECT age / 10 FROM person ORDER BY 1", "2; 3; -"),
+    (
+        "SELECT age / 10, count(*) FROM person GROUP BY 1 ORDER BY 1",
+        "2, 1; 3, 1; -, 1",
+    ),
+    (
+        "SELECT name FROM person WHERE age / $1 = 1 ORDER BY name",
+        "Ada; Bob",
+    ),
+    // One row that there is without a table may be left out.
+    ("SELECT 1 WHERE 1 = 2", ""),
+    ("SELECT 1 WHERE $1 = 25", "1"),
+    ("SELECT count(*) WHERE false", "0"),
+    (
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM person WHERE age > 90) UNION ALL SELECT 2",
+        "2",
+    ),
+    (
+        "SELECT name FROM person WHERE EXISTS (SELECT 1 WHERE person.age > 30)",
+        "Ada",
+    ),
+    // All rows are one group where nothing says otherwise.
+    ("SELECT 1 FROM person HAVING true", "1"),
+    ("SELECT 1 FROM person HAVING false", ""),
     (
         "SELECT name, age FROM person ORDER BY age DESC NULLS LAST",
         "Ada, 31; Bob, 25; Cyd, -",
