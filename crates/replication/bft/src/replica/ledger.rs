@@ -27,6 +27,8 @@ use oleaph_storage::{
 
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
+use self::rehearsal::Upkeep;
+pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
@@ -56,6 +58,7 @@ use crate::view::Time;
 
 mod course;
 mod group;
+mod rehearsal;
 mod reunion;
 mod slack;
 
@@ -214,6 +217,8 @@ pub struct Ledger {
     /// the root cannot say the state.
     keeping: Option<Milestone>,
     brink: Brink,
+    /// What changed it but heights.
+    upkeep: Upkeep,
 }
 
 /// The ledger as it was before the first change that is of after a moment.
@@ -265,6 +270,7 @@ impl Ledger {
             kept: Milestone::NONE,
             keeping: None,
             brink: Brink::Unasked,
+            upkeep: Upkeep::default(),
         }
     }
 
@@ -626,6 +632,11 @@ impl Ledger {
         self.apps.take_posted()
     }
 
+    /// The fuel the calls of the height it applied last burned.
+    pub(crate) const fn burned(&self) -> u64 {
+        self.apps.burned()
+    }
+
     /// The first moment `committee` has something the shard's apps asked
     /// for to do at.
     pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
@@ -698,6 +709,7 @@ impl Ledger {
 
     /// As [`Ledger::snapshot`], with where the consensus starts again.
     fn cut(&mut self, annals: &Annals, start: &[u8]) -> io::Result<Snapshot> {
+        self.upkeep.count();
         let own = (
             &mut self.receipts,
             &self.imports,
@@ -728,6 +740,7 @@ impl Ledger {
     /// Learns that the keys of a state it kept were written, as `shelved`
     /// says: later states go by that.
     pub(crate) fn shelved(&mut self, shelved: &Shelved) {
+        self.upkeep.count();
         self.state.shelved(shelved);
     }
 
@@ -753,6 +766,7 @@ impl Ledger {
     ///
     /// When a key cannot be read, or they do not hold what it did.
     pub(crate) fn gathered(&mut self, gathered: &Gathered) -> Result<(), Fault> {
+        self.upkeep.count();
         // The tree is of the keys as they are now before it names the files.
         self.grow()?;
         match self.state.install(gathered) {
@@ -771,6 +785,7 @@ impl Ledger {
     ///
     /// When a file cannot be taken out.
     pub(crate) fn clear(&mut self, last: &Shelf) -> io::Result<()> {
+        self.upkeep.count();
         let cleared = self.state.tidy(last);
         Ok(cleared.map_err(Fault::from)?)
     }
@@ -791,6 +806,7 @@ impl Ledger {
     /// When the state is no further than its own, does not decode, or
     /// is not the one `state` names; the ledger is then as it was.
     pub(crate) fn leap(&mut self, state: Milestone, haul: &Haul) -> io::Result<Snapshot> {
+        self.upkeep.count();
         // What stays of its keys is what they are now.
         self.grow()?;
         let manifest = haul.manifest().map_err(undecodable)?;
@@ -879,6 +895,7 @@ impl Ledger {
         kept: Option<Milestone>,
         vouchers: &Vouchers,
     ) -> Result<(), Fault> {
+        self.upkeep.count();
         let _settled = self.pass(time, commands, vouchers)?;
         let _posted = self.take_posted();
         self.keeping = kept;
