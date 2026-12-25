@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-cow"
-description = "Maps in memory whose clones share what they hold, for OleaphDB's states"
+description = "Maps in memory whose clones share what they hold, for Oleaph DB's states"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

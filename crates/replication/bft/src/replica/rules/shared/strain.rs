@@ -1,0 +1,253 @@
+//! How busy a shard that many namespaces share was, a minute at a time: what
+//! its directory moves a namespace to another by.
+//!
+//! What counts is what the namespaces used past their shares. A share is
+//! there for its namespace whatever the others do; the allowance past them is
+//! what they compete for.
+
+use std::io::{self, Write};
+
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_shard::ShardId;
+use oleaph_storage::Deadline;
+
+use super::super::Proofs;
+use super::tenant::{SPARE_USED, Tenant};
+use super::usage::Spent;
+use crate::view::Time;
+
+/// The seconds in a minute.
+const MINUTE: u64 = 60;
+
+/// The nanoseconds in a minute.
+const NANOS: u64 = MINUTE * 1_000_000_000;
+
+/// The minute `second` of a shard's clock is in.
+pub(super) fn minute(second: u64) -> u64 {
+    second.checked_div(MINUTE).unwrap_or_default()
+}
+
+/// What the namespaces of a shard used past their shares in a minute.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Strain {
+    units: u64,
+    /// The one that used the most, and how much.
+    most: Option<(Tenant, u64)>,
+}
+
+impl Strain {
+    /// The key a shard that namespaces share keeps it under, for
+    /// [`Strain::shown`]: it holds nothing before one of them used any of it.
+    pub const KEY: &'static [u8] = SPARE_USED;
+
+    /// What all of them used.
+    #[must_use]
+    pub const fn units(self) -> u64 {
+        self.units
+    }
+
+    /// The namespace that used the most, and how much of it.
+    #[must_use]
+    pub const fn most(self) -> Option<(Tenant, u64)> {
+        self.most
+    }
+
+    /// What `shard` proves of the last whole minute before it said so, by its
+    /// own clock: that minute, what its namespaces used in it, and how much
+    /// they might have. `None` when `proofs` hold no proof of that shard and
+    /// of this.
+    #[must_use]
+    pub fn shown(proofs: &Proofs<'_>, shard: ShardId) -> Option<(u64, Self, u64)> {
+        let (said, held) = proofs.held(shard, Self::KEY)?;
+        Self::read(held.as_deref(), said)
+    }
+
+    /// The same, of a shard that held `held` under [`Strain::KEY`] when its
+    /// clock said `said`. `None` when that does not read.
+    #[must_use]
+    pub fn read(held: Option<&[u8]>, said: Time) -> Option<(u64, Self, u64)> {
+        let last = said.get().checked_div(NANOS)?.checked_sub(1)?;
+        let Some(bytes) = held else {
+            // No namespace used anything there yet.
+            return Some((last, Self::default(), 0));
+        };
+        let tally = Tally::from_bytes(bytes).ok()?;
+        Some((last, tally.in_minute(last), tally.allowed))
+    }
+
+    /// From when on what a shard says is of the same minute as at `now`.
+    #[must_use]
+    pub fn since(now: Time) -> Deadline {
+        let into = now.get().checked_rem(NANOS).unwrap_or_default();
+        Time::new(now.get().saturating_sub(into)).moment()
+    }
+
+    /// Writes the units, `u64`, then 0, or 1, the number of the namespace
+    /// that used the most and its units, `u64` each.
+    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.units.to_le_bytes())?;
+        let Some((tenant, units)) = self.most else {
+            return out.write_all(&[0]);
+        };
+        out.write_all(&[1])?;
+        out.write_all(&tenant.get().to_le_bytes())?;
+        out.write_all(&units.to_le_bytes())
+    }
+
+    /// Reads what [`Strain::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            units: reader.read()?,
+            most: match reader.read::<u8>()? {
+                0 => None,
+                1 => Some((Tenant::new(reader.read()?), reader.read()?)),
+                tag => return Err(DecodeError::Tag(tag)),
+            },
+        })
+    }
+}
+
+/// What a shard keeps of what its namespaces used past their shares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Tally {
+    /// In the last second in which any did.
+    second: Spent,
+    /// The units they might have used in a minute.
+    allowed: u64,
+    /// The minute it is as of.
+    minute: u64,
+    now: Strain,
+    /// In the minute before.
+    before: Strain,
+}
+
+impl Tally {
+    /// As of `second`, when the namespaces may use `each` units past their
+    /// shares in each.
+    pub(super) fn at(self, second: u64, each: u64) -> Self {
+        // A clock that stands or goes back begins no minute anew.
+        let minute = minute(second).max(self.minute);
+        let (before, now) = match minute.checked_sub(self.minute) {
+            None | Some(0) => (self.before, self.now),
+            Some(1) => (self.now, Strain::default()),
+            Some(_) => (Strain::default(), Strain::default()),
+        };
+        Self {
+            second: self.second.at(second),
+            allowed: each.saturating_mul(MINUTE),
+            minute,
+            now,
+            before,
+        }
+    }
+
+    /// What was used in its second.
+    pub(super) const fn second(self) -> Spent {
+        self.second
+    }
+
+    /// The minute it is as of.
+    pub(super) const fn minute(self) -> u64 {
+        self.minute
+    }
+
+    /// The same, once `tenant` used `units` more, and so `all` in the minute.
+    pub(super) fn plus(self, units: u64, (tenant, all): (Tenant, u64)) -> Self {
+        let most = self.now.most.filter(|(_, most)| *most >= all);
+        let most = most.or_else(|| (all > 0).then_some((tenant, all)));
+        Self {
+            second: self.second.plus(units),
+            now: Strain {
+                units: self.now.units.saturating_add(units),
+                most,
+            },
+            ..self
+        }
+    }
+
+    /// What was used in `minute`, as far as it still tells.
+    fn in_minute(self, minute: u64) -> Strain {
+        match self.minute.checked_sub(minute) {
+            Some(0) => self.now,
+            Some(1) => self.before,
+            _ => Strain::default(),
+        }
+    }
+
+    /// Writes what was used in the second, what might be in a minute and the
+    /// minute, `u64` each, then what was in it and in the one before.
+    pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        self.second.encode(out)?;
+        out.write_all(&self.allowed.to_le_bytes())?;
+        out.write_all(&self.minute.to_le_bytes())?;
+        self.now.encode(out)?;
+        self.before.encode(out)
+    }
+
+    /// Reads all that [`Tally::encode`] wrote.
+    pub(super) fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let tally = Self {
+            second: Spent::decode(&mut reader)?,
+            allowed: reader.read()?,
+            minute: reader.read()?,
+            now: Strain::decode(&mut reader)?,
+            before: Strain::decode(&mut reader)?,
+        };
+        reader.finish()?;
+        Ok(tally)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Strain, Tally, Tenant};
+
+    const SHOP: Tenant = Tenant::new(7);
+    const GAME: Tenant = Tenant::new(8);
+
+    fn strain(units: u64, most: Option<(Tenant, u64)>) -> Strain {
+        Strain { units, most }
+    }
+
+    #[test]
+    fn it_tells_of_the_minute_it_is_in_and_the_one_before() {
+        let first = Tally::default().at(60, 3).plus(3, (SHOP, 3));
+        let first = first.at(119, 3).plus(2, (GAME, 2)).plus(2, (GAME, 4));
+        let busy = strain(7, Some((GAME, 4)));
+        assert_eq!(first.allowed, 180);
+        assert_eq!(
+            [0, 1, 2].map(|at| first.in_minute(at)),
+            [Strain::default(), busy, Strain::default()]
+        );
+        let next = first.at(120, 3).plus(1, (SHOP, 1));
+        let little = strain(1, Some((SHOP, 1)));
+        assert_eq!([1, 2].map(|at| next.in_minute(at)), [busy, little]);
+        let later = next.at(240, 3);
+        assert_eq!(
+            [2, 3, 4].map(|at| later.in_minute(at)),
+            [Strain::default(); 3]
+        );
+        assert_eq!(next.at(60, 3).minute(), 2, "a clock that goes back");
+    }
+
+    #[test]
+    fn the_first_to_use_as_much_is_the_one_that_used_the_most() {
+        let tally = Tally::default().plus(0, (SHOP, 0));
+        assert_eq!(tally.now.most(), None, "within its share");
+        let tally = tally.plus(3, (GAME, 3)).plus(3, (SHOP, 3));
+        assert_eq!((tally.now.units(), tally.now.most()), (6, Some((GAME, 3))));
+    }
+
+    #[test]
+    fn a_tally_reads_back_as_it_was_written() {
+        let one = Tally::default().at(61, 3).plus(3, (SHOP, 3));
+        for tally in [Tally::default(), one, one.at(130, 3).plus(1, (GAME, 1))] {
+            let mut bytes = Vec::new();
+            tally.encode(&mut bytes).unwrap();
+            assert_eq!(Tally::from_bytes(&bytes), Ok(tally));
+            bytes.push(0);
+            assert!(Tally::from_bytes(&bytes).is_err(), "more");
+        }
+    }
+}

@@ -1,4 +1,4 @@
-//! Crash fault tolerant consensus for OleaphDB's shards.
+//! Crash fault tolerant consensus for Oleaph DB's shards.
 //!
 //! A shard whose replicas one operator runs needs to survive crashes, not
 //! lies, and should answer as fast as the hardware lets it. This is Raft,

@@ -1,4 +1,4 @@
-//! A B+tree over OleaphDB's page store: byte keys to byte values, kept in
+//! A B+tree over Oleaph DB's page store: byte keys to byte values, kept in
 //! 4 KiB pages.
 //!
 //! [`Tree`] keeps its nodes in an [`oleaph_pages::Pages`] store, so a

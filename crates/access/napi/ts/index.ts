@@ -1,5 +1,5 @@
 /**
- * OleaphDB's client for Node.
+ * Oleaph DB's client for Node.
  *
  * {@link defineMap} names a part of a namespace and the types of its keys and
  * values, made of {@link t}; {@link Namespace} reads and writes maps, each

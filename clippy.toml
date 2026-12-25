@@ -10,5 +10,3 @@ max-fn-params-bools = 0
 too-many-arguments-threshold = 5
 cognitive-complexity-threshold = 15
 excessive-nesting-threshold = 4
-# The product name is a word in prose, not an identifier.
-doc-valid-idents = ["OleaphDB", ".."]

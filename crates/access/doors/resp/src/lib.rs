@@ -1,4 +1,4 @@
-//! OleaphDB's Redis-compatible entry point.
+//! Oleaph DB's Redis-compatible entry point.
 //!
 //! A Redis client, `redis-cli` among them, reaches one namespace's keys
 //! through it, over RESP2 or RESP3:

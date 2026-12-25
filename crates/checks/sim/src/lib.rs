@@ -1,4 +1,4 @@
-//! Deterministic simulation of OleaphDB clusters, in the manner of
+//! Deterministic simulation of Oleaph DB clusters, in the manner of
 //! `FoundationDB` and `TigerBeetle`.
 //!
 //! A whole cluster runs on one thread under [`openraft_rt_sim::SimRuntime`]:

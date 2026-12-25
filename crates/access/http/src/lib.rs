@@ -1,4 +1,4 @@
-//! OleaphDB's HTTP entry point: a request calls a procedure of an app a
+//! Oleaph DB's HTTP entry point: a request calls a procedure of an app a
 //! namespace installed.
 //!
 //! A request names the namespace, the app and the procedure in its path,

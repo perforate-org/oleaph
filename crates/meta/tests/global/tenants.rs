@@ -1,12 +1,14 @@
 //! A namespace of a shared shard, from its opening to the end of its name:
 //! the directory and the shard each act on proofs of what the other holds.
 
+use std::iter;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
     Awaited, Certified, Errand, Grounds, Ingress, Ledger, Nonce, Order, Quota, Residence, Rules,
-    Setting, Settled, Shared, SignedIngress, Tenant, Terms, Time, Vouchers,
+    Setting, Settled, Shared, SignedIngress, Strain, Tenant, Terms, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
@@ -16,15 +18,27 @@ use oleaph_storage::{
 };
 
 use super::domain_of;
-use super::fixture::{attested, committee, key, voting};
+use super::fixture::{attested_at, committee, key, voting};
 
 const DIRECTORY: ShardId = ShardId::new(2);
 const EAST: ShardId = ShardId::new(3);
 const WEST: ShardId = ShardId::new(4);
 const MEMBERS: [u64; 4] = [11, 12, 13, 14];
 const SHOP: Tenant = Tenant::new(1);
+/// How long what a client signs may wait.
+const MINUTE: Duration = Duration::from_secs(60);
 /// One second of a shard's clock.
-const SECOND: Time = Time::new(1_000_000_000);
+const SECOND: Time = seconds(1);
+
+/// How many seconds `count` minutes are.
+const fn minutes(count: u64) -> u64 {
+    count.saturating_mul(60)
+}
+
+/// `count` seconds of a shard's clock.
+const fn seconds(count: u64) -> Time {
+    Time::new(count.saturating_mul(1_000_000_000))
+}
 
 fn vouchers(shard: ShardId) -> Vouchers {
     Vouchers::new(committee(&MEMBERS), domain_of(shard.get(), &MEMBERS))
@@ -44,6 +58,7 @@ fn owner() -> SigningKey {
 struct Side {
     ledger: Ledger,
     nonce: u8,
+    clock: Time,
 }
 
 impl Side {
@@ -56,23 +71,31 @@ impl Side {
         Self {
             ledger: Ledger::new(state).on(terms).ruled(rules),
             nonce: 0,
+            clock: Time::ZERO,
         }
     }
 
-    /// `command`, which `client` signs, on `proof`, as a block holds it.
+    /// `command`, which `client` signs, on `proofs`, as a block holds it.
     fn order(
         &mut self,
         client: &SigningKey,
         command: Vec<u8>,
-        proof: Option<Certified>,
+        proofs: impl IntoIterator<Item = Certified>,
     ) -> Vec<u8> {
         self.nonce = self.nonce.checked_add(1).unwrap();
         let sender = Principal::of(&client.verifying_key());
-        let ingress = Ingress::new(SECOND, Nonce::new([self.nonce; 16]), sender, command);
+        let ingress = Ingress::new(
+            self.clock.after(MINUTE),
+            Nonce::new([self.nonce; 16]),
+            sender,
+            command,
+        );
         let signed = SignedIngress::sign(client, self.ledger.shard(), ingress);
-        let order = match proof {
+        let grounds = proofs.into_iter().map(|proof| Grounds::new(vec![proof]));
+        let grounds = grounds.reduce(|all, more| all?.and(more?)).flatten();
+        let order = match grounds {
             None => Order::Command(signed),
-            Some(proof) => Grounds::new(vec![proof]).unwrap().order(signed).unwrap(),
+            Some(grounds) => grounds.order(signed).unwrap(),
         };
         order.encode()
     }
@@ -84,15 +107,15 @@ impl Side {
         self.ledger.advance(time, orders, &here).unwrap()
     }
 
-    /// What becomes of `command`, which `client` signs, on `proof`.
+    /// What becomes of `command`, which `client` signs, on `proofs`.
     fn settle(
         &mut self,
         client: &SigningKey,
         command: Vec<u8>,
-        proof: Option<Certified>,
+        proofs: impl IntoIterator<Item = Certified>,
     ) -> Settled {
-        let order = self.order(client, command, proof);
-        self.height(Time::ZERO, &[order]).remove(0)
+        let order = self.order(client, command, proofs);
+        self.height(self.clock, &[order]).remove(0)
     }
 
     /// The proof of what it holds under `key`.
@@ -108,7 +131,12 @@ impl Side {
         let domain = domain_of(self.ledger.shard().id().get(), &MEMBERS);
         Certified::new(
             self.ledger.prove_keys_at(window, version).unwrap(),
-            attested(applied, voting(&committee(&MEMBERS), &[11, 12, 13]), domain),
+            attested_at(
+                self.clock.max(Time::new(1)),
+                applied,
+                voting(&committee(&MEMBERS), &[11, 12, 13]),
+                domain,
+            ),
         )
     }
 }
@@ -407,6 +435,7 @@ fn a_namespace_moves_with_all_it_holds_and_back() {
     let once = Side {
         ledger: east.ledger.clone(),
         nonce: 0,
+        clock: Time::ZERO,
     };
     done(&land(&east, &mut west));
     let unproved = refusal(&learn(&mut directory, &west));
@@ -488,6 +517,7 @@ fn a_chunk_from_before_the_namespace_was_given_brings_nothing() {
     let early = Side {
         ledger: early,
         nonce: 0,
+        clock: Time::ZERO,
     };
     assert!(refusal(&land(&early, &mut west)).contains("no proof shows what"));
     done(&land(&east, &mut west));
@@ -531,4 +561,140 @@ fn only_a_steward_moves_a_namespace_and_only_to_a_shared_shard() {
             .unwrap()
             .is_empty()
     );
+}
+
+const GAME: Tenant = Tenant::new(2);
+const BLOG: Tenant = Tenant::new(3);
+
+/// Has each of `uses` write as often as it says from the start of `minute` of
+/// the clock of `side`, once a second, and lets that minute pass.
+fn strain(side: &mut Side, minute: u64, uses: [(Tenant, usize); 2]) {
+    let writers = uses.map(|(tenant, times)| iter::repeat_n(tenant, times));
+    for (second, tenant) in (minutes(minute)..).zip(writers.into_iter().flatten()) {
+        side.clock = seconds(second);
+        let batch = WriteBatch::new().put(tenant.key(b"k"), "v");
+        done(&write(side, batch));
+    }
+    side.clock = seconds(minutes(minute.saturating_add(1)));
+}
+
+/// The directory, `EAST`, which holds three namespaces, on which `SHOP` and
+/// `GAME` wrote so often in the second minute of its clock, all past their
+/// shares, of 60 times they might have, and `WEST`, which holds none.
+fn strained(shop: usize, game: usize) -> (Side, Side, Side) {
+    let (mut directory, mut east) = sides();
+    let shared = Shared::new(DIRECTORY).on(Quota::new(0, 1));
+    east.ledger = east.ledger.ruled(Arc::new(shared));
+    for (place, name) in (0..).zip(["shop", "game", "blog"]) {
+        let open = Ask::Open(name.parse().unwrap());
+        done(&ask(&mut directory, &open, None));
+        run(&directory, &mut east, place);
+    }
+    let share = Ask::Share(WEST).to_bytes().unwrap();
+    done(&directory.settle(&steward(), share, None));
+    strain(&mut east, 1, [(SHOP, shop), (GAME, game)]);
+    let mut west = sharing(WEST, EAST);
+    west.clock = east.clock;
+    (directory, east, west)
+}
+
+/// Has the directory relieve the shard of `busy` by that of `idle`, as each
+/// proves how busy it is.
+fn relieve(directory: &mut Side, busy: &Side, idle: &Side) -> Settled {
+    let [from, to] = [busy, idle].map(|side| side.ledger.shard().id());
+    let ask = Ask::Relieve(from, to).to_bytes().unwrap();
+    let proofs = [busy, idle].map(|side| side.proof(Strain::KEY));
+    directory.settle(&owner(), ask, proofs)
+}
+
+fn unrelieved(settled: &Settled) {
+    let why = refusal(settled);
+    assert!(why.contains("no proof shows that s"), "{why}");
+}
+
+#[test]
+fn the_busiest_namespace_of_a_busy_shard_moves_to_an_idle_one() {
+    let (mut directory, mut east, mut west) = strained(30, 18);
+    unrelieved(&relieve(&mut directory, &west, &east));
+    let without = Ask::Relieve(EAST, WEST);
+    unrelieved(&ask(&mut directory, &without, None));
+    unrelieved(&ask(
+        &mut directory,
+        &without,
+        Some(east.proof(Strain::KEY)),
+    ));
+    done(&relieve(&mut directory, &east, &west));
+    assert!(matches!(listed(&directory).phase(), Phase::Moving(to) if to.to() == WEST));
+
+    // Until it settled, what the same minute or the next few tell moves none.
+    unrelieved(&relieve(&mut directory, &east, &west));
+    run(&directory, &mut west, 0);
+    run(&directory, &mut east, 3);
+    done(&land(&east, &mut west));
+    done(&learn(&mut directory, &west));
+    strain(&mut east, 4, [(GAME, 30), (BLOG, 18)]);
+    for minute in [5, 6] {
+        west.clock = seconds(minutes(minute));
+        unrelieved(&relieve(&mut directory, &east, &west));
+    }
+    strain(&mut east, 5, [(GAME, 30), (BLOG, 18)]);
+    west.clock = seconds(minutes(5));
+    unrelieved(&relieve(&mut directory, &east, &west));
+    west.clock = east.clock;
+    done(&relieve(&mut directory, &east, &west));
+    let game = Tenants::listed(directory.ledger.kv(), GAME).unwrap();
+    assert!(matches!(game.unwrap().phase(), Phase::Moving(_)));
+}
+
+#[test]
+fn a_shard_is_relieved_when_it_is_busy_and_that_helps() {
+    // Busy from four fifths of what it might do, and helped when the other
+    // is then under three quarters of its strain.
+    let cases = [
+        (30, 17, false),
+        (30, 18, true),
+        (36, 12, true),
+        (37, 11, false),
+        (48, 0, false),
+    ];
+    for (shop, game, is_relieved) in cases {
+        let (mut directory, east, west) = strained(shop, game);
+        let strains = [&east, &west].map(|side| {
+            let held = side.ledger.kv().get(Strain::KEY).unwrap();
+            let (_, strain, allowed) = Strain::read(held.as_deref(), side.clock).unwrap();
+            (side.ledger.shard().id(), strain, allowed)
+        });
+        let [all, most] = [shop + game, shop].map(|used| u64::try_from(used).unwrap());
+        assert_eq!(strains[0].1.units(), all);
+        assert_eq!(strains[0].1.most(), Some((SHOP, most)));
+        let sharers = Tenants::sharers(directory.ledger.kv()).unwrap();
+        assert_eq!(sharers, [EAST, WEST]);
+        let relief = Tenants::relief(&strains);
+        assert_eq!(relief, is_relieved.then_some((EAST, WEST)), "{shop} {game}");
+        let settled = relieve(&mut directory, &east, &west);
+        if is_relieved {
+            done(&settled);
+        } else {
+            unrelieved(&settled);
+        }
+    }
+}
+
+#[test]
+fn a_shard_is_relieved_by_what_both_say_of_about_the_same_minute() {
+    for (at, is_relieved) in [(60, false), (119, false), (180, true), (240, false)] {
+        let (mut directory, east, mut west) = strained(30, 18);
+        west.clock = seconds(at);
+        let settled = relieve(&mut directory, &east, &west);
+        if is_relieved {
+            done(&settled);
+        } else {
+            unrelieved(&settled);
+        }
+    }
+    // Two minutes later it says nothing of that one.
+    let (mut directory, mut east, mut west) = strained(30, 18);
+    east.clock = seconds(180);
+    west.clock = seconds(180);
+    unrelieved(&relieve(&mut directory, &east, &west));
 }

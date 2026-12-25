@@ -1,4 +1,4 @@
-//! The boundary between OleaphDB's replicated shards and the consensus
+//! The boundary between Oleaph DB's replicated shards and the consensus
 //! protocol that replicates them.
 //!
 //! Each shard is replicated on a few nodes by a consensus protocol: Raft

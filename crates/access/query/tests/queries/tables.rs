@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use oleaph_gql::Parsed;
 use oleaph_query::{Queries, ResultColumn, Text, Unanswered, Unfit, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
@@ -80,5 +81,24 @@ fn a_table_keeps_its_name_whatever_the_case_it_is_written_in() {
         let refused = read("DELETE FROM pets WHERE name = 'Tom'").await;
         let refused = matches!(refused, Err(Unanswered::Unfit(Unfit::Refused(_))));
         assert!(refused, "it may only read");
+    });
+}
+
+#[test]
+fn the_shape_of_what_is_known_is_told_without_asking() {
+    SimRuntime::with_seed(94).block_on(async {
+        let cluster = cluster(94).await;
+        let [early, other] = [(); 2].map(|()| Queries::new(&cluster));
+        let parsed = Parsed::sql("SELECT k FROM t").unwrap();
+        let shape = async |queries: &Queries<'_, oleaph_sim::Cluster>| {
+            let shape = queries.shape(HERE, &parsed).await.unwrap();
+            format!("{:?}", shape.columns)
+        };
+        let _made = sql(&early, "CREATE TABLE t (k INT)").await;
+        let known = shape(&early).await;
+        let _gone = sql(&other, "DROP TABLE t").await;
+        let _made = sql(&other, "CREATE TABLE t (k TEXT)").await;
+        assert_eq!(shape(&early).await, known, "it has no reason to ask");
+        assert_ne!(shape(&other).await, known);
     });
 }

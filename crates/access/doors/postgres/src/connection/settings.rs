@@ -9,7 +9,7 @@ use crate::refusal::{Refusal, State};
 use crate::startup::Startup;
 
 /// The version of `PostgreSQL` whose clients are answered as they expect.
-const VERSION: &str = concat!("16.0 (OleaphDB ", env!("CARGO_PKG_VERSION"), ")");
+const VERSION: &str = concat!("16.0 (Oleaph DB ", env!("CARGO_PKG_VERSION"), ")");
 
 /// The schema that all tables are in.
 const SCHEMA: &str = "public";

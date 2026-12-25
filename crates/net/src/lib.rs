@@ -1,4 +1,4 @@
-//! QUIC transport for OleaphDB nodes.
+//! QUIC transport for Oleaph DB nodes.
 //!
 //! Each node runs one [`Endpoint`] that both listens and connects, for
 //! every replica of its [`Store`].

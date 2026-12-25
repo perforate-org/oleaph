@@ -1,4 +1,4 @@
-//! The search index an OleaphDB replica keeps beside its key-value state.
+//! The search index an Oleaph DB replica keeps beside its key-value state.
 //!
 //! The index is derived data, outside consensus: each replica builds its own
 //! from the values it applied, at its own pace, and says how far it got with

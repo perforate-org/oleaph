@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 
 use crate::guard::{Fence, failed, unexpected};
 use crate::lease::{OleaphLease, Tenant};
-use crate::names::{Names, Single, WorkerName};
+use crate::names::{DaemonName, Names, Single};
 use crate::owned::Owned;
 use crate::reached::Reached;
 use crate::redis::Redis;
@@ -30,7 +30,7 @@ const FORMAT: &[u8] = b"1";
 /// died to elect another.
 const CLAIMS: usize = 5;
 
-/// Plot of one worker in a namespace.
+/// Plot of one daemon in a namespace.
 ///
 /// When a write may or may not have applied, as when no leader answered in
 /// time, what the shard holds is unknown: every call until the next claim
@@ -49,7 +49,7 @@ pub struct OleaphPlot<S> {
 }
 
 impl<S: Shards + Send + 'static> OleaphPlot<S> {
-    /// The Plot of `worker` in `namespace`, which `shards` reach through
+    /// The Plot of `daemon` in `namespace`, which `shards` reach through
     /// tasks on `runtime`.
     ///
     /// Each call blocks its thread until the shard answered. The thread may
@@ -59,10 +59,10 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     pub fn new(
         shards: Arc<S>,
         namespace: NamespaceId,
-        worker: &WorkerName,
+        daemon: &DaemonName,
         runtime: Handle,
     ) -> Self {
-        let names = Names::of(worker);
+        let names = Names::of(daemon);
         let reached = Reached::new(shards, namespace, runtime);
         Self {
             fence: Fence::new(reached.clone(), names.single(Single::Generation)),
@@ -83,7 +83,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     /// a key that expired since is still there if the turn had read it before
     /// it sent a request. Between turns each command is
     /// a change of its own. Other clients of the cluster may read the data,
-    /// as Redis keys named `{<worker>}:kv:<key>`, but if they write it, the
+    /// as Redis keys named `{<daemon>}:kv:<key>`, but if they write it, the
     /// program may overwrite what they wrote.
     ///
     /// Whoever can connect to `listener` acts as the program.

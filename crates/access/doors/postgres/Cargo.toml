@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-postgres"
-description = "OleaphDB's PostgreSQL-compatible entry point: version 3 of the protocol, and SQL over a namespace for the clients that speak it"
+description = "Oleaph DB's PostgreSQL-compatible entry point: version 3 of the protocol, and SQL over a namespace for the clients that speak it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-cft"
-description = "Crash fault tolerant consensus for OleaphDB's shards: Raft whose leader sends before its own disk holds an entry, as a deterministic state machine"
+description = "Crash fault tolerant consensus for Oleaph DB's shards: Raft whose leader sends before its own disk holds an entry, as a deterministic state machine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
