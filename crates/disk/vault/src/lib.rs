@@ -29,23 +29,6 @@ pub trait Vault: fmt::Debug + Send + Sync {
     /// kind [`io::ErrorKind::InvalidData`] when they are not those put.
     fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>>;
 
-    /// The bytes of `name` in `folder` from `start` on, `len` of them or as many
-    /// as there are, if it is there. Whoever asks checks them.
-    fn part(
-        &self,
-        folder: &str,
-        name: &str,
-        (start, len): (u64, u64),
-    ) -> io::Result<Option<Vec<u8>>> {
-        let whole = self.get(folder, name)?;
-        Ok(whole.map(|mut bytes| {
-            let start = usize::try_from(start).unwrap_or(usize::MAX);
-            let mut part = bytes.split_off(start.min(bytes.len()));
-            part.truncate(usize::try_from(len).unwrap_or(usize::MAX));
-            part
-        }))
-    }
-
     /// Whether `name` is in `folder`.
     fn holds(&self, folder: &str, name: &str) -> io::Result<bool>;
 
@@ -62,6 +45,18 @@ pub trait Vault: fmt::Debug + Send + Sync {
 
     /// Where `name` in `folder` is, in words.
     fn place(&self, folder: &str, name: &str) -> String;
+}
+
+/// A [`Vault`] that reads parts of its files alone, where only some of a long
+/// one is needed.
+pub trait Ranged: Vault {
+    /// The bytes of `name` in `folder` in `range`, from where on and how many,
+    /// or as many as there are, if it is there. Whoever asks checks them.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be reached.
+    fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>>;
 }
 
 /// What the name of a file not whole yet starts with.
@@ -82,6 +77,11 @@ impl Directory {
 
     fn path(&self, folder: &str, name: &str) -> PathBuf {
         self.root.join(Path::new(folder)).join(name)
+    }
+
+    /// The file `name` in `folder`, if it is there.
+    fn open(&self, folder: &str, name: &str) -> io::Result<Option<fs::File>> {
+        missing(fs::File::open(self.path(folder, name)))
     }
 
     /// The whole files and the folders in `folder`, by name, in order.
@@ -116,21 +116,6 @@ impl Vault for Directory {
         missing(fs::read(self.path(folder, name)))
     }
 
-    fn part(
-        &self,
-        folder: &str,
-        name: &str,
-        (start, len): (u64, u64),
-    ) -> io::Result<Option<Vec<u8>>> {
-        let Some(mut file) = missing(fs::File::open(self.path(folder, name)))? else {
-            return Ok(None);
-        };
-        let _at = file.seek(SeekFrom::Start(start))?;
-        let mut bytes = Vec::new();
-        let _read = file.take(len).read_to_end(&mut bytes)?;
-        Ok(Some(bytes))
-    }
-
     fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
         self.path(folder, name).try_exists()
     }
@@ -143,12 +128,7 @@ impl Vault for Directory {
     fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
         let mut dated = Vec::new();
         for (name, entry) in self.entries(folder)? {
-            // Another may have removed it since.
-            if let Some(about) = missing(entry.metadata())?
-                && about.is_file()
-            {
-                dated.push((name, about.modified()?));
-            }
+            dated.extend(put_last(&entry)?.map(|put| (name, put)));
         }
         Ok(dated)
     }
@@ -162,6 +142,30 @@ impl Vault for Directory {
     }
 }
 
+impl Ranged for Directory {
+    fn part(
+        &self,
+        folder: &str,
+        name: &str,
+        (start, len): (u64, u64),
+    ) -> io::Result<Option<Vec<u8>>> {
+        let Some(mut file) = self.open(folder, name)? else {
+            return Ok(None);
+        };
+        let _at = file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        let _read = file.take(len).read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+}
+
+/// When the file `entry` was put last: `None` for a folder, and for what
+/// another removed since.
+fn put_last(entry: &fs::DirEntry) -> io::Result<Option<SystemTime>> {
+    let file = missing(entry.metadata())?.filter(fs::Metadata::is_file);
+    file.map(|file| file.modified()).transpose()
+}
+
 /// `found`, or `None` when there was nothing to find.
 fn missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     match found {
@@ -173,10 +177,9 @@ fn missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::SystemTime;
-    use std::{fs, io};
+    use std::fs;
 
-    use super::{Directory, Vault};
+    use super::{Directory, Ranged as _, Vault as _};
 
     #[test]
     fn a_vault_holds_what_was_put_whole() {
@@ -193,55 +196,17 @@ mod tests {
         assert_eq!(vault.get("log", "c").unwrap(), None);
     }
 
-    /// Files that are only read whole.
-    #[derive(Debug)]
-    struct Whole(Directory);
-
-    impl Vault for Whole {
-        fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
-            self.0.put(folder, name, bytes)
-        }
-
-        fn get(&self, folder: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
-            self.0.get(folder, name)
-        }
-
-        fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
-            self.0.holds(folder, name)
-        }
-
-        fn names(&self, folder: &str) -> io::Result<Vec<String>> {
-            self.0.names(folder)
-        }
-
-        fn dated(&self, folder: &str) -> io::Result<Vec<(String, SystemTime)>> {
-            self.0.dated(folder)
-        }
-
-        fn remove(&self, folder: &str, name: &str) -> io::Result<()> {
-            self.0.remove(folder, name)
-        }
-
-        fn place(&self, folder: &str, name: &str) -> String {
-            self.0.place(folder, name)
-        }
-    }
-
     #[test]
     fn a_part_of_a_file_is_read_alone() {
         let root = tempfile::tempdir().unwrap();
-        let directory = Directory::new(root.path().to_owned());
-        let whole = Whole(directory.clone());
-        directory.put("log", "a", b"abcdef").unwrap();
-        let vaults: [&dyn Vault; 2] = [&directory, &whole];
-        for vault in vaults {
-            let part = |start, len| vault.part("log", "a", (start, len)).unwrap().unwrap();
-            assert_eq!(part(0, 2), b"ab");
-            assert_eq!(part(2, 3), b"cde");
-            assert_eq!(part(4, 9), b"ef", "as many as there are");
-            assert_eq!(part(9, 1), b"");
-            assert_eq!(part(1, u64::MAX), b"bcdef");
-            assert_eq!(vault.part("log", "b", (0, 1)).unwrap(), None);
-        }
+        let vault = Directory::new(root.path().to_owned());
+        vault.put("log", "a", b"abcdef").unwrap();
+        let part = |start, len| vault.part("log", "a", (start, len)).unwrap().unwrap();
+        assert_eq!(part(0, 2), b"ab");
+        assert_eq!(part(2, 3), b"cde");
+        assert_eq!(part(4, 9), b"ef", "as many as there are");
+        assert_eq!(part(9, 1), b"");
+        assert_eq!(part(1, u64::MAX), b"bcdef");
+        assert_eq!(vault.part("log", "b", (0, 1)).unwrap(), None);
     }
 }

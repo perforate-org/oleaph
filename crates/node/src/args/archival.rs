@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_objects::s3::{Address, Remote};
 use oleaph_raft::{Archive, Vault};
+use oleaph_vault::Ranged;
 
 use crate::args::UsageError;
 
@@ -223,10 +224,6 @@ impl Vault for Shelf {
         self.0.get(&key(folder, name))
     }
 
-    fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
-        self.0.part(&key(folder, name), range)
-    }
-
     fn holds(&self, folder: &str, name: &str) -> io::Result<bool> {
         self.0.holds(&key(folder, name))
     }
@@ -252,6 +249,12 @@ impl Vault for Shelf {
     }
 }
 
+impl Ranged for Shelf {
+    fn part(&self, folder: &str, name: &str, range: (u64, u64)) -> io::Result<Option<Vec<u8>>> {
+        self.0.part(&key(folder, name), range)
+    }
+}
+
 /// The key of `name` in `folder`.
 fn key(folder: &str, name: &str) -> String {
     if folder.is_empty() {
@@ -271,6 +274,7 @@ mod tests {
 
     use oleaph_objects::s3::Remote;
     use oleaph_raft::Vault as _;
+    use oleaph_vault::Ranged as _;
 
     use super::{Place, Shelf};
 
@@ -301,17 +305,25 @@ mod tests {
     fn a_file_of_an_archive_is_an_object_whose_key_names_its_folder() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
-        let answers = ["", "hi", "", LISTED, LISTED, ""];
+        let answers = [
+            ("200 OK", ""),
+            ("200 OK", "hi"),
+            ("206 Partial Content", "i"),
+            ("200 OK", ""),
+            ("200 OK", LISTED),
+            ("200 OK", LISTED),
+            ("200 OK", ""),
+        ];
         let (asks, asked) = mpsc::channel();
         let _answering = thread::spawn(move || {
-            for answer in answers {
+            for (status, answer) in answers {
                 let (stream, _) = listener.accept().unwrap();
                 let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
                 asks.send(lines.next().unwrap()).unwrap();
                 let _headers = lines.take_while(|line| !line.is_empty()).count();
                 let len = answer.len();
                 let whole = format!(
-                    "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {len}\r\n\r\n{answer}"
+                    "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: {len}\r\n\r\n{answer}"
                 );
                 (&stream).write_all(whole.as_bytes()).unwrap();
             }
@@ -321,6 +333,8 @@ mod tests {
 
         shelf.put("log", "b", b"").unwrap();
         assert_eq!(shelf.get("log", "b").unwrap(), Some(b"hi".to_vec()));
+        let part = shelf.part("log", "b", (1, 9)).unwrap();
+        assert_eq!(part, Some(b"i".to_vec()));
         assert!(shelf.holds("log", "b").unwrap());
         assert_eq!(shelf.names("log").unwrap(), ["a", "b"], "folders too");
         let put = UNIX_EPOCH + Duration::from_secs(9);
@@ -333,6 +347,7 @@ mod tests {
             asked.try_iter().collect::<Vec<_>>(),
             [
                 "PUT /b/db/log/b HTTP/1.1",
+                "GET /b/db/log/b HTTP/1.1",
                 "GET /b/db/log/b HTTP/1.1",
                 "HEAD /b/db/log/b HTTP/1.1",
                 listed,
