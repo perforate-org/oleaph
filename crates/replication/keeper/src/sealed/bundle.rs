@@ -7,8 +7,8 @@ use oleaph_client::ChunkName;
 use oleaph_codec::Reader;
 use oleaph_seal::Keyring;
 
-use crate::format::page::{Placement, chunk, each, put_count};
-use crate::format::sealed::{FRAME, File, Reading, Writing, damaged};
+use crate::page::{Placement, chunk, each, put_count};
+use crate::sealed::{FRAME, File, Reading, Writing, damaged};
 
 /// How many bytes a bundle holds at most, its index and all: so that its file
 /// is no longer than 256 MiB, sealed.
@@ -70,7 +70,7 @@ impl Bundling {
 }
 
 /// Where the chunks that `index` lists lie in `bundle`.
-fn placed(bundle: &crate::format::name::FileName, index: Index) -> Vec<(ChunkName, Placement)> {
+fn placed(bundle: &crate::name::FileName, index: Index) -> Vec<(ChunkName, Placement)> {
     let mut at = 0_u64;
     let each = index.into_iter().map(|(name, len)| {
         let bundle = *bundle;
@@ -83,7 +83,7 @@ fn placed(bundle: &crate::format::name::FileName, index: Index) -> Vec<(ChunkNam
 
 /// Where each chunk of the bundle `name`, which `reading` reads, lies.
 pub(crate) fn listed(
-    name: &crate::format::name::FileName,
+    name: &crate::name::FileName,
     reading: &Reading<'_>,
 ) -> io::Result<Vec<(ChunkName, Placement)>> {
     let bytes = reading.index()?;
@@ -98,7 +98,7 @@ pub(crate) fn listed(
 /// from front to back.
 #[derive(Debug, Default)]
 pub(crate) struct Stretch {
-    of: Option<crate::format::name::FileName>,
+    of: Option<crate::name::FileName>,
     start: u64,
     bytes: Vec<u8>,
 }
@@ -138,7 +138,7 @@ mod tests {
     use oleaph_seal::Keyring;
 
     use super::{AHEAD, Bundling, LISTED, ROOM, Stretch, listed};
-    use crate::format::sealed::{FRAME, Reading};
+    use crate::sealed::{FRAME, Reading};
 
     #[test]
     fn chunks_are_found_in_a_bundle() {

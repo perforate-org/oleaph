@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use std::io;
 use std::time::Instant;
 
-use crate::format::name::{Kind, Sheet};
-use crate::format::page::{COPIES, folder_of};
+use crate::name::{Kind, Sheet};
+use crate::page::{COPIES, folder_of};
 use crate::place::audit::{Finding, Mended};
 use crate::place::visit::Visit;
 use crate::place::{Files, aside, names};

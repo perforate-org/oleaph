@@ -15,9 +15,10 @@ use std::ops::Range;
 
 use oleaph_seal::{Keyring, OVERHEAD};
 
-use crate::format::name::{FileName, hex};
+use crate::name::{FileName, hex};
 use car::HEADER;
 
+pub(crate) mod bundle;
 mod car;
 
 /// How many bytes a frame holds.

@@ -6,16 +6,19 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use oleaph_objects::{
-    Bucket, BucketName, Catalog, Copied, Copying, Moment, PlaceName, Refused, Store,
+    Bucket, BucketName, Catalog, Contents, Copied, Copying, Moment, PlaceName, Refused, Store,
 };
 
-use crate::format::page::Identity;
-use crate::gathering::Gathering;
 use crate::head::Head;
-use crate::line::{Ended, Lines};
+use crate::keeper::gathering::Gathering;
+use crate::keeper::line::{Ended, Lines};
+use crate::page::Identity;
 use crate::place::Place;
 use crate::place::audit::{Drawn, Finding};
 use crate::trouble::Trouble;
+
+mod gathering;
+mod line;
 
 /// How the copying of a bucket went at each of its places.
 #[derive(Debug)]
@@ -153,7 +156,8 @@ impl<S: Store> Keeper<S> {
         let Some(ring) = ring else {
             return Ok(lines.end());
         };
-        let gathering = Gathering::new(&copying, (of.clone(), as_of), (lines, folder), ring);
+        let contents = Contents::of(&self.catalog);
+        let gathering = Gathering::new(&contents, (of.clone(), as_of), (lines, folder), ring);
         let ended = gathering.gather().await?.end();
         known.extend(ended.held.iter().cloned());
         Ok(ended)

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use oleaph_client::ChunkName;
 use oleaph_objects::{BucketName, Moment, ObjectKey};
 
-use crate::format::name::PageName;
-use crate::format::page::{Object, Page, Placement};
+use crate::name::PageName;
+use crate::page::{Object, Page, Placement};
 use crate::place::Shelf;
 use crate::state::State;
 
@@ -210,8 +210,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{FOLLOWING, Head, QUIET};
-    use crate::format::name::{FileName, PageName};
-    use crate::format::page::{Identity, Laid, Object, Page, Placement};
+    use crate::name::{FileName, PageName};
+    use crate::page::{Identity, Laid, Object, Page, Placement};
     use crate::state::State;
 
     /// Objects by key, each of a chunk that `chunk` tells from others.

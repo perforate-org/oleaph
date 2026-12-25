@@ -9,10 +9,10 @@ use oleaph_objects::PlaceName;
 use oleaph_seal::Keyring;
 use oleaph_vault::Ranged;
 
-use crate::format::name::{FileName, Kind, PageName, Sheet};
-use crate::format::page::Page;
-use crate::format::sealed::{Reading, damaged, frame};
+use crate::name::{FileName, Kind, PageName, Sheet};
+use crate::page::Page;
 use crate::place::audit::Drawn;
+use crate::sealed::{Reading, damaged, frame};
 
 pub(crate) mod audit;
 pub(crate) mod visit;

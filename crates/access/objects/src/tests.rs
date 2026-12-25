@@ -11,9 +11,9 @@ use crate::{
     VoucherId, Vouchers,
 };
 use crate::{
-    Body, BucketName, Catalog, Copied, Copying, ETag, GRACE, LEAST_PART, Listing, MOST_BODY,
-    MOST_INLINE, MOST_METADATA, MOST_PARTS, Marking, Marks, Memory, ObjectKey, Parts, PlaceName,
-    Refused, UploadId, Uploads, When,
+    Body, BucketName, Catalog, Contents, Copied, Copying, ETag, GRACE, LEAST_PART, Listing,
+    MOST_BODY, MOST_INLINE, MOST_METADATA, MOST_PARTS, Marking, Marks, Memory, ObjectKey, Parts,
+    PlaceName, Refused, UploadId, Uploads, When,
 };
 
 const NOW: u64 = 1_800_000_000_000;
@@ -1525,7 +1525,7 @@ async fn what_a_copy_holds_is_forgotten_with_the_bucket() {
     let catalog = catalog_with(&["notes"]).await;
     let copying = Copying::of(&catalog);
     let (notes, b2) = (bucket("notes"), "b2".parse().unwrap());
-    let made = copying.bucket(&notes).await.unwrap().created();
+    let made = catalog.bucket(&notes).await.unwrap().created();
     copying.keep(&notes, &places(&["b2"])).await.unwrap();
     assert_eq!(copying.copied(&notes, &b2).await, Ok(None));
     let mut copied = Copied::new(made, Moment::from_millis(NOW + 5), "page".to_owned());
@@ -1566,22 +1566,25 @@ async fn a_copy_reads_a_bucket_an_app_owns() {
     let _a = put(&theirs, ("notes", "a"), b"short").await;
     let b = put(&theirs, ("notes", "b"), &long).await;
     let outside = Catalog::new(memory.clone());
-    let (notes, copying) = (bucket("notes"), Copying::of(&outside));
+    let (notes, contents) = (bucket("notes"), Contents::of(&outside));
     assert_eq!(outside.bucket(&notes).await, Err(Refused::Owned));
-    let all = copying.objects(&notes, None).await.unwrap();
+    let all = contents.objects(&notes, None).await.unwrap();
     let keys: Vec<_> = all.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(keys, ["a", "b"]);
-    let rest = copying.objects(&notes, Some(&key("a"))).await.unwrap();
+    let rest = contents.objects(&notes, Some(&key("a"))).await.unwrap();
     assert_eq!(rest, [(key("b"), b.clone())]);
-    assert_eq!(copying.objects(&notes, Some(&key("b"))).await, Ok(vec![]));
-    assert_eq!(copying.object(&notes, &key("b")).await, Ok(Some(b.clone())));
-    assert_eq!(copying.object(&notes, &key("c")).await, Ok(None));
+    assert_eq!(contents.objects(&notes, Some(&key("b"))).await, Ok(vec![]));
+    assert_eq!(
+        contents.object(&notes, &key("b")).await,
+        Ok(Some(b.clone()))
+    );
+    assert_eq!(contents.object(&notes, &key("c")).await, Ok(None));
     let name = ChunkName::of(&long);
     let lies = vec![(None, Body::Chunks(vec![name]))];
-    assert_eq!(copying.bodies(&notes, &b).await, Ok(lies));
+    assert_eq!(contents.bodies(&notes, &b).await, Ok(lies));
     let at = (&notes, &key("b"));
-    let chunk = copying.chunk(at, name).await.unwrap().unwrap();
+    let chunk = contents.chunk(at, name).await.unwrap().unwrap();
     assert_eq!(chunk.as_bytes(), long);
     memory.lose(name);
-    assert_eq!(copying.chunk(at, name).await, Ok(None));
+    assert_eq!(contents.chunk(at, name).await, Ok(None));
 }

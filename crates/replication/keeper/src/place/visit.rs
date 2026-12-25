@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::format::name::Kind;
+use crate::name::Kind;
 use crate::place::Files;
 use crate::trouble::Trouble;
 

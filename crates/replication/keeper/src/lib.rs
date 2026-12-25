@@ -26,12 +26,12 @@
 //! its bytes, by which whoever has no key tells whether it is whole.
 
 mod copies;
-mod format;
-mod gathering;
 mod head;
 mod keeper;
-mod line;
+mod name;
+mod page;
 mod place;
+mod sealed;
 mod state;
 mod tending;
 mod trouble;

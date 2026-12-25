@@ -9,14 +9,14 @@ use futures_util::future::join_all;
 use oleaph_client::ChunkName;
 use oleaph_objects::{ObjectKey, PlaceName};
 
-use crate::format::bundle::listed;
-use crate::format::name::{FileName, Kind, PageName, Sheet, hex};
-use crate::format::page::{Object, Placement};
-use crate::format::sealed::Writing;
 use crate::head::Head;
+use crate::name::{FileName, Kind, PageName, Sheet, hex};
+use crate::page::{Object, Placement};
 use crate::place::audit::{Drawn, Finding, Mended};
 use crate::place::visit::Visit;
 use crate::place::{Place, Shelf, aside};
+use crate::sealed::Writing;
+use crate::sealed::bundle::listed;
 use crate::state::State;
 use crate::trouble::Trouble;
 
