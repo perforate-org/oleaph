@@ -70,7 +70,7 @@ struct Node {
     replicas: Replicas,
     /// Where it hears of the shards its replica's splits make.
     born: mpsc::UnboundedReceiver<Birth>,
-    _server: Server,
+    server: Server,
     _store: Store,
 }
 
@@ -209,7 +209,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         replica,
         replicas,
         born,
-        _server: server,
+        server,
         _store: store,
     }
 }
@@ -393,6 +393,35 @@ async fn signed() {
 
     let garbled = ask(&client, &nodes, 1, Call::Submit(b"junk".to_vec())).await;
     assert!(matches!(garbled, Reply::Failed(_)), "{garbled:?}");
+    a_call_of_an_app_keeps_no_one_waiting(&nodes[&1]).await;
+}
+
+/// A client inside a node asks it to run an app beside whatever else the
+/// client does, such as asking another node the same, and for the rest at
+/// once.
+async fn a_call_of_an_app_keeps_no_one_waiting(node: &Node) {
+    let id = NodeId::new(1);
+    let near = node.server.near(id);
+    let peer = Peer::new(
+        LOOPBACK.parse().unwrap(),
+        secret(1).public_key(KeyPurpose::Transport),
+    );
+    let query = Call::Query(Box::new(signed_query("bank")));
+    for (call, waits) in [(query, true), (Call::Procedures, false)] {
+        let request = Request::Shard(SHARD, call);
+        let mut asking = std::pin::pin!(near.reach(id, &peer, &request));
+        let at_once = tokio::select! {
+            biased;
+            reply = &mut asking => Some(reply.unwrap()),
+            () = std::future::ready(()) => None,
+        };
+        assert_eq!(at_once.is_none(), waits, "{request:?}: {at_once:?}");
+        if waits {
+            let told = asking.await.unwrap();
+            let unproven = matches!(&told, Reply::Failed(why) if why.contains("another call"));
+            assert!(unproven, "{told:?}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

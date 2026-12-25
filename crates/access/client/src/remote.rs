@@ -731,6 +731,13 @@ impl Progress {
 }
 
 impl Call {
+    /// Whether the node asked runs an app to answer it, which takes it far
+    /// longer than to look something up: milliseconds, for one in JS.
+    #[must_use]
+    pub const fn runs_an_app(&self) -> bool {
+        matches!(self, Self::Query(_) | Self::Rehearse(_))
+    }
+
     /// The keys it reads, from the first to the last, if it reads keys of
     /// the shard as its leader: where it falls among them. A span with no
     /// end reaches from its start only.

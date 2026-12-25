@@ -520,6 +520,18 @@ fn what_became_of_a_step_of_an_import_reads_back() {
 }
 
 #[test]
+fn a_query_and_a_run_ahead_run_an_app() {
+    let call = crate::fixture::call("get", &["k"]);
+    let when = (Version::ZERO, Deadline::from_millis(1));
+    let ahead = Rehearse::new(when, call.clone(), Scout::default()).unwrap();
+    let query = call.with_access(oleaph_storage::Access::Read);
+    let query = Query::new(when.0, when.1, query).unwrap();
+    assert!(Call::Rehearse(Box::new(ahead)).runs_an_app(), "ahead");
+    assert!(Call::Query(Box::new(query)).runs_an_app(), "a query");
+    assert!(!Call::Procedures.runs_an_app(), "a lookup");
+}
+
+#[test]
 fn a_reply_lists_at_most_so_many_digests() {
     let digest = ParcelDigest::new([7; 32]);
     let most = Reply::Digests(vec![digest; MAX_DIGESTS]);
