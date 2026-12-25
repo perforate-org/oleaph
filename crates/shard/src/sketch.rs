@@ -101,6 +101,11 @@ impl Graphing for Sketch<'_> {
         Ok(self.draft.read(read, &mut self.touched))
     }
 
+    fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Abort> {
+        held(self.keys, reads.iter().map(GraphRead::vgp))?;
+        Ok(self.draft.read_each(reads, &mut self.touched))
+    }
+
     fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
         let every = every_held(self.keys, label)?;
         every.whole(MOST_LISTED, |roster| {
@@ -200,6 +205,14 @@ impl Graphing for Look<'_> {
         self.reaches()?;
         let at = self.at.get();
         Ok(self.past.read(self.graph, read, |version| version <= at))
+    }
+
+    fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Abort> {
+        held(self.keys, reads.iter().map(GraphRead::vgp))?;
+        self.reaches()?;
+        let at = self.at.get();
+        let sees = |version| version <= at;
+        Ok(self.past.read_each(self.graph, reads, sees))
     }
 
     fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
