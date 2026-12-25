@@ -155,6 +155,24 @@ export const { call, catalog } = procedures(
       });
       return shown(failures);
     },
+    /** What a query says of dates and times, by the `Temporal` the build adds. */
+    dated() {
+      const zoned = Temporal.ZonedDateTime.from("2026-12-25T09:30+09:00[+09:00]");
+      const given = { day: Temporal.PlainDate.from("2026-12-31").add({ months: 2 }), zoned };
+      const { rows } = db.gql("RETURN $day AS day, $zoned AS zoned", given);
+      const refused = [
+        () => zoned.withTimeZone("Asia/Tokyo"),
+        () => given.day.toLocaleString(),
+      ].map((ask) => {
+        try {
+          return `${ask()}`;
+        } catch (error) {
+          return (error as Error).name;
+        }
+      });
+      const clock = [Temporal.Now.timeZoneId(), Temporal.Now.instant().epochMilliseconds === Date.now()];
+      return JSON.stringify([rows, clock, refused]);
+    },
   },
   [Card.update("rang", "Takes a timer's firing: adds ten to the count.").reads(counts)],
 );

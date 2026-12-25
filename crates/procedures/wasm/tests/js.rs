@@ -692,6 +692,18 @@ fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
 }
 
 #[test]
+fn a_js_app_has_temporal_and_gives_it_to_a_query() {
+    let mut state = granted();
+    let call = Call::app(js(), "dated".into(), Vec::new(), Vec::new());
+    let said = replied(&mut state, 3, Access::Read, call);
+    let wanted = concat!(
+        r#"[[{"day":"2027-02-28","zoned":"2026-12-25T09:30:00+09:00[+09:00]"}],"#,
+        r#"["UTC",true],["RangeError","RangeError"]]"#
+    );
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
+}
+
+#[test]
 fn a_js_app_asks_gql_of_the_engine_it_carries() {
     let mut state = granted();
     let text = "RETURN $name AS name, $at + 1 AS next, [1, null] AS some";

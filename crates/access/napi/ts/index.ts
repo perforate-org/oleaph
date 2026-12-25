@@ -14,12 +14,14 @@ export {
   Decimal,
   DecodeError,
   defineMap,
+  Float,
   NodeId,
   QueryResult,
   t,
-  TemporalValue,
+  Temporal,
   TypedMap,
   wholeMap,
+  ZonedTime,
 } from "@oleaph/data";
 export type {
   Bounds,
@@ -38,7 +40,7 @@ export type {
   RangeOptions,
   Row,
   Shape,
-  TemporalParts,
+  TemporalValue,
   ValueType,
 } from "@oleaph/data";
 export { Batch, type SumLimits } from "./batch.ts";

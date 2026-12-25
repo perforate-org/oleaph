@@ -46,7 +46,7 @@ try {
     .map((built) => platform(client, version, built));
   if (platforms.length === 0) throw new Error(`nothing built in ${NATIVE}`);
 
-  library(DATA, "src", version, {});
+  library(DATA, "src", version, { dependencies: manifest(DATA)["dependencies"] });
   const packed = library(CLIENT, "ts", version, {
     dependencies: { "@oleaph/data": version },
     optionalDependencies: Object.fromEntries(platforms.map((name) => [name, version])),
