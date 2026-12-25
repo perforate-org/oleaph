@@ -18,6 +18,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 
 use super::shelf::Shelf;
 use super::{Address, Pages};
@@ -243,7 +244,8 @@ fn parts(answer: Answer) -> (StatusCode, BTreeMap<String, String>, String) {
     (status, headers.collect(), text(body.to_vec()))
 }
 
-/// The answer `pages` give a visitor who sends `sent`.
+/// The answer `pages` give a visitor who sends `sent`. One that would never
+/// come fails the test at once: its time is up as soon as nothing goes on.
 async fn answer(pages: &Arc<Pages>, shop: &Arc<Shop>, sent: &[(&'static str, &str)]) -> Answer {
     let sent = headers(sent);
     let visit = visit();
@@ -252,7 +254,8 @@ async fn answer(pages: &Arc<Pages>, shop: &Arc<Shop>, sent: &[(&'static str, &st
         let call = visit.call(&Method::GET, &sent, Vec::new()).unwrap();
         Answer::visited(shop.call(GAMES, call).await)
     };
-    pages.answer(shop, (address, &sent), own).await
+    let answer = pages.answer(shop, (address, &sent), own);
+    timeout(Duration::from_secs(60), answer).await.unwrap()
 }
 
 /// What a visitor who sends `sent` gets.
@@ -294,7 +297,7 @@ const STALE: &str = "oleaph; hit; detail=stale";
 const RENEWED: &str = "oleaph; fwd=stale; stored";
 const OWN: &str = "oleaph; fwd=uri-miss";
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_page_kept_is_served_until_what_it_shows_changes() {
     let (pages, shop) = kept().await;
     assert_eq!(get(&pages, &shop, &[]).await, got(HIT, "5 by 1 for all"));
@@ -317,7 +320,7 @@ async fn a_page_kept_is_served_until_what_it_shows_changes() {
     assert_eq!(served, RENEWED);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_page_kept_shows_nothing_of_who_asked_first() {
     let (pages, shop) = (Arc::<Pages>::default(), Shop::new());
     let sent = [
@@ -364,7 +367,7 @@ fn only_a_get_that_does_not_say_who_asks_is_for_a_page() {
     assert_eq!(named.size(), "/items?of=now".len() + "a.example".len());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn views_that_come_together_share_a_check_and_a_drawing() {
     let (pages, shop) = kept().await;
     shop.charge("6");
@@ -375,7 +378,7 @@ async fn views_that_come_together_share_a_check_and_a_drawing() {
     assert_eq!(shop.counts(), (3, 1));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_view_takes_no_part_in_a_check_that_began_before_it_came() {
     let (pages, shop) = kept().await;
     Shop::hold(&shop.checks);
@@ -391,7 +394,7 @@ async fn a_view_takes_no_part_in_a_check_that_began_before_it_came() {
     assert_eq!(shop.counts(), (3, 2));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_view_takes_no_part_in_a_drawing_that_began_before_it_came() {
     let (pages, shop) = kept().await;
     shop.charge("6");
@@ -407,7 +410,7 @@ async fn a_view_takes_no_part_in_a_drawing_that_began_before_it_came() {
     assert_eq!(second.await.unwrap(), got(RENEWED, "7 by 1 for all"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_view_that_comes_during_a_drawing_is_served_what_it_left_if_that_holds() {
     let (pages, shop) = kept().await;
     shop.charge("6");
@@ -441,21 +444,21 @@ async fn waited(says_later: Option<&[(&'static str, &str)]>) -> (Arc<Shop>, Got)
     (shop, got)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_view_that_waited_in_vain_for_a_page_to_keep_gets_its_own() {
     let (shop, served) = waited(Some(&[])).await;
     assert_eq!(served, got("", "5 by 1 for all"));
     assert_eq!(shop.counts(), (3, 0));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_view_waits_for_the_first_page_to_keep() {
     let (shop, served) = waited(None).await;
     assert_eq!(served, got(HIT, "5 by 1 for all"));
     assert_eq!(shop.counts(), (2, 1));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_page_that_may_not_be_kept_any_more_is_forgotten() {
     let (pages, shop) = kept().await;
     shop.charge("6");
@@ -466,7 +469,7 @@ async fn a_page_that_may_not_be_kept_any_more_is_forgotten() {
     assert_eq!(shop.counts(), (5, 1));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_page_kept_stands_in_while_drawing_fails() {
     let (pages, shop) = kept().await;
     shop.charge("6");
@@ -508,7 +511,7 @@ async fn a_page_is_drawn_again_once_it_is_old() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_browser_asks_whether_what_it_has_is_the_newest() {
     let (pages, shop) = kept().await;
     let (status, headers, _) = parts(answer(&pages, &shop, &[]).await);
@@ -543,7 +546,7 @@ async fn a_browser_asks_whether_what_it_has_is_the_newest() {
     assert_eq!(theirs["cache-control"], "max-age=5");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_page_is_kept_only_if_the_app_says_so_and_it_is_for_all() {
     let kept = |says: Vec<(&'static str, &'static str)>, status| async move {
         let (pages, shop) = (Arc::<Pages>::default(), Shop::new());
@@ -592,7 +595,7 @@ async fn a_page_is_kept_only_if_the_app_says_so_and_it_is_for_all() {
     assert!(kept(vec![(KEPT_WHILE, most)], 200).await);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_pages_not_used_for_longest_make_room() {
     let shop = Shop::new();
     let shelf = Shelf::new(4000);
