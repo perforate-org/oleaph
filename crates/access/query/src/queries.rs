@@ -297,7 +297,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     }
 
     /// The answer of `namespace`, as it is now, to `parsed` with `parameters`:
-    /// it is `query` by the names in `catalog`.
+    /// it is `query` by the names in `catalog`. None if whatever it met was
+    /// newer each time.
     async fn look_by(
         &self,
         namespace: NamespaceId,
@@ -305,7 +306,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         (mut query, mut catalog): (Query, Arc<Catalog>),
     ) -> Result<Answer, Unanswered> {
         let now = || (namespace, Moment::now(self.shards, namespace));
-        for _ in 1..TRIES {
+        for _ in 0..TRIES {
             let answered = self.run(now(), &query, &catalog).await;
             // What a statement in SQL means is for the tables to say, and it
             // met something of newer ones.
@@ -320,7 +321,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 return answered;
             }
         }
-        self.run(now(), &query, &catalog).await
+        Err(Broken::Unread(Contended).into())
     }
 
     /// `parsed` by the names of `namespace`, and the names.
