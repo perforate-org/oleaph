@@ -3,17 +3,21 @@
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
-use oleaph_crypto::Callers;
+use oleaph_crypto::ic::RootKey;
+use oleaph_crypto::{Callers, Trust};
 use oleaph_http::Hosting;
 use oleaph_meta::NamespaceName;
 
 use super::{UsageError, addr, read};
 
+/// The option that names the Internet Computer to trust.
+const ROOT_KEY: &str = "--http-ic-root-key";
+
 /// How a node answers HTTP requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Http {
     addr: SocketAddr,
-    callers: Callers,
+    trust: Trust,
     apps: Option<Hosting>,
     gql: BTreeSet<NamespaceName>,
 }
@@ -25,10 +29,10 @@ impl Http {
         self.addr
     }
 
-    /// Which algorithms the keys of the callers that sign them may be of.
+    /// What it checks the chains of the callers that sign them with.
     #[must_use]
-    pub const fn callers(&self) -> Callers {
-        self.callers
+    pub const fn trust(&self) -> &Trust {
+        &self.trust
     }
 
     /// Where it serves each app at an origin of its own, if it does.
@@ -49,6 +53,7 @@ impl Http {
 pub(super) struct Asked {
     addr: Option<SocketAddr>,
     callers: Option<Callers>,
+    root_key: Option<RootKey>,
     apps: Option<Hosting>,
     gql: BTreeSet<NamespaceName>,
 }
@@ -65,6 +70,13 @@ impl Asked {
     pub(super) fn callers(&mut self, text: &str) -> Result<(), UsageError> {
         let classical = |named: &str| (named == "classical").then_some(Callers::AnyAlgorithm);
         self.callers = Some(read("--http-callers", text, classical)?);
+        Ok(())
+    }
+
+    /// Takes the root key of the Internet Computer `--http-ic-root-key`
+    /// trusts: `mainnet`, or a key's DER in hex.
+    pub(super) fn root_key(&mut self, text: &str) -> Result<(), UsageError> {
+        self.root_key = Some(read(ROOT_KEY, text, |text| text.parse().ok())?);
         Ok(())
     }
 
@@ -87,6 +99,7 @@ impl Asked {
         let Some(addr) = self.addr else {
             let given = [
                 ("--http-callers", self.callers.is_some()),
+                (ROOT_KEY, self.root_key.is_some()),
                 ("--http-apps", self.apps.is_some()),
                 ("--http-gql", !self.gql.is_empty()),
             ];
@@ -95,9 +108,16 @@ impl Asked {
                 None => Ok(None),
             };
         };
+        let trust = match (self.callers.unwrap_or_default(), self.root_key) {
+            (Callers::AnyAlgorithm, Some(root)) => Trust::internet_computer(root),
+            (_, Some(_)) => {
+                return Err(UsageError::Without(ROOT_KEY, "--http-callers classical"));
+            }
+            (callers, None) => Trust::keys_only().with(callers),
+        };
         Ok(Some(Http {
             addr,
-            callers: self.callers.unwrap_or_default(),
+            trust,
             apps: self.apps,
             gql: self.gql,
         }))
@@ -106,7 +126,8 @@ impl Asked {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_crypto::Callers;
+    use oleaph_crypto::ic::RootKey;
+    use oleaph_crypto::{Callers, Trust};
 
     use super::Http;
     use crate::args::{Invocation, UsageError, parse};
@@ -132,10 +153,13 @@ mod tests {
     fn a_node_answers_http_requests_that_call_apps() {
         let plain = answered("");
         assert_eq!(plain.addr(), "127.0.0.1:8080".parse().unwrap());
-        assert_eq!(plain.callers(), Callers::PostQuantum);
+        assert_eq!(plain.trust(), &Trust::keys_only());
         assert_eq!(http(""), Ok(None), "none unless asked");
         let classical = answered("--http-callers classical");
-        assert_eq!(classical.callers(), Callers::AnyAlgorithm);
+        assert_eq!(
+            classical.trust(),
+            &Trust::keys_only().with(Callers::AnyAlgorithm)
+        );
         assert_eq!(
             http("--http-callers classical"),
             Err(UsageError::Without("--http-callers", "--http"))
@@ -150,6 +174,37 @@ mod tests {
                 "{unread}"
             );
         }
+    }
+
+    #[test]
+    fn a_node_may_trust_the_internet_computer() {
+        let named = RootKey::mainnet().to_string();
+        for key in ["mainnet", &named] {
+            let told = answered(&format!(
+                "--http-ic-root-key {key} --http-callers classical"
+            ));
+            assert_eq!(
+                told.trust(),
+                &Trust::internet_computer(RootKey::mainnet()),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            http("--http 127.0.0.1:8080 --http-ic-root-key mainnet"),
+            Err(UsageError::Without(
+                "--http-ic-root-key",
+                "--http-callers classical"
+            )),
+            "Internet Identity signs classically"
+        );
+        assert_eq!(
+            http("--http-ic-root-key mainnet"),
+            Err(UsageError::Without("--http-ic-root-key", "--http"))
+        );
+        assert!(matches!(
+            http("--http 127.0.0.1:8080 --http-callers classical --http-ic-root-key 00"),
+            Err(UsageError::Value { .. })
+        ));
     }
 
     #[test]

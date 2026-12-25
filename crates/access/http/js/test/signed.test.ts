@@ -6,8 +6,9 @@ import { mock, test } from "node:test";
 
 import { sha256 } from "@noble/hashes/sha2.js";
 
-import { type Bytes, hex, utf8 } from "../src/bytes.ts";
+import { type Bytes, base64, hex, utf8 } from "../src/bytes.ts";
 import { SessionKey, Signer, principalOf } from "../src/index.ts";
+import { signerOf } from "../src/internet-identity.ts";
 import { challengeOf } from "../src/passkey.ts";
 import { ofSpki, spki } from "../src/public.ts";
 import { lineOf } from "../src/signer.ts";
@@ -111,6 +112,32 @@ test("a session that ended signs nothing", async () => {
   await assert.rejects(ended.fetch(url), { name: "InvalidStateError" });
   assert.equal(ended.expires?.getTime(), signed.now - 1);
   assert.equal(signer.expires, undefined);
+});
+
+test("Internet Identity may let only this page's key speak, for anything", () => {
+  const ends = (milliseconds: number): string => `${BigInt(milliseconds) * 1_000_000n}`;
+  const answer = (pubkey: Bytes, more: object, ...later: number[]) => ({
+    publicKey: base64(utf8("the user's")),
+    signerDelegation: [signed.now + 5000, ...later].map((end) => ({
+      delegation: { pubkey: base64(pubkey), expiration: ends(end), ...more },
+      signature: base64(utf8("signed")),
+    })),
+  });
+  const own = spki(key.public);
+  assert.equal(signerOf(key, answer(own, {})).expires?.getTime(), signed.now + 5000);
+  const shorter = signerOf(key, answer(own, {}, signed.now + 3000, signed.now + 4000));
+  assert.equal(shorter.expires?.getTime(), signed.now + 3000, "it ends with the first to end");
+  const other = spki(SessionKey.ofSeed(new Uint8Array(32)).public);
+  const empty = { ...answer(own, {}), signerDelegation: [] };
+  for (const refused of [
+    answer(other, {}),
+    answer(own, { targets: ["aaaaa-aa"] }),
+    answer(own, { permissions: "queries" }),
+    empty,
+  ]) {
+    assert.throws(() => signerOf(key, refused), { name: "DataError" });
+  }
+  assert.throws(() => signerOf(key, answer(utf8("no key"), {})), TypeError);
 });
 
 test("a key's length is checked", () => {

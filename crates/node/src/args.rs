@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical] [--http-apps <origin>] [--http-gql <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--http <addr> [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin>] [--http-gql <namespace>]...] [--postgres <addr>] [--s3 <addr> --s3-keys <file>] [--embedder <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
@@ -11,7 +11,7 @@
 //! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] <change>
-//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | erase <name>)
+//! oleaph namespace --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] [--listen <addr>]
 //! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--namespace <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
 //! ```
@@ -112,6 +112,11 @@
 //! names its caller checks out only when every key of the caller's chain
 //! stands against a quantum computer, unless `--http-callers classical`
 //! lets classical keys sign too, as the P-256 keys of most passkeys do.
+//! With it, `--http-ic-root-key` trusts the Internet Computer whose root
+//! key it names (`mainnet`, or a local network's DER in hex), so that
+//! users who sign in with Internet Identity call apps. The members of a
+//! BFT namespace check callers by its charter instead, which has the same
+//! two lines ([`oleaph_charter`]).
 //! `--http-apps <origin>` serves each app's handler at an origin of its
 //! own, `<app>.<namespace>.<base>` below the origin
 //! `<scheme>://<base>[:<port>]` ([`oleaph_http::Hosting`]), as
@@ -194,6 +199,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
@@ -434,8 +440,9 @@ impl Installing {
     }
 }
 
-/// Who opens or erases a namespace that shares its shard with others: how
-/// it joins the cluster, to work in that namespace, and which of the two.
+/// Who opens, moves, pays for or erases a namespace that shares its shard with
+/// others: how it joins the cluster, to work in that namespace, and which of
+/// these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lodger {
     joining: Joining,
@@ -443,8 +450,7 @@ pub struct Lodger {
 }
 
 impl Lodger {
-    /// How it joins its cluster, and the namespace it opens, moves or
-    /// erases.
+    /// How it joins its cluster, and the namespace it is about.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
@@ -465,6 +471,10 @@ pub enum Lodges {
     Open,
     /// It is moved to this shard, which others share too.
     Move(ShardId),
+    /// Its shard is told that so much was paid for it in all.
+    Pay(Credits),
+    /// What is left of that is shown.
+    Balance,
     /// It is erased, with all it holds.
     Erase,
 }
@@ -790,7 +800,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `namespace --dir <dir> --charter ... (open <name> | move <name> <shard> | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -940,6 +950,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             }
             "--http" => http.at(&value("--http")?)?,
             "--http-callers" => http.callers(&value("--http-callers")?)?,
+            "--http-ic-root-key" => http.root_key(&value("--http-ic-root-key")?)?,
             "--http-apps" => http.apps(&value("--http-apps")?)?,
             "--http-gql" => http.gql(&value("--http-gql")?)?,
             "--postgres" => postgres = Some(read("--postgres", &value("--postgres")?, addr)?),
@@ -1148,6 +1159,15 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
                 let to = args.next().ok_or(UsageError::Missing("move <name>"))?;
                 Lodges::Move(read("move", &to, |to| to.parse().ok().map(ShardId::new))?)
             }
+            "pay" => {
+                joins.name("pay", args.next())?;
+                let paid = args.next().ok_or(UsageError::Missing("pay <name>"))?;
+                Lodges::Pay(read("pay", &paid, |paid| paid.parse().ok())?)
+            }
+            "balance" => {
+                joins.name("balance", args.next())?;
+                Lodges::Balance
+            }
             "erase" => {
                 joins.name("erase", args.next())?;
                 Lodges::Erase
@@ -1156,7 +1176,9 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
         });
     }
     Ok(Lodger {
-        lodges: told.ok_or(UsageError::Missing("namespace (open | move | erase)"))?,
+        lodges: told.ok_or(UsageError::Missing(
+            "namespace (open | move | pay | balance | erase)",
+        ))?,
         joining: joins.joining()?,
     })
 }
