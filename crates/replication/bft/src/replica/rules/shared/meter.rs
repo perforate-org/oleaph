@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{FieldedState, WriteBatch};
+use oleaph_storage::{Command, FieldedState, WriteBatch};
 
 use super::tenant::{SPARE_USED, Tenant};
 use super::{Disallowed, Tenancy};
@@ -37,6 +37,11 @@ pub struct Quota {
 }
 
 impl Quota {
+    /// A hundred units each, and a thousand past those for all of them
+    /// together: about what a committee of four decides in a second of
+    /// commands that as many clients sign, each its own.
+    pub const DEFAULT: Self = Self::new(100, 1000);
+
     /// `each` units for each namespace, its share, and `past` those for all
     /// of them together.
     #[must_use]
@@ -154,28 +159,34 @@ impl Meter {
         })
     }
 
-    /// Counts a command of `bytes` for `tenant`, of which the shard keeps
-    /// `tenancy` as of the height's start.
+    /// Counts `command`, of `bytes`, for the namespace whose keys it is of,
+    /// if it is of one: of what that one used before the height, `kv` tells.
     ///
     /// # Errors
     ///
     /// When neither its share nor the allowance for all pays for it: then
-    /// it counts for nothing.
+    /// it counts for nothing. Also when `kv` cannot be read, or the
+    /// namespace's record does not read.
     pub fn charge(
         &mut self,
-        tenant: Tenant,
-        tenancy: &Tenancy,
+        kv: &FieldedState,
+        command: &Command,
         bytes: usize,
-    ) -> Result<(), Disallowed> {
+    ) -> Result<(), Undone<Disallowed>> {
+        let Some(tenant) = Tenant::of(command) else {
+            return Ok(());
+        };
         let units = units(bytes);
-        let usage = self.used.get(&tenant).copied();
-        let usage = usage.unwrap_or_else(|| tenancy.usage());
+        let usage = match self.used.get(&tenant) {
+            Some(usage) => *usage,
+            None => Tenancy::of(kv, tenant)?.unwrap_or_default().usage(),
+        };
         let spent = usage.spent.at(self.second);
         let own = units.min(spent.left(self.quota.each));
         let past = units.saturating_sub(own);
         if past > self.spare.left(self.quota.past) {
             let why = format_args!("{tenant} used its share of the shard for now");
-            return Err(Disallowed::new(why));
+            return Err(Disallowed::spent(why).into());
         }
         self.spare = self.spare.plus(past);
         let after = Usage {
@@ -248,14 +259,18 @@ mod tests {
         Tenancy::of(kv, tenant).unwrap().unwrap().usage().total()
     }
 
+    /// A write of a key of `tenant`.
+    fn write(tenant: Tenant) -> Command {
+        Command::Kv(WriteBatch::new().put(tenant.key(b"k"), "v"))
+    }
+
     /// Which of `commands`, each a namespace and its bytes, a height in
     /// `second` takes.
     fn height(kv: &mut FieldedState, second: u64, commands: &[(Tenant, usize)]) -> Vec<bool> {
         let mut meter = Meter::new(kv, second, QUOTA).unwrap();
-        let taken = commands.iter().map(|(tenant, bytes)| {
-            let tenancy = Tenancy::of(kv, *tenant).unwrap().unwrap();
-            meter.charge(*tenant, &tenancy, *bytes).is_ok()
-        });
+        let taken = commands
+            .iter()
+            .map(|(tenant, bytes)| meter.charge(kv, &write(*tenant), *bytes).is_ok());
         let taken = taken.collect();
         let batch = meter.close(kv).unwrap();
         put(kv, batch);
@@ -302,7 +317,7 @@ mod tests {
     fn a_namespace_erased_in_the_height_gets_no_record_back() {
         let mut kv = shard();
         let mut meter = Meter::new(&kv, 1, QUOTA).unwrap();
-        meter.charge(SHOP, &Tenancy::default(), 0).unwrap();
+        meter.charge(&kv, &write(SHOP), 0).unwrap();
         put(&mut kv, WriteBatch::new().delete(SHOP.record()));
         let batch = meter.close(&kv).unwrap();
         let keys: Vec<_> = batch.ops().iter().map(|op| op.key().to_vec()).collect();
@@ -313,6 +328,15 @@ mod tests {
     fn a_height_that_used_nothing_writes_nothing() {
         let kv = shard();
         let meter = Meter::new(&kv, 1, QUOTA).unwrap();
+        assert!(meter.close(&kv).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_command_of_no_namespace_counts_for_nothing() {
+        let kv = shard();
+        let mut meter = Meter::new(&kv, 1, Quota::new(0, 0)).unwrap();
+        meter.charge(&kv, &Command::Tick, 0).unwrap();
+        assert!(meter.charge(&kv, &write(SHOP), 0).is_err());
         assert!(meter.close(&kv).unwrap().is_empty());
     }
 

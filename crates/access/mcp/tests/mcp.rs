@@ -89,7 +89,7 @@ impl Shards for Held {
             Call::Procedures => Some(Reply::Procedures(vec![notes_about()])),
             // A procedure answers with its arguments, joined.
             Call::Propose(Command::Call(called)) => Some(Reply::Applied(Outcome::Called {
-                at: Stamp::new(Version::new(5), Deadline::new(0)),
+                at: Stamp::new(Version::new(5), Deadline::ZERO),
                 reply: Interpreted::Replied(called.args().join(&b'+')),
             })),
             _ => None,
@@ -97,7 +97,7 @@ impl Shards for Held {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(0)
+        Deadline::ZERO
     }
 
     fn next_txn(&self) -> TxnId {

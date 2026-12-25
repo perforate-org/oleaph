@@ -119,9 +119,8 @@ fn refused(ledger: &mut Ledger, carried: &Carried) -> String {
 }
 
 /// A height at `millis` that holds no command.
-fn empty(ledger: &mut Ledger, millis: u64) {
-    let time = Time::new(millis.saturating_mul(1_000_000));
-    let _none = ledger.apply(&Tick::at(time, Vec::new()), &vouchers());
+fn empty(ledger: &mut Ledger, moment: Deadline) {
+    let _none = ledger.apply(&Tick::at(Time::at(moment), Vec::new()), &vouchers());
 }
 
 /// What the app's handler on shard 1 noted: how often, and the last.
@@ -209,7 +208,7 @@ fn spans() -> [Span; 2] {
 /// Shard 1 as the registry it follows has it give `span` to shard 2, and
 /// what holds the span still there and has it prepare its part.
 fn giving(span: &Span) -> (Ledger, [Command; 2]) {
-    let until = Deadline::new(1_000);
+    let until = Deadline::from_millis(1_000);
     let [here, there] = [1, 2].map(|id| side(HALF, id));
     let conveyance = Conveyance::new(span.clone(), &here, &there, until).unwrap();
     let id = conveyance.id();
@@ -341,13 +340,13 @@ fn a_message_that_finds_no_fuel_is_brought_again() {
 fn a_message_that_met_a_locked_key_is_brought_again() {
     let mut letters = Letters::new();
     let id = OutcallId::new(Version::new(1), 0);
-    let delivery = Delivery::of(b"one", Deadline::new(5));
+    let delivery = Delivery::of(b"one", Deadline::from_millis(5));
     let incoming = || Incoming {
         sent: id,
         delivery,
         home: b"k".to_vec(),
     };
-    let now = Deadline::new(1);
+    let now = Deadline::from_millis(1);
     assert!(!letters.keep(incoming(), Applied::Locked, now));
     assert_eq!(letters.content(delivery.id()), None);
     let late = Applied::Data(Outcome::Aborted(Abort::Expired));
@@ -372,7 +371,7 @@ fn a_message_and_its_reply_are_proved_at_the_heights_that_held_them() {
         Claim::Taken([letter.message()].into()),
     );
     for ledger in [&mut here, &mut there] {
-        empty(ledger, 1);
+        empty(ledger, Deadline::from_millis(1));
     }
     let proof = here.prove_back(sending.0, &send).unwrap().unwrap();
     assert!(proof.sent(sending.1, letter.id()).unwrap().is_some());
@@ -393,6 +392,7 @@ fn a_message_and_its_reply_are_proved_at_the_heights_that_held_them() {
 fn what_a_message_came_to_is_kept_an_hour_past_its_life() {
     let (mut here, mut there) = (ledger(1), ledger(2));
     tells(&mut here, 2, "shop 5 x");
+    let sent_at = here.kv().now();
     let letter = letter(&here);
     let message = sent(&here, 1, letter.id());
     assert_eq!(carry(&mut there, &message), Settled::Carried);
@@ -400,10 +400,10 @@ fn what_a_message_came_to_is_kept_an_hour_past_its_life() {
         let claim = Claim::Taken([letter.message()].into());
         shown(ledger, 2, &claim).claims_taken(letter.message())
     };
-    let hour = super::KEEPS;
-    empty(&mut there, hour.saturating_mul(2));
+    let forgotten = sent_at.after(super::KEEPS).after(super::KEEPS);
+    empty(&mut there, forgotten);
     assert!(kept(&there), "until just then");
-    empty(&mut there, hour.saturating_mul(2).saturating_add(1));
+    empty(&mut there, forgotten.next());
     assert!(!kept(&there), "forgotten");
     assert_eq!(there.attested(), there.afresh());
     // It says that it cannot tell, rather than run it again.

@@ -6,12 +6,12 @@ use oleaph_storage::Deadline;
 
 use super::{AHEAD, Answered, MOST_BEHIND, Pledge, until};
 
-const fn at(micros: u64) -> Deadline {
-    Deadline::from_micros(micros)
+const fn at(nanos: u64) -> Deadline {
+    Deadline::from_nanos(nanos)
 }
 
 fn ahead() -> u64 {
-    u64::try_from(AHEAD.as_micros()).unwrap()
+    u64::try_from(AHEAD.as_nanos()).unwrap()
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn a_leader_pledges_again_once_half_is_over() {
     let first = at(1_000 + ahead());
     assert_eq!(answered.next_pledge(at(1_000), at(0)), Some(first));
     assert_eq!(answered.next_pledge(at(1_000), at(0)), None, "asked");
-    let half = 1_000 + u64::try_from(super::HALF.as_micros()).unwrap();
+    let half = 1_000 + u64::try_from(super::HALF.as_nanos()).unwrap();
     assert_eq!(answered.next_pledge(at(half), first), None);
     let next = at(half + 1 + ahead());
     assert_eq!(answered.next_pledge(at(half + 1), first), Some(next));
@@ -87,7 +87,7 @@ fn a_leader_pledges_again_once_half_is_over() {
 #[test]
 fn a_moment_is_worth_waiting_for_when_it_is_no_further_than_a_pledge() {
     assert_eq!(until(at(5), at(9)), Some(Duration::ZERO), "passed");
-    assert_eq!(until(at(9), at(5)), Some(Duration::from_micros(4)));
+    assert_eq!(until(at(9), at(5)), Some(Duration::from_nanos(4)));
     assert_eq!(until(at(ahead()), at(0)), Some(AHEAD));
     assert_eq!(until(at(ahead() + 1), at(0)), None);
 }
@@ -98,11 +98,11 @@ fn a_leader_waits_for_its_clock_to_be_where_commands_apply() {
     let mut pledge = Pledge::new();
     pledge.raise(at(ahead()));
     let next = pledge.inherited();
-    let whole = AHEAD.saturating_add(Duration::from_micros(1));
+    let whole = AHEAD.saturating_add(Duration::from_nanos(1));
     assert_eq!(next.behind(at(0)), whole, "all of a pledge, and past it");
-    assert_eq!(next.behind(at(ahead())), Duration::from_micros(1));
+    assert_eq!(next.behind(at(ahead())), Duration::from_nanos(1));
     assert_eq!(next.behind(at(ahead() + 1)), Duration::ZERO);
     assert_eq!(next.behind(at(ahead() + 9)), Duration::ZERO, "past it");
-    pledge.raise(Deadline::new(1 << 40));
+    pledge.raise(Deadline::from_millis(1 << 40));
     assert_eq!(pledge.inherited().behind(at(0)), MOST_BEHIND, "no longer");
 }

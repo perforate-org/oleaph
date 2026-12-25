@@ -114,7 +114,7 @@ fn applied(outcome: Outcome) -> Reply {
 fn an_edge_between_two_shards_is_changed_at_each_end_in_two_phases() {
     use oleaph_graph::{Answer as Graph, Applied, Change, EdgeIntent, Removed};
     let (ends, _) = edge_across();
-    let stamp = |moment| Stamp::new(Version::new(5), Deadline::new(moment));
+    let stamp = |moment| Stamp::new(Version::new(5), Deadline::from_millis(moment));
     let commits = [
         applied(Outcome::Prepared(stamp(6))),
         applied(Outcome::Prepared(stamp(8))),
@@ -160,7 +160,7 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
         let refused = applied(Outcome::Aborted(Abort::Graph(refusal)));
         let prepared = applied(Outcome::Prepared(Stamp::new(
             Version::new(5),
-            Deadline::new(6),
+            Deadline::from_millis(6),
         )));
         let shards = two([refused, prepared, rolled_back.clone(), rolled_back.clone()]);
         assert_eq!(change_graph(&shards, Change::RemoveEdge(ends)), Ok(answer));
@@ -171,11 +171,11 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
 fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     use oleaph_graph::{Answer as Graph, Applied, Change};
     let (ends, _) = edge_across();
-    let stamp = Stamp::new(Version::new(5), Deadline::new(9));
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
     let held = Abort::Held {
         by: TxnId::new(7),
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-        deadline: Deadline::new(1_000),
+        deadline: Deadline::from_millis(1_000),
     };
     let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
     let first = [
@@ -284,7 +284,7 @@ fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
 /// `refusal`, that the second shard's part is refused, and it aborts, which
 /// only the first is left to be told.
 fn transacted(refusal: Option<oleaph_graph::Refusal>) -> Vec<Reply> {
-    let stamp = Stamp::new(Version::new(5), Deadline::new(9));
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
     let (prepared, decided) = (Outcome::Prepared(stamp), Outcome::Decided(stamp));
     let committed = || [prepared.clone(), prepared.clone(), decided.clone(), decided];
     let aborted = |why| {
@@ -517,7 +517,7 @@ const FOLLOWS: crate::Step = crate::Step::new(
 fn walk(vertices: &[oleaph_graph::GlobalVertexId], steps: &[crate::Step]) -> Call {
     let walk = crate::Walk::new(vertices.to_vec(), steps.to_vec());
     let looks = vec![crate::Look::Walk(walk)];
-    Call::AsOf(crate::AsOf::new(Deadline::new(100), looks))
+    Call::AsOf(crate::AsOf::new(Deadline::from_millis(100), looks))
 }
 
 /// One hop of [`FOLLOWS`] from `vertices`.
@@ -550,7 +550,7 @@ fn two_hops(shards: &Scripted, starts: &[oleaph_graph::GlobalVertexId]) -> Reach
 #[test]
 fn a_traversal_reads_every_hop_as_of_one_moment() {
     let now = crate::Snapshot::now(&Scripted::default(), NamespaceId::DEFAULT).moment();
-    assert_eq!(now, Deadline::new(100), "the coordinators' clock");
+    assert_eq!(now, Deadline::from_millis(100), "the coordinators' clock");
     let [a, b, c, d] = [vertex(1, 1), vertex(1, 2), vertex(9000, 1), vertex(9000, 2)];
     let shards = Scripted {
         // Where the slot of partition 8192 starts.
@@ -569,7 +569,7 @@ fn a_traversal_reads_every_hop_as_of_one_moment() {
 fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
     let [a, c] = [vertex(1, 1), vertex(9000, 1)];
     let open = Unsettled::Open {
-        closed: Deadline::new(99),
+        closed: Deadline::from_millis(99),
     };
     let shards = Scripted {
         second: Some(&[0xFF, 0x20, 0x00]),
@@ -620,7 +620,7 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
     let held = Abort::Held {
         by: TxnId::new(3),
         primary: Primary::new(NamespaceId::DEFAULT, "a"),
-        deadline: Deadline::new(50),
+        deadline: Deadline::from_millis(50),
     };
     let aborted = || Reply::Applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(3))));
     let shards = Scripted::new([
@@ -768,7 +768,7 @@ fn listing(
     // A page that is full leaves what comes after its last vertex.
     let roster = last.map_or(Some(whole), |vertex| whole.rest(&vec![vertex; FULL]));
     let looks = vec![crate::Look::Vertices(roster.expect("some is left"))];
-    Call::AsOf(crate::AsOf::new(Deadline::new(100), looks))
+    Call::AsOf(crate::AsOf::new(Deadline::from_millis(100), looks))
 }
 
 #[test]

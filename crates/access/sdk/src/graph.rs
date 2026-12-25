@@ -469,9 +469,9 @@ impl<'shards, S: Shards> Graph<'shards, S> {
 
     /// The graph as it is now, for reads that must agree with each other.
     ///
-    /// Now is a microsecond on this client's clock. A change made after this,
+    /// Now is a nanosecond on this client's clock. A change made after this,
     /// but which its shard stamps no later, is seen, by every read of the
-    /// snapshot alike: one within the microsecond, or one that comes to a
+    /// snapshot alike: one within the nanosecond, or one that comes to a
     /// Byzantine fault tolerant shard, whose time trails the clocks of its
     /// replicas, before the snapshot is first read there.
     #[must_use]

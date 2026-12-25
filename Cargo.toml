@@ -68,6 +68,7 @@ oleaph-wasm = { path = "crates/procedures/wasm" }
 oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-hands = { path = "crates/host/hands" }
+oleaph-cow = { path = "crates/host/cow" }
 oleaph-graph = { path = "crates/disk/graph", default-features = false }
 oleaph-tree = { path = "crates/disk/tree" }
 oleaph-field = { path = "crates/disk/field" }

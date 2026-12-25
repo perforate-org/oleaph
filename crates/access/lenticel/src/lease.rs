@@ -115,9 +115,7 @@ enum Had {
 impl<S: Shards + Send + 'static> Lease for OleaphLease<S> {
     fn hold(&mut self, holder: Holder, term: Duration) -> Result<Held, LeaseError> {
         self.tenant.is(holder);
-        let millis =
-            u64::try_from(term.as_millis()).map_err(|_| LeaseError::new("the term is too long"))?;
-        let ends = Ends::After(millis);
+        let ends = Ends::After(term);
         let number = holder.get().to_string().into_bytes();
         let read = self.reached.get(self.tenant.key.clone());
         let before = match read.map_err(|error| failed(&error))? {

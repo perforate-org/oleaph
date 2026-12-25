@@ -38,7 +38,7 @@ pub(crate) fn elapsed() -> Duration {
 
 /// Now on the clock the clients share: simulated time since the start.
 pub(crate) fn now() -> Deadline {
-    Deadline::from_micros(u64::try_from(elapsed().as_micros()).unwrap_or(u64::MAX))
+    Deadline::ZERO.after(elapsed())
 }
 
 #[cfg(test)]

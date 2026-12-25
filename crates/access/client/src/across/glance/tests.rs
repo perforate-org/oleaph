@@ -74,13 +74,13 @@ impl Pair {
         });
         let outline = Outline::of(parts.iter().map(|part| part.digest().unwrap())).unwrap();
         for (replica, part) in pair.shards.iter().zip(parts) {
-            let deadline = Deadline::new(deadline);
+            let deadline = Deadline::from_millis(deadline);
             let prepare = Prepare::new(ID, primary(), deadline, outline.clone(), part);
             let prepared = replica.apply(Command::Prepare(prepare));
             assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
         }
         if let Some(decision) = decision {
-            let decide = Decide::new(ID, primary(), Deadline::new(deadline), decision);
+            let decide = Decide::new(ID, primary(), Deadline::from_millis(deadline), decision);
             let _decided = pair.shards[0].apply(Command::Decide(decide));
         }
         pair
@@ -133,7 +133,7 @@ impl Shards for Pair {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(NOW)
+        Deadline::from_millis(NOW)
     }
 
     async fn pause(&self, _length: std::time::Duration) {
@@ -152,10 +152,10 @@ fn primary() -> Primary {
 
 /// The lock of the transaction in the way, until `deadline`.
 fn lock(deadline: u64) -> Lock {
-    Lock::new(ID, primary(), Deadline::new(deadline))
+    Lock::new(ID, primary(), Deadline::from_millis(deadline))
 }
 
-const COMMIT: Decision = Decision::Commit(Deadline::new(NOW));
+const COMMIT: Decision = Decision::Commit(Deadline::from_millis(NOW));
 
 const OLD: &[u8] = b"old";
 const NEW: &[u8] = b"new";
@@ -215,7 +215,11 @@ fn a_read_gives_up_while_no_one_tells_what_became_of_a_transaction() {
 fn what_keeps_a_primary_from_telling_is_resolved_past_its_deadline() {
     let mut pair = Pair::between(1_000, Some(COMMIT));
     // A handover, decided at a key of the second shard.
-    let other = Lock::new(TxnId::new(5), Primary::new(SPACE, "y"), Deadline::new(1));
+    let other = Lock::new(
+        TxnId::new(5),
+        Primary::new(SPACE, "y"),
+        Deadline::from_millis(1),
+    );
     pair.says = Some(Reply::Refused(Abort::Held {
         by: other.id(),
         primary: other.primary().clone(),
@@ -254,7 +258,7 @@ fn a_transaction_clears_the_lock_that_refused_it_for_the_next() {
     };
     assert_eq!(transact("1"), Transacted::Aborted, "locked");
     let told = pair.asked(SECOND);
-    let at = Deadline::from_micros(NOW * 1_000 + 1);
+    let at = Deadline::from_millis(NOW).next();
     let committed = lock(1_000).decided(Decision::Committed(at));
     let expected = Call::Propose(Command::Decide(committed));
     assert_eq!(told.last(), Some(&expected), "told in the end");
@@ -264,7 +268,7 @@ fn a_transaction_clears_the_lock_that_refused_it_for_the_next() {
 /// What a replica that prepared `part` of a transaction answers `call`.
 fn beside(part: Part, call: Call) -> Reply {
     let replica = Fake::of(Shard::whole(SPACE, ShardId::FIRST), Route::Here);
-    let prepare = Prepare::alone(ID, primary(), Deadline::new(9), part).unwrap();
+    let prepare = Prepare::alone(ID, primary(), Deadline::from_millis(9), part).unwrap();
     let _prepared = replica.apply(Command::Prepare(prepare));
     answer(&replica, call).now_or_never().unwrap()
 }
@@ -325,7 +329,7 @@ fn a_leader_names_the_locks_beside_a_read_of_the_graph() {
     let label = EdgeLabel::new(1);
     let link = EdgeIntents::from(EdgeIntent::link(Ends::new(from, label, to)));
     let part = writing(b"k").changing(link);
-    let prepare = Prepare::alone(ID, primary(), Deadline::new(9), part).unwrap();
+    let prepare = Prepare::alone(ID, primary(), Deadline::from_millis(9), part).unwrap();
     let prepared = replica.apply(Command::Prepare(prepare));
     assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
     let neighbors = |of| {
@@ -393,7 +397,7 @@ fn proved(primary: &str, last: impl FnOnce(Primary) -> Command) -> Option<Fate> 
 #[cfg(feature = "bft")]
 #[test]
 fn a_committee_proves_what_became_of_a_transaction() {
-    let deadline = Deadline::new(9);
+    let deadline = Deadline::from_millis(9);
     let prepare = |primary| {
         Command::Prepare(
             Prepare::alone(ID, primary, deadline, written(Version::new(3), b"a")).unwrap(),
