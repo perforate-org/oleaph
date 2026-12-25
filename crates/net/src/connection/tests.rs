@@ -41,20 +41,21 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
     let mut link = stranger.transport().connect(NodeId::new(1), &peer);
     let deadline = Duration::from_secs(2);
-    // What it writes may go out before the peer turns the stream down:
-    // it posts until a post fails.
-    let mut turned_down = None;
-    for _ in 0..10_000 {
-        if let Err(error) = link
-            .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
-            .await
-        {
-            turned_down = Some(error.kind());
-            break;
+    // What it writes first may go out before the peer turns it down: then
+    // the next post fails, once the peer closed the connection.
+    let first = link
+        .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
+        .await;
+    let posted = match link.connection.clone() {
+        None => first,
+        Some(open) => {
+            let closed = tokio::time::timeout(Duration::from_secs(30), open.closed()).await;
+            assert!(closed.is_ok(), "the peer turns the link down");
+            link.posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
+                .await
         }
-        tokio::task::yield_now().await;
-    }
-    let turned_down = turned_down.unwrap();
+    };
+    let turned_down = posted.map_err(|error| error.kind()).unwrap_err();
     assert_ne!(turned_down, io::ErrorKind::NotConnected, "it tried");
     let resting = link
         .posted(Post::Bytes(Channel::Raft, b"mail"), deadline)
@@ -76,6 +77,28 @@ async fn a_link_its_peer_turned_down_waits_before_it_shakes_hands_again() {
     );
     drop(server);
     store.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_link_to_a_peer_that_does_not_answer_soon_shakes_hands_anew() {
+    // As a peer that is starting up: bound, and not read yet.
+    let silent = std::net::UdpSocket::bind(LOOPBACK).unwrap();
+    let starting = Member::new(NodeId::new(1), secret(1)).peer(silent.local_addr().unwrap());
+    let own = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let mut link = own.transport().connect(NodeId::new(1), &starting);
+    let long = Duration::from_secs(20);
+    for time in ["first", "next"] {
+        let post = link.posted(Post::Bytes(Channel::Raft, b"mail"), long);
+        let posted = tokio::time::timeout(Duration::from_millis(2_500), post).await;
+        let kind = posted
+            .expect("it gives up soon")
+            .map_err(|error| error.kind());
+        assert_eq!(
+            kind,
+            Err(io::ErrorKind::TimedOut),
+            "it tried the {time} time"
+        );
+    }
 }
 
 #[tokio::test]

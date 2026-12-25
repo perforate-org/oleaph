@@ -10,7 +10,7 @@ use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards};
 use oleaph_graph::Vgp;
 use oleaph_meta::Assurance;
-use oleaph_query::{Answer, Broken, Queries, Text, Unanswered, Value};
+use oleaph_query::{Answer, Broken, Queries, Statement, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_sim::Cluster;
@@ -18,6 +18,7 @@ use oleaph_storage::{Deadline, TxnId};
 use openraft_rt_sim::SimRuntime;
 
 use crate::graph::{HERE, cluster};
+use crate::statements::crowd;
 
 /// What becomes of a query on its way to a leader's node and back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +196,24 @@ fn a_change_is_made_once_whatever_becomes_of_the_answer() {
             }
             assert_eq!(count(&cluster).await, made + 2, "{way:?}");
         }
+    });
+}
+
+/// What a node with too many edges loses first is lost, whether anyone hears
+/// of it or not.
+#[test]
+fn a_node_with_too_many_edges_goes_unheard_too() {
+    SimRuntime::with_seed(86).block_on(async {
+        let cluster = cluster(86).await;
+        let [hub, _other] = crowd(&cluster).await;
+        let led = Led::new(&cluster, Way::Lost);
+        let queries = Queries::new(&led);
+        let removed = queries.answer(HERE, &Statement::remove_node(hub)).await;
+        assert!(
+            matches!(removed, Err(Unanswered::Unheard)),
+            "how many nodes went: {removed:?}"
+        );
+        assert_eq!(count(&cluster).await, 1, "the other one");
     });
 }
 

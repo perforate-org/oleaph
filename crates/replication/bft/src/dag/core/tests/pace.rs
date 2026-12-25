@@ -137,6 +137,43 @@ fn a_member_holds_an_empty_block_back_for_a_command_to_go_with() {
     assert_eq!(eager.round(), Round::new(2));
 }
 
+#[test]
+fn a_member_that_halts_makes_no_block_and_goes_on_with_what_it_was_given() {
+    let mut member = Core::new(config(2));
+    let first = member.handle(Event::Start);
+    assert_eq!(first.made().len(), 1);
+    let halts = member.handle(Event::Makes(Making::Halts));
+    let given = member.handle(Event::given(command(7, 3)));
+    let steps = firsts(&[1, 3, 4])
+        .into_iter()
+        .map(|block| member.handle(Event::Received(Box::new(block))));
+    let steps: Vec<Step> = [halts, given].into_iter().chain(steps).collect();
+    assert!(steps.iter().all(|step| step.made().is_empty()));
+    assert!(member.round() == Round::new(1) && steps[4].taken().len() == 1);
+    let once = member.handle(Event::Makes(Making::Once));
+    assert_eq!(once.made().len(), 1, "at once");
+    assert_eq!(once.made()[0].header().round(), Round::new(2));
+    assert_eq!(once.made()[0].batch().commands(), [command(7, 3)]);
+}
+
+#[test]
+fn a_member_that_makes_one_block_halts_until_it_is_told_to_go_on() {
+    let mut network = Network::of(CALM, &[], |node| config(node).led_by_all());
+    // The run is as long as the first three take.
+    network.honest = 3;
+    network.act(3, Event::Makes(Making::Once));
+    network.run(6);
+    assert_eq!(network.seats[3].core.round(), Round::new(1));
+    network.act(3, Event::Makes(Making::Once));
+    network.run(12);
+    let made = network.seats[3].kept.iter();
+    let own = made.filter(|block| block.header().author() == NodeId::new(4));
+    assert_eq!(own.count(), 2, "one each time");
+    network.act(3, Event::Makes(Making::Goes));
+    network.honest = 4;
+    network.run(18);
+}
+
 /// A member of a committee all of whose members lead every round, that
 /// rests 5000 nanoseconds after its last command.
 fn lingering(node: u64) -> Config {

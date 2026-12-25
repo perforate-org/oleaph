@@ -24,12 +24,20 @@ type Crowd struct {
 	say func(error)
 }
 
-// Clients are count of them, numbered from first on.
+// Clients are count of them, numbered from first on. They take the doors in
+// turn, so that each door has one when there are as many clients: what a node
+// tells nobody, no judge can hear.
 func (w Crowd) Clients(first, count int) []*Client {
 	clients := make([]*Client, count)
 	for i := range clients {
 		id := first + i
-		clients[i] = &Client{ID: id, cluster: w.cluster, random: rand.New(rand.NewSource(w.seed + int64(id))), say: w.say}
+		clients[i] = &Client{
+			ID:      id,
+			cluster: w.cluster,
+			random:  rand.New(rand.NewSource(w.seed + int64(id))),
+			door:    w.cluster.Doors[i%len(w.cluster.Doors)],
+			say:     w.say,
+		}
 	}
 	return clients
 }
@@ -38,13 +46,12 @@ func (w Crowd) Clients(first, count int) []*Client {
 func (c *Client) number(turn, step int) int { return (c.ID+1)*1_000_000 + turn*10 + step }
 
 // connected is the client's connection, or nil after a pause when the door
-// it tried is shut: nothing was asked then.
+// it tried is shut: nothing was asked then, and it tries another next.
 func (c *Client) connected() *Conn {
 	if c.conn == nil {
-		doors := c.cluster.Doors
-		c.door = doors[c.random.Intn(len(doors))]
 		conn, err := c.door.Open(c.cluster.Stands.patience())
 		if err != nil {
+			c.turn()
 			time.Sleep(50 * time.Millisecond)
 			return nil
 		}
@@ -53,12 +60,19 @@ func (c *Client) connected() *Conn {
 	return c.conn
 }
 
+// turn has the client go to any of the doors next.
+func (c *Client) turn() {
+	doors := c.cluster.Doors
+	c.door = doors[c.random.Intn(len(doors))]
+}
+
 // drop gives the connection up after an error: an answer still on its way
 // would be taken for the next one's.
 func (c *Client) drop(err error) {
 	c.say(err)
 	c.conn.Close()
 	c.conn = nil
+	c.turn()
 }
 
 func each(clients []*Client, stop <-chan struct{}, turn func(c *Client, r *rand.Rand, turn int)) {

@@ -151,13 +151,9 @@ impl<'a, S: Shards> Block<'a, S> {
     ) -> Result<Answer, Refusal> {
         self.check()?;
         let parameters = &*self.told(text, parameters, settings);
-        let is_said = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.begun == Begun::Said);
         let does = Does::of(verb);
-        if does == Does::Declare && !is_said {
-            // It goes by itself, after what came before it.
+        if does == Does::Declare {
+            // It goes by itself, after what came with it before.
             self.settle().await?;
         }
         if self.open.is_none() && (company == Company::Alone || does == Does::Declare) {
@@ -313,15 +309,15 @@ impl<'a, S: Shards> Block<'a, S> {
         let Some(open) = &mut self.open else {
             return Ok(Some(nothing_open()));
         };
-        match &mut open.work {
-            _ if asked == Access::Unsaid => Ok(None),
-            Work::Nothing(access) => {
+        match (&mut open.work, asked) {
+            (_, Access::Unsaid)
+            | (Work::Reads(_), Access::ReadOnly)
+            | (Work::Changes(_), Access::ReadWrite) => Ok(None),
+            (Work::Nothing(access), _) => {
                 *access = asked;
                 Ok(None)
             }
-            Work::Reads(_) if asked == Access::ReadOnly => Ok(None),
-            Work::Changes(_) if asked == Access::ReadWrite => Ok(None),
-            Work::Reads(_) | Work::Changes(_) => {
+            (Work::Reads(_) | Work::Changes(_), _) => {
                 let said = "what a transaction may do is to be said before any query";
                 Err(Refusal::new(State::Within, said))
             }

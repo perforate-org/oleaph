@@ -246,12 +246,28 @@ impl Past {
         read: &GraphRead,
         sees: impl Fn(u64) -> bool,
     ) -> Finding {
-        // One bounded may leave out what is to be undone.
-        let now = if let GraphRead::Incident(vertex, _) = read {
-            graph.read(&GraphRead::Incident(*vertex, u32::MAX))
-        } else {
-            graph.read(read)
-        };
+        self.then(read, graph.read(&whole(read)), sees)
+    }
+
+    /// Runs each of `reads` as [`Past::read`] does: what each finds, in their
+    /// order, and faster, as [`Partitions::read_each`] says.
+    #[must_use]
+    pub fn read_each(
+        &self,
+        graph: &Partitions,
+        reads: &[GraphRead],
+        sees: impl Fn(u64) -> bool,
+    ) -> Vec<Finding> {
+        let whole: Vec<_> = reads.iter().map(whole).collect();
+        let found = reads.iter().zip(graph.read_each(&whole));
+        found
+            .map(|(read, now)| self.then(read, now, &sees))
+            .collect()
+    }
+
+    /// What `read` found once the changes of the versions `sees` holds of had
+    /// applied, and no others, where the [`whole`] of it finds `now`.
+    fn then(&self, read: &GraphRead, now: Finding, sees: impl Fn(u64) -> bool) -> Finding {
         // How large a partition is, is told of now alone.
         let Some(vertex) = read.vertex() else {
             return now;
@@ -315,6 +331,16 @@ impl Past {
             });
         }
         Ok(unseen.into_iter())
+    }
+}
+
+/// What is read now to tell what `read` found: a bounded read may leave out
+/// what is to be undone.
+const fn whole(read: &GraphRead) -> GraphRead {
+    if let GraphRead::Incident(vertex, _) = read {
+        GraphRead::Incident(*vertex, u32::MAX)
+    } else {
+        *read
     }
 }
 

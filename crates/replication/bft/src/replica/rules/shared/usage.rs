@@ -1,0 +1,189 @@
+//! What a namespace used of the shard it shares, and holds there.
+
+use std::io::{self, Write};
+
+use oleaph_codec::{DecodeError, Reader};
+
+/// Units used in a second, the last in which any were.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Spent {
+    second: u64,
+    units: u64,
+}
+
+impl Spent {
+    /// As of `second`: nothing yet, if that is a later one.
+    pub(super) const fn at(self, second: u64) -> Self {
+        if self.second < second {
+            Self { second, units: 0 }
+        } else {
+            self
+        }
+    }
+
+    /// The same, with `units` more.
+    pub(super) const fn plus(self, units: u64) -> Self {
+        Self {
+            units: self.units.saturating_add(units),
+            ..self
+        }
+    }
+
+    /// What is left of `most`.
+    pub(super) const fn left(self, most: u64) -> u64 {
+        most.saturating_sub(self.units)
+    }
+
+    /// Writes the second, then the units, `u64` each.
+    pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.second.to_le_bytes())?;
+        out.write_all(&self.units.to_le_bytes())
+    }
+
+    /// Reads what [`Spent::encode`] wrote.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            second: reader.read()?,
+            units: reader.read()?,
+        })
+    }
+}
+
+/// What a namespace used of the shard it shares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Of its share.
+    spent: Spent,
+    total: u64,
+    stored: Stored,
+}
+
+impl Usage {
+    /// The units it ever used, which it is billed by.
+    #[must_use]
+    pub const fn total(self) -> u64 {
+        self.total
+    }
+
+    /// What it holds, and held.
+    #[must_use]
+    pub const fn stored(self) -> Stored {
+        self.stored
+    }
+
+    /// The units it used of its share in `second`.
+    pub(super) const fn spent(self, second: u64) -> Spent {
+        self.spent.at(second)
+    }
+
+    /// The same, once a command used `units`, of which its share paid for
+    /// `own` in `second`.
+    pub(super) const fn spending(self, second: u64, (units, own): (u64, u64)) -> Self {
+        Self {
+            spent: self.spent.at(second).plus(own),
+            total: self.total.saturating_add(units),
+            ..self
+        }
+    }
+
+    /// The same, once what it holds grew by `growth` in `second`.
+    pub(super) fn grown(self, growth: Growth, second: u64) -> Self {
+        Self {
+            stored: self.stored.grown(growth, second),
+            ..self
+        }
+    }
+
+    /// Writes what it spent of its share, then the total, `u64`, then what
+    /// it holds.
+    pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        self.spent.encode(out)?;
+        out.write_all(&self.total.to_le_bytes())?;
+        self.stored.encode(out)
+    }
+
+    /// Reads what [`Usage::encode`] wrote.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            spent: Spent::decode(reader)?,
+            total: reader.read()?,
+            stored: Stored::decode(reader)?,
+        })
+    }
+}
+
+/// The bytes a namespace holds, and held: of each of its keys, as the shard
+/// keeps it, and its newest value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stored {
+    bytes: u64,
+    /// The second in which that was last counted.
+    second: u64,
+    /// The bytes held in each second until then, added up.
+    held: u128,
+}
+
+impl Stored {
+    /// The bytes it holds.
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        self.bytes
+    }
+
+    /// The bytes it held in each second before `second` of the shard's clock,
+    /// added up: one that held 5 bytes for 3 seconds held 15.
+    #[must_use]
+    pub fn held(self, second: u64) -> u128 {
+        let seconds = u128::from(second.saturating_sub(self.second));
+        let since = u128::from(self.bytes).saturating_mul(seconds);
+        self.held.saturating_add(since)
+    }
+
+    /// The same, once it grew by `growth` in `second`.
+    fn grown(self, growth: Growth, second: u64) -> Self {
+        let grown = self.bytes.saturating_add(growth.put);
+        Self {
+            bytes: grown.saturating_sub(growth.gone),
+            second: self.second.max(second),
+            held: self.held(second),
+        }
+    }
+
+    /// Writes the bytes and the second, `u64` each, then the sum, `u128`.
+    pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.bytes.to_le_bytes())?;
+        out.write_all(&self.second.to_le_bytes())?;
+        out.write_all(&self.held.to_le_bytes())
+    }
+
+    /// Reads what [`Stored::encode`] wrote.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            bytes: reader.read()?,
+            second: reader.read()?,
+            held: reader.read()?,
+        })
+    }
+}
+
+/// The bytes put in the keys of a namespace, and those that went from them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Growth {
+    put: u64,
+    gone: u64,
+}
+
+impl Growth {
+    /// By `put` bytes that came, and `gone` that went.
+    pub(super) const fn new(put: u64, gone: u64) -> Self {
+        Self { put, gone }
+    }
+
+    /// The same, and by `more`.
+    pub(super) const fn and(self, more: Self) -> Self {
+        Self {
+            put: self.put.saturating_add(more.put),
+            gone: self.gone.saturating_add(more.gone),
+        }
+    }
+}

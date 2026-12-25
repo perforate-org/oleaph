@@ -20,7 +20,7 @@ use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Ceiling, NamespaceId, Reading, Shard, Split};
 use oleaph_storage::{
     Call, Command, Deadline, Destinations, Draft, Fielded, Finished, KeyValue, MessageId,
-    OutcallId, Outcalled, Outcome, PagedError, Request, Span, Version,
+    OutcallId, Outcalled, Outcome, PagedError, Request, Version, Window,
 };
 use parking_lot::{Mutex, MutexGuard};
 
@@ -843,13 +843,13 @@ impl<H: Host> Replica<H> {
         }
     }
 
-    /// Proofs of the keys in each of `spans`, all of one state the
+    /// Proofs of the keys each of `windows` asks for, all of one state the
     /// committee certified, for a shard that follows this one as its
-    /// registry: if a quorum says it applied one of the last few ledgers
-    /// of the replica, and there are at most 16 spans.
+    /// registry, or acts on what it holds: if a quorum says it applied one of the last few ledgers
+    /// of the replica, and there are at most 16 windows.
     #[must_use]
-    pub fn listed(&self, spans: &[Span]) -> Option<Listed> {
-        let claims: Vec<_> = spans.iter().cloned().map(Claim::Keys).collect();
+    pub fn listed(&self, windows: &[Window]) -> Option<Listed> {
+        let claims: Vec<_> = windows.iter().cloned().map(Claim::Keys).collect();
         Listed::new(self.certify_each(&claims, Weight::Quorum)?)
     }
 

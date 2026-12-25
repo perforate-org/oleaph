@@ -8,7 +8,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::NamespaceName;
 use oleaph_shard::{NamespaceId, ShardId, ShardMap};
-use oleaph_storage::{Span, Version};
+use oleaph_storage::{Version, Window};
 
 use super::agree::Asks;
 use super::carry::{Carries, Lands};
@@ -75,15 +75,15 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         self.held((shard, committee), *at, key).await
     }
 
-    async fn proof(&self, shard: ShardId, span: Span) -> Option<Grounds> {
+    async fn proof(&self, shard: ShardId, window: Window) -> Option<Grounds> {
         let anchor = self.sitting(shard).await?;
-        let spans = [span];
+        let windows = [window];
         let shows = |listed: &Listed| {
-            let entries = listed.entries(shard, anchor.vouchers(), &spans);
+            let entries = listed.entries(shard, anchor.vouchers(), &windows);
             entries.is_ok_and(|entries| !entries.is_empty())
         };
         let members = anchor.committee();
-        let listed = self.listed(shard, members, spans.to_vec(), shows);
+        let listed = self.listed(shard, members, windows.to_vec(), shows);
         listed.await?.into_grounds()
     }
 

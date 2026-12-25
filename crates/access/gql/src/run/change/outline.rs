@@ -114,6 +114,15 @@ impl Outline {
         }
     }
 
+    /// That `vertex` is gone, with every edge at it.
+    #[must_use]
+    pub fn removing(vertex: GlobalVertexId) -> Self {
+        Self {
+            removed: vec![vertex],
+            ..Self::default()
+        }
+    }
+
     /// How many vertices and edges it says something of.
     #[must_use]
     pub fn len(&self) -> usize {
