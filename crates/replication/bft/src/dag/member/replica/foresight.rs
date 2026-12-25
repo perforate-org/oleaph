@@ -211,17 +211,24 @@ fn cores() -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use oleaph_consensus::NodeId;
     use oleaph_crypto::{Chain, SigningKey, Trust};
+    use oleaph_shard::ShardState;
     use oleaph_storage::{
         Ahead, Call, Claim, Command, Deadline, Digest, Face, NamespaceId, Primary, RequestHead,
         Scout, Span, TxnId, Version,
     };
+    use oleaph_wal::Options;
 
     use super::{Foresight, SHARE, cores, threads};
+    use crate::dag::{Config, Member};
     use crate::fixture::{caller, ingress, key, shard, vouchers};
     use crate::order::callers::Callers;
     use crate::order::{Docket, Ingress, Order, SignedBatch, SignedIngress};
-    use crate::view::Time;
+    use crate::replica::Ledger;
+    use crate::view::{Epoch, Time};
 
     /// The time of a clock that starts with the shard.
     const START: Time = Time::ZERO;
@@ -290,6 +297,29 @@ mod tests {
         let grounded = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
         let grounded = Order::Grounded(grounded, Vec::new());
         assert_eq!(good(grounded), 1, "its request as it applies");
+    }
+
+    #[test]
+    fn a_member_checks_requests_ahead_for_the_name_its_ledger_goes_by() {
+        let good = |ledger: Ledger| {
+            let dir = tempfile::tempdir().unwrap();
+            let config = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::FIRST);
+            let beat = Duration::from_millis(1);
+            let member =
+                Member::open(dir.path(), Options::default(), config, ledger, beat).unwrap();
+            let foresight = Foresight::of(&member);
+            let order = SignedIngress::sign(&caller(), &shard(), asking(&key(1), 1));
+            let docket = Docket::new(Order::Command(order).encode());
+            foresight.check(foresight.carried(&docket, START))
+        };
+        let ledger = || Ledger::new(ShardState::default());
+        assert_eq!(
+            good(ledger().named("games")),
+            2,
+            "its own and the request's"
+        );
+        assert_eq!(good(ledger().named("other")), 1, "of another namespace");
+        assert_eq!(good(ledger()), 1, "of none that has a name");
     }
 
     #[test]
