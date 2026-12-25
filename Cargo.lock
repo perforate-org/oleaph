@@ -3243,7 +3243,9 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-join",
  "oleaph-meta",
+ "oleaph-net",
  "oleaph-raft",
  "oleaph-sdk",
  "oleaph-shard",
@@ -3252,6 +3254,7 @@ dependencies = [
  "oleaph-wasm",
  "openraft-rt-sim",
  "thiserror",
+ "tokio",
  "wasm-encoder 0.263.0",
 ]
 
