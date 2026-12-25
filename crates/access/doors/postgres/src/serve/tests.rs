@@ -372,9 +372,30 @@ fn a_transaction_that_only_reads_sees_one_moment() {
             &mut client,
             &[
                 (count, two),
+                ("SET TRANSACTION READ ONLY", "SET, within"),
+                (
+                    "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+                    "SET, within",
+                ),
                 ("DELETE FROM t", "error 25006, failed"),
                 ("ROLLBACK", "ROLLBACK, idle"),
                 (count, "gives [c:20], (3), SELECT 1, idle"),
+                ("BEGIN READ ONLY", "BEGIN, within"),
+                (count, "gives [c:20], (3), SELECT 1, within"),
+                ("SET TRANSACTION READ WRITE", "error 25001, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
+                ("BEGIN READ ONLY", "BEGIN, within"),
+                (
+                    "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+                    "SET, within",
+                ),
+                ("DELETE FROM t", "error 25006, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
+                ("BEGIN", "BEGIN, within"),
+                (count, "gives [c:20], (3), SELECT 1, within"),
+                ("SET TRANSACTION READ WRITE", "SET, within"),
+                ("SET TRANSACTION READ ONLY", "error 25001, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
             ],
         )
         .await;
@@ -423,6 +444,16 @@ fn a_statement_is_prepared_once_and_run_with_values() {
         }
         let again = Asks::default().parse("s", "SELECT 1", &[]);
         assert_eq!(client.told(again.sync()).await, "error 42P05, idle");
+        // To tell what it gives is not to run it.
+        let insert = "INSERT INTO t VALUES (8, 'eight')";
+        let told = Asks::default()
+            .parse("", insert, &[])
+            .bind(("", ""), &[])
+            .describe("P");
+        let untold = "parsed, bound, gives nothing, idle";
+        assert_eq!(client.told(told.sync()).await, untold);
+        let count = "gives [c:20], (2), SELECT 1, idle";
+        assert_eq!(client.sql("SELECT count(*) AS c FROM t").await, count);
         let closed = Asks::default().close("Ss").bind(("", "s"), &[]);
         let gone = "closed, error 26000, idle";
         assert_eq!(client.told(closed.sync()).await, gone);
@@ -516,6 +547,30 @@ fn a_value_is_of_the_type_that_its_place_wants() {
 }
 
 #[test]
+fn a_column_of_no_known_type_is_told_of_once_a_query_ran() {
+    over(17, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let asked = |sql: &str| {
+            let asks = Asks::default().parse("", sql, &[20]);
+            asks.bind(("", ""), &[Some("9")]).describe("P")
+        };
+        let query = asked("SELECT $1 AS a").execute("", 0);
+        let told = client.told(query.sync()).await;
+        assert_eq!(told, "parsed, bound, gives [a:20], (9), SELECT 1, idle");
+        // One that changes rows does not run: it may never be asked to.
+        let change = asked("UPDATE t SET v = 'new' WHERE k = 1 RETURNING $1 AS a");
+        let untouched = "parsed, bound, gives [a:25], idle";
+        assert_eq!(client.told(change.sync()).await, untouched);
+        let kept = "gives [v:25], (one), SELECT 1, idle";
+        assert_eq!(client.sql("SELECT v FROM t WHERE k = 1").await, kept);
+        // The first parameter is 1.
+        let none = Asks::default().parse("", "SELECT v FROM t WHERE k = $0", &[]);
+        assert_eq!(client.told(none.sync()).await, "error 42601, idle");
+    });
+}
+
+#[test]
 fn rows_come_a_few_at_a_time_when_they_are_asked_for_so() {
     over(7, async |server| {
         let mut client = Client::of(server).await;
@@ -558,6 +613,29 @@ fn statements_that_come_together_are_done_together() {
         let alone = Asks::default().run(add, &again).sync();
         let refused = "parsed, bound, error 23505, idle";
         assert_eq!(client.told(alone).await, refused);
+        let nothing = Asks::default().run("", &[]).sync();
+        assert_eq!(client.told(nothing).await, "parsed, bound, empty, idle");
+        // A table is declared after what came before it, and a transaction
+        // may begin after it has.
+        let declare = "CREATE TABLE u (k INT PRIMARY KEY)";
+        let both = Asks::default()
+            .run(add, &[Some("6"), Some("six")])
+            .run(declare, &[]);
+        let made = "parsed, bound, INSERT 0 1, parsed, bound, CREATE TABLE, idle";
+        assert_eq!(client.told(both.sync()).await, made);
+        let begun = Asks::default()
+            .run(add, &[Some("7"), Some("seven")])
+            .run("BEGIN", &[]);
+        let within = "parsed, bound, INSERT 0 1, parsed, bound, BEGIN, within";
+        assert_eq!(client.told(begun.sync()).await, within);
+        let undone = [
+            ("ROLLBACK", "ROLLBACK, idle"),
+            (
+                "SELECT count(*) AS c FROM t",
+                "gives [c:20], (4), SELECT 1, idle",
+            ),
+        ];
+        follow(&mut client, &undone).await;
         let several = Asks::default().run("SELECT 1", &[]).run(add, &again);
         let late = "parsed, bound, (1), SELECT 1, parsed, bound, INSERT 0 1, error 23505, idle";
         assert_eq!(client.told(several.sync()).await, late);
@@ -585,6 +663,11 @@ fn a_connection_begins_as_it_is_asked_to() {
         );
         assert!(told.contains("application_name = test"), "{told}");
         assert!(told.ends_with("idle"), "{told}");
+        for (minor, setting) in [(2, "application_name"), (0, "_pq_.some")] {
+            let mut either = Client::dialed(server);
+            let answered = either.begin(minor, &[("user", "me"), (setting, "x")]).await;
+            assert!(answered.starts_with("only 3.0 without "), "{answered}");
+        }
         let mut lost = Client::dialed(server);
         let elsewhere = [("user", "me"), ("database", "no")];
         assert_eq!(lost.begin(0, &elsewhere).await, "error 3D000, left");

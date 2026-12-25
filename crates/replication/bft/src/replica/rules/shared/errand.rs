@@ -1,5 +1,6 @@
 //! What the directory of namespaces asks of a shard that many share: to open
-//! one there, or to erase it.
+//! one there, to give it to another shard or to expect it from one, or to
+//! erase it.
 //!
 //! The directory numbers the errands of each shard from zero, and the shard
 //! runs them in that order, each once: all it keeps of them is how many it
@@ -13,7 +14,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState, WriteBatch};
 
 use super::tenant::{ERRANDS_RAN, Tenant};
-use super::{Disallowed, Proofs, Tenancy};
+use super::{Disallowed, Move, Proofs, Residence, Tenancy, residence};
 use crate::rejection::{Faulty as _, Undone};
 
 /// What the directory's keys of errands start with.
@@ -21,6 +22,8 @@ const ERRANDS: &[u8] = b"tenants/errand/";
 
 const OPEN: u8 = 1;
 const ERASE: u8 = 2;
+const GIVE: u8 = 3;
+const EXPECT: u8 = 4;
 
 /// The most keys a step of an errand erases: more would keep the shard from
 /// the writes of its other tenants for too long.
@@ -34,6 +37,12 @@ pub enum Errand {
     Open(Tenant, Tenancy),
     /// To drop all it holds of this tenant.
     Erase(Tenant),
+    /// To give this tenant to the other shard of the move: to let no one
+    /// write to it any more, and keep it as it is.
+    Give(Tenant, Move),
+    /// To hold this tenant once all of it came from the other shard of the
+    /// move.
+    Expect(Tenant, Move),
 }
 
 impl Errand {
@@ -75,7 +84,8 @@ impl Errand {
 
     /// The next step on `kv` of this errand, the shard's next.
     ///
-    /// One step opens a namespace. Erasing one takes as many as its keys
+    /// One step opens a namespace, gives it away, or expects it: how far it
+    /// came by then holds up no other errand. Erasing one takes as many as its keys
     /// need: the first drops its record, so that no one writes to it any
     /// more, and the last counts the errand as run. An errand that finds
     /// its work done is only counted, so that those after it go on.
@@ -91,6 +101,8 @@ impl Errand {
         let ran = |batch: WriteBatch| batch.put(ERRANDS_RAN, done.to_le_bytes());
         let batch = match self {
             Self::Open(tenant, tenancy) => ran(opened(kv, *tenant, tenancy)?),
+            Self::Give(tenant, to) => ran(given(kv, *tenant, *to)?),
+            Self::Expect(tenant, by) => ran(expected(kv, *tenant, *by)?),
             Self::Erase(tenant) => {
                 let batch = erased(kv, *tenant)?;
                 if batch.ops().len() < MOST_ERASED {
@@ -103,8 +115,9 @@ impl Errand {
         Ok(Command::Kv(batch))
     }
 
-    /// Writes a tag, 1 open or 2 erase, the tenant's number, `u64`, and of
-    /// one to open its tenancy.
+    /// Writes a tag, 1 open, 2 erase, 3 give or 4 expect, the tenant's
+    /// number, `u64`, and of one to open its tenancy, of one that moves the
+    /// move.
     ///
     /// # Errors
     ///
@@ -120,6 +133,16 @@ impl Errand {
                 out.write_all(&[ERASE])?;
                 out.write_all(&tenant.get().to_le_bytes())
             }
+            Self::Give(tenant, to) => {
+                out.write_all(&[GIVE])?;
+                out.write_all(&tenant.get().to_le_bytes())?;
+                to.encode(out)
+            }
+            Self::Expect(tenant, by) => {
+                out.write_all(&[EXPECT])?;
+                out.write_all(&tenant.get().to_le_bytes())?;
+                by.encode(out)
+            }
         }
     }
 
@@ -134,6 +157,8 @@ impl Errand {
         match tag {
             OPEN => Tenancy::decode(reader).map(|tenancy| Self::Open(tenant, tenancy)),
             ERASE => Ok(Self::Erase(tenant)),
+            GIVE => Move::decode(reader).map(|to| Self::Give(tenant, to)),
+            EXPECT => Move::decode(reader).map(|by| Self::Expect(tenant, by)),
             _ => Err(DecodeError::Invalid),
         }
     }
@@ -153,13 +178,27 @@ fn opened(
     if kv.get(&tenant.record()).faulty()?.is_some() {
         return Ok(WriteBatch::new());
     }
-    let mut record = Vec::new();
-    tenancy
-        .encode(&mut record)
-        .map_err(|error| Disallowed::new(format_args!("no record of {tenant}: {error}")))?;
-    Ok(WriteBatch::new()
-        .put(tenant.record(), record)
-        .put(tenant.fence(), Vec::new()))
+    let batch = Residence::opened(tenancy.clone()).put(tenant, WriteBatch::new())?;
+    Ok(batch.put(tenant.fence(), Vec::new()))
+}
+
+/// What gives `tenant` away by the move `to` on `kv`; nothing if it is not
+/// there.
+fn given(kv: &FieldedState, tenant: Tenant, to: Move) -> Result<WriteBatch, Undone<Disallowed>> {
+    let batch = WriteBatch::new();
+    match Residence::tenancy(kv, tenant)? {
+        Some(tenancy) => Residence::Given(to, tenancy).put(tenant, batch),
+        None => Ok(batch),
+    }
+}
+
+/// What has `kv` expect `tenant` by the move `by`; nothing if it has a
+/// record of it.
+fn expected(kv: &FieldedState, tenant: Tenant, by: Move) -> Result<WriteBatch, Undone<Disallowed>> {
+    match Residence::of(kv, tenant)? {
+        Some(_) => Ok(WriteBatch::new()),
+        None => residence::expect(kv, tenant, by),
+    }
 }
 
 /// What erases the first of what `kv` holds of `tenant`: its record comes
@@ -178,10 +217,11 @@ fn erased(kv: &FieldedState, tenant: Tenant) -> Result<WriteBatch, Undone<Disall
 mod tests {
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
+    use oleaph_shard::ShardId;
     use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{ERRANDS_RAN, Errand, MOST_ERASED, Tenancy, Tenant};
+    use super::{ERRANDS_RAN, Errand, MOST_ERASED, Move, Residence, Tenancy, Tenant};
     use crate::rejection::Undone;
 
     const SHOP: Tenant = Tenant::new(7);
@@ -235,7 +275,7 @@ mod tests {
     #[test]
     fn an_opened_namespace_has_its_record_and_its_fence() {
         let kv = shard();
-        assert_eq!(Tenancy::of(&kv, SHOP).unwrap(), Some(tenancy("ann")));
+        assert_eq!(Residence::tenancy(&kv, SHOP).unwrap(), Some(tenancy("ann")));
         let held = [
             ERRANDS_RAN.to_vec(),
             SHOP.record(),
@@ -257,7 +297,11 @@ mod tests {
 
         let first = Errand::Erase(SHOP).step(&kv).unwrap();
         apply(&mut kv, first);
-        assert_eq!(Tenancy::of(&kv, SHOP).unwrap(), None, "none may write");
+        assert_eq!(
+            Residence::tenancy(&kv, SHOP).unwrap(),
+            None,
+            "none may write"
+        );
         assert_eq!(Errand::ran(&kv).unwrap(), 2, "not done");
 
         assert_eq!(run(&mut kv, 2, &Errand::Erase(SHOP)), 1, "the rest");
@@ -275,9 +319,37 @@ mod tests {
         let mut kv = shard();
         let again = Errand::Open(SHOP, tenancy("eve"));
         assert_eq!(run(&mut kv, 2, &again), 1);
-        assert_eq!(Tenancy::of(&kv, SHOP).unwrap(), Some(tenancy("ann")));
+        assert_eq!(Residence::tenancy(&kv, SHOP).unwrap(), Some(tenancy("ann")));
         assert_eq!(run(&mut kv, 3, &Errand::Erase(Tenant::new(9))), 1);
         assert_eq!(keys(&kv), keys(&shard()));
+    }
+
+    #[test]
+    fn only_what_is_there_is_given_and_what_is_not_expected() {
+        let by = Move::new(3, ShardId::new(5));
+        let mut kv = shard();
+        assert_eq!(run(&mut kv, 2, &Errand::Expect(SHOP, by)), 1);
+        assert_eq!(Residence::tenancy(&kv, SHOP).unwrap(), Some(tenancy("ann")));
+        assert_eq!(run(&mut kv, 3, &Errand::Give(SHOP, by)), 1);
+        let given = Residence::Given(by, tenancy("ann"));
+        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(given.clone()));
+        assert_eq!(
+            Residence::tenancy(&kv, SHOP).unwrap(),
+            None,
+            "none may write"
+        );
+
+        let again = Move::new(4, ShardId::new(6));
+        assert_eq!(run(&mut kv, 4, &Errand::Give(SHOP, again)), 1);
+        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(given), "once");
+        let away = Tenant::new(9);
+        assert_eq!(run(&mut kv, 5, &Errand::Give(away, by)), 1);
+        assert_eq!(Residence::of(&kv, away).unwrap(), None);
+        assert_eq!(run(&mut kv, 6, &Errand::Expect(away, by)), 1);
+        let Some(Residence::Awaited(awaited)) = Residence::of(&kv, away).unwrap() else {
+            panic!("not expected");
+        };
+        assert_eq!(awaited.by(), by);
     }
 
     #[test]
@@ -300,7 +372,7 @@ mod tests {
     fn what_is_no_errand_does_not_decode() {
         let mut bytes = Vec::new();
         Errand::Erase(SHOP).encode(&mut bytes).unwrap();
-        for tag in [0, 3] {
+        for tag in [0, 5] {
             bytes[0] = tag;
             assert!(Errand::decode(&mut Reader::new(&bytes)).is_err(), "{tag}");
         }
@@ -308,10 +380,17 @@ mod tests {
 
     proptest! {
         #[test]
-        fn an_errand_round_trips(number: u64, names in prop::collection::vec("[a-z]{1,8}", 0..4)) {
+        fn an_errand_round_trips(number: u64, by: (u64, u64), names in prop::collection::vec("[a-z]{1,8}", 0..4)) {
             let writers = names.iter().map(|name| Principal::from_bytes(name.as_bytes()).unwrap());
             let tenant = Tenant::new(number);
-            for errand in [Errand::Open(tenant, Tenancy::new(writers)), Errand::Erase(tenant)] {
+            let by = Move::new(by.0, ShardId::new(by.1));
+            let errands = [
+                Errand::Open(tenant, Tenancy::new(writers)),
+                Errand::Erase(tenant),
+                Errand::Give(tenant, by),
+                Errand::Expect(tenant, by),
+            ];
+            for errand in errands {
                 let mut bytes = Vec::new();
                 errand.encode(&mut bytes).unwrap();
                 let mut reader = Reader::new(&bytes);

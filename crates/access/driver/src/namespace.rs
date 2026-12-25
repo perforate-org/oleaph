@@ -106,9 +106,7 @@ impl Namespace {
         self.answer(move |here, joined| async move {
             let asked = asked?;
             let queries = Queries::knowing(joined.client(), joined.known());
-            let answer = asked.answered(async |text, parameters| {
-                Ok::<_, Failure>(queries.ask(here, text, parameters).await?)
-            });
+            let answer = queries.answer(here, &asked);
             Ok(Some(oleaph_query::frame::answer(&answer.await?)?))
         })
     }

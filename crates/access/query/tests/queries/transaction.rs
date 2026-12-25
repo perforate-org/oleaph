@@ -79,6 +79,10 @@ fn a_new_vertex_is_known_by_its_id_from_the_start() {
         let link =
             "MATCH (a {name: 'Bob'}), (b) WHERE ELEMENT_ID(b) = $id INSERT (a)-[:KNOWS]->(b)";
         let _none = rows(&mut transaction, link, &wanted).await.unwrap();
+        let towards = "MATCH (a:Person)-[:KNOWS]->(b) WHERE ELEMENT_ID(b) = $id \
+                       AND a.name = 'Bob' RETURN b.name AS name";
+        let led = rows(&mut transaction, towards, &wanted).await.unwrap();
+        assert_eq!(led, [vec![Value::Text("Ann".to_owned())]]);
         transaction.commit().await.unwrap();
 
         let parameters = BTreeMap::from([("id".to_owned(), id)]);
@@ -170,6 +174,21 @@ fn a_transaction_goes_back_after_a_query_that_failed() {
         let refused = failed.commit().await;
         assert!(matches!(refused, Err(Unanswered::Undone)), "{refused:?}");
         assert_eq!(ask(&cluster, COUNT).await, number(1));
+    });
+}
+
+#[test]
+fn a_transaction_does_not_go_on_by_newer_tables_than_it_began_by() {
+    SimRuntime::with_seed(68).block_on(async {
+        let cluster = cluster(68).await;
+        let queries = Queries::new(&cluster);
+        let mut transaction = Transaction::new(&queries, HERE);
+        let adds = "INSERT (:Person)";
+        let _none = rows(&mut transaction, adds, &[]).await.unwrap();
+        let table = Text::sql("CREATE TABLE other (age INTEGER)");
+        let _made = queries.ask(HERE, table, &BTreeMap::new()).await.unwrap();
+        let late = rows(&mut transaction, adds, &[]).await;
+        assert!(late.is_err(), "it went on");
     });
 }
 

@@ -11,7 +11,8 @@ use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
-    Parsed, Query, Refused, Shape, SystemQuery, Text, Unfit, Unplaced, Value, numbered, tell,
+    Parsed, Query, Refused, Shape, Statement, SystemQuery, Text, Unfit, Unplaced, Value, numbered,
+    tell,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
@@ -48,7 +49,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// Those of the namespaces on `shards`.
     #[must_use]
     pub fn new(shards: &'shards S) -> Self {
-        Self::knowing(shards, Arc::default())
+        Self::knowing(shards, Arc::new(Known::nothing()))
     }
 
     /// Those of the namespaces on `shards`, some of whose catalogs are
@@ -102,6 +103,47 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let parameters = numbered(parameters.iter().cloned());
         self.ask(namespace, Text::sql(text), &parameters).await
+    }
+
+    /// The answer of `namespace` to `statement`: as [`Self::ask`], at one
+    /// moment.
+    ///
+    /// Only a node to remove that has too many edges to go at once, 16,384,
+    /// loses some first, in transactions of their own: whoever reads it then
+    /// finds the rest, and if this fails part way they stay, for another
+    /// call to remove.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`], and as [`Statement::answered`] when nothing was
+    /// changed as a node is not there.
+    pub async fn answer(
+        &self,
+        namespace: NamespaceId,
+        statement: &Statement,
+    ) -> Result<Answer, Unanswered> {
+        loop {
+            let answer = self.once(namespace, statement).await;
+            let is_crowded = answer.as_ref().is_err_and(Unanswered::is_crowded);
+            let Some(thinning) = statement.thinning().filter(|_| is_crowded) else {
+                return answer;
+            };
+            match self.once(namespace, &thinning).await {
+                // How many went is all that was lost.
+                Ok(_) | Err(Unanswered::Unheard) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// The answer of `namespace` to `statement`, at one moment or not at all.
+    async fn once(
+        &self,
+        namespace: NamespaceId,
+        statement: &Statement,
+    ) -> Result<Answer, Unanswered> {
+        let ask = |text, parameters| self.ask(namespace, text, parameters);
+        statement.answered(ask).await
     }
 
     /// The answer of `namespace` to `text`, in the language that it is in:
@@ -804,4 +846,21 @@ pub(crate) const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
 /// Whether one of `edits` looks for a name that its catalog lacks.
 fn has_unknown(edits: &[Edit]) -> bool {
     edits.iter().any(|edit| !edit.unknown().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_gql::{Catalog, Parsed};
+
+    use super::is_whole;
+
+    #[test]
+    fn a_shape_is_whole_when_each_type_is_known() {
+        let shape = |text: &str| {
+            let parsed = Parsed::sql(text).unwrap();
+            parsed.shape(&Catalog::default()).unwrap()
+        };
+        assert!(is_whole(&shape("SELECT 1 AS one, 'a' AS a")));
+        assert!(!is_whole(&shape("SELECT 1 AS one, $1 AS other")));
+    }
 }

@@ -466,6 +466,31 @@ impl Procedures for Guest {
                     format!("{counts:?}").into_bytes()
                 }))
             }
+            // Removes the player the first argument names.
+            "retire" => {
+                let player = node(&call, 0)?;
+                replied(call.update().graph().remove_node(player).map(|()| b"gone".to_vec()))
+            }
+            // What the graph refuses to do to the player the first argument
+            // names with labels and a property that go by names, one refusal
+            // a line.
+            "meddle" => {
+                const NAMED: u16 = 1 << 15;
+                let player = node(&call, 0)?;
+                let mut update = call.update();
+                let mut graph = update.graph();
+                let refused = [
+                    graph.add_node_with_labels(&[NodeLabel::new(NAMED)]).err(),
+                    graph.add_node_label(player, NodeLabel::new(NAMED)).err(),
+                    graph.remove_node_label(player, NodeLabel::new(NAMED)).err(),
+                    graph.add_edge(player, player, EdgeLabel::new(NAMED)).err(),
+                    graph.remove_edge(player, player, EdgeLabel::<()>::new(NAMED)).err(),
+                    graph.set_property(player, Property::<u32>::new(NAMED), 1).err(),
+                    graph.remove_property(player, Property::<u32>::new(NAMED)).err(),
+                ];
+                let lines = refused.map(|error| error.map_or_else(|| b"fine".to_vec(), said));
+                Ok(lines.join(&b"\n"[..]))
+            }
             // Adds a player and a key, then fails.
             "befriend-then-fail" => {
                 let mut update = call.update();

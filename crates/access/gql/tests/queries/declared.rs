@@ -744,3 +744,20 @@ fn a_change_concerns_who_knows_a_label_that_it_has_a_say_in() {
         assert!(known(&[table]).concerns(&older), "{table}");
     }
 }
+
+#[test]
+fn what_is_null_stays_so_when_a_table_gets_another_column() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE t (k INT PRIMARY KEY, a INT DEFAULT 5)");
+    asked.changes("INSERT INTO t VALUES (1, NULL)");
+    asked.changes("INSERT INTO t (k) VALUES (2)");
+    asked.does("ALTER TABLE t ADD COLUMN b INT DEFAULT 7");
+    let rows = asked.sql("SELECT a, b FROM t ORDER BY k");
+    assert_eq!(
+        rows,
+        [
+            [Value::Null, Value::Int32(7)],
+            [Value::Int32(5), Value::Int32(7)]
+        ]
+    );
+}

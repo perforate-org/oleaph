@@ -35,7 +35,7 @@ use self::fast::Fasts;
 #[cfg(feature = "bft")]
 use self::hand::{Absent, Budget, Hearing, Write, settle};
 #[cfg(feature = "bft")]
-use self::tenant::{Home, Lodging};
+use self::tenant::{Home, Homes, Lodging};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
@@ -53,7 +53,7 @@ use oleaph_bft::{Certified, Grounds, Listed, Onward, Succession, Vouched, dag::W
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
-use oleaph_storage::MessageId;
+use oleaph_storage::{MessageId, Window};
 
 #[cfg(feature = "bft")]
 mod agree;
@@ -172,7 +172,7 @@ struct Known {
     /// Where each namespace that shares a shard is, by the shard this client
     /// routes it by, which no one else knows.
     #[cfg(feature = "bft")]
-    homes: BTreeMap<ShardId, Home>,
+    homes: Homes,
     /// The namespaces of those shards: no region meta says what they are.
     vouched: BTreeSet<NamespaceId>,
     /// The replicas of each shard whose namespace takes writes on the
@@ -197,7 +197,7 @@ impl Known {
     /// only this client routes by.
     fn keepers(&self, shard: ShardId) -> Option<&BTreeMap<NodeId, Peer>> {
         #[cfg(feature = "bft")]
-        if self.homes.contains_key(&shard) {
+        if self.homes.of(shard).is_some() {
             return None;
         }
         #[cfg(feature = "bft")]
@@ -283,24 +283,9 @@ impl Known {
     /// long as the name is that namespace's.
     #[cfg(feature = "bft")]
     fn house(&mut self, name: &NamespaceName, home: Home) -> Option<NamespaceId> {
-        if let Some(id) = self.namespaces.get(name).map(Namespace::id)
-            && let Some(own) = self.maps.get(&id).and_then(|map| map.iter().next())
-            && let Some(held) = self.homes.get_mut(&own.id())
-            && held.holds_the_same_as(home)
-        {
-            *held = home;
-            return Some(id);
-        }
-        // The registries count up from zero, so the ids they give are far
-        // from these.
-        let housed = self.homes.len();
-        let id = NamespaceId::new(u32::MAX.checked_sub(u32::try_from(housed).ok()?)?);
-        let shard = ShardId::new(u64::MAX.checked_sub(u64::try_from(housed).ok()?)?);
-        if self.maps.contains_key(&id) {
-            return None;
-        }
-        let map = ShardMap::from_shards(id, [Shard::whole(id, shard)])?;
-        let _new = self.homes.insert(shard, home);
+        let known = self.namespaces.get(name).map(Namespace::id);
+        let map = self.homes.house(&self.maps, known, home)?;
+        let id = map.namespace();
         self.keep(name, map, BTreeMap::new());
         Some(id)
     }
@@ -365,7 +350,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 #[cfg(feature = "bft")]
                 anchors: BTreeMap::new(),
                 #[cfg(feature = "bft")]
-                homes: BTreeMap::new(),
+                homes: Homes::default(),
                 vouched: BTreeSet::new(),
                 fast: BTreeMap::new(),
                 placed: BTreeMap::new(),
@@ -629,6 +614,18 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn erase(&self, name: &NamespaceName) -> Result<(), Unopened> {
         Lodging::new(self).erase(name).await
+    }
+
+    /// Moves the namespace named `name` to the shard `to`, which others
+    /// share, as this client's signer, a steward of the directory. It holds
+    /// the namespace there once this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    #[cfg(feature = "bft")]
+    pub async fn rehouse(&self, name: &NamespaceName, to: ShardId) -> Result<(), Unopened> {
+        Lodging::new(self).rehouse(name, to).await
     }
 
     /// The client, routing the Byzantine fault tolerant namespace
@@ -943,8 +940,9 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.known.lock().anchors.get(&shard).cloned()
     }
 
-    /// Proofs of `registry`'s keys in each of `spans`, all of one state,
-    /// which a shard that follows the registry `takes`: from one member
+    /// Proofs of the keys of `registry` that each of `windows` asks for, all
+    /// of one state, which a shard that acts on them, as one that follows a
+    /// registry does, `takes`: from one member
     /// of `members` after another, until one gives such proofs. A member
     /// this client cannot reach, or whose proofs the shard would not
     /// take, is passed over.
@@ -953,10 +951,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         &self,
         registry: ShardId,
         members: impl IntoIterator<Item = NodeId>,
-        spans: Vec<Span>,
+        windows: Vec<Window>,
         takes: impl Fn(&Listed) -> bool,
     ) -> Option<Listed> {
-        let request = Request::Shard(registry, Call::Listed(spans));
+        let request = Request::Shard(registry, Call::Listed(windows));
         for (id, peer) in members.into_iter().filter_map(|id| self.reached(id)) {
             let Some(Reply::Listed(bytes)) = self.ask_member(id, peer, &request).await else {
                 continue;
@@ -1706,12 +1704,13 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             .told(|on, changed| on == shard && changed.meets_any(&call))
             .await;
         #[cfg(feature = "bft")]
-        let home = self.known.lock().homes.get(&shard).copied();
+        let home = self.known.lock().homes.of(shard);
         #[cfg(feature = "bft")]
         if let Some(home) = home {
             // Its state would weigh on every call, of any shard.
             let ask = |asked| self.call_held(home.shard(), asked);
-            return Box::pin(home.call(self.target(shard)?, call, ask)).await;
+            let own = self.target(shard)?;
+            return Box::pin(Lodging::new(self).call((own, home), call, ask)).await;
         }
         self.call_held(shard, call).await
     }

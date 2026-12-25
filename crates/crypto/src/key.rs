@@ -305,11 +305,11 @@ enum Public {
     Ed25519(Box<ed25519_dalek::VerifyingKey>),
     EcdsaP256(Box<Point<p256::ecdsa::VerifyingKey>>),
     EcdsaSecp256k1(Box<Point<k256::ecdsa::VerifyingKey>>),
-    /// Shared, since the key holds its expanded matrix (about 30 KiB).
+    /// Shared, since the key holds its expanded matrix (about 36 KiB).
     MlDsa65(Arc<LatticePublic>),
     MlDsa65Ed25519(Arc<HybridPublic>),
     SlhDsaSha2_128f(Box<HashedPublic<Sha2_128f>>),
-    /// Shared, since the key holds its expanded matrix (about 50 KiB).
+    /// Shared, since the key holds its expanded matrix (about 64 KiB).
     MlDsa87(Arc<LatticePublic<MlDsa87>>),
     SlhDsaSha2_128s(Box<HashedPublic<Sha2_128s>>),
 }

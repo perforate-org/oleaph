@@ -234,3 +234,29 @@ impl From<Unfit> for Refusal {
         Self::new(State::from(&why), why.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Refusal, State};
+
+    #[test]
+    fn a_client_is_told_how_bad_it_is() {
+        let error = Refusal::new(State::Within, "said");
+        for (refusal, severity, code) in [
+            (error.clone(), "ERROR", "25001"),
+            (error.clone().fatal(), "FATAL", "25001"),
+            (error.into_warning(), "WARNING", "25001"),
+            (Refusal::warning(State::Within, "said"), "WARNING", "25001"),
+            (Refusal::notice("said"), "NOTICE", "00000"),
+        ] {
+            let fields = [
+                (b'S', severity),
+                (b'V', severity),
+                (b'C', code),
+                (b'M', "said"),
+            ];
+            let fields = fields.map(|(letter, said)| (letter, said.to_owned()));
+            assert_eq!(refusal.fields(), fields);
+        }
+    }
+}

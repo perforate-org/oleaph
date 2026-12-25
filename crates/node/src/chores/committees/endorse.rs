@@ -54,7 +54,7 @@ use oleaph_consensus::Replicated as _;
 use oleaph_meta::global::{Refusal, Standby};
 use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
-use oleaph_storage::Span;
+use oleaph_storage::{Span, Window};
 
 use crate::charter::Committees;
 use crate::client;
@@ -231,29 +231,31 @@ pub(super) async fn read(
     (replica, registry): (&BftReplica, ShardId),
     spans: &[Span],
 ) -> Option<Entries> {
-    let proven = prove(committees, client, (replica, registry), spans).await;
+    let windows: Vec<_> = spans.iter().cloned().map(Window::from).collect();
+    let proven = prove(committees, client, (replica, registry), &windows).await;
     proven.map(|(_proofs, entries)| entries)
 }
 
-/// As [`read`], with the proofs, for the shard of `replica` to act on.
+/// The keys each of `windows` asks for, read as [`read`] does, with the
+/// proofs, for the shard of `replica` to act on.
 pub(super) async fn prove(
     committees: &Committees,
     client: &Client<Quic, Wall>,
     (replica, registry): (&BftReplica, ShardId),
-    spans: &[Span],
+    windows: &[Window],
 ) -> Option<(Listed, Entries)> {
     let terms = replica.terms();
     let vouchers = terms.believes(registry)?;
-    let open = |listed: &Listed| listed.entries(registry, vouchers, spans).ok();
+    let open = |listed: &Listed| listed.entries(registry, vouchers, windows).ok();
     let own = committees
         .get(&registry)
-        .and_then(|source| source.listed(spans));
+        .and_then(|source| source.listed(windows));
     if let Some(proven) = own.and_then(|listed| open(&listed).map(|entries| (listed, entries))) {
         return Some(proven);
     }
     let members = vouchers.committee().members();
     let listed = client
-        .listed(registry, members, spans.to_vec(), |listed| {
+        .listed(registry, members, windows.to_vec(), |listed| {
             open(listed).is_some()
         })
         .await?;

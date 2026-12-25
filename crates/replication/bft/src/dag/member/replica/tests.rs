@@ -1512,7 +1512,7 @@ fn a_host_tells_the_time_of_its_nodes_clock() {
 fn whoever_waits_for_a_proof_has_it_once_it_shows_what_they_ask() {
     let cluster = Cluster::new();
     let replica = cluster.replica(2);
-    let claim = Claim::Keys(Span::FULL);
+    let claim = Claim::Keys(Span::FULL.into());
     let once = |shown: bool| {
         let shows = move |_: &Certified| shown;
         Box::pin(replica.certify_once(&claim, Weight::Quorum, shows))
@@ -1557,7 +1557,7 @@ fn a_member_proves_what_the_committee_says_it_applied() {
         let first = replica.attested(Weight::Quorum).unwrap();
         assert_eq!(first.applied().height(), replica.height());
         let certified = replica
-            .certify(&Claim::Keys(Span::FULL), Weight::Quorum)
+            .certify(&Claim::Keys(Span::FULL.into()), Weight::Quorum)
             .unwrap();
         let mut bytes = Vec::new();
         certified.encode(&mut bytes).unwrap();
@@ -1574,9 +1574,13 @@ fn a_member_proves_what_the_committee_says_it_applied() {
             read.open(&elsewhere, Weight::Quorum).is_err(),
             "another committee's word"
         );
-        assert!(replica.listed(&[Span::FULL, Span::FULL]).is_some());
+        assert!(
+            replica
+                .listed(&[Span::FULL.into(), Span::FULL.into()])
+                .is_some()
+        );
         assert_eq!(
-            replica.listed(&vec![Span::FULL; 17]),
+            replica.listed(&vec![Span::FULL.into(); 17]),
             None,
             "too many spans"
         );
@@ -1591,7 +1595,7 @@ fn a_member_proves_what_the_committee_says_it_applied() {
         assert!(replica.certify(&Claim::State, Weight::Quorum).is_some());
         replica.inner.lock().attested = Words::new(None, Some(first));
         let then = replica
-            .certify(&Claim::Keys(Span::FULL), Weight::Quorum)
+            .certify(&Claim::Keys(Span::FULL.into()), Weight::Quorum)
             .unwrap();
         let earlier = then.open(&vouchers(), Weight::Quorum).unwrap();
         let at = earlier.state().unwrap().version();
@@ -1604,7 +1608,7 @@ fn a_member_proves_what_the_committee_says_it_applied() {
             let one =
                 Span::new(key.as_slice(), End::Before([key.as_slice(), &[0]].concat())).unwrap();
             let proof = replica
-                .certify(&Claim::Keys(one.clone()), Weight::Quorum)
+                .certify(&Claim::Keys(one.clone().into()), Weight::Quorum)
                 .unwrap();
             let shown = proof
                 .open(&vouchers(), Weight::Quorum)

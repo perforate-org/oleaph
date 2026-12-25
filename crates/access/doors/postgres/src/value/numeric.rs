@@ -31,9 +31,8 @@ pub(super) fn write(spelt: &str, out: &mut Vec<u8>) -> Option<()> {
     let zeros = digits.iter().take_while(|digit| **digit == 0).count();
     drop(digits.drain(..zeros));
     weight = weight.checked_sub(i16::try_from(zeros).ok()?)?;
-    while digits.last() == Some(&0) {
-        let _zero = digits.pop();
-    }
+    let last = digits.iter().rposition(|digit| *digit != 0);
+    digits.truncate(last.map_or(0, |last| last.saturating_add(1)));
     if digits.is_empty() {
         weight = 0;
     }
@@ -75,10 +74,8 @@ pub(super) fn read(bytes: &[u8]) -> Option<String> {
     spelt.push_str(if whole.is_empty() { "0" } else { whole });
     if scale > 0 {
         let mut fraction = String::new();
-        let mut place = -1_i64;
-        while fraction.len() < scale {
+        for place in (1..).take(scale.div_ceil(WIDTH)).map(i64::wrapping_neg) {
             write!(fraction, "{:04}", digit(place).unwrap_or(0)).ok()?;
-            place = place.checked_sub(1)?;
         }
         spelt.push('.');
         spelt.push_str(fraction.get(..scale)?);

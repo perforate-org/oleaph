@@ -255,7 +255,8 @@ impl GraphMut<'_> {
         Ok(node(added))
     }
 
-    /// Removes `node` with its labels, its properties and every edge at it.
+    /// Removes `node` with its labels, its properties and every edge at it,
+    /// and what queries keep of them.
     /// What a [`Map`](crate::Map) keeps under it is not the graph's, and
     /// stays.
     ///

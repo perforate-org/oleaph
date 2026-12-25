@@ -84,7 +84,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/meta` | メタシャード: シャード ID の割り当て、配置の登録簿 `Registry`、配置の報告。合意層には `Replicated` 越しにだけ触れる |
 | `crates/access/client` | クライアント: 通信形式(`Request`・`Call`・`Reply`)とノード側の `answer`、シャード地図とリーダー追従で経路を決める `Client`、1 シャードで済む読み書きを二相コミットなしで送る `Direct`(書き込みはログに 1 コマンド)、シャード横断トランザクションの調整役 `Coordinator` と決定の回収 `Collector`(`Shards` 越しに動くので sim も同じコードを使う) |
 | `crates/access/data` | 型つきのキーと値の並び: `Map<K, V>`(接頭辞と、順序を保つキーの符号化、整数は Redis と同じ 10 進)。グラフの頂点ごとの中身は、頂点と同じシャードに乗る `Beside<V>` と、プロパティを 1 つの値にまとめる `Record`。クライアントと Wasm 手続きが同じ並びを使う。データベースのどの crate にも依存しない |
-| `crates/access/sdk` | 型つきのデータ API: 名前空間つきの `Map<K, V>` と、往復数を型で示す読み書き `Db`(`get`・`range`・`write(Batch)`・`run(Guarded)` は 1 往復、`change` は 2 往復) |
+| `crates/access/sdk` | 型つきのデータ API: 名前空間つきの `Map<K, V>` と、往復数を型で示す読み書き `Db`(`get`・`range`・`write(Batch)`・`run(Guarded)` は 1 往復、`change` は 2 往復)。`Graph` は、プログラムが自分で番号を付けたラベルとプロパティ(32768 未満)のグラフを読み書きする。名前に配った番号のものは変えられない。頂点を消すと、GQL が横に置いたレコードと索引の項も消える |
 | `crates/access/charter` | charter の読み書き: BFT シャードの始まり方を書いたファイル。ノードもクライアントも同じ読み方をする |
 | `crates/access/join` | クライアントがクラスタに加わる手順: 秘密鍵、最初に聞くノード、信じる charter から、今の委員会までたどる。ノードのコマンドと他の言語のドライバが同じコードを使う |
 | `crates/access/driver` | 他の言語のドライバが共有する部品(`oleaph-driver`): クラスタへの参加から KV・グラフ・GQL の呼び出しまでを、バイト列を受けてバイト列で答える形にまとめる。失敗の種類の名前もここで決める |
@@ -692,6 +692,18 @@ oleaph namespace --dir me --charter directory --charter shared erase shop
 自分だけのシャードと同じように読み書きし、キーの範囲の外は見えない。使えるのはキーの読み書きと、
 その名前空間の中で済むトランザクション。グラフ・アプリ・ほかの名前空間とのトランザクションは
 まだ使えない。`erase` は中身をすべて消し、元に戻せない。
+
+混んだシャードの名前空間は、台帳が載せてよいとする別のシャードへ、steward が移せる。
+
+```sh
+oleaph namespace --dir steward --charter directory --charter shared --charter roomy move shop 92
+```
+
+中身・持ち主・使った量はそのままで、クライアントは設定を変えずに新しい場所を見つける。移る間は
+読めるが書けない。その時間は中身を写す間だけで、小さな名前空間なら 1 秒に満たない。途中で
+止まっても、打ち直せば続きから進み、打ち直さなくてもノードが 20 秒ほどで終わらせる。台帳のノードの
+コンソールで `tenant 90 move 3 92` と打っても移せる(3 は `tenants 90` で見える番号)が、運ぶのは
+ノードなので、そのぶん遅い。
 
 ### 全体の登録簿(s0)とクライアントの振り分け
 
