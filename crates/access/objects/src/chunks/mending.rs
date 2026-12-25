@@ -29,7 +29,7 @@ use oleaph_shard::{NamespaceId, ShardId};
 use super::depot::Depot;
 use super::marking::{GRACE, Marking};
 use crate::catalog::{Catalog, Refused};
-use crate::keys::Keys;
+use crate::store::keys::Keys;
 
 /// How many chunks are pulled, or let go of, at once.
 const AT_ONCE: usize = 4;

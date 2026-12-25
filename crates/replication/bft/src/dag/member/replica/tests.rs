@@ -543,6 +543,11 @@ fn commands_issued_while_one_waits_for_a_block_go_under_one_signature() {
     assert_eq!(cluster.read(1, "d"), Some(b"4".to_vec()));
 }
 
+/// What a journal fails with that finds no room to write.
+fn full() -> oleaph_wal::Error {
+    std::io::Error::other("no room").into()
+}
+
 #[test]
 fn a_replica_that_stops_tells_those_whose_commands_wait_to_be_signed() {
     let cluster = Cluster::new();
@@ -554,7 +559,7 @@ fn a_replica_that_stops_tells_those_whose_commands_wait_to_be_signed() {
     };
     let mut waiting = [b"1", b"2", b"3"].map(|value| issue(value).0);
     assert!(replica.inner.lock().member.loaded());
-    replica.halt(&mut replica.inner.lock());
+    replica.halt(&mut replica.inner.lock(), &full());
     let (_, told) = issue(b"4");
     assert!(told.is_none(), "after the third, which no step has told");
     replica.expire(Round::FIRST);
@@ -562,13 +567,9 @@ fn a_replica_that_stops_tells_those_whose_commands_wait_to_be_signed() {
         assert!(failed(waited).contains("stopped"));
     }
     let (_, refused) = issue(b"5");
-    assert!(
-        refused
-            .unwrap()
-            .unwrap_err()
-            .to_string()
-            .contains("stopped")
-    );
+    let refused = refused.unwrap().unwrap_err().to_string();
+    assert!(refused.contains("stopped"), "{refused}");
+    assert!(refused.contains("no room"), "and why: {refused}");
 }
 
 #[test]
@@ -1529,7 +1530,7 @@ fn whoever_waits_for_a_proof_has_it_once_it_shows_what_they_ask() {
     assert!(proof.is_some());
     assert_eq!(any.as_mut().poll(&mut context), Poll::Ready(proof));
     assert!(other.as_mut().poll(&mut context).is_pending(), "not shown");
-    replica.halt(&mut replica.inner.lock());
+    replica.halt(&mut replica.inner.lock(), &full());
     assert_eq!(other.as_mut().poll(&mut context), Poll::Ready(None));
 }
 

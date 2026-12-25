@@ -2818,6 +2818,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-doors"
+version = "0.0.1"
+dependencies = [
+ "rustix",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-driver"
 version = "0.0.1"
 dependencies = [
@@ -2922,6 +2930,7 @@ dependencies = [
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-doors",
  "oleaph-objects",
  "oleaph-query",
  "oleaph-shard",
@@ -3008,6 +3017,25 @@ dependencies = [
  "oleaph-infer",
  "oleaph-storage",
  "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "oleaph-keeper"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "futures-util",
+ "getrandom 0.4.3",
+ "oleaph-client",
+ "oleaph-codec",
+ "oleaph-objects",
+ "oleaph-seal",
+ "oleaph-vault",
+ "proptest",
+ "sha2 0.11.2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -3144,11 +3172,13 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-doors",
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",
  "oleaph-join",
  "oleaph-judge",
+ "oleaph-keeper",
  "oleaph-lenticel",
  "oleaph-lua",
  "oleaph-mcp",
@@ -3191,6 +3221,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-doors",
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-shard",
@@ -3264,7 +3295,9 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-join",
  "oleaph-meta",
+ "oleaph-net",
  "oleaph-raft",
  "oleaph-sdk",
  "oleaph-shard",
@@ -3273,6 +3306,7 @@ dependencies = [
  "oleaph-wasm",
  "openraft-rt-sim",
  "thiserror",
+ "tokio",
  "wasm-encoder 0.263.0",
 ]
 
@@ -3308,6 +3342,7 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "oleaph-client",
+ "oleaph-doors",
  "oleaph-meta",
  "oleaph-shard",
  "oleaph-storage",
@@ -3469,6 +3504,7 @@ dependencies = [
 name = "oleaph-wasm"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "criterion",
  "futures-util",

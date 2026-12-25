@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use oleaph_objects::s3::{Address, Remote};
@@ -72,17 +73,17 @@ impl Place {
 
     /// The place `text` names, reached with the access key in `keys`.
     fn bare(option: &'static str, text: String, keys: Option<&Path>) -> Result<Self, UsageError> {
-        if !text.contains("://") {
-            return Ok(Self::Directory(text.into()));
-        }
-        let Ok(address) = text.parse() else {
-            return Err(UsageError::Value {
+        match Site::of(&text) {
+            Some(Site::Directory(dir)) => Ok(Self::Directory(dir)),
+            Some(Site::Bucket(address)) => {
+                let keys = keys.ok_or(UsageError::Without(option, "--archive-keys"))?;
+                Ok(Self::Bucket(address, keys.to_owned()))
+            }
+            None => Err(UsageError::Value {
                 option,
                 value: text,
-            });
-        };
-        let keys = keys.ok_or(UsageError::Without(option, "--archive-keys"))?;
-        Ok(Self::Bucket(address, keys.to_owned()))
+            }),
+        }
     }
 
     /// The archive there, which need not hold anything yet.
@@ -94,15 +95,7 @@ impl Place {
     pub fn open(&self) -> io::Result<Archive> {
         match self {
             Self::Directory(dir) => Ok(Archive::new(dir.clone())),
-            Self::Bucket(address, keys) => {
-                let unread = |error: String| {
-                    io::Error::other(format!("access key {}: {error}", keys.display()))
-                };
-                let text = fs::read_to_string(keys).map_err(|error| unread(error.to_string()))?;
-                let credentials = text.parse().map_err(|error| unread(format!("{error}")))?;
-                let remote = Remote::new(address.clone(), credentials)?;
-                Ok(Archive::on(Shelf(remote)))
-            }
+            Self::Bucket(address, keys) => Ok(Archive::on(Shelf::open(address, keys)?)),
             Self::Sealed(place, seal) => Ok(Archive::on(sealed(place, seal)?)),
         }
     }
@@ -128,6 +121,40 @@ impl Place {
             Self::Bucket(..) => true,
             Self::Sealed(place, _) => place.is_bucket(),
         }
+    }
+}
+
+/// What a text that says where files are names: a bucket when it is a URL.
+#[derive(Debug)]
+enum Site {
+    Directory(PathBuf),
+    Bucket(Address),
+}
+
+impl Site {
+    /// The site `text` names, unless it is a URL of no bucket.
+    fn of(text: &str) -> Option<Self> {
+        if text.contains("://") {
+            text.parse().ok().map(Self::Bucket)
+        } else {
+            Some(Self::Directory(text.into()))
+        }
+    }
+}
+
+/// The files at the place `text` names, not sealed, reached with the access
+/// key in `keys` when it is a bucket.
+pub(super) fn files(text: &str, keys: Option<&Path>) -> io::Result<Arc<dyn Ranged>> {
+    match (Site::of(text), keys) {
+        (Some(Site::Directory(dir)), None) => Ok(Arc::new(oleaph_vault::Directory::new(dir))),
+        (Some(Site::Bucket(address)), Some(keys)) => Ok(Arc::new(Shelf::open(&address, keys)?)),
+        (Some(Site::Directory(_)), Some(_)) => {
+            Err(io::Error::other("a directory takes no access key"))
+        }
+        (Some(Site::Bucket(_)), None) => Err(io::Error::other(
+            "a bucket needs the file of its access key",
+        )),
+        (None, _) => Err(io::Error::other("its address is no URL of a bucket")),
     }
 }
 
@@ -214,6 +241,18 @@ impl Told {
 /// The files of an archive in a bucket: `<folder>/<name>` is a key.
 #[derive(Debug)]
 struct Shelf(Remote);
+
+impl Shelf {
+    /// The bucket at `address`, reached with the access key in the file
+    /// `keys`.
+    fn open(address: &Address, keys: &Path) -> io::Result<Self> {
+        let unread =
+            |error: String| io::Error::other(format!("access key {}: {error}", keys.display()));
+        let text = fs::read_to_string(keys).map_err(|error| unread(error.to_string()))?;
+        let credentials = text.parse().map_err(|error| unread(format!("{error}")))?;
+        Ok(Self(Remote::new(address.clone(), credentials)?))
+    }
+}
 
 impl Vault for Shelf {
     fn put(&self, folder: &str, name: &str, bytes: &[u8]) -> io::Result<()> {

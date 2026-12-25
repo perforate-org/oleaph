@@ -213,6 +213,21 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_removed_from_where_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Directory::new(root.path().to_owned());
+        vault.put("log", "a", b"one").unwrap();
+        let place = vault.place("log", "a");
+        assert_eq!(fs::read(&place).unwrap(), b"one");
+        vault.remove("log", "a").unwrap();
+        assert!(!vault.holds("log", "a").unwrap());
+        vault.remove("log", "a").unwrap();
+        vault.put("log/deeper", "b", b"two").unwrap();
+        assert!(vault.remove("log", "deeper").is_err(), "no file");
+        assert!(vault.get("log", "deeper").is_err(), "nor to read");
+    }
+
+    #[test]
     fn a_part_of_a_file_is_read_alone() {
         let root = tempfile::tempdir().unwrap();
         let vault = Directory::new(root.path().to_owned());

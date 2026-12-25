@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http_body_util::{BodyExt as _, Collected, Full};
@@ -12,7 +11,6 @@ use hyper::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_shard::NamespaceId;
-use oleaph_storage::AppName;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -26,76 +24,10 @@ use super::uploading::{Uploading, completion};
 use super::{Access, Gate, Keyed, Keyring, Remote, Unreadable, serve};
 use oleaph_client::{Chunk, ChunkName};
 
-use crate::catalog::{Catalog, Failed, Found, Put, Refused, Store, When};
+use crate::Memory;
+use crate::catalog::{Catalog, Refused};
 use crate::entry::{ETag, Moment, Upload};
-
-/// Keys in memory, as a namespace would hold them.
-#[derive(Debug, Default, Clone)]
-struct Memory(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>, Option<AppName>);
-
-impl Memory {
-    /// The same keys, as the calls of the app `name` reach them.
-    fn of_app(&self, name: &str) -> Self {
-        Self(Arc::clone(&self.0), Some(name.parse().unwrap()))
-    }
-}
-
-impl Store for Memory {
-    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
-        let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        Ok(held.get(key).cloned())
-    }
-
-    async fn scan(&self, start: &[u8], end: &[u8], most: usize) -> Result<Found, Failed> {
-        let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        Ok(held
-            .range(start.to_vec()..end.to_vec())
-            .take(most)
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect())
-    }
-
-    async fn put(&self, key: Vec<u8>, value: Vec<u8>, when: When) -> Result<Put, Failed> {
-        let mut held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        let put = if when == When::Absent && held.contains_key(&key) {
-            Put::Present
-        } else {
-            let _earlier = held.insert(key, value);
-            Put::Stored
-        };
-        drop(held);
-        Ok(put)
-    }
-
-    async fn delete(&self, key: Vec<u8>) -> Result<(), Failed> {
-        let mut held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        let _earlier = held.remove(&key);
-        drop(held);
-        Ok(())
-    }
-
-    /// Kept beside the keys, past every key of the catalog.
-    async fn hold(&self, _key: &[u8], chunk: &Chunk) -> Result<(), Failed> {
-        let mut held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        let _earlier = held.insert(chunk_key(chunk.name()), chunk.as_bytes().to_vec());
-        drop(held);
-        Ok(())
-    }
-
-    async fn chunk(&self, _key: &[u8], name: ChunkName) -> Result<Option<Chunk>, Failed> {
-        let held = self.0.lock().map_err(|_| Failed::new("poisoned"))?;
-        Ok(held.get(&chunk_key(name)).cloned().and_then(Chunk::new))
-    }
-
-    fn app(&self) -> Option<&AppName> {
-        self.1.as_ref()
-    }
-}
-
-/// Where [`Memory`] keeps the chunk named `name`.
-fn chunk_key(name: ChunkName) -> Vec<u8> {
-    [b"\xffchunks/".as_slice(), name.as_bytes()].concat()
-}
+use crate::store::{Failed, Found, Put, Store, When};
 
 fn moment(seconds: u64) -> SystemTime {
     UNIX_EPOCH
@@ -624,7 +556,7 @@ async fn objects_are_put_and_got_whole_or_in_part() {
 #[tokio::test]
 async fn a_bucket_an_app_made_is_closed_to_s3_clients() {
     let memory = Memory::default();
-    let notes = Catalog::new(memory.of_app("notes"));
+    let notes = Catalog::new(memory.of_app("notes".parse().unwrap()));
     let catalog = Catalog::new(memory);
     notes
         .create(&"attached".parse().unwrap(), moment(0))
@@ -1198,13 +1130,9 @@ fn a_completion_lists_its_parts_with_their_tags() {
         Ok(vec![(number(1), tag), (number(3), tag), (number(2), tag)]),
         "as listed"
     );
-    assert_eq!(ETag::read(&quoted), Some(tag));
+    assert_eq!(quoted.parse(), Ok(tag));
     let whole = ETag::of_parts(&[tag, tag]).unwrap_or(tag);
-    assert_eq!(
-        ETag::read(&whole.to_string()),
-        Some(whole),
-        "with its count"
-    );
+    assert_eq!(whole.to_string().parse(), Ok(whole), "with its count");
     for broken in [
         "<CompleteMultipartUpload></CompleteMultipartUpload>",
         "<Other><Part><ETag>x</ETag><PartNumber>1</PartNumber></Part></Other>",
