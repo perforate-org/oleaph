@@ -731,10 +731,12 @@ fn refused(op: &PlanOp) -> Refused {
 mod tests {
     use std::collections::BTreeMap;
 
+    use leaph_gql::ast::ValueType;
     use leaph_gql::parser;
-    use leaph_gql_planner::build_block_plan;
+    use leaph_gql::type_check::PropertySchema;
+    use leaph_gql_planner::{build_block_plan, build_block_plan_with_schema};
 
-    use super::{Purpose, lower};
+    use super::{Ending, Purpose, lower};
     use crate::catalog::{Catalog, Named};
     use crate::plan::Slot;
 
@@ -767,5 +769,34 @@ mod tests {
         let plan = build_block_plan(&block, None).unwrap();
         let lowered = lower(&plan, Purpose::Read, &catalog, &BTreeMap::new()).unwrap();
         assert_eq!(lowered.unknown, ["Ghost"]);
+    }
+    /// No two nodes of one label share an `id`.
+    struct UniqueIds;
+
+    impl PropertySchema for UniqueIds {
+        fn node_property_types(&self, _labels: &[String]) -> Vec<(String, ValueType, bool)> {
+            Vec::new()
+        }
+
+        fn edge_property_types(&self, _label: &str) -> Vec<(String, ValueType, bool)> {
+            Vec::new()
+        }
+
+        fn node_unique_properties(&self, _label: &str) -> Vec<String> {
+            vec!["id".to_owned()]
+        }
+    }
+
+    #[test]
+    fn an_insert_that_goes_by_a_unique_property_is_refused_by_name() {
+        let query = "INSERT (:Person {id: 1}) ON CONFLICT DO NOTHING";
+        let program = parser::parse(query).unwrap();
+        let block = program.transaction_activity.unwrap().body.unwrap();
+        let plan = build_block_plan_with_schema(&block, None, &UniqueIds).unwrap();
+        for purpose in [Purpose::Read, Purpose::Change(Ending::Silent)] {
+            let lowered = lower(&plan, purpose, &Catalog::default(), &BTreeMap::new());
+            let refused = lowered.err().unwrap().to_string();
+            assert!(refused.contains("ON CONFLICT"), "{refused}");
+        }
     }
 }
