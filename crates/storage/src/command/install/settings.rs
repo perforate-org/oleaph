@@ -17,15 +17,6 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    /// Anyone writes, calls run within the default fuel, apps call out
-    /// nowhere and nothing is indexed.
-    pub(crate) const DEFAULT: Self = Self {
-        writers: Writers::Anyone,
-        fuel: Fuel::DEFAULT,
-        destinations: Destinations::NONE,
-        searchable: Searchable::Not,
-    };
-
     /// Who may write the shard's keys.
     pub(crate) const fn writers(&self) -> Writers {
         self.writers
