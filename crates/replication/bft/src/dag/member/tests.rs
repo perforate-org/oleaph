@@ -1054,7 +1054,7 @@ fn a_member_that_applies_many_heights_together_names_the_last_and_the_last_it_pi
     let reached = table.ledger(0);
     assert_eq!(reached.0, Height::new(5));
     let provable = |held: &Table, seat: usize| -> Vec<u64> {
-        let claim = Claim::Keys(Span::FULL);
+        let claim = Claim::Keys(Span::FULL.into());
         let proves = |height: &u64| {
             let proof = held.members[seat]
                 .holding()

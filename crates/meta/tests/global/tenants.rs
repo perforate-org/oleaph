@@ -5,13 +5,15 @@ use std::sync::Arc;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Certified, Errand, Grounds, Ingress, Ledger, Nonce, Order, Quota, Rules, Setting, Settled,
-    Shared, SignedIngress, Tenancy, Tenant, Terms, Time, Vouchers,
+    Awaited, Certified, Errand, Grounds, Ingress, Ledger, Nonce, Order, Quota, Residence, Rules,
+    Setting, Settled, Shared, SignedIngress, Tenant, Terms, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
-use oleaph_meta::tenants::{Ask, Tenants};
+use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants};
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Command, End, KvState, Outcome, Span, WriteBatch};
+use oleaph_storage::{
+    Command, Deadline, End, KvState, Lifetime, Outcome, Span, Window, WriteBatch,
+};
 
 use super::domain_of;
 use super::fixture::{attested, committee, key, voting};
@@ -38,19 +40,18 @@ fn owner() -> SigningKey {
     key(99)
 }
 
-/// A shard under rules of its own, which believes one other.
+/// A shard under rules of its own, which believes others.
 struct Side {
     ledger: Ledger,
     nonce: u8,
 }
 
 impl Side {
-    fn new(here: ShardId, peer: ShardId, rules: Arc<dyn Rules>) -> Self {
-        let terms = Terms::first().with(Setting::Prove).with(Setting::Peer(
-            peer,
-            NamespaceId::DEFAULT,
-            vouchers(peer),
-        ));
+    fn new(here: ShardId, peers: &[ShardId], rules: Arc<dyn Rules>) -> Self {
+        let proving = Terms::first().with(Setting::Prove);
+        let terms = peers.iter().fold(proving, |terms, peer| {
+            terms.with(Setting::Peer(*peer, NamespaceId::DEFAULT, vouchers(*peer)))
+        });
         let state = ShardState::new(Shard::whole(NamespaceId::DEFAULT, here), KvState::default());
         Self {
             ledger: Ledger::new(state).on(terms).ruled(rules),
@@ -97,10 +98,16 @@ impl Side {
     /// The proof of what it holds under `key`.
     fn proof(&self, key: &[u8]) -> Certified {
         let alone = Span::new(key, End::Before([key, &[0]].concat())).unwrap();
+        self.proof_of(&Window::from(alone))
+    }
+
+    /// The proof of what it holds of `window`.
+    fn proof_of(&self, window: &Window) -> Certified {
+        let version = self.ledger.kv().version();
         let applied = Said::new(self.ledger.height(), self.ledger.attested());
         let domain = domain_of(self.ledger.shard().id().get(), &MEMBERS);
         Certified::new(
-            self.ledger.prove_keys(&alone).unwrap(),
+            self.ledger.prove_keys_at(window, version).unwrap(),
             attested(applied, voting(&committee(&MEMBERS), &[11, 12, 13]), domain),
         )
     }
@@ -114,15 +121,20 @@ fn done(settled: &Settled) {
     assert!(committed, "{settled:?}");
 }
 
+/// Shard `here`, which namespaces share, and which believes `other`, another.
+fn sharing(here: ShardId, other: ShardId) -> Side {
+    let shared = Shared::new(DIRECTORY);
+    Side::new(here, &[DIRECTORY, other], Arc::new(shared))
+}
+
 /// The directory, which places namespaces on `EAST` alone, and `EAST`.
 fn sides() -> (Side, Side) {
     let steward = steward();
     let rules = Tenants::new([Principal::of(&steward.verifying_key())]);
-    let mut directory = Side::new(DIRECTORY, EAST, Arc::new(rules));
+    let mut directory = Side::new(DIRECTORY, &[EAST, WEST], Arc::new(rules));
     let share = Ask::Share(EAST).to_bytes().unwrap();
     done(&directory.settle(&steward, share, None));
-    let shared = Side::new(EAST, DIRECTORY, Arc::new(Shared::new(DIRECTORY)));
-    (directory, shared)
+    (directory, sharing(EAST, WEST))
 }
 
 /// Has the directory do what the owner asks.
@@ -132,7 +144,8 @@ fn ask(directory: &mut Side, ask: &Ask, proof: Option<Certified>) -> Settled {
 
 /// Has `shard` run its errand at `place`.
 fn run(directory: &Side, shard: &mut Side, place: u64) {
-    let proof = directory.proof(&Errand::key(EAST, place));
+    let here = shard.ledger.shard().id();
+    let proof = directory.proof(&Errand::key(here, place));
     done(&shard.settle(&owner(), Vec::new(), Some(proof)));
 }
 
@@ -140,25 +153,29 @@ fn run(directory: &Side, shard: &mut Side, place: u64) {
 fn a_name_is_free_again_once_its_shard_is_proved_to_have_erased_it() {
     let (mut directory, mut east) = sides();
     let open = Ask::Open("shop".parse().unwrap());
-    let bury = Ask::Bury(SHOP);
+    let bury = Ask::Learn(SHOP);
     let refused = |settled: &Settled| {
         let Settled::Disallowed(why) = settled else {
             panic!("{settled:?}");
         };
         let why = why.to_string();
-        assert!(why.contains("no proof shows t1 erased"), "{why}");
+        assert!(why.contains("no proof shows t1 moved or erased"), "{why}");
     };
 
     done(&ask(&mut directory, &open, None));
     run(&directory, &mut east, 0);
-    assert!(Tenancy::of(east.ledger.kv(), SHOP).unwrap().is_some());
+    assert!(
+        Residence::tenancy(east.ledger.kv(), SHOP)
+            .unwrap()
+            .is_some()
+    );
     let opened = east.proof(Errand::COUNT);
     refused(&ask(&mut directory, &bury, Some(opened.clone())));
 
     done(&ask(&mut directory, &Ask::Erase(SHOP), None));
     refused(&ask(&mut directory, &bury, Some(opened)));
     run(&directory, &mut east, 1);
-    assert_eq!(Tenancy::of(east.ledger.kv(), SHOP).unwrap(), None);
+    assert_eq!(Residence::tenancy(east.ledger.kv(), SHOP).unwrap(), None);
 
     let erased = east.proof(Errand::COUNT);
     done(&ask(&mut directory, &bury, Some(erased)));
@@ -203,7 +220,7 @@ fn a_namespace_past_its_share_writes_again_the_next_second() {
         assert!(why.to_string().contains("used its share"), "{why}");
     };
     let used = |side: &Side| {
-        let tenancy = Tenancy::of(side.ledger.kv(), SHOP).unwrap().unwrap();
+        let tenancy = Residence::tenancy(side.ledger.kv(), SHOP).unwrap().unwrap();
         tenancy.usage().total()
     };
 
@@ -273,7 +290,7 @@ fn a_full_namespace_writes_again_once_it_made_room() {
 }
 
 #[test]
-fn only_a_burial_is_asked_on_proofs() {
+fn only_what_a_shard_did_is_asked_on_proofs() {
     let (mut directory, east) = sides();
     let open = Ask::Open("shop".parse().unwrap());
     let settled = ask(&mut directory, &open, Some(east.proof(Errand::COUNT)));
@@ -281,7 +298,237 @@ fn only_a_burial_is_asked_on_proofs() {
         panic!("{settled:?}");
     };
     assert!(
-        why.to_string().contains("only a burial takes proofs"),
+        why.to_string().contains("what is asked takes no proofs"),
         "{why}"
+    );
+}
+
+/// The directory, `EAST`, where the owner opened `SHOP`, and `WEST`, which
+/// takes namespaces too.
+fn three() -> (Side, Side, Side) {
+    let (mut directory, mut east) = sides();
+    let open = Ask::Open("shop".parse().unwrap());
+    done(&ask(&mut directory, &open, None));
+    run(&directory, &mut east, 0);
+    let share = Ask::Share(WEST).to_bytes().unwrap();
+    done(&directory.settle(&steward(), share, None));
+    (directory, east, sharing(WEST, EAST))
+}
+
+/// Has the directory ask for `SHOP` to move to `to`.
+fn shift(directory: &mut Side, to: ShardId) -> Settled {
+    let ask = Ask::Move(SHOP, to).to_bytes().unwrap();
+    directory.settle(&steward(), ask, None)
+}
+
+/// Why `settled` was not allowed.
+fn refusal(settled: &Settled) -> String {
+    let why = if let Settled::Disallowed(why) = settled {
+        Some(why.to_string())
+    } else {
+        None
+    };
+    why.unwrap()
+}
+
+fn write(side: &mut Side, batch: WriteBatch) -> Settled {
+    let command = Command::Kv(batch).encode().unwrap().payload().to_vec();
+    side.settle(&owner(), command, None)
+}
+
+/// What `side` waits for of `SHOP`.
+fn awaited(side: &Side) -> Option<Awaited> {
+    match Residence::of(side.ledger.kv(), SHOP).unwrap() {
+        Some(Residence::Awaited(awaited)) => Some(awaited),
+        _ => None,
+    }
+}
+
+/// Has `taker` take the next chunk of `SHOP` as `giver` holds it.
+fn land(giver: &Side, taker: &mut Side) -> Settled {
+    let chunk = awaited(taker).unwrap().chunk(SHOP).unwrap();
+    taker.settle(&owner(), SHOP.landing(), Some(giver.proof_of(&chunk)))
+}
+
+/// Has the directory learn what it waits for of `SHOP`, as `side` proves it.
+fn learn(directory: &mut Side, side: &Side) -> Settled {
+    let (shard, key) = listed(directory).awaits(SHOP).unwrap();
+    assert_eq!(shard, side.ledger.shard().id(), "whose word it waits for");
+    let proof = side.proof(&key);
+    ask(directory, &Ask::Learn(SHOP), Some(proof))
+}
+
+fn listed(directory: &Side) -> Listed {
+    let kv = directory.ledger.kv();
+    Tenants::listed(kv, SHOP).unwrap().unwrap()
+}
+
+/// All `side` holds of `SHOP` but its record: its keys and their values.
+fn held(side: &Side) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let kv = side.ledger.kv();
+    let all = kv.iter().map(Result::unwrap);
+    let own = all.filter(|(key, _)| key.starts_with(&SHOP.get().to_be_bytes()));
+    own.filter(|(key, _)| **key != SHOP.record())
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect()
+}
+
+#[test]
+fn a_namespace_moves_with_all_it_holds_and_back() {
+    let (mut directory, mut east, mut west) = three();
+    // More than one chunk brings.
+    let many = (0..1500_u16).fold(WriteBatch::new(), |batch, number| {
+        batch.put(SHOP.key(&number.to_be_bytes()), "v")
+    });
+    let later = Lifetime::Until(Deadline::from_millis(1 << 50));
+    done(&write(&mut east, many.put_for(SHOP.key(b"z"), "w", later)));
+    let before = held(&east);
+    let used = |side: &Side| {
+        let tenancy = Residence::tenancy(side.ledger.kv(), SHOP).unwrap();
+        tenancy.unwrap().usage()
+    };
+    let usage = used(&east);
+
+    done(&shift(&mut directory, WEST));
+    assert!(matches!(listed(&directory).phase(), Phase::Moving(to) if to.to() == WEST));
+    run(&directory, &mut west, 0);
+    assert_eq!(Awaited::all(west.ledger.kv()).unwrap(), [SHOP].into());
+    let unshown = "no proof shows what";
+    assert!(
+        refusal(&land(&east, &mut west)).contains(unshown),
+        "not yet"
+    );
+
+    run(&directory, &mut east, 1);
+    for side in [&mut east, &mut west] {
+        let one = WriteBatch::new().put(SHOP.key(b"a"), "1");
+        assert!(refusal(&write(side, one)).contains("is not on the shard"));
+    }
+    let once = Side {
+        ledger: east.ledger.clone(),
+        nonce: 0,
+    };
+    done(&land(&east, &mut west));
+    let unproved = refusal(&learn(&mut directory, &west));
+    assert!(unproved.contains("no proof shows t1 moved"), "{unproved}");
+    done(&land(&east, &mut west));
+    assert_eq!(awaited(&west), None);
+    assert_eq!(Awaited::all(west.ledger.kv()).unwrap(), [].into());
+    assert_eq!((held(&west), used(&west)), (before, usage));
+    done(&write(&mut west, WriteBatch::new().delete(SHOP.key(b"z"))));
+    assert_eq!(used(&west).stored().bytes(), usage.stored().bytes() - 20);
+
+    // It came, so the first forgets it.
+    done(&learn(&mut directory, &west));
+    assert_eq!(
+        (listed(&directory).shard(), listed(&directory).phase()),
+        (WEST, Phase::Open)
+    );
+    assert!(refusal(&shift(&mut directory, EAST)).contains("t1 is still moving"));
+    let kept = refusal(&learn(&mut directory, &east));
+    assert!(kept.contains("no proof shows t1 moved"), "{kept}");
+    run(&directory, &mut east, 2);
+    run(&directory, &mut east, 2);
+    assert_eq!(held(&east), []);
+    done(&learn(&mut directory, &east));
+    assert_eq!(listed(&directory).awaits(SHOP), None);
+    assert!(
+        Tenants::pending(directory.ledger.kv(), 9)
+            .unwrap()
+            .is_empty()
+    );
+
+    // And back, where an old proof of what it once was brings nothing.
+    let holding = held(&west);
+    done(&shift(&mut directory, EAST));
+    run(&directory, &mut west, 1);
+    run(&directory, &mut east, 3);
+    done(&land(&west, &mut east));
+    done(&land(&west, &mut east));
+    assert_eq!(held(&east), holding);
+    done(&learn(&mut directory, &east));
+    assert_eq!(listed(&directory).opened(), 3, "where it was expected");
+    run(&directory, &mut west, 2);
+    run(&directory, &mut west, 2);
+    done(&learn(&mut directory, &west));
+    let kv = directory.ledger.kv();
+    let left = [EAST, WEST].into_iter().flat_map(|shard| {
+        (0..9).filter_map(move |place| Tenants::errand(kv, shard, place).unwrap())
+    });
+    assert_eq!(left.count(), 1, "the one that brought it");
+
+    // What it gave the first time is not what it gives the next.
+    done(&shift(&mut directory, WEST));
+    let phase = listed(&directory).phase();
+    assert!(
+        matches!(phase, Phase::Moving(to) if (to.given(), to.expected()) == (4, 3)),
+        "{phase:?}"
+    );
+    run(&directory, &mut west, 3);
+    assert!(refusal(&land(&once, &mut west)).contains(unshown));
+    run(&directory, &mut east, 4);
+    done(&land(&east, &mut west));
+}
+
+#[test]
+fn a_chunk_from_before_the_namespace_was_given_brings_nothing() {
+    let (mut directory, mut east, mut west) = three();
+    let many = (0..1500_u16).fold(WriteBatch::new(), |batch, number| {
+        batch.put(SHOP.key(&number.to_be_bytes()), "v")
+    });
+    done(&write(&mut east, many));
+    done(&shift(&mut directory, WEST));
+    run(&directory, &mut west, 0);
+    let early = east.ledger.clone();
+    let write_late = WriteBatch::new().put(SHOP.key(&1400_u16.to_be_bytes()), "late");
+    done(&write(&mut east, write_late));
+    run(&directory, &mut east, 1);
+    done(&land(&east, &mut west));
+
+    let early = Side {
+        ledger: early,
+        nonce: 0,
+    };
+    assert!(refusal(&land(&early, &mut west)).contains("no proof shows what"));
+    done(&land(&east, &mut west));
+    assert_eq!(held(&west), held(&east));
+}
+
+#[test]
+fn only_a_steward_moves_a_namespace_and_only_to_a_shared_shard() {
+    let (mut directory, mut east, mut west) = three();
+    let mine = Ask::Move(SHOP, WEST);
+    assert!(refusal(&ask(&mut directory, &mine, None)).contains("no steward"));
+    let nowhere = shift(&mut directory, ShardId::new(9));
+    assert!(
+        refusal(&nowhere).contains("s9 is not shared"),
+        "{nowhere:?}"
+    );
+    assert!(refusal(&shift(&mut directory, EAST)).contains("is on s3 already"));
+
+    done(&shift(&mut directory, WEST));
+    let erase = Ask::Erase(SHOP);
+    for settled in [
+        ask(&mut directory, &erase, None),
+        shift(&mut directory, WEST),
+    ] {
+        assert!(refusal(&settled).contains("t1 is still moving"));
+    }
+    run(&directory, &mut east, 1);
+    run(&directory, &mut west, 0);
+    done(&land(&east, &mut west));
+    done(&learn(&mut directory, &west));
+
+    // Erased while its copy is left: gone once both are.
+    done(&ask(&mut directory, &erase, None));
+    run(&directory, &mut west, 1);
+    run(&directory, &mut east, 2);
+    done(&learn(&mut directory, &east));
+    done(&learn(&mut directory, &west));
+    assert_eq!(Tenants::listed(directory.ledger.kv(), SHOP).unwrap(), None);
+    assert!(
+        Tenants::pending(directory.ledger.kv(), 9)
+            .unwrap()
+            .is_empty()
     );
 }

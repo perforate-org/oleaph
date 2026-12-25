@@ -103,13 +103,13 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
     Ok(format!("ok: {}'s shards installed it", joining.namespace()))
 }
 
-/// Opens or erases the namespace `lodger` names, which shares its shard with
-/// others, and says so.
+/// Opens, moves or erases the namespace `lodger` names, which shares its
+/// shard with others, and says so.
 ///
 /// # Errors
 ///
-/// When it cannot join the cluster, or the namespace is not opened or not
-/// erased, as one whose name is another's.
+/// When it cannot join the cluster, or the namespace is not opened, not
+/// moved or not erased, as one whose name is another's.
 pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
     let joining = lodger.joining();
     let (_endpoint, client) = joining.entry().join().await?;
@@ -118,6 +118,10 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
         Lodges::Open => {
             let _id: NamespaceId = client.open(name).await?;
             Ok(format!("ok: {name} is open"))
+        }
+        Lodges::Move(to) => {
+            client.rehouse(name, to).await?;
+            Ok(format!("ok: {name} is on {to}"))
         }
         Lodges::Erase => {
             client.erase(name).await?;
