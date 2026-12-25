@@ -849,10 +849,13 @@ fn put_len(out: &mut Vec<u8>, len: usize) -> std::io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeSet;
+
     use lara_graph::EdgeLabel;
+    use leaph_gql::Value;
     use oleaph_codec::Reader;
 
-    use super::{Orphan, Rows, Stage, Table, Tables, Undeclared};
+    use super::{Column, Orphan, Rows, Sequence, Stage, Table, Tables, Undeclared};
     use crate::catalog::Catalog;
     use crate::catalog::index::{IndexId, Phase, Sharing};
     use crate::catalog::mark::Mark;
@@ -902,6 +905,48 @@ pub(crate) mod tests {
         let (begun, rows) = begun(catalog, sql);
         let begun = begun.unwrap();
         (begun.settle(rows, since(&begun, rows)).unwrap(), rows)
+    }
+
+    /// The first column of the table of `rows` in `catalog`.
+    fn first(catalog: &Catalog, rows: Rows) -> &Column {
+        catalog.table(rows).unwrap().columns().first().unwrap()
+    }
+
+    #[test]
+    fn a_column_that_numbers_rows_has_numbers_of_its_own() {
+        let mut names = BTreeSet::new();
+        let mut catalog = Catalog::default();
+        for (table, kind, ahead) in [("a", "SMALLSERIAL", 1), ("b", "SERIAL", 1024)] {
+            let sql = format!("CREATE TABLE {table} (id {kind}, no BIGSERIAL)");
+            let (declared, rows) = done(&catalog, &sql);
+            catalog = declared;
+            let column = first(&catalog, rows);
+            let sequence = column.sequence(rows).unwrap();
+            assert_eq!(sequence.ahead(), ahead, "{kind}");
+            let of = (rows, column.property());
+            let own = Sequence::new(of, &column.kind, since(&catalog, rows));
+            assert_eq!(sequence, own, "it begins with its table");
+            assert!(catalog.has_sequence(&sequence.name()), "{kind}");
+            assert!(names.insert(sequence.name()), "{kind}");
+        }
+        assert!(!catalog.has_sequence(&[]), "none is called so");
+    }
+
+    #[test]
+    fn a_column_tells_which_number_is_the_greatest() {
+        for kind in ["SMALLINT", "INTEGER", "BIGINT"] {
+            let sql = format!("CREATE TABLE a (id {kind})");
+            let (catalog, rows) = done(&Catalog::default(), &sql);
+            let number = |value: Value| {
+                let bytes = value.to_binary_bytes().unwrap();
+                first(&catalog, rows).number(&bytes)
+            };
+            assert_eq!(number(Value::Int64(7)), Some(7), "{kind}");
+            assert_eq!(number(Value::Bool(true)), None, "{kind}");
+        }
+        let (catalog, rows) = done(&Catalog::default(), "CREATE TABLE a (id TEXT)");
+        let text = Value::Text("7".to_owned()).to_binary_bytes().unwrap();
+        assert_eq!(first(&catalog, rows).number(&text), None);
     }
 
     /// `catalog` with an index that is ready, of the column `property` of

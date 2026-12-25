@@ -335,6 +335,9 @@ exclude_re = [
     # through every member of every replica; going through them finds the
     # same node, slower.
     "replace match guard self.memberships.lists\\(id, key\\) with false in Roster::identify_again",
+    # Nothing is told of the columns of tables where only their keys are asked
+    # for: Vec::new() and vec![] are the same empty list.
+    "replace <impl PropertySchema for Keyed<'_>>::(node|edge)_property_types",
     # What an outline writes names each vertex and edge it is of, so that the
     # graph it is replayed over never lists any, nor reads pages of an index.
     "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
