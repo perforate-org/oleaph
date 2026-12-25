@@ -83,7 +83,7 @@ use crate::namespace::mix::Mix;
 use crate::namespace::signing;
 use crate::namespace::{Namespace, NamespaceName};
 use crate::nodes::announcement::Announcement;
-use crate::placement::{Placement, Reported};
+use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
 use crate::{MetaError, Result};
 
@@ -1065,8 +1065,8 @@ mod tests {
     use crate::namespace::tests::{names, namespaces};
     use crate::nodes::announcement::tests::announcements;
     use crate::nodes::announcement::tests::gateways;
-    use crate::placement::Reported;
-    use crate::placement::tests::{placements, shards};
+    use crate::nodes::placement::Reported;
+    use crate::nodes::placement::tests::{placements, shards};
     use crate::registry::Registry;
 
     /// A registry of `placements`, one per shard but the meta shard, and

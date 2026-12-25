@@ -230,13 +230,13 @@ fn a_node_tells_of_the_chunks_no_node_has() {
 #[test]
 fn a_node_that_offers_room_is_a_keeper_until_it_is_dismissed() {
     let dir = tempfile::tempdir().unwrap();
-    let offer = ["--found", "--keep", "500", "--place", "tokyo/tokyo-1"];
+    let offer = ["--found", "--room", "500", "--place", "tokyo/tokyo-1"];
     let (mut console, _) = answering(dir.path(), &offer);
     let keeper = "n1 500 GiB in tokyo/tokyo-1: 0 seats";
     assert!(
         console.rounds_until("beat", |console| {
             // One alone is too few to share pieces out.
-            assert_eq!(console.ask("keepers", 1), "whole at layout 0");
+            assert_eq!(console.ask("rooms", 1), "whole at layout 0");
             // Another answer says where the list ends.
             let next = console.ask("dismiss 9", 1);
             next == keeper && console.read(1) == "error: n9 is no keeper"
@@ -246,7 +246,7 @@ fn a_node_that_offers_room_is_a_keeper_until_it_is_dismissed() {
     let gone = "ok: n1 keeps nothing any more";
     assert_eq!(console.ask("dismiss 1", 1), gone);
     assert_eq!(console.ask("dismiss 1", 1), "error: n1 is no keeper");
-    assert_eq!(console.ask("keepers", 1), "whole at layout 0");
+    assert_eq!(console.ask("rooms", 1), "whole at layout 0");
 }
 
 #[test]

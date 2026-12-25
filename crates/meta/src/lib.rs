@@ -62,6 +62,8 @@
 //! Every operation runs on the meta shard's leader, as a transaction or a
 //! linearizable read of its replica.
 
+#[cfg(test)]
+mod alone;
 mod apps;
 mod client;
 #[cfg(feature = "bft")]
@@ -69,7 +71,6 @@ pub mod global;
 mod moving;
 mod namespace;
 mod nodes;
-mod placement;
 mod registry;
 mod remote;
 
@@ -92,8 +93,8 @@ pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
 pub use nodes::announcement::{Announcement, Gateway, JudgeNode, Model};
 pub use nodes::keepers;
 pub use nodes::place::{BadLabel, BadPlace, Label, Place};
+pub use nodes::placement::{Placement, Reported};
 pub use oleaph_wal::Protection;
-pub use placement::{Placement, Reported};
 pub use registry::Registry;
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, answer};
 

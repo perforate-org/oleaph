@@ -25,7 +25,7 @@ use crate::nodes::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::nodes::announcement::{JUDGES, JUDGES_END, JudgeNode};
 use crate::nodes::keepers::layout::Layout;
 use crate::nodes::keepers::{self, Keeper, LAYOUTS, Layouts};
-use crate::placement::Placement;
+use crate::nodes::placement::Placement;
 
 /// The key of the next id.
 pub(crate) const NEXT: &[u8] = b"next";
@@ -723,7 +723,7 @@ mod tests {
     use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::nodes::announcement::Gateway;
     use crate::nodes::announcement::{JudgeNode, Model, judge_key};
-    use crate::placement::Placement;
+    use crate::nodes::placement::Placement;
     use oleaph_wal::{Protection, Signer};
 
     fn record(state: &mut KvState, version: u64, key: Vec<u8>, value: Vec<u8>) {

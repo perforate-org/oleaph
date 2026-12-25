@@ -65,7 +65,7 @@ impl Network {
             cost: cost.saturating_neg(),
         };
         self.halves.extend([there, back]);
-        for (end, half) in [(from, at), (to, at ^ 1)] {
+        for (end, half) in [(from, at), (to, at.saturating_add(1))] {
             if let Some(leaving) = self.leaving.get_mut(end.0) {
                 leaving.push(half);
             }
@@ -75,31 +75,47 @@ impl Network {
 
     /// How much `way` carries.
     pub(super) fn carried(&self, way: Way) -> u32 {
-        self.halves.get(way.0 ^ 1).map_or(0, |back| back.room)
+        self.halves
+            .get(way.0.saturating_add(1))
+            .map_or(0, |back| back.room)
     }
 
     /// Carries as much as possible from `from` to `to` at the least cost:
     /// how much.
     pub(super) fn carry(&mut self, from: Spot, to: Spot) -> u32 {
+        let most = self.leaving(from);
         let mut total = 0_u32;
-        while self.search(from, to) {
-            total = total.saturating_add(self.fill(from, to));
+        while total < most && self.search(from, to) {
+            let more = self.fill(from, to, most.saturating_sub(total));
+            if more == 0 {
+                break;
+            }
+            total = total.saturating_add(more);
         }
         total
     }
 
-    /// Carries as much as possible from `from` to `to` along paths as short
-    /// as the shortest: how much.
-    fn fill(&mut self, from: Spot, to: Spot) -> u32 {
+    /// How much more the edges that leave `from` have room for.
+    fn leaving(&self, from: Spot) -> u32 {
+        let halves = self.leaving.get(from.0).into_iter().flatten();
+        halves
+            .filter_map(|half| self.halves.get(*half))
+            .fold(0, |sum, half| half.room.saturating_add(sum))
+    }
+
+    /// Carries as much as possible, up to `most`, from `from` to `to` along
+    /// paths as short as the shortest: how much.
+    fn fill(&mut self, from: Spot, to: Spot, most: u32) -> u32 {
         let mut total = 0_u32;
-        loop {
+        while total < most {
             self.passed = vec![Passed::Not; self.leaving.len()];
-            let more = self.walk(from.0, to.0, u32::MAX);
+            let more = self.walk(from.0, to.0, most.saturating_sub(total));
             if more == 0 {
-                return total;
+                break;
             }
             total = total.saturating_add(more);
         }
+        total
     }
 
     /// Finds how far each node is from `from` along edges with room:

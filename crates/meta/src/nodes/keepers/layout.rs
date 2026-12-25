@@ -7,7 +7,6 @@
 //! be recorded of a chunk but its name, and moving a group is one write.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -37,13 +36,6 @@ impl Group {
     /// Where it is among them.
     pub(super) fn at(self) -> usize {
         usize::from(self.0)
-    }
-}
-
-/// In hexadecimal, as the names of its chunks start.
-impl fmt::Display for Group {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:02x}", self.0)
     }
 }
 

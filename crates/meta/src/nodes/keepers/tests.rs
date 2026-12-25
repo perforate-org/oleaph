@@ -175,6 +175,24 @@ fn a_region_holds_no_more_than_may_be_lost() {
 }
 
 #[test]
+fn a_region_holds_as_much_as_may_be_lost() {
+    // Four of the eight nodes stand in one region: alike, they would hold
+    // three pieces of each chunk.
+    let place = |id| {
+        if id <= 4 {
+            "a/a"
+        } else if id <= 6 {
+            "b/b"
+        } else {
+            "c/c"
+        }
+    };
+    let keepers: Vec<Keeper> = (1..=8).map(|id| keeper(id, 100, place(id))).collect();
+    let layouts = first(&keepers);
+    assert_eq!(most_in(layouts.now().unwrap(), place), 2);
+}
+
+#[test]
 fn a_region_comes_before_a_data_center() {
     let at = |id: u64, names: &[&'static str]| {
         let at = usize::try_from(id).unwrap() % names.len();
@@ -235,6 +253,11 @@ fn layouts_follow_one_another() {
     let two = next(&one, &alike(4));
     assert!(one.follows(&Layouts::default()) && two.follows(&one));
     assert!(!two.follows(&Layouts::default()) && !one.follows(&one));
+    let shown = [Layouts::default(), one, two].map(|layouts| layouts.to_string());
+    assert_eq!(
+        shown,
+        ["whole at layout 0", "1+2 at layout 1", "1+2 at layout 2"]
+    );
 }
 
 #[test]

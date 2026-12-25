@@ -73,10 +73,10 @@
 //! flush <serial>           run a round of a flush now
 //! stop <serial>            stop a flush, or a move only ordered
 //! moves                    the region's operator, and every move with how far it got
-//! keepers                  the nodes that keep pieces of large objects: how much room each offers, where it stands
+//! rooms                    the nodes that keep pieces of large objects: how much room each offers, where it stands
 //!                          and how many of the seats it has, after the code and how many layouts there have been
 //! dismiss <id>             have a keeper that is gone for good keep nothing any more, so that others take its seats;
-//!                          one that still runs is one again once it starts again with `--keep`
+//!                          one that still runs is one again once it starts again with `--room`
 //! load                     reads, writes and bytes a second, and where each shard would split evenly
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
@@ -230,7 +230,7 @@ pub enum Command {
     /// records it.
     Gateways,
     /// List the keepers of chunks, and what each keeps.
-    Keepers,
+    Rooms,
     /// Have a node keep no pieces of chunks any more.
     Dismiss(NodeId),
     /// Lets one transaction span two namespaces of different assurances.
@@ -344,7 +344,7 @@ pub enum Reply {
 }
 
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] | split slot <n> \
-                    | shards | namespace <name> cft | namespaces | gateways | keepers | dismiss <id> | mix <name> <name> \
+                    | shards | namespace <name> cft | namespaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
                     | install <name> <app> <file> | uninstall <name> <app> | writers <name> apps|anyone | fuel <name> <n> | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
@@ -381,7 +381,7 @@ impl Command {
             }
             ["namespaces"] => Self::Namespaces,
             ["gateways"] => Self::Gateways,
-            ["keepers"] => Self::Keepers,
+            ["rooms"] => Self::Rooms,
             ["dismiss", id] => Self::Dismiss(id.parse().ok()?),
             ["mix", one, other] => Self::Mix(one.parse().ok()?, other.parse().ok()?),
             ["durability", name, rest @ ..] => {
@@ -481,7 +481,7 @@ pub async fn execute(
         }
         Command::Namespaces => namespaces(store, ask).await,
         Command::Gateways => gateways(store, ask).await,
-        Command::Keepers => keepers(store, ask).await,
+        Command::Rooms => keepers(store, ask).await,
         Command::Dismiss(id) => dismiss(store, ask, id).await,
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
@@ -1774,7 +1774,7 @@ mod tests {
     fn a_line_asks_where_nodes_serve_redis_clients() {
         assert_eq!(Command::parse("gateways"), Some(Command::Gateways));
         assert_eq!(Command::parse("gateways 1"), None);
-        assert_eq!(Command::parse("keepers"), Some(Command::Keepers));
+        assert_eq!(Command::parse("rooms"), Some(Command::Rooms));
         let dismiss = Command::Dismiss(NodeId::new(3));
         assert_eq!(Command::parse("dismiss 3"), Some(dismiss));
         assert_eq!(Command::parse("load"), Some(Command::Load));

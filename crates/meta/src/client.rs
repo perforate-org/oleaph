@@ -16,7 +16,7 @@ use crate::namespace::signing;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::keepers::{LAYOUTS, Layouts};
-use crate::placement::{Placement, Reported};
+use crate::nodes::placement::{Placement, Reported};
 use crate::registry::{
     NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
 };
@@ -506,13 +506,54 @@ pub async fn registry(meta: &impl Replicated) -> Result<Registry> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::collections::BTreeSet;
     use std::future::ready;
 
     use futures_util::FutureExt as _;
+    use oleaph_consensus::NodeId;
     use oleaph_storage::{Abort, TxnId};
 
-    use super::{ATTEMPTS, retried};
-    use crate::{MetaError, Result};
+    use super::{ATTEMPTS, Reported, announce, registry, retried, seat};
+    use crate::alone::Alone;
+    use crate::keepers::{Keeper, Layouts, Room};
+    use crate::{Announcement, MetaError, Result};
+
+    #[test]
+    fn a_keeper_is_recorded_and_seated_until_it_is_none() {
+        let meta = Alone::new();
+        let say = |said| announce(&meta, &said).now_or_never().unwrap().unwrap();
+        let place = "tokyo/a".parse().unwrap();
+        let room = Room::new(10).unwrap();
+        let keepers = [
+            Keeper::new(NodeId::new(1), room, Some(place)),
+            Keeper::new(NodeId::new(2), room, None),
+            Keeper::new(NodeId::new(3), room, None),
+        ];
+        for keeper in keepers.clone() {
+            assert_eq!(
+                say(Announcement::Keeper(keeper.clone())),
+                Reported::Recorded
+            );
+            assert_eq!(say(Announcement::Keeper(keeper)), Reported::Stale, "again");
+        }
+        let one = Layouts::default().next(&keepers, &BTreeSet::new()).unwrap();
+        let seats = |layouts| seat(&meta, layouts).now_or_never().unwrap().unwrap();
+        assert_eq!(seats(&one), Reported::Recorded);
+        assert_eq!(seats(&one), Reported::Stale, "not the next any more");
+        let read = || registry(&meta).now_or_never().unwrap().unwrap();
+        let recorded = read();
+        assert_eq!(recorded.keepers().collect::<Vec<_>>(), keepers.each_ref());
+        let shares: Vec<usize> = recorded.seated().map(|(_, share)| share).collect();
+        assert_eq!(shares, [256; 3], "one seat of each group");
+        assert_eq!(recorded.into_layouts(), one);
+        let gone = Announcement::NoKeeper(NodeId::new(1));
+        assert_eq!(say(gone.clone()), Reported::Recorded);
+        assert_eq!(say(gone), Reported::Stale, "none already");
+        assert_eq!(
+            read().keepers().collect::<Vec<_>>(),
+            keepers[1..].iter().collect::<Vec<_>>()
+        );
+    }
 
     fn aborted() -> MetaError {
         let abort = Abort::RolledBack(TxnId::new(1));

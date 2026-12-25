@@ -343,6 +343,10 @@ exclude_re = [
     # What an outline writes names each vertex and edge it is of, so that the
     # graph it is replayed over never lists any, nor reads pages of an index.
     "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
+    # A search for the nearest way that takes a farther one, or a way with no
+    # room, goes round for ever: a timeout, not a failure.
+    "replace <= with > in Network::nearer",
+    "replace > with >= in Network::farther",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

@@ -1,4 +1,4 @@
-//! What a node offers to keep of large objects: `--keep` and `--place`.
+//! What a node offers to keep of large objects: `--room` and `--place`.
 
 use oleaph_meta::keepers::{Keeper, Room};
 use oleaph_raft::NodeId;
@@ -13,9 +13,9 @@ pub(super) struct Offer {
 }
 
 impl Offer {
-    /// Notes the `value` of `--keep`.
-    pub(super) fn keep(&mut self, value: &str) -> Result<(), UsageError> {
-        self.room = Some(read("--keep", value, |text| text.parse().ok())?);
+    /// Notes the `value` of `--room`.
+    pub(super) fn room(&mut self, value: &str) -> Result<(), UsageError> {
+        self.room = Some(read("--room", value, |text| text.parse().ok())?);
         Ok(())
     }
 
@@ -31,7 +31,7 @@ impl Offer {
         match (self.room, self.place) {
             (Some(room), place) => Ok(Some(Keeper::new(id, room, place))),
             (None, None) => Ok(None),
-            (None, Some(_)) => Err(UsageError::Without("--place", "--keep")),
+            (None, Some(_)) => Err(UsageError::Without("--place", "--room")),
         }
     }
 }

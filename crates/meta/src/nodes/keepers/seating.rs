@@ -107,7 +107,8 @@ fn caps(code: Code, zones: &Zones<'_>) -> Option<BTreeMap<NodeId, u32>> {
     // The most each piece of a group may hold, in units: `fit` does, and
     // `short` does not.
     let (mut fit, mut short) = (1_u64, widest.saturating_add(1));
-    while short.saturating_sub(fit) > 1 {
+    // Each round halves what is between; once nothing is, it changes neither.
+    for _ in 0..u64::BITS {
         let middle = fit.midpoint(short);
         if fits(code, zones, middle) {
             fit = middle;

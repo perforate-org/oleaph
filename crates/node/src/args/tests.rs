@@ -158,14 +158,14 @@ fn a_node_keeps_pieces_when_it_offers_room() {
         Err(error) => Err(error),
     };
     assert_eq!(keeper(""), Ok(None), "none unless asked");
-    assert_eq!(keeper("--keep 500"), Ok(Some((4, 500, None))));
+    assert_eq!(keeper("--room 500"), Ok(Some((4, 500, None))));
     let placed = Some((4, 500, Some("tokyo/tokyo-1".to_owned())));
-    assert_eq!(keeper("--place tokyo/tokyo-1 --keep 500"), Ok(placed));
-    let nowhere = Err(UsageError::Without("--place", "--keep"));
+    assert_eq!(keeper("--place tokyo/tokyo-1 --room 500"), Ok(placed));
+    let nowhere = Err(UsageError::Without("--place", "--room"));
     assert_eq!(keeper("--place tokyo/tokyo-1"), nowhere);
-    assert!(matches!(keeper("--keep 0"), Err(UsageError::Value { .. })));
+    assert!(matches!(keeper("--room 0"), Err(UsageError::Value { .. })));
     assert!(matches!(
-        keeper("--keep 5 --place tokyo"),
+        keeper("--room 5 --place tokyo"),
         Err(UsageError::Value { .. })
     ));
 }
