@@ -17,6 +17,10 @@
 //! the replica's journal. A timer that expires runs on a blocking thread,
 //! and so does the replica's beat: a task has it ask again, now and then,
 //! for what did not come, for as long as it lives.
+//!
+//! A replica applies the heights it commits on a thread of its own, so that
+//! its consensus goes on meanwhile, and learns what became of them on a
+//! blocking thread.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,7 +28,7 @@ use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Host, Member, Message, Round, Standing};
+use oleaph_bft::dag::{Applying, Host, Member, Message, Parting, Round, Standing};
 use oleaph_bft::{Pace, Parted, Posted};
 use oleaph_client::{Call, Reply};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
@@ -301,11 +305,25 @@ impl Host for Wire {
         &self.caller
     }
 
-    fn part(&self, parted: &Parted) {
-        // A node that stopped listening starts no replica of it now, and
-        // learns of it again as the journal replays.
-        let birth = Birth::new(self.shard, parted.clone());
-        let _sent = self.tidings.births.send(birth);
+    /// Apart from its consensus. Heights that ran before the replica was
+    /// there to be told, as it started, it learns of at its next step, at
+    /// the latest its next beat.
+    fn applying(&self) -> Applying {
+        let (replica, runtime) = (Weak::clone(&self.replica), self.runtime.clone());
+        Applying::Apart(Box::new(move || {
+            let replica = Weak::clone(&replica);
+            // One that panicked learns of nothing more.
+            drop(runtime.spawn_blocking(move || collect(&replica)));
+        }))
+    }
+
+    fn parting(&self) -> Parting {
+        let (shard, births) = (self.shard, self.tidings.births.clone());
+        Parting::new(move |parted| {
+            // A node that stopped listening starts no replica of it now, and
+            // learns of it again as the journal replays.
+            let _sent = births.send(Birth::new(shard, parted.clone()));
+        })
     }
 
     fn post(&self, namespace: NamespaceId, posted: &Posted) {
@@ -314,6 +332,14 @@ impl Host for Wire {
             let notice = Notice::new(self.shard, (height.get(), place));
             posts.post(notice, namespace, posted);
         }
+    }
+}
+
+/// Has `replica` learn what became of the heights it applied apart, unless
+/// it was dropped.
+fn collect(replica: &Weak<BftReplica>) {
+    if let Some(replica) = replica.upgrade() {
+        replica.collect();
     }
 }
 

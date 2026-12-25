@@ -527,11 +527,15 @@ impl Assembly {
             .collect()
     }
 
-    /// One tick: the messages due arrive, the timers due run out, the
+    /// One tick: the nodes say what they applied since the last, the
+    /// messages due arrive, the timers due run out, the
     /// members ask for the blocks that should have come, and now and
     /// then for what they still lack, and say how far they hold blocks.
     fn tick(&mut self) -> Result<(), Discord> {
         self.clock = self.clock.saturating_add(1);
+        for seat in 0..self.seats.len() {
+            self.catch_up(seat)?;
+        }
         // What is sent in this tick arrives in a later one, so the
         // messages due are those on their way now.
         let later = self.flights.split_off(&(self.clock.saturating_add(1), 0));
@@ -736,6 +740,19 @@ impl Assembly {
         Ok(())
     }
 
+    /// Tells the member in `seat` what its node applied, if it did anything
+    /// since the last event: else nothing happens, and chance is not asked.
+    fn catch_up(&mut self, seat: usize) -> Result<(), Discord> {
+        let Some(found) = self.seats.get_mut(seat) else {
+            return Ok(());
+        };
+        let did = found.caught_up(self.clock, self.weather.patience, &mut self.record)?;
+        if let Some(did) = did {
+            self.carry(seat, None, did);
+        }
+        Ok(())
+    }
+
     /// Tells the member in `seat` of `event`.
     fn act(&mut self, seat: usize, event: Event) -> Result<(), Discord> {
         let Some(found) = self.seats.get_mut(seat) else {
@@ -750,12 +767,7 @@ impl Assembly {
     /// at once for the blocks it lacks, the member `from` whose block
     /// named them if one did: again with the gossip, while the answer is
     /// lost.
-    fn carry(
-        &mut self,
-        seat: usize,
-        from: Option<NodeId>,
-        (made, asked): (Vec<Block>, Vec<BlockId>),
-    ) {
+    fn carry(&mut self, seat: usize, from: Option<NodeId>, (made, asked): seat::Did) {
         let Some(found) = self.seats.get_mut(seat) else {
             return;
         };

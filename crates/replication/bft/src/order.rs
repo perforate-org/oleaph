@@ -98,6 +98,12 @@ const CARRY: u8 = 12;
 const TICK: u8 = 13;
 
 impl Order {
+    /// Whether `bytes`, a command as a block holds it, may be a change of
+    /// the committee: no other command begins as one does.
+    pub(crate) fn names_change(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&CHANGE)
+    }
+
     /// The calls it carries that a signed request came with, in order: not
     /// those with grounds, whose requests are checked as they apply.
     pub(crate) fn requests(&self) -> Vec<Call> {
@@ -1007,6 +1013,9 @@ mod orders {
             Ok(change.clone()),
             "change"
         );
+        assert!(Order::names_change(&change.encode()));
+        assert!(!Order::names_change(&Order::Tick.encode()));
+        assert!(!Order::names_change(&[]));
         let mut longer = change.encode();
         longer.push(0);
         assert_eq!(

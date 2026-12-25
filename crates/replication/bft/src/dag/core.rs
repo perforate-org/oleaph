@@ -179,6 +179,11 @@ pub enum Standing {
     Behind,
 }
 
+/// How many times as long a member holds an empty block back while its node
+/// applies what committed. Were its node to apply that before the member
+/// went on, the block would wait as long.
+const APPLIES: u32 = 64;
+
 /// How many blocks a member makes in a step at most: with more to make
 /// it goes on in the next.
 const SPURT: usize = 64;
@@ -1301,9 +1306,15 @@ impl Core {
     /// How long it holds back the block after `round`, which would carry
     /// nothing, for a command to go with it: not if it was at rest, as
     /// its first block after carries none anyway, nor if the block says
-    /// a ledger its last did not, which makes a certificate.
+    /// a ledger its last did not, which makes a certificate. It holds it
+    /// back longer while its node applies what committed, for the next
+    /// block to say so: those between would say nothing. Not once enough
+    /// others said it: whoever waited for that may have more to run.
     fn held_back(&self, round: Round) -> Option<Duration> {
-        let hold = self.config.cadence.hold;
+        let committed = self.ledger.height();
+        let applies = self.said().latest().height() < committed && !self.drain.vouched(committed);
+        let times = if applies { APPLIES } else { 1 };
+        let hold = self.config.cadence.hold.saturating_mul(times);
         let empty = self.wake == Wake::Awake && self.unladen() && self.said() == self.attested;
         (!hold.is_zero() && self.hurried < round && empty).then_some(hold)
     }
