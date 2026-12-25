@@ -6,6 +6,7 @@
 //! declared has the columns that it says.
 
 use leaph_gql::ast::{Keyword, StatementBlock, ValueType};
+use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{
     PhysicalPlan, PlannerError, build_block_plan_with_schema, build_statement_plan_with_schema,
@@ -18,12 +19,13 @@ use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::{Rows, Table};
 
-/// The plan of a statement in SQL.
+/// SQL that has a plan.
 pub(super) struct Planned {
-    /// The plan.
+    /// The GQL that does the same.
+    pub block: StatementBlock,
     pub plan: PhysicalPlan,
-    /// What SQL calls each column of its answer: some the same, which the plan
-    /// names apart.
+    /// What SQL calls each column of the answer: some the same, which the
+    /// plan names apart.
     pub columns: Vec<String>,
     /// Whose tables it reads.
     pub source: Source,
@@ -45,6 +47,11 @@ pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned
         Source::System => build_statement_plan_with_schema(&statement, None, &SystemSchema),
     }?;
     Ok(Planned {
+        block: StatementBlock {
+            span: Span::DUMMY,
+            first: statement,
+            next: Vec::new(),
+        },
         plan,
         columns,
         source,

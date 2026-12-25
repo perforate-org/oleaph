@@ -10,7 +10,8 @@ const END = 10n ** BigInt(DIGITS);
  * GQL makes them of decimal literals, and by dividing integers.
  *
  * The zeros at its end are for show: a query takes 12.50 for 12.5, and
- * {@link Decimal.equals} does as well.
+ * {@link Decimal.equals} does as well. A result has those that its column is
+ * declared with: two digits after the point for a `DECIMAL(10, 2)`.
  */
 export class Decimal {
   /** Of up to 38 digits, not counting zeros at the end that are after the point. */
@@ -38,6 +39,12 @@ export class Decimal {
       scale -= 1;
     }
     return { units, scale };
+  }
+
+  /** The same number with at least `scale` digits after the point: 2.5 as 2.50. */
+  padded(scale: number): Decimal {
+    const more = scale - this.scale;
+    return more > 0 ? new Decimal(this.units * 10n ** BigInt(more), scale) : this;
   }
 
   /** Whether `other` is the same number: 2.50 is 2.5. */

@@ -170,6 +170,32 @@ impl Quic {
         link
     }
 
+    /// A link to `node`, reached as `peer`, whose connection is open: the
+    /// one kept, or a new one, which is kept as soon as it opens. It goes
+    /// on opening though the request that asked for it is given up
+    /// meanwhile, and forgets the one kept if it does not open, so that a node that nothing waits for, asked once in a
+    /// while whether it is back, is connected to by the next time.
+    async fn opened(&self, node: NodeId, peer: &Peer) -> io::Result<QuicLink> {
+        let mut link = self.reaching(node, peer);
+        if link.connection.is_some() {
+            return Ok(link);
+        }
+        let reached = Arc::clone(&self.reached);
+        let peer = peer.clone();
+        let opening = tokio::spawn(async move {
+            let opened = timeout(DIAL_TIMEOUT, link.connection()).await;
+            let opened = opened.map_err(io::Error::from).flatten();
+            let mut reached = reached.lock();
+            let _replaced = match &opened {
+                Ok(open) => reached.insert(node, (peer, open.clone())),
+                Err(_) => reached.remove(&node),
+            };
+            drop(reached);
+            opened.map(|_| link)
+        });
+        opening.await.map_err(io::Error::other)?
+    }
+
     /// Keeps `link`'s connection for the next request to `node`, reached
     /// as `peer`, or forgets the one kept when the request failed.
     fn kept(&self, node: NodeId, peer: &Peer, link: QuicLink, outcome: Outcome) {
@@ -438,15 +464,14 @@ impl Reach for Quic {
             Request::Map | Request::Shard(..) | _ => ASK_TIMEOUT,
         };
         let request = request.encode()?;
-        let mut link = self.reaching(node, peer);
-        let reply = match timeout(DIAL_TIMEOUT, link.connection()).await {
-            Ok(Ok(_)) => timeout(patience, link.exchange(Channel::Client, &request))
-                .await
-                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
-                .and_then(|reply| reply),
-            Ok(Err(error)) => Err(io::Error::new(io::ErrorKind::NotConnected, error)),
-            Err(late) => Err(io::Error::new(io::ErrorKind::NotConnected, late)),
-        };
+        let mut link = self
+            .opened(node, peer)
+            .await
+            .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error))?;
+        let reply = timeout(patience, link.exchange(Channel::Client, &request))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
+            .and_then(|reply| reply);
         let outcome = if reply.is_ok() {
             Outcome::Answered
         } else {

@@ -453,7 +453,33 @@ impl Scalar {
 mod tests {
     use std::collections::BTreeSet;
 
+    use leaph_gql::parser::parse_value_type;
+
     use super::Scalar;
+
+    #[test]
+    fn values_are_written_as_those_of_a_type_that_postgresql_has() {
+        for (declared, scalar) in [
+            ("BOOL NOT NULL", Scalar::Bool),
+            ("BYTES", Scalar::Bytes),
+            ("BINARY(3)", Scalar::Bytes),
+            ("INT8", Scalar::Int2),
+            ("UINT16", Scalar::Int4),
+            ("UINT32", Scalar::Object),
+            ("UINT64", Scalar::Numeric),
+            ("FLOAT32", Scalar::Float4),
+            ("CHAR(3)", Scalar::Char),
+            ("LOCAL TIME", Scalar::Time),
+            ("ZONED TIME", Scalar::TimeTz),
+            ("LOCAL DATETIME", Scalar::Timestamp),
+            ("ZONED DATETIME", Scalar::TimestampTz),
+            ("DURATION(YEAR TO MONTH)", Scalar::Interval),
+            ("DURATION(DAY TO SECOND)", Scalar::Interval),
+        ] {
+            let parsed = parse_value_type(declared).unwrap();
+            assert_eq!(Scalar::of_type(&parsed), scalar, "{declared}");
+        }
+    }
 
     #[test]
     fn each_type_has_numbers_of_its_own() {

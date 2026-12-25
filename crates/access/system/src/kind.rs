@@ -48,7 +48,7 @@ fn said(declared: &ValueType) -> Option<i32> {
         } => {
             let precision = i32::from(i16::try_from(precision?).ok()?);
             let scale = i32::from(i16::try_from(scale.unwrap_or(0)).ok()?);
-            precision << 16 | scale
+            (precision << 16).checked_add(scale)?
         }
         _ => return None,
     };
@@ -137,6 +137,24 @@ impl Kind {
     /// That of what has no arrays.
     pub(crate) fn element(self) -> Option<Self> {
         (self.form == Form::Many).then_some(Self::one(self.element))
+    }
+
+    /// What it has several of: also the few that are no arrays and yet have
+    /// letters or numbers in them.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the others are of one piece"
+    )]
+    pub(crate) fn entry(self) -> Option<Self> {
+        let within = || {
+            Some(Self::one(match self.element {
+                Scalar::Name => Scalar::Letter,
+                Scalar::Int2Vector => Scalar::Int2,
+                Scalar::ObjectVector => Scalar::Object,
+                _ => return None,
+            }))
+        };
+        self.element().or_else(within)
     }
 
     /// The type of its arrays, of what is none.
@@ -280,6 +298,15 @@ mod tests {
             ("STRING", "text", "text", -1),
             ("DECIMAL(10, 2)", "numeric(10,2)", "numeric", 655_366),
             ("DECIMAL", "numeric", "numeric", -1),
+            ("CHAR(4)", "character(4)", "bpchar", 8),
+            ("CHAR", "character(1)", "bpchar", 5),
+            ("STRING NOT NULL", "text", "text", -1),
+            (
+                "DECIMAL(10, 2) NOT NULL",
+                "numeric(10,2)",
+                "numeric",
+                655_366,
+            ),
             ("LIST<STRING>", "text[]", "_text", -1),
             ("LIST<DECIMAL(5)>", "numeric(5,0)[]", "_numeric", 327_684),
             ("LIST<LIST<STRING>>", "json", "json", -1),

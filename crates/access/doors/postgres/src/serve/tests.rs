@@ -45,6 +45,10 @@ fn a_statement_by_itself_is_done_and_told_of() {
                     "SELECT count(*) FROM t; SELECT 1 AS one",
                     "gives [count:20], (1), SELECT 1, gives [one:23], (1), SELECT 1, idle",
                 ),
+                (
+                    "SELECT CAST('2.5' AS NUMERIC(10, 2)) AS a, CAST('2.5' AS NUMERIC) AS b",
+                    "gives [a:1700 b:1700], (2.50 2.5), SELECT 1, idle",
+                ),
                 ("", "empty, idle"),
                 (" ; ", "empty, idle"),
                 (

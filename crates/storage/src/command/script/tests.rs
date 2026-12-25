@@ -9,6 +9,7 @@ mod list;
 mod members;
 mod pick;
 mod prefixed;
+mod removing;
 mod scores;
 mod session;
 

@@ -19,7 +19,8 @@ use crate::run::{Broken, Run};
 /// [`Broken`], though never because something was not read.
 pub async fn tell(query: &SystemQuery, lore: Arc<dyn Lore>) -> Result<Answer, Broken<Infallible>> {
     let graph = Held::new(Arc::clone(&lore));
-    let mut found = Found::of(query.plan(), Run::of_system(&graph, lore)).await?;
+    let run = Run::of_system(&graph, lore);
+    let mut found = Found::of(query.plan(), query.columns(), run).await?;
     match found.answer(names()).await? {
         Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
     }

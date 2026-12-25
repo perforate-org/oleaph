@@ -172,7 +172,7 @@ const FOLLOWING: Shape = (
     |_| {
         let at = shard().id();
         let terms = Terms::first()
-            .with(Setting::Peer(at, vouchers()))
+            .with(Setting::Peer(at, NamespaceId::DEFAULT, vouchers()))
             .with(Setting::Follow(at));
         let ledger = Ledger::new(holding(ShardId::new(7), "z"));
         ledger.on(terms).listed(Arc::new(Splitting))

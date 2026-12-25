@@ -5,6 +5,7 @@
 
 import type { Reader } from "../frame.ts";
 import { row, type Row, type Shape } from "./column.ts";
+import { Decimal } from "./decimal.ts";
 import { type QueryValue, readValue } from "./value.ts";
 
 /** What a query answers: rows, each an object of its columns by their names. */
@@ -32,9 +33,17 @@ export class QueryResult {
 
 /** The result that `read` holds. */
 export function readResult(read: Reader): QueryResult {
-  const columns = Array.from({ length: read.unsigned() }, () => read.text());
+  const columns = Array.from({ length: read.unsigned() }, () => ({ name: read.text(), scale: read.byte() }));
   const rows = Array.from({ length: read.unsigned() }, () =>
-    Object.fromEntries(columns.map((column) => [column, readValue(read)])),
+    Object.fromEntries(columns.map(({ name, scale }) => [name, shown(readValue(read), scale)])),
   );
-  return new QueryResult(columns, rows);
+  return new QueryResult(
+    columns.map(({ name }) => name),
+    rows,
+  );
+}
+
+/** `value`, if it is a decimal, with at least `scale` digits after the point. */
+function shown(value: QueryValue, scale: number): QueryValue {
+  return value instanceof Decimal ? value.padded(scale) : value;
 }

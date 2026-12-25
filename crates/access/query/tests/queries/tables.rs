@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_query::{Queries, Text, Unanswered, Unfit, Value};
+use oleaph_query::{Queries, ResultColumn, Text, Unanswered, Unfit, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
@@ -74,7 +74,9 @@ fn a_table_keeps_its_name_whatever_the_case_it_is_written_in() {
         }
         let none = BTreeMap::new();
         let read = |text| early.read(HERE, Text::sql(text), &none);
-        assert_eq!(read("SELECT 1 AS one").await.unwrap().columns(), ["one"]);
+        let answer = read("SELECT 1 AS one").await.unwrap();
+        let names: Vec<_> = answer.columns().iter().map(ResultColumn::name).collect();
+        assert_eq!(names, ["one"]);
         let refused = read("DELETE FROM pets WHERE name = 'Tom'").await;
         let refused = matches!(refused, Err(Unanswered::Unfit(Unfit::Refused(_))));
         assert!(refused, "it may only read");

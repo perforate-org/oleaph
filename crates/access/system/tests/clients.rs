@@ -3,7 +3,8 @@
 //! The questions are those that nine of them were heard to ask: `psql`,
 //! `SQLAlchemy` with `Alembic`, `Django`, `TypeORM`, `Sequelize`, `Knex`,
 //! `Kysely` and `Drizzle`. The answers were held against those of
-//! `PostgreSQL` 16 for the same two tables.
+//! `PostgreSQL` 16 for the same two tables. Those of `any` ask of what no
+//! client was heard to, and `whole` reads all the columns of a table.
 
 #![expect(
     clippy::unwrap_used,
@@ -18,7 +19,8 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    Catalog, Name, Parsed, Phase, Query, Sharing, TableChange, Text, Unfit, Value, tell,
+    Carriers, Catalog, End, Name, Parsed, Phase, Query, Rows, Sharing, TableChange, Text, Unfit,
+    Value, tell,
 };
 use oleaph_system::{SETTINGS, Told};
 
@@ -71,6 +73,58 @@ fn declared(catalog: &Catalog, text: &str) -> Catalog {
     catalog.settle(rows, since).unwrap()
 }
 
+/// `catalog` with the index `name` of what `carriers` have in the column
+/// that the table of `rows` calls the `nth`.
+fn indexed(
+    catalog: &Catalog,
+    name: &str,
+    carriers: Carriers,
+    (rows, nth): (Rows, usize),
+) -> Catalog {
+    let property = catalog.table(rows).unwrap().columns()[nth].property();
+    let name = Name::new(name).unwrap();
+    let index = catalog.index(&name, (carriers, property), Sharing::Many);
+    let (indexed, id) = index.unwrap();
+    indexed.advance(id, Phase::Ready).unwrap()
+}
+
+/// Tables whose columns are called alike, with indexes of all sorts.
+fn town() -> Catalog {
+    let mut catalog = Catalog::default();
+    for table in [
+        "CREATE TABLE person (name text PRIMARY KEY, email text UNIQUE, home text)",
+        "CREATE TABLE place (name text, email text, home text)",
+        "CREATE EDGE TABLE knows (FROM person TO person, since date, no int UNIQUE)",
+        "CREATE EDGE TABLE saw (FROM person TO person, since date)",
+    ] {
+        catalog = declared(&catalog, table);
+    }
+    let all: Vec<_> = catalog.standing().map(|(rows, _)| rows).collect();
+    let [person, place, knows, saw] = all.try_into().unwrap();
+    for (name, rows, nth) in [
+        ("person_home", person, 2),
+        ("place_name", place, 0),
+        ("place_email", place, 1),
+        ("knows_since", knows, 0),
+        ("saw_since", saw, 0),
+    ] {
+        catalog = indexed(&catalog, name, rows.carriers(), (rows, nth));
+    }
+    for (name, end, rows, nth) in [
+        ("knows_from", End::From, knows, 0),
+        ("knows_to", End::To, knows, 0),
+        ("knows_no", End::From, knows, 1),
+        ("saw_from", End::From, saw, 0),
+        ("saw_to", End::To, saw, 0),
+    ] {
+        let Rows::Edges(label) = rows else {
+            panic!("{name} is of vertices");
+        };
+        catalog = indexed(&catalog, name, Carriers::EdgesAt(end, label), (rows, nth));
+    }
+    catalog
+}
+
 /// The tables, and an index besides.
 fn shop() -> Catalog {
     let mut catalog = Catalog::default();
@@ -91,7 +145,8 @@ struct Client {
 }
 
 impl Client {
-    fn new() -> Self {
+    /// One who asks about the tables of `catalog`.
+    fn of(catalog: Catalog) -> Self {
         let text = |text: &str| Value::Text(text.to_owned());
         let settings = [("default_table_access_method", "heap")];
         let settings = settings.map(|(name, value)| (name.to_owned(), text(value)));
@@ -104,7 +159,7 @@ impl Client {
         ];
         let session = session.map(|(name, value)| (name.to_owned(), value));
         Self {
-            catalog: shop(),
+            catalog,
             session: session.into(),
         }
     }
@@ -154,8 +209,43 @@ fn said(value: &Value) -> String {
 }
 
 #[test]
+fn an_index_is_told_of_with_its_table_alone() {
+    let client = Client::of(town());
+    let rows = client.ask("SELECT indexdef FROM pg_indexes ORDER BY tablename, indexname");
+    let told: Vec<_> = rows.unwrap().iter().map(|row| said(&row[0])).collect();
+    let wanted = [
+        "INDEX knows_from ON public.knows USING btree (src, since)",
+        "INDEX knows_no ON public.knows USING btree (src, no)",
+        "UNIQUE INDEX knows_no_key ON public.knows USING btree (no)",
+        "INDEX knows_since ON public.knows USING btree (since)",
+        "INDEX knows_to ON public.knows USING btree (dst, since)",
+        "UNIQUE INDEX person_email_key ON public.person USING btree (email)",
+        "INDEX person_home ON public.person USING btree (home)",
+        "UNIQUE INDEX person_pkey ON public.person USING btree (name)",
+        "INDEX place_email ON public.place USING btree (email)",
+        "INDEX place_name ON public.place USING btree (name)",
+        "INDEX saw_from ON public.saw USING btree (src, since)",
+        "INDEX saw_since ON public.saw USING btree (since)",
+        "INDEX saw_to ON public.saw USING btree (dst, since)",
+    ];
+    assert_eq!(told, wanted.map(|index| format!("CREATE {index}")));
+    // One by an end of a column of one value each is still another index.
+    let kept = client.ask("SELECT conname FROM pg_constraint WHERE contype <> 'f' ORDER BY 1");
+    let kept: Vec<_> = kept.unwrap().iter().map(|row| said(&row[0])).collect();
+    assert_eq!(kept, ["knows_no_key", "person_email_key", "person_pkey"]);
+}
+
+#[test]
+fn only_a_table_that_refers_or_is_referred_to_has_triggers() {
+    let client = Client::of(town());
+    let rows = client.ask("SELECT relname FROM pg_class WHERE relhastriggers ORDER BY 1");
+    let told: Vec<_> = rows.unwrap().iter().map(|row| said(&row[0])).collect();
+    assert_eq!(told, ["knows", "person", "saw"]);
+}
+
+#[test]
 fn clients_are_answered_as_postgresql_does() {
-    let client = Client::new();
+    let client = Client::of(shop());
     let mut answers = String::new();
     let questions = QUESTIONS.split_terminator(";\n");
     for (nth, question) in questions.enumerate() {

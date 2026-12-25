@@ -303,3 +303,144 @@ SELECT DISTINCT ON (t.relname, ic.relname, k.i) t.relname as table_name, ic.reln
 
 -- drizzle-kit
 SELECT idx.indexrelname AS index_name, idx.relname AS table_name, schemaname, CASE WHEN con.conname IS NOT NULL THEN 1 ELSE 0 END AS generated_by_constraint FROM pg_stat_user_indexes idx LEFT JOIN pg_constraint con ON con.conindid = idx.indexrelid WHERE idx.relname = 'du' and schemaname = 'public' group by index_name, table_name,schemaname, generated_by_constraint;
+
+-- any
+SELECT pg_size_pretty(0::int8), pg_size_pretty(10239::int8), pg_size_pretty(10240::int8), pg_size_pretty(-10240::int8), pg_size_pretty(10752::int8), pg_size_pretty(20479::int8), pg_size_pretty(10485247::int8), pg_size_pretty(10485248::int8), pg_size_pretty(23622320128::int8), pg_size_pretty(9223372036854775807::int8);
+
+-- any
+SELECT 'int4'::regtype, 'pg_catalog.int8'::regtype::oid, 'varchar(9)'::regtype, 'numeric(10,2)[]'::regtype, 'person'::regtype::oid = (SELECT reltype FROM pg_class WHERE relname = 'person'), '_text'::regtype, 25::regtype, 0::regtype;
+
+-- any
+SELECT 'public'::regnamespace, 'pg_catalog'::regnamespace::oid, 11::regnamespace, 'boolin'::regproc::oid, 1242::regproc;
+
+-- any
+SELECT to_regclass('person'), to_regclass('public.knows'), to_regclass('shop.public.person'), to_regclass('elsewhere.public.person'), to_regclass('nobody'), to_regclass('pg_catalog.pg_class'), to_regclass('information_schema.tables'), to_regtype('int4'), to_regtype('nothing'), to_regtype('pg_catalog.person');
+
+-- any
+SELECT 'nobody'::regclass;
+
+-- any
+SELECT 'nothing'::regtype;
+
+-- any
+SELECT 'nowhere'::regnamespace;
+
+-- any
+SELECT format_type(t.oid, NULL), t.typname FROM pg_type t JOIN pg_class c ON t.typrelid = c.oid OR t.typname = '_' || c.relname WHERE c.relname IN ('person', 'knows') ORDER BY 2;
+
+-- any
+SELECT format_type(1043, 44), format_type(1700, 655366), format_type(1015, 44), format_type(1042, 5), format_type(1231, 655366), format_type(25, 5), format_type(1, -1);
+
+-- any
+SELECT current_setting('default_table_access_method'), current_setting('nothing.such', true);
+
+-- any
+SELECT current_setting('nothing.such');
+
+-- any
+SELECT set_config('application_name', 'me', false);
+
+-- any
+SELECT relname, pg_relation_is_publishable(oid) FROM pg_class WHERE relname IN ('person', 'knows', 'person_pkey', 'person_id_seq', 'pg_class') ORDER BY 1;
+
+-- any
+SELECT relname, (SELECT count(*) FROM pg_partition_ancestors(c.oid)) FROM pg_class c WHERE relname = 'person';
+
+-- any
+SELECT pg_get_userbyid(10), pg_encoding_to_char(6), pg_get_userbyid(4000), 4000::regclass, 4000::regtype, 4000::regproc, 4000::regnamespace;
+
+-- any
+SELECT pg_get_indexdef(i.indexrelid, 1, true), pg_get_indexdef(i.indexrelid, 2, true) IS NULL, pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = '@person@' ORDER BY c.relname;
+
+-- whole
+SELECT * FROM pg_catalog.pg_type ORDER BY oid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_opclass ORDER BY oid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_collation ORDER BY oid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_database;
+
+-- whole
+SELECT * FROM pg_catalog.pg_tablespace ORDER BY oid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_user;
+
+-- whole
+SELECT * FROM pg_catalog.pg_timezone_names WHERE name = 'UTC';
+
+-- whole
+SELECT * FROM pg_catalog.pg_settings ORDER BY name;
+
+-- whole
+SELECT * FROM pg_catalog.pg_proc ORDER BY oid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_class WHERE relnamespace = 2200 OR relname IN ('pg_class', 'pg_views', 'columns') ORDER BY oid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_attribute WHERE attrelid > 20000 OR attrelid = 2610 ORDER BY attrelid, attnum;
+
+-- whole
+SELECT * FROM pg_catalog.pg_constraint ORDER BY oid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_index ORDER BY indexrelid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_indexes ORDER BY indexname;
+
+-- whole
+SELECT * FROM pg_catalog.pg_stat_user_indexes ORDER BY indexrelid;
+
+-- whole
+SELECT * FROM pg_catalog.pg_stat_user_tables ORDER BY relid;
+
+-- any
+SELECT count(*), min(relname), max(schemaname) FROM pg_catalog.pg_statio_user_tables;
+
+-- any
+SELECT count(*) = (SELECT count(*) FROM pg_class WHERE relkind = 'r') FROM pg_catalog.pg_statio_all_tables;
+
+-- whole
+SELECT * FROM information_schema.schemata ORDER BY schema_name;
+
+-- whole
+SELECT * FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, ordinal_position;
+
+-- whole
+SELECT * FROM information_schema.table_constraints ORDER BY table_name, constraint_name;
+
+-- whole
+SELECT * FROM information_schema.check_constraints ORDER BY constraint_name;
+
+-- whole
+SELECT * FROM information_schema.key_column_usage ORDER BY constraint_name, ordinal_position;
+
+-- whole
+SELECT * FROM information_schema.constraint_column_usage ORDER BY constraint_name, column_name;
+
+-- whole
+SELECT * FROM information_schema.constraint_table_usage ORDER BY constraint_name;
+
+-- whole
+SELECT * FROM information_schema.referential_constraints ORDER BY constraint_name;
+
+-- whole
+SELECT * FROM information_schema.sequences ORDER BY sequence_name;
+
+-- whole
+SELECT * FROM information_schema.views WHERE table_name IN ('pg_views', 'columns', 'person', 'pg_class') ORDER BY table_name;
+
+-- whole
+SELECT * FROM information_schema.table_privileges ORDER BY table_schema, table_name, privilege_type;
+
+-- whole
+SELECT * FROM information_schema.enabled_roles;
+
+-- whole
+SELECT * FROM information_schema.character_sets;

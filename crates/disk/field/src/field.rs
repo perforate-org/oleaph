@@ -21,6 +21,7 @@ use oleaph_wal::{At as _, disk};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
+use crate::naming::Naming;
 use crate::page::{Held, Page, encode, find, long, plots};
 
 const FIELD: Format = Format::new(*b"OLFD", 1);
@@ -186,6 +187,7 @@ pub struct Field {
     id: FieldId,
     bounds: Bounds,
     index: Index,
+    naming: Naming,
 }
 
 impl Field {
@@ -194,18 +196,21 @@ impl Field {
     /// `path` as field `id`, and gives it with its plots, in the same
     /// order. Every plot is a subtree of the tree, whatever that holds
     /// outside of the bounds. The file is on the disk by then; the
-    /// name of it in its directory is for the caller to sync.
+    /// name of it in its directory is for the caller to sync. The tree has
+    /// for each content the digest `naming` gives it.
     ///
     /// # Errors
     ///
     /// [`FieldError::Order`] when the leaves are out of order or of the
-    /// bounds, and when the
+    /// bounds, [`FieldError::Unnamed`] when `naming` has no digest for a
+    /// content, and when the
     /// file is there already or cannot be written.
     pub fn write<K: AsRef<[u8]>, C: AsRef<[u8]>>(
         path: &Path,
         id: FieldId,
         bounds: &Bounds,
         leaves: &[(K, C)],
+        naming: Naming,
     ) -> Result<(Self, Vec<Plot>), FieldError> {
         let leaves: Vec<(&[u8], &[u8])> = leaves
             .iter()
@@ -228,7 +233,7 @@ impl Field {
         let count = u32::try_from(plots.len()).map_err(io::Error::other)?;
         index.extend_from_slice(&count.to_le_bytes());
         for plot in &plots {
-            let (page, stand) = encode(plot)?;
+            let (page, stand) = encode(plot, naming)?;
             let entry = Entry {
                 stand,
                 page: u32::try_from(page.len()).map_err(io::Error::other)?,
@@ -248,19 +253,20 @@ impl Field {
             }
             out.flush()
         })?;
-        Self::with(file, path, id, &index)
+        Self::with(file, (path, id), &index, naming)
     }
 
-    /// Opens the file at `path`, field `id`, and gives it with its plots,
+    /// Opens the file at `path`, field `id`, whose contents `naming` names as
+    /// when it was written, and gives it with its plots,
     /// in the order of their keys.
     ///
     /// # Errors
     ///
     /// When the file cannot be read or is not a field.
-    pub fn open(path: &Path, id: FieldId) -> Result<(Self, Vec<Plot>), FieldError> {
+    pub fn open(path: &Path, id: FieldId, naming: Naming) -> Result<(Self, Vec<Plot>), FieldError> {
         let file = File::open(path)?;
         let index = framed(&file, path)?;
-        Self::with(file, path, id, &index)
+        Self::with(file, (path, id), &index, naming)
     }
 
     /// Its plots, in the order of their keys: it reads them again.
@@ -280,9 +286,9 @@ impl Field {
     /// The field in `file`, whose index is `framed`.
     fn with(
         file: File,
-        path: &Path,
-        id: FieldId,
+        (path, id): (&Path, FieldId),
         framed: &[u8],
+        naming: Naming,
     ) -> Result<(Self, Vec<Plot>), FieldError> {
         let path = path.to_path_buf();
         match Index::read(framed, id) {
@@ -293,6 +299,7 @@ impl Field {
                     id,
                     bounds,
                     index,
+                    naming,
                 },
                 plots,
             )),
@@ -369,7 +376,7 @@ impl Field {
     /// When the file cannot be read, is damaged there, or has no such plot.
     pub fn read(&self, place: u64) -> Result<Page, FieldError> {
         let (page, after) = self.page(place)?;
-        Page::decode(page, after).map_err(|error| self.damaged(error))
+        Page::decode(page, after, self.naming).map_err(|error| self.damaged(error))
     }
 
     /// What there is to say of `error` in the file.
@@ -410,7 +417,7 @@ impl Field {
         };
         let mut content = vec![0; long.size()];
         self.file.read_exact_at(&mut content, long.at())?;
-        if Digest::of(&content) != held.digest() {
+        if self.naming.digest(&content) != Some(held.digest(self.naming)) {
             return Err(self.damaged(DecodeError::Checksum));
         }
         Ok(Cow::Owned(content))

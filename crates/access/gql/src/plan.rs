@@ -6,6 +6,7 @@
 
 mod access;
 pub(crate) mod change;
+pub(crate) mod column;
 mod early;
 pub(crate) mod expr;
 pub(crate) mod given;
@@ -20,6 +21,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
 
 use self::change::{Change, Merge};
+use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::lower::Ending;
 use crate::catalog::index::readable::Readable;
@@ -59,17 +61,26 @@ pub(crate) struct Plan {
 /// A query of the system's tables, which can run once someone knows what is in
 /// them. It reads no graph.
 #[derive(Debug)]
-pub struct SystemQuery(Plan);
+pub struct SystemQuery {
+    plan: Plan,
+    columns: Vec<ResultColumn>,
+}
 
 impl SystemQuery {
-    /// The one that `plan` is, by the names of the system.
-    pub(crate) const fn new(plan: Plan) -> Self {
-        Self(plan)
+    /// The one that `plan` is, by the names of the system, whose answer has
+    /// `columns`.
+    pub(crate) const fn new(plan: Plan, columns: Vec<ResultColumn>) -> Self {
+        Self { plan, columns }
     }
 
     /// What it does.
     pub(crate) const fn plan(&self) -> &Plan {
-        &self.0
+        &self.plan
+    }
+
+    /// The columns of its answer.
+    pub(crate) fn columns(&self) -> &[ResultColumn] {
+        &self.columns
     }
 }
 

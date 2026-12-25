@@ -2,13 +2,13 @@ use leaph_gql::value::json::Json;
 use leaph_gql::value::uuid::Uuid;
 use proptest::prelude::*;
 
-use super::{Filled, Format, Kind, Value, read, write};
+use super::{Filled, Format, Kind, Value, read, store, write};
 use crate::kind::Scalar;
 
 /// `value` as `kind` in `format`, and back.
 fn there_and_back(kind: Kind, format: Format, value: &Value) -> Value {
     let mut bytes = Vec::new();
-    let filled = write(kind, format, value, &mut bytes).unwrap();
+    let filled = write(kind, format, (value, 0), &mut bytes).unwrap();
     assert_eq!(filled, Filled::Value);
     read(kind, format, &bytes, None).unwrap()
 }
@@ -16,7 +16,7 @@ fn there_and_back(kind: Kind, format: Format, value: &Value) -> Value {
 /// `value` as `kind`, as a text.
 fn shown(kind: Kind, value: &Value) -> String {
     let mut bytes = Vec::new();
-    let _filled = write(kind, Format::Text, value, &mut bytes).unwrap();
+    let _filled = write(kind, Format::Text, (value, 0), &mut bytes).unwrap();
     String::from_utf8(bytes).unwrap()
 }
 
@@ -83,7 +83,7 @@ fn values_are_laid_out_as_postgresql_does() {
         let kind = Kind::One(kind);
         assert_eq!(shown(kind, &value), spelt);
         let mut written = Vec::new();
-        let _filled = write(kind, Format::Binary, &value, &mut written).unwrap();
+        let _filled = write(kind, Format::Binary, (&value, 0), &mut written).unwrap();
         assert_eq!(written, bytes, "{spelt}");
     }
 }
@@ -199,16 +199,21 @@ fn a_column_of_text_holds_any_value() {
     let large = Value::Int64(1);
     let text = Value::Text(String::new());
     let mut bytes = Vec::new();
-    let filled = write(Kind::TEXT, Format::Binary, &large, &mut bytes);
+    let filled = write(Kind::TEXT, Format::Binary, (&large, 0), &mut bytes);
     assert_eq!((filled, bytes), (Ok(Filled::Value), b"1".to_vec()));
     let refused = write(
         Kind::One(Scalar::Int8),
         Format::Binary,
-        &text,
+        (&text, 0),
         &mut Vec::new(),
     );
     assert!(refused.is_err());
-    let null = write(Kind::TEXT, Format::Binary, &Value::Null, &mut Vec::new());
+    let null = write(
+        Kind::TEXT,
+        Format::Binary,
+        (&Value::Null, 0),
+        &mut Vec::new(),
+    );
     assert_eq!(null, Ok(Filled::Null));
 }
 
@@ -229,10 +234,10 @@ fn a_vector_is_counted_from_nothing() {
     ] {
         let kind = Kind::One(scalar);
         let mut spelt = Vec::new();
-        assert!(write(kind, Format::Text, &value, &mut spelt).is_ok());
+        assert!(write(kind, Format::Text, (&value, 0), &mut spelt).is_ok());
         assert_eq!(spelt, b"3 1", "{scalar:?}");
         let mut bytes = Vec::new();
-        assert!(write(kind, Format::Binary, &value, &mut bytes).is_ok());
+        assert!(write(kind, Format::Binary, (&value, 0), &mut bytes).is_ok());
         let head = [1, 0, element, 2, 0].map(u32::to_be_bytes).concat();
         assert_eq!(bytes.get(..20), Some(head.as_slice()), "{scalar:?}");
         assert_eq!(
@@ -318,4 +323,20 @@ proptest! {
         let format = if is_text { Format::Text } else { Format::Binary };
         let _read = read(kind, format, &bytes, None);
     }
+}
+
+#[test]
+fn a_decimal_has_the_digits_of_its_column() {
+    let kind = Kind::One(Scalar::Numeric);
+    let half = store(Value::Text("2.5".to_owned()), &declared(Scalar::Numeric)).unwrap();
+    let as_told = |format, scale| {
+        let mut bytes = Vec::new();
+        let _filled = write(kind, format, (&half, scale), &mut bytes).unwrap();
+        bytes
+    };
+    assert_eq!(as_told(Format::Text, 0), b"2.5");
+    assert_eq!(as_told(Format::Text, 2), b"2.50");
+    // Two groups of digits, the first that of the ones, and two digits shown.
+    let digits = [0, 2, 0, 0, 0, 0, 0, 2, 0, 2, 0x13, 0x88];
+    assert_eq!(as_told(Format::Binary, 2), digits);
 }

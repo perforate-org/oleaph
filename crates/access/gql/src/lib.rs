@@ -53,6 +53,7 @@ pub use parsed::indexing::{IndexChange, Labeled, Otherwise};
 pub use parsed::text::{Text, numbered};
 pub use parsed::{Parsed, Unfit};
 pub use plan::SystemQuery;
+pub use plan::column::ResultColumn;
 pub use plan::given::{NOW, USER};
 pub use plan::lower::Refused;
 pub use query::answer::{Answer, Answered, Unplaced};

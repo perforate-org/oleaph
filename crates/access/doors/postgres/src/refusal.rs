@@ -31,8 +31,6 @@ pub(crate) enum State {
     /// A place in the select list that it does not have, or columns that are
     /// not what is asked of them where they are named.
     BadPosition,
-    /// More rows than one where there may be one.
-    Twice,
     /// Something else needs it.
     Depended,
     /// More than one query may take.
@@ -50,6 +48,8 @@ pub(crate) enum State {
     /// An edge whose ends it may not go between, or that would lose one.
     ForeignKey,
     Unique,
+    /// More rows than one where there may be one.
+    Twice,
     /// Others came first: the transaction is to be tried again.
     Contended,
     /// What was asked for may have been done.
@@ -95,7 +95,6 @@ impl State {
             Self::WrongObject => "42809",
             Self::Generated => "428C9",
             Self::BadPosition => "42P10",
-            Self::Twice => "21000",
             Self::Depended => "2BP01",
             Self::TooLarge => "54000",
             Self::TooDeep => "54001",
@@ -107,6 +106,7 @@ impl State {
             Self::NullValue => "23502",
             Self::ForeignKey => "23503",
             Self::Unique => "23505",
+            Self::Twice => "21000",
             Self::Contended => "40001",
             Self::Unknown => "40003",
             Self::Failed => "25P02",

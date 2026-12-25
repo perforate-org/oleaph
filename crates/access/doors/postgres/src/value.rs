@@ -53,7 +53,8 @@ pub(crate) fn read(
     })
 }
 
-/// Appends `value` as a client reads it.
+/// Appends `value` as a client reads it, a decimal with `scale` digits after
+/// the point at least.
 ///
 /// # Errors
 ///
@@ -61,18 +62,20 @@ pub(crate) fn read(
 pub(crate) fn write(
     kind: Kind,
     format: Format,
-    value: &Value,
+    (value, scale): (&Value, u8),
     out: &mut Vec<u8>,
 ) -> Result<Filled, Refusal> {
     if *value == Value::Null {
         return Ok(Filled::Null);
     }
-    let is_written = match format {
+    let is_written = match (format, decimal(kind, (value, scale))) {
+        (Format::Binary, Some(shown)) => numeric::write(&shown, out),
         // A column of no type that is known is told of as text, whatever
         // is in it.
-        Format::Binary if kind != Kind::TEXT => binary::write(kind, value, out),
-        Format::Text | Format::Binary => {
-            out.extend_from_slice(text::write(kind, value).as_bytes());
+        (Format::Binary, None) if kind != Kind::TEXT => binary::write(kind, value, out),
+        (Format::Text | Format::Binary, shown) => {
+            let shown = shown.unwrap_or_else(|| text::write(kind, value));
+            out.extend_from_slice(shown.as_bytes());
             Some(())
         }
     };
@@ -80,6 +83,16 @@ pub(crate) fn write(
         let said = format!("a value is not of the type {} of its column", kind.oid());
         Refusal::new(State::Mistyped, said)
     })
+}
+
+/// `value` with `scale` digits after the point at least, if it is a decimal
+/// in a column of those.
+fn decimal(kind: Kind, (value, scale): (&Value, u8)) -> Option<String> {
+    let Value::Decimal(number) = value else {
+        return None;
+    };
+    let is_so = kind == Kind::One(Scalar::Numeric);
+    is_so.then(|| number.shown(scale.into()).to_string())
 }
 
 /// `value` as JSON.

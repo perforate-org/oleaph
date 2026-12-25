@@ -131,7 +131,7 @@ impl Told {
                 Rank::Other
             },
             relation: Oid::NONE,
-            others: (of(kind.element()), of(kind.array())),
+            others: (of(kind.entry()), of(kind.array())),
             input,
             collation: scalar.collation(),
         }

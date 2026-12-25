@@ -5,7 +5,7 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Outcome, Version, WriteBatch};
 
-use super::{Client, Node, Nodes, Stopped, agreed, committee, ledger, ready, write};
+use super::{Client, Node, Nodes, Stopped, Time as _, agreed, committee, ledger, ready, write};
 use crate::client::hand::handed_on;
 use crate::remote::{Call, Reply, Request};
 use crate::shards::Shards as _;
@@ -86,6 +86,34 @@ fn writes_take_turns_at_the_members_that_carry_them() {
 }
 
 #[test]
+fn no_write_waits_to_learn_whether_a_member_that_went_away_is_back() {
+    let committed = Outcome::Committed(Version::new(5));
+    let up = |id| (id, Node::Settles(committed.clone()));
+    let client = signing(&[(1, Node::Hangs), up(2), up(3), up(4)]);
+    client.absent.missed(NodeId::new(1), client.time.now());
+    // A write that waits for the member's answer waits for good.
+    *client.time.longest.lock() = Some(crate::signed::STATUS_PAUSE);
+    for _ in 0..8 {
+        client.time.move_on(Duration::from_secs(3));
+        assert!(agreed(&client, write()).is_some(), "applied");
+    }
+    let hung = client.reach.calls();
+    let hung = hung.iter().filter(|id| **id == 1).count();
+    assert_eq!(hung, 8, "asked beside each");
+    client
+        .reach
+        .behaviour
+        .lock()
+        .extend([(NodeId::new(1), up(1).1)]);
+    client.time.move_on(Duration::from_secs(1));
+    assert!(agreed(&client, write()).is_some(), "applied");
+    assert!(
+        !client.absent.away(NodeId::new(1), client.time.now()),
+        "back once it answers"
+    );
+}
+
+#[test]
 fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
     let committed = Outcome::Committed(Version::new(5));
     let client = signing(&[
@@ -112,11 +140,19 @@ fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then(
     for _ in 0..8 {
         assert!(agreed(&client, write()).is_some(), "applied");
     }
-    assert_eq!(
-        handed(&client),
-        [1, 3, 2, 3, 4, 2, 2, 3, 4],
-        "asked once to see whether it is back, then passed over"
-    );
+    assert_eq!(handed(&client), [2, 2, 3, 4, 2, 2, 3, 4], "passed over");
+    let probes = |of: &Client<Nodes, Stopped>| {
+        let asked = of.reach.asked.lock();
+        asked
+            .iter()
+            .filter(|(id, _)| *id == NodeId::new(1))
+            .map(|(_, request)| matches!(request, Request::Shard(_, Call::Status { .. })))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(probes(&client), [true], "asked once whether it is back");
+    client.time.move_on(Duration::from_secs(1));
+    assert!(agreed(&client, write()).is_some(), "applied");
+    assert_eq!(probes(&client), [true, true], "and once a second");
 }
 
 #[test]

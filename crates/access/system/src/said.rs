@@ -172,6 +172,22 @@ mod tests {
                 "(now())::date",
             ),
             ("CURRENT_DATE", Scalar::Date, "CURRENT_DATE"),
+            ("CAST(CURRENT_DATE AS DATE)", Scalar::Date, "CURRENT_DATE"),
+            ("DATE()", Scalar::Date, "CURRENT_DATE"),
+            ("DATE('2020-01-02')", Scalar::Date, "DATE('2020-01-02')"),
+            ("LOCAL_TIMESTAMP", Scalar::Timestamp, "LOCALTIMESTAMP"),
+            ("LOCAL_DATETIME()", Scalar::Timestamp, "LOCALTIMESTAMP"),
+            (
+                "LOCAL_DATETIME('2020-01-02')",
+                Scalar::Timestamp,
+                "LOCAL_DATETIME('2020-01-02')",
+            ),
+            ("ZONED_DATETIME()", Scalar::TimestampTz, "now()"),
+            (
+                "ZONED_DATETIME('2020-01-02')",
+                Scalar::TimestampTz,
+                "ZONED_DATETIME('2020-01-02')",
+            ),
             ("upper('x')", Scalar::Text, "UPPER('x')"),
         ] {
             let parsed = parse_expr(expression).unwrap();

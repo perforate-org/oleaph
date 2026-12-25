@@ -5,7 +5,8 @@ use std::thread;
 use std::time::Duration;
 
 use oleaph_gql::{
-    Answer, Answered, Broken, Catalog, NOW, Named, Parsed, Query, Refused, Text, USER, Unfit, Value,
+    Answer, Answered, Broken, Catalog, NOW, Named, Parsed, Query, Refused, ResultColumn, Text,
+    USER, Unfit, Value,
 };
 use oleaph_graph::GlobalVertexId;
 
@@ -901,7 +902,8 @@ fn columns_are_named_as_the_query_says() {
     let (held, _known) = people();
     let text = "MATCH (n:Admin) RETURN n.name, n.age AS age";
     let answer = held.gql(text, &BTreeMap::new()).unwrap();
-    assert_eq!(answer.columns(), ["n.name", "age"]);
+    let names: Vec<_> = answer.columns().iter().map(ResultColumn::name).collect();
+    assert_eq!(names, ["n.name", "age"]);
 }
 
 #[test]

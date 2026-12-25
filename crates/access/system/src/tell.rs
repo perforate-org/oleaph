@@ -133,7 +133,8 @@ impl Told {
             return Some(index.definition(relation.name(), naming));
         }
         let nth = usize::try_from(nth).ok()?.checked_sub(1)?;
-        index.column(nth)
+        // PostgreSQL has no column be one of no name.
+        Some(index.column(nth).unwrap_or_default())
     }
 
     /// The sequence that numbers `column` of the table that is `of`.

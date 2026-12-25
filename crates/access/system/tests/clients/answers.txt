@@ -396,3 +396,347 @@ ann | true | false | false
 -- drizzle-kit, 99
 -- drizzle-kit, 100
 -- drizzle-kit, 101
+-- any, 102
+0 bytes | 10239 bytes | 10 kB | -10 kB | 11 kB | 20 kB | 10239 kB | 10 MB | 22 GB | 8192 PB
+-- any, 103
+integer | 20 | character varying | numeric[] | true | text[] | text | -
+-- any, 104
+public | 11 | pg_catalog | 1242 | boolin
+-- any, 105
+person | knows | person | - | - | pg_class | information_schema.tables | integer | - | -
+-- any, 106
+! relation "nobody" does not exist
+-- any, 107
+! type "nothing" does not exist
+-- any, 108
+! schema "nowhere" does not exist
+-- any, 109
+knows[] | _knows
+person[] | _person
+knows | knows
+person | person
+-- any, 110
+character varying(40) | numeric(10,2) | character varying(40)[] | character(1) | numeric(10,2)[] | text | ???
+-- any, 111
+heap | -
+-- any, 112
+! configuration parameter "nothing.such" does not exist
+-- any, 113
+me
+-- any, 114
+knows | true
+person | true
+person_id_seq | false
+person_pkey | false
+pg_class | false
+-- any, 115
+person | 0
+-- any, 116
+ann | UTF8 | unknown (OID=4000) | 4000 | 4000 | 4000 | 4000
+-- any, 117
+email | false | CREATE UNIQUE INDEX person_email_key ON public.person USING btree (email)
+name | false | CREATE INDEX person_name ON public.person USING btree (name)
+id | false | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
+-- whole, 118
+16 | bool | 11 | 10 | 1 | true | b | B | true | true | , | 0 | - | 0 | 1000 | boolin | - | - | - | - | - | - | c | p | false | 0 | -1 | 0 | 0 | - | - | -
+17 | bytea | 11 | 10 | -1 | false | b | U | false | true | , | 0 | - | 0 | 1001 | byteain | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+18 | char | 11 | 10 | 1 | true | b | Z | false | true | , | 0 | - | 0 | 1002 | charin | - | - | - | - | - | - | c | p | false | 0 | -1 | 0 | 0 | - | - | -
+19 | name | 11 | 10 | 64 | false | b | S | false | true | , | 0 | - | 18 | 1003 | namein | - | - | - | - | - | - | c | p | false | 0 | -1 | 0 | 950 | - | - | -
+20 | int8 | 11 | 10 | 8 | true | b | N | false | true | , | 0 | - | 0 | 1016 | int8in | - | - | - | - | - | - | d | p | false | 0 | -1 | 0 | 0 | - | - | -
+21 | int2 | 11 | 10 | 2 | true | b | N | false | true | , | 0 | - | 0 | 1005 | int2in | - | - | - | - | - | - | s | p | false | 0 | -1 | 0 | 0 | - | - | -
+22 | int2vector | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 21 | 1006 | int2vectorin | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+23 | int4 | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 1007 | int4in | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+24 | regproc | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 1008 | regprocin | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+25 | text | 11 | 10 | -1 | false | b | S | true | true | , | 0 | - | 0 | 1009 | textin | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 100 | - | - | -
+26 | oid | 11 | 10 | 4 | true | b | N | true | true | , | 0 | - | 0 | 1028 | oidin | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+30 | oidvector | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 26 | 1013 | oidvectorin | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+114 | json | 11 | 10 | -1 | false | b | U | false | true | , | 0 | - | 0 | 199 | json_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+199 | _json | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 114 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+700 | float4 | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 1021 | float4in | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+701 | float8 | 11 | 10 | 8 | true | b | N | true | true | , | 0 | - | 0 | 1022 | float8in | - | - | - | - | - | - | d | p | false | 0 | -1 | 0 | 0 | - | - | -
+1000 | _bool | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 16 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1001 | _bytea | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 17 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1002 | _char | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 18 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1003 | _name | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 19 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 950 | - | - | -
+1005 | _int2 | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 21 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1006 | _int2vector | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 22 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1007 | _int4 | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 23 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1008 | _regproc | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 24 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1009 | _text | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 25 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 100 | - | - | -
+1013 | _oidvector | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 30 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1014 | _bpchar | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1042 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 100 | - | - | -
+1015 | _varchar | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1043 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 100 | - | - | -
+1016 | _int8 | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 20 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+1021 | _float4 | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 700 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1022 | _float8 | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 701 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+1028 | _oid | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 26 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1042 | bpchar | 11 | 10 | -1 | false | b | S | false | true | , | 0 | - | 0 | 1014 | bpcharin | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 100 | - | - | -
+1043 | varchar | 11 | 10 | -1 | false | b | S | false | true | , | 0 | - | 0 | 1015 | varcharin | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 100 | - | - | -
+1082 | date | 11 | 10 | 4 | true | b | D | false | true | , | 0 | - | 0 | 1182 | date_in | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+1083 | time | 11 | 10 | 8 | true | b | D | false | true | , | 0 | - | 0 | 1183 | time_in | - | - | - | - | - | - | d | p | false | 0 | -1 | 0 | 0 | - | - | -
+1114 | timestamp | 11 | 10 | 8 | true | b | D | false | true | , | 0 | - | 0 | 1115 | timestamp_in | - | - | - | - | - | - | d | p | false | 0 | -1 | 0 | 0 | - | - | -
+1115 | _timestamp | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1114 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+1182 | _date | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1082 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1183 | _time | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1083 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+1184 | timestamptz | 11 | 10 | 8 | true | b | D | true | true | , | 0 | - | 0 | 1185 | timestamptz_in | - | - | - | - | - | - | d | p | false | 0 | -1 | 0 | 0 | - | - | -
+1185 | _timestamptz | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1184 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+1186 | interval | 11 | 10 | 16 | false | b | T | true | true | , | 0 | - | 0 | 1187 | interval_in | - | - | - | - | - | - | d | p | false | 0 | -1 | 0 | 0 | - | - | -
+1187 | _interval | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1186 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+1231 | _numeric | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1700 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1266 | timetz | 11 | 10 | 12 | false | b | D | false | true | , | 0 | - | 0 | 1270 | timetz_in | - | - | - | - | - | - | d | p | false | 0 | -1 | 0 | 0 | - | - | -
+1270 | _timetz | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 1266 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+1700 | numeric | 11 | 10 | -1 | false | b | N | false | true | , | 0 | - | 0 | 1231 | numeric_in | - | - | - | - | - | - | i | m | false | 0 | -1 | 0 | 0 | - | - | -
+2205 | regclass | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 2210 | regclassin | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+2206 | regtype | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 2211 | regtypein | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+2210 | _regclass | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 2205 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+2211 | _regtype | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 2206 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+2950 | uuid | 11 | 10 | 16 | false | b | U | false | true | , | 0 | - | 0 | 2951 | uuid_in | - | - | - | - | - | - | c | p | false | 0 | -1 | 0 | 0 | - | - | -
+2951 | _uuid | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 2950 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+3802 | jsonb | 11 | 10 | -1 | false | b | U | false | true | , | 0 | - | 0 | 3807 | jsonb_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+3807 | _jsonb | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 3802 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+4089 | regnamespace | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 4090 | regnamespacein | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+4090 | _regnamespace | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 4089 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+603979776 | person | 2200 | 10 | -1 | false | c | C | false | true | , | 335544320 | - | 0 | 603979777 | record_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+603979777 | _person | 2200 | 10 | -1 | false | b | A | false | true | , | 0 | - | 603979776 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+738197504 | knows | 2200 | 10 | -1 | false | c | C | false | true | , | 469762048 | - | 0 | 738197505 | record_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+738197505 | _knows | 2200 | 10 | -1 | false | b | A | false | true | , | 0 | - | 738197504 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
+-- whole, 119
+1978 | 403 | int4_ops | 11 | 10 | 1976 | 23 | true | 0
+1979 | 403 | int2_ops | 11 | 10 | 1976 | 21 | true | 0
+1981 | 403 | oid_ops | 11 | 10 | 1989 | 26 | true | 0
+3122 | 403 | date_ops | 11 | 10 | 434 | 1082 | true | 0
+3123 | 403 | float8_ops | 11 | 10 | 1970 | 701 | true | 0
+3124 | 403 | int8_ops | 11 | 10 | 1976 | 20 | true | 0
+3125 | 403 | numeric_ops | 11 | 10 | 1988 | 1700 | true | 0
+3126 | 403 | text_ops | 11 | 10 | 1994 | 25 | true | 0
+3127 | 403 | timestamptz_ops | 11 | 10 | 434 | 1184 | true | 0
+3128 | 403 | timestamp_ops | 11 | 10 | 434 | 1114 | true | 0
+10000 | 403 | array_ops | 11 | 10 | 397 | 2277 | true | 0
+10003 | 403 | bool_ops | 11 | 10 | 424 | 16 | true | 0
+10004 | 403 | bpchar_ops | 11 | 10 | 426 | 1042 | true | 0
+10006 | 403 | bytea_ops | 11 | 10 | 428 | 17 | true | 0
+10012 | 403 | float4_ops | 11 | 10 | 1970 | 700 | true | 0
+10022 | 403 | interval_ops | 11 | 10 | 1982 | 1186 | true | 0
+10028 | 403 | name_ops | 11 | 10 | 1994 | 19 | true | 0
+10038 | 403 | time_ops | 11 | 10 | 1996 | 1083 | true | 0
+10041 | 403 | timetz_ops | 11 | 10 | 2000 | 1266 | true | 0
+10065 | 403 | uuid_ops | 11 | 10 | 2968 | 2950 | true | 0
+10088 | 403 | jsonb_ops | 11 | 10 | 4033 | 3802 | true | 0
+-- whole, 120
+100 | default | 11 | 10 | d | true | -1 | - | - | - | - | -
+950 | C | 11 | 10 | c | true | -1 | C | C | - | - | -
+951 | POSIX | 11 | 10 | c | true | -1 | POSIX | POSIX | - | - | -
+-- whole, 121
+16384 | shop | 10 | 6 | c | false | true | -1 | 0 | 0 | 1663 | C.UTF-8 | C.UTF-8 | - | - | - | -
+-- whole, 122
+1663 | pg_default | 10 | - | -
+1664 | pg_global | 10 | - | -
+-- whole, 123
+ann | 10 | false | false | false | false | ******** | - | -
+-- whole, 124
+UTC | UTC | P0D | false
+-- whole, 125
+default_table_access_method | heap | - | - | - | - | user | string | default | - | - | - | heap | heap | - | - | false
+-- whole, 126
+34 | namein | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | namein | - | - | - | -
+38 | int2in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | int2in | - | - | - | -
+40 | int2vectorin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | int2vectorin | - | - | - | -
+42 | int4in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | int4in | - | - | - | -
+44 | regprocin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | regprocin | - | - | - | -
+46 | textin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | textin | - | - | - | -
+54 | oidvectorin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | oidvectorin | - | - | - | -
+200 | float4in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | float4in | - | - | - | -
+214 | float8in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | float8in | - | - | - | -
+321 | json_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | json_in | - | - | - | -
+460 | int8in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | int8in | - | - | - | -
+750 | array_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | array_in | - | - | - | -
+1044 | bpcharin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | bpcharin | - | - | - | -
+1046 | varcharin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | varcharin | - | - | - | -
+1084 | date_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | date_in | - | - | - | -
+1143 | time_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | time_in | - | - | - | -
+1150 | timestamptz_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | timestamptz_in | - | - | - | -
+1160 | interval_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | interval_in | - | - | - | -
+1242 | boolin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | boolin | - | - | - | -
+1244 | byteain | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | byteain | - | - | - | -
+1245 | charin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | charin | - | - | - | -
+1312 | timestamp_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | timestamp_in | - | - | - | -
+1350 | timetz_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | timetz_in | - | - | - | -
+1701 | numeric_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | numeric_in | - | - | - | -
+1798 | oidin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | oidin | - | - | - | -
+2218 | regclassin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | regclassin | - | - | - | -
+2220 | regtypein | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | regtypein | - | - | - | -
+2290 | record_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | record_in | - | - | - | -
+2952 | uuid_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | uuid_in | - | - | - | -
+3806 | jsonb_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | jsonb_in | - | - | - | -
+4084 | regnamespacein | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | regnamespacein | - | - | - | -
+-- whole, 127
+1259 | pg_class | 11 | 0 | 0 | 10 | 2 | 1259 | 0 | 0 | -1 | 0 | 0 | false | false | p | r | 33 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+12063 | pg_views | 11 | 0 | 0 | 10 | 0 | 12063 | 0 | 0 | -1 | 0 | 0 | false | false | p | v | 4 | 0 | true | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+12069 | columns | 13256 | 0 | 0 | 10 | 0 | 12069 | 0 | 0 | -1 | 0 | 0 | false | false | p | v | 44 | 0 | true | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+335544320 | person | 2200 | 603979776 | 0 | 10 | 2 | 335544320 | 0 | 0 | -1 | 0 | 0 | true | false | p | r | 14 | 0 | false | true | false | false | false | true | d | false | 0 | 0 | 0 | - | - | -
+469762048 | knows | 2200 | 738197504 | 0 | 10 | 2 | 469762048 | 0 | 0 | -1 | 0 | 0 | true | false | p | r | 4 | 0 | false | true | false | false | false | true | d | false | 0 | 0 | 0 | - | - | -
+805306368 | person_pkey | 2200 | 0 | 0 | 10 | 403 | 805306368 | 0 | 0 | -1 | 0 | 0 | false | false | p | i | 1 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+805306369 | person_email_key | 2200 | 0 | 0 | 10 | 403 | 805306369 | 0 | 0 | -1 | 0 | 0 | false | false | p | i | 1 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+805306370 | knows_w_key | 2200 | 0 | 0 | 10 | 403 | 805306370 | 0 | 0 | -1 | 0 | 0 | false | false | p | i | 1 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+805306371 | person_name | 2200 | 0 | 0 | 10 | 403 | 805306371 | 0 | 0 | -1 | 0 | 0 | false | false | p | i | 1 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+1677721600 | person_id_seq | 2200 | 0 | 0 | 10 | 0 | 1677721600 | 0 | 0 | -1 | 0 | 0 | false | false | p | S | 0 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+1677721612 | person_k_seq | 2200 | 0 | 0 | 10 | 0 | 1677721612 | 0 | 0 | -1 | 0 | 0 | false | false | p | S | 0 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+1677721613 | person_a_seq | 2200 | 0 | 0 | 10 | 0 | 1677721613 | 0 | 0 | -1 | 0 | 0 | false | false | p | S | 0 | 0 | false | false | false | false | false | true | n | false | 0 | 0 | 0 | - | - | -
+-- whole, 128
+2610 | indexrelid | 26 | 4 | 1 | -1 | -1 | 0 | true | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indrelid | 26 | 4 | 2 | -1 | -1 | 0 | true | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indnatts | 21 | 2 | 3 | -1 | -1 | 0 | true | s | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indnkeyatts | 21 | 2 | 4 | -1 | -1 | 0 | true | s | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indisunique | 16 | 1 | 5 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indnullsnotdistinct | 16 | 1 | 6 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indisprimary | 16 | 1 | 7 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indisexclusion | 16 | 1 | 8 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indimmediate | 16 | 1 | 9 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indisclustered | 16 | 1 | 10 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indisvalid | 16 | 1 | 11 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indcheckxmin | 16 | 1 | 12 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indisready | 16 | 1 | 13 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indislive | 16 | 1 | 14 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indisreplident | 16 | 1 | 15 | -1 | -1 | 0 | true | c | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indkey | 22 | -1 | 16 | -1 | -1 | 1 | false | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indcollation | 30 | -1 | 17 | -1 | -1 | 1 | false | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indclass | 30 | -1 | 18 | -1 | -1 | 1 | false | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indoption | 22 | -1 | 19 | -1 | -1 | 1 | false | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+2610 | indexprs | 25 | -1 | 20 | -1 | -1 | 0 | false | i | x |  | false | false | false |  |  | false | true | 0 | -1 | 100 | - | - | - | -
+2610 | indpred | 25 | -1 | 21 | -1 | -1 | 0 | false | i | x |  | false | false | false |  |  | false | true | 0 | -1 | 100 | - | - | - | -
+335544320 | id | 20 | 8 | 1 | -1 | -1 | 0 | true | d | p |  | true | true | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | email | 25 | -1 | 2 | -1 | -1 | 0 | false | i | x |  | true | false | false |  |  | false | true | 0 | -1 | 100 | - | - | - | -
+335544320 | name | 1043 | -1 | 3 | -1 | 44 | 0 | false | i | x |  | false | true | false |  |  | false | true | 0 | -1 | 100 | - | - | - | -
+335544320 | score | 1700 | -1 | 4 | -1 | 655366 | 0 | false | i | m |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | born | 1082 | 4 | 5 | -1 | -1 | 0 | true | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | seen | 1184 | 8 | 6 | -1 | -1 | 0 | true | d | p |  | true | true | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | ok | 16 | 1 | 7 | -1 | -1 | 0 | true | c | p |  | false | true | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | n | 23 | 4 | 8 | -1 | -1 | 0 | true | i | p |  | false | true | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | u | 2950 | 16 | 9 | -1 | -1 | 0 | false | c | p |  | false | true | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | j | 3802 | -1 | 10 | -1 | -1 | 0 | false | i | x |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | tags | 1009 | -1 | 11 | -1 | -1 | 1 | false | i | x |  | false | false | false |  |  | false | true | 0 | -1 | 100 | - | - | - | -
+335544320 | r | 700 | 4 | 12 | -1 | -1 | 0 | true | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | k | 23 | 4 | 13 | -1 | -1 | 0 | true | i | p |  | true | false | false | d |  | false | true | 0 | -1 | 0 | - | - | - | -
+335544320 | a | 21 | 2 | 14 | -1 | -1 | 0 | true | s | p |  | true | false | false | a |  | false | true | 0 | -1 | 0 | - | - | - | -
+469762048 | src | 20 | 8 | 1 | -1 | -1 | 0 | true | d | p |  | true | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+469762048 | dst | 20 | 8 | 2 | -1 | -1 | 0 | true | d | p |  | true | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+469762048 | since | 1082 | 4 | 3 | -1 | -1 | 0 | true | i | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+469762048 | w | 701 | 8 | 4 | -1 | -1 | 0 | true | d | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+805306368 | id | 20 | 8 | 1 | -1 | -1 | 0 | true | d | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+805306369 | email | 25 | -1 | 1 | -1 | -1 | 0 | false | i | x |  | false | false | false |  |  | false | true | 0 | -1 | 100 | - | - | - | -
+805306370 | w | 701 | 8 | 1 | -1 | -1 | 0 | true | d | p |  | false | false | false |  |  | false | true | 0 | -1 | 0 | - | - | - | -
+805306371 | name | 1043 | -1 | 1 | -1 | 44 | 0 | false | i | x |  | false | false | false |  |  | false | true | 0 | -1 | 100 | - | - | - | -
+-- whole, 129
+1140850688 | person_pkey | 2200 | p | false | false | true | 335544320 | 0 | 805306368 | 0 | 0 |   |   |   | true | 0 | true | {1} | - | - | - | - | - | - | -
+1140850689 | person_email_key | 2200 | u | false | false | true | 335544320 | 0 | 805306369 | 0 | 0 |   |   |   | true | 0 | true | {2} | - | - | - | - | - | - | -
+1275068417 | knows_w_key | 2200 | u | false | false | true | 469762048 | 0 | 805306370 | 0 | 0 |   |   |   | true | 0 | true | {4} | - | - | - | - | - | - | -
+2080374784 | knows_src_fkey | 2200 | f | false | false | true | 469762048 | 0 | 805306368 | 0 | 335544320 | a | a | s | true | 0 | true | {1} | {1} | - | - | - | - | - | -
+2080374785 | knows_dst_fkey | 2200 | f | false | false | true | 469762048 | 0 | 805306368 | 0 | 335544320 | a | a | s | true | 0 | true | {2} | {1} | - | - | - | - | - | -
+-- whole, 130
+805306368 | 335544320 | 1 | 1 | true | false | true | false | true | false | true | false | true | true | false | {1} | {0} | {3124} | {0} | - | -
+805306369 | 335544320 | 1 | 1 | true | false | false | false | true | false | true | false | true | true | false | {2} | {100} | {3126} | {0} | - | -
+805306370 | 469762048 | 1 | 1 | true | false | false | false | true | false | true | false | true | true | false | {4} | {0} | {3123} | {0} | - | -
+805306371 | 335544320 | 1 | 1 | false | false | false | false | true | false | true | false | true | true | false | {3} | {100} | {3126} | {0} | - | -
+-- whole, 131
+public | knows | knows_w_key | - | CREATE UNIQUE INDEX knows_w_key ON public.knows USING btree (w)
+public | person | person_email_key | - | CREATE UNIQUE INDEX person_email_key ON public.person USING btree (email)
+public | person | person_name | - | CREATE INDEX person_name ON public.person USING btree (name)
+public | person | person_pkey | - | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
+-- whole, 132
+335544320 | 805306368 | public | person | person_pkey | - | - | - | -
+335544320 | 805306369 | public | person | person_email_key | - | - | - | -
+469762048 | 805306370 | public | knows | knows_w_key | - | - | - | -
+335544320 | 805306371 | public | person | person_name | - | - | - | -
+-- whole, 133
+335544320 | public | person | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | -
+469762048 | public | knows | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | -
+-- any, 134
+2 | knows | public
+-- any, 135
+true
+-- whole, 136
+shop | information_schema | ann | - | - | - | -
+shop | pg_catalog | ann | - | - | - | -
+shop | pg_toast | ann | - | - | - | -
+shop | public | ann | - | - | - | -
+-- whole, 137
+shop | public | knows | src | 1 | - | NO | bigint | - | - | 64 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int8 | - | - | - | - | 1 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | knows | dst | 2 | - | NO | bigint | - | - | 64 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int8 | - | - | - | - | 2 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | knows | since | 3 | - | YES | date | - | - | - | - | - | 0 | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | date | - | - | - | - | 3 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | knows | w | 4 | - | YES | double precision | - | - | 53 | 2 | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | float8 | - | - | - | - | 4 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | id | 1 | nextval('person_id_seq'::regclass) | NO | bigint | - | - | 64 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int8 | - | - | - | - | 1 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | email | 2 | - | NO | text | - | 1073741824 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | text | - | - | - | - | 2 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | name | 3 | 'x'::character varying | YES | character varying | 40 | 160 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | varchar | - | - | - | - | 3 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | score | 4 | - | YES | numeric | - | - | 10 | 10 | 2 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | numeric | - | - | - | - | 4 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | born | 5 | - | YES | date | - | - | - | - | - | 0 | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | date | - | - | - | - | 5 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | seen | 6 | now() | NO | timestamp with time zone | - | - | - | - | - | 6 | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | timestamptz | - | - | - | - | 6 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | ok | 7 | true | YES | boolean | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | bool | - | - | - | - | 7 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | n | 8 | 5 | YES | integer | - | - | 32 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int4 | - | - | - | - | 8 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | u | 9 | gen_random_uuid() | YES | uuid | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | uuid | - | - | - | - | 9 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | j | 10 | - | YES | jsonb | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | jsonb | - | - | - | - | 10 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | tags | 11 | - | YES | ARRAY | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | _text | - | - | - | - | 11 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | r | 12 | - | YES | real | - | - | 24 | 2 | - | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | float4 | - | - | - | - | 12 | NO | NO | - | - | - | - | - | NO | NEVER | - | YES
+shop | public | person | k | 13 | - | NO | integer | - | - | 32 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int4 | - | - | - | - | 13 | NO | YES | BY DEFAULT | 1 | 1 | 2147483647 | 1 | NO | NEVER | - | YES
+shop | public | person | a | 14 | - | NO | smallint | - | - | 16 | 2 | 0 | - | - | - | - | - | - | - | - | - | - | - | - | shop | pg_catalog | int2 | - | - | - | - | 14 | NO | YES | ALWAYS | 1 | 1 | 32767 | 1 | NO | NEVER | - | YES
+-- whole, 138
+shop | public | 2200_469762048_1_not_null | shop | public | knows | CHECK | NO | NO | YES | -
+shop | public | 2200_469762048_2_not_null | shop | public | knows | CHECK | NO | NO | YES | -
+shop | public | knows_dst_fkey | shop | public | knows | FOREIGN KEY | NO | NO | YES | -
+shop | public | knows_src_fkey | shop | public | knows | FOREIGN KEY | NO | NO | YES | -
+shop | public | knows_w_key | shop | public | knows | UNIQUE | NO | NO | YES | YES
+shop | public | 2200_335544320_13_not_null | shop | public | person | CHECK | NO | NO | YES | -
+shop | public | 2200_335544320_14_not_null | shop | public | person | CHECK | NO | NO | YES | -
+shop | public | 2200_335544320_1_not_null | shop | public | person | CHECK | NO | NO | YES | -
+shop | public | 2200_335544320_2_not_null | shop | public | person | CHECK | NO | NO | YES | -
+shop | public | 2200_335544320_6_not_null | shop | public | person | CHECK | NO | NO | YES | -
+shop | public | person_email_key | shop | public | person | UNIQUE | NO | NO | YES | YES
+shop | public | person_pkey | shop | public | person | PRIMARY KEY | NO | NO | YES | -
+-- whole, 139
+shop | public | 2200_335544320_13_not_null | k IS NOT NULL
+shop | public | 2200_335544320_14_not_null | a IS NOT NULL
+shop | public | 2200_335544320_1_not_null | id IS NOT NULL
+shop | public | 2200_335544320_2_not_null | email IS NOT NULL
+shop | public | 2200_335544320_6_not_null | seen IS NOT NULL
+shop | public | 2200_469762048_1_not_null | src IS NOT NULL
+shop | public | 2200_469762048_2_not_null | dst IS NOT NULL
+-- whole, 140
+shop | public | knows_dst_fkey | shop | public | knows | dst | 1 | 1
+shop | public | knows_src_fkey | shop | public | knows | src | 1 | 1
+shop | public | knows_w_key | shop | public | knows | w | 1 | -
+shop | public | person_email_key | shop | public | person | email | 1 | -
+shop | public | person_pkey | shop | public | person | id | 1 | -
+-- whole, 141
+shop | public | person | id | shop | public | knows_dst_fkey
+shop | public | person | id | shop | public | knows_src_fkey
+shop | public | knows | w | shop | public | knows_w_key
+shop | public | person | email | shop | public | person_email_key
+shop | public | person | id | shop | public | person_pkey
+-- whole, 142
+shop | public | person | shop | public | knows_dst_fkey
+shop | public | person | shop | public | knows_src_fkey
+shop | public | knows | shop | public | knows_w_key
+shop | public | person | shop | public | person_email_key
+shop | public | person | shop | public | person_pkey
+-- whole, 143
+shop | public | knows_dst_fkey | shop | public | person_pkey | NONE | NO ACTION | NO ACTION
+shop | public | knows_src_fkey | shop | public | person_pkey | NONE | NO ACTION | NO ACTION
+-- whole, 144
+shop | public | person_a_seq | smallint | 16 | 2 | 0 | 1 | 1 | 32767 | 1 | NO
+shop | public | person_id_seq | bigint | 64 | 2 | 0 | 1 | 1 | 9223372036854775807 | 1 | NO
+shop | public | person_k_seq | integer | 32 | 2 | 0 | 1 | 1 | 2147483647 | 1 | NO
+-- whole, 145
+shop | information_schema | columns | - | NONE | NO | NO | - | - | -
+shop | pg_catalog | pg_views | - | NONE | NO | NO | - | - | -
+-- whole, 146
+ann | ann | shop | public | knows | DELETE | YES | NO
+ann | ann | shop | public | knows | INSERT | YES | NO
+ann | ann | shop | public | knows | SELECT | YES | YES
+ann | ann | shop | public | knows | UPDATE | YES | NO
+ann | ann | shop | public | person | DELETE | YES | NO
+ann | ann | shop | public | person | INSERT | YES | NO
+ann | ann | shop | public | person | SELECT | YES | YES
+ann | ann | shop | public | person | UPDATE | YES | NO
+-- whole, 147
+ann
+-- whole, 148
+- | - | UTF8 | UCS | UTF8 | shop | - | -

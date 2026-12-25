@@ -307,6 +307,18 @@ def _decode_decimal(read: Reader) -> Decimal:
     return Decimal((head >> 7, digits, -scale))
 
 
+def padded(value: QueryValue, scale: int) -> QueryValue:
+    """``value``, if it is a decimal, with at least ``scale`` digits after the
+    point: 2.5 as 2.50, as a column that is declared so shows it.
+    """
+    if not isinstance(value, Decimal):
+        return value
+    sign, digits, exponent = value.as_tuple()
+    more = scale + exponent if isinstance(exponent, int) else 0
+    # Unlike ``quantize``, this has room for every digit, whatever the context.
+    return Decimal((sign, digits + (0,) * more, -scale)) if more > 0 else value
+
+
 def _decode_record(read: Reader) -> dict[str, QueryValue]:
     count = read.one(UNSIGNED)
     return {read.text(): decode_value(read) for _ in range(count)}

@@ -62,14 +62,20 @@ impl Oid {
         let nth = u32::try_from(nth).ok().filter(|nth| *nth < 1 << 11)?;
         let table = match rows {
             Rows::Nodes(label) => u32::from(label.id()),
-            Rows::Edges(label) => 1 << 16 | u32::from(label.id()),
+            Rows::Edges(label) => u32::from(label.id()).saturating_add(1 << 16),
         };
-        Some(Self(sort.tag() << 28 | table << 11 | nth))
+        let table = (table << 11).saturating_add(nth);
+        Some(Self((sort.tag() << 28).saturating_add(table)))
     }
 
     /// That of the index `id`; `None` when there have been too many.
     pub(crate) fn of_index(id: IndexId) -> Option<Self> {
-        (id.get() < 1 << 28).then(|| Self(INDEX << 28 | id.get()))
+        Self::numbered(id.get())
+    }
+
+    /// That of the index with `number`.
+    fn numbered(number: u32) -> Option<Self> {
+        (number < 1 << 28).then(|| Self((INDEX << 28).saturating_add(number)))
     }
 
     /// It as a number.
@@ -92,6 +98,14 @@ mod tests {
     use oleaph_gql::Rows;
 
     use super::{Oid, Sort};
+
+    #[test]
+    fn an_index_has_the_number_of_no_other_sort() {
+        let most = (1 << 28) - 1;
+        assert_eq!(Oid::numbered(0), Some(Oid::new(0x3000_0000)));
+        assert_eq!(Oid::numbered(most), Some(Oid::new(0x3fff_ffff)));
+        assert_eq!(Oid::numbered(most + 1), None);
+    }
 
     #[test]
     fn no_two_objects_have_the_same_number() {
