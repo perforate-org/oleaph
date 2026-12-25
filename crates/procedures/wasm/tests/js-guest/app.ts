@@ -35,6 +35,15 @@ const room = sockets({
   },
 });
 
+/** What the host is asked for while the app is built, where there is none. */
+const built = (() => {
+  try {
+    return [performance.now(), Math.random() < 1, crypto.randomUUID()];
+  } catch (error) {
+    return (error as Error).message;
+  }
+})();
+
 const app = new Hono();
 app.get("/", (c) => c.text("hello"));
 app.get("/empty", (c) => c.body(null, 204));
@@ -61,6 +70,34 @@ app.get("/now", (c) => c.text(`${Date.now()} ${db.now()}`));
 app.get("/random", (c) => c.text(String(Math.random())));
 app.get("/users/:id", (c) => c.json({ id: c.req.param("id"), q: c.req.query("q") ?? null }));
 app.post("/echo", async (c) => c.text(await c.req.text()));
+/** Three chunks of one buffer, each made once the last is taken. */
+app.get("/stream", (c) => {
+  const text = new TextEncoder().encode("one two three");
+  const chunks = [text.subarray(0, 4), text.subarray(4, 8), text.subarray(8)];
+  const body = new ReadableStream({
+    async pull(controller) {
+      await Promise.resolve();
+      const chunk = chunks.shift();
+      if (chunk === undefined) controller.close();
+      else controller.enqueue(chunk);
+    },
+  });
+  return c.body(body);
+});
+/** Says a price and a moment in the language asked for, or its first. */
+app.get("/said", (c) => {
+  const language = c.req.query("in");
+  const price = new Intl.NumberFormat(language, { style: "currency", currency: "JPY" }).format(1980);
+  const day = new Date().toLocaleDateString(language, { dateStyle: "long" });
+  return c.text(`${price} ${day} ${(1234.5).toLocaleString(language)}`);
+});
+app.get("/standard", async (c) => {
+  const { later } = await import("./later.ts");
+  const set = await new Promise((resolve) => setImmediate(resolve, "set"));
+  const normal = "e\u0301".normalize() === "\u00e9";
+  return c.json([URL.canParse("/a", "http://b"), URL.canParse("/a"), set, normal, later]);
+});
+app.get("/built", (c) => c.json([built, crypto.randomUUID().length]));
 app.post("/say", async (c) => {
   db.publish("room", await c.req.text());
   return c.text("said");
