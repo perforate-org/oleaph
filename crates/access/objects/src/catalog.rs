@@ -1,17 +1,17 @@
 //! The catalog of a namespace's buckets and objects, in its keys.
 
-use std::future::Future;
 use std::num::NonZeroU16;
 use std::ops::Range;
 use std::time::SystemTime;
 
 use oleaph_client::{Chunk, ChunkName, MOST_CHUNK};
-use oleaph_storage::{AppName, Charge, ENTRIES, OBJECTS};
+use oleaph_storage::{Charge, ENTRIES, OBJECTS};
 
 use crate::entry::{
     Body, Bucket, ETag, Entry, MOST_BODY, MOST_INLINE, Measuring, Moment, Overnoted, Upload,
 };
 use crate::name::{BucketName, ObjectKey};
+use crate::store::{Failed, Found, Put, Store, When};
 use crate::upload::{Parts, UploadId};
 use crate::voucher::VoucherId;
 
@@ -29,95 +29,19 @@ const UPLOADS: &[u8] = b"/u/";
 /// Where the keys of a bucket's vouchers start, after its name.
 const VOUCHERS: &[u8] = b"/g/";
 
+/// Where the keys that say which places a bucket is copied to start, after
+/// its name.
+const PLACES: &[u8] = b"/c/";
+
+/// Where the keys that say what its last copies hold start, after its name.
+const COPIED: &[u8] = b"/r/";
+
 /// The most buckets a namespace lists.
 const MOST_BUCKETS: usize = 10_000;
 
 /// The most objects and common prefixes one listing returns, as S3
 /// returns at most.
 pub const MOST_LISTED: usize = 1000;
-
-/// Why the store under a catalog failed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the store failed: {0}")]
-pub struct Failed(String);
-
-impl Failed {
-    /// A failure that `why` explains.
-    #[must_use]
-    pub fn new(why: impl Into<String>) -> Self {
-        Self(why.into())
-    }
-}
-
-/// When a [`Store`] puts a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum When {
-    /// Whatever the key holds.
-    Always,
-    /// Only when the key holds nothing.
-    Absent,
-}
-
-/// What a [`Store`] did with a value it was asked to put.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Put {
-    /// It stored it.
-    Stored,
-    /// It stored nothing: the key held a value and the put was
-    /// [`When::Absent`].
-    Present,
-}
-
-/// Keys a [`Store`] found, in order, with their values.
-pub type Found = Vec<(Vec<u8>, Vec<u8>)>;
-
-/// The keys of a namespace a catalog lies in.
-pub trait Store: Send + Sync {
-    /// What `key` holds.
-    fn get(&self, key: &[u8]) -> impl Future<Output = Result<Option<Vec<u8>>, Failed>> + Send;
-
-    /// The first `most` keys from `start` (included) to `end` (not), in
-    /// order, with their values.
-    fn scan(
-        &self,
-        start: &[u8],
-        end: &[u8],
-        most: usize,
-    ) -> impl Future<Output = Result<Found, Failed>> + Send;
-
-    /// Puts `value` at `key`, as `when` says.
-    fn put(
-        &self,
-        key: Vec<u8>,
-        value: Vec<u8>,
-        when: When,
-    ) -> impl Future<Output = Result<Put, Failed>> + Send;
-
-    /// Deletes what `key` holds, if anything.
-    fn delete(&self, key: Vec<u8>) -> impl Future<Output = Result<(), Failed>> + Send;
-
-    /// Has `chunk` held beside the shard that holds `key`, once and for
-    /// all, outside its history.
-    fn hold(&self, key: &[u8], chunk: &Chunk) -> impl Future<Output = Result<(), Failed>> + Send;
-
-    /// The chunk named `name` held beside the shard that holds `key`, if
-    /// it is held there.
-    fn chunk(
-        &self,
-        key: &[u8],
-        name: ChunkName,
-    ) -> impl Future<Output = Result<Option<Chunk>, Failed>> + Send;
-
-    /// The app whose call reaches the keys by it, if an app's call does:
-    /// a bucket an app makes is its own, and closed to every other
-    /// store. None reaches them from outside the namespace's apps, as an
-    /// S3 client does.
-    fn app(&self) -> Option<&AppName> {
-        None
-    }
-}
 
 /// Why a catalog did not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -332,8 +256,8 @@ impl Listed {
 /// | `objects/_/<bucket>` | the bucket ([`Bucket`]) |
 /// | `objects/<bucket>/k/<key>` | the object ([`Entry`]) |
 ///
-/// Uploads in parts ([`crate::Uploads`]) and vouchers
-/// ([`crate::Vouchers`]) lie beside a bucket's objects.
+/// Uploads in parts ([`crate::Uploads`]), vouchers ([`crate::Vouchers`]) and
+/// where it is copied to ([`crate::Copying`]) lie beside a bucket's objects.
 #[derive(Debug, Clone)]
 pub struct Catalog<S> {
     store: S,
@@ -377,7 +301,14 @@ impl<S: Store> Catalog<S> {
         if !self.store.scan(&start, &end, 1).await?.is_empty() {
             return Err(Refused::BucketNotEmpty);
         }
-        Ok(self.store.delete(bucket_key(bucket)).await?)
+        self.store.delete(bucket_key(bucket)).await?;
+        // A bucket made under its name later is another, copied nowhere.
+        for under in [places_of(bucket, ""), copied_of(bucket, "")] {
+            for (key, _) in self.store.scan(&under, &past(&under), MOST_LISTED).await? {
+                self.store.delete(key).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Every bucket, by name, the ones closed to it too.
@@ -876,8 +807,20 @@ pub(crate) fn voucher_key(bucket: &BucketName, id: VoucherId) -> Vec<u8> {
     .concat()
 }
 
+/// The key that says that `bucket` is copied to `place`, or where they start
+/// for an empty `place`.
+pub(crate) fn places_of(bucket: &BucketName, place: &str) -> Vec<u8> {
+    [OBJECTS, bucket.as_bytes(), PLACES, place.as_bytes()].concat()
+}
+
+/// The key of what the last copy of `bucket` at `place` holds, or where they
+/// start for an empty `place`.
+pub(crate) fn copied_of(bucket: &BucketName, place: &str) -> Vec<u8> {
+    [OBJECTS, bucket.as_bytes(), COPIED, place.as_bytes()].concat()
+}
+
 /// The first key after `key`.
-fn next_key(key: &[u8]) -> Vec<u8> {
+pub(crate) fn next_key(key: &[u8]) -> Vec<u8> {
     [key, &[0]].concat()
 }
 
