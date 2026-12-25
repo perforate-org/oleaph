@@ -470,8 +470,10 @@ proptest! {
             let kinds = of().take(6).enumerate();
             let mut each: Vec<_> = kinds
                 .flat_map(|(kind, _)| of().skip(kind).step_by(6))
-                .map(GraphRead::Neighbors)
+                .flat_map(|of| [GraphRead::Neighbors(of), GraphRead::Edges(of)])
                 .collect();
+            // Those of a kind one after another, so that they go together.
+            each.sort_by_key(|read| matches!(read, GraphRead::Edges(_)));
             each.extend(of().flat_map(|read| [GraphRead::Neighbors(read), GraphRead::Degree(read)]));
             each.extend(has.iter().map(|(vertex, _)| GraphRead::Incident(*vertex, 1)));
             for half in [&shard, &right] {
