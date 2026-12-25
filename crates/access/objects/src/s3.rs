@@ -45,8 +45,7 @@ use hyper_util::rt::TokioIo;
 use oleaph_shard::NamespaceId;
 use tokio::net::TcpListener;
 
-use crate::catalog::{Catalog, Filling, Store};
-use crate::multipart::Uploads;
+use crate::catalog::{Catalog, Filling};
 use crate::s3::fault::Fault;
 pub use crate::s3::keyring::{Keyed, Keyring, LEAST_SECRET, Unreadable};
 use crate::s3::opening::Opening;
@@ -55,6 +54,8 @@ use crate::s3::reply::{Carried, Reply};
 use crate::s3::request::{Asked, At, Read};
 use crate::s3::sigv4::Signed;
 use crate::s3::uploading::{MOST_COMPLETION, Uploading, completion};
+use crate::store::Store;
+use crate::view::multipart::Uploads;
 
 /// The most bytes the body of a request that puts no object may hold as
 /// it is sent; an object's body is taken as it comes, up to

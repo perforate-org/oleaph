@@ -115,6 +115,14 @@ pub enum NodeError {
     /// that holds something already.
     #[error("--archive names an archive in use: a restored cluster needs a new one")]
     Archived,
+    /// The buckets of a namespace, or their copies, could not be read or
+    /// written.
+    #[error(transparent)]
+    Kept(#[from] oleaph_keeper::Trouble),
+    /// Some buckets are not copied to all places they are to be copied to:
+    /// how each of them fared.
+    #[error("not all is copied\n{0}")]
+    Uncopied(String),
     /// A client's operation failed.
     #[error(transparent)]
     Client(#[from] oleaph_client::Error),

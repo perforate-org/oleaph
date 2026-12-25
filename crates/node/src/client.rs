@@ -8,6 +8,7 @@
 pub mod chunks;
 pub mod daemon;
 mod faces;
+pub mod keeping;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

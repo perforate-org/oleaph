@@ -16,6 +16,8 @@ mod apps;
 mod archive;
 #[path = "console/daemon.rs"]
 mod daemon;
+#[path = "console/kept.rs"]
+mod kept;
 #[path = "console/ledger.rs"]
 mod ledger;
 #[path = "console/objects.rs"]
