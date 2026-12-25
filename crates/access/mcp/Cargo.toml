@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-mcp"
-description = "OleaphDB as an MCP server: an AI asks, searches, reads and remembers in one namespace over the Model Context Protocol"
+description = "Oleaph DB as an MCP server: an AI asks, searches, reads and remembers in one namespace over the Model Context Protocol"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-index"
-description = "The search index an OleaphDB replica keeps beside its key-value state: passages of each document's text, BM25 over them and their embeddings, searched together"
+description = "The search index an Oleaph DB replica keeps beside its key-value state: passages of each document's text, BM25 over them and their embeddings, searched together"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

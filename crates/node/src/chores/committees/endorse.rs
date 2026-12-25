@@ -54,7 +54,8 @@ use oleaph_consensus::Replicated as _;
 use oleaph_meta::global::{Refusal, Standby};
 use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
-use oleaph_storage::{Span, Window};
+use oleaph_storage::{Deadline, Span, Window};
+use tokio::time::timeout;
 
 use crate::charter::Committees;
 use crate::client;
@@ -232,30 +233,45 @@ pub(super) async fn read(
     spans: &[Span],
 ) -> Option<Entries> {
     let windows: Vec<_> = spans.iter().cloned().map(Window::from).collect();
-    let proven = prove(committees, client, (replica, registry), &windows).await;
+    let proven = prove(
+        committees,
+        client,
+        (replica, registry),
+        (&windows, Deadline::ZERO),
+    )
+    .await;
     proven.map(|(_proofs, entries)| entries)
 }
 
+/// How long this node's own replica may take to have its committee say
+/// something anew.
+const PATIENCE: Duration = Duration::from_secs(1);
+
 /// The keys each of `windows` asks for, read as [`read`] does, with the
-/// proofs, for the shard of `replica` to act on.
+/// proofs, for the shard of `replica` to act on: of a state that committee
+/// vouched for at `since` or later.
 pub(super) async fn prove(
     committees: &Committees,
     client: &Client<Quic, Wall>,
     (replica, registry): (&BftReplica, ShardId),
-    windows: &[Window],
+    (windows, since): (&[Window], Deadline),
 ) -> Option<(Listed, Entries)> {
     let terms = replica.terms();
     let vouchers = terms.believes(registry)?;
     let open = |listed: &Listed| listed.entries(registry, vouchers, windows).ok();
-    let own = committees
-        .get(&registry)
-        .and_then(|source| source.listed(windows));
+    let own = match committees.get(&registry) {
+        Some(source) => {
+            let listed = source.listed_since(windows, since);
+            timeout(PATIENCE, listed).await.ok().flatten()
+        }
+        None => None,
+    };
     if let Some(proven) = own.and_then(|listed| open(&listed).map(|entries| (listed, entries))) {
         return Some(proven);
     }
     let members = vouchers.committee().members();
     let listed = client
-        .listed(registry, members, windows.to_vec(), |listed| {
+        .listed(registry, members, (windows.to_vec(), since), |listed| {
             open(listed).is_some()
         })
         .await?;

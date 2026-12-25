@@ -1,12 +1,34 @@
-# OleaphDB
+# Oleaph
 
-速さも信頼も、データごとに選べるデータベース。
+速さも信頼も、データごとに選べるデータベースと、その上で動くサービス。
 
 Oleaph(オリーフ)は Gleaph の G を閉じて円にした名前で、P2P のノードの輪と、
 すべてのデータモデルを包む円を表す。Oleaph はネットワークとエコシステム全体、
-OleaphDB はそのデータベース本体を指す。
+Oleaph DB はそのデータベース本体を指す。
 
-独立運営者による P2P マルチモデルデータベース(作業中)。
+独立した運営者が P2P で動かすマルチモデルデータベースを土台にする(作業中)。
+
+## サービス
+
+土台は Oleaph DB で、ほかの 4 つはその上で動き、状態を名前空間に置く。
+
+| サービス | 役割 | 状態 |
+| --- | --- | --- |
+| **Oleaph DB** | KV とグラフのデータベース。Redis クライアント、GQL、SQL、TypeScript・Python・Rust から使う | 動く。PostgreSQL クライアントの入口は作業中 |
+| **Oleaph Apps** | 呼ばれたときに動くバックエンド。JavaScript か Rust で書き、HTTP と WebSocket で呼ぶ([使い方](#アプリを-http-で呼ぶ)) | 動く |
+| **Oleaph Daemons** | 動き続けるプログラム。書き換えていない Discord・Telegram・Twitch の bot と Slack アプリを動かし、機械が落ちても続ける([使い方](#常駐プログラムを動かす)) | 動く。CFT だけ |
+| **Oleaph Storage** | S3 互換のファイル置き場(`oleaph run --s3`) | 動く。失われた複製の修復は作業中 |
+| **Oleaph Front** | Web サイトを配る(ISR) | 設計中。動くものはまだない |
+
+だれをどこまで信頼するかを名前空間ごとに選ぶ([名前空間](#名前空間))。Daemons は、今は CFT の
+名前空間だけで動く。
+
+| 選択 | 特徴 | 信頼するもの |
+| --- | --- | --- |
+| **CFT** | 速い。過半数のノードが動いていれば止まらない | 1 人の運営者 |
+| **BFT** | 運営者の 3 分の 1 未満が不正をしても、正しさを保つ | 運営者の 3 分の 2 より多く |
+
+## 今の段階
 
 現在は Phase 4(シャード分割)。
 
@@ -248,17 +270,17 @@ $K client --dir client --peer $P1 get apple get melon
 
 ### 常駐プログラムを動かす
 
-`oleaph worker` は、書き換えていない Discord bot・Slack アプリ・Telegram bot・Twitch bot を動かし
-(Node.js か Python)、その状態を CFT の
-名前空間に置く。動かしてよい機械のそれぞれで同じ名前(ここでは `support-bot`)を付けて起動して
-おくと、1 つだけが bot を動かし、ほかは待つ。動かしている機械が落ちると、数秒でほかの機械が
+Oleaph Daemons のコマンド `oleaph daemon` は、書き換えていない Discord bot・Slack アプリ・
+Telegram bot・Twitch bot を動かし(Node.js か Python)、その状態を CFT の名前空間に置く。
+動かしてよい機械のそれぞれで同じ名前(ここでは `support-bot`)を付けて起動しておくと、
+1 つだけが bot を動かし、ほかは待つ。動かしている機械が落ちると、数秒でほかの機械が
 続きから動かす。発言の処理は、途中で落ちても最後まで行われる。Discord では返信は二重にならない。
 
 ```sh
-$K worker support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js
-$K worker support-app --dir client --peer $P1 --slack-tokens tokens.txt -- node app.js
-$K worker telegram-bot --dir client --peer $P1 --telegram-token token.txt -- python3 bot.py
-$K worker twitch-bot --dir client --peer $P1 --twitch-credentials credentials.txt -- node bot.js
+$K daemon support-bot --dir client --peer $P1 --discord-token token.txt -- node bot.js
+$K daemon support-app --dir client --peer $P1 --slack-tokens tokens.txt -- node app.js
+$K daemon telegram-bot --dir client --peer $P1 --telegram-token token.txt -- python3 bot.py
+$K daemon twitch-bot --dir client --peer $P1 --twitch-credentials credentials.txt -- node bot.js
 ```
 
 Slack アプリは Socket Mode を使うものに限る。`tokens.txt` には、1 行目に `xapp-`、2 行目に `xoxb-` で
@@ -305,7 +327,7 @@ redis-cli get apple
 1 シャードで済む書き込みはそのシャードのログに 1 コマンドで入り、`MSET` はキーが複数の
 シャードにまたがると二相コミットで全部か無しかになる。`INCR` など読んでから書くコマンドは、
 シャードが適用するときに読んで書く 1 つのスクリプトになる。
-OleaphDB 独自の拡張として、`INCR`・`DECR`・`INCRBY`・`DECRBY` の後に `MIN n`・`MAX n` を
+Oleaph DB 独自の拡張として、`INCR`・`DECR`・`INCRBY`・`DECRBY` の後に `MIN n`・`MAX n` を
 付けると、和がその範囲を外れるときは何も書かず nil を返す(`DECRBY stamina 10 MIN 0` は足りる
 ときだけ減らす。1 往復で `WATCH` も Lua も要らない)。`MULTI` の中で範囲を外れると `EXEC` 全体が
 何も書かずエラーになる。複数キーの `DEL` はキーごとに消す。
@@ -676,7 +698,12 @@ oleaph namespace --dir me --charter directory --charter shared erase shop
 その名前空間の中で済むトランザクション。グラフ・アプリ・ほかの名前空間とのトランザクションは
 まだ使えない。`erase` は中身をすべて消し、元に戻せない。
 
-混んだシャードの名前空間は、台帳が載せてよいとする別のシャードへ、steward が移せる。
+載せるシャードが 2 つ以上あれば、混んだシャードの名前空間は、空いたシャードへひとりでに移る。
+混んだとみなすのは、余りの 8 割を 1 分の間に使ったとき。そのとき余りを一番使った名前空間を、
+一番空いたシャードへ移す。移してもほとんど楽にならないとき、たとえば 1 つの名前空間だけで
+混んでいるときは、移さない。1 度移したら、次に移すまで数分は様子を見る。
+
+steward は、混んでいなくても、台帳が載せてよいとする別のシャードへ移せる。
 
 ```sh
 oleaph namespace --dir steward --charter directory --charter shared --charter roomy move shop 92

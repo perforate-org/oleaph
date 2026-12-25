@@ -845,12 +845,30 @@ impl<H: Host> Replica<H> {
 
     /// Proofs of the keys each of `windows` asks for, all of one state the
     /// committee certified, for a shard that follows this one as its
-    /// registry, or acts on what it holds: if a quorum says it applied one of the last few ledgers
-    /// of the replica, and there are at most 16 windows.
+    /// registry, or acts on what it holds: if a quorum says it applied one
+    /// of the last few ledgers of the replica, and there are at most 16
+    /// windows.
     #[must_use]
     pub fn listed(&self, windows: &[Window]) -> Option<Listed> {
         let claims: Vec<_> = windows.iter().cloned().map(Claim::Keys).collect();
         Listed::new(self.certify_each(&claims, Weight::Quorum)?)
+    }
+
+    /// What [`Replica::listed`] gives, once a quorum says so at `moment` or
+    /// later. A shard that no one writes to rests, and says nothing: this
+    /// has it make a height, as [`Replicated::pledge`] does. `None` when the
+    /// replica stops before.
+    pub async fn listed_since(&self, windows: &[Window], moment: Deadline) -> Option<Listed> {
+        loop {
+            // The wait begins before the look, so that it misses no move.
+            let moved = self.moves();
+            let said = self.attested(Weight::Quorum);
+            if said.map_or(Deadline::ZERO, |said| clocked(said.time())) >= moment {
+                return self.listed(windows);
+            }
+            let _closed = self.closing(moment);
+            moved.await.ok()?;
+        }
     }
 
     /// A proof of each of `claims`, all of one ledger, with the

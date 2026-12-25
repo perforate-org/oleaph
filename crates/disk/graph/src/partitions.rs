@@ -29,7 +29,7 @@ use crate::change::Change;
 use crate::change::intents::EdgeIntents;
 use crate::found::Finding;
 use crate::id::{Ends, GlobalVertexId, Vgp};
-use crate::intent::{Act, EdgeIntent, Pick, Unfit};
+use crate::intent::{Act, Carried, EdgeIntent, Pick, Unfit};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
 use crate::partitions::ghosts::{Ghosts, View};
@@ -557,14 +557,39 @@ impl<M: Memory + Default> Partitions<M> {
         self.holding(intent.vgps(), |held| {
             // Every end is checked before any is changed, so that a
             // refused edge leaves no ghost behind.
-            for vertex in intent.vertices() {
-                let vgp = vertex.vgp();
-                held.partition(vgp)?.takes(vgp, vertex, intent)?;
-            }
+            held.check_vertices(intent)?;
             match intent.act() {
                 Act::Link(value, _) => held.link(intent, value.as_ref()),
-                Act::Unlink(pick) => held.unlink(intent, pick),
+                Act::Unlink(pick) => {
+                    let mut between = held.between(intent)?;
+                    held.unlink(intent.ends(), pick, &mut between)
+                }
             }
+        })
+    }
+
+    /// Removes an edge for each of `alike`, all of the same edge, as
+    /// [`Self::carry_out`] does: tells `done` what each did. What the edges
+    /// carry is read once for all of them.
+    fn unlink_all(
+        &mut self,
+        alike: &[&EdgeIntent],
+        mut done: impl FnMut(&EdgeIntent, &Effect),
+    ) -> Result<(), Error> {
+        let Some(first) = alike.first() else {
+            return Ok(());
+        };
+        self.holding(first.vgps(), |held| {
+            held.check_vertices(first)?;
+            let mut between = held.between(first)?;
+            let picks = alike
+                .iter()
+                .filter_map(|of| of.pick().map(|pick| (*of, pick)));
+            for (removal, pick) in picks {
+                let effect = held.unlink(removal.ends(), pick, &mut between)?;
+                done(removal, &effect);
+            }
+            Ok(())
         })
     }
 
@@ -580,10 +605,9 @@ impl<M: Memory + Default> Partitions<M> {
         // Of those with the same ends the removals go first, and others are
         // not in their way.
         let (removals, links): (Vec<_>, Vec<_>) = part.iter().partition(|of| of.pick().is_some());
-        for removal in removals {
-            if let Ok(effect) = self.carry_out(removal) {
-                done(removal, &effect);
-            }
+        for alike in removals.chunk_by(|one: &&EdgeIntent, next| one.place() == next.place()) {
+            // A graph that refuses one refuses all of them.
+            self.unlink_all(alike, &mut done).unwrap_or_default();
         }
         let refused = self.link_all(&links);
         let linked = Effect::from(Applied::Linked);
@@ -917,34 +941,39 @@ impl<M: Memory> Partitions<M> {
         self.check_alike(std::slice::from_ref(intent))
     }
 
+    /// Checks that the vertices of `intent` are there, and that an edge may
+    /// carry what it adds one with.
+    fn check_vertices(&self, intent: &EdgeIntent) -> Result<(), Error> {
+        for vertex in intent.vertices() {
+            let vgp = vertex.vgp();
+            // A partition not held yet is one with no vertex.
+            let partition = self.held.get(&vgp).ok_or(Error::Graph {
+                vgp,
+                source: lara_graph::Error::UnknownNode,
+            })?;
+            partition.takes(vgp, vertex, intent)?;
+        }
+        Ok(())
+    }
+
     /// Checks each of `alike`, of the same ends and label, the removals
     /// first, as [`Self::check`] does, once those before it are carried out.
     fn check_alike(&self, alike: &[EdgeIntent]) -> Result<(), Error> {
-        // A partition not held yet is one with no vertex.
-        let held = |vgp| {
-            self.held.get(&vgp).ok_or(Error::Graph {
-                vgp,
-                source: lara_graph::Error::UnknownNode,
-            })
-        };
-        for intent in alike {
-            for vertex in intent.vertices() {
-                let vgp = vertex.vgp();
-                held(vgp)?.takes(vgp, vertex, intent)?;
-            }
-        }
+        alike
+            .iter()
+            .try_for_each(|intent| self.check_vertices(intent))?;
         let bound = alike.iter().find(|intent| intent.goes_by_edges());
         for (intent, vgp) in bound
             .into_iter()
             .flat_map(|of| of.vgps().map(move |vgp| (of, vgp)))
         {
-            let carried = held(vgp)?.values(vgp, intent.ends());
-            Act::all_upon(alike.iter().map(EdgeIntent::act), carried).map_err(
-                |unfit| match unfit {
-                    Unfit::Absent => Error::Absent,
-                    Unfit::Present => Error::Present,
-                },
-            )?;
+            let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+            let carried = Carried::from_iter(partition.values(vgp, intent.ends()));
+            let undergone = carried.undergo(alike.iter().map(EdgeIntent::act));
+            undergone.map_err(|unfit| match unfit {
+                Unfit::Absent => Error::Absent,
+                Unfit::Present => Error::Present,
+            })?;
         }
         Ok(())
     }
@@ -1034,20 +1063,32 @@ impl<M: Memory> Partitions<M> {
         failed.map(|()| Effect::from(Applied::Linked))
     }
 
-    /// Removes one edge of `intent` at each of its ends held here: the one
-    /// that `pick` says, so that both ends take the same. Both ends
-    /// have the same edges: one change makes one at each, and one takes it
-    /// away.
-    fn unlink(&mut self, intent: &EdgeIntent, pick: Pick) -> Result<Effect, Error> {
+    /// What the edges like that of `intent` carry, in each partition of its
+    /// ends held here.
+    fn between(&mut self, intent: &EdgeIntent) -> Result<Vec<(Vgp, Carried)>, Error> {
+        let carried = |vgp| {
+            let values = self.partition(vgp)?.values(vgp, intent.ends());
+            Ok((vgp, values.into_iter().collect()))
+        };
+        intent.vgps().map(carried).collect()
+    }
+
+    /// Removes one edge `ends` in each partition of `between`: the one that
+    /// `pick` says, so that both ends take the same. Both ends have the same
+    /// edges: one change makes one at each, and one takes it away.
+    fn unlink(
+        &mut self,
+        ends: Ends,
+        pick: Pick,
+        between: &mut [(Vgp, Carried)],
+    ) -> Result<Effect, Error> {
         let mut effect = Effect::from(Applied::Unlinked(Removed::Absent));
-        let ends = intent.ends();
-        for vgp in intent.vgps() {
-            let partition = self.partition(vgp)?;
-            let mut carried = partition.values(vgp, ends);
-            let Some(at) = pick.among(&carried) else {
+        for (vgp, carried) in between {
+            let vgp = *vgp;
+            let Ok(took) = carried.take(pick) else {
                 continue;
             };
-            let took = carried.swap_remove(at);
+            let partition = self.partition(vgp)?;
             let removed = partition.unlink(vgp, ends, took.as_ref());
             effect = Effect {
                 applied: Applied::Unlinked(removed),

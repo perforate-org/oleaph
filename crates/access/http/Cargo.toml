@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-http"
-description = "OleaphDB's HTTP entry point: a request calls a procedure of an app a namespace installed"
+description = "Oleaph DB's HTTP entry point: a request calls a procedure of an app a namespace installed"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
