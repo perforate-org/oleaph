@@ -310,6 +310,13 @@ impl Table {
         self.stage == Stage::Declared || self.stage == Stage::Widened(property)
     }
 
+    /// The columns that rows may lack only since they were there before those
+    /// were declared.
+    pub(crate) fn new_columns(&self) -> impl Iterator<Item = &Column> {
+        let columns = self.columns.iter();
+        columns.filter(|column| self.is_new(column.property))
+    }
+
     /// Whether an edge may go between vertices of these labels.
     fn joins(&self, from: &[NodeLabel], to: &[NodeLabel]) -> bool {
         let is_between = |(source, target): &(NodeLabel, NodeLabel)| {

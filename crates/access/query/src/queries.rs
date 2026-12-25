@@ -45,7 +45,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// Those of the namespaces on `shards`.
     #[must_use]
     pub fn new(shards: &'shards S) -> Self {
-        Self::knowing(shards, Arc::default())
+        Self::knowing(shards, Arc::new(Known::nothing()))
     }
 
     /// Those of the namespaces on `shards`, some of whose catalogs are
@@ -684,4 +684,21 @@ const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
 /// Whether one of `edits` looks for a name that its catalog lacks.
 fn has_unknown(edits: &[Edit]) -> bool {
     edits.iter().any(|edit| !edit.unknown().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_gql::{Catalog, Parsed};
+
+    use super::is_whole;
+
+    #[test]
+    fn a_shape_is_whole_when_each_type_is_known() {
+        let shape = |text: &str| {
+            let parsed = Parsed::sql(text).unwrap();
+            parsed.shape(&Catalog::default()).unwrap()
+        };
+        assert!(is_whole(&shape("SELECT 1 AS one, 'a' AS a")));
+        assert!(!is_whole(&shape("SELECT 1 AS one, $1 AS other")));
+    }
 }

@@ -3218,6 +3218,7 @@ dependencies = [
  "leaph-gql-planner",
  "leaph-sql",
  "oleaph-client",
+ "oleaph-data",
  "oleaph-gql",
  "oleaph-query",
  "oleaph-raft",

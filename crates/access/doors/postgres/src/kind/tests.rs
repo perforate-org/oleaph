@@ -16,6 +16,12 @@ fn each_type_has_numbers_of_its_own() {
         assert_eq!(Kind::One(scalar).oid(), one);
         assert_eq!(Kind::Many(scalar).oid(), many);
         assert_eq!(Kind::One(scalar).size(), size);
+        let is_long = matches!(
+            scalar,
+            Scalar::Bytes | Scalar::Text | Scalar::Json | Scalar::Varchar | Scalar::Numeric
+        );
+        assert_eq!(size == -1, is_long, "{scalar:?}");
+        assert!(size == -1 || (1..=16).contains(&size), "{scalar:?}");
         assert_eq!(Kind::Many(scalar).size(), -1);
         // What is stored as it is told of as it.
         let is_text = matches!(scalar, Scalar::Varchar | Scalar::Uuid);
@@ -23,6 +29,11 @@ fn each_type_has_numbers_of_its_own() {
         assert_eq!(Scalar::of_type(&scalar.declared()), told);
     }
     assert_eq!(Kind::of_oid(0), None);
+    let varchar = ValueType::Varchar {
+        keyword: Keyword::new(""),
+        max_length: Some(3),
+    };
+    assert_eq!(Scalar::of_type(&varchar), Scalar::Varchar);
 }
 
 #[test]
@@ -55,9 +66,39 @@ fn lists_of_one_type_are_arrays() {
         Some(Kind::Many(Scalar::Int8))
     );
     assert_eq!(list(Type::Unknown), Some(Kind::One(Scalar::Json)));
+    let record = Type::Record(Vec::new());
+    assert_eq!(list(record), Some(Kind::One(Scalar::Json)));
     assert_eq!(
         list(Type::TypedList(Box::new(int()))),
         Some(Kind::One(Scalar::Json))
     );
     assert_eq!(Kind::of_type(&Type::Unknown), None);
+}
+
+#[test]
+fn each_value_is_written_as_the_type_nearest_to_it() {
+    for (value, scalar) in [
+        (Value::Bool(true), Scalar::Bool),
+        (Value::Bytes(Vec::new()), Scalar::Bytes),
+        (Value::Int8(1), Scalar::Int2),
+        (Value::Uint8(1), Scalar::Int2),
+        (Value::Uint16(1), Scalar::Int4),
+        (Value::Uint32(1), Scalar::Int8),
+        (Value::Uint64(1), Scalar::Numeric),
+        (Value::Float32(1.0), Scalar::Float4),
+        (Value::Text(String::new()), Scalar::Text),
+        (Value::Date(1), Scalar::Date),
+        (Value::Time(1), Scalar::Time),
+        (Value::LocalTime(1), Scalar::Time),
+        (Value::ZonedTime(1, 0), Scalar::TimeTz),
+        (Value::LocalDateTime(1, 0), Scalar::Timestamp),
+        (Value::DateTime(1, 0), Scalar::TimestampTz),
+        (Value::Duration(1, 0), Scalar::Interval),
+        (Value::Record(Vec::new()), Scalar::Json),
+    ] {
+        assert_eq!(Scalar::of_value(&value), scalar, "{value:?}");
+    }
+    let of = |values: &[Value]| Kind::of_values(values.iter());
+    let numbers = [Value::Uint64(1), Value::Float64(0.5)];
+    assert_eq!(of(&numbers), Kind::One(Scalar::Numeric));
 }

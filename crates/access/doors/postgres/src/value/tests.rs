@@ -166,6 +166,18 @@ fn a_value_is_brought_to_the_type_it_is_used_as() {
 }
 
 #[test]
+fn what_has_no_type_of_its_own_is_json() {
+    let list = Value::List(vec![Value::Int64(1), Value::Text("a".to_owned())]);
+    let json = Kind::One(Scalar::Json);
+    for kind in [json, Kind::TEXT] {
+        assert_eq!(shown(kind, &list), r#"[1,"a"]"#);
+    }
+    for format in [Format::Text, Format::Binary] {
+        assert_eq!(there_and_back(json, format, &list), list);
+    }
+}
+
+#[test]
 fn a_column_of_text_holds_any_value() {
     let large = Value::Int64(1);
     let text = Value::Text(String::new());
@@ -278,4 +290,41 @@ fn a_decimal_has_the_digits_of_its_column() {
     // Two groups of digits, the first that of the ones, and two digits shown.
     let digits = [0, 2, 0, 0, 0, 0, 0, 2, 0, 2, 0x13, 0x88];
     assert_eq!(as_told(Format::Binary, 2), digits);
+}
+
+#[test]
+fn an_array_is_laid_out_as_postgresql_does() {
+    let texts = Kind::Many(Scalar::Text);
+    let list = |entries: &[&str]| {
+        let entries = entries.iter().map(|entry| Value::Text((*entry).to_owned()));
+        Value::List(entries.collect())
+    };
+    let entries = list(&["a", "", "two words", "Null"]);
+    assert_eq!(shown(texts, &entries), r#"{a,"","two words","Null"}"#);
+    let laid = |kind, value: &Value| {
+        let mut bytes = Vec::new();
+        let _filled = write(kind, Format::Binary, (value, 0), &mut bytes).unwrap();
+        bytes
+    };
+    let none = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25];
+    assert_eq!(laid(texts, &list(&[])), none);
+    let mut one = laid(texts, &list(&["a"]));
+    let read = |bytes: &[u8]| read(texts, Format::Binary, bytes, None).ok();
+    assert_eq!(read(&one), Some(list(&["a"])));
+    one.push(0);
+    assert_eq!(read(&one), None, "there is more than it says");
+    let _more = one.pop();
+    one[3] = 2;
+    assert_eq!(read(&one), None, "it has two dimensions");
+    let half = store(Value::Text("2.5".to_owned()), &Scalar::Numeric.declared()).unwrap();
+    let halves = laid(Kind::Many(Scalar::Numeric), &Value::List(vec![half]));
+    let digits = [0, 0, 0, 12, 0, 2, 0, 0, 0, 0, 0, 1, 0, 2, 0x13, 0x88];
+    assert!(halves.ends_with(&digits), "{halves:?}");
+}
+
+#[test]
+fn a_zone_at_no_offset_is_east_of_greenwich() {
+    let at = |offset| shown(Kind::One(Scalar::TimeTz), &Value::ZonedTime(0, offset));
+    assert_eq!(at(0), "00:00:00+00");
+    assert_eq!(at(-19_800), "00:00:00-05:30");
 }

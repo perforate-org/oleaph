@@ -41,11 +41,9 @@ pub(crate) fn read(
         Refusal::new(State::Unreadable, said)
     })?;
     // Many clients write a text for whatever the type is.
-    Ok(match wanted {
-        Some(Kind::One(wanted)) if kind != Kind::One(wanted) => {
-            store(value.clone(), &wanted.declared()).unwrap_or(value)
-        }
-        _ => value,
+    Ok(match wanted.filter(|wanted| *wanted != kind) {
+        Some(Kind::One(wanted)) => store(value.clone(), &wanted.declared()).unwrap_or(value),
+        Some(Kind::Many(_)) | None => value,
     })
 }
 

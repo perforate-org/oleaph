@@ -101,11 +101,12 @@ pub async fn ends_from<G: Graph>(
         .collect())
 }
 
-/// The defaults of the table of `rows`, as `catalog` has it.
+/// The defaults of the new columns of the table of `rows`, as `catalog` has
+/// it: a row that has nothing in one of the others was to have nothing.
 fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
     let table = catalog.table(rows);
     let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
-    for column in table.into_iter().flat_map(Table::columns) {
+    for column in table.into_iter().flat_map(Table::new_columns) {
         let preset = column.preset();
         // It could be computed as it was declared, unless it says what time
         // it is: that a row was there before says nothing of when.

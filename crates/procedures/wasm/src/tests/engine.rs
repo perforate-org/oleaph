@@ -111,6 +111,15 @@ fn a_call_asks_one_instance_of_the_engine_its_app_carries() {
 }
 
 #[test]
+fn the_engine_is_told_the_time_of_the_call() {
+    let mut state = ShardState::default();
+    for (version, nanos) in [(3, "3000000"), (4, "4000000")] {
+        let told = told(&mut state, version, b"t".to_vec());
+        assert_eq!(told, nanos.as_bytes());
+    }
+}
+
+#[test]
 fn an_app_that_carries_what_is_no_engine_does_not_run() {
     let engine = wasmtime::Engine::new(&Limits::default().config()).unwrap();
     let components = Components::new(&engine).unwrap();

@@ -291,3 +291,19 @@ fn statements_are_one_transaction_that_keeps_to_the_indexes() {
         assert_eq!(left.rows(), [vec![text("Bob")], vec![text("Ann")]]);
     });
 }
+
+#[test]
+fn a_change_in_sql_is_counted_for_who_asks() {
+    SimRuntime::with_seed(90).block_on(async {
+        let cluster = cluster(90).await;
+        let queries = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        let table = Text::sql("CREATE TABLE t (k INT)");
+        let _made = queries.ask(HERE, table, &none).await.unwrap();
+        let insert = "INSERT INTO t VALUES (1), (2)";
+        for (text, count) in [(Text::sql(insert), 0), (Text::counted(insert), 2)] {
+            let answer = queries.ask(HERE, text, &none).await.unwrap();
+            assert_eq!(answer.count(), count);
+        }
+    });
+}

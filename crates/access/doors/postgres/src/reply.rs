@@ -225,3 +225,30 @@ fn length(length: usize) -> [u8; 4] {
 fn short(count: usize) -> [u8; 2] {
     u16::try_from(count).unwrap_or(u16::MAX).to_be_bytes()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Column, Replies};
+    use crate::frame::Format;
+    use crate::kind::{Kind, Scalar};
+
+    /// As the protocol lays out a `RowDescription`.
+    #[test]
+    fn a_column_is_told_with_its_type_and_format() {
+        let mut replies = Replies::default();
+        let columns = ["a", "b"].map(|name| Column {
+            name: name.to_owned(),
+            kind: Kind::One(Scalar::Int4),
+        });
+        replies.columns(&columns, |place| match place {
+            0 => Format::Text,
+            _ => Format::Binary,
+        });
+        let int4 = [0, 0, 0, 23, 0, 4, 255, 255, 255, 255];
+        let column =
+            |name, format| [&[name, 0, 0, 0, 0, 0, 0, 0], &int4[..], &[0, format]].concat();
+        let body = [vec![0, 2], column(b'a', 0), column(b'b', 1)].concat();
+        let told = [&[b'T', 0, 0, 0, 46][..], &body].concat();
+        assert_eq!(replies.take(), told);
+    }
+}
