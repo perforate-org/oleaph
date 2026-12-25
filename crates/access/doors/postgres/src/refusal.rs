@@ -228,7 +228,15 @@ impl From<Unfit> for Refusal {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_query::{Error as Uncataloged, Unanswered, Unindexed};
+
     use super::{Refusal, State};
+
+    #[test]
+    fn an_index_that_cannot_be_is_not_supported() {
+        let why = Unanswered::Catalog(Uncataloged::Unindexed(Unindexed::Full));
+        assert_eq!(State::from(&why).code(), "0A000");
+    }
 
     #[test]
     fn a_client_is_told_how_bad_it_is() {
