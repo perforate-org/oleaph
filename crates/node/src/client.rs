@@ -8,6 +8,7 @@
 pub mod chunks;
 pub mod daemon;
 mod faces;
+pub mod keeping;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -495,7 +496,8 @@ impl Apps {
     /// How `app` meets the web, which its shards tell of.
     async fn ask_face(&self, app: Named) -> Option<Faced> {
         let now = Wall::default().now();
-        let faced = Direct::new(&self.client).face(app.0, &app.1).await.ok()?;
+        let told = Direct::new(&self.client).face(app.0, &app.1).await;
+        let (_digest, faced) = told.ok()?;
         self.told.tell(app, faced, now);
         Some(faced)
     }
@@ -608,6 +610,19 @@ impl oleaph_http::Apps for Apps {
         } else {
             oleaph_http::Witness::Caller
         }
+    }
+
+    async fn standing(
+        &self,
+        namespace: NamespaceId,
+        app: &AppName,
+        keys: Vec<Vec<u8>>,
+    ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
+        let direct = Direct::new(&self.client);
+        let installed = direct.face(namespace, app);
+        let ((digest, _face), values) =
+            futures_util::try_join!(installed, direct.get_all(namespace, &keys))?;
+        Ok(oleaph_http::Standing::new(digest, values))
     }
 
     async fn call(

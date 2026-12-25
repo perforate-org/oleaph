@@ -13,7 +13,7 @@ use oleaph_storage::{
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, MOST_AHEAD, MOUNTED, Signer, serve};
+use super::{Apps, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
 
 /// One namespace, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -31,7 +31,7 @@ struct Echo {
 /// Keys in memory, as a namespace holds them, reached by `app`'s calls
 /// or from outside the apps.
 #[derive(Debug, Default, Clone)]
-struct Kept {
+pub(crate) struct Kept {
     keys: Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>,
     app: Option<AppName>,
 }
@@ -142,6 +142,15 @@ impl Apps for Echo {
         }
     }
 
+    async fn standing(
+        &self,
+        _namespace: NamespaceId,
+        _app: &AppName,
+        _keys: Vec<Vec<u8>>,
+    ) -> Result<Standing, Error> {
+        Err(Error::Unanswered)
+    }
+
     async fn call(&self, namespace: NamespaceId, call: Call) -> Result<Interpreted, Error> {
         self.calls
             .lock()
@@ -161,6 +170,9 @@ impl Apps for Echo {
                 ("set-cookie".into(), b"b=2".to_vec()),
                 ("connection".into(), b"upgrade".to_vec()),
                 ("bad name".into(), b"x".to_vec()),
+                ("CDN-Cache-Control".into(), b"max-age=1".to_vec()),
+                ("oleaph-kept-while".into(), b"a".to_vec()),
+                ("oleaph-drawn-by".into(), b"me".to_vec()),
             ];
             let status = if args.ends_with(b"teapot") { 42 } else { 201 };
             let response = Response::new(status, headers, args);
@@ -448,6 +460,9 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
     );
     assert!(!response.contains("upgrade"), "{response}");
     assert!(!response.contains("bad name"), "{response}");
+    for node in ["cdn-cache-control", "oleaph-"] {
+        assert!(!response.contains(node), "told the node alone: {response}");
+    }
     assert!(response.ends_with("hi"), "{response}");
     let incoming = |method, target: &str, body: &[u8]| {
         let headers = vec![

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! query = u64(at) u64(now) bytes(command)
-//! face  = (0 procedures | 1 handler) bodies
+//! face  = (0 procedures | 1 handler) digest bodies
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! ```
 
@@ -199,7 +199,7 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, app: &AppName) ->
         Ok(Some((digest, Some(body), allowance))) => {
             let body = Body::new(digest, &body, allowance);
             let face = oleaph_storage::face(Language::Wasm, body);
-            Reply::Face(Faced::new(face, allowance.bodies()))
+            Reply::Face(digest, Faced::new(face, allowance.bodies()))
         }
         Ok(Some((_, None, _))) => Reply::Refused(Abort::Unscripted),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
@@ -212,8 +212,8 @@ pub(in crate::remote) fn read_app(reader: &mut Reader<'_>) -> Result<AppName, De
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 
-/// Appends `faced`, tagged.
-pub(in crate::remote) fn put_face(out: &mut Vec<u8>, faced: Faced) {
+/// Appends the `digest` of an app's body and how it is `faced`, tagged.
+pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Faced) {
     out.extend_from_slice(&[
         FACED,
         match faced.face {
@@ -221,6 +221,7 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, faced: Faced) {
             Face::Procedures | _ => PROCEDURES,
         },
     ]);
+    digest.encode(out);
     faced.bodies.encode(out);
 }
 
@@ -257,13 +258,16 @@ pub(in crate::remote) fn read_readiness(
 }
 
 /// Reads what [`put_face`] wrote past its tag.
-pub(in crate::remote) fn read_face(reader: &mut Reader<'_>) -> Result<Faced, DecodeError> {
+pub(in crate::remote) fn read_face(
+    reader: &mut Reader<'_>,
+) -> Result<(Digest, Faced), DecodeError> {
     let face = match reader.read::<u8>()? {
         PROCEDURES => Face::Procedures,
         HANDLER => Face::Handler,
         other => return Err(DecodeError::Tag(other)),
     };
-    Ok(Faced::new(face, Bodies::decode(reader)?))
+    let digest = Digest::decode(reader)?;
+    Ok((digest, Faced::new(face, Bodies::decode(reader)?)))
 }
 
 #[cfg(test)]

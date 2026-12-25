@@ -26,9 +26,9 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Access, Answer, AppName, Command, Deadline, Draft, End, Finished, Interpreted, KeyValue,
-    KvOp, Order, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp, Version, Window,
-    WriteBatch,
+    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Interpreted,
+    KeyValue, KvOp, Order, Outcome, Parcel, Script, Searchable, Settling, Span, Stamp, Version,
+    Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -1415,18 +1415,22 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.call(held.id(), Call::Query(Box::new(query))).await
     }
 
-    /// How `app`, as the shards of `namespace` installed it, meets the
-    /// web, as they tell.
+    /// The digest of the body of `app` that the shards of `namespace`
+    /// installed, and how it meets the web, as they tell.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] with [`Abort::Uninstalled`] when they have not,
     /// and as [`Direct::get`].
-    pub async fn face(self, namespace: NamespaceId, app: &AppName) -> Result<Faced, Error> {
+    pub async fn face(
+        self,
+        namespace: NamespaceId,
+        app: &AppName,
+    ) -> Result<(Digest, Faced), Error> {
         let shard = self.locate(namespace, &[])?;
         let reply = self.call(shard, Call::Face(app.clone())).await?;
-        if let Reply::Face(faced) = reply {
-            Ok(faced)
+        if let Reply::Face(digest, faced) = reply {
+            Ok((digest, faced))
         } else {
             Err(Error::of(reply))
         }

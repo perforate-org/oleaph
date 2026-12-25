@@ -14,11 +14,13 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Access, Allowance, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Header,
-    Incoming, Install, Interpreted, KvState, Language, Method, Noted, OutcallId, Outcalled,
-    Outcome, Response, Said, Sure as _, Version,
+    Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
+    Face, Header, Incoming, Install, Interpreted, KEPT_WHILE, KvState, Language, Method, Noted,
+    OutcallId, Outcalled, Outcome, Response, Said, Sure as _, Version,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -206,6 +208,49 @@ fn a_post_writes_the_apps_space_and_a_get_only_reads_it() {
         (403, "Refused: refused: read-only".to_owned()),
         "a GET may not write"
     );
+}
+
+#[test]
+fn a_page_says_which_tags_it_is_kept_by_and_what_they_hold() {
+    let mut state = installed();
+    let says = |shard: &mut KvState, version, query: &str| {
+        let incoming = Incoming::new(Method::Get, &format!("/kept{query}"), vec![], vec![]);
+        let (status, fields, body) = answered(shard, (version, 1_000), &incoming);
+        assert_eq!((status, body.as_str()), (200, "page"));
+        [KEPT_WHILE, CDN_CACHE_CONTROL].map(|name| field(&fields, name).map(str::to_owned))
+    };
+    let item = b"oleaph.tags\x00\x01item:1\x00\x01".as_slice();
+    let list = b"oleaph.tags\x00\x01\xe4\xb8\x80\xe8\xa6\xa7\x00\x01".as_slice();
+    let [item_said, list_said, twice] =
+        [item, list, b"2"].map(|bytes| BASE64_URL_SAFE_NO_PAD.encode(bytes));
+    let both = "?tag=item:1&tag=%E4%B8%80%E8%A6%A7&tag=item:1";
+    assert_eq!(
+        says(&mut state, 2, both),
+        [Some(format!("{item_said}, {list_said}")), None],
+        "each tag once, and none was changed"
+    );
+    for version in [3, 4] {
+        let change = (Method::Post, "/kept?tag=item:1&tag=item:1", "");
+        let changed = visit(&mut state, (version, 1_000), change);
+        assert_eq!(changed, (200, "changed".to_owned()));
+    }
+    let held = state.get(&[b"app/js/", item].concat()).unwrap();
+    assert_eq!(held.as_deref(), Some(b"2".as_slice()), "once each call");
+    assert_eq!(
+        says(&mut state, 5, &format!("{both}&maxAge=60")),
+        [
+            Some(format!("{item_said}={twice}, {list_said}")),
+            Some("max-age=60".to_owned())
+        ]
+    );
+    assert_eq!(
+        says(&mut state, 6, "?maxAge=60&swr=30"),
+        [
+            None,
+            Some("max-age=60, stale-while-revalidate=30".to_owned())
+        ]
+    );
+    assert_eq!(says(&mut state, 7, "?swr=30"), [None, None]);
 }
 
 #[test]

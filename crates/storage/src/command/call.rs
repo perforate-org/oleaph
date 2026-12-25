@@ -26,6 +26,7 @@ use super::install::{Allowance, AppName, Bodies, Caller, Exceeds, Fuel, Heap, Me
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
+use super::outcall::keeping::given_by;
 use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
@@ -735,7 +736,8 @@ impl Call {
                 .map(|bytes| Incoming::try_from(bytes.as_slice()))
             {
                 Some(Ok(incoming)) => {
-                    replied(language.visit(running, self, incoming, &mut session))
+                    let visited = language.visit(running, self, incoming, &mut session);
+                    replied(visited.map(|response| given_by(response, digest)))
                 }
                 Some(Err(_)) | None => {
                     Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec())

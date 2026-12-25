@@ -42,6 +42,9 @@ pub use split::{Split, Unsplit};
 /// secrets lie in: see [`Keyring::leave_copies`].
 pub const COPIES: &str = "recovery";
 
+/// How many bytes longer than its contents a sealed file is.
+pub const OVERHEAD: usize = keyring::HEAD.len() + keyring::SALT + keyring::COMMITMENT + 16;
+
 /// How long every secret is.
 const SECRET: usize = 32;
 
