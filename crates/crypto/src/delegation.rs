@@ -1536,7 +1536,7 @@ mod tests {
         };
         use crate::ic::testing::{TestSigner, sign};
         use crate::ic::{CanisterKey, Rejection};
-        use crate::{Algorithm, Principal};
+        use crate::{Algorithm, Principal, VerifyingKey};
 
         fn identity() -> CanisterKey {
             CanisterKey::new("rdmx6-jaaaa-aaaaa-aaadq-cai".parse().unwrap(), vec![9; 32]).unwrap()
@@ -1617,6 +1617,42 @@ mod tests {
                 Chain::from_canister(stretched, Vec::new()).session(0, &trust),
                 Err(Broken::Canister(Rejection::NotSigned)),
                 "a later end"
+            );
+        }
+
+        #[test]
+        fn internet_identity_lets_an_ml_dsa_key_speak() {
+            // What Internet Identity itself answered to a page's ICRC-34
+            // request for an ML-DSA-65 key: the release of December 2026 in
+            // DFINITY's local network, whose root key this is.
+            let root = "308182301d060d2b0601040182dc7c0503010201060c2b0601040182dc7c0503\
+                 0201036100a587ac27884f235a91ddd86927eec11e09872417231b41ab8fb956\
+                 05c633af9702849c0ad6929613392b39c715fc232c0a0d8eb00a1ea91985b3e4\
+                 40bc9d0b78a5872f96dae753f395cd6602516ad58748d698958976c6c25b86c5\
+                 5aa30a3af9";
+            let seed = [
+                0x7e, 0x4a, 0x23, 0xb8, 0x57, 0x83, 0xd2, 0x9c, 0xdd, 0x4b, 0xb0, 0xc7, 0xc5, 0x1f,
+                0x0a, 0x42, 0xd2, 0x91, 0x1f, 0x34, 0xd6, 0xad, 0x75, 0xea, 0x47, 0x33, 0x45, 0x33,
+                0x65, 0xce, 0x94, 0x14,
+            ];
+            let session = include_bytes!("../testdata/internet-identity-session.der");
+            let signature = include_bytes!("../testdata/internet-identity-signature.cbor");
+            let ends = 1_798_227_242_032_685_705;
+
+            let trust = Trust::internet_computer(root.parse().unwrap());
+            let session = VerifyingKey::from_spki(session).unwrap();
+            let user = CanisterKey::new(
+                "rdmx6-jaaaa-aaaaa-aaadq-cai".parse().unwrap(),
+                seed.to_vec(),
+            );
+            let delegation = Delegation::new(session.clone(), ends);
+            let answered = CanisterRoot::new(user.unwrap(), delegation, signature.to_vec());
+            let chain = Chain::from_canister(answered, Vec::new());
+            assert_eq!(session.algorithm(), Algorithm::MlDsa65);
+            assert_eq!(chain.session(ends, &trust), Ok(&session));
+            assert_eq!(
+                chain.sender().to_string(),
+                "a2f6z-vn2w5-eyym5-6qkpt-lkjie-quoxy-rkcri-4a6xv-uqexo-c6ay3-aqe"
             );
         }
 
