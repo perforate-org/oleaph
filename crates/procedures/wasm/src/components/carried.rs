@@ -183,7 +183,7 @@ mod tests {
         let linkers = linkers.unwrap();
         let app = Component::new(&engine, ASKING).unwrap();
         let host = || {
-            let told = (Deadline::new(0), Caller::Anonymous);
+            let told = (Deadline::ZERO, Caller::Anonymous);
             Host::new(Mailbox::default(), told, &limits)
         };
         let store = Store::new(&engine, host());

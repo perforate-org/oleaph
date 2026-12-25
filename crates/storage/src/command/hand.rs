@@ -276,7 +276,7 @@ mod tests {
             Passage::new(
                 TxnId::new(id),
                 primary(key),
-                Deadline::new(until),
+                Deadline::from_millis(until),
                 span(b"b", end),
             )
         };

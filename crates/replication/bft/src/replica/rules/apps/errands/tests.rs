@@ -44,7 +44,7 @@ fn a_timer_fires_once_at_the_first_height_after_its_moment() {
     let mut ledger = installed();
     assert_eq!(ledger.errand(&committee()), None);
     asked(&mut ledger, 1, "later", "50");
-    assert_eq!(ledger.errand(&committee()), Some(Deadline::new(50)));
+    assert_eq!(ledger.errand(&committee()), Some(Deadline::from_millis(50)));
     empty(&mut ledger, 49);
     assert_eq!(noted(&ledger).0, 0, "early");
     empty(&mut ledger, 50);
@@ -84,7 +84,7 @@ fn what_apps_ask_for_takes_half_a_height_s_fuel_at_most() {
     let ask = Command::Call(Call::app(shop(), b"tell".to_vec(), Vec::new(), args));
     let _asked = ledger.apply(&tick(1, vec![ask; 3]), &vouchers());
     assert_eq!(noted(&ledger).0, 1, "the second runs, and no more");
-    assert_eq!(ledger.errand(&committee()), Some(Deadline::new(0)));
+    assert_eq!(ledger.errand(&committee()), Some(Deadline::ZERO));
     empty(&mut ledger, 1);
     assert_eq!(noted(&ledger).0, 3, "the rest later, each once");
 }

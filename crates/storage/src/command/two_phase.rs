@@ -1178,7 +1178,7 @@ pub struct Decisions {
 impl Decisions {
     /// None at all.
     pub(crate) const NONE: Self = Self {
-        forgotten: Deadline::new(0),
+        forgotten: Deadline::ZERO,
         decided: BTreeMap::new(),
     };
 
@@ -1289,7 +1289,7 @@ impl Decisions {
     ///
     /// When there are too many or a key is too long for its prefix.
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        out.write_all(&self.forgotten.micros().to_le_bytes())?;
+        out.write_all(&self.forgotten.nanos().to_le_bytes())?;
         let count = u32::try_from(self.decided.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         for (id, record) in &self.decided {
@@ -1370,7 +1370,7 @@ mod whole {
     use crate::version::Version;
 
     const SPACE: NamespaceId = NamespaceId::DEFAULT;
-    const EXPIRES: Deadline = Deadline::new(100);
+    const EXPIRES: Deadline = Deadline::from_millis(100);
 
     /// A state, and the version it applied last.
     #[derive(Default)]
@@ -1545,7 +1545,7 @@ mod tests {
             let part = Part::new(NamespaceId::DEFAULT, transaction)
                 .changing(EdgeIntents::default().adding(vertex));
             let primary = Primary::new(NamespaceId::DEFAULT, decided);
-            let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(1), part);
+            let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(1), part);
             prepare.unwrap().touches(&span)
         };
         assert!(touches(&within, b"a", 1), "decided there");

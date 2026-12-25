@@ -375,13 +375,19 @@ mod tests {
         let mut draft = Draft::new(version);
         draft.put(key, "t");
         let part = draft.into_part(NamespaceId::DEFAULT);
-        let prepare = Prepare::alone(TxnId::new(id), primary(), Deadline::new(100), part).unwrap();
+        let prepare =
+            Prepare::alone(TxnId::new(id), primary(), Deadline::from_millis(100), part).unwrap();
         let next = Version::new(version.get().checked_add(1).unwrap());
         let _applied = state.apply(next, Command::Prepare(prepare));
     }
 
     fn decide(state: &mut ShardState, id: u128, decision: Decision) {
-        let decide = Decide::new(TxnId::new(id), primary(), Deadline::new(100), decision);
+        let decide = Decide::new(
+            TxnId::new(id),
+            primary(),
+            Deadline::from_millis(100),
+            decision,
+        );
         let moment = match decision {
             Decision::Committed(at) => at,
             Decision::Commit(_) | Decision::Abort | _ => state.kv().now(),
@@ -448,7 +454,7 @@ mod tests {
         prepare(&mut left, 1, "b");
         prepare(&mut right, 1, "y");
         // Far past the right's clock.
-        let late = Deadline::new(1_000_000);
+        let late = Deadline::from_millis(1_000_000);
         decide(&mut left, 1, Decision::Committed(late));
         prepare(&mut left, 2, "c");
         prepare(&mut right, 2, "x");

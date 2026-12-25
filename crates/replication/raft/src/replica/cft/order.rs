@@ -76,7 +76,7 @@ impl Order {
             }
             Self::Pledge(moment) => {
                 out.push(PLEDGE);
-                out.extend_from_slice(&moment.micros().to_le_bytes());
+                out.extend_from_slice(&moment.nanos().to_le_bytes());
             }
         }
         Ok(out)
@@ -86,7 +86,7 @@ impl Order {
     /// one for the keys, without decoding it.
     pub(crate) fn moment(encoded: &[u8]) -> Option<Deadline> {
         let command = encoded.strip_prefix(&[COMMAND])?;
-        Reader::new(command).read().ok().map(Deadline::from_micros)
+        Reader::new(command).read().ok().map(Deadline::from_nanos)
     }
 }
 
@@ -115,7 +115,7 @@ impl Logged {
         let mut reader = Reader::new(rest);
         let order = match tag {
             COMMAND => {
-                let moment = Deadline::from_micros(reader.read()?);
+                let moment = Deadline::from_nanos(reader.read()?);
                 return Ok(Self::Command(moment, Command::decode(reader.rest())?));
             }
             SPLIT => {
@@ -126,7 +126,7 @@ impl Logged {
                 let id = NodeId::new(reader.read()?);
                 Self::Meet(id, Peer::decode(&mut reader)?)
             }
-            PLEDGE => Self::Pledge(Deadline::from_micros(reader.read()?)),
+            PLEDGE => Self::Pledge(Deadline::from_nanos(reader.read()?)),
             _ => return Err(DecodeError::Invalid),
         };
         reader.finish()?;
@@ -161,7 +161,7 @@ mod tests {
     }
 
     fn command() -> Proposal {
-        Proposal::new(put(), Deadline::new(7)).unwrap()
+        Proposal::new(put(), Deadline::from_millis(7)).unwrap()
     }
 
     fn at_m() -> Split {
@@ -179,11 +179,11 @@ mod tests {
 
     /// Each kind of order, and what a replica reads of it.
     fn orders() -> Vec<(Order, Logged)> {
-        let (third, moment) = (NodeId::new(3), Deadline::from_micros(1_234));
+        let (third, moment) = (NodeId::new(3), Deadline::from_nanos(1_234));
         vec![
             (
                 Order::Command(command()),
-                Logged::Command(Deadline::new(7), put()),
+                Logged::Command(Deadline::from_millis(7), put()),
             ),
             (
                 Order::Split(split(), members()),

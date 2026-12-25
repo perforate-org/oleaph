@@ -167,7 +167,7 @@ where
     /// The moment the shard applies the script at: the stamp of its
     /// leader, which every replica reads alike.
     fn time(&self) -> Duration {
-        Duration::from_millis(self.session.lock().now().millis())
+        Duration::from_nanos(self.session.lock().now().nanos())
     }
 }
 

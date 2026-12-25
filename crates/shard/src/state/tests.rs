@@ -236,7 +236,7 @@ fn applying_notes_the_keys_it_writes_and_no_others() {
     let (_halves, _right) = state.split(&split, Memory::default()).sure().unwrap();
     let mut noted = Vec::new();
     let applied = state
-        .apply_noting(Version::new(1), Deadline::new(0), put("apple"), |change| {
+        .apply_noting(Version::new(1), Deadline::ZERO, put("apple"), |change| {
             noted.push(change_key(change));
         })
         .sure();
@@ -248,7 +248,7 @@ fn applying_notes_the_keys_it_writes_and_no_others() {
     assert_eq!(noted, [b"apple".to_vec()], "the key it wrote");
     noted.clear();
     let misrouted = state
-        .apply_noting(Version::new(2), Deadline::new(0), put("melon"), |change| {
+        .apply_noting(Version::new(2), Deadline::ZERO, put("melon"), |change| {
             noted.push(change_key(change));
         })
         .sure();
@@ -299,7 +299,7 @@ fn commands_apply_in_lanes_as_one_after_another() {
         .collect();
     // One that is not of keys alone falls between.
     commands[500].1 = Command::Tick;
-    let moment = Deadline::new(7);
+    let moment = Deadline::from_millis(7);
     let (mut in_turn, mut apart) = (Wrote::default(), Wrote::default());
     let expected: Vec<_> = commands
         .iter()
@@ -490,7 +490,7 @@ fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
     let follows = EdgeLabel::new(0);
     let apply = |on: &mut ShardState, version, moment, command| {
         let version = Version::new(version);
-        let applied = on.apply_noting(version, Deadline::new(moment), command, |_| {});
+        let applied = on.apply_noting(version, Deadline::from_millis(moment), command, |_| {});
         assert!(matches!(applied.sure(), Applied::Data(_)), "at {version}");
     };
     let ends = Ends::new(low, follows, high);
@@ -498,14 +498,14 @@ fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
     apply(&mut state, 4, 30, Command::Graph(Change::RemoveEdge(ends)));
     apply(&mut state, 5, 40, put("a"));
     let as_of = |on: &ShardState, moment, read| {
-        Reading::from(on).graph_as_of(Deadline::new(moment), &GraphRead::Neighbors(read))
+        Reading::from(on).graph_as_of(Deadline::from_millis(moment), &GraphRead::Neighbors(read))
     };
     let found = |found| Ok(Ok(Found::Neighbors(found)));
     let out = Neighbors::new(low, follows, Direction::Outgoing);
     assert_eq!(as_of(&state, 19, out), found(vec![]), "before the edge");
     assert_eq!(as_of(&state, 20, out), found(vec![high]), "with it");
     assert_eq!(as_of(&state, 30, out), found(vec![]), "once removed");
-    let closed = Deadline::new(40).before();
+    let closed = Deadline::from_millis(40).before();
     assert_eq!(as_of(&state, 40, out), Err(Unsettled::Open { closed }));
 
     let chunks = state.chunks_after(None).collect::<Result<Vec<_>, _>>();
@@ -638,7 +638,7 @@ fn a_write_is_admitted_inside_the_span_and_clear_of_locks() {
     let prepare = Prepare::alone(
         TxnId::new(1),
         Primary::new(NamespaceId::DEFAULT, "apple"),
-        Deadline::new(0),
+        Deadline::ZERO,
         draft.into_part(NamespaceId::DEFAULT),
     );
     let _prepared = state
@@ -683,7 +683,7 @@ fn a_split_waits_for_a_prepared_transaction() {
     let prepare = Prepare::alone(
         TxnId::new(1),
         Primary::new(NamespaceId::DEFAULT, "zucchini"),
-        Deadline::new(0),
+        Deadline::ZERO,
         draft.into_part(NamespaceId::DEFAULT),
     );
     let prepare = Command::Prepare(prepare.unwrap());
@@ -692,7 +692,7 @@ fn a_split_waits_for_a_prepared_transaction() {
         prepared,
         Applied::Data(Outcome::Prepared(Stamp::new(
             Version::new(1),
-            Deadline::new(0)
+            Deadline::ZERO
         ))),
         "prepared"
     );
@@ -706,8 +706,8 @@ fn a_split_waits_for_a_prepared_transaction() {
     let decide = Command::Decide(Decide::new(
         TxnId::new(1),
         Primary::new(NamespaceId::DEFAULT, "zucchini"),
-        Deadline::new(0),
-        Decision::Commit(Deadline::new(0)),
+        Deadline::ZERO,
+        Decision::Commit(Deadline::ZERO),
     ));
     let _committed = state.apply(Version::new(2), decide).sure();
     let (_halves, right) = state.split(&split, Memory::default()).sure().unwrap();

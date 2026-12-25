@@ -96,7 +96,7 @@ impl Memory {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(*self.now.lock())
+        Deadline::from_millis(*self.now.lock())
     }
 
     /// Notes that one command wrote `keys`.
