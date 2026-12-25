@@ -34,7 +34,7 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
-use crate::merkle::block::Derived;
+use crate::derived::Derived;
 #[cfg(verus_keep_ghost)]
 use crate::merkle::dense::climb::shown;
 use crate::merkle::dense::climb::{climb, fork, rooted, void};
@@ -44,7 +44,7 @@ mod climb;
 
 /// The context of a leaf's hash: its number and its content.
 const LEAF: &str = "oleaph-crypto 2026-12 dense leaf";
-static LEAF_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from(LEAF));
+static LEAF_KEY: LazyLock<Derived> = LazyLock::new(|| Derived::from_context(LEAF));
 
 /// How many levels a tree of `u32` leaves has at most, the leaves' own
 /// among them.

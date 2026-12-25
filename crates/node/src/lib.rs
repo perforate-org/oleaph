@@ -72,6 +72,10 @@ pub enum NodeError {
     /// It did not join its cluster as a client, or a charter is wrong.
     #[error(transparent)]
     Join(#[from] oleaph_join::Error),
+    /// A namespace that shares its shard with others is not opened, or not
+    /// erased.
+    #[error(transparent)]
+    Unopened(#[from] oleaph_client::Unopened),
     /// A charter of a shard this node keeps could not be read, or is
     /// wrong.
     #[error(transparent)]

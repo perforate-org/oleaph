@@ -244,6 +244,10 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             Some(Reply::Applied(Outcome::Decided(at))) => {
                 return Ending::Out(Transacted::Committed(at.version()));
             }
+            // A shard that keeps no decision commits it as any write.
+            Some(Reply::Applied(Outcome::Committed(at))) => {
+                return Ending::Out(Transacted::Committed(at));
+            }
             Some(Reply::Applied(Outcome::Aborted(abort))) => {
                 clear(self.shards, shard, &abort).await;
                 if !matches!(abort, Abort::Held { .. }) {

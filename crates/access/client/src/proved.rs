@@ -140,6 +140,15 @@ fn read(keys: Keys, entries: impl FnOnce(Vec<(Vec<u8>, Vec<u8>)>) -> Reply) -> O
     }
 }
 
+/// The proof `reply` holds, if it is one.
+pub(crate) fn shown(reply: Reply) -> Option<Certified> {
+    if let Reply::Certified(bytes) = reply {
+        decode(&bytes)
+    } else {
+        None
+    }
+}
+
 /// What `bytes`, a [`Reply::Certified`], hold.
 pub(crate) fn decode(bytes: &[u8]) -> Option<Certified> {
     let mut reader = Reader::new(bytes);
