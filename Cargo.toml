@@ -338,6 +338,22 @@ opt-level = 3
 [profile.dev.package.oleaph-crypto]
 opt-level = 3
 
+# What every simulated shard runs: a little of it makes the tests above several
+# times faster, and hardly slows down their builds.
+[profile.dev.package]
+oleaph-cft.opt-level = 1
+oleaph-client.opt-level = 1
+oleaph-codec.opt-level = 1
+oleaph-consensus.opt-level = 1
+oleaph-cow.opt-level = 1
+oleaph-data.opt-level = 1
+oleaph-graph.opt-level = 1
+oleaph-raft.opt-level = 1
+oleaph-shard.opt-level = 1
+oleaph-sim.opt-level = 1
+oleaph-storage.opt-level = 1
+oleaph-tree.opt-level = 1
+
 # Mutation testing builds every mutant once: its tests only need to fail,
 # so they go without debug info, which makes each build and link faster.
 [profile.mutants]
