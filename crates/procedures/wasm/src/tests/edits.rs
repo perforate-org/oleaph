@@ -246,7 +246,7 @@ fn a_node_that_goes_by_its_number_takes_what_goes_by_names_with_it() {
     // An edge alone tells that something goes by a name here.
     let mut other = state.clone();
     assert_eq!(numbering(&mut other, 3, "retire", maker), "gone");
-    let many = |state: &ShardState| state.kv().len().sure();
+    let many = |of: &ShardState| of.kv().len().sure();
     assert_eq!(many(&other) + 1, many(&state), "the record of the edge");
     for (version, node) in [(3, robot_seven), (5, maker), (7, alone)] {
         assert_eq!(numbering(&mut state, version, "retire", node), "gone");
