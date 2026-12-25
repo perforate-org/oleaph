@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-use std::ops::RangeInclusive;
 
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
@@ -19,7 +18,7 @@ use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group;
 use oleaph_storage::{Deadline, Unsettled, Version};
 
 use super::swept::{Entries, Sweeping};
@@ -60,11 +59,6 @@ const MOST_ROWS: NonZeroUsize = match NonZeroUsize::new(MOST_LATEST) {
     Some(most) => most,
     None => NonZeroUsize::MIN,
 };
-
-/// Every partition a shard may hold.
-const fn every_partition() -> RangeInclusive<Vgp> {
-    Vgp::new(Slot::FIRST.get())..=Vgp::new(Slot::LAST.get())
-}
 
 /// The vertices a look for a page of them found.
 fn page(sight: Sight) -> Result<Vec<GlobalVertexId>, Error> {
@@ -361,7 +355,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// all of them without one.
     #[must_use]
     pub const fn roster(label: Option<NodeLabel>) -> Roster {
-        Roster::new(label, every_partition(), Roster::MOST)
+        group::roster(label)
     }
 
     /// The first vertices that each of `rosters` lists on each shard, by

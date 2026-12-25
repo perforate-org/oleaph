@@ -11,6 +11,10 @@
 // read: each at its path under the directory the build runs in, which is
 // the app's working directory, `/`.
 //
+// An app that asks GQL (`db.gql`) carries the engine that answers it,
+// engine.wasm beside this package's package.json: the repository builds it with
+// `crates/procedures/engine/build.sh crates/procedures/js/engine.wasm`.
+//
 // Node's builtins are bundled as an app has them: unenv's, with node/
 // in their place where an app needs more (an HTTP server, hashes) or
 // less (a process, compression, encodings past what TextDecoder knows).
@@ -31,6 +35,12 @@ const wit = join(root, "wit");
 const sdk = createRequire(import.meta.url);
 const MIME_DB_UNPACKED = join(root, "node", "mime-db.cjs");
 const FILES = join(root, "node", "files.cjs");
+
+/** What an app that asks GQL imports, and the engine that answers it. */
+const GQL = "oleaph:db/gql@0.1.0";
+const ENGINE = join(root, "engine.wasm");
+/** The custom section of an app's component that carries its engine. */
+const ENGINE_SECTION = "oleaph:gql";
 
 /** The builtins and packages bundled in place of what an app imports. */
 function aliases() {
@@ -172,6 +182,34 @@ function files(held) {
   };
 }
 
+/** `value` in LEB128, as Wasm writes a length. */
+function leb128(value) {
+  const bytes = [];
+  for (let left = value; ; ) {
+    const low = left % 128;
+    left = Math.floor(left / 128);
+    bytes.push(left === 0 ? low : low + 128);
+    if (left === 0) return Uint8Array.from(bytes);
+  }
+}
+
+/** `component` with the custom section `name` that holds `data`. */
+function withSection(component, name, data) {
+  const named = Buffer.from(name);
+  const length = leb128(named.length);
+  const size = leb128(length.length + named.length + data.length);
+  return Buffer.concat([component, Uint8Array.of(0), size, length, named, data]);
+}
+
+/** The engine an app that asks GQL carries. */
+async function engine() {
+  try {
+    return await readFile(ENGINE);
+  } catch (cause) {
+    throw new Error(`the app asks GQL, and ${ENGINE} is not built`, { cause });
+  }
+}
+
 async function build(entry, out, directories) {
   const asked = new Set();
   const scratch = await mkdtemp(join(tmpdir(), "oleaph-js-"));
@@ -182,11 +220,14 @@ async function build(entry, out, directories) {
       resolve: { mainFields: ["module", "main"], alias: aliases() },
       transform: { inject: { ...unenv.inject, process: join(root, "node", "process.cjs") } },
       external: [/^oleaph:/, /^wasi:/],
+      // An app that never asks GQL is not to carry the engine.
+      treeshake: { moduleSideEffects: [{ test: /^oleaph:db\/gql@/, sideEffects: false }] },
       plugins: [engineCompatPlugin(), mimeDb, files(await gathered(directories)), nativeAddons(asked)],
     });
     const bundled = join(scratch, "app.js");
-    await bundle.write({ file: bundled, format: "esm", minify: true });
+    const { output } = await bundle.write({ file: bundled, format: "esm", minify: true });
     await bundle.close();
+    const asks = output.some((chunk) => chunk.type === "chunk" && chunk.imports.includes(GQL));
     for (const addon of asked) {
       console.warn(`oleaph-js: ${addon} asks for a native addon, which fails when it loads`);
     }
@@ -199,7 +240,7 @@ async function build(entry, out, directories) {
       witPath: copied,
       worldName: "oleaph:app/app",
     });
-    await writeFile(out, component);
+    await writeFile(out, asks ? withSection(component, ENGINE_SECTION, await engine()) : component);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

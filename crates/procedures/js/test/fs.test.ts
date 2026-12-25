@@ -31,7 +31,7 @@ class Refused extends Error {
 const refusing = () => {
   if (readOnly) throw new Refused();
 };
-replacing("../node/space.cjs", {
+replacing("../node/space.mjs", {
   read: (at: string) => records.get(at),
   write: (at: string, record: Uint8Array) => {
     refusing();

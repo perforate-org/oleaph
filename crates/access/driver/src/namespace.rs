@@ -12,7 +12,6 @@ use oleaph_storage::{Deadline, KeyValue, Window};
 use crate::failure::Failure;
 use crate::frame::{self, Answer, Writes};
 use crate::link::{Joined, Link};
-use crate::query;
 
 /// About how many bytes of keys and values a page holds.
 const PAGE: u64 = 1 << 20;
@@ -110,7 +109,7 @@ impl Namespace {
             let answer = asked.answered(async |text, parameters| {
                 Ok::<_, Failure>(queries.gql(here, text, parameters).await?)
             });
-            Ok(Some(query::answer(&answer.await?)?))
+            Ok(Some(oleaph_query::frame::answer(&answer.await?)?))
         })
     }
 
@@ -182,7 +181,7 @@ impl Snapshot {
             let answer = asked.answered(async |text, parameters| {
                 Ok::<_, Failure>(queries.read_at((here, moment), text, parameters).await?)
             });
-            Ok(Some(query::answer(&answer.await?)?))
+            Ok(Some(oleaph_query::frame::answer(&answer.await?)?))
         })
     }
 }

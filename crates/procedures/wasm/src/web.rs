@@ -42,7 +42,7 @@ use wasmtime_wasi_http::{
     RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
 };
 
-use crate::host::{Host, Procedures};
+use crate::host::{Host, Hosting, Procedures};
 use crate::mailbox::Mailbox;
 use crate::{Ran, Refused};
 
@@ -65,6 +65,12 @@ pub(crate) struct Visitor {
     http: WasiHttpCtx,
     table: ResourceTable,
     sealed: Sealed,
+}
+
+impl Hosting for Visitor {
+    fn host(&mut self) -> &mut Host {
+        &mut self.host
+    }
 }
 
 impl WasiView for Visitor {

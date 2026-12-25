@@ -1,6 +1,6 @@
 /**
  * The results of queries, which come as their columns and their rows.
- * `crates/access/driver/src/query.rs` is the other side.
+ * `crates/access/gql/src/query/frame.rs` is the other side.
  */
 
 import type { Reader } from "../frame.ts";

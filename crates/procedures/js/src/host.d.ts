@@ -53,6 +53,10 @@ declare module "oleaph:db/caller@0.1.0" {
   export function get(): Caller;
 }
 
+declare module "oleaph:db/gql@0.1.0" {
+  export function query(asked: Uint8Array): Uint8Array;
+}
+
 declare module "oleaph:db/outcalls@0.1.0" {
   export type Method = "get" | "head" | "post" | "put" | "patch" | "delete";
   export interface Request {

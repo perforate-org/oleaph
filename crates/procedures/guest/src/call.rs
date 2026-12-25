@@ -8,6 +8,8 @@ use oleaph_data::{Counter, Value};
 use crate::__bindings::oleaph::db::{channels, clock, outcalls};
 use crate::caller::Caller;
 use crate::error::{Error, Failed, Refusal};
+#[cfg(feature = "gql")]
+use crate::gql;
 use crate::graph::{Graph, GraphMut};
 use crate::outcall::{Message, Request, Timer};
 use crate::place::{Answered, Placed};
@@ -181,6 +183,27 @@ impl Query<'_> {
     #[must_use]
     pub const fn graph(&self) -> Graph<'_> {
         Graph::__new()
+    }
+
+    /// The answer to the GQL query `text`, whose parameters `$name` are the
+    /// values of `parameters`: with what the call changed before in the graph
+    /// itself, but for the names and the properties a query sets, which it
+    /// sees as they were before the call.
+    ///
+    /// # Errors
+    ///
+    /// [`gql::Error`]: notably when it is a query that changes the graph, and
+    /// [`Refusal::Crowded`] when more than 65,536 nodes have a label it
+    /// looks for, or one it goes through has more edges.
+    #[cfg(feature = "gql")]
+    pub fn gql<K: Into<String>>(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = (K, gql::Value)>,
+    ) -> Result<gql::Answer, gql::Error> {
+        let parameters = parameters.into_iter();
+        let parameters = parameters.map(|(name, value)| (name.into(), value));
+        gql::read(text, &parameters.collect())
     }
 
     /// The moment the call runs at, in milliseconds since the Unix epoch:
