@@ -1,4 +1,4 @@
-//! The native half of `oleaph`, OleaphDB's client for Python.
+//! The native half of `oleaph`, Oleaph DB's client for Python.
 //!
 //! It binds what every language's client shares (`oleaph_driver`) as an
 //! extension module, `oleaph._native`. Python lays keys and values out

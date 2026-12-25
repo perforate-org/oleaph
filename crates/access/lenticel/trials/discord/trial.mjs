@@ -1,4 +1,4 @@
-// Runs bot.mjs with `oleaph worker` at Discord, strikes the worker that runs it at random moments,
+// Runs bot.mjs with `oleaph daemon` at Discord, strikes the daemon that runs it at random moments,
 // and counts the answers and the bot's own data. See README.md.
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,7 +28,7 @@ if (['cut', 'crash'].includes(MODE) && !HOSTS) throw new Error(`MODE=${MODE} nee
 const out = mkdtempSync(join(tmpdir(), 'oleaph-trial-'));
 console.log(`logs: ${out}`);
 
-/** The machine of each node and its worker. */
+/** The machine of each node and its daemon. */
 const machines = Object.fromEntries(NODES.map((id) => [id, HOSTS
   ? new Remote(HOSTS[id - 1], HOSTS, PORT, out, token)
   : new Local(out, `127.0.0.1:${PORT + id}`, TOKEN_FILE)]));
@@ -37,7 +37,7 @@ const stopAll = () => Object.values(machines).forEach((machine) => machine.stop(
 
 const nodeKeys = Object.fromEntries(NODES.map((id) => [id, machines[id].key(`node${id}`)]));
 const clients = [
-  ...NODES.map((id) => machines[id].key(`worker${id}`)), machines[1].key('reader'),
+  ...NODES.map((id) => machines[id].key(`daemon${id}`)), machines[1].key('reader'),
 ].flatMap((key) => ['--client', key]);
 const address = (id) => machines[id].address;
 const peer = (id) => ['--peer', `${id}=${address(id)},${nodeKeys[id]}`];
@@ -81,82 +81,82 @@ let state = 'running';
 let active;
 let struckAt = 0;
 const seen = { strikes: 0, leaderToo: 0, stayed: 0, lostLease: 0, takeoverMs: [], endedByItself: [] };
-function startWorker(id) {
+function startDaemon(id) {
   const machine = machines[id];
   const at = env.DISCORD_API ? ['--discord', `${env.DISCORD_GATEWAY},${env.DISCORD_API}`] : [];
-  const worker = machine.start([
-    'worker', NAME, '--dir', machine.dir(`worker${id}`), ...NODES.flatMap(peer),
+  const daemon = machine.start([
+    'daemon', NAME, '--dir', machine.dir(`daemon${id}`), ...NODES.flatMap(peer),
     '--discord-token', machine.tokenFile, ...at, '--redis', '127.0.0.1:0',
     '--', machine.node, machine.bot,
-  ], { log: `worker${id}.log`, heard: (text) => {
+  ], { log: `daemon${id}.log`, heard: (text) => {
     if (text.includes('lost the lease')) seen.lostLease += 1;
     if (!text.includes('bot: ready')) return;
-    active = worker;
+    active = daemon;
     seenReady();
     if (struckAt) seen.takeoverMs.push(Date.now() - struckAt);
     struckAt = 0;
   } });
-  worker.id = id;
-  worker.struck = false;
-  worker.gone.then((code) => {
-    if (!worker.struck && state !== 'stopped') seen.endedByItself.push(`worker${id}: ${code}`);
+  daemon.id = id;
+  daemon.struck = false;
+  daemon.gone.then((code) => {
+    if (!daemon.struck && state !== 'stopped') seen.endedByItself.push(`daemon${id}: ${code}`);
   });
 }
 
-/** Each way to strike the worker that runs the bot; returns once the next strike may come. */
+/** Each way to strike the daemon that runs the bot; returns once the next strike may come. */
 const BLOWS = {
-  async kill(worker, id) {
+  async kill(daemon, id) {
     struckAt = Date.now();
-    await machines[worker.id].signal(worker, 'SIGKILL');
+    await machines[daemon.id].signal(daemon, 'SIGKILL');
     if (id) {
       await machines[id].signal(nodes[id], 'SIGKILL');
       await nodes[id].gone;
       setTimeout(startNode, 1500, id);
     }
-    setTimeout(startWorker, 4000, worker.id);
+    setTimeout(startDaemon, 4000, daemon.id);
   },
-  async stop(worker) {
+  async stop(daemon) {
     struckAt = Date.now();
-    await machines[worker.id].signal(worker, 'SIGTERM');
-    setTimeout(startWorker, 1000, worker.id);
+    await machines[daemon.id].signal(daemon, 'SIGTERM');
+    setTimeout(startDaemon, 1000, daemon.id);
   },
-  async pause(worker) {
+  async pause(daemon) {
     struckAt = Date.now();
-    await machines[worker.id].signal(worker, 'SIGSTOP');
+    await machines[daemon.id].signal(daemon, 'SIGSTOP');
     while (struckAt) await sleep(50);
-    await machines[worker.id].signal(worker, 'SIGCONT');
-    worker.struck = false;
+    await machines[daemon.id].signal(daemon, 'SIGCONT');
+    daemon.struck = false;
   },
   /** The machine loses its network, while everything on it runs on. */
-  async cut(worker) {
-    const machine = machines[worker.id];
-    worker.struck = false;
+  async cut(daemon) {
+    const machine = machines[daemon.id];
+    daemon.struck = false;
     await machine.cut(CUT);
     struckAt = Date.now();
     await sleep(HOLD);
     await machine.heal();
-    // Cut off from Discord like the others are, a worker keeps its bot.
+    // Cut off from Discord like the others are, a daemon keeps its bot.
     if (CUT === 'discord' && struckAt) {
       struckAt = 0;
       seen.stayed += 1;
     }
   },
   /** The machine resets, as if its power failed. */
-  async crash(worker) {
-    const machine = machines[worker.id];
+  async crash(daemon) {
+    const machine = machines[daemon.id];
     const back = await machine.crash();
     struckAt = Date.now();
     await back();
-    startNode(worker.id);
-    startWorker(worker.id);
+    startNode(daemon.id);
+    startDaemon(daemon.id);
   },
 };
 async function strike() {
-  const worker = active;
-  worker.struck = true;
+  const daemon = active;
+  daemon.struck = true;
   const id = await leader();
-  if (id === worker.id) seen.leaderToo += 1;
-  await BLOWS[MODE](worker, id);
+  if (id === daemon.id) seen.leaderToo += 1;
+  await BLOWS[MODE](daemon, id);
   seen.strikes += 1;
 }
 async function strikes() {
@@ -227,7 +227,7 @@ async function trial(channel) {
     await until(1, `promote ${id}`, /\bok\b|voter|stay as they are/i);
   }
   const webhook = await call('POST', `/channels/${channel}/webhooks`, { name: 'trial' });
-  NODES.forEach(startWorker);
+  NODES.forEach(startDaemon);
   const struck = strikes();
   await Promise.race([ready, sleep(60_000).then(() => { throw new Error(`the bot did not start; see ${out}`); })]);
   for (let number = 1; number <= COUNT; number += 1) {

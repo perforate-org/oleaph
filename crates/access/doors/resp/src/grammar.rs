@@ -519,7 +519,7 @@ fn set_for(mut words: Words, unit: Unit) -> Result<Command, Refusal> {
 }
 
 /// `INCRBY key by [MIN n] [MAX n]`, or `INCR key [MIN n] [MAX n]` when
-/// `by` is given: the bounds are OleaphDB's own.
+/// `by` is given: the bounds are Oleaph DB's own.
 fn incr_by(mut words: Words, by: Option<i64>) -> Result<Command, Refusal> {
     let key = words.next()?;
     let by = match by {

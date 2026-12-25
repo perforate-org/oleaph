@@ -101,6 +101,14 @@ impl Grounds {
         (proofs.len() <= MAX_PARTS).then_some(Self { proofs })
     }
 
+    /// Its proofs, then those of `more`, unless [`Grounds::new`] takes no
+    /// such many.
+    #[must_use]
+    pub fn and(mut self, more: Self) -> Option<Self> {
+        self.proofs.extend(more.proofs);
+        Self::new(self.proofs)
+    }
+
     /// The proofs, in the order they came.
     pub(crate) fn proofs(&self) -> &[Certified] {
         &self.proofs

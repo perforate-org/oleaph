@@ -941,7 +941,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// Proofs of the keys of `registry` that each of `windows` asks for, all
-    /// of one state, which a shard that acts on them, as one that follows a
+    /// of one state its committee vouched for at `since` or later, which a shard that acts on them, as one that follows a
     /// registry does, `takes`: from one member
     /// of `members` after another, until one gives such proofs. A member
     /// this client cannot reach, or whose proofs the shard would not
@@ -951,10 +951,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         &self,
         registry: ShardId,
         members: impl IntoIterator<Item = NodeId>,
-        windows: Vec<Window>,
+        (windows, since): (Vec<Window>, Deadline),
         takes: impl Fn(&Listed) -> bool,
     ) -> Option<Listed> {
-        let request = Request::Shard(registry, Call::Listed(windows));
+        let request = Request::Shard(registry, Call::Listed(windows, since));
         for (id, peer) in members.into_iter().filter_map(|id| self.reached(id)) {
             let Some(Reply::Listed(bytes)) = self.ask_member(id, peer, &request).await else {
                 continue;
@@ -1333,7 +1333,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Certified(_)
             | Call::Txn(..)
             | Call::Deliver(..)
-            | Call::Listed(_)
+            | Call::Listed(..)
             | Call::Successions(_)
             | Call::Reshaped
             | Call::Parcel { .. }

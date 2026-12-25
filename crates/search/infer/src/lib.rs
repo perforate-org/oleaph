@@ -1,4 +1,4 @@
-//! The models an OleaphDB node holds as files.
+//! The models an Oleaph DB node holds as files.
 //!
 //! Unlike a canister, a node can keep a model beside its data and run it
 //! natively. A model is named by the SHA-256 of its file ([`ModelFile`]):

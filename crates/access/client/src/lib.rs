@@ -1,4 +1,4 @@
-//! OleaphDB's client.
+//! Oleaph DB's client.
 //!
 //! A client is not a replica. It reads at a version it chose, so its reads
 //! need no lock, and it writes by handing the shard's leader a

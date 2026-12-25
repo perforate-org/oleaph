@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-napi"
-description = "The native half of OleaphDB's client for JavaScript: the Rust client, as a Node-API module that takes and answers bytes"
+description = "The native half of Oleaph DB's client for JavaScript: the Rust client, as a Node-API module that takes and answers bytes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,4 @@
-//! Resident programs that `oleaph worker` runs.
+//! Resident programs that `oleaph daemon` runs.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -22,7 +22,7 @@ pub(crate) fn a_program_lives_as_long_as_its_runner(dir: &str, peer: &str) {
     let discord = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = discord.local_addr().unwrap();
     let mut runner = Command::new(OLEAPH)
-        .args(["worker", "bot", "--dir", dir, "--peer", peer])
+        .args(["daemon", "bot", "--dir", dir, "--peer", peer])
         .arg("--discord-token")
         .arg(&token)
         .args(["--discord", &format!("ws://{at},http://{at}")])
@@ -67,16 +67,16 @@ pub(crate) fn a_program_lives_as_long_as_its_runner(dir: &str, peer: &str) {
 }
 
 /// A Byzantine fault tolerant namespace, which `joining` names, keeps no
-/// worker's state.
-pub(crate) fn no_worker_in(joining: &[&str], dir: &Path) {
+/// daemon's state.
+pub(crate) fn no_daemon_in(joining: &[&str], dir: &Path) {
     let token = dir.join("token");
     std::fs::write(&token, "secret").unwrap();
     let discord = ["--discord-token", token.to_str().unwrap()];
     let args = [["bot"].as_slice(), joining, &discord, &["--", "true"]].concat();
-    let (ran, why) = once("worker", &args);
+    let (ran, why) = once("daemon", &args);
     assert!(!ran, "refused: {why}");
     assert_eq!(
-        why, "oleaph: ledger is a byzantine fault tolerant namespace: a worker needs a CFT one",
+        why, "oleaph: ledger is a byzantine fault tolerant namespace: a daemon needs a CFT one",
         "says why"
     );
 }

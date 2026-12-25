@@ -1,4 +1,4 @@
-//! OleaphDB's native graph: the vertices and edges a shard holds, beside
+//! Oleaph DB's native graph: the vertices and edges a shard holds, beside
 //! its keys.
 //!
 //! A namespace's graph is cut into virtual graph partitions ([`Vgp`]),

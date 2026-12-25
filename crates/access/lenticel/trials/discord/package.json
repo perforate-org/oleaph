@@ -1,5 +1,5 @@
 {
-  "name": "oleaph-worker-trial",
+  "name": "oleaph-daemon-trial",
   "private": true,
   "type": "module",
   "dependencies": {

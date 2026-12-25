@@ -1,4 +1,4 @@
-//! The judge an OleaphDB node may run beside it.
+//! The judge an Oleaph DB node may run beside it.
 //!
 //! A search ranks passages by words and meaning, which is fast but reads
 //! no passage. The judge reads them: a decision model (Clef-Flash class)
@@ -10,11 +10,11 @@
 //! from 0.519 for the fused top 50 to 0.725 (`experiments/decision_rag`
 //! in glev, E1). The judging itself is glev's `glev-judge`, its prompts
 //! word for word those of the experiment (given the same passages and
-//! model, OleaphDB's copy of them, before they moved to glev, scored the
+//! model, Oleaph DB's copy of them, before they moved to glev, scored the
 //! same 0.725; `examples/parity.rs` measures it). The judge alone tops
 //! out near 0.73 there and pulls a stronger search down, so a node
 //! answers with its scores [`blended`] with the search's places: 0.765
-//! over OleaphDB's own search (0.623 alone) on the same questions. This
+//! over Oleaph DB's own search (0.623 alone) on the same questions. This
 //! crate serves the model and sends glev's requests to it.
 
 mod endpoint;

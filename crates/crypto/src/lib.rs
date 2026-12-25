@@ -1,4 +1,4 @@
-//! Signature keys for OleaphDB, each tagged with its [`Algorithm`].
+//! Signature keys for Oleaph DB, each tagged with its [`Algorithm`].
 //!
 //! Every key and signature knows which algorithm made it, and every
 //! encoding of one names that algorithm first, so a cluster can move to

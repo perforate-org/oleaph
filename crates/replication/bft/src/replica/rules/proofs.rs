@@ -7,6 +7,7 @@ use super::grounds::Grounds;
 use crate::committee::Weight;
 use crate::replica::certified::{Kept, Keys, Vouched};
 use crate::replica::terms::Terms;
+use crate::view::Time;
 
 /// The proofs that came with a command, as a shard's [`Rules`](super::Rules)
 /// see them: only what a peer the shard believes certified.
@@ -51,13 +52,20 @@ impl<'order> Proofs<'order> {
     /// or that says itself when it is from.
     #[must_use]
     pub fn value(&self, shard: ShardId, key: &[u8]) -> Option<Vec<u8>> {
-        let alone = Window::from(Span::new(key, End::Before([key, &[0]].concat()))?);
+        let alone = alone(key)?;
         self.shown(shard, |vouched| {
-            let at = vouched.state().ok()?.version();
-            let Keys::Read(entries) = vouched.keys(at, &alone).ok()? else {
-                return None;
-            };
-            entries.into_iter().next().map(|(_, value)| value)
+            let (_, value) = entries(vouched, &alone)?.pop()?;
+            Some(value)
+        })
+    }
+
+    /// What `shard` held under `key`, if anything, in the state the first
+    /// proof that shows it is of, and when that state was the shard's.
+    pub(super) fn held(&self, shard: ShardId, key: &[u8]) -> Option<(Time, Option<Vec<u8>>)> {
+        let alone = alone(key)?;
+        self.shown(shard, |vouched| {
+            let held = entries(vouched, &alone)?.pop();
+            Some((vouched.time(), held.map(|(_, value)| value)))
         })
     }
 
@@ -85,5 +93,19 @@ impl<'order> Proofs<'order> {
             }
             read(certified.open(vouchers, Weight::Quorum).ok()?)
         })
+    }
+}
+
+/// The window of `key` alone.
+fn alone(key: &[u8]) -> Option<Window> {
+    Span::new(key, End::Before([key, &[0]].concat())).map(Window::from)
+}
+
+/// What `vouched` shows was held of `window`, if it does.
+fn entries(vouched: Vouched<'_>, window: &Window) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    let at = vouched.state().ok()?.version();
+    match vouched.keys(at, window).ok()? {
+        Keys::Read(entries) => Some(entries),
+        Keys::Misrouted(_) | Keys::Unreadable(_) => None,
     }
 }

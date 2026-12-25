@@ -86,3 +86,28 @@ fn a_replica_that_makes_no_blocks_pledges_no_further_than_it_is() {
         Box::pin(replica.pledge(Deadline::ZERO.next()));
     assert_eq!(pledged(&mut pledging), Some(Deadline::ZERO));
 }
+
+#[test]
+fn a_shard_at_rest_says_what_it_holds_anew_for_whoever_asks() {
+    for when in When::EACH {
+        let cluster = Cluster::when(PLAIN, when);
+        cluster.run(2, put(1, "a", b"1"));
+        cluster.carry();
+        let (replica, windows) = (cluster.replica(1), [Span::FULL.into()]);
+        let said = || replica.attested(Weight::Quorum).unwrap().time().moment();
+        let (height, moment) = (replica.height(), said().after(Duration::from_millis(5)));
+        let mut context = Context::from_waker(noop_waker_ref());
+        let mut as_it_is = Box::pin(replica.listed_since(&windows, said()));
+        let listed = as_it_is.as_mut().poll(&mut context);
+        assert_eq!(listed, Poll::Ready(replica.listed(&windows)), "at once");
+        assert_eq!(replica.height(), height, "for no height");
+        let anew = async { Ok(replica.listed_since(&windows, moment).await) };
+        cluster.net.clock.store(
+            moment.after(Duration::from_millis(1)).nanos(),
+            Ordering::Relaxed,
+        );
+        assert!(cluster.finish(anew).unwrap().is_some());
+        assert!(said() >= moment, "it said so since");
+        assert!(replica.height() > height);
+    }
+}

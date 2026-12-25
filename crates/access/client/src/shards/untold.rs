@@ -107,7 +107,7 @@ impl Changed {
             | Call::Txn(..)
             | Call::Deliver(..)
             | Call::Grounded(..)
-            | Call::Listed(_)
+            | Call::Listed(..)
             | Call::Successions(_)
             | Call::Reshaped
             | Call::Parcel { .. }

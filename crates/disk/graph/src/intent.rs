@@ -12,6 +12,9 @@
 //!
 //! `value` is as [`EdgeValue`]'s module writes it.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use lara_graph::Direction;
 use oleaph_codec::{DecodeError, Reader};
 
@@ -79,17 +82,6 @@ pub(crate) enum Pick {
     Least,
 }
 
-impl Pick {
-    /// Which of `carried`, what each of those edges carries, the least
-    /// first, is what the one removed does.
-    pub(crate) fn among(self, carried: &[Option<EdgeValue>]) -> Option<usize> {
-        match self {
-            Self::Least => (!carried.is_empty()).then_some(0),
-            Self::Carrying(value) => carried.iter().position(|of| *of == Some(value)),
-        }
-    }
-}
-
 /// Why an edge cannot be changed as is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unfit {
@@ -99,33 +91,57 @@ pub(crate) enum Unfit {
     Present,
 }
 
-impl Act {
-    /// Does it to the edges of the same ends and label that carry `carried`,
-    /// the least first.
-    fn upon(self, carried: &mut Vec<Option<EdgeValue>>) -> Result<(), Unfit> {
-        match self {
-            Self::Unlink(pick) => {
-                let at = pick.among(carried).ok_or(Unfit::Absent)?;
-                let _gone = carried.remove(at);
-            }
-            Self::Link(value, alike) => {
-                let at = carried.partition_point(|of| *of < value);
-                if alike == Alike::Refused && carried.get(at) == Some(&value) {
-                    return Err(Unfit::Present);
-                }
-                carried.insert(at, value);
-            }
+/// What the edges with the same ends and label carry, each with how many
+/// carry it: to change many of them, they are read once.
+#[derive(Debug, Default)]
+pub(crate) struct Carried(BTreeMap<Option<EdgeValue>, usize>);
+
+impl Carried {
+    /// Takes out what the edge that `pick` says carries.
+    pub(crate) fn take(&mut self, pick: Pick) -> Result<Option<EdgeValue>, Unfit> {
+        let mut entry = match pick {
+            Pick::Least => self.0.first_entry().ok_or(Unfit::Absent)?,
+            Pick::Carrying(value) => match self.0.entry(Some(value)) {
+                Entry::Occupied(entry) => entry,
+                Entry::Vacant(_) => return Err(Unfit::Absent),
+            },
+        };
+        let took = *entry.key();
+        *entry.get_mut() = entry.get().saturating_sub(1);
+        if *entry.get() == 0 {
+            let _none_left = entry.remove();
         }
+        Ok(took)
+    }
+
+    /// Puts in one more that carries `value`, if that is what is to be made
+    /// of those `alike`.
+    fn put(&mut self, value: Option<EdgeValue>, alike: Alike) -> Result<(), Unfit> {
+        let count = self.0.entry(value).or_default();
+        if alike == Alike::Refused && *count > 0 {
+            return Err(Unfit::Present);
+        }
+        *count = count.saturating_add(1);
         Ok(())
     }
 
-    /// Does each of `acts`, one after another, to the edges of the same ends
-    /// and label that carry `carried`, the least first.
-    pub(crate) fn all_upon(
-        mut acts: impl Iterator<Item = Self>,
-        mut carried: Vec<Option<EdgeValue>>,
-    ) -> Result<(), Unfit> {
-        acts.try_for_each(|act| act.upon(&mut carried))
+    /// Does each of `acts` to the edges, one after another.
+    pub(crate) fn undergo(mut self, mut acts: impl Iterator<Item = Act>) -> Result<(), Unfit> {
+        acts.try_for_each(|act| match act {
+            Act::Link(value, alike) => self.put(value, alike),
+            Act::Unlink(pick) => self.take(pick).map(drop),
+        })
+    }
+}
+
+impl FromIterator<Option<EdgeValue>> for Carried {
+    fn from_iter<I: IntoIterator<Item = Option<EdgeValue>>>(iter: I) -> Self {
+        let mut carried = Self::default();
+        for value in iter {
+            let count = carried.0.entry(value).or_default();
+            *count = count.saturating_add(1);
+        }
+        carried
     }
 }
 
@@ -249,11 +265,16 @@ impl EdgeIntent {
         vgps.into_iter()
     }
 
+    /// The edge it changes, and the ends of it held.
+    pub(crate) const fn place(&self) -> (Ends, impl Ord + use<>) {
+        (self.ends, self.share)
+    }
+
     /// What a part keeps its changes to edges in the order of: the edge, the
     /// ends held, and of those alike the removals first, as [`Pick`] says.
-    pub(crate) fn order(&self) -> (Ends, impl Ord + use<>) {
+    pub(crate) fn order(&self) -> impl Ord + use<> {
         let pick = self.pick();
-        (self.ends, (self.share, pick.is_none(), pick))
+        (self.place(), pick.is_none(), pick)
     }
 
     /// Which edge it removes, if it removes one.
