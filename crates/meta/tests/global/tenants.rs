@@ -46,9 +46,11 @@ struct Side {
 
 impl Side {
     fn new(here: ShardId, peer: ShardId, rules: Arc<dyn Rules>) -> Self {
-        let terms = Terms::first()
-            .with(Setting::Prove)
-            .with(Setting::Peer(peer, vouchers(peer)));
+        let terms = Terms::first().with(Setting::Prove).with(Setting::Peer(
+            peer,
+            NamespaceId::DEFAULT,
+            vouchers(peer),
+        ));
         let state = ShardState::new(Shard::whole(NamespaceId::DEFAULT, here), KvState::default());
         Self {
             ledger: Ledger::new(state).on(terms).ruled(rules),

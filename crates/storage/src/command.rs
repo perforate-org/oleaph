@@ -208,6 +208,20 @@ impl Command {
         }
     }
 
+    /// The namespace whose shard decides the transaction that it prepares a
+    /// part of on the shard of `namespace` that holds the keys in `held`:
+    /// `None` if it prepares none, or this shard decides it itself.
+    #[must_use]
+    pub fn decided_elsewhere(&self, namespace: NamespaceId, held: &Spans) -> Option<NamespaceId> {
+        if let Self::Prepare(prepare) = self {
+            prepare.primary().elsewhere(namespace, held)
+        } else if let Self::Ahead(ahead) = self {
+            ahead.decided_elsewhere(namespace, held)
+        } else {
+            None
+        }
+    }
+
     /// The call of an app it makes, on this shard alone or across several.
     #[must_use]
     pub fn call(&self) -> Option<&Call> {

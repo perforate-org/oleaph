@@ -168,6 +168,30 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
 }
 
 #[test]
+fn what_a_shard_could_never_hear_the_end_of_is_not_tried_again() {
+    let (ends, middle) = edge_across();
+    let stamp = Stamp::new(Version::new(5), Deadline::from_millis(6));
+    let abort = Abort::Unheard(NamespaceId::DEFAULT);
+    let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
+    let refusing = || {
+        two([
+            applied(Outcome::Aborted(abort.clone())),
+            applied(Outcome::Prepared(stamp)),
+            rolled_back.clone(),
+            rolled_back.clone(),
+        ])
+    };
+    let changed = change_graph(&refusing(), oleaph_graph::Change::RemoveEdge(ends));
+    assert_eq!(changed, Err(Error::Refused(abort.clone())), "a change");
+    let batch = WriteBatch::new().put([0], "1").put(middle, "2");
+    let written = Direct::new(&refusing())
+        .write(NamespaceId::DEFAULT, batch)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(written, Err(Error::Refused(abort)), "a batch");
+}
+
+#[test]
 fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     use oleaph_graph::{Answer as Graph, Applied, Change};
     let (ends, _) = edge_across();

@@ -1582,7 +1582,10 @@ impl Ledger {
             // what the one before used is not the new one's.
             self.record_used()?;
         }
-        let applied = if let Some(abort) = self.apps.holds_back(&whole) {
+        let held_back = self
+            .unheard(&whole)
+            .or_else(|| self.apps.holds_back(&whole));
+        let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
         } else if let Some(applied) = self.write(whole)? {
             applied
@@ -1699,6 +1702,14 @@ impl Ledger {
         };
         let prepared = self.state.kv().prepared(decide.id());
         grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds)
+    }
+
+    /// Why the shard prepares no part of a transaction across shards for
+    /// `command`: it could never tell how the transaction ended.
+    fn unheard(&self, command: &Command) -> Option<Abort> {
+        let here = self.state.shard();
+        let decides = command.decided_elsewhere(here.namespace(), here.keys())?;
+        (!grounds::hears(&self.terms, decides)).then_some(Abort::Unheard(decides))
     }
 
     /// `command`, if it is no handler's part of a transaction whose answer

@@ -15,6 +15,7 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
+use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
 
@@ -694,13 +695,14 @@ impl Call {
             return Ok(Err(Abort::Misdigested));
         }
         let script = match (self.body(), beside) {
-            (Some(carried), _) => carried.to_vec(),
+            // Lent and not copied: an app's body is megabytes.
+            (Some(carried), _) => Cow::Borrowed(carried),
             (None, true) => match kept.body() {
-                Some(kept) => kept.to_vec(),
+                Some(kept) => Cow::Borrowed(kept),
                 None => return Ok(Err(Abort::Unscripted)),
             },
             (None, false) => match holding.held(&self.body_key())? {
-                Some((held, _lasting)) => held,
+                Some((held, _lasting)) => Cow::Owned(held),
                 None => return Ok(Err(Abort::Unscripted)),
             },
         };

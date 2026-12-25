@@ -489,9 +489,21 @@ mod tests {
         let splits = [split(8), split(9), split(10), split(11)];
         // s8 is held, s9 is node 2's, s10 is unlisted, s11 is to adopt.
         let terms = Terms::first()
-            .with(Setting::Peer(ShardId::new(8), vouchers(1)))
-            .with(Setting::Peer(ShardId::new(9), vouchers(2)))
-            .with(Setting::Peer(ShardId::new(11), vouchers(1)));
+            .with(Setting::Peer(
+                ShardId::new(8),
+                NamespaceId::DEFAULT,
+                vouchers(1),
+            ))
+            .with(Setting::Peer(
+                ShardId::new(9),
+                NamespaceId::DEFAULT,
+                vouchers(2),
+            ))
+            .with(Setting::Peer(
+                ShardId::new(11),
+                NamespaceId::DEFAULT,
+                vouchers(1),
+            ));
         let held = |shard: &ShardId| *shard == ShardId::new(8);
         let from = ShardId::new(7);
         assert_eq!(

@@ -2,6 +2,7 @@
 //! a script, and how it gives up.
 
 mod ahead;
+mod flushed;
 mod graph;
 mod installs;
 mod listing;

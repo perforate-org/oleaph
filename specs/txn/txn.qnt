@@ -82,6 +82,9 @@ module txn {
   const Lasts: str -> int
   /// The shards whose committees decide a part only on grounds.
   const Bft: Set[str]
+  /// Those of them that believe no other's proofs: their terms name no
+  /// peer.
+  const Deaf: Set[str]
   /// The transactions whose coordinator cannot be trusted.
   const Untrusted: Set[str]
 
@@ -332,11 +335,12 @@ module txn {
   /// let its namespace mix with the primary's (`Terms::taking`).
   def grounded(t: str, s: str, d: Decision): bool = {
     val held = shards.get(s)
+    val believed = if (Deaf.contains(s)) Set() else proved
     val o = held.outline.get(t)
     val p = Primary.get(t)
     if (not(Bft.contains(s)) or not(Bft.contains(p)) or not(held.locks.contains(t))) true
-    else if (s == p) d == Abort or o.forall(q => q == s or proved.exists(h => h.shard == q and h.txn == t and h.locked and h.outline == o))
-    else proved.exists(h => h.shard == p and h.txn == t and decides(h, o) == d)
+    else if (s == p) d == Abort or o.forall(q => q == s or believed.exists(h => h.shard == q and h.txn == t and h.locked and h.outline == o))
+    else believed.exists(h => h.shard == p and h.txn == t and decides(h, o) == d)
   }
 
   // ------------------------------------------------------------------
@@ -379,15 +383,25 @@ module txn {
     }
   }
 
+  /// Whether `s` can come to know how `t` ends: it decides `t`, or takes
+  /// the coordinator's word, or believes the primary's proofs.
+  pure def hears(s: str, t: str): bool = {
+    val p = Primary.get(t)
+    s == p or not(Bft.contains(s)) or not(Bft.contains(p)) or not(Deaf.contains(s))
+  }
+
   /// `KvState::prepare` of `t`'s part on shard `s` with outline `o`, as
   /// the shard is now: what it holds after, and whether it refused. A
   /// shard that decided `t` already, whose part `o` does not name
   /// (`Abort::Unlisted`), or that finds a conflict, locks nothing; one
-  /// that holds `t`'s lock already keeps it, and says it prepared.
+  /// that holds `t`'s lock already keeps it, and says it prepared. One that
+  /// could never be shown how `t` ends locks nothing either
+  /// (`grounds::hears`).
   def prepareOn(s: str, t: str, o: Set[str]): { shard: ShardState, refused: bool } = {
     val held = shards.get(s)
     if (held.decided.get(t) != Undecided) { shard: held, refused: true }
     else if (held.locks.contains(t)) { shard: held, refused: false }
+    else if (not(hears(s, t))) { shard: held, refused: true }
     else if (not(o.contains(s)) or conflict(s, t) or expiringOn(s, t)) { shard: held, refused: true }
     else {
       shard: { ...held, version: held.version + 1, locks: held.locks.union(Set(t)), outline: held.outline.set(t, o), at: held.at.set(t, held.moment) },
@@ -793,7 +807,11 @@ module txn {
   val final: bool = Across.forall(t =>
     coords.get(t).phase == Aborted implies shards.get(Primary.get(t)).decided.get(t) == Abort)
 
-  val safety: bool = serializable and atomic and primaryDecides and wholeOrNone and final
+  /// No shard holds a part prepared whose end it could never be shown: it
+  /// would hold the locks for good.
+  val endable: bool = Shards.forall(s => shards.get(s).locks.forall(t => hears(s, t)))
+
+  val safety: bool = serializable and atomic and primaryDecides and wholeOrNone and final and endable
 }
 
 /// Two shards: `x` on A, `y` and `z` on B.
@@ -816,6 +834,7 @@ module two {
     Scripts = Set(),
     Watched = Set(),
     Bft = Set(),
+    Deaf = Set(),
     Untrusted = Set(),
   ).*
 
@@ -1002,6 +1021,7 @@ module byzantine {
     Scripts = Set(),
     Watched = Set(),
     Bft = Set("A", "B"),
+    Deaf = Set(),
     Untrusted = Set("T1"),
   ).*
 
@@ -1085,6 +1105,45 @@ module byzantine {
       .fail()
 }
 
+/// Two BFT shards, `x` on A and `z` on B, that were not introduced to each
+/// other: neither believes the other's proofs.
+///
+/// - T1 writes `x` and `z`, deciding on A.
+/// - T2 writes `z` alone, on B.
+module strangers {
+  import lifetimes.*
+  import txn(
+    ShardOf = Map("x" -> "A", "z" -> "B"),
+    Reads = Map("T1" -> Set(), "T2" -> Set()),
+    Writes = Map("T1" -> Set("x", "z"), "T2" -> Set("z")),
+    Primary = Map("T1" -> "A", "T2" -> "B"),
+    Lasts = Map("T1" -> Forever, "T2" -> Forever),
+    Across = Set("T1", "T2"),
+    Local = Set(),
+    One = Set(),
+    Scripts = Set(),
+    Watched = Set(),
+    Bft = Set("A", "B"),
+    Deaf = Set("A", "B"),
+    Untrusted = Set("T1"),
+  ).*
+
+  /// B prepares no part that A decides, and A frees its own: nothing
+  /// stands in the way of another transaction on B.
+  run nothingStaysLockedTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .expect(shards.get("A").locks == Set("T1") and shards.get("B").locks == Set())
+      .then(tellLying("T1", "A", Abort))
+      .then(begin("T2", "B"))
+      .then(prepare("T2", "B"))
+      .then(decidePrimary("T2"))
+      .expect(shards.get("A").locks == Set() and shards.get("B").decided.get("T2") == Commit and safety)
+}
+
 /// A CFT shard A, holding `x`, and a BFT shard B, holding `z`, whose
 /// terms let their namespaces mix.
 ///
@@ -1109,6 +1168,7 @@ module mixed {
     Scripts = Set(),
     Watched = Set(),
     Bft = Set("B"),
+    Deaf = Set(),
     Untrusted = Set("T1"),
   ).*
 
@@ -1148,6 +1208,7 @@ module one {
     Scripts = Set("S", "SW"),
     Watched = Set("SW"),
     Bft = Set(),
+    Deaf = Set(),
     Untrusted = Set(),
   ).*
 
@@ -1311,6 +1372,7 @@ module expiry {
     Scripts = Set("S"),
     Watched = Set(),
     Bft = Set(),
+    Deaf = Set(),
     Untrusted = Set(),
   ).*
 

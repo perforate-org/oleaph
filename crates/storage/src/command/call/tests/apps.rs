@@ -105,6 +105,17 @@ fn an_app_runs_the_version_installed_as_it_applies() {
 }
 
 #[test]
+fn a_call_of_an_app_runs_the_body_where_the_shard_keeps_it() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("where"));
+    let kept = state.procedure(Digest::component(b"where")).unwrap();
+    let kept = format!("{:p}", &raw const *kept);
+    // A body is megabytes, too many to copy for each call.
+    assert_eq!(apply(&mut state, 2, of_shop()), called(2, &kept));
+}
+
+#[test]
 fn a_call_of_an_app_brings_no_body() {
     interpreting();
     let mut state = KvState::default();
