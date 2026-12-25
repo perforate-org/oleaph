@@ -146,6 +146,31 @@ impl Burden {
         self.room.held
     }
 
+    /// The same, once a namespace that holds `bytes` left it.
+    #[must_use]
+    pub const fn without(self, bytes: u64) -> Self {
+        let Room { held, most } = self.room;
+        let held = held.saturating_sub(bytes);
+        Self {
+            room: Room { held, most },
+            ..self
+        }
+    }
+
+    /// The same, once a namespace that holds `bytes` came from a shard that
+    /// carries `giver`. One where nothing was ever held does not say how much
+    /// may be: then it is taken to be as much as there.
+    #[must_use]
+    pub const fn with(self, bytes: u64, giver: Self) -> Self {
+        let Room { held, most } = self.room;
+        let held = held.saturating_add(bytes);
+        let most = if most == 0 { giver.room.most } else { most };
+        Self {
+            room: Room { held, most },
+            ..self
+        }
+    }
+
     /// Whether they used `percent` of what they might have in that minute, or
     /// more, and anything at all.
     #[must_use]
