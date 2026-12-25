@@ -30,7 +30,7 @@ const FORMAT: Format = Format::new(*b"OLIP", 1);
 /// The framed footer: its header, body and checksum.
 const FOOTER: u64 = 44;
 /// How much of a file is checked at a time.
-const CHECKED: u64 = 1 << 20;
+const CHECKED: u64 = 1_048_576;
 
 /// What a part keeps of a passage beside its words and its embedding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,11 +276,12 @@ fn summed(stored: &Stored, len: u64) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
+    use std::io::{BufWriter, Write as _};
 
     use oleaph_infer::LateVectors;
     use proptest::prelude::*;
 
-    use super::{CHECKED, Layout, Record, write};
+    use super::{CHECKED, Layout, Record, Summed, write};
     use crate::index::stored::Stored;
 
     fn image(words: &[u8], records: &[&[u8]], vectors: &[Option<&[u8]>]) -> Vec<u8> {
@@ -306,6 +307,19 @@ mod tests {
             vector: 2,
         };
         assert_eq!(layout, expected);
+    }
+
+    #[test]
+    fn what_is_summed_flushes_as_what_it_writes_to_does() {
+        let mut buffered = BufWriter::new(Vec::new());
+        let mut summed = Summed {
+            out: &mut buffered,
+            sum: 0,
+        };
+        summed.write_all(b"held").unwrap();
+        summed.flush().unwrap();
+        assert_eq!(summed.sum, crc32c::crc32c(b"held"));
+        assert_eq!(buffered.get_ref(), b"held", "none held back");
     }
 
     #[test]

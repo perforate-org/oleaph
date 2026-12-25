@@ -101,6 +101,7 @@ impl FromIterator<Kept> for Cut {
 #[cfg(test)]
 mod tests {
     use blake3::Hash;
+    use oleaph_infer::LateVectors;
 
     use super::{Cut, Dense};
 
@@ -116,11 +117,16 @@ mod tests {
         cut.embed(&made("ship", 1));
         assert_eq!(cut.unembedded(), ["nerve"]);
         cut.embed(&made("ship", 2));
-        let rows: Vec<Option<Vec<u8>>> = cut
-            .into_passages()
-            .into_iter()
-            .map(|(_, _, row)| row)
+        let late = LateVectors::from_words(vec![7]);
+        let nerve = Dense::new(vec![3], Some(late.clone()));
+        cut.embed(&[("nerve".to_owned(), nerve)].into());
+        let passages = cut.into_passages();
+        let kept: Vec<Option<&LateVectors>> = passages
+            .iter()
+            .map(|(_, record, _)| record.late())
             .collect();
-        assert_eq!(rows, [Some(vec![1]), None, Some(vec![1])]);
+        assert_eq!(kept, [None, Some(&late), None]);
+        let rows: Vec<Option<Vec<u8>>> = passages.into_iter().map(|(_, _, row)| row).collect();
+        assert_eq!(rows, [Some(vec![1]), Some(vec![3]), Some(vec![1])]);
     }
 }

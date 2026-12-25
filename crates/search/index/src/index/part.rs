@@ -230,3 +230,30 @@ impl<'a> Passage<'a> {
 fn schema() -> Result<Schema, IndexError> {
     Schema::new([FieldSpec::new(TEXT, ANALYZER)]).map_err(IndexError::Schema)
 }
+
+#[cfg(test)]
+mod tests {
+    use concorde_segment::{Document, SegmentWriter};
+
+    use super::{Cow, Part, Stored, image, schema};
+
+    /// An image of `records` passages whose segment holds one.
+    fn image_of(records: usize) -> Vec<u8> {
+        let mut words = SegmentWriter::new(schema().unwrap());
+        words.add(Document::new(*b"key")).unwrap();
+        let words = words.finish().unwrap();
+        let records = std::iter::repeat_n((), records).map(|()| Ok(Cow::Borrowed(&b""[..])));
+        let mut bytes = Vec::new();
+        image::write(&mut bytes, &words, records, std::iter::empty()).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_part_has_a_record_for_each_passage_of_its_segment() {
+        assert!(Part::open(Stored::Memory(image_of(1))).is_ok());
+        for records in [0, 2] {
+            let part = Part::open(Stored::Memory(image_of(records)));
+            assert!(part.is_err_and(|error| error.is_damage()), "{records}");
+        }
+    }
+}

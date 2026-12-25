@@ -93,16 +93,13 @@ impl Held {
 
     /// The runs of docids deleted.
     fn deleted(&self) -> Vec<Range<u32>> {
-        let count = self.part.count();
         let mut runs = Vec::new();
-        let mut at = 0;
-        while at < count {
-            let live = self.deleted.live_run(at);
-            let start = live.as_ref().map_or(count, |live| *live.start()).min(count);
-            if at < start {
-                runs.push(at..start);
+        let mut next = Some(0);
+        while let Some((at, live)) = next.and_then(|at| Some((at, self.deleted.live_run(at)?))) {
+            if at < *live.start() {
+                runs.push(at..*live.start());
             }
-            at = live.map_or(count, |live| live.end().saturating_add(1));
+            next = live.end().checked_add(1);
         }
         runs
     }

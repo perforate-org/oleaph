@@ -45,3 +45,16 @@ impl IndexError {
         matches!(self, Self::Corrupt(_) | Self::Merge(_) | Self::Damaged(_))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::DecodeError;
+
+    use super::IndexError;
+
+    #[test]
+    fn what_reads_back_damaged_is_damage() {
+        assert!(IndexError::Damaged(DecodeError::Checksum).is_damage());
+        assert!(!IndexError::TooManyPassages.is_damage());
+    }
+}
