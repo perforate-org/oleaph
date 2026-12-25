@@ -16,6 +16,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cow::Id;
 
 pub(crate) mod cause;
 pub(crate) mod connection;
@@ -391,6 +392,22 @@ fn read_each(reader: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, DecodeError> {
 pub struct OutcallId {
     at: Version,
     index: u32,
+}
+
+impl Id for OutcallId {
+    fn key(&self) -> impl AsRef<[u8]> {
+        let mut key = [0; 12];
+        let (at, index) = key.split_at_mut(8);
+        at.copy_from_slice(&self.at.get().to_be_bytes());
+        index.copy_from_slice(&self.index.to_be_bytes());
+        key
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        let (at, index) = key.split_first_chunk()?;
+        let at = Version::new(u64::from_be_bytes(*at));
+        Some(Self::new(at, u32::from_be_bytes(index.try_into().ok()?)))
+    }
 }
 
 impl OutcallId {

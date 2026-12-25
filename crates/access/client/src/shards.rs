@@ -17,7 +17,7 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, AppName, Deadline, Digest, Fuel, Searchable, Span, TxnId, Unsettled, Version,
+    Abort, AppName, Deadline, Digest, Fuel, Outcome, Searchable, Span, TxnId, Unsettled, Version,
 };
 
 use self::untold::Untold;
@@ -416,7 +416,7 @@ impl Error {
     pub(crate) fn of(reply: Reply) -> Self {
         match reply {
             Reply::Misrouted(shard) => Self::Misrouted(Box::new(shard)),
-            Reply::Refused(abort) => Self::Refused(abort),
+            Reply::Refused(abort) | Reply::Applied(Outcome::Aborted(abort)) => Self::Refused(abort),
             Reply::Unsettled(unsettled) => Self::Unsettled(unsettled),
             Reply::Failed(failed) => Self::Failed(failed),
             other @ (Reply::Map { .. }

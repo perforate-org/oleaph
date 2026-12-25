@@ -58,8 +58,8 @@ test("a parameter comes back as the value it was", async () => {
     widest: (1n << 128n) - 1n,
     signed256: -(1n << 255n),
     unsigned256: (1n << 256n) - 1n,
-    price: new Decimal(-1250n, 2),
-    longest: new Decimal((1n << 96n) - 1n, 28),
+    price: new Decimal(-125n, 1),
+    longest: new Decimal(10n ** 38n - 1n, 38),
     list: [1n, "two", [false]],
     record: { a: 1n, b: { c: null } },
   };

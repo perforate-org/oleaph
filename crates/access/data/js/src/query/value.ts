@@ -124,24 +124,40 @@ function putInteger(out: Writer, value: bigint): Writer {
   return out;
 }
 
-/** The bit of a decimal's first 32 that says it is negative, and its scale. */
-const NEGATIVE = 2 ** 31;
-const SCALE = 2 ** 16;
+/** The bit of a decimal's first byte that says it is negative. */
+const NEGATIVE = 0x80;
+/** What the last three bits say when the scale is in the next byte. */
+const SCALE_NEXT = 7;
 
-function putDecimal(out: Writer, { units, scale }: Decimal): Writer {
+/**
+ * Lays out a decimal: a byte of its sign, of how many bytes its units take
+ * less one, and of its scale if that is below 7, which is in a byte of its
+ * own otherwise; then the units, the lowest byte first. Each number lies one
+ * way only, without zeros at the end.
+ */
+function putDecimal(out: Writer, value: Decimal): Writer {
+  const { units, scale } = value.shortest();
   const magnitude = units < 0n ? -units : units;
-  out.byte(Tag.decimal).unsigned(scale * SCALE + (units < 0n ? NEGATIVE : 0));
-  return [0n, 32n, 64n].reduce(
-    (laid, shift) => laid.unsigned(Number(BigInt.asUintN(32, magnitude >> shift))),
-    out,
-  );
+  const laid = [Number(magnitude & 0xffn)];
+  for (let rest = magnitude >> 8n; rest > 0n; rest >>= 8n) {
+    laid.push(Number(rest & 0xffn));
+  }
+  const head = (units < 0n ? NEGATIVE : 0) | ((laid.length - 1) << 3);
+  out.byte(Tag.decimal).byte(head | Math.min(scale, SCALE_NEXT));
+  if (scale >= SCALE_NEXT) out.byte(scale);
+  return laid.reduce((to, byte) => to.byte(byte), out);
 }
 
 function readDecimal(read: Reader): Decimal {
-  const flags = read.unsigned();
-  const magnitude = BigInt(read.unsigned()) | (read.long() << 32n);
-  const scale = Math.floor((flags % NEGATIVE) / SCALE);
-  return new Decimal(flags >= NEGATIVE ? -magnitude : magnitude, scale);
+  const head = read.byte();
+  const near = head & SCALE_NEXT;
+  const scale = near === SCALE_NEXT ? read.byte() : near;
+  const length = ((head >> 3) & 0xf) + 1;
+  let magnitude = 0n;
+  for (let at = 0; at < length; at += 1) {
+    magnitude |= BigInt(read.byte()) << BigInt(8 * at);
+  }
+  return new Decimal(head & NEGATIVE ? -magnitude : magnitude, scale);
 }
 
 /** The value `read` is at. */
