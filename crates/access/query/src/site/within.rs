@@ -1,0 +1,274 @@
+//! Changing tables and indexes in a transaction with other queries, which
+//! nobody sees before the end.
+//!
+//! The transaction goes by a catalog of its own from the first such change on.
+//! What is there keeps to that one before the next query runs, as if somebody
+//! had changed it by hand, and the catalog changes with the rows in the end.
+//! Whoever changes something by an older one has to hear of the new one then,
+//! unless nothing that they know of is concerned: so every partition is marked,
+//! or none (`specs/tables`, `specs/indexes`).
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use oleaph_client::{Basis, Shards};
+use oleaph_gql::{
+    Carriers, Catalog, Changes, Draft, Extent, Graph, IndexId, Mark, Phase, Rows, Sequence,
+    Sharing, Unindexed, Written,
+};
+use oleaph_storage::group;
+
+use super::live::{Live, every_partition};
+use super::{Greatest, Pass, Site};
+use crate::catalogs::{Error, kept};
+use crate::numbers::{Counts, Looked, Numbering};
+use crate::unanswered::{Broken, Unanswered};
+
+/// The catalog of a transaction that changes it.
+#[derive(Debug, Clone)]
+pub(crate) struct Own {
+    /// As it was when the transaction began.
+    base: Arc<Catalog>,
+    latest: Arc<Catalog>,
+    /// The indexes that go once the transaction came to pass.
+    ending: BTreeSet<IndexId>,
+    /// The columns that may be gone then, by where their numbers come from.
+    dropped: Vec<Sequence>,
+}
+
+impl Own {
+    /// That of a transaction over `basis`, which changed nothing of it yet.
+    pub(crate) async fn of<S: Shards>(basis: &Basis<'_, S>) -> Result<Self, Unanswered> {
+        let held = basis.value(&group::catalog()).await;
+        let held = held.map_err(Broken::Unread)?;
+        let base = Arc::new(kept(held.as_deref()).map_err(Error::from)?);
+        Ok(Self {
+            latest: Arc::clone(&base),
+            base,
+            ending: BTreeSet::new(),
+            dropped: Vec::new(),
+        })
+    }
+
+    /// It as it is now.
+    pub(crate) const fn latest(&self) -> &Arc<Catalog> {
+        &self.latest
+    }
+
+    /// `graph`, which goes on from `counts` to number the rows of the tables
+    /// that the transaction made.
+    pub(crate) fn counting<'a, 'shards, S: Shards>(
+        &self,
+        graph: Numbering<'a, 'shards, S>,
+        counts: Counts,
+    ) -> Numbering<'a, 'shards, S> {
+        graph.counting(Arc::clone(&self.base), counts)
+    }
+
+    /// Makes `change` to it.
+    pub(crate) fn change<E>(
+        &mut self,
+        change: impl FnOnce(&Catalog) -> Result<Catalog, E>,
+    ) -> Result<Arc<Catalog>, Unanswered>
+    where
+        Error: From<E>,
+    {
+        let next = change(&self.latest).map_err(Error::from)?;
+        if next != *self.latest {
+            self.latest = Arc::new(next);
+        }
+        Ok(Arc::clone(&self.latest))
+    }
+
+    /// Has `changes`, those of the transaction over `basis`, change it as well,
+    /// with the `counts` of its new tables, and be made only if nobody else
+    /// changed it.
+    pub(crate) fn beside<S: Shards>(
+        &self,
+        basis: &Basis<'_, S>,
+        counts: &Counts,
+        changes: &mut Changes,
+    ) -> Result<(), Unanswered> {
+        basis.rely(&group::catalog()).map_err(Broken::Unread)?;
+        if self.latest == self.base {
+            return Ok(());
+        }
+        let bytes = self.latest.encode().map_err(Error::from)?;
+        changes.beside.push((group::catalog(), Some(bytes)));
+        let counts = counts.kept(&self.latest);
+        let counts = counts.map(|(key, count)| (key, Some(count)));
+        changes.beside.extend(counts);
+        changes.mark = self.latest.mark();
+        if self.latest.concerns(&self.base) {
+            changes.marked.extend(every_partition());
+        } else {
+            // Queries find by the new indexes once this one is marked.
+            changes.marked.push(Mark::READ);
+        }
+        Ok(())
+    }
+
+    /// Does what could not be done before the transaction came to pass, in
+    /// `live`, its namespace.
+    pub(crate) async fn finish<S: Shards>(self, mut live: Live<'_, S>) -> Result<(), Unanswered> {
+        for id in self.ending {
+            live.end(id).await?;
+        }
+        let latest = self.latest;
+        let mut dropped = self.dropped;
+        dropped.retain(|sequence| !latest.has_sequence(&sequence.name()));
+        live.forget(dropped).await
+    }
+
+    /// Where what has the label of `rows` may be.
+    fn extent(&self, rows: Rows) -> Extent {
+        if self.base.has(rows) {
+            Extent::Graph
+        } else {
+            Extent::Written
+        }
+    }
+}
+
+/// A namespace as a transaction changes it.
+#[derive(Debug)]
+pub(crate) struct Within<'a, 'shards, S> {
+    graph: Numbering<'a, 'shards, S>,
+    written: Written,
+    own: Own,
+}
+
+impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
+    /// That of `graph`, of which `written` is changed so far, whose catalog is
+    /// `own`, and whose new tables have rows by `counts`.
+    pub(crate) fn new(
+        graph: Numbering<'a, 'shards, S>,
+        (written, own, counts): (Written, Own, Counts),
+    ) -> Self {
+        Self {
+            graph: own.counting(graph, counts),
+            written,
+            own,
+        }
+    }
+
+    /// What is changed of it now, its catalog, and how far it counted.
+    pub(crate) fn into_parts(self) -> (Written, Own, Counts) {
+        (self.written, self.own, self.graph.into_counts())
+    }
+
+    /// `graph` with what was written so far, which is to go by the latest
+    /// catalog.
+    fn draft<'g, G: Graph>(&self, graph: &'g G) -> Draft<'g, G> {
+        Draft::resumed(graph, self.written.clone()).by(&self.own.latest)
+    }
+
+    /// `broken` in the names of the latest catalog.
+    fn told(&self, broken: Broken) -> Unanswered {
+        Unanswered::from(broken).told(&self.own.latest)
+    }
+}
+
+impl<S: Shards> Site for Within<'_, '_, S> {
+    async fn read(&mut self) -> Result<Arc<Catalog>, Unanswered> {
+        Ok(Arc::clone(&self.own.latest))
+    }
+
+    async fn change<E: Send>(
+        &mut self,
+        change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync,
+    ) -> Result<Arc<Catalog>, Unanswered>
+    where
+        Error: From<E>,
+    {
+        self.own.change(change)
+    }
+
+    /// What the transaction writes from here on goes by its latest catalog
+    /// anyway, and others hear of that in the end.
+    async fn mark(&mut self, _catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
+        Ok(())
+    }
+
+    async fn each(
+        &mut self,
+        rows: Rows,
+        _catalog: &Arc<Catalog>,
+        pass: Pass,
+    ) -> Result<Greatest, Unanswered> {
+        let of = (&*self.own.latest, rows);
+        let extent = self.own.extent(rows);
+        match pass {
+            Pass::Look => {
+                let graph = Looked::new(&self.graph);
+                let mut draft = self.draft(&graph);
+                let greatest = Box::pin(draft.adapt(of, extent)).await;
+                greatest.map_err(|broken| self.told(broken))
+            }
+            Pass::Adapt => {
+                let mut draft = self.draft(&self.graph);
+                let greatest = Box::pin(draft.adapt(of, extent)).await;
+                let greatest = greatest.map_err(|broken| self.told(broken))?;
+                self.written = draft.into_written();
+                Ok(greatest)
+            }
+        }
+    }
+
+    async fn is_occupied(&mut self, rows: Rows) -> Result<bool, Unanswered> {
+        let extent = self.own.extent(rows);
+        let mut draft = self.draft(&self.graph);
+        let is_any = Box::pin(draft.is_any(rows, extent)).await?;
+        self.written = draft.into_written();
+        Ok(is_any)
+    }
+
+    async fn fill(
+        &mut self,
+        (id, carriers): (IndexId, Carriers),
+        catalog: &Arc<Catalog>,
+    ) -> Result<(), Unanswered> {
+        let extent = self.own.extent(Rows::under(carriers));
+        let mut draft = self.draft(&self.graph);
+        Box::pin(draft.fill((id, carriers), extent)).await?;
+        let written = draft.into_written();
+        if catalog.sharing(id) == Some(Sharing::One) {
+            // Whether two have the same is seen once all entries are there.
+            let _changes = written.changes().map_err(Broken::from)?;
+        }
+        self.written = written;
+        Ok(())
+    }
+
+    async fn end(&mut self, id: IndexId) -> Result<(), Unanswered> {
+        let is_new = self.own.base.sharing(id).is_none();
+        let gone = |held: &Catalog| {
+            if is_new {
+                let leaving = held.advance(id, Phase::Leaving)?;
+                leaving.advance(id, Phase::Gone)?.forget(id)
+            } else {
+                // Something else may be called the same in the same transaction.
+                held.unname(id)
+            }
+        };
+        match self.own.change(gone) {
+            Err(Unanswered::Catalog(Error::Unindexed(Unindexed::Missing(_)))) => return Ok(()),
+            changed => {
+                let _latest = changed?;
+            }
+        }
+        if !is_new {
+            let _more = self.own.ending.insert(id);
+        }
+        Ok(())
+    }
+
+    async fn pass(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
+        self.graph.pass(sequence, number).await
+    }
+
+    async fn forget(&mut self, sequences: Vec<Sequence>) -> Result<(), Unanswered> {
+        self.own.dropped.extend(sequences);
+        Ok(())
+    }
+}

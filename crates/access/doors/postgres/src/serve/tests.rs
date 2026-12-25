@@ -314,6 +314,49 @@ fn a_transaction_is_done_as_one_or_not_at_all() {
 }
 
 #[test]
+fn tables_are_declared_in_a_transaction_with_their_rows() {
+    over(14, async |server| {
+        let mut client = Client::of(server).await;
+        let mut other = Client::of(server).await;
+        let missing = "SELECT v FROM t WHERE k = 1";
+        let begun = [
+            ("BEGIN", "BEGIN, within"),
+            (
+                "CREATE TABLE t (k INT PRIMARY KEY, v TEXT NOT NULL)",
+                "CREATE TABLE, within",
+            ),
+            ("SAVEPOINT a", "SAVEPOINT, within"),
+            ("CREATE INDEX by_v ON t (v)", "CREATE INDEX, within"),
+            ("CREATE TABLE t (k INT)", "error 42P07, failed"),
+            ("ROLLBACK TO a", "ROLLBACK, within"),
+            ("CREATE INDEX by_v ON t (v)", "CREATE INDEX, within"),
+        ];
+        follow(&mut client, &begun).await;
+        // The types of the parameters are those of the table that nobody else
+        // knows yet.
+        let insert = "INSERT INTO t VALUES ($1, $2) RETURNING k";
+        let insert = Asks::default().run(insert, &[Some("1"), Some("one")]);
+        let added = "parsed, bound, (1), INSERT 0 1, within";
+        assert_eq!(client.told(insert.sync()).await, added);
+        assert_eq!(client.sql("COMMIT").await, "COMMIT, idle");
+        let found = "gives [v:25], (one), SELECT 1, idle";
+        assert_eq!(other.sql(missing).await, found);
+        let several = [
+            (
+                "CREATE TABLE u (k INT); INSERT INTO u VALUES (1); SELECT 1 / 0",
+                "CREATE TABLE, INSERT 0 1, error 22012, idle",
+            ),
+            (
+                "CREATE TABLE u (n INT); INSERT INTO u VALUES (2)",
+                "CREATE TABLE, INSERT 0 1, idle",
+            ),
+            ("SELECT n FROM u", "gives [n:23], (2), SELECT 1, idle"),
+        ];
+        follow(&mut client, &several).await;
+    });
+}
+
+#[test]
 fn a_transaction_that_only_reads_sees_one_moment() {
     over(4, async |server| {
         let mut client = Client::of(server).await;

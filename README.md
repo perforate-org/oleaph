@@ -555,7 +555,9 @@ psql 'host=127.0.0.1 port=5432 user=me dbname=default'
   取引は `40001` で失敗するので、最初からやり直す。`READ ONLY` の取引は 1 つの時点を読み、
   失敗してやり直すことがない。
 - 一意の重なり(`23505`)は、取引の中では `COMMIT` のときに分かる。
-- `CREATE TABLE` などの宣言は、取引の中ではできない。
+- `CREATE TABLE` や `CREATE INDEX` などの宣言も、取引の中でほかの文と一緒にでき、`ROLLBACK` で
+  なかったことになる。先に入っている行が多い表(約 6 万行から)を変える宣言は 1 つの取引に
+  収まらないので、取引の外で 1 文だけで送る。
 - `now()` と `current_date` などは、取引の始まりの時刻を UTC で答える。列の `DEFAULT` にも書ける。
 - 使える型は、整数、`real`、`double precision`、`numeric`、`text`、`boolean`、`bytea`、`uuid`、
   `jsonb`、日付と時刻、`interval` と、それらの配列。

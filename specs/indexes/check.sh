@@ -26,6 +26,9 @@ if runs mutants; then
     "entries cleared while some are added|s/    phase == Gone,\n    areMarked,/    phase == Gone,/"
     "a reader that trusts an old mark|s/    since\(known.get\(c\)\) <= marks.get\(p\),\n//"
     "a reader that does not mind a new mark|s/    marks.get\(p\) <= known.get\(c\),\n  \}\n\n  \/\/\/ What a query/  }\n\n  \/\/\/ What a query/"
+    "an index made at once that marks one partition|s/if \(phase == Nameless\) marks.set\(p, coming\) else Partitions.mapBy\(_ => coming\)/marks.set(p, coming)/"
+    "a value given that has no name|s/      catalogs\[by\] == Nameless implies x == 0,\n//"
+    "two alike not found at once|s/      Unique implies Vertices.forall\(v => Vertices.forall\(w =>\n        \(v != w and has.get\(v\) != 0\) implies has.get\(v\) != has.get\(w\)\)\),\n//"
     "a value given twice|s/      isKept\(catalogs\[by\]\) implies not\(isTaken\(v, x\)\),\n//"
     "two alike not found|s/    not\(isTaken\(v, has.get\(v\)\)\),\n//"
   )

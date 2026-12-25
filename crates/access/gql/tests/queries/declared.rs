@@ -709,3 +709,38 @@ fn a_column_shows_the_digits_that_it_is_declared_with() {
         assert_eq!(scales(&answer), wanted, "{text}: {columns:?}");
     }
 }
+
+#[test]
+fn a_change_concerns_who_knows_a_label_that_it_has_a_say_in() {
+    let known = |tables: &[&str]| {
+        let mut asked = Asked::default();
+        asked.does("CREATE TABLE a (k INT PRIMARY KEY, n INT)");
+        asked.does("CREATE INDEX by_k ON a (k)");
+        for table in tables {
+            asked.does(table);
+        }
+        asked.held().catalog().clone()
+    };
+    let older = known(&[]);
+    for tables in [
+        &[][..],
+        &["CREATE TABLE b (k INT PRIMARY KEY)"],
+        &["CREATE TABLE b (k INT)", "CREATE INDEX c ON b (k)"],
+        &[
+            "CREATE TABLE b (k INT PRIMARY KEY)",
+            "CREATE EDGE TABLE c (FROM b TO b)",
+        ],
+    ] {
+        assert!(!known(tables).concerns(&older), "{tables:?}");
+    }
+    for table in [
+        "CREATE TABLE b (k INT REFERENCES a (k))",
+        "CREATE EDGE TABLE b (FROM a TO a)",
+        "ALTER TABLE a ADD COLUMN m INT",
+        "CREATE INDEX b ON a (n)",
+        "DROP INDEX by_k",
+        "DROP TABLE a",
+    ] {
+        assert!(known(&[table]).concerns(&older), "{table}");
+    }
+}

@@ -178,7 +178,7 @@ impl From<Unanswered> for Failure {
             Unanswered::Breach { ref why, .. } => Cause::from(why).into(),
             Unanswered::Unfit(ref unfit) => Cause::from(unfit).into(),
             Unanswered::Unheard => Code::ResultLost,
-            Unanswered::Alone | Unanswered::Undone | _ => Code::Internal,
+            Unanswered::Undone | _ => Code::Internal,
         };
         Self::new(code, &unanswered)
     }

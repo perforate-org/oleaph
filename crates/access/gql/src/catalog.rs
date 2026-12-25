@@ -303,6 +303,19 @@ impl Catalog {
         Ok(self.indexed(Self::serving(&indexes, &self.tables)))
     }
 
+    /// The next catalog, in which index `id` is on its way out and what it was
+    /// called is free again: nobody asks for it by that any more.
+    ///
+    /// # Errors
+    ///
+    /// [`Unindexed::Missing`].
+    pub fn unname(&self, id: IndexId) -> Result<Self, Unindexed> {
+        let leaving = self.advance(id, Phase::Leaving)?;
+        let index = leaving.indexes.get(id).ok_or(Unindexed::Missing(id))?;
+        let given = leaving.indexes.given(id, index.name(), Purpose::Referring);
+        Ok(leaving.indexed(given))
+    }
+
     /// The next catalog, without index `id`, which is gone.
     ///
     /// # Errors
@@ -699,6 +712,40 @@ impl Catalog {
         name.unwrap_or_else(|| Name::numbered(property.get()))
     }
 
+    /// Whether whoever goes by `older` may change something that this one has a
+    /// say in and that has none yet: something with a label that both know.
+    #[must_use]
+    pub fn concerns(&self, older: &Self) -> bool {
+        let both = [self, older];
+        let tables = both.into_iter().flat_map(|catalog| catalog.tables.iter());
+        let changed = tables.filter(|(rows, _)| self.tables.get(*rows) != older.tables.get(*rows));
+        let mut concerned = changed.flat_map(|(rows, table)| {
+            let named = table.references().iter().map(Reference::to);
+            let nodes = table.anchors().chain(named).map(Rows::Nodes);
+            nodes.chain([rows])
+        });
+        let indexes = both.into_iter().flat_map(|catalog| catalog.indexes.iter());
+        let mut indexes = indexes.filter(|(id, _)| self.indexes.get(*id) != older.indexes.get(*id));
+        concerned.any(|rows| older.has(rows))
+            || indexes.any(|(_, index)| older.has(Rows::under(index.carriers())))
+    }
+
+    /// How many may have what index `id` has an entry of, if there is one.
+    #[must_use]
+    pub fn sharing(&self, id: IndexId) -> Option<Sharing> {
+        self.indexes.get(id).map(Index::sharing)
+    }
+
+    /// Whether the label of `rows` has a name.
+    #[must_use]
+    pub fn has(&self, rows: Rows) -> bool {
+        let name = match rows {
+            Rows::Nodes(label) => self.node_label_name(label),
+            Rows::Edges(label) => self.edge_label_name(label),
+        };
+        name.is_some()
+    }
+
     /// The next catalog, with `tables` and `indexes`: this one, when it has
     /// these tables.
     ///
@@ -1036,7 +1083,16 @@ mod tests {
         assert_eq!(ready.index(&i, age, Sharing::Many), named);
         let leaving = ready.advance(id, Phase::Leaving).unwrap();
         let untimely = leaving.building(id).unwrap_err();
-        assert_eq!(untimely, Unindexed::Untimely(i));
+        assert_eq!(untimely, Unindexed::Untimely(i.clone()));
+        assert_eq!(leaving.index(&i, age, Sharing::Many), named);
+        for held in [&ready, &leaving] {
+            let unnamed = held.unname(id).unwrap();
+            assert_eq!(unnamed.indexes().get(id).unwrap().phase(), Phase::Leaving);
+            assert_eq!(unnamed.index_called(&i, None), None);
+            let (again, other) = unnamed.index(&i, age, Sharing::Many).unwrap();
+            assert_eq!(again.index_called(&i, None), Some(other));
+            assert_ne!(other, id);
+        }
         let missing = catalog.building(id).unwrap_err();
         assert_eq!(missing, Unindexed::Missing(id));
         assert_eq!(

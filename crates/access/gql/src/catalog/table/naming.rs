@@ -85,6 +85,16 @@ impl Owed {
         let _first = owed.entry(same.told).or_insert((side, same.values));
     }
 
+    /// The same where each reference is `now` in another place, or in none and
+    /// nothing is owed for it.
+    pub(crate) fn moved(self, now: impl Fn(Through) -> Option<Through>) -> Self {
+        let all = self.0.into_iter();
+        Self(
+            all.filter_map(|(at, owed)| Some((now(at)?, owed)))
+                .collect(),
+        )
+    }
+
     /// All of it.
     pub(crate) fn all(self) -> impl Iterator<Item = (Through, Party, Same)> {
         self.0.into_iter().flat_map(|(through, all)| {

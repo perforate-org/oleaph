@@ -52,12 +52,18 @@ impl Rows {
         }
     }
 
+    /// Those that `carriers` are, whichever end tells them.
+    #[must_use]
+    pub const fn under(carriers: Carriers) -> Self {
+        match carriers {
+            Carriers::Nodes(label) => Self::Nodes(label),
+            Carriers::Edges(label) | Carriers::EdgesAt(_, label) => Self::Edges(label),
+        }
+    }
+
     /// Whether `carriers` are these, or they as an end tells them.
     pub(super) fn are(self, carriers: Carriers) -> bool {
-        carriers.edges().map_or_else(
-            || carriers == self.carriers(),
-            |label| self == Self::Edges(label),
-        )
+        Self::under(carriers) == self
     }
 
     pub(super) const fn number(self) -> u16 {

@@ -11,7 +11,7 @@ use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Moment, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Draft, Edit, Edited, Fault, IndexChange, Mark, Named,
-    Parsed, Query, Refused, Shape, Text, Unfit, Unplaced, Value, numbered, tell,
+    Parsed, Query, Refused, Shape, SystemQuery, Text, Unfit, Unplaced, Value, numbered, tell,
 };
 use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
@@ -24,6 +24,7 @@ use crate::indexing::Indexing;
 use crate::known::Known;
 use crate::numbers::Numbering;
 use crate::sent::{self, Asked, Report};
+use crate::site::Live;
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Unanswered};
 
@@ -120,7 +121,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 return Box::pin(self.index(namespace, changes)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                let tabling = Tabling::new(self.shards, namespace);
+                let mut tabling = Tabling::new(self.live(namespace));
                 let made = Box::pin(tabling.change(&defining)).await;
                 // One that was not made may have left its marks as well.
                 let newer = self.catalog(namespace).await;
@@ -173,6 +174,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// The same, for as long as the shards.
     pub(crate) fn again(&self) -> Self {
         Self::knowing(self.shards, Arc::clone(&self.known))
+    }
+
+    /// `namespace`, whose tables and indexes are changed as it goes on.
+    pub(crate) const fn live(&self, namespace: NamespaceId) -> Live<'shards, S> {
+        Live::new(self.shards, namespace)
     }
 
     /// The graph of `namespace` as it is now, for changes to be made to it.
@@ -266,9 +272,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             return answered;
         };
         let catalog = self.catalog(namespace).await?;
-        let told = Arc::new(Told::new(&catalog, parameters));
-        let answer = Box::pin(tell(&query, told)).await;
-        Ok(answer.map_err(oleaph_gql::Broken::anywhere)?)
+        told(&query, &catalog, parameters).await
+    }
+
+    /// `catalog` is the newest of `namespace`.
+    pub(crate) fn keep(&self, namespace: NamespaceId, catalog: &Arc<Catalog>) {
+        self.known.keep(namespace, catalog);
     }
 
     /// Makes `changes` to the indexes of `namespace`, one after another.
@@ -277,7 +286,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         namespace: NamespaceId,
         changes: Vec<IndexChange>,
     ) -> Result<Answer, Unanswered> {
-        let indexing = Indexing::new(self.shards, namespace);
+        let mut indexing = Indexing::new(self.live(namespace));
         let mut made = Ok(());
         for change in &changes {
             if made.is_ok() {
@@ -720,6 +729,18 @@ type Ran<'q, 'run, 'basis, 'shards, S> = Edited<'q, 'run, Numbering<'basis, 'sha
 /// changed.
 type Done = Result<Vec<Answer>, Unmade>;
 
+/// What the system answers to `query`, by what `catalog` declares, to one of
+/// whom `parameters` tell.
+pub(crate) async fn told(
+    query: &SystemQuery,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Answer, Unanswered> {
+    let told = Arc::new(Told::new(catalog, parameters));
+    let answer = Box::pin(tell(query, told)).await;
+    Ok(answer.map_err(oleaph_gql::Broken::anywhere)?)
+}
+
 /// `answers` with the new vertices where they are `placed`.
 fn placed(
     answers: Vec<Unplaced>,
@@ -731,7 +752,7 @@ fn placed(
 
 /// Each of `asked` by the names in `catalog`; [`Refused::Unlearned`] says
 /// every name that one of them writes and the catalog lacks.
-fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
+pub(crate) fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
     let mut edits = Vec::new();
     let mut unlearned = Vec::new();
     for (parsed, parameters) in asked {
@@ -772,7 +793,7 @@ fn is_whole(shape: &Shape) -> bool {
 }
 
 /// The names that `unfit` says are to be learned.
-const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
+pub(crate) const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
     if let Unfit::Refused(Refused::Unlearned(names)) = unfit {
         Some(names)
     } else {

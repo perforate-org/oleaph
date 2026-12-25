@@ -67,6 +67,27 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         self.namespace
     }
 
+    /// What the namespace holds under `key`, which is no part of the graph.
+    /// Whoever goes by it to the end says so with [`Self::rely`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub async fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let mut values = self.graph.values(vec![key.to_vec()]).await?;
+        Ok(values.pop().flatten())
+    }
+
+    /// Has changes be made only while the namespace holds under `key` what it
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub fn rely(&self, key: &[u8]) -> Result<(), Error> {
+        self.noted.lock().key(key)
+    }
+
     /// The number that each vertex `changes` adds is to get, by what it goes
     /// by there: once somebody was told it, it gets no other.
     ///
@@ -104,12 +125,36 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         }
         let numbers = self.number(changes, tries).await?;
         let read = self.read_so_far()?;
+        self.make(changes, &numbers, &read).await?;
+        Ok(numbers)
+    }
+
+    /// Makes `changes` as [`Self::commit`] does, again and again while others
+    /// are in the way: for a query that is not to run anew.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::commit`]. What it read may be so no more then.
+    pub async fn insist(&self, changes: &Changes, mut tries: Tries) -> Result<(), Unmade> {
+        let numbers = self.number(changes, &tries).await?;
+        let read = self.read_so_far()?;
+        loop {
+            match self.make(changes, &numbers, &read).await {
+                Err(unmade @ Unmade::Outrun(_)) => tries.again(self.shards, unmade).await?,
+                made => return made,
+            }
+        }
+    }
+
+    /// Makes `changes`, which add vertices as `numbers`, if all that was `read`
+    /// stands, whatever their edges carry.
+    async fn make(&self, changes: &Changes, numbers: &Numbers, read: &Read) -> Result<(), Unmade> {
         for carrying in [Carrying::Properties, Carrying::Number] {
-            let across = self.across((changes, carrying), &numbers, &read).await?;
+            let across = self.across((changes, carrying), numbers, read).await?;
             match settled(across.settle().await) {
                 // The query comes to the same whatever its edges carry.
                 Err(Unmade::Alike) => {}
-                made => return made.map(|()| numbers),
+                made => return made,
             }
         }
         Err(Unmade::Outrun(Error::Contended))
@@ -162,6 +207,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         let writes = settled.records().into_iter();
         let mut writes: Vec<Write> = writes
             .map(|(record, bytes)| (record.key(), bytes))
+            .chain(changes.beside.iter().cloned())
             .collect();
         let indexed = settled.indexed();
         let mut keys: Vec<_> = keys.iter().cloned().collect();

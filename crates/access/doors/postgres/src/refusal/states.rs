@@ -25,7 +25,6 @@ impl From<&Unanswered> for State {
             Unanswered::Broken(Broken::Fault(why)) => Self::from(why),
             Unanswered::Broken(Broken::TooMany) => Self::TooLarge,
             Unanswered::Breach { why, .. } => Self::from(*why),
-            Unanswered::Alone => Self::Within,
             Unanswered::Undone => Self::Failed,
             Unanswered::Unheard => Self::Unknown,
             _ => Self::Internal,

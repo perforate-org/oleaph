@@ -136,9 +136,9 @@ fn a_transaction_goes_back_after_a_query_that_failed() {
         let _none = rows(&mut transaction, insert, &[]).await.unwrap();
         let saved = transaction.save();
         drop(rows(&mut transaction, insert, &[]).await.unwrap());
-        let index = "CREATE INDEX i FOR (n:Person) ON (n.name)";
-        let alone = rows(&mut transaction, index, &[]).await;
-        assert!(matches!(alone, Err(Unanswered::Alone)), "{alone:?}");
+        let _unknown = rows(&mut transaction, "DROP INDEX i", &[])
+            .await
+            .unwrap_err();
         let broken = transaction.save();
         for _ in 0..2 {
             let undone = rows(&mut transaction, COUNT, &[]).await;

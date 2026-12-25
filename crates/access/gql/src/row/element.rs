@@ -207,6 +207,16 @@ pub(crate) enum Owner {
     Edge(Edge),
 }
 
+impl Owner {
+    /// The vertex, unless it is an edge.
+    pub(crate) const fn vertex(self) -> Option<GlobalVertexId> {
+        match self {
+            Self::Node(vertex) => Some(vertex),
+            Self::Edge(_) => None,
+        }
+    }
+}
+
 impl From<Owner> for Element {
     fn from(owner: Owner) -> Self {
         match owner {

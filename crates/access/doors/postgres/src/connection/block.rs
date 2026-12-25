@@ -16,7 +16,7 @@ use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 use oleaph_system::SETTINGS;
 
-use super::prepared::Prepared;
+use super::prepared::{Prepared, Tables};
 use super::settings::Settings;
 use crate::cancel::Entry;
 use crate::refusal::{Refusal, State};
@@ -96,7 +96,13 @@ impl<'a, S: Shards> Block<'a, S> {
     ///
     /// When there are more, or it means nothing.
     pub(super) async fn prepare(&self, text: &str, told: &[u32]) -> Result<Prepared, Refusal> {
-        Prepared::of((&self.queries, self.namespace), text, told).await
+        let tables = match self.open.as_ref().map(|open| &open.work) {
+            Some(Work::Changes(transaction)) => Tables::Within(transaction),
+            None | Some(Work::Nothing(_) | Work::Reads(_)) => {
+                Tables::Of(&self.queries, self.namespace)
+            }
+        };
+        Prepared::of(tables, text, told).await
     }
 
     /// How it is, as the client is told.
@@ -151,18 +157,9 @@ impl<'a, S: Shards> Block<'a, S> {
     ) -> Result<Answer, Refusal> {
         self.check()?;
         let parameters = &*self.told(text, parameters, settings);
-        let is_said = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.begun == Begun::Said);
-        let does = Does::of(verb);
-        if does == Does::Declare && !is_said {
-            // It goes by itself, after what came before it.
-            self.settle().await?;
-        }
-        if self.open.is_none() && (company == Company::Alone || does == Does::Declare) {
+        if self.open.is_none() && company == Company::Alone {
             let asked = self.queries.ask(self.namespace, text.clone(), parameters);
-            return if does == Does::Read {
+            return if verb == Verb::Select {
                 entry.unless_stopped(asked).await
             } else {
                 Ok(asked.await?)
@@ -183,7 +180,7 @@ impl<'a, S: Shards> Block<'a, S> {
                 let asked = transaction.ask(text.clone(), parameters);
                 entry.unless_stopped(asked).await
             }
-            Work::Reads(moment) if does == Does::Read => {
+            Work::Reads(moment) if verb == Verb::Select => {
                 let at = (self.namespace, *moment);
                 let asked = self.queries.read_at(at, text.clone(), parameters);
                 entry.unless_stopped(asked).await
@@ -378,29 +375,6 @@ impl<S: Shards> Open<'_, S> {
         match self.work {
             Work::Changes(transaction) => Ok(transaction.commit().await?),
             Work::Nothing(_) | Work::Reads(_) => Ok(()),
-        }
-    }
-}
-
-/// What a statement does to the data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Does {
-    Read,
-    Write,
-    /// It says what there may be.
-    Declare,
-}
-
-impl Does {
-    const fn of(verb: Verb) -> Self {
-        #[expect(
-            clippy::wildcard_enum_match_arm,
-            reason = "what leaph comes to read more of declares something"
-        )]
-        match verb {
-            Verb::Select => Self::Read,
-            Verb::Insert | Verb::Update | Verb::Delete => Self::Write,
-            _ => Self::Declare,
         }
     }
 }

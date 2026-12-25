@@ -16,15 +16,14 @@ use oleaph_graph::{
 };
 
 use super::Broken;
-use super::changed::{Changed, Changes, is_new};
+use super::changed::{Changed, Changes, Keeping, is_new};
 use super::fault::Fault;
 use crate::catalog::Catalog;
 use crate::catalog::bond::Numbered;
 use crate::catalog::by::By;
-use crate::catalog::index::Carriers;
-use crate::catalog::index::Indexes;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::index::readable::Readable;
+use crate::catalog::index::{Carriers, IndexId, Indexes};
 use crate::catalog::layout::{Layouts, packed};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
@@ -73,6 +72,8 @@ pub(crate) struct Facts {
     changed: Changed,
     /// Whose entries the changes are to keep.
     indexes: Indexes,
+    /// Those of them that the graph knows nothing of yet.
+    fresh: BTreeSet<IndexId>,
     /// What the changes are to keep to.
     tables: Tables,
     /// How edges have their properties with them.
@@ -244,6 +245,34 @@ impl Facts {
             tables: catalog.tables().clone(),
             ..Self::laid(catalog.layouts())
         }
+    }
+
+    /// Has the changes keep the entries of the indexes in `catalog` from here
+    /// on, and keep to its tables, whatever they went by before.
+    pub(crate) fn go_by(&mut self, catalog: &Catalog) {
+        let before = std::mem::replace(&mut self.tables, catalog.tables().clone());
+        let now = |(rows, place): Through| {
+            let was = before.get(rows)?.references().get(place)?;
+            let mut all = self.tables.get(rows)?.references().iter();
+            Some((rows, all.position(|reference| reference == was)?))
+        };
+        self.owed = std::mem::take(&mut self.owed).moved(now);
+        self.indexes = catalog.indexes().clone();
+        self.layouts = catalog.layouts();
+    }
+
+    /// Has index `id`, which the graph knows nothing of, have its entry of each
+    /// of `owners`, which are all known.
+    pub(super) fn fill(&mut self, id: IndexId, owners: impl IntoIterator<Item = Owner>) {
+        let _new = self.fresh.insert(id);
+        self.changed.fill(owners);
+    }
+
+    /// The edges of `label` that were written and are there.
+    pub(super) fn own_edges(&self, label: EdgeLabel) -> BTreeSet<Edge> {
+        self.told_edges(label, std::iter::empty())
+            .into_iter()
+            .collect()
     }
 
     /// Has the new vertices in `numbers` get the ids there.
@@ -555,7 +584,7 @@ impl Facts {
     /// All that was changed.
     pub(crate) fn changes(&self) -> Result<Changes, Fault> {
         self.changed.all(
-            (&self.indexes, &self.layouts),
+            Keeping::of(&self.indexes, &self.fresh, &self.layouts),
             |vertex| self.labels(vertex),
             |owner| self.record(owner),
         )

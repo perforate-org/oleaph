@@ -11,6 +11,7 @@ pub(crate) mod outline;
 pub(super) mod refer;
 mod seek;
 pub(crate) mod settled;
+pub(crate) mod within;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};

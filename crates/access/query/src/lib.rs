@@ -12,6 +12,7 @@ mod known;
 mod numbers;
 mod queries;
 mod sent;
+mod site;
 mod tabling;
 mod transaction;
 mod unanswered;

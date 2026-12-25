@@ -32,7 +32,14 @@
 /// `specs/snapshot` check, and that no two rows have the same key is what
 /// `specs/indexes` does.
 ///
-/// The code is `crates/access/query/src/tabling.rs` (`Tabling`, who builds)
+/// A transaction that declares tables among other things does all of it in one
+/// step, `once`: it looks at what is there, makes it keep to the table, and
+/// marks every partition as it commits. A label that has no name yet is one
+/// that nobody can give, so that nothing is to be marked for its table: whoever
+/// gives it has read a catalog with its name, and that one says of the table.
+///
+/// The code is `crates/access/query/src/tabling.rs` (`Tabling`, who builds, in
+/// a `Site` that is `Live` or, for `once`, `Within` a transaction)
 /// and `crates/access/gql/src/catalog/table.rs` (`Tables`) with its
 /// `rules::check`, which is `allows`, and `rules::holds`, which is `look`.
 module tables {
@@ -54,6 +61,8 @@ module tables {
   pure val Settled = 2
   /// Nothing gets the label.
   pure val Leaving = 3
+  /// It has no name, and is no table.
+  pure val Nameless = 4
 
   /// What a vertex is: one without the label.
   pure val Other = 0
@@ -68,11 +77,14 @@ module tables {
 
   /// Whether a writer that goes by `phase` may make what is `was` be `turned`.
   /// What was there before is no fault of who changes something else of it.
-  pure def allows(phase: int, was: int, turned: int): bool = or {
-    phase == Absent,
-    turned == was,
-    turned == Other,
-    turned == Kept and (phase != Leaving or was != Other),
+  pure def allows(phase: int, was: int, turned: int): bool = and {
+    phase == Nameless implies turned == Other,
+    or {
+      phase == Absent,
+      turned == was,
+      turned == Other,
+      turned == Kept and (phase != Leaving or was != Other),
+    },
   }
 
   /// What each version of the catalog says, the last being the catalog.
@@ -106,8 +118,11 @@ module tables {
   }
 
   /// No table yet, and each vertex is what `first` says.
-  action start(first: str -> int): bool = all {
-    catalogs' = [Absent],
+  action start(first: str -> int): bool = begin(Absent, first)
+
+  /// The label is what `said` says, and each vertex what `first` does.
+  action begin(said: int, first: str -> int): bool = all {
+    catalogs' = [said],
     known' = Clients.mapBy(_ => 0),
     marks' = Partitions.mapBy(_ => 0),
     is' = first,
@@ -115,9 +130,10 @@ module tables {
     tasks' = Clients.mapBy(_ => Idle),
   }
 
-  action init = {
+  action init = any {
+    begin(Nameless, Vertices.mapBy(_ => Other)),
     nondet first = Vertices.setOfMaps(Kinds).oneOf()
-    start(first)
+    start(first),
   }
 
   /// `c` reads the catalog.
@@ -199,6 +215,7 @@ module tables {
     known.get(c) == catalog,
     catalog < Most,
     or {
+      phase == Nameless and said == Absent,
       phase == Absent and said == Declared,
       and {
         phase == Declared,
@@ -225,6 +242,34 @@ module tables {
     marks' = marks,
     is' = is,
     gotBy' = gotBy,
+  }
+
+  /// `c` commits a transaction that makes the label a table, or has the table
+  /// go: whoever changes something by an older catalog is refused from here on,
+  /// unless no older one has the name of the label.
+  action once(c: str, said: int): bool = {
+    val coming = catalog + 1
+    all {
+      catalog < Most,
+      or {
+        and {
+          Set(Absent, Nameless).contains(phase),
+          said == Settled,
+          Vertices.forall(v => is.get(v) != Broken),
+        },
+        and {
+          phase == Settled,
+          said == Absent,
+          Vertices.forall(v => is.get(v) == Other),
+        },
+      },
+      catalogs' = catalogs.append(said),
+      known' = known.set(c, coming),
+      marks' = if (phase == Nameless) marks else Partitions.mapBy(_ => coming),
+      is' = is.keys().mapBy(v => if (is.get(v) == Loose) Kept else is.get(v)),
+      gotBy' = gotBy,
+      tasks' = tasks.set(c, Idle),
+    }
   }
 
   /// `c` goes on with what another began.
@@ -267,6 +312,7 @@ module tables {
       look(c, p),
       adapt(c, v),
       advance(c, said),
+      once(c, said),
       join(c),
       other(c),
     }
@@ -285,7 +331,7 @@ module tables {
   /// never given again.
   def number(version: int): int =
     catalogs.indices().filter(n => n > 0 and n <= version
-      and catalogs[n] == Absent and catalogs[n - 1] == Leaving).size()
+      and catalogs[n] == Absent and Set(Settled, Leaving).contains(catalogs[n - 1])).size()
 
   /// Whoever looks for rows by another number than they go by, and so finds
   /// none, learns from the mark of the partition that the catalog is old.
@@ -431,5 +477,38 @@ module many {
     .then(advance("B", Leaving))
     .then(learn("A"))
     .then(advance("A", Absent))
+    .fail()
+
+  /// A transaction declares the table, and nobody writes by an older catalog.
+  run aTableIsMadeAtOnceTest = start(Some)
+    .then(once("A", Settled))
+    .expect(safety and not(isSettled) and is.get("u") == Kept)
+    .then(write("B", "v", Broken))
+    .fail()
+  run aTableIsNotMadeAtOnceOfWhatIsBrokenTest = start(Map("u" -> 3, "v" -> 0, "w" -> 0))
+    .then(once("A", Settled))
+    .fail()
+  /// Whoever knows no name of the label gives it to nothing.
+  run aLabelWithoutANameIsNobodysTest = begin(Nameless, None)
+    .then(once("A", Settled))
+    .expect(marks.get(0) == 0)
+    .then(write("B", "v", Other))
+    .expect(safety)
+    .then(write("B", "v", Kept))
+    .fail()
+  run aTableGoesAtOnceTest = settled(None)
+    .then(once("B", Absent))
+    .expect(safety and number(catalog) == 1)
+    .then(write("A", "v", Kept))
+    .fail()
+  run aTableWithRowsDoesNotGoAtOnceTest = settled(Some)
+    .then(once("A", Absent))
+    .fail()
+  /// Whoever declares it step by step begins anew once another did it at once.
+  run whatWasBegunIsNothingAfterwardsTest = begun(None)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(adapt("A", "u")).then(adapt("A", "v")).then(adapt("A", "w"))
+    .then(learn("B")).then(advance("B", Absent)).then(once("B", Settled))
+    .then(learn("A")).then(advance("A", Settled))
     .fail()
 }

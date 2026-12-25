@@ -15,7 +15,7 @@ impl Mark {
 
     /// The partition whose mark a query reads for that of all: the last, the
     /// nearest to where the entries of indexes are.
-    const READ: Vgp = Vgp::new(Vgp::COUNT - 1);
+    pub const READ: Vgp = Vgp::new(Vgp::COUNT - 1);
 
     /// The key of the mark that a query reads.
     #[must_use]

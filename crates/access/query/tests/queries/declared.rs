@@ -3,6 +3,7 @@
 
 mod keys;
 mod references;
+mod together;
 
 use std::collections::{BTreeMap, BTreeSet};
 

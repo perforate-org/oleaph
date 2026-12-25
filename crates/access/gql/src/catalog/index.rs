@@ -16,7 +16,7 @@
 pub(crate) mod entry;
 pub(crate) mod readable;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use lara_graph::{EdgeLabel, NodeLabel};
@@ -467,9 +467,22 @@ impl Indexes {
         before: Option<Seen<'_>>,
         after: Option<Seen<'_>>,
     ) -> Result<Upkeep, Unordered> {
+        const NONE: &BTreeSet<IndexId> = &BTreeSet::new();
+        self.upkeep_but(NONE, before, after)
+    }
+
+    /// As [`Self::upkeep`], where the indexes in `fresh` had no entry of
+    /// anything before.
+    pub(crate) fn upkeep_but(
+        &self,
+        fresh: &BTreeSet<IndexId>,
+        before: Option<Seen<'_>>,
+        after: Option<Seen<'_>>,
+    ) -> Result<Upkeep, Unordered> {
         let mut upkeep = Upkeep::default();
         for (id, index) in self.iter().filter(|(_, index)| index.phase.is_kept()) {
-            let [was, is] = [before, after].map(|seen| {
+            let had = before.filter(|_| !fresh.contains(&id));
+            let [was, is] = [had, after].map(|seen| {
                 let record = seen.and_then(|seen| index.record_of(seen));
                 record.map(|record| index.by.kept(record))
             });
