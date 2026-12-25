@@ -92,8 +92,8 @@ pub trait Rules: fmt::Debug + Send + Sync {
     }
 
     /// How much the commands of each namespace may use of the shard in a
-    /// second, for rules that let several share it. A command read with no
-    /// proofs then counts against it, and past it changes nothing.
+    /// second, for rules that let several share it. A command of the keys
+    /// of one then counts against it, and past it changes nothing.
     fn quota(&self) -> Option<Quota> {
         None
     }
@@ -220,14 +220,12 @@ pub(crate) enum Wanted {
 }
 
 impl Wanted {
-    /// What it counts against, and its length, if it came with no proofs in
-    /// `grounds` and the shard's rules count what its commands use.
-    pub(crate) fn metered(&self, grounds: &Grounds) -> Option<(Quota, usize)> {
+    /// What it counts against, and its length, if the shard's rules count
+    /// what its commands use.
+    pub(crate) fn metered(&self) -> Option<(Quota, usize)> {
         match self {
-            Self::Ruled(rules, command) if grounds.proofs().is_empty() => {
-                Some((rules.quota()?, command.len()))
-            }
-            Self::Ruled(..) | Self::Own(_) | Self::Garbled => None,
+            Self::Ruled(rules, command) => Some((rules.quota()?, command.len())),
+            Self::Own(_) | Self::Garbled => None,
         }
     }
 
