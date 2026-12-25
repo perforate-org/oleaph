@@ -62,7 +62,6 @@ pub(super) fn edit(
         edits.push(edit?);
     }
     let mut draft = Draft::of(&*held, &held.catalog);
-    let mut changes = Changes::default();
     let mut answers = Vec::new();
     for edit in &edits {
         let mut edited = now(edit.run(draft))?;
@@ -70,9 +69,9 @@ pub(super) fn edit(
             Answered::Named(answer) => answer,
             Answered::Numbered(_) => return Err(Failed::Nameless),
         });
-        changes = edited.changes()?;
         draft = edited.into_draft();
     }
+    let changes = now(draft.conclude())?;
     agrees(held, &changes);
     let (after, placed, kept) = changed(held, &changes);
     kept?;

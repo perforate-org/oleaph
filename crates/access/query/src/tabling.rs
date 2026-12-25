@@ -13,8 +13,9 @@ use std::sync::Arc;
 use futures_util::future::try_join_all;
 use oleaph_client::{Moment, Shards, Snapshot, Tries};
 use oleaph_gql::{
-    Catalog, Column, Defining, IndexChange, Key, Mark, Otherwise, Part, Rows, Sequence, Sharing,
-    Table, TableChange, Undeclared, Unfit, Unindexed, adapt, ends_from,
+    Catalog, Column, Defining, Dependents, IndexChange, Key, Mark, More, Otherwise, Part,
+    Reference, Rows, Sequence, Sharing, Table, TableChange, Undeclared, Unfit, Unindexed, adapt,
+    ends_from,
 };
 use oleaph_graph::{Ends, GlobalVertexId};
 use oleaph_shard::NamespaceId;
@@ -56,24 +57,44 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         if !names.is_empty() {
             catalog = catalogs.learn(self.namespace, &names).await?;
         }
-        match definition.change(&catalog).map_err(Unfit::from)? {
+        let change = definition.change(&catalog).map_err(Unfit::from)?;
+        loop {
+            match (self.once(&change).await, change.dependents()) {
+                (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Referred(rows, name)))),
+                    Dependents::Go,
+                ) => {
+                    let gone = self.without(rows, |held| held.unbind(rows, &name)).await;
+                    // Someone else may have dropped it.
+                    held(gone, Otherwise::Holds)?;
+                }
+                (done, _) => return done,
+            }
+        }
+    }
+
+    /// Makes `change`, unless something else is in its way.
+    async fn once(&self, change: &TableChange) -> Result<(), Unanswered> {
+        match change {
             TableChange::Make(rows, table, otherwise) => {
-                held(self.make(rows, &table).await, otherwise)
+                held(self.make(*rows, table).await, *otherwise)
             }
-            TableChange::Widen(rows, column, keys, otherwise) => {
-                held(self.widen(rows, &column, &keys).await, otherwise)
+            TableChange::Widen(rows, column, keys, references, otherwise) => {
+                let more = More { keys, references };
+                held(self.widen(*rows, column, more).await, *otherwise)
             }
-            TableChange::Narrow(rows, column, otherwise) => {
-                held(self.narrow(rows, &column).await, otherwise)
+            TableChange::Narrow(rows, column, _, otherwise) => {
+                held(self.narrow(*rows, column).await, *otherwise)
             }
-            TableChange::Bind(rows, key) => self.bind(rows, &key).await,
-            TableChange::Unbind(rows, name, otherwise) => {
-                let gone = self.without(rows, |held| held.unbind(rows, &name)).await;
-                held(gone, otherwise)
+            TableChange::Bind(rows, key) => self.bind(*rows, key).await,
+            TableChange::Refer(rows, reference) => self.refer(*rows, reference).await,
+            TableChange::Unbind(rows, name, _, otherwise) => {
+                let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
+                held(gone, *otherwise)
             }
-            TableChange::Drop(rows, otherwise) => held(self.drop(rows).await, otherwise),
-            TableChange::Index(change) => self.indexing.change(&change).await,
-            TableChange::Astray(error, otherwise) => held(Err(error.into()), otherwise),
+            TableChange::Drop(rows, _, otherwise) => held(self.drop(*rows).await, *otherwise),
+            TableChange::Index(change) => self.indexing.change(change).await,
+            TableChange::Astray(error, otherwise) => held(Err(error.clone().into()), *otherwise),
         }
     }
 
@@ -86,11 +107,11 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         self.or_back(settled, rows, back).await
     }
 
-    /// Adds `column` to the table of `rows`, and `keys` of it.
-    async fn widen(&self, rows: Rows, column: &Column, keys: &[Key]) -> Result<(), Unanswered> {
-        let catalog = self.with(|held| held.widen(rows, column, keys)).await?;
+    /// Adds `column` to the table of `rows`, and `more` of it.
+    async fn widen(&self, rows: Rows, column: &Column, more: More<'_>) -> Result<(), Unanswered> {
+        let catalog = self.with(|held| held.widen(rows, column, more)).await?;
         let begun = since(&catalog, rows);
-        let settled = self.settle(rows, keys, catalog).await;
+        let settled = self.settle(rows, more.keys, catalog).await;
         let back = |held: &Catalog| {
             if since(held, rows) == begun {
                 held.narrow(rows, column.property())
@@ -125,6 +146,31 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
             self.indexing.change(&change).await?;
         }
         bound.map(|_| ())
+    }
+
+    /// Has each of `rows` that names something by `reference` name what is there
+    /// from here on (`specs/references`). Whoever writes keeps to it before the
+    /// rows are looked at that there are.
+    async fn refer(&self, rows: Rows, reference: &Reference) -> Result<(), Unanswered> {
+        let catalog = self.with(|held| held.refer(rows, reference)).await?;
+        let begun = since(&catalog, rows);
+        let catalog = Arc::new(catalog);
+        let settled = async {
+            self.indexing.mark(&catalog).await?;
+            self.indexing.serve().await?;
+            let _greatest = self.each(rows, &catalog, Pass::Look).await?;
+            let _settled = self.with(|held| held.settle(rows, begun)).await?;
+            Ok(())
+        };
+        let settled = settled.await;
+        let back = |held: &Catalog| {
+            if since(held, rows) == begun {
+                held.unbind(rows, reference.name())
+            } else {
+                Ok(held.clone())
+            }
+        };
+        self.or_back(settled, rows, back).await
     }
 
     /// `done`, once `back` took back what was begun of the table of `rows`,
@@ -167,6 +213,7 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
             let by = (rows.carriers(), key.by());
             self.indexing.keep(key.name(), by).await?;
         }
+        self.indexing.serve().await?;
         let _greatest = self.each(rows, &catalog, Pass::Adapt).await?;
         let _settled = self.with(|held| held.settle(rows, since)).await?;
         Ok(())
@@ -220,7 +267,8 @@ impl<'shards, S: Shards> Tabling<'shards, S> {
         for id in catalog.leaving(rows) {
             self.indexing.end(id).await?;
         }
-        Ok(())
+        // One that went may have found the rows that name others.
+        self.indexing.serve().await
     }
 
     /// The catalog with `change` made to it.

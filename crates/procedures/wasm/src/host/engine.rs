@@ -124,7 +124,10 @@ impl Pages {
         let marked: BTreeSet<_> = partitions.iter().copied().collect();
         let marks = marked.iter().map(|partition| only(Mark::key(*partition)));
         let pages = asked.into_iter().map(|page| {
-            let stretch = Stretch::beside(Vgp::new(page.partition), page.start, page.end)?;
+            let partition = Vgp::new(page.partition);
+            // Of an index as a whole, any partition's mark will do.
+            let whole = Stretch::new(page.start.clone(), page.end.clone());
+            let stretch = whole.or_else(|| Stretch::beside(partition, page.start, page.end))?;
             let order = match page.order {
                 engine::Order::Ascending => Order::Ascending,
                 engine::Order::Descending => Order::Descending,

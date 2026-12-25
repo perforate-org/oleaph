@@ -2,13 +2,14 @@
 
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    By, Carriers, Catalog, Column as Declared, Direction, End, Filling as Given, Giving,
-    Index as Indexed, IndexId, Key, Need, Nulls, Phase, Rank, Rows, Sharing, Table, Uuids,
+    Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Direction, End,
+    Filling as Given, Giving, Index as Indexed, IndexId, Key, Need, Nulls, Orphan, Phase, Rank,
+    Reference, Rows, Sharing, Table, Uuids,
 };
 
 use super::Home;
 use super::column::{Column, Filling, Identity};
-use super::constraint::{Constraint, Rule};
+use super::constraint::{Constraint, Named, Rule};
 use super::index::{Index, Role};
 use super::relation::{Relation, Shape};
 use super::sequence::{Sequence, Tie};
@@ -273,11 +274,39 @@ impl<'c> Source<'c> {
                 (index, rule),
             ))
         });
-        own.chain(self.references()).collect()
+        let references = self.table.references().iter().enumerate();
+        let references = references.filter_map(|one| self.reference(one));
+        own.chain(self.links()).chain(references).collect()
+    }
+
+    /// What `reference`, the `nth` that it has, has its rows name.
+    fn reference(&self, (nth, reference): (usize, &Reference)) -> Option<Constraint> {
+        let other = Self::of(self.catalog, reference.to())?;
+        let mut keys = other.table.keys().iter();
+        let by = keys.find(|key| key.by().has_all_of(reference.key()))?;
+        let places = reference.key().properties().map(|property| {
+            let mut key = (1..).zip(by.by().properties());
+            key.find_map(|(place, one)| (one == property).then_some(place))
+        });
+        let places = places.collect::<Option<_>>()?;
+        let rule = Rule::Refers {
+            to: other.known()?,
+            key: other.along(reference.key())?,
+            by: Named::new(by.name().as_str().to_owned(), places),
+            actions: reference.actions(),
+            checked: reference.checked(),
+        };
+        let known = (
+            Oid::of(Sort::Reference, self.rows, nth)?,
+            reference.name().as_str().to_owned(),
+        );
+        let own = self.along(reference.by())?;
+        let index = Oid::of_index(other.keeper(by)?)?;
+        Some(Constraint::new(known, self.known()?, own, (index, rule)))
     }
 
     /// What has the ends of its edges be rows of other tables.
-    fn references(&self) -> impl Iterator<Item = Constraint> {
+    fn links(&self) -> impl Iterator<Item = Constraint> {
         let ends = self.ends().into_iter().flatten().enumerate();
         let columns = self.linking().into_iter();
         ends.zip(columns).filter_map(|((nth, end), column)| {
@@ -290,8 +319,15 @@ impl<'c> Source<'c> {
             let rule = Rule::Refers {
                 to: end.known()?,
                 key,
-                by: by.name().as_str().to_owned(),
-                orphan: self.table.orphan(),
+                by: Named::new(by.name().as_str().to_owned(), vec![1]),
+                actions: Actions {
+                    on_delete: match self.table.orphan() {
+                        Orphan::Holds => Action::Refuse,
+                        Orphan::Goes => Action::Cascade,
+                    },
+                    on_update: Action::Refuse,
+                },
+                checked: Checked::Each,
             };
             let own = vec![column];
             Some(Constraint::new(known, self.known()?, own, (index, rule)))

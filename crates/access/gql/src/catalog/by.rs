@@ -121,6 +121,19 @@ impl By {
         self.properties().eq(other.properties())
     }
 
+    /// Whether it goes by the same properties as `other`, in whichever order.
+    #[must_use]
+    pub fn has_all_of(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len() && self.leads(other)
+    }
+
+    /// Whether what has the same under all of `others` lies together by it: it
+    /// begins with them, in some order.
+    pub(crate) fn leads(&self, others: &Self) -> bool {
+        let first = self.properties().take(others.0.len());
+        self.0.len() >= others.0.len() && first.into_iter().all(|property| others.has(property))
+    }
+
     /// What `record` keeps under each, in turn.
     pub(super) fn kept<'r>(&self, record: &'r Record) -> Vec<Option<&'r [u8]>> {
         self.properties()

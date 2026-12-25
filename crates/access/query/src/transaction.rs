@@ -164,12 +164,16 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let Some(edits) = self.so_far.ok_or(Unanswered::Undone)?.0 else {
             return Ok(());
         };
-        let changes = edits.written.changes().map_err(Broken::from)?;
+        let Edits { written, catalog } = edits;
+        let graph = self.queries.numbering(&self.basis);
+        let draft = Draft::resumed(&graph, written);
+        let namespace = self.basis.namespace();
+        let concluded = self.queries.conclude(namespace, draft, &catalog);
+        let changes = Box::pin(concluded).await??;
         let made = Box::pin(self.basis.commit(&changes, &self.tries)).await;
         if made.is_err() {
             // It may have gone by tables or indexes that are there no more,
             // and the next one is not to.
-            let namespace = self.basis.namespace();
             let _newer = self.queries.catalog(namespace).await;
         }
         let _numbers = made?;

@@ -128,7 +128,11 @@ impl From<&Undeclared> for State {
             Undeclared::Missing(_) => Self::UndefinedTable,
             Undeclared::ColumnExists(_) => Self::DuplicateColumn,
             Undeclared::NoColumn(_) => Self::UndefinedColumn,
-            Undeclared::Kept(_) | Undeclared::Needed(_) | Undeclared::Occupied(_) => Self::Depended,
+            Undeclared::Kept(_)
+            | Undeclared::Needed(_)
+            | Undeclared::Occupied(_)
+            | Undeclared::Referred(..) => Self::Depended,
+            Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
             _ => Self::WrongObject,
         }
@@ -189,7 +193,7 @@ impl From<Why> for State {
             Why::Value(_, why) => Self::from(why),
             Why::Undeclared(_) => Self::UndefinedColumn,
             Why::Fixed(_) => Self::Generated,
-            Why::Ends | Why::Leaving => Self::ForeignKey,
+            Why::Ends | Why::Leaving | Why::Unmatched(_) | Why::Named(_) => Self::ForeignKey,
             _ => Self::Internal,
         }
     }

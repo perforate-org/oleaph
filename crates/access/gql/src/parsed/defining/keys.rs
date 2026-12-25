@@ -47,13 +47,15 @@ impl<'c> Keys<'c> {
         }
     }
 
-    /// The keys that `constraints` declare, the primary one first, and none for
-    /// what another sees to.
+    /// The keys that `constraints` declare, but for how rows name others: the
+    /// primary one first, and none for what another sees to.
     pub(super) fn all(mut self, constraints: &[Constraint]) -> Result<Vec<Key>, Refused> {
         let mut keys = Vec::new();
         let is_primary = |constraint: &&Constraint| matches!(constraint.rule(), Rule::Primary(_));
         let first = constraints.iter().filter(is_primary);
-        let others = constraints.iter().filter(|one| !is_primary(one));
+        let is_other =
+            |one: &&Constraint| !matches!(one.rule(), Rule::Primary(_) | Rule::References(_));
+        let others = constraints.iter().filter(is_other);
         for constraint in first.chain(others) {
             let key = self.key(constraint)?;
             let is_same = |held: &Key| held.by().is_as(key.by());
@@ -70,8 +72,7 @@ impl<'c> Keys<'c> {
         let (columns, rank) = match constraint.rule() {
             Rule::Primary(columns) => (columns, Rank::Primary),
             Rule::Unique(columns) => (columns, Rank::Unique),
-            Rule::References(_) => return Err(refused("a foreign key")),
-            _ => return Err(refused("this constraint")),
+            Rule::References(_) | _ => return Err(refused("this constraint")),
         };
         if constraint.checked() != Checked::Each {
             return Err(refused("a key that is checked when a transaction commits"));
@@ -112,13 +113,17 @@ impl<'c> Keys<'c> {
 }
 
 /// The one of `columns` that `catalog` calls `name`.
-fn column<'c>(columns: &'c [Column], name: &Name, catalog: &Catalog) -> Option<&'c Column> {
+pub(super) fn column<'c>(
+    columns: &'c [Column],
+    name: &Name,
+    catalog: &Catalog,
+) -> Option<&'c Column> {
     let property = catalog.property(name)?;
     columns.iter().find(|column| column.property() == property)
 }
 
 /// The first of the names made of `parts` of which `is_taken` does not hold.
-fn free(parts: &[&str], is_taken: impl Fn(&Name) -> bool) -> Result<Name, Refused> {
+pub(super) fn free(parts: &[&str], is_taken: impl Fn(&Name) -> bool) -> Result<Name, Refused> {
     let parts: Vec<_> = parts
         .iter()
         .copied()

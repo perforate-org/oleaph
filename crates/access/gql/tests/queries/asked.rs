@@ -66,6 +66,12 @@ impl Asked {
         assert!(told.contains(why), "{text}: {told}");
     }
 
+    /// Has all that `texts` in SQL say done at once.
+    pub(crate) fn all(&mut self, texts: &[&str]) -> Result<(), Failed> {
+        let texts: Vec<_> = texts.iter().copied().map(Text::sql).collect();
+        self.0.edits_of(&texts).map(|_| ())
+    }
+
     /// The rows that `text` in SQL comes to, wherever it is asked.
     pub(crate) fn sql(&self, text: &str) -> Vec<Vec<Value>> {
         let answers = self.0.sql(text, &BTreeMap::new());

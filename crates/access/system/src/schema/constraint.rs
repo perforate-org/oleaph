@@ -1,6 +1,6 @@
 //! What the rows of a table keep to.
 
-use oleaph_gql::{Orphan, Value};
+use oleaph_gql::{Action, Actions, Checked, Value};
 
 use super::column::Column;
 use crate::cell::{Cell as _, NO, YES};
@@ -31,12 +31,40 @@ pub(crate) enum Rule {
     Refers {
         /// That table, by its name too.
         to: (Oid, String),
-        /// The key, column by column.
+        /// The columns there, one for each of the own.
         key: Vec<Column>,
-        /// The name of the constraint that has it be one.
-        by: String,
-        orphan: Orphan,
+        /// The constraint that has them be a key.
+        by: Named,
+        actions: Actions,
+        checked: Checked,
     },
+}
+
+/// The constraint of a table that another table refers to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Named {
+    /// What it is called.
+    name: String,
+    /// The place, from one, that it has each of the columns referred to in.
+    places: Vec<i32>,
+}
+
+impl Named {
+    /// The one called `name` that has the columns referred to in `places`.
+    pub(crate) const fn new(name: String, places: Vec<i32>) -> Self {
+        Self { name, places }
+    }
+}
+
+/// How `pg_constraint` and a statement call `action`.
+const fn done(action: Action) -> (char, &'static str) {
+    match action {
+        Action::Refuse => ('a', "NO ACTION"),
+        Action::Restrict => ('r', "RESTRICT"),
+        Action::Cascade => ('c', "CASCADE"),
+        Action::Null => ('n', "SET NULL"),
+        Action::Default => ('d', "SET DEFAULT"),
+    }
 }
 
 impl Rule {
@@ -89,15 +117,35 @@ impl Constraint {
             Rule::Primary => format!("PRIMARY KEY ({columns})"),
             Rule::Unique => format!("UNIQUE ({columns})"),
             Rule::Refers {
-                to, key, orphan, ..
+                to,
+                key,
+                actions,
+                checked,
+                ..
             } => {
-                let goes = match orphan {
-                    Orphan::Holds => "",
-                    Orphan::Goes => " ON DELETE CASCADE",
-                };
                 let (table, key) = (quoted(&to.1), listed(key));
-                format!("FOREIGN KEY ({columns}) REFERENCES {table}({key}){goes}")
+                let mut said = format!("FOREIGN KEY ({columns}) REFERENCES {table}({key})");
+                let does = [("UPDATE", actions.on_update), ("DELETE", actions.on_delete)];
+                let does = does
+                    .into_iter()
+                    .filter(|(_, action)| *action != Action::Refuse);
+                said.extend(does.flat_map(|(when, action)| [" ON ", when, " ", done(action).1]));
+                said.push_str(match checked {
+                    Checked::Each => "",
+                    Checked::EachUnlessDeferred => " DEFERRABLE",
+                    Checked::Commit => " DEFERRABLE INITIALLY DEFERRED",
+                });
+                said
             }
+        }
+    }
+
+    /// Whether it may wait until a transaction is over, and whether it does
+    /// when nobody says.
+    fn waits(&self) -> [bool; 2] {
+        match self.rule {
+            Rule::Refers { checked, .. } => [checked != Checked::Each, checked == Checked::Commit],
+            Rule::Primary | Rule::Unique => [false; 2],
         }
     }
 
@@ -105,23 +153,22 @@ impl Constraint {
     pub(crate) fn row(&self) -> [(&'static str, Value); 20] {
         let (refers, key, on) = match &self.rule {
             Rule::Refers {
-                to, key, orphan, ..
+                to, key, actions, ..
             } => {
-                let on = match orphan {
-                    Orphan::Holds => ('a', 'a', 's'),
-                    Orphan::Goes => ('a', 'c', 's'),
-                };
+                let [updated, deleted] = [actions.on_update, actions.on_delete].map(done);
+                let on = (updated.0, deleted.0, 's');
                 (to.0, Some(numbers(key)), on)
             }
             Rule::Primary | Rule::Unique => (Oid::NONE, None, (' ', ' ', ' ')),
         };
+        let [deferrable, deferred] = self.waits();
         [
             ("oid", self.id.cell()),
             ("conname", self.name.as_str().cell()),
             ("connamespace", super::Home::Public.oid().cell()),
             ("contype", self.rule.called().0.cell()),
-            ("condeferrable", false.cell()),
-            ("condeferred", false.cell()),
+            ("condeferrable", deferrable.cell()),
+            ("condeferred", deferred.cell()),
             ("convalidated", true.cell()),
             ("conrelid", self.of.0.cell()),
             ("contypid", Oid::NONE.cell()),
@@ -164,10 +211,11 @@ impl Constraint {
     ) -> impl Iterator<Item = (&'static str, Value)> + use<> {
         let distinct = (self.rule == Rule::Unique).then_some(YES);
         let place = self.place(database);
+        let [deferrable, deferred] = self.waits().map(|waits| if waits { YES } else { NO });
         place.chain([
             ("constraint_type", self.rule.called().1.cell()),
-            ("is_deferrable", NO.cell()),
-            ("initially_deferred", NO.cell()),
+            ("is_deferrable", deferrable.cell()),
+            ("initially_deferred", deferred.cell()),
             ("enforced", YES.cell()),
             ("nulls_distinct", distinct.cell()),
         ])
@@ -179,15 +227,18 @@ impl Constraint {
         &self,
         database: &str,
     ) -> impl Iterator<Item = impl Iterator<Item = (&'static str, Value)>> {
-        let refers = matches!(self.rule, Rule::Refers { .. });
-        let columns = (1_i32..).zip(&self.columns);
-        columns.map(move |(nth, column)| {
+        let places = match &self.rule {
+            Rule::Refers { by, .. } => by.places.as_slice(),
+            Rule::Primary | Rule::Unique => &[],
+        };
+        let columns = (1_i32..).zip(&self.columns).enumerate();
+        columns.map(move |(at, (nth, column))| {
             self.place(database).chain([
                 ("column_name", column.name().cell()),
                 ("ordinal_position", nth.cell()),
                 (
                     "position_in_unique_constraint",
-                    refers.then_some(nth).cell(),
+                    places.get(at).copied().cell(),
                 ),
             ])
         })
@@ -233,14 +284,10 @@ impl Constraint {
     /// Its row of `information_schema.referential_constraints`, if it refers
     /// to another table.
     pub(crate) fn reference(&self, database: &str) -> Option<[(&'static str, Value); 9]> {
-        let Rule::Refers { by, orphan, .. } = &self.rule else {
+        let Rule::Refers { by, actions, .. } = &self.rule else {
             return None;
         };
         let [catalog, schema, name] = self.called(database);
-        let goes = match orphan {
-            Orphan::Holds => "NO ACTION",
-            Orphan::Goes => "CASCADE",
-        };
         Some([
             catalog,
             schema,
@@ -250,10 +297,10 @@ impl Constraint {
                 "unique_constraint_schema",
                 super::Home::Public.name().cell(),
             ),
-            ("unique_constraint_name", by.as_str().cell()),
+            ("unique_constraint_name", by.name.as_str().cell()),
             ("match_option", "NONE".cell()),
-            ("update_rule", "NO ACTION".cell()),
-            ("delete_rule", goes.cell()),
+            ("update_rule", done(actions.on_update).1.cell()),
+            ("delete_rule", done(actions.on_delete).1.cell()),
         ])
     }
 }

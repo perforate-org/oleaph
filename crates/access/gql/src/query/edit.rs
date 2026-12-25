@@ -123,6 +123,19 @@ impl<'q, G: Graph> Draft<'q, G> {
         }
     }
 
+    /// What is to be changed by all the edits, which are over: rows name others
+    /// that are there, as far as that could wait.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`]: with [`Fault::Breach`] when some do not, with
+    /// [`Fault::Unordered`] when a vertex is to have a value that an index it
+    /// belongs in cannot tell of, and with [`Fault::Taken`] when two are to have
+    /// one that only one may.
+    pub async fn conclude(self) -> Result<Changes, Broken<G::Error>> {
+        self.run.conclude().await
+    }
+
     /// What the edits so far read and would change, to go on from later.
     #[must_use]
     pub fn into_written(self) -> Written {
@@ -140,11 +153,12 @@ pub struct Written {
 }
 
 impl Written {
-    /// What is to be changed by all the edits so far.
+    /// What is to be changed by all the edits so far, some of which may still
+    /// lack something: [`Draft::conclude`] tells.
     ///
     /// # Errors
     ///
-    /// As [`Edited::changes`].
+    /// As [`Draft::conclude`].
     pub fn changes(&self) -> Result<Changes, Fault> {
         self.facts.changes()
     }
@@ -163,17 +177,6 @@ pub struct Edited<'q, 'run, G> {
 }
 
 impl<'run, G: Graph> Edited<'_, 'run, G> {
-    /// What is to be changed by all the edits so far.
-    ///
-    /// # Errors
-    ///
-    /// [`Fault::Unordered`] when a vertex is to have a value that an index
-    /// it belongs in cannot tell of, and [`Fault::Taken`] when two are to
-    /// have one that only one may.
-    pub fn changes(&self) -> Result<Changes, Fault> {
-        self.found.changes()
-    }
-
     /// What it found as an answer, the graph shown by the names in
     /// `catalog`.
     ///

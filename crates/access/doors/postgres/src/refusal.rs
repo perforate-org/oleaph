@@ -33,6 +33,8 @@ pub(crate) enum State {
     BadPosition,
     /// Something else needs it.
     Depended,
+    /// Rows are to name some by what is no key of them.
+    Unreferred,
     /// More than one query may take.
     TooLarge,
     /// Written deeper than is followed.
@@ -96,6 +98,7 @@ impl State {
             Self::Generated => "428C9",
             Self::BadPosition => "42P10",
             Self::Depended => "2BP01",
+            Self::Unreferred => "42830",
             Self::TooLarge => "54000",
             Self::TooDeep => "54001",
             Self::Mistyped => "42804",

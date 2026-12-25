@@ -20,13 +20,16 @@ use oleaph_graph::{EdgeValue, Vgp};
 use self::by::By;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
 use self::index::readable::Readable;
-use self::index::{Building, Carriers, Index, IndexId, Indexes, Phase, Sharing, Unindexed};
+use self::index::{
+    Building, Carriers, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
+};
 use self::layout::{Layouts, packed};
 use self::mark::Mark;
 use self::name::Name;
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
 use self::table::key::Key;
-use self::table::{Column, Rows, Step, Storage, Table, Tables, Undeclared};
+use self::table::reference::Reference;
+use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
 
 /// Which number each name of a namespace's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
@@ -201,9 +204,10 @@ impl Catalog {
         &self.indexes
     }
 
-    /// Each index of the graph.
+    /// Each index of the graph that someone asked for.
     pub fn each_index(&self) -> impl Iterator<Item = (IndexId, &Index)> {
-        self.indexes.iter()
+        let all = self.indexes.iter();
+        all.filter(|(_, index)| index.purpose() == Purpose::Asked)
     }
 
     /// The index called `name`.
@@ -277,7 +281,8 @@ impl Catalog {
         if !is_given(of.number()) {
             return Err(Unindexed::Foreign(of.number()));
         }
-        let (indexes, id) = self.indexes.with(name, (of, by.into()), sharing)?;
+        let named = (name, Purpose::Asked);
+        let (indexes, id) = self.indexes.with(named, (of, by.into()), sharing)?;
         Ok((self.indexed(indexes), id))
     }
 
@@ -294,7 +299,8 @@ impl Catalog {
         if is_out || at == Some(phase) {
             return Ok(self.clone());
         }
-        Ok(self.indexed(self.indexes.advanced(id, phase)?))
+        let indexes = self.indexes.advanced(id, phase)?;
+        Ok(self.indexed(Self::serving(&indexes, &self.tables)))
     }
 
     /// The next catalog, without index `id`, which is gone.
@@ -383,15 +389,16 @@ impl Catalog {
         Ok(self.tabled(tables, &self.indexes))
     }
 
-    /// The next catalog, with `column` and `keys` of it in the table of `rows`
+    /// The next catalog, with `column` and `more` of it in the table of `rows`
     /// as well: this one, when someone began to add the same and did not come to
     /// an end.
     ///
     /// # Errors
     ///
     /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`],
-    /// [`Undeclared::KeyExists`], [`Undeclared::Laid`] and [`Undeclared::Busy`].
-    pub fn widen(&self, rows: Rows, column: &Column, keys: &[Key]) -> Result<Self, Undeclared> {
+    /// [`Undeclared::KeyExists`], [`Undeclared::Unreferred`],
+    /// [`Undeclared::Laid`] and [`Undeclared::Busy`].
+    pub fn widen(&self, rows: Rows, column: &Column, more: More<'_>) -> Result<Self, Undeclared> {
         if let (Storage::Inline, Rows::Edges(label)) = (column.storage(), rows)
             && let Some(layout) = self.layouts.get(label)
             && !column.lies().is_some_and(|column| layout.has(column))
@@ -399,7 +406,7 @@ impl Catalog {
             return Err(Undeclared::Laid(self.called(rows)));
         }
         let name = self.property_called(column.property());
-        let tables = self.after(rows, Step::Widen(column, keys, &name))?;
+        let tables = self.after(rows, Step::Widen(column, more, &name))?;
         Ok(self.tabled(tables, &self.indexes))
     }
 
@@ -408,8 +415,8 @@ impl Catalog {
     ///
     /// # Errors
     ///
-    /// [`Undeclared::Missing`], [`Undeclared::NoColumn`] and
-    /// [`Undeclared::Busy`].
+    /// [`Undeclared::Missing`], [`Undeclared::NoColumn`],
+    /// [`Undeclared::Referred`] and [`Undeclared::Busy`].
     pub fn narrow(&self, rows: Rows, property: PropertyId) -> Result<Self, Undeclared> {
         let name = self.property_called(property);
         let tables = self.after(rows, Step::Narrow(property, &name))?;
@@ -432,15 +439,33 @@ impl Catalog {
         Ok(self.tabled(tables, &self.indexes))
     }
 
-    /// The next catalog, without the key `name` of the table of `rows`, whose
-    /// index is on its way out.
+    /// The next catalog, in which the table of `rows` begins to have
+    /// `reference` as well: this one, when someone began that and did not come
+    /// to an end.
     ///
     /// # Errors
     ///
-    /// [`Undeclared::Missing`], [`Undeclared::NoKey`] and [`Undeclared::Busy`].
+    /// [`Undeclared::Missing`], [`Undeclared::KeyExists`],
+    /// [`Undeclared::Unreferred`] and [`Undeclared::Busy`].
+    pub fn refer(&self, rows: Rows, reference: &Reference) -> Result<Self, Undeclared> {
+        let tables = self.after(rows, Step::Refer(reference))?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
+    /// The next catalog, without the key `name` of the table of `rows`, whose
+    /// index is on its way out, or without the reference of that name.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::NoKey`],
+    /// [`Undeclared::Referred`] and [`Undeclared::Busy`].
     pub fn unbind(&self, rows: Rows, name: &Name) -> Result<Self, Undeclared> {
+        let is_reference = self.tables.reference(rows, name).is_some();
         let tables = self.after(rows, Step::Unbind(name))?;
-        let is_its = |index: &Index| *index.name() == *name && rows.carriers() == index.carriers();
+        let is_its = |index: &Index| {
+            let is_key = !is_reference && index.purpose() == Purpose::Asked;
+            is_key && *index.name() == *name && rows.carriers() == index.carriers()
+        };
         let indexes = self.indexes.left(is_its);
         Ok(self.tabled(tables, &indexes))
     }
@@ -473,15 +498,92 @@ impl Catalog {
     /// # Errors
     ///
     /// [`Undeclared::Missing`], [`Undeclared::Needed`] when it says what some
-    /// edges go between, and [`Undeclared::Busy`] when it does not hold yet.
+    /// edges go between, [`Undeclared::Referred`] when rows of others name its
+    /// own, and [`Undeclared::Busy`] when it does not hold yet.
     pub fn leave(&self, rows: Rows) -> Result<Self, Undeclared> {
         if let Rows::Nodes(label) = rows
             && let Some((edges, _)) = self.tables.anchored(&[label]).next()
         {
             return Err(Undeclared::Needed(self.called(Rows::Edges(edges))));
         }
+        if let Rows::Nodes(label) = rows
+            && let Some((other, reference)) = self.tables.referring_to(label)
+        {
+            return Err(Undeclared::Referred(other, reference.name().clone()));
+        }
         let tables = self.after(rows, Step::Leave)?;
         Ok(self.tabled(tables, &self.indexes))
+    }
+
+    /// `indexes`, once each is on its way out that was made for references of
+    /// `tables` and serves none, or none that another would not.
+    fn serving(indexes: &Indexes, tables: &Tables) -> Indexes {
+        let is_better = |other: &Index, index: &Index| {
+            other.phase() == Phase::Ready
+                && (other.purpose() == Purpose::Asked
+                    || other.by().sorted().len() > index.by().sorted().len())
+        };
+        let needs = |index: &Index, reference: &Reference| {
+            let mut others = indexes.serving(index.carriers(), reference.by());
+            index.by().leads(reference.by()) && !others.any(|(_, other)| is_better(other, index))
+        };
+        indexes.left(|index| {
+            let mut references = tables.references();
+            index.purpose() == Purpose::Referring
+                && !references.any(|(rows, reference)| {
+                    rows.carriers() == index.carriers() && needs(index, reference)
+                })
+        })
+    }
+
+    /// The references whose rows no index would find that is there or is to
+    /// be, and the rows that have each.
+    #[must_use]
+    pub fn unserved(&self) -> Vec<(Rows, &Reference)> {
+        let all = self.tables.references();
+        let is_served = |(rows, reference): &(Rows, &Reference)| {
+            let mut serving = self.indexes.serving(rows.carriers(), reference.by());
+            serving.next().is_some()
+        };
+        all.filter(|one| !is_served(one)).collect()
+    }
+
+    /// The next catalog, with an index that is to be built for `reference` of
+    /// `rows`, and its number: this one, when it has such an index.
+    ///
+    /// # Errors
+    ///
+    /// [`Unindexed::Full`].
+    pub fn serve(&self, rows: Rows, reference: &Reference) -> Result<(Self, IndexId), Unindexed> {
+        let named = (reference.name(), Purpose::Referring);
+        let of = (rows.carriers(), reference.by().clone());
+        let (indexes, id) = self.indexes.with(named, of, Sharing::Many)?;
+        Ok((self.indexed(indexes), id))
+    }
+
+    /// The next catalog, in which nobody made index `id`: it stays for a
+    /// reference that no other serves, if there is one, and is on its way out
+    /// otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`Unindexed::Missing`].
+    pub fn release(&self, id: IndexId) -> Result<Self, Unindexed> {
+        let index = self.indexes.get(id).ok_or(Unindexed::Missing(id))?;
+        let serves = |(rows, reference): &(Rows, &Reference)| {
+            let serving = self.indexes.serving(index.carriers(), reference.by());
+            let mut others = serving.filter(|(other, _)| *other != id);
+            rows.carriers() == index.carriers()
+                && index.by().leads(reference.by())
+                && !others.any(|(_, other)| other.phase() == Phase::Ready)
+        };
+        let is_plain = index.sharing() == Sharing::Many && index.phase() == Phase::Ready;
+        let needing = self.tables.references().find(serves);
+        if let Some((_, reference)) = needing.filter(|_| is_plain) {
+            let given = self.indexes.given(id, reference.name(), Purpose::Referring);
+            return Ok(self.indexed(given));
+        }
+        self.advance(id, Phase::Leaving)
     }
 
     /// Whether an index that is ready sees to it that no two of what `carriers`
@@ -498,6 +600,19 @@ impl Catalog {
             let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
             (is_one && index.carriers() == carriers).then(|| index.by())
         })
+    }
+
+    /// The indexes on their way out of `carriers` that were made for references.
+    #[must_use]
+    pub fn spared(&self, carriers: Carriers) -> Vec<IndexId> {
+        let is_so = |index: &Index| {
+            let is_leaving = index.phase() >= Phase::Leaving;
+            is_leaving && index.purpose() == Purpose::Referring && index.carriers() == carriers
+        };
+        let all = self.indexes.iter();
+        all.filter(|(_, index)| is_so(index))
+            .map(|(id, _)| id)
+            .collect()
     }
 
     /// The indexes on their way out of what the table of `rows` is of.
@@ -594,7 +709,7 @@ impl Catalog {
         }
         Self {
             version: self.version.saturating_add(1),
-            indexes: indexes.renewed(),
+            indexes: Self::serving(indexes, &tables).renewed(),
             tables,
             ..self.clone()
         }

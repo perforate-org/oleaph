@@ -68,9 +68,13 @@ impl From<&Why> for Cause {
     fn from(why: &Why) -> Self {
         match why {
             Why::Value(..) => Self::Mistyped,
-            Why::Null(_) | Why::Fixed(_) | Why::Undeclared(_) | Why::Ends | Why::Leaving => {
-                Self::Undeclared
-            }
+            Why::Null(_)
+            | Why::Fixed(_)
+            | Why::Undeclared(_)
+            | Why::Ends
+            | Why::Unmatched(_)
+            | Why::Named(_)
+            | Why::Leaving => Self::Undeclared,
         }
     }
 }

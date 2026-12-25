@@ -332,6 +332,101 @@ fn keys_and_indexes_of_several_columns_are_told_whole() {
 }
 
 #[test]
+fn what_rows_name_is_told_as_postgresql_does() {
+    let mut catalog = Catalog::default();
+    for table in [
+        "CREATE TABLE line (book int, nth int, code text UNIQUE, PRIMARY KEY (book, nth))",
+        "CREATE TABLE note (id int PRIMARY KEY, n int, b int DEFAULT 1, \
+         c text REFERENCES line (code) ON DELETE SET NULL ON UPDATE CASCADE, \
+         up int REFERENCES note DEFERRABLE, \
+         CONSTRAINT \"to Line\" FOREIGN KEY (n, b) REFERENCES line (nth, book) \
+         ON DELETE SET DEFAULT ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED)",
+    ] {
+        catalog = declared(&catalog, table);
+        // Nobody is told of the indexes that find who names what.
+        while let Some((rows, reference)) = catalog.unserved().into_iter().next() {
+            let (serving, id) = catalog.serve(rows, reference).unwrap();
+            catalog = serving.advance(id, Phase::Ready).unwrap();
+        }
+    }
+    let client = Client::of(catalog);
+    for (text, wanted) in [
+        (
+            "SELECT k.conname, k.conkey, k.confkey, r.relname, k.confupdtype, k.confdeltype, k.confmatchtype, k.condeferrable, k.condeferred, i.relname, pg_get_constraintdef(k.oid) \
+             FROM pg_constraint k JOIN pg_class r ON r.oid = k.confrelid JOIN pg_class i ON i.oid = k.conindid \
+             ORDER BY k.conname",
+            &[
+                "note_c_fkey | {4} | {3} | line | c | n | s | false | false | line_code_key | FOREIGN KEY (c) REFERENCES line(code) ON UPDATE CASCADE ON DELETE SET NULL",
+                "note_up_fkey | {5} | {1} | note | a | a | s | true | false | note_pkey | FOREIGN KEY (up) REFERENCES note(id) DEFERRABLE",
+                "to Line | {2,3} | {2,1} | line | r | d | s | true | true | line_pkey | FOREIGN KEY (n, b) REFERENCES line(nth, book) ON UPDATE RESTRICT ON DELETE SET DEFAULT DEFERRABLE INITIALLY DEFERRED",
+            ][..],
+        ),
+        (
+            "SELECT constraint_name, column_name, ordinal_position, position_in_unique_constraint \
+             FROM information_schema.key_column_usage WHERE table_name = 'note' \
+             ORDER BY 1, 3",
+            &[
+                "note_c_fkey | c | 1 | 1",
+                "note_pkey | id | 1 | -",
+                "note_up_fkey | up | 1 | 1",
+                "to Line | n | 1 | 2",
+                "to Line | b | 2 | 1",
+            ],
+        ),
+        (
+            "SELECT constraint_name, unique_constraint_name, match_option, update_rule, delete_rule \
+             FROM information_schema.referential_constraints \
+             ORDER BY 1",
+            &[
+                "note_c_fkey | line_code_key | NONE | CASCADE | SET NULL",
+                "note_up_fkey | note_pkey | NONE | NO ACTION | NO ACTION",
+                "to Line | line_pkey | NONE | RESTRICT | SET DEFAULT",
+            ],
+        ),
+        (
+            "SELECT constraint_name, constraint_type, is_deferrable, initially_deferred \
+             FROM information_schema.table_constraints WHERE table_name = 'note' AND constraint_type <> 'CHECK' \
+             ORDER BY 1",
+            &[
+                "note_c_fkey | FOREIGN KEY | NO | NO",
+                "note_pkey | PRIMARY KEY | NO | NO",
+                "note_up_fkey | FOREIGN KEY | YES | NO",
+                "to Line | FOREIGN KEY | YES | YES",
+            ],
+        ),
+        (
+            "SELECT constraint_name, table_name, column_name \
+             FROM information_schema.constraint_column_usage WHERE table_schema = 'public' \
+             ORDER BY 1, 2, 3",
+            &[
+                "line_code_key | line | code",
+                "line_pkey | line | book",
+                "line_pkey | line | nth",
+                "note_c_fkey | line | code",
+                "note_pkey | note | id",
+                "note_up_fkey | note | id",
+                "to Line | line | book",
+                "to Line | line | nth",
+            ],
+        ),
+        (
+            "SELECT relname, relhastriggers \
+             FROM pg_class WHERE relname IN ('line', 'note') \
+             ORDER BY 1",
+            &["line | true", "note | true"],
+        ),
+        (
+            "SELECT c.relname \
+             FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid WHERE t.relname IN ('line', 'note') \
+             ORDER BY 1",
+            &["line_code_key", "line_pkey", "note_pkey"],
+        ),
+    ] {
+        assert_eq!(rows(&client, text), wanted, "{text}");
+    }
+}
+
+#[test]
 fn small_questions_have_their_answers() {
     let table = "CREATE TABLE \"two words\" (id integer PRIMARY KEY)";
     let client = Client::of(declared(&shop(), table));

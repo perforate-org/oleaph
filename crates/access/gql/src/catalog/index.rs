@@ -60,6 +60,18 @@ pub enum Sharing {
     One,
 }
 
+/// Whom an index is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Purpose {
+    /// Whoever made it by its name.
+    Asked,
+    /// The rows that name others by a [`Reference`](crate::Reference), to be
+    /// found when one of those changes. Nobody is told of it, and what it is
+    /// called is in nobody's way.
+    Referring,
+}
+
 /// How far an index has come, the first first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "the spec has no other")]
@@ -76,6 +88,11 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// Whether an index stays, or will come to: it is not on its way out.
+    fn is_staying(self) -> bool {
+        self < Self::Leaving
+    }
+
     /// Whether whoever changes a vertex changes its entry.
     const fn is_kept(self) -> bool {
         match self {
@@ -192,6 +209,7 @@ pub struct Index {
     of: Carriers,
     by: By,
     sharing: Sharing,
+    purpose: Purpose,
     phase: Phase,
     /// The mark of the [`Indexes`] that first had it at its phase.
     since: Mark,
@@ -220,6 +238,12 @@ impl Index {
     #[must_use]
     pub const fn sharing(&self) -> Sharing {
         self.sharing
+    }
+
+    /// Whom it is for.
+    #[must_use]
+    pub const fn purpose(&self) -> Purpose {
+        self.purpose
     }
 
     /// How far it has come.
@@ -372,10 +396,42 @@ impl Indexes {
         self.held.get(&id)
     }
 
-    /// The index called `name`.
+    /// The index that someone made as `name`.
     #[must_use]
     pub fn named(&self, name: &Name) -> Option<(IndexId, &Index)> {
-        self.iter().find(|(_, index)| index.name == *name)
+        let is_it = |index: &Index| index.purpose == Purpose::Asked && index.name == *name;
+        self.iter().find(|(_, index)| is_it(index))
+    }
+
+    /// The indexes that are not on their way out.
+    fn staying(&self) -> impl Iterator<Item = (IndexId, &Index)> {
+        self.iter().filter(|(_, index)| index.phase.is_staying())
+    }
+
+    /// The index of `of` by some properties, both as in `like`, with that
+    /// `sharing`, which is not on its way out: there is one at most.
+    fn alike(&self, like: (Carriers, &By), sharing: Sharing) -> Option<(IndexId, &Index)> {
+        let is_same = |index: &Index| {
+            index.of == like.0 && index.by.is_as(like.1) && index.sharing == sharing
+        };
+        self.staying().find(|(_, index)| is_same(index))
+    }
+
+    /// The indexes of `of` that are not on their way out, by which what has the
+    /// same under all of `by` lies together.
+    pub(super) fn serving(&self, of: Carriers, by: &By) -> impl Iterator<Item = (IndexId, &Index)> {
+        let staying = self.staying();
+        staying.filter(move |(_, index)| index.of == of && index.by.leads(by))
+    }
+
+    /// These, with index `id` made as `name` for `purpose`.
+    pub(super) fn given(&self, id: IndexId, name: &Name, purpose: Purpose) -> Self {
+        let mut given = self.clone();
+        if let Some(index) = given.held.get_mut(&id) {
+            index.name = name.clone();
+            index.purpose = purpose;
+        }
+        given
     }
 
     /// The indexes that tell which of `carriers` have which values, if queries
@@ -444,29 +500,43 @@ impl Indexes {
         }
     }
 
-    /// These and an index `name` of what `of` says, `by` some properties, which
-    /// is to be built: they alone, when it is being built already.
+    /// These and an index `name` for `purpose` of what `of` says, `by` some
+    /// properties, which is to be built: they alone, when it is being built
+    /// already, and with that one instead that is there for a reference, or
+    /// would do for one.
     pub(crate) fn with(
         &self,
-        name: &Name,
+        (name, purpose): (&Name, Purpose),
         (of, by): (Carriers, impl Into<By>),
         sharing: Sharing,
     ) -> Result<(Self, IndexId), Unindexed> {
         let by = by.into();
-        for (id, index) in self.iter() {
-            let is_same = index.of == of && index.by.is_as(&by) && index.sharing == sharing;
-            let is_begun = index.phase == Phase::Building && index.by == by;
-            if is_same && is_begun && index.name == *name {
-                return Ok((self.clone(), id));
-            }
-            if index.name == *name {
-                return Err(Unindexed::Named(name.clone()));
-            }
-            // One that goes is no reason not to have another.
-            let stays = index.phase < Phase::Leaving;
-            if stays && is_same {
-                return Err(Unindexed::Alike(index.name.clone()));
-            }
+        let there = self.alike((of, &by), sharing);
+        let named = self.named(name).filter(|_| purpose == Purpose::Asked);
+        if let Some((id, named)) = named {
+            let is_begun = named.phase == Phase::Building && named.by == by;
+            return if is_begun && there.is_some_and(|(there, _)| there == id) {
+                Ok((self.clone(), id))
+            } else {
+                Err(Unindexed::Named(name.clone()))
+            };
+        }
+        if let Some((id, index)) = there {
+            return match (purpose, index.purpose) {
+                (Purpose::Referring, _) => Ok((self.clone(), id)),
+                (Purpose::Asked, Purpose::Asked) => Err(Unindexed::Alike(index.name.clone())),
+                (Purpose::Asked, Purpose::Referring) => {
+                    let mut given = self.clone();
+                    let asked = Index {
+                        name: name.clone(),
+                        by,
+                        purpose,
+                        ..index.clone()
+                    };
+                    let _before = given.held.insert(id, asked);
+                    Ok((given, id))
+                }
+            };
         }
         let id = IndexId(self.next);
         let mut with = self.clone();
@@ -477,6 +547,7 @@ impl Indexes {
             of,
             by,
             sharing,
+            purpose,
             phase: Phase::Building,
             since: with.mark,
         };
@@ -518,7 +589,8 @@ impl Indexes {
     }
 
     /// Appends `mark u64 | next u32 | count u32 | (id u32 | name |
-    /// carriers u8 | label u16 | by | sharing u8 | phase u8 | since u64) * count`, the numbers ascending.
+    /// carriers u8 | label u16 | by | sharing u8 | purpose u8 | phase u8 |
+    /// since u64) * count`, the numbers ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         let count = u32::try_from(self.held.len()).map_err(std::io::Error::other)?;
         out.extend_from_slice(&self.mark.encode());
@@ -533,6 +605,10 @@ impl Indexes {
             out.push(match index.sharing {
                 Sharing::Many => 0,
                 Sharing::One => 1,
+            });
+            out.push(match index.purpose {
+                Purpose::Asked => 0,
+                Purpose::Referring => 1,
             });
             out.push(index.phase.tag());
             out.extend_from_slice(&index.since.encode());
@@ -559,13 +635,19 @@ impl Indexes {
                     1 => Sharing::One,
                     _ => return Err(DecodeError::Invalid),
                 },
+                purpose: match reader.read::<u8>()? {
+                    0 => Purpose::Asked,
+                    1 => Purpose::Referring,
+                    _ => return Err(DecodeError::Invalid),
+                },
                 phase: Phase::of(reader.read()?).ok_or(DecodeError::Invalid)?,
                 since: Mark::read(reader)?,
             };
             let last = indexes.held.last_key_value();
             let ascends = last.is_none_or(|(last, _)| *last < id);
             let was = id.0 < indexes.next && index.since <= indexes.mark;
-            if !ascends || !was || indexes.named(&index.name).is_some() {
+            let is_named = index.purpose == Purpose::Asked && indexes.named(&index.name).is_some();
+            if !ascends || !was || is_named {
                 return Err(DecodeError::Invalid);
             }
             let _none = indexes.held.insert(id, index);
@@ -583,10 +665,14 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{Carriers, IndexId, Indexes, Name, Phase, Seen, Sharing, Unindexed};
+    use super::{Carriers, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing, Unindexed};
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
     const OF: (Carriers, PropertyId) = (Carriers::Nodes(LABEL), PropertyId::new(0x8001));
+
+    const fn asked(name: &Name) -> (&Name, Purpose) {
+        (name, Purpose::Asked)
+    }
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -608,7 +694,7 @@ mod tests {
     /// The indexes with one, and those of each phase it comes to.
     fn life() -> (IndexId, [Indexes; 5]) {
         let (building, id) = Indexes::default()
-            .with(&name("i"), OF, Sharing::Many)
+            .with(asked(&name("i")), OF, Sharing::Many)
             .unwrap();
         let ready = building.advanced(id, Phase::Ready).unwrap();
         let leaving = ready.advanced(id, Phase::Leaving).unwrap();
@@ -643,7 +729,7 @@ mod tests {
         let missing = Err(Unindexed::Missing(id));
         assert_eq!(last.advanced(id, Phase::Ready), missing);
         assert_eq!(last.without(id), missing);
-        let (again, other) = last.with(&name("i"), OF, Sharing::One).unwrap();
+        let (again, other) = last.with(asked(&name("i")), OF, Sharing::One).unwrap();
         assert_ne!(other, id, "a number is given once");
         assert_eq!(again.named(&name("i")).unwrap().0, other);
         assert_eq!([id, other].map(|id| id.to_string()), ["0", "1"]);
@@ -669,7 +755,7 @@ mod tests {
     fn an_index_of_edges_has_no_vertices_and_those_of_its_label_alone() {
         let label = EdgeLabel::new(LABEL.id());
         let (edges, id) = Indexes::default()
-            .with(&name("i"), (label.into(), OF.1), Sharing::Many)
+            .with(asked(&name("i")), (label.into(), OF.1), Sharing::Many)
             .unwrap();
         let value = Value::Int64(5).to_binary_bytes().unwrap();
         let record = Record::of([(OF.1, value)]).unwrap();
@@ -698,7 +784,7 @@ mod tests {
             Ok(None)
         );
         assert_eq!(decoded(&encoded(&edges)), Ok(edges.clone()));
-        let (both, _) = edges.with(&name("j"), OF, Sharing::Many).unwrap();
+        let (both, _) = edges.with(asked(&name("j")), OF, Sharing::Many).unwrap();
         assert!(both.are_of(None), "a number of each kind");
     }
 
@@ -707,23 +793,26 @@ mod tests {
         let (_, [building, ready, leaving, ..]) = life();
         let other = (OF.0, PropertyId::new(1));
         let named = Err(Unindexed::Named(name("i")));
-        assert_eq!(building.with(&name("i"), other, Sharing::Many), named);
+        assert_eq!(
+            building.with(asked(&name("i")), other, Sharing::Many),
+            named
+        );
         let alike = Err(Unindexed::Alike(name("i")));
         for at in [&building, &ready] {
-            assert_eq!(at.with(&name("j"), OF, Sharing::Many), alike);
+            assert_eq!(at.with(asked(&name("j")), OF, Sharing::Many), alike);
             assert!(
-                at.with(&name("j"), OF, Sharing::One).is_ok(),
+                at.with(asked(&name("j")), OF, Sharing::One).is_ok(),
                 "it tells more"
             );
         }
-        assert!(leaving.with(&name("j"), OF, Sharing::Many).is_ok());
-        assert!(ready.with(&name("j"), other, Sharing::One).is_ok());
+        assert!(leaving.with(asked(&name("j")), OF, Sharing::Many).is_ok());
+        assert!(ready.with(asked(&name("j")), other, Sharing::One).is_ok());
         let full = Indexes {
             next: u32::MAX,
             ..Indexes::default()
         };
         assert_eq!(
-            full.with(&name("i"), OF, Sharing::One),
+            full.with(asked(&name("i")), OF, Sharing::One),
             Err(Unindexed::Full)
         );
     }
@@ -744,7 +833,7 @@ mod tests {
                         let sharing = [Sharing::Many, Sharing::One][usize::from(what)];
                         let of = (OF.0, PropertyId::new(of));
                         let name = name(&format!("i{id}"));
-                        indexes.with(&name, of, sharing).map(|(next, _)| next)
+                        indexes.with(asked(&name), of, sharing).map(|(next, _)| next)
                     }
                     2 => indexes.advanced(id, Phase::Ready),
                     3 => indexes.advanced(id, Phase::Leaving),
@@ -768,7 +857,7 @@ mod tests {
     fn what_indexes_cannot_be_does_not_decode() {
         let (id, [building, ready, ..]) = life();
         let more = (OF.0, PropertyId::new(1));
-        let (two, second) = ready.with(&name("j"), more, Sharing::Many).unwrap();
+        let (two, second) = ready.with(asked(&name("j")), more, Sharing::Many).unwrap();
         let broken = |change: &dyn Fn(&mut Indexes)| {
             let mut broken = two.clone();
             change(&mut broken);

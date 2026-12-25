@@ -191,6 +191,39 @@ fn a_query_sets_what_the_connection_is_set_to() {
 }
 
 #[test]
+fn rows_name_rows_of_other_tables() {
+    over(19, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                (
+                    "CREATE TABLE u (k INT PRIMARY KEY, t INT, says TEXT, CONSTRAINT to_t \
+                     FOREIGN KEY (t) REFERENCES t (k) DEFERRABLE INITIALLY DEFERRED)",
+                    "CREATE TABLE, idle",
+                ),
+                ("INSERT INTO u VALUES (1, 9)", "error 23503, idle"),
+                (
+                    "BEGIN; INSERT INTO u VALUES (1, 9); INSERT INTO t VALUES (9, 'x'); COMMIT",
+                    "BEGIN, INSERT 0 1, INSERT 0 1, COMMIT, idle",
+                ),
+                ("DELETE FROM t WHERE k = 9", "error 23503, idle"),
+                ("ALTER TABLE t DROP CONSTRAINT t_pkey", "error 2BP01, idle"),
+                ("DROP TABLE t", "error 2BP01, idle"),
+                (
+                    "ALTER TABLE u ADD FOREIGN KEY (says) REFERENCES t (v)",
+                    "error 42830, idle",
+                ),
+                ("ALTER TABLE u DROP CONSTRAINT to_t", "ALTER TABLE, idle"),
+                ("DELETE FROM t WHERE k = 9", "DELETE 1, idle"),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
 fn what_fails_says_why_and_leaves_nothing() {
     over(2, async |server| {
         let mut client = Client::of(server).await;

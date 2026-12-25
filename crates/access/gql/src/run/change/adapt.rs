@@ -7,6 +7,7 @@ use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::kept;
+use super::refer::hold;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::table::preset::{Mint, Sequence};
@@ -112,6 +113,11 @@ pub async fn adapt<G: Graph>(
     for (owner, record) in adapted.await?.into_iter().flatten() {
         known.facts_mut().rewrite(owner, record);
     }
+    let vertices = owners.iter().filter_map(|owner| match owner {
+        Owner::Node(vertex) => Some(*vertex),
+        Owner::Edge(_) => None,
+    });
+    hold(&mut known, rows, vertices).await?;
     Ok(Adapted {
         changes: known.facts().changes()?,
         greatest: mints.greatest,

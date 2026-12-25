@@ -524,7 +524,7 @@ mod tests {
         End, IndexId, LONGEST, Layout, Numbered, Place, Seen, Sharing, Shelf, Sought, Stretch,
         Unordered, Upkeep, after, against, value_to_index_key_bytes,
     };
-    use crate::catalog::index::{Carriers, Indexes, Phase};
+    use crate::catalog::index::{Carriers, Indexes, Phase, Purpose};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::catalog::numbers::Form;
@@ -584,7 +584,7 @@ mod tests {
     fn indexed(sharing: Sharing) -> (Indexes, IndexId) {
         let name = Name::new("i").unwrap();
         Indexes::default()
-            .with(&name, (LABEL.into(), PROPERTY), sharing)
+            .with((&name, Purpose::Asked), (LABEL.into(), PROPERTY), sharing)
             .unwrap()
     }
 
@@ -820,7 +820,9 @@ mod tests {
         for sharing in [Sharing::Many, Sharing::One] {
             let name = Name::new("i").unwrap();
             let of = (label.into(), PROPERTY);
-            let (indexes, id) = Indexes::default().with(&name, of, sharing).unwrap();
+            let (indexes, id) = Indexes::default()
+                .with((&name, Purpose::Asked), of, sharing)
+                .unwrap();
             let place = Place::of(id, Layout::Whole(sharing), &[Some(&kept)]);
             let place = place.unwrap().unwrap();
             let entries = [7, 1 << 40].map(|number| place.edge_entry(edge(number)));
@@ -846,7 +848,9 @@ mod tests {
         };
         for (end, ends) in [(End::From, [ada, bob]), (End::To, [bob, ada])] {
             let of = (Carriers::EdgesAt(end, label), PROPERTY);
-            let (indexes, id) = Indexes::default().with(&name, of, Sharing::Many).unwrap();
+            let (indexes, id) = Indexes::default()
+                .with((&name, Purpose::Asked), of, Sharing::Many)
+                .unwrap();
             let index = indexes.get(id).unwrap();
             let building = indexes.building(id).unwrap().unwrap();
             let entry = |between, number, has: Option<i64>| {

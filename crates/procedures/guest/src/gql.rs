@@ -170,7 +170,8 @@ fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
     let edited = async {
         let mut edited = edit.run(Draft::of(&Beside, &catalog)).await?;
         let answered = edited.answer(&catalog).await?;
-        Ok::<_, Broken<Refusal>>((answered, edited.changes()?))
+        let changes = edited.into_draft().conclude().await?;
+        Ok::<_, Broken<Refusal>>((answered, changes))
     };
     let edited = edited.now_or_never().ok_or(Refusal::Declined)?;
     let (answered, changes) = edited.map_err(|broken| told(broken, &catalog))?;

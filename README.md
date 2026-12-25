@@ -480,6 +480,14 @@ DROP TABLE knows;
   組のどれかが NULL の行は、何行あってもよい。
 - 制約は `ALTER TABLE … ADD CONSTRAINT … UNIQUE (…)` と `DROP CONSTRAINT` で後から足し引きできる。
   `ADD PRIMARY KEY` の列は、前もって `NOT NULL` でなければならない。
+- `team INTEGER REFERENCES team ON DELETE CASCADE` や
+  `FOREIGN KEY (book, nth) REFERENCES line (book, nth)` と書くと、ほかの表の主キーか一意な列の組に
+  ある値しか書けない。元の行を消したり変えたりしたときは、`ON DELETE`・`ON UPDATE` の
+  `NO ACTION`(既定)・`RESTRICT`・`CASCADE`・`SET NULL`・`SET DEFAULT` に従う。
+  確かめるのは文の終わりで、`DEFERRABLE INITIALLY DEFERRED` なら取引の終わり。
+- 外部キーの列には、参照する行を探す索引が自動で付く。同じ列で始まる索引があれば、それを使う。
+  前からある行も確かめ、相手のない行があれば宣言は取り消される。参照されている表と列は、
+  `DROP … CASCADE` と書いたときだけ、参照を外して消える。
 - `CREATE INDEX ON person (kind, at DESC)` は、先頭から等号で決まる列と、その次の列の範囲や
   並び順(`WHERE kind = 1 ORDER BY at DESC LIMIT 10`)を索引だけで引く。辺の表では、
   `src` か `dst` で始まる索引が、頂点ごとの辺の索引になる。`DROP INDEX` で消す。

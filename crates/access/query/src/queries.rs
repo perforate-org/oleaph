@@ -605,7 +605,6 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut catalog = Arc::clone(catalog);
         let graph = self.numbering(basis);
         let mut draft = Draft::of(&graph, &catalog);
-        let mut changes = Changes::default();
         let mut answers = Vec::new();
         for edit in edits {
             let step = self.step(basis.namespace(), (edit, draft), &mut catalog);
@@ -614,10 +613,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 Err(unmade) => return Ok(Err(unmade)),
             };
             answers.push(answer);
-            changes = edited.changes().map_err(Broken::from)?;
             draft = edited.into_draft();
         }
-        Ok(Ok((answers, changes)))
+        let concluded = self.conclude(basis.namespace(), draft, &catalog).await?;
+        Ok(concluded.map(|changes| (answers, changes)))
     }
 
     /// The graph of `basis`, which gives new rows their numbers.
@@ -658,6 +657,24 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
         let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
         Ok(Ok((answer, edited)))
+    }
+
+    /// What the edits of `draft`, which are over and went by `catalog`, change in
+    /// the graph of `namespace`, or why they are to run again.
+    pub(crate) async fn conclude(
+        &self,
+        namespace: NamespaceId,
+        draft: Draft<'_, Numbering<'_, 'shards, S>>,
+        catalog: &Catalog,
+    ) -> Result<Result<Changes, Unmade>, Unanswered> {
+        match Box::pin(draft.conclude()).await {
+            Ok(changes) => Ok(Ok(changes)),
+            Err(Broken::Unread(error)) => Ok(Err(error.into())),
+            Err(broken @ Broken::Fault(Fault::Breach(_))) => {
+                self.breached(namespace, broken, catalog).await
+            }
+            Err(broken) => Err(broken.into()),
+        }
     }
 
     /// What becomes of edits by `catalog` that `broken` says do not keep to a

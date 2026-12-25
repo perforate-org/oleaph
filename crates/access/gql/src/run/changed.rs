@@ -436,6 +436,15 @@ impl Changed {
         relabeled.chain(self.rewritten_vertices()).collect()
     }
 
+    /// The vertices that are new or some of which was written, and those that
+    /// are gone.
+    pub(super) fn met(&self) -> BTreeSet<GlobalVertexId> {
+        let mut met = self.written_vertices();
+        met.extend(self.new_vertices());
+        met.extend(&self.gone);
+        met
+    }
+
     /// Whether what the graph says of the labels of `vertex` holds no more.
     pub(super) fn is_outdated(&self, vertex: GlobalVertexId) -> bool {
         self.is_gone(vertex) || self.labels.contains_key(&vertex)
@@ -635,7 +644,7 @@ mod tests {
         Added, Bond, Changes, Linked, Numbered, Revised, Rewritten, Seen, Shift, Unlinked, Upkeep,
         new_vertex,
     };
-    use crate::catalog::index::{Indexes, Sharing};
+    use crate::catalog::index::{Indexes, Purpose, Sharing};
     use crate::run::fault::Fault;
 
     #[test]
@@ -706,7 +715,11 @@ mod tests {
     fn what_marks_partitions_and_what_fills_an_index_says_so() {
         let (label, property) = (NodeLabel::new(0x8000), PropertyId::new(0x8000));
         let name = "i".parse().unwrap();
-        let made = Indexes::default().with(&name, (label.into(), property), Sharing::One);
+        let made = Indexes::default().with(
+            (&name, Purpose::Asked),
+            (label.into(), property),
+            Sharing::One,
+        );
         let (indexes, id) = made.unwrap();
         let partitions = [1, 2].map(Vgp::new);
         let vertices = partitions.map(|vgp| GlobalVertexId::new(vgp, NodeId::new(0)));

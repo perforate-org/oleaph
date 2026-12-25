@@ -167,9 +167,16 @@ impl<'run, G: Graph> Run<'run, G> {
     }
 
     /// Nothing, unless what was changed since the last time does not keep to
-    /// the tables: edges go that are to go with an end that left its own.
+    /// the tables: edges go that are to go with an end that left its own, and
+    /// what names rows that changed follows.
     pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
-        change::conform::conform(&mut self.known).await
+        Box::pin(change::refer::follow(&mut self.known)).await
+    }
+
+    /// What it has changed, now that all is over.
+    pub(crate) async fn conclude(mut self) -> Result<Changes, Broken<G::Error>> {
+        change::refer::conclude(&mut self.known).await?;
+        Ok(self.known.facts().changes()?)
     }
 
     /// The graph as it knows it.
@@ -180,11 +187,6 @@ impl<'run, G: Graph> Run<'run, G> {
     /// The newest mark of the graph that it met, if any.
     pub(crate) const fn mark(&self) -> Option<Mark> {
         self.known.facts().mark()
-    }
-
-    /// What it has changed.
-    pub(crate) fn changes(&self) -> Result<Changes, Fault> {
-        self.known.facts().changes()
     }
 
     /// What `rows` come to after `steps`.

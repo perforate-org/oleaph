@@ -100,6 +100,16 @@ impl Labeled {
     }
 }
 
+/// What becomes of the references that need what is to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Dependents {
+    /// They are in its way.
+    Hold,
+    /// They go first.
+    Go,
+}
+
 /// What a change comes to that has nothing to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "it is an error, or none")]

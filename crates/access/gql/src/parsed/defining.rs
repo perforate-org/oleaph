@@ -1,6 +1,7 @@
 //! The statements that declare tables, change them and drop them.
 
 mod keys;
+mod references;
 
 use std::collections::BTreeMap;
 
@@ -9,19 +10,21 @@ use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql::value::uuid::Uuid;
 use leaph_gql_eval::store::{is_storable, store};
 use leaph_sql::schema::{
-    AlterTable, Column as Written, ColumnDefault, Generated, Mode, Nullability, OnDelete,
-    OnExisting, OnMissing, SchemaChange, Shape, Storage as Kept, Table as Declared,
-    TableChange as Altered,
+    AlterTable, Column as Written, ColumnDefault, Dependents as Needing, Generated, Mode,
+    Nullability, OnDelete, OnExisting, OnMissing, Rule, SchemaChange, Shape, Storage as Kept,
+    Table as Declared, TableChange as Altered,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
 use self::keys::Keys;
-use super::indexing::{IndexChange, Otherwise};
+use self::references::Referring;
+use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
 use crate::catalog::layout::Layout;
 use crate::catalog::name::Name;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::preset::{Giving, Preset, Uuids};
+use crate::catalog::table::reference::Reference;
 use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Need, Openness, Orphan, Rows, Storage, Table, Undeclared};
 use crate::catalog::{Catalog, Named};
@@ -44,20 +47,60 @@ pub struct Definition(SchemaChange);
 pub enum TableChange {
     /// There is to be one.
     Make(Rows, Table, Otherwise),
-    /// It is to have one more column, and these keys of it.
-    Widen(Rows, Column, Vec<Key>, Otherwise),
+    /// It is to have one more column, and these keys and references of it.
+    Widen(Rows, Column, Vec<Key>, Vec<Reference>, Otherwise),
     /// It is to have a column less.
-    Narrow(Rows, Column, Otherwise),
+    Narrow(Rows, Column, Dependents, Otherwise),
     /// It is to have one more key.
     Bind(Rows, Key),
-    /// It is to be without the key of this name.
-    Unbind(Rows, Name, Otherwise),
+    /// Its rows are to name others by this as well.
+    Refer(Rows, Reference),
+    /// It is to be without the key or the reference of this name.
+    Unbind(Rows, Name, Dependents, Otherwise),
     /// There is to be none any more.
-    Drop(Rows, Otherwise),
+    Drop(Rows, Dependents, Otherwise),
     /// It is an index that comes or goes, of a table or not.
     Index(IndexChange),
     /// It is of something that is not there.
     Astray(Undeclared, Otherwise),
+}
+
+/// Why a statement comes to no change.
+enum Unmade {
+    /// It is not done here.
+    Refused(Refused),
+    /// It is of something that is not there.
+    Astray(Undeclared),
+}
+
+impl From<Refused> for Unmade {
+    fn from(refused: Refused) -> Self {
+        Self::Refused(refused)
+    }
+}
+
+impl From<Undeclared> for Unmade {
+    fn from(undeclared: Undeclared) -> Self {
+        Self::Astray(undeclared)
+    }
+}
+
+impl TableChange {
+    /// What becomes of the references that need what is to go.
+    #[must_use]
+    pub const fn dependents(&self) -> Dependents {
+        match self {
+            Self::Narrow(_, _, dependents, _)
+            | Self::Unbind(_, _, dependents, _)
+            | Self::Drop(_, dependents, _) => *dependents,
+            Self::Make(..)
+            | Self::Widen(..)
+            | Self::Bind(..)
+            | Self::Refer(..)
+            | Self::Index(_)
+            | Self::Astray(..) => Dependents::Hold,
+        }
+    }
 }
 
 impl Defining {
@@ -133,6 +176,15 @@ impl Definition {
     ///
     /// [`Refused`].
     pub fn change(&self, catalog: &Catalog) -> Result<TableChange, Refused> {
+        match self.made(catalog) {
+            Ok(change) => Ok(change),
+            Err(Unmade::Astray(why)) => Ok(TableChange::Astray(why, Otherwise::Fails)),
+            Err(Unmade::Refused(refused)) => Err(refused),
+        }
+    }
+
+    /// As [`Self::change`].
+    fn made(&self, catalog: &Catalog) -> Result<TableChange, Unmade> {
         match &self.0 {
             SchemaChange::CreateTable(table) => {
                 let (rows, declared) = declared(table, catalog)?;
@@ -146,7 +198,7 @@ impl Definition {
                 let rows = rows(catalog, &table);
                 Ok(rows.map_or_else(
                     || TableChange::Astray(Undeclared::Missing(table), otherwise),
-                    |rows| TableChange::Drop(rows, otherwise),
+                    |rows| TableChange::Drop(rows, dependents(drop.dependents()), otherwise),
                 ))
             }
             SchemaChange::CreateIndex(create) => {
@@ -158,17 +210,14 @@ impl Definition {
                     return Ok(TableChange::Astray(missing, Otherwise::Fails));
                 };
                 let index = keys::index(create, (rows, of.columns()), catalog)?;
-                Ok(index.map_or_else(
-                    |why| TableChange::Astray(why, Otherwise::Fails),
-                    TableChange::Index,
-                ))
+                Ok(TableChange::Index(index?))
             }
             SchemaChange::DropIndex(drop) => Ok(TableChange::Index(IndexChange::Drop {
                 name: name(drop.name())?,
                 sharing: None,
                 otherwise: missing(drop.missing()),
             })),
-            _ => Err(refused("this change of a table")),
+            _ => Err(refused("this change of a table").into()),
         }
     }
 }
@@ -178,9 +227,9 @@ impl Definition {
     clippy::wildcard_enum_match_arm,
     reason = "leaph may come to say more than this knows"
 )]
-fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Refused> {
+fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Unmade> {
     let [change] = alter.changes() else {
-        return Err(refused("several changes of a table at once"));
+        return Err(refused("several changes of a table at once").into());
     };
     let of = name(alter.table())?;
     let held = rows(catalog, &of);
@@ -196,13 +245,17 @@ fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Refused
             // The rows that there are would each get their own.
             let is_timeless = |preset| lower::preset(preset, catalog, &BTreeMap::new()).is_ok();
             if !column.preset().is_none_or(is_timeless) {
-                return Err(refused("a new column whose default is the time"));
+                return Err(refused("a new column whose default is the time").into());
             }
             is_placed(rows, &column)?;
             let columns = std::slice::from_ref(&column);
             let keys = Keys::new(catalog, rows, (columns, table.keys())).all(add.constraints())?;
+            let named = Referring::new(catalog, rows, (columns, &keys), Some(table));
+            let references = named.all(add.constraints())?;
             let otherwise = existing(add.existing());
-            Ok(TableChange::Widen(rows, column, keys, otherwise))
+            Ok(TableChange::Widen(
+                rows, column, keys, references, otherwise,
+            ))
         }
         Altered::DropColumn(drop) => {
             let name = name(drop.column())?;
@@ -211,8 +264,18 @@ fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Refused
             let column = property.and_then(|property| table.column(property));
             Ok(column.map_or_else(
                 || TableChange::Astray(Undeclared::NoColumn(name), otherwise),
-                |column| TableChange::Narrow(rows, column.clone(), otherwise),
+                |column| {
+                    let dependents = dependents(drop.dependents());
+                    TableChange::Narrow(rows, column.clone(), dependents, otherwise)
+                },
             ))
+        }
+        Altered::AddConstraint(constraint) if matches!(constraint.rule(), Rule::References(_)) => {
+            let named = Referring::new(catalog, rows, (table.columns(), &[]), Some(table));
+            let mut references = named.all(std::slice::from_ref(constraint))?;
+            let reference = references.pop();
+            let reference = reference.ok_or_else(|| refused("this constraint"))?;
+            Ok(TableChange::Refer(rows, reference))
         }
         Altered::AddConstraint(constraint) => {
             let keys = Keys::new(catalog, rows, (table.columns(), table.keys()));
@@ -220,9 +283,11 @@ fn altered(alter: &AlterTable, catalog: &Catalog) -> Result<TableChange, Refused
         }
         Altered::DropConstraint(drop) => {
             let otherwise = missing(drop.missing());
-            Ok(TableChange::Unbind(rows, name(drop.name())?, otherwise))
+            let dependents = dependents(drop.dependents());
+            let name = name(drop.name())?;
+            Ok(TableChange::Unbind(rows, name, dependents, otherwise))
         }
-        _ => Err(refused("this change of a table")),
+        _ => Err(refused("this change of a table").into()),
     }
 }
 
@@ -232,6 +297,17 @@ fn refused(what: &str) -> Refused {
 
 fn name(name: &str) -> Result<Name, Refused> {
     Name::new(name).map_err(|error| refused(&error.to_string()))
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
+const fn dependents(dependents: Needing) -> Dependents {
+    match dependents {
+        Needing::Drop => Dependents::Go,
+        _ => Dependents::Hold,
+    }
 }
 
 #[expect(
@@ -269,7 +345,7 @@ fn rows(catalog: &Catalog, name: &Name) -> Option<Rows> {
     clippy::wildcard_enum_match_arm,
     reason = "leaph may come to say more than this knows"
 )]
-fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refused> {
+fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade> {
     let unnamed = || refused("a table whose name has no number");
     let label = name(table.name())?;
     let node = |text| catalog.node_label(&name(text)?).ok_or_else(unnamed);
@@ -278,9 +354,12 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
         .iter()
         .map(|written| column(written, catalog));
     let columns = columns.collect::<Result<Vec<_>, _>>()?;
-    let having = |rows| {
+    let having = |rows| -> Result<_, Unmade> {
         let keys = Keys::new(catalog, rows, (&columns, &[]));
-        keys.all(table.constraints())
+        let keys = keys.all(table.constraints())?;
+        let referring = Referring::new(catalog, rows, (&columns, &keys), None);
+        let references = referring.all(table.constraints())?;
+        Ok((keys, references))
     };
     let openness = match table.mode() {
         Mode::Strict => Openness::Strict,
@@ -291,8 +370,9 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
         for column in &columns {
             is_placed(rows, column)?;
         }
-        let keys = having(rows)?;
-        return Ok((rows, Table::new(columns, keys).opened(openness)));
+        let (keys, references) = having(rows)?;
+        let declared = Table::new(columns, keys).referring(references);
+        return Ok((rows, declared.opened(openness)));
     };
     let pairs = edge.connections().iter();
     let pairs = pairs.map(|pair| Ok((node(pair.from())?, node(pair.to())?)));
@@ -302,7 +382,7 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Refuse
     };
     let rows = catalog.edge_label(&label).map(Rows::Edges);
     let rows = rows.ok_or_else(unnamed)?;
-    let keys = having(rows)?;
+    let (keys, _none) = having(rows)?;
     let declared = Table::new(columns, keys).opened(openness);
     let _layout = declared.layout().map_err(|why| refused(&why.to_string()))?;
     let pairs = pairs.collect::<Result<_, Refused>>()?;

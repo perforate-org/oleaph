@@ -159,6 +159,10 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         let catalogs = Catalogs::new(self.shards);
         let catalog = catalogs.index(self.namespace, begin).await?;
         let id = called(&catalog, name, Some(sharing))?;
+        if catalog.building(id)?.is_none() {
+            // It was there without a name.
+            return Ok(());
+        }
         match self.build(id, carriers, catalog).await {
             Err(Unanswered::Broken(Broken::Fault(fault))) => {
                 self.end(id).await?;
@@ -168,7 +172,8 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         }
     }
 
-    /// Drops the index `name` and its entries.
+    /// Drops the index `name` and its entries, unless rows are to be found by it
+    /// that name others: then it goes by no name any more.
     ///
     /// # Errors
     ///
@@ -179,7 +184,50 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
         let catalog = Catalogs::new(self.shards).read(self.namespace).await?;
         let id = called(&catalog, name, sharing)?;
         catalog.is_free(id)?;
-        self.end(id).await
+        let release = |latest: &Catalog| match latest.release(id) {
+            Err(Unindexed::Missing(_)) => Ok(latest.clone()),
+            released => released,
+        };
+        let released = Catalogs::new(self.shards)
+            .index(self.namespace, release)
+            .await?;
+        if released.building(id).is_ok() {
+            // It stays for a reference.
+            return Ok(());
+        }
+        self.end(id).await?;
+        self.serve().await
+    }
+
+    /// Has an index find the rows that name others by each reference, where none
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::make`].
+    pub(crate) async fn serve(&self) -> Result<(), Unanswered> {
+        let catalogs = Catalogs::new(self.shards);
+        loop {
+            let latest = catalogs.read(self.namespace).await?;
+            let unserved = latest.unserved().into_iter().next();
+            let Some((rows, reference)) = unserved.map(|(rows, one)| (rows, one.clone())) else {
+                return Ok(());
+            };
+            let serve = |held: &Catalog| Ok(held.serve(rows, &reference)?.0);
+            let catalog = catalogs.index(self.namespace, serve).await?;
+            let (_, id) = catalog.serve(rows, &reference)?;
+            match self.build(id, rows.carriers(), catalog).await {
+                Err(Unanswered::Broken(Broken::Fault(fault))) => {
+                    self.end(id).await?;
+                    return Err(Broken::Fault(fault).into());
+                }
+                // The reference went meanwhile, and the index with it.
+                Err(Unanswered::Catalog(Error::Unindexed(
+                    Unindexed::Untimely(_) | Unindexed::Missing(_),
+                ))) => {}
+                built => built?,
+            }
+        }
     }
 
     /// Adds each of `carriers` to index `id`, which `catalog` is the first to
@@ -213,7 +261,13 @@ impl<'shards, S: Shards> Indexing<'shards, S> {
             left = rest;
         }
         let ready = self.advance(id, Phase::Ready).await?;
-        self.mark(&Arc::new(ready)).await
+        // One that nobody asked for goes where this one does as well.
+        let spared = ready.spared(carriers);
+        self.mark(&Arc::new(ready)).await?;
+        for one in spared {
+            self.end(one).await?;
+        }
+        Ok(())
     }
 
     /// Has index `id` go, and its entries, whatever became of it so far.

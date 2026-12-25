@@ -196,9 +196,9 @@ impl From<CatalogError> for Failure {
             CatalogError::Unindexed(Unindexed::Full) => Code::LimitExceeded,
             CatalogError::Unindexed(Unindexed::Untimely(_))
             | CatalogError::Undeclared(Undeclared::Busy(_)) => Code::Conflict,
-            CatalogError::Undeclared(Undeclared::Occupied(_) | Undeclared::Needed(_)) => {
-                Code::ConstraintViolation
-            }
+            CatalogError::Undeclared(
+                Undeclared::Occupied(_) | Undeclared::Needed(_) | Undeclared::Referred(..),
+            ) => Code::ConstraintViolation,
             CatalogError::Unindexed(_) | CatalogError::Undeclared(_) => Code::InvalidArgument,
             CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Internal,
         };
@@ -331,6 +331,8 @@ mod tests {
             (breach(Why::Fixed(property)), Code::ConstraintViolation),
             (breach(Why::Ends), Code::ConstraintViolation),
             (breach(Why::Leaving), Code::ConstraintViolation),
+            (breach(Why::Unmatched(0)), Code::ConstraintViolation),
+            (breach(Why::Named(0)), Code::ConstraintViolation),
             (
                 breach(Why::Value(property, NotStored::Mistyped)),
                 Code::TypeMismatch,
