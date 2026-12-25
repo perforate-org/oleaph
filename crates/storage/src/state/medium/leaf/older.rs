@@ -128,22 +128,25 @@ impl Older {
     /// those it had not.
     pub(in crate::state::medium) fn fit(&mut self, rows: &[Entry]) {
         let first = rows.first().map(|(version, _)| *version);
-        while let Some((oldest, _)) = self.ends()
+        let mut held = self.ends();
+        while let Some((oldest, _)) = held
             && first.is_none_or(|first| oldest < first)
         {
             let Some(_forgotten) = self.0.remove(&label(oldest)) else {
                 break;
             };
+            held = self.ends();
         }
         let last = rows.last().map(|(version, _)| *version);
-        while let Some((_, newest)) = self.ends()
+        while let Some((_, newest)) = held
             && last.max(Some(newest)) != last
         {
             let Some(_later) = self.0.remove(&label(newest)) else {
                 break;
             };
+            held = self.ends();
         }
-        let held = self.ends().map(|(_, newest)| newest);
+        let held = held.map(|(_, newest)| newest);
         let known = rows.partition_point(|(version, _)| Some(*version) <= held);
         let mut batch = self.0.batch();
         for (version, value) in rows.iter().skip(known).map(row) {

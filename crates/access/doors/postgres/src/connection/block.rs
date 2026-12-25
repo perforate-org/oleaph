@@ -310,15 +310,15 @@ impl<'a, S: Shards> Block<'a, S> {
         let Some(open) = &mut self.open else {
             return Ok(Some(nothing_open()));
         };
-        match &mut open.work {
-            _ if asked == Access::Unsaid => Ok(None),
-            Work::Nothing(access) => {
+        match (&mut open.work, asked) {
+            (_, Access::Unsaid)
+            | (Work::Reads(_), Access::ReadOnly)
+            | (Work::Changes(_), Access::ReadWrite) => Ok(None),
+            (Work::Nothing(access), _) => {
                 *access = asked;
                 Ok(None)
             }
-            Work::Reads(_) if asked == Access::ReadOnly => Ok(None),
-            Work::Changes(_) if asked == Access::ReadWrite => Ok(None),
-            Work::Reads(_) | Work::Changes(_) => {
+            (Work::Reads(_) | Work::Changes(_), _) => {
                 let said = "what a transaction may do is to be said before any query";
                 Err(Refusal::new(State::Within, said))
             }

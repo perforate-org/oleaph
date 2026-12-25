@@ -6,6 +6,7 @@
 //! between the client and here.
 
 use std::io;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,14 +28,14 @@ use crate::startup::Startup;
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 /// How much a connection reads at once, at least.
-const READ_SIZE: usize = 16 << 10;
+const READ_SIZE: usize = 16_384;
 
-/// How many messages of a client are held at most before they are done: one
-/// that sends more has not waited yet.
-const MOST_HELD: usize = 1024;
+/// How many bytes of messages of a client are held before they are done,
+/// about: one that sends more has not waited yet.
+const ROOM: usize = 16_777_216;
 
-/// How many bytes of messages, the same.
-const MOST_BYTES: usize = 16 << 20;
+/// What a message counts as at least, however short it is.
+const LEAST_ROOM: usize = 16_384;
 
 /// The namespaces that a server's clients reach, each a database to them.
 pub trait Databases: Send + Sync + 'static {
@@ -119,16 +120,23 @@ async fn answer<D: Databases>(
     line.send(&mut replies).await?;
     loop {
         let (messages, malformed) = line.messages().await?;
-        let after = connection.heed(messages, &mut replies).await;
-        if malformed == Some(Malformed) && after == After::Open {
-            let said = "the message is malformed";
-            replies.refused(&Refusal::new(State::Protocol, said).fatal());
-        }
-        line.send(&mut replies).await?;
-        if after == After::Close || malformed.is_some() {
-            return Ok(());
+        match (connection.heed(messages, &mut replies).await, malformed) {
+            (After::Open, None) => line.send(&mut replies).await?,
+            (After::Open, Some(Malformed)) => {
+                let said = "the message is malformed";
+                replies.refused(&Refusal::new(State::Protocol, said).fatal());
+                return line.send(&mut replies).await;
+            }
+            (After::Close, _) => return line.send(&mut replies).await,
         }
     }
+}
+
+/// Whether a client said more.
+enum More {
+    Some,
+    /// It left.
+    Over,
 }
 
 /// The bytes between the server and a client.
@@ -168,8 +176,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Line<T> {
                     self.taken = self.taken.saturating_add(length);
                     return Ok(Some(Ok(first)));
                 }
-                Ok(None) if self.more().await? == 0 => return Ok(None),
-                Ok(None) => {}
+                Ok(None) => match self.more().await? {
+                    More::Some => {}
+                    More::Over => return Ok(None),
+                },
                 Err(malformed) => return Ok(Some(Err(malformed))),
             }
         }
@@ -179,13 +189,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Line<T> {
     /// follows them is none.
     async fn messages(&mut self) -> io::Result<(Vec<Message>, Option<Malformed>)> {
         let mut messages = Vec::new();
-        let mut bytes = 0_usize;
-        while messages.len() < MOST_HELD && bytes < MOST_BYTES {
+        let mut room = Some(ROOM);
+        while let Some(left) = room {
             let (message, length) = match self.message().await? {
                 Ok(next) => next,
                 Err(malformed) => return Ok((messages, Some(malformed))),
             };
-            bytes = bytes.saturating_add(length);
+            room = left.checked_sub(length.max(LEAST_ROOM));
             let is_waiting = message.is_end() || message == Message::Flush;
             messages.push(message);
             if is_waiting {
@@ -204,8 +214,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Line<T> {
                     self.taken = self.taken.saturating_add(length);
                     return Ok(Ok((message, length)));
                 }
-                Ok(None) if self.more().await? == 0 => return Ok(Ok((Message::Terminate, 0))),
-                Ok(None) => {}
+                Ok(None) => match self.more().await? {
+                    More::Some => {}
+                    More::Over => return Ok(Ok((Message::Terminate, 0))),
+                },
                 Err(malformed) => return Ok(Err(malformed)),
             }
         }
@@ -215,12 +227,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Line<T> {
         self.arrived.get(self.taken..).unwrap_or_default()
     }
 
-    /// Reads what comes next: how many bytes, zero at the end.
-    async fn more(&mut self) -> io::Result<usize> {
+    /// Reads what comes next.
+    async fn more(&mut self) -> io::Result<More> {
         drop(self.arrived.drain(..self.taken.min(self.arrived.len())));
         self.taken = 0;
         self.arrived.reserve(READ_SIZE);
-        self.stream.read_buf(&mut self.arrived).await
+        let read = self.stream.read_buf(&mut self.arrived).await?;
+        Ok(NonZeroUsize::new(read).map_or(More::Over, |_| More::Some))
     }
 }
 

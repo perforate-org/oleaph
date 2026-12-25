@@ -64,9 +64,11 @@ pub use replica::{
 pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
+pub use replica::{
+    Awaited, Errand, Meter, Move, Quota, Residence, Shared, Stored, Tenancy, Tenant, Usage,
+};
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{Disallowed, Due, Handler, Letter, Posted, Proofs, Rules, Sight, Turn};
-pub use replica::{Errand, Meter, Quota, Shared, Stored, Tenancy, Tenant, Usage};
 pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};
 

@@ -55,6 +55,7 @@ if [ "$count" -eq 0 ] || [ "$selected" -ne "$count" ]; then
 fi
 
 echo "== the whole workspace's tests, for the $count left"
-# The first pass ran these crates' tests unmutated, all a baseline would do;
+# The first pass ran these crates' tests unmutated, or in the nightly run
+# another job did (mutants.yml), all a baseline would do;
 # ci.yml runs the whole workspace's.
 cargo mutants "${common[@]}" "${all_timeout[@]}" --baseline skip --iterate --output "$all"

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{FieldedShard, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Fielded, KvStateOn, Span};
+use oleaph_storage::{Fielded, KvStateOn, Span, Window};
 
 use super::certified::{Certified, Keys, Unproved};
 use super::pieces::Piece;
@@ -263,30 +263,32 @@ impl Listed {
         vouchers: &Vouchers,
         directory: &dyn Directory,
     ) -> Result<Listing, Unlisted> {
-        let entries = self.entries(registry, vouchers, &directory.spans(here))?;
+        let spans = directory.spans(here).into_iter();
+        let windows: Vec<_> = spans.map(Window::from).collect();
+        let entries = self.entries(registry, vouchers, &windows)?;
         directory.list(here, &entries).map_err(Unlisted::Disallowed)
     }
 
     /// The keys of the registry `registry`, whose committee and domain
-    /// are `vouchers`, in each of `spans`, in order, as the proofs show
-    /// them, all of one state.
+    /// are `vouchers`, that each of `windows` asks for, in order, as the
+    /// proofs show them, all of one state.
     ///
     /// # Errors
     ///
-    /// When the proofs are not of `spans` of one state of the registry,
+    /// When the proofs are not of `windows` of one state of the registry,
     /// or its committee did not certify them.
     pub fn entries(
         &self,
         registry: ShardId,
         vouchers: &Vouchers,
-        spans: &[Span],
+        windows: &[Window],
     ) -> Result<Entries, Unlisted> {
-        if spans.len() != self.proofs.len() {
+        if windows.len() != self.proofs.len() {
             return Err(Unlisted::Partial);
         }
         let mut entries = Vec::new();
         let mut at = None;
-        for (span, certified) in spans.iter().zip(&self.proofs) {
+        for (window, certified) in windows.iter().zip(&self.proofs) {
             if certified.claimed() != registry {
                 return Err(Unlisted::Stranger(certified.claimed()));
             }
@@ -297,10 +299,7 @@ impl Listed {
             if *at.get_or_insert(version) != version {
                 return Err(Unlisted::Partial);
             }
-            match vouched
-                .keys(version, &span.clone().into())
-                .map_err(Unlisted::Unproved)?
-            {
+            match vouched.keys(version, window).map_err(Unlisted::Unproved)? {
                 Keys::Read(read) => entries.extend(read),
                 Keys::Unreadable(_) | Keys::Misrouted(_) => return Err(Unlisted::Partial),
             }

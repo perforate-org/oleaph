@@ -102,6 +102,26 @@ async def test_edges_lead_where_they_were_added(node: Node, name: str) -> None:
 
 
 @both
+async def test_a_node_with_too_many_edges_to_go_at_once_goes_too(
+    node: Node, name: str
+) -> None:
+    async with opened(node, name) as db:
+        graph = db.graph
+        [hub] = await people(graph, 1)
+        crowd = (
+            "MATCH (hub) WHERE ELEMENT_ID(hub) = $hub "
+            "FOR nth IN $many INSERT (hub)<-[:LIKES]-(:Fan)"
+        )
+        for _ in range(3):
+            await db.gql(crowd, hub=hub, many=list(range(5500)))
+        assert await graph.degree(hub, direction="in") == 16_500
+        assert await graph.remove_node(hub)
+        assert not await graph.remove_node(hub)
+        left = await db.gql("MATCH (:Fan)-[e]->() RETURN COUNT(*) AS likes")
+        assert left.rows == [{"likes": 0}]
+
+
+@both
 async def test_a_snapshot_sees_one_moment(node: Node, name: str) -> None:
     async with opened(node, name) as db:
         graph = db.graph

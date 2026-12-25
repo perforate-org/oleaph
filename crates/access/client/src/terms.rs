@@ -20,12 +20,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Txn(id, _) => Claim::Txn(*id),
         Call::Deliver(ids, _) => Claim::Taken(ids.clone()),
         Call::LatestGraph(read) => Claim::Graph(*read),
-        Call::Latest(keys) => {
-            let [key] = keys.as_slice() else {
-                return None;
-            };
-            Claim::Keys(one(key)?)
-        }
+        Call::Latest(keys) => Claim::Newest(keys.iter().cloned().collect()),
         Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)

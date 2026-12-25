@@ -7,9 +7,12 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::collections::BTreeMap;
+
 use oleaph_client::Shards as _;
 use oleaph_data::{Beside, Record};
 use oleaph_graph::{Failure, Refusal};
+use oleaph_query::{Queries, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{
     Batch, Db, Direction, EdgeLabel, Error, Graph, Map, NodeId, NodeLabel, Property, Snapshot, Step,
@@ -451,6 +454,87 @@ fn a_graph_reads_and_changes_across_a_split() {
             missing(&graph.snapshot().neighbors(nobody, FOLLOWS).await),
             "no such node"
         );
+        cluster.shutdown().unwrap();
+    });
+}
+
+/// The numbers from here on go by names.
+const NAMED: u16 = 1 << 15;
+
+/// Whether `told` is that a label or a property goes by a name.
+fn reserved<T>(told: &Result<T, Error>) -> bool {
+    let reserved = [Refusal::ReservedLabel, Refusal::ReservedProperty];
+    matches!(told, Err(Error::Refused(refusal)) if reserved.contains(refusal))
+}
+
+/// Everything that a program may not do to `node` by a number of a name.
+async fn meddling(graph: Graph<'_, Cluster>, node: NodeId) {
+    let (label, edge) = (NodeLabel::new(NAMED), EdgeLabel::new(NAMED));
+    let valued: EdgeLabel<i32> = EdgeLabel::new(NAMED);
+    let property: Property<u32> = Property::new(NAMED);
+    let refused = [
+        reserved(&graph.add_node_with_labels(&[label]).await),
+        reserved(&graph.add_node_label(node, label).await),
+        reserved(&graph.remove_node_label(node, label).await),
+        reserved(&graph.add_edge(node, node, edge).await),
+        reserved(&graph.add_edge_with_value(node, node, valued, 1).await),
+        reserved(&graph.remove_edge(node, node, edge).await),
+        reserved(&graph.set_property(node, property, 1).await),
+        reserved(&graph.remove_property(node, property).await),
+    ];
+    assert_eq!(refused, [true; 8], "each in turn");
+
+    let list = [MET, MET, edge, MET].map(|met| (node, node, met));
+    let unfinished = graph.extend_with_edges(list).await.unwrap_err();
+    assert_eq!(unfinished.edges(), &(2..3), "the one by a name");
+    let error: Result<(), _> = Err(unfinished.into_error());
+    assert!(reserved(&error), "as alone");
+    let met = graph.degree(node, MET, Direction::Outgoing).await.unwrap();
+    assert_eq!(met, 2, "those before it");
+}
+
+#[test]
+fn a_node_removed_by_its_number_takes_what_goes_by_names_with_it() {
+    SimRuntime::with_seed(8).block_on(async {
+        let mut cluster = Cluster::start(8, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let graph = Db::new(&cluster).graph(NamespaceId::DEFAULT);
+        let queries = Queries::new(&cluster);
+        let gql = async |text: &str| {
+            let nothing = BTreeMap::new();
+            let answer = queries.gql(NamespaceId::DEFAULT, text, &nothing).await;
+            answer.unwrap().rows().to_vec()
+        };
+        let plain = graph.add_node().await.unwrap();
+        graph.remove_node(plain).await.unwrap();
+
+        let _made = gql("CREATE CONSTRAINT models FOR (r:Robot) REQUIRE r.model IS UNIQUE").await;
+        let _added = gql("INSERT (:Robot {model: 7})").await;
+        let robot = graph.add_node().await.unwrap();
+        let part = graph.add_node_near(&[robot], &[]).await.unwrap();
+        let [robot_id, part_id] =
+            [robot, part].map(|node| (u64::from(node.partition()) << 32) | u64::from(node.index()));
+        let _given = gql(&format!(
+            "MATCH (r), (p) WHERE ELEMENT_ID(r) = {robot_id} AND ELEMENT_ID(p) = {part_id} \
+             SET r:Robot, r.model = 8 INSERT (r)-[:MADE {{at: 9}}]->(p)"
+        ))
+        .await;
+        let record = Beside::<Record>::records().key(robot);
+        let kept = async || {
+            let direct = oleaph_client::Direct::new(&cluster);
+            direct.get(NamespaceId::DEFAULT, &record).await.unwrap()
+        };
+        assert!(kept().await.is_some(), "what a query gave it");
+        meddling(graph, robot).await;
+
+        let crowd = std::iter::repeat_n((robot, part, MET), 1 << 14);
+        graph.extend_with_edges(crowd).await.unwrap();
+        graph.remove_node(robot).await.unwrap();
+        assert_eq!(kept().await, None, "gone with it");
+        assert!(missing(&graph.remove_node(robot).await), "once");
+        let made = gql("MATCH ()-[e:MADE]->() RETURN COUNT(*)").await;
+        assert_eq!(made, [[Value::Int64(0)]]);
+        let _again = gql("INSERT (:Robot {model: 8})").await;
         cluster.shutdown().unwrap();
     });
 }

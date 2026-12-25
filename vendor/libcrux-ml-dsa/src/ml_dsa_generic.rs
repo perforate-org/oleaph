@@ -9,7 +9,7 @@ use crate::{
     hash_functions::{shake128, shake256},
     matrix::{
         add_vectors, compute_as1_plus_s2, compute_matrix_x_mask, compute_w_approx,
-        subtract_vectors, vector_times_ring_element,
+        shift_t1_into_ntt, subtract_vectors, vector_times_ring_element,
     },
     ntt::ntt,
     polynomial::PolynomialRingElement,
@@ -417,7 +417,7 @@ pub(crate) mod generic {
     /// key alone. Deriving it takes longer than the rest of a verification.
     #[derive(Clone)]
     pub(crate) struct ExpandedVerificationKey<SIMDUnit: Operations> {
-        verification_key: [u8; VERIFICATION_KEY_SIZE],
+        t1_shifted_as_ntt: [PolynomialRingElement<SIMDUnit>; ROWS_IN_A],
         matrix: [PolynomialRingElement<SIMDUnit>; ROW_X_COLUMN],
         verification_key_hash: [u8; BYTES_FOR_VERIFICATION_KEY_HASH],
     }
@@ -431,15 +431,24 @@ pub(crate) mod generic {
     >(
         verification_key: &[u8; VERIFICATION_KEY_SIZE],
     ) -> ExpandedVerificationKey<SIMDUnit> {
-        let (seed_for_a, _) = verification_key.split_at(SEED_FOR_A_SIZE);
+        let (seed_for_a, t1_serialized) = verification_key.split_at(SEED_FOR_A_SIZE);
         let mut matrix = [PolynomialRingElement::<SIMDUnit>::zero(); ROW_X_COLUMN];
         Sampler::matrix_flat::<SIMDUnit>(COLUMNS_IN_A, seed_for_a, &mut matrix);
+
+        let mut t1_shifted_as_ntt = [PolynomialRingElement::<SIMDUnit>::zero(); ROWS_IN_A];
+        encoding::verification_key::deserialize::<SIMDUnit>(
+            ROWS_IN_A,
+            VERIFICATION_KEY_SIZE,
+            t1_serialized,
+            &mut t1_shifted_as_ntt,
+        );
+        shift_t1_into_ntt::<SIMDUnit>(&mut t1_shifted_as_ntt);
 
         let mut verification_key_hash = [0; BYTES_FOR_VERIFICATION_KEY_HASH];
         Shake256::shake256(verification_key, &mut verification_key_hash);
 
         ExpandedVerificationKey {
-            verification_key: *verification_key,
+            t1_shifted_as_ntt,
             matrix,
             verification_key_hash,
         }
@@ -488,15 +497,6 @@ pub(crate) mod generic {
         domain_separation_context: Option<DomainSeparationContext>,
         signature_serialized: &[u8; SIGNATURE_SIZE],
     ) -> Result<(), VerificationError> {
-        let (_, t1_serialized) = expanded_key.verification_key.split_at(SEED_FOR_A_SIZE);
-        let mut t1 = [PolynomialRingElement::<SIMDUnit>::zero(); ROWS_IN_A];
-        encoding::verification_key::deserialize::<SIMDUnit>(
-            ROWS_IN_A,
-            VERIFICATION_KEY_SIZE,
-            t1_serialized,
-            &mut t1,
-        );
-
         let mut deserialized_commitment_hash = [0u8; COMMITMENT_HASH_SIZE];
         let mut deserialized_signer_response = [PolynomialRingElement::zero(); COLUMNS_IN_A];
         let mut deserialized_hint = [[0i32; COEFFICIENTS_IN_RING_ELEMENT]; ROWS_IN_A];
@@ -546,23 +546,25 @@ pub(crate) mod generic {
         for i in 0..deserialized_signer_response.len() {
             ntt(&mut deserialized_signer_response[i]);
         }
+        let mut w_approx = [PolynomialRingElement::<SIMDUnit>::zero(); ROWS_IN_A];
         compute_w_approx::<SIMDUnit>(
             ROWS_IN_A,
             COLUMNS_IN_A,
             &expanded_key.matrix,
             &deserialized_signer_response,
             &verifier_challenge,
-            &mut t1,
+            &expanded_key.t1_shifted_as_ntt,
+            &mut w_approx,
         );
 
         // Compute the commitment hash again to validate the signature.
         let mut recomputed_commitment_hash = [0; COMMITMENT_HASH_SIZE];
         {
-            use_hint::<SIMDUnit>(GAMMA2, &deserialized_hint, &mut t1);
+            use_hint::<SIMDUnit>(GAMMA2, &deserialized_hint, &mut w_approx);
             let mut commitment_serialized = [0u8; COMMITMENT_VECTOR_SIZE];
             encoding::commitment::serialize_vector::<SIMDUnit>(
                 COMMITMENT_RING_ELEMENT_SIZE,
-                &t1,
+                &w_approx,
                 &mut commitment_serialized,
             );
 

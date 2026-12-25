@@ -709,15 +709,17 @@ impl Member {
     }
 
     /// Whether it keeps up with the rounds the others make: not while
-    /// it awaits a state, nor while it takes in blocks of rounds long
-    /// past, by the blocks it was sent and what the others said they
-    /// hold ([`Core::standing`]).
+    /// it awaits a state or has many heights to apply yet, nor while it
+    /// takes in blocks of rounds long past, by the blocks it was sent and
+    /// what the others said they hold ([`Core::standing`]).
     #[must_use]
     pub fn standing(&self) -> Standing {
         if self.awaits() {
-            Standing::Behind
-        } else {
-            self.core.standing(self.reach.said())
+            return Standing::Behind;
+        }
+        match self.applier.standing() {
+            Standing::Behind => Standing::Behind,
+            Standing::Abreast => self.core.standing(self.reach.said()),
         }
     }
 
@@ -782,9 +784,11 @@ impl Member {
             Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
             Told::Given(commands) => self.tell(Event::Given(commands), None, &mut done)?,
             Told::Heard(from, Message::Blocks(blocks)) => {
+                self.reach.sent(from, &blocks);
                 for block in blocks {
                     self.hear(from, &block, &mut done)?;
                 }
+                done.sends.extend(self.reach.onward(&self.core));
             }
             Told::Heard(from, Message::Parcel(parcel)) => {
                 self.tell(Event::Delivered(from, parcel), Some(from), &mut done)?;
@@ -794,7 +798,8 @@ impl Member {
                 asked @ (Message::Want(_)
                 | Message::Round(..)
                 | Message::All(_)
-                | Message::Holds(_)
+                | Message::Holds(..)
+                | Message::More(..)
                 | Message::Need(_)),
             ) => {
                 let shown = self.shows(&asked);
@@ -1055,7 +1060,7 @@ impl Member {
     /// it says how far it holds blocks and lacks those this member let
     /// go: what shows the state this member settled on.
     fn shows(&self, asked: &Message) -> Option<Message> {
-        let Message::Holds(held) = asked else {
+        let Message::Holds(_, held) = asked else {
             return None;
         };
         let last = held.values().copied().max().unwrap_or(Round::FIRST);
@@ -1277,7 +1282,8 @@ impl Member {
     /// what waited for a block of the epoch, and they give it again.
     fn catch_up(&mut self, from: Option<NodeId>, done: &mut Done) -> oleaph_wal::Result<()> {
         let mut events = std::mem::take(&mut self.due);
-        while let Some(next) = events.pop_front() {
+        let turned = |applier: &mut Applier| applier.turned().map(Event::Makes);
+        while let Some(next) = events.pop_front().or_else(|| turned(&mut self.applier)) {
             if self.closing.is_some() {
                 self.due.clear();
                 return Ok(());
@@ -1312,7 +1318,9 @@ impl Member {
             return;
         }
         let Self { core, applier, .. } = self;
-        applier.foretell(self.handed.0, core.foreseen(), |subdag| {
+        let leaders = core.leaders();
+        let foresee = |held: &[_]| core.foreseen(held);
+        applier.foretell(self.handed.0, (leaders, foresee), |subdag| {
             let at = subdag.height().zip(subdag.time())?;
             let commands = core.commands(subdag);
             Some(Load::new(at, commands))

@@ -572,6 +572,27 @@ mod dag {
     }
 
     #[test]
+    fn a_member_far_behind_asks_for_the_next_burst_once_it_took_one_in() {
+        // Members say how far they hold blocks every 84 ticks here, and a
+        // message takes 21 at most.
+        let mut assembly = Assembly::new(0, 4, Weather::new(0, 20)).unwrap();
+        let (away, other) = (NodeId::new(4), NodeId::new(1));
+        assembly.isolate(away);
+        while assembly.round(other).unwrap() < Round::new(700) {
+            assembly.run(100).unwrap();
+        }
+        assembly.heal();
+        let mut ticks = 0_u64;
+        while assembly.round(away).unwrap().get() + 8 < assembly.round(other).unwrap().get() {
+            assembly.run(1).unwrap();
+            ticks += 1;
+        }
+        // Eleven bursts of 64 rounds, each asked for as soon as the last
+        // came: one each time it says what it holds takes over 1600.
+        assert!(ticks < 700, "{ticks} ticks");
+    }
+
+    #[test]
     fn the_second_silent_leader_in_a_row_is_waited_for_twice_as_long() {
         let ticks = |silent: [u64; 2]| {
             let mut assembly = Assembly::new(0, 7, Weather::default()).unwrap();
@@ -613,16 +634,23 @@ mod dag {
         let before = assembly.carried();
         assembly.heal();
         assembly.run(CALM).unwrap();
-        assert_eq!(assembly.round(NodeId::new(1)), Some(there));
         assert!(assembly.given(away).unwrap() >= done);
-        // Each of the three sent it every block the three made, in a
-        // few messages, and none of them twice over: what the members
-        // say all the while they rest carries no block.
+        // It may make a block before all it missed came, and the three
+        // answer it with a round or two: then all rest again.
+        let rested = assembly.round(NodeId::new(1)).unwrap();
+        assert!(rested <= Round::new(there.get() + 2), "{rested:?}");
         let came = assembly.carried() - before;
-        let each = there.get() * 9;
+        assembly.run(CALM).unwrap();
+        assert_eq!(assembly.round(NodeId::new(1)), Some(rested));
+        assert_eq!(assembly.carried() - before, came);
+        // Each of the three sent it the blocks it made, and at most once
+        // more those it asked for by name while they were on their way:
+        // what the members say all the while they rest carries no block.
+        let made = there.get() * 3;
+        let news = (rested.get() - there.get() + 1) * 4 * 3;
         assert!(
-            (each..=each * 2).contains(&came),
-            "{came} blocks to round {there:?}"
+            (made..=made * 2 + news).contains(&came),
+            "{came} blocks to round {there:?} and {rested:?}"
         );
     }
 

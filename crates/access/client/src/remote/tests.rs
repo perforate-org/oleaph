@@ -478,6 +478,36 @@ fn add_vertex(replica: &Fake) {
 }
 
 #[test]
+fn looks_at_vertices_find_each_in_its_place_among_others() {
+    let replica = Fake::whole(Route::Here);
+    replica.tick(10);
+    add_vertex(&replica);
+    replica.tick(20);
+    let vertex_at = |node| {
+        let labels = oleaph_graph::GraphRead::Labels(vertex(7, node));
+        Look::Vertex(labels)
+    };
+    let looks = vec![
+        vertex_at(0),
+        vertex_at(1),
+        Look::Value(b"key".to_vec()),
+        vertex_at(0),
+    ];
+    let there = || Sight::Vertex(Ok(oleaph_graph::Found::Labels(Vec::new())));
+    let missing = Sight::Vertex(Err(oleaph_graph::Refusal::Failed {
+        vgp: oleaph_graph::Vgp::new(7),
+        failure: oleaph_graph::Failure::Missing,
+    }));
+    assert_eq!(
+        ask(
+            &replica,
+            Call::AsOf(AsOf::new(Deadline::from_millis(15), looks))
+        ),
+        Reply::AsOf(vec![there(), missing, Sight::Value(None), there()])
+    );
+}
+
+#[test]
 fn a_leader_pledges_only_for_a_moment_its_clock_is_not_past() {
     let replica = Fake::whole(Route::Here);
     replica.tick(10);

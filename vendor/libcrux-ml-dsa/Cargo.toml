@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.88.0"
 name = "libcrux-ml-dsa"
-version = "0.0.13+oleaph.1"
+version = "0.0.13+oleaph.2"
 authors = ["CE Labs"]
 build = "build.rs"
 exclude = [

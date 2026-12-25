@@ -458,9 +458,14 @@ fn an_mcp_line_parses() {
 }
 
 #[test]
-fn a_line_opens_or_erases_a_namespace_that_shares_a_shard() {
-    for (verb, lodges) in [("open", Lodges::Open), ("erase", Lodges::Erase)] {
-        let line = format!("namespace --dir c --charter d {verb} shop --charter s");
+fn a_line_opens_moves_or_erases_a_namespace_that_shares_a_shard() {
+    let there = Lodges::Move(ShardId::new(92));
+    for (verb, to, lodges) in [
+        ("open", "", Lodges::Open),
+        ("move", " 92", there),
+        ("erase", "", Lodges::Erase),
+    ] {
+        let line = format!("namespace --dir c --charter d {verb} shop{to} --charter s");
         let Ok(Invocation::Namespace(lodger)) = parse(args(&line)) else {
             panic!("parses");
         };
@@ -470,9 +475,17 @@ fn a_line_opens_or_erases_a_namespace_that_shares_a_shard() {
     }
     let extra = |line: &str| UsageError::Option(line.to_owned());
     for (bad, error) in [
-        ("", UsageError::Missing("namespace (open | erase)")),
+        ("", UsageError::Missing("namespace (open | move | erase)")),
         ("open", UsageError::Missing("open")),
         ("erase", UsageError::Missing("erase")),
+        ("move shop", UsageError::Missing("move <name>")),
+        (
+            "move shop west",
+            UsageError::Value {
+                option: "move",
+                value: "west".to_owned(),
+            },
+        ),
         ("close shop", extra("close")),
         ("open shop open game", extra("open game")),
         ("--namespace shop erase shop", extra("erase shop")),

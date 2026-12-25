@@ -11,7 +11,7 @@ use super::super::{Becomes, Grounds};
 use crate::fixture::{Tick, caller, order, vouchers};
 use crate::order::{Asked, Ingress, Nonce};
 use crate::replica::fixture::vouched;
-use crate::replica::{Ledger, Rules, Settled, Shared, Sight, Tenancy, Tenant};
+use crate::replica::{Ledger, Residence, Rules, Settled, Shared, Sight, Tenancy, Tenant};
 use crate::view::Time;
 
 /// Whose writer signs what comes.
@@ -26,14 +26,13 @@ fn sender() -> Principal {
 /// A shard that `SHOP` and `GAME` share.
 fn ledger() -> Ledger {
     let other = Principal::from_bytes(b"bob").unwrap();
-    let of = |writer| {
-        let mut out = Vec::new();
-        Tenancy::new([writer]).encode(&mut out).unwrap();
-        out
-    };
-    let records = WriteBatch::new()
-        .put(SHOP.record(), of(sender()))
-        .put(GAME.record(), of(other));
+    let owners = [(SHOP, sender()), (GAME, other)];
+    let records = owners
+        .into_iter()
+        .fold(WriteBatch::new(), |batch, (tenant, writer)| {
+            let opened = Residence::opened(Tenancy::new([writer]));
+            opened.put(tenant, batch).unwrap()
+        });
     let mut state = ShardState::default();
     let _applied = state.apply(Version::new(1), Command::Kv(records)).unwrap();
     Ledger::new(state).ruled(Arc::new(Shared::new(ShardId::new(2))))

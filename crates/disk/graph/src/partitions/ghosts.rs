@@ -135,6 +135,21 @@ impl<'a, M: Memory> View<'a, M> {
         };
         Ok(stands_for.unwrap_or_else(|| GlobalVertexId::new(vgp, node)))
     }
+
+    /// The vertices that `nodes`, `count` of them, are or stand for, as
+    /// [`Self::vertex`] says of each.
+    pub(super) fn vertices(
+        self,
+        vgp: Vgp,
+        count: usize,
+        nodes: impl Iterator<Item = NodeId>,
+    ) -> Result<Vec<GlobalVertexId>, Error> {
+        let mut vertices = Vec::with_capacity(count);
+        for node in nodes {
+            vertices.push(self.vertex(vgp, node)?);
+        }
+        Ok(vertices)
+    }
 }
 
 /// The vertex `node` of `graph`, partition `vgp`'s, stands for, as the graph

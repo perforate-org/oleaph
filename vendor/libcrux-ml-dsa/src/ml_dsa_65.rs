@@ -157,8 +157,8 @@ macro_rules! instantiate {
 
             /// An ML-DSA-65 verification key, expanded to verify several signatures.
             ///
-            /// [`verify`] derives a matrix and a hash from the key each time, which takes
-            /// longer than the rest of it. This keeps them, in about 32 KiB.
+            /// [`verify`] derives a matrix, a vector and a hash from the key each time, which takes
+            /// longer than the rest of it. This keeps them, in about 36 KiB.
             #[derive(Clone)]
             pub struct ExpandedVerificationKey(
                 crate::ml_dsa_generic::instantiations::$modp::ml_dsa_65::ExpandedVerificationKey,
@@ -326,8 +326,8 @@ pub fn verify(
 
 /// An ML-DSA-65 verification key, expanded to verify several signatures.
 ///
-/// [`verify`] derives a matrix and a hash from the key each time, which takes
-/// longer than the rest of it. This keeps them, in about 32 KiB.
+/// [`verify`] derives a matrix, a vector and a hash from the key each time, which takes
+/// longer than the rest of it. This keeps them, in about 36 KiB.
 #[derive(Clone)]
 #[cfg(not(eurydice))]
 pub struct ExpandedVerificationKey(

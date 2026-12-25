@@ -106,6 +106,9 @@
 //!                          number, name, shard, stage and owner
 //! tenant <id> share <id>   have that directory place namespaces on the second shard from now on; a steward's to ask
 //! tenant <id> open <name>  open a namespace there, which is then this node's caller's
+//! tenant <id> move <n> <id>
+//!                          move the namespace of that number to the second shard, where it is written to again once all
+//!                          of it came; a steward's to ask
 //! tenant <id> erase <n>    erase the namespace of that number for good; its owner's to ask
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
@@ -346,7 +349,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> | tenants <id> \
-                    | tenant <id> share <id>|open <name>|erase <n> \
+                    | tenant <id> share <id>|open <name>|move <n> <id>|erase <n> \
                     | collect | reap | backup <dir> \
                     | after beat|keep|reap|sweep|check|follow|endorse|errand|index|record|send|archive | quit";
 

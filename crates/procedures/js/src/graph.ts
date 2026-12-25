@@ -79,7 +79,8 @@ export function addNode(node: NewNode = {}): NodeId {
 /**
  * Removes the node `id` and every edge at it, returning whether there was one.
  * Its id is never used again. What a map keeps under it is not the graph's,
- * and stays.
+ * and stays. A node of more than 16,384 edges does not go within a call, and
+ * is refused.
  */
 export function removeNode(id: NodeId): boolean {
   return answered(asks.removeNode(id));

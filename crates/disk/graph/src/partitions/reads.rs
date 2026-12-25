@@ -11,10 +11,11 @@ use super::edges::Joined;
 use super::ghosts::View;
 use super::removal::Side;
 use super::{Error, GHOST, contents, edges, is_vertex, neighbors_in};
-use crate::found::Found;
+use crate::found::{Finding, Found};
 use crate::id::{Ends, GlobalVertexId, Vgp, number};
 use crate::read::Roster;
 use crate::read::{GraphRead, Neighbors};
+use crate::refusal::Refusal;
 use crate::value::EdgeValue;
 
 /// The ghost of the vertex of another partition that a read of the edges
@@ -74,6 +75,76 @@ pub(crate) fn read_in<M: Memory>(
             bytes: grown(graph),
         },
     })
+}
+
+/// How many vertices' neighbors are listed at once: enough for lara-graph to
+/// have the waits of many overlap, few enough for what it listed to be near
+/// still when it is read back.
+const AT_ONCE: usize = 64;
+
+/// Adds to `found` what each of `run` finds in `view`, that of their
+/// vertices' partition: all of them [go with](GraphRead::goes_with) `first`,
+/// the first of them.
+pub(super) fn neighbors_each<M: Memory>(
+    view: View<'_, M>,
+    first: Neighbors,
+    run: &[GraphRead],
+    found: &mut Vec<Finding>,
+) {
+    let vgp = first.vertex().vgp();
+    let graph = LowLevel::new(view.graph());
+    let (mut nodes, mut ends) = (Vec::with_capacity(AT_ONCE), Vec::new());
+    let mut listed = lara_graph::Neighbors::new();
+    for some in run.chunks(AT_ONCE) {
+        let vertices = || some.iter().filter_map(GraphRead::vertex);
+        nodes.clear();
+        nodes.extend(vertices().map(GlobalVertexId::node));
+        graph.neighbors_each(
+            &nodes,
+            first.label(),
+            first.direction(),
+            &mut listed,
+            &mut ends,
+        );
+        let mut start = 0_usize;
+        for (vertex, end) in vertices().zip(&ends) {
+            let near = (start..*end).filter_map(|at| listed.get(at));
+            let near = view.vertices(vgp, end.saturating_sub(start), near);
+            start = *end;
+            // Checked last, as its record is near by now.
+            let near = is_vertex(view.graph(), vertex).and(near);
+            found.push(near.map(Found::Neighbors).map_err(Refusal::from));
+        }
+    }
+}
+
+/// As [`neighbors_each`], for the edges of each of `run`, with what they
+/// carry.
+pub(super) fn edges_each<M: Memory>(
+    view: View<'_, M>,
+    first: Neighbors,
+    run: &[GraphRead],
+    found: &mut Vec<Finding>,
+) {
+    let vgp = first.vertex().vgp();
+    let vertices = run.iter().filter_map(GraphRead::vertex);
+    let nodes: Vec<_> = vertices.map(GlobalVertexId::node).collect();
+    let (label, direction) = (first.label(), first.direction());
+    let graph = LowLevel::new(view.graph());
+    let kind = graph.kind(label);
+    // One list for all to gather in: how long each is shows at its end.
+    let mut listed = Vec::new();
+    graph.edges_each(&nodes, label, direction, |node, mut edges| {
+        let mut list = || {
+            is_vertex(view.graph(), GlobalVertexId::new(vgp, node))?;
+            listed.clear();
+            while let Some((other, value)) = edges.next_edge() {
+                listed.push((view.vertex(vgp, other)?, EdgeValue::carried(kind, value)));
+            }
+            Ok(Found::Edges(listed.clone()))
+        };
+        found.push(list().map_err(|error: Error| error.into()));
+    });
 }
 
 /// Adds to `listed` the vertices of `graph`, partition `vgp`'s, that `roster`

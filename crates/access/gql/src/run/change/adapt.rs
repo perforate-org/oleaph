@@ -199,9 +199,8 @@ async fn mint<G: Graph>(
 /// it, but for what is made for each row. A row that has nothing in one of the
 /// others was to have nothing.
 fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
-    let table = catalog.table(rows);
     let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
-    for column in table.into_iter().flat_map(Table::new_columns) {
+    for column in catalog.table(rows).into_iter().flat_map(Table::new_columns) {
         let Some(preset) = column.preset() else {
             continue;
         };

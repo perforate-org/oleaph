@@ -27,12 +27,14 @@ pub struct Statement {
     text: Text,
     parameters: BTreeMap<String, Value>,
     none: Nothing,
+    /// The node it removes, which may have too many edges to go at once.
+    removes: Option<GlobalVertexId>,
 }
 
 /// A node to change is not there, so nothing was changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("there is no such node")]
-#[non_exhaustive]
+#[expect(clippy::exhaustive_structs, reason = "that is all it says")]
 pub struct Missing;
 
 /// What it says that a statement came to none.
@@ -184,6 +186,7 @@ impl Statement {
             text,
             parameters,
             none: Nothing::Told,
+            removes: None,
         }
     }
 
@@ -247,11 +250,33 @@ impl Statement {
         ))
     }
 
-    /// Removes `node` and its edges: `removed`, how many nodes that was.
+    /// Removes `node` and its edges: `removed`, how many nodes that was. One
+    /// that has too many edges is refused, and goes after [`Self::thinning`].
     #[must_use]
     pub fn remove_node(node: GlobalVertexId) -> Self {
         let text = "MATCH (n) WHERE ELEMENT_ID(n) = $n \
                     DETACH DELETE n RETURN COUNT(*) AS removed";
+        Self {
+            removes: Some(node),
+            ..Parameters::default().with("n", node).of(text.to_owned())
+        }
+    }
+
+    /// What to ask before this one again, when it was refused as a node that
+    /// it removes has too many edges to go with it, and as often as it is:
+    /// it removes some of them, as many as fit a transaction, or all that
+    /// there are: `removed`, how many that was. `None` for a statement that
+    /// removes no node, or is a query of the program's own, whose changes are
+    /// made all at once or not at all.
+    #[must_use]
+    pub fn thinning(&self) -> Option<Self> {
+        self.removes.map(Self::thin)
+    }
+
+    fn thin(node: GlobalVertexId) -> Self {
+        let text = "MATCH (n)-[e]-() WHERE ELEMENT_ID(n) = $n \
+                    RETURN DISTINCT e LIMIT 8192 NEXT \
+                    DELETE e RETURN COUNT(*) AS removed";
         Parameters::default().with("n", node).of(text.to_owned())
     }
 
@@ -417,6 +442,7 @@ mod tests {
             (Statement::add_edge([vertex, vertex], &person, &none), true),
             (Statement::remove_edges([vertex, vertex], &person), false),
             (Statement::remove_node(vertex), false),
+            (Statement::remove_node(vertex).thinning().unwrap(), false),
         ] {
             let answered = |given: Answer| {
                 let answered = statement.answered(async |_, _| Ok::<_, Missing>(given));

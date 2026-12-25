@@ -159,16 +159,16 @@ impl Index {
 
     /// The last plot that does not start after `key`.
     fn plot(&self, key: &[u8]) -> Option<usize> {
-        let (mut from, mut to) = (0, self.spots.len());
-        while from < to {
-            let middle = from.midpoint(to);
+        let mut among = 0..self.spots.len();
+        while !among.is_empty() {
+            let middle = among.start.midpoint(among.end);
             if self.first(middle)? <= key {
-                from = middle.saturating_add(1);
+                among.start = middle.saturating_add(1);
             } else {
-                to = middle;
+                among.end = middle;
             }
         }
-        from.checked_sub(1)
+        among.start.checked_sub(1)
     }
 
     /// The first key of plot `plot`.

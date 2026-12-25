@@ -56,6 +56,20 @@ impl<'held> Draft<'held> {
         self.holding(read.vgp()).read(read)
     }
 
+    /// Runs each of `reads` as [`Partitions::read_each`] does, after the
+    /// changes made, and notes in `touched` what they read.
+    pub fn read_each(&self, reads: &[GraphRead], touched: &mut Touched) -> Vec<Finding> {
+        let mut found = Vec::with_capacity(reads.len());
+        for run in reads.chunk_by(|one, other| one.vgp() == other.vgp()) {
+            let Some(first) = run.first() else { continue };
+            for read in run {
+                touched.note_read(read);
+            }
+            found.extend(self.holding(first.vgp()).read_each(run));
+        }
+        found
+    }
+
     /// What `roster` finds after the changes made, which it notes in
     /// `touched`.
     pub fn list(&self, roster: &Roster, touched: &mut Touched) -> Vec<GlobalVertexId> {
@@ -350,6 +364,18 @@ mod tests {
                     "after {change:?}"
                 );
             }
+            let reads = [a, b, vertex(1, 3), c, vertex(3, 0)].map(neighbors);
+            let mut noted = Touched::NONE;
+            assert_eq!(
+                draft.read_each(&reads, &mut noted),
+                direct.read_each(&reads),
+                "after {change:?}"
+            );
+            let mut one_by_one = Touched::NONE;
+            for read in &reads {
+                one_by_one.note_read(read);
+            }
+            assert_eq!(noted, one_by_one, "it notes each");
             for (label, most) in [(None, 9), (Some(TAG), 9), (None, 3), (None, 1)] {
                 let all = roster(label, most);
                 let listed = draft.list(&all, &mut touched);

@@ -188,7 +188,7 @@ fn listed() -> Listed {
     for _ in 0..4 {
         registry.beat();
     }
-    registry.replica(1).listed(&[Span::FULL]).unwrap()
+    registry.replica(1).listed(&[Span::FULL.into()]).unwrap()
 }
 
 #[test]

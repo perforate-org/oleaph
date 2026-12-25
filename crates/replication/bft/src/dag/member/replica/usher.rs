@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 
 use crate::dag::{Holding, Lane};
 use crate::order::{Gist, Order};
-use crate::replica::{Tenancy, Tenant};
+use crate::replica::{Residence, Tenant};
 use crate::view::Time;
 
 /// How long it is taken that one who may write to a namespace still may.
@@ -104,7 +104,9 @@ fn writes(
         return true;
     }
     let (tenant, sender) = writer;
-    let tenancy = Tenancy::of(holding.ledger().kv(), tenant).ok().flatten();
+    let tenancy = Residence::tenancy(holding.ledger().kv(), tenant)
+        .ok()
+        .flatten();
     let may = tenancy.is_some_and(|tenancy| tenancy.admits(sender));
     let mut known = known.lock();
     if may {
