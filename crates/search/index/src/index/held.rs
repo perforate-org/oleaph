@@ -1,12 +1,14 @@
 //! The parts an index holds: what was deleted from each since it was
 //! written, and merging several into one.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
 use blake3::Hash;
 use concorde_segment::{CorruptSegment, DeletedDocs, Deletions as _, Key, View, merge};
+use sextant_index::U4Row;
 
 use super::docids::Docids;
 use super::error::IndexError;
@@ -138,19 +140,19 @@ impl Held {
             .zip(docids)
             .map(|(key, docid)| {
                 let passage = self.passage(docid);
-                let vector = passage.vector().map(<[u8]>::to_vec);
+                let vector = passage.vector()?.map(Cow::into_owned);
                 Ok((key.to_vec(), passage.record()?, vector))
             })
             .collect()
     }
 
-    /// The docid and embedding of each of its live passages that has one, or
-    /// of each of those `among` them.
-    pub(super) fn vectors_among<'a>(
+    /// The docid and the code of the embedding of each of its live passages
+    /// that has one, or of each of those `among` them.
+    pub(super) fn codes_among<'a>(
         &'a self,
         among: Option<&'a Docids>,
-    ) -> impl Iterator<Item = (u32, &'a [u8])> {
-        self.part.vectors().filter(move |&(docid, _)| {
+    ) -> impl Iterator<Item = (u32, U4Row<'a>)> {
+        self.part.codes().filter(move |&(docid, _)| {
             among.map_or_else(|| self.is_live(docid), |among| among.contains(docid))
         })
     }
@@ -160,7 +162,7 @@ impl Held {
     pub(super) fn unembedded(&self, most: usize) -> Result<BTreeSet<Vec<u8>>, CorruptSegment> {
         let docids: Vec<u32> = self
             .live()
-            .filter(|&docid| self.passage(docid).vector().is_none())
+            .filter(|&docid| !self.passage(docid).is_embedded())
             .take(most)
             .collect();
         Ok(self

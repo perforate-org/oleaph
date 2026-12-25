@@ -100,7 +100,7 @@ leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "2c7
 leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "2c73371ca5f71bf812bbb20e96f880d332f0fe42", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "26cec2e70597fffbb0344328dc54963cbc284788", default-features = false, features = ["std"] }
-sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "cb07a4d0f6312b8425fa4bebf98cf7d58d22ab28" }
+sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "01ece34479b75532600026113488107c4ddac895" }
 # Lenticel runs resident programs, such as a Discord bot, and keeps what they
 # need to go on after a crash in a store: `oleaph-lenticel` is that store.
 lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "e8f47c992cee1cc2674e54f717f009413f24afcd" }

@@ -5,8 +5,9 @@
 //! records: each passage's record, by docid
 //! ends:    where each record ends among them, u64 each
 //! columns: the passages' facts by value, as [`columns`](super::columns) has them
-//! dense:   the docids of the embedded passages, u32 each, in order
-//! vectors: the embedding of each of those
+//! vectors: the embedding of each passage that is embedded, by docid
+//! dense:   the docids of those, u32 each
+//! codes:   the four-bit code of each of their embeddings
 //! footer:  "OLIP" | version | flags | words len u64 | records len u64
 //!          | columns len u64 | count u32 | dense count u32 | vector len u32
 //!          | crc32c of all before it u32 | crc32c of the footer u32
@@ -25,6 +26,7 @@ use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_infer::LateVectors;
 
 use super::columns::{self, Posted};
+use super::vectors::{Vector, code_len};
 use crate::facts::Facts;
 use crate::index::error::IndexError;
 use crate::index::stored::Stored;
@@ -123,7 +125,7 @@ pub(super) fn write<'a>(
     words: &[u8],
     records: impl Iterator<Item = Result<Cow<'a, [u8]>, IndexError>>,
     terms: impl Iterator<Item = Result<Posted, IndexError>>,
-    vectors: impl Iterator<Item = Option<&'a [u8]>> + Clone,
+    vectors: impl Iterator<Item = Result<(u32, Vector<'a>), IndexError>>,
 ) -> Result<(), IndexError> {
     let mut out = Summed {
         out,
@@ -145,19 +147,20 @@ pub(super) fn write<'a>(
     let before = out.len;
     columns::write(&mut out, terms)?;
     let columns = out.len.saturating_sub(before);
-    let vectors = (0_u32..).zip(vectors);
-    let vectors = vectors.filter_map(|(docid, vector)| Some((docid, vector?)));
-    let mut dense = 0_u32;
-    for (docid, _) in vectors.clone() {
-        dense = dense.saturating_add(1);
+    let (mut dense, mut codes) = (Vec::new(), Vec::new());
+    let mut len = 0;
+    for embedded in vectors {
+        let (docid, vector) = embedded?;
+        len = vector.row().len();
+        out.write_all(vector.row())?;
+        dense.push(docid);
+        codes.extend_from_slice(vector.code());
+    }
+    for docid in &dense {
         out.write_all(&docid.to_le_bytes())?;
     }
-    let mut vector = 0;
-    for (_, bytes) in vectors {
-        vector = bytes.len();
-        out.write_all(bytes)?;
-    }
-    let (count, vector) = (small(ends.len())?, small(vector)?);
+    out.write_all(&codes)?;
+    let (count, dense, vector) = (small(ends.len())?, small(dense.len())?, small(len)?);
     let Summed { out, sum, .. } = out;
     let _out = FORMAT.write(out, |out| {
         out.write_all(&length(words)?.to_le_bytes())?;
@@ -211,8 +214,9 @@ pub(super) struct Layout {
     records: Range<u64>,
     ends: Range<u64>,
     columns: Range<u64>,
-    dense: Range<u64>,
     vectors: Range<u64>,
+    dense: Range<u64>,
+    codes: Range<u64>,
     count: u32,
     /// The bytes of one vector, 0 when there are none.
     vector: u32,
@@ -236,6 +240,8 @@ impl Layout {
         }
         let ends = u64::from(count).saturating_mul(8);
         let vectors = u64::from(dense).saturating_mul(u64::from(vector));
+        let code = usize::try_from(vector).map_or(usize::MAX, code_len);
+        let codes = u64::from(dense).saturating_mul(length_of(code)?);
         let dense = u64::from(dense).saturating_mul(4);
         let mut at = 0_u64;
         let mut next = |piece: u64| {
@@ -248,12 +254,13 @@ impl Layout {
             records: next(records)?,
             ends: next(ends)?,
             columns: next(columns)?,
-            dense: next(dense)?,
             vectors: next(vectors)?,
+            dense: next(dense)?,
+            codes: next(codes)?,
             count,
             vector,
         };
-        if layout.vectors.end == body {
+        if layout.codes.end == body {
             Ok(layout)
         } else {
             Err(DecodeError::Invalid.into())
@@ -281,6 +288,11 @@ impl Layout {
     /// The docids of the passages that have a vector.
     pub(super) fn dense(&self) -> Range<u64> {
         self.dense.clone()
+    }
+
+    /// The codes of the vectors, which nothing comes after.
+    pub(super) fn codes(&self) -> Range<u64> {
+        self.codes.clone()
     }
 
     pub(super) fn vectors(&self) -> Range<u64> {
@@ -316,20 +328,25 @@ mod tests {
     use oleaph_infer::LateVectors;
     use proptest::prelude::*;
 
-    use super::{CHECKED, Layout, Record, Summed, write};
+    use super::{CHECKED, Layout, Record, Summed, Vector, write};
     use crate::facts::Facts;
     use crate::index::stored::Stored;
 
-    fn image(words: &[u8], records: &[&[u8]], vectors: &[Option<&[u8]>]) -> Vec<u8> {
+    fn image(words: &[u8], records: &[&[u8]], vectors: &[(u32, [f32; 2])]) -> Vec<u8> {
         let mut out = Vec::new();
         let records = records.iter().map(|record| Ok(Cow::Borrowed(*record)));
         let terms = [Ok((b"term".to_vec(), vec![0]))];
+        let rows: Vec<(u32, Vec<u8>)> = vectors
+            .iter()
+            .map(|(docid, row)| (*docid, row.iter().flat_map(|v| v.to_le_bytes()).collect()))
+            .collect();
         write(
             &mut out,
             words,
             records,
             terms.into_iter(),
-            vectors.iter().copied(),
+            rows.iter()
+                .map(|(docid, row)| Ok((*docid, Vector::coded(row)))),
         )
         .unwrap();
         out
@@ -337,19 +354,20 @@ mod tests {
 
     #[test]
     fn an_image_lays_its_pieces_end_to_end() {
-        let bytes = image(b"words", &[b"one", b"four"], &[None, Some(b"ww")]);
-        assert_eq!(bytes.len(), 5 + 7 + 16 + 56 + 4 + 2 + 52);
-        assert_eq!(&bytes[84..90], b"\x01\0\0\0ww", "the second alone");
+        let bytes = image(b"words", &[b"one", b"four"], &[(1, [1.0, -1.0])]);
+        assert_eq!(bytes.len(), 5 + 7 + 16 + 56 + 8 + 4 + 5 + 52);
+        assert_eq!(&bytes[92..96], b"\x01\0\0\0", "the second alone");
         let layout = Layout::read(&Stored::Memory(bytes)).unwrap();
         let expected = Layout {
             words: 0..5,
             records: 5..12,
             ends: 12..28,
             columns: 28..84,
-            dense: 84..88,
-            vectors: 88..90,
+            vectors: 84..92,
+            dense: 92..96,
+            codes: 96..101,
             count: 2,
-            vector: 2,
+            vector: 8,
         };
         assert_eq!(layout, expected);
     }
