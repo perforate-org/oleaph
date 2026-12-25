@@ -2816,6 +2816,7 @@ dependencies = [
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-data",
  "oleaph-graph",
  "oleaph-join",
  "oleaph-meta",

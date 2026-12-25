@@ -127,6 +127,11 @@ impl<'q, G: Graph> Found<'q, G> {
         self.run.mark()
     }
 
+    /// As [`Run::conform`].
+    pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
+        self.run.conform().await
+    }
+
     /// The graph as it is known now.
     pub(crate) fn into_run(self) -> Run<'q, G> {
         self.run

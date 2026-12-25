@@ -108,6 +108,12 @@ class TypeMismatchError(OleaphError):
     code = "type-mismatch"
 
 
+class ConstraintViolationError(OleaphError):
+    """A row or an edge would not be as its table declares, or a table is still needed."""
+
+    code = "constraint-violation"
+
+
 class LimitExceededError(OleaphError):
     """The part of the graph a node lies in, or the node, holds no more."""
 

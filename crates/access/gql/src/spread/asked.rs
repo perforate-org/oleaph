@@ -7,7 +7,7 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::catalog::Catalog;
-use crate::parsed::text::Text;
+use crate::parsed::text::{Language, Text};
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::lower::{Lowered, Purpose};
 use crate::row::{put_count, put_value, read_value};
@@ -33,7 +33,11 @@ impl Asked {
         Self {
             text: text.clone(),
             parameters: parameters.clone(),
-            names: catalog.only(&lowered.known),
+            // What a statement in SQL means is for the tables to say too.
+            names: match text.language() {
+                Language::Gql => catalog.only(&lowered.known),
+                Language::Sql => catalog.only_tables(&lowered.known),
+            },
         }
     }
 

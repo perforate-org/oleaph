@@ -32,7 +32,7 @@ use self::known::Known;
 use self::lookup::paged::Ahead;
 use self::lookup::{near, paged, walk};
 use self::wanted::{Wanted, last};
-use crate::catalog::index::Indexes;
+use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::{Branch, Leading, Listed, Repeats, Slot, Step};
@@ -127,12 +127,18 @@ impl<'run, G: Graph> Run<'run, G> {
         }
     }
 
-    /// One that is to change `graph`, and to keep the entries of `indexes`
-    /// as it does.
-    pub(crate) fn changing(graph: &'run G, indexes: Indexes) -> Self {
+    /// One that is to change `graph`, and to keep the entries of the indexes
+    /// in `catalog` and keep to its tables as it does.
+    pub(crate) fn changing(graph: &'run G, catalog: &Catalog) -> Self {
         Self {
-            known: Known::with(graph, Facts::keeping(indexes)),
+            known: Known::with(graph, Facts::keeping(catalog)),
         }
+    }
+
+    /// Nothing, unless what was changed since the last time does not keep to
+    /// the tables: edges go that are to go with an end that left its own.
+    pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
+        change::conform::conform(&mut self.known).await
     }
 
     /// The graph as it knows it.

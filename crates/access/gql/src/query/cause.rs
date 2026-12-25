@@ -3,6 +3,7 @@
 use oleaph_graph::{Failure, Refusal};
 
 use crate::catalog::Unnamed;
+use crate::catalog::table::rules::Why;
 use crate::parsed::Unfit;
 use crate::query::statement::{Misread, Missing};
 use crate::run::Broken;
@@ -19,8 +20,10 @@ pub enum Cause {
     Taken,
     /// A node is not there.
     Missing,
-    /// What the graph keeps there is of another type.
+    /// What the graph keeps there, or is to by a table, is of another type.
     Mistyped,
+    /// It does not keep to what is declared.
+    Undeclared,
     /// The graph, or a part of it, holds no more.
     Full,
     /// It came to nothing over the values it found, or to too much.
@@ -59,6 +62,15 @@ impl From<&Unnamed> for Cause {
     }
 }
 
+impl From<&Why> for Cause {
+    fn from(why: &Why) -> Self {
+        match why {
+            Why::Value(..) => Self::Mistyped,
+            Why::Null(_) | Why::Undeclared(_) | Why::Ends | Why::Leaving => Self::Undeclared,
+        }
+    }
+}
+
 impl From<&Refusal> for Cause {
     fn from(refusal: &Refusal) -> Self {
         match refusal {
@@ -88,6 +100,7 @@ impl<E> Broken<E> {
             Self::Unread(error) => unread(error),
             Self::Graph(refusal) => refusal.into(),
             Self::Fault(Fault::Taken) => Cause::Taken,
+            Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
             Self::Fault(_) | Self::TooMany => Cause::Failed,
             Self::Unnumbered | Self::Record(_) | Self::Lost => Cause::Damaged,
         }
@@ -96,10 +109,12 @@ impl<E> Broken<E> {
 
 #[cfg(test)]
 mod tests {
+    use leaph_gql_eval::store::NotStored;
     use oleaph_codec::DecodeError;
+    use oleaph_data::PropertyId;
     use oleaph_graph::{Failure, GlobalVertexId, Refusal, Vgp};
 
-    use super::{Broken, Cause, Fault, Misread, Missing, Unfit, Unnamed};
+    use super::{Broken, Cause, Fault, Misread, Missing, Unfit, Unnamed, Why};
 
     #[test]
     fn what_the_graph_refuses_has_a_cause() {
@@ -135,6 +150,20 @@ mod tests {
             (Broken::Lost, Cause::Damaged),
         ] {
             assert_eq!(broken.why(|()| Cause::Full), cause, "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn what_does_not_keep_to_a_table_has_a_cause() {
+        let property = PropertyId::new(1);
+        for (why, cause) in [
+            (Why::Value(property, NotStored::Mistyped), Cause::Mistyped),
+            (Why::Null(property), Cause::Undeclared),
+            (Why::Undeclared(property), Cause::Undeclared),
+            (Why::Ends, Cause::Undeclared),
+            (Why::Leaving, Cause::Undeclared),
+        ] {
+            assert_eq!(Cause::from(&why), cause, "{why:?}");
         }
     }
 

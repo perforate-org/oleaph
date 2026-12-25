@@ -64,6 +64,8 @@ impl Indexed {
             marks: vertices
                 .filter_map(mark)
                 .chain(changes.marked.iter().copied().map(Mark::key))
+                // An edge may be of a table, whatever it has.
+                .chain(links.iter().filter_map(|link| mark(link.ends.from())))
                 .collect(),
             mark: changes.mark,
             lost: Vec::new(),

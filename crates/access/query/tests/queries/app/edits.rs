@@ -10,7 +10,7 @@ use oleaph_sim::Cluster;
 use oleaph_storage::{Call, Interpreted};
 use openraft_rt_sim::SimRuntime;
 
-use super::{app, asked, cluster, refused, whole};
+use super::{ENGINES, app, asked, cluster, refused, whole};
 use crate::graph::HERE;
 
 /// What a call of the app's `procedure` that asks `queries`, and may write,
@@ -220,5 +220,50 @@ fn calls_alike_at_once_each_add_their_own() {
                 assert_eq!(first(&cluster, text).await, Value::Int64(wanted), "{text}");
             }
         }
+    });
+}
+
+#[test]
+fn an_app_keeps_to_the_tables() {
+    SimRuntime::with_seed(87).block_on(async {
+        let cluster = cluster(87, "write-graph").await;
+        let queries = Queries::new(&cluster);
+        for text in [
+            "CREATE TABLE shop (name TEXT NOT NULL UNIQUE, since INT) STRICT",
+            "CREATE EDGE TABLE near (FROM shop TO shop, metres INT NOT NULL)",
+        ] {
+            let _made = queries.sql(HERE, text, &[]).await.unwrap();
+        }
+        for engine in ENGINES {
+            let made = format!(
+                "INSERT (:shop {{name: '{engine}', since: 1}})\
+                 -[:near {{metres: 5}}]->(:shop {{name: '{engine} 2'}})"
+            );
+            let made = edit(&cluster, engine, &[&made]).await;
+            assert!(matches!(made, Ok(Interpreted::Replied(_))), "{made:?}");
+            for (text, why) in [
+                (
+                    "INSERT (:shop {since: 1})",
+                    "name of the table shop may not be null",
+                ),
+                (
+                    "INSERT (:shop {name: 'x', since: 'old'})",
+                    "a value for since of the table shop",
+                ),
+                (
+                    "INSERT (:shop {name: 'x', until: 1})",
+                    "the table shop has no column until",
+                ),
+                (
+                    "MATCH (s:shop) INSERT (s)-[:near {metres: 1}]->(:Thing)",
+                    "an edge of the table near may not go between these nodes",
+                ),
+            ] {
+                let said = refused(edit(&cluster, engine, &[text]).await);
+                assert!(said.contains(why), "{engine}: {text}: {said}");
+            }
+        }
+        let rows = queries.sql(HERE, "SELECT count(*) FROM shop", &[]);
+        assert_eq!(rows.await.unwrap().rows(), [[Value::Int64(4)]]);
     });
 }

@@ -82,7 +82,8 @@ app.get("/following/:name", (c) => {
   change, and all of it applies with the call's other writes or not at all.
 - A query that has no answer throws a `GraphError`, whose `code` says how it
   failed, as `@oleaph/client`'s errors do, and leaves the graph as it was.
-  `CREATE INDEX` and `CREATE CONSTRAINT` are for clients.
+  `CREATE INDEX` and `CREATE CONSTRAINT` are for clients, and so is
+  `CREATE TABLE`: what a query leaves keeps to it, or the query has no answer.
 - An integer is a `bigint`, which `JSON.stringify` refuses.
   `result.as({ name: t.text, age: t.number })` checks the columns, types
   them, and reads integers as numbers.
