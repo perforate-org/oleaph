@@ -91,7 +91,7 @@ fn framed((text, given): Asked) -> Vec<u8> {
     frame.extend_from_slice(text.as_bytes());
     frame.extend(Value::List(values(given)).to_binary_bytes().unwrap());
     let statement = Statement::new(Text::sql(text), numbered(values(given)));
-    assert_eq!(Statement::decode(&frame), Ok(statement));
+    assert_eq!(Statement::decode(&frame), Ok(statement), "the same");
     frame
 }
 
