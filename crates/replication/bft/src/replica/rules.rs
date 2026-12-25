@@ -333,11 +333,12 @@ mod tests {
         let signed = (Asker::of(sender(), terms), Deadline::new(now));
         let kv = FieldedState::default();
         let trust = Trust::keys_only();
-        let seen = (&kv, None, Credence::new(&trust, None));
+        let asking = ingress(1, 1, bytes);
+        let asked = Asked::of(&asking);
+        let seen = (&kv, None, Credence::new(&trust, None, &asked));
         let grounds = Grounds::default();
         let proofs = Proofs::new((ShardId::new(1), terms), &grounds);
-        let asking = ingress(1, 1, bytes);
-        let wanted = Commands::KeyValue.wanted(&asking, &Asked::of(&asking));
+        let wanted = Commands::KeyValue.wanted(&asking, &asked);
         match wanted.read(seen, signed, &proofs) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");

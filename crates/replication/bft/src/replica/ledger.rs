@@ -363,9 +363,10 @@ impl Ledger {
         self.name.clone()
     }
 
-    /// Whom it believes about who made a call.
-    pub(crate) fn credence(&self) -> Credence<'_> {
-        Credence::new(&self.trust, self.name.as_deref())
+    /// Whom it believes about who made the call that `asked` makes, or one
+    /// that no ingress carries if it asks nothing.
+    pub(crate) fn credence<'ledger>(&'ledger self, asked: &'ledger Asked) -> Credence<'ledger> {
+        Credence::new(&self.trust, self.name.as_deref(), asked)
     }
 
     /// The same ledger, which starts on `terms`, as the charter sets
@@ -1470,8 +1471,8 @@ impl Ledger {
         grounds: &Grounds,
     ) -> Result<Settled, Fault> {
         let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
-        let credence = self.credence().owing(self.state.shard(), &self.apps);
-        let credence = credence.of(asked);
+        let credence = self.credence(asked);
+        let credence = credence.owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
         let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
         let command = match wanted.read(seen, signed, &proofs) {

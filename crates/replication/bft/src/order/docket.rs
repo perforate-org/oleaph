@@ -267,8 +267,8 @@ impl Deref for Gist {
     }
 }
 
-/// What an ingress asks of a shard of the key-value model.
-#[derive(Debug)]
+/// What an ingress asks of a shard of the key-value model: nothing, by default.
+#[derive(Debug, Default)]
 pub(crate) struct Asked {
     /// Its command: none when it is not one.
     command: Option<Command>,
