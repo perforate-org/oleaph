@@ -479,7 +479,11 @@ DROP TABLE knows;
   値のない行ごとに新しい UUID を作る。`uuidv7()` は作った順に並ぶので新しい行が索引の端に集まり、
   書き込みが多い表の主キーには `gen_random_uuid()` の方がシャードに散る。前からある行にも
   1 行ずつ作る。GQL では値を `CAST('…' AS UUID)` と書く。
-- まだ支えていないもの: `STORAGE INLINE`、2 列以上のキー、`CHECK`、`REFERENCES`。
+- 辺の表の列は、`met_at TIMESTAMP STORAGE INLINE` のように書くと、辺そのものに置く。両端のどちらから
+  辿っても、値をほかの場所から読まずに済み、置く場所も減る。置けるのは幅の決まった型(数、真偽、
+  日付と時刻)で、1 つの表で合わせて 8 バイトまで。両端と値が同じ辺が何本あってもよいが、2 本目からは
+  値を別に置く。`TIMESTAMP` は 1677〜2262 年の値を 8 バイトで置き、その外の値も別に置く。
+- まだ支えていないもの: 頂点の表の `STORAGE INLINE`、2 列以上のキー、`CHECK`、`REFERENCES`。
 
 ```sql
 INSERT INTO person (id, name) VALUES (1, 'Ann'), (2, 'Bob') ON CONFLICT DO NOTHING;
