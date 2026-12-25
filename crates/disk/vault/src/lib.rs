@@ -178,6 +178,7 @@ fn missing<T>(found: io::Result<T>) -> io::Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::time::{Duration, SystemTime};
 
     use super::{Directory, Ranged as _, Vault as _};
 
@@ -194,6 +195,21 @@ mod tests {
         assert_eq!(vault.names("log").unwrap(), ["a", "b"], "in order");
         assert_eq!(vault.get("log", "a").unwrap(), Some(b"one".to_vec()));
         assert_eq!(vault.get("log", "c").unwrap(), None);
+    }
+
+    #[test]
+    fn a_file_is_as_old_as_its_last_put() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Directory::new(root.path().to_owned());
+        vault.put("log", "a", b"one").unwrap();
+        vault.put("log/deeper", "b", b"two").unwrap();
+        let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(9);
+        let file = fs::File::options().write(true).open(vault.path("log", "a"));
+        file.unwrap().set_modified(long_ago).unwrap();
+        let dated = vault.dated("log").unwrap();
+        assert_eq!(dated, [("a".to_owned(), long_ago)], "not the folder");
+        assert_eq!(vault.names("log").unwrap(), ["a", "deeper"]);
+        assert_eq!(vault.dated("none").unwrap(), []);
     }
 
     #[test]
