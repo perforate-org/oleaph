@@ -20,7 +20,7 @@ use std::time::Duration;
 use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
-    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntent, Finding,
+    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntent, EdgeIntents, Finding,
     GlobalVertexId, Refusal,
 };
 use oleaph_meta::Assurance;
@@ -1140,6 +1140,40 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     Ok(Err(error)) => error,
                     Err(error) => misrouted(error)?,
                 }
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Makes `changes` to the graph of `namespace`, all of them or none, in
+    /// one transaction: that it did, or why the graph refused one of them.
+    ///
+    /// Many edges added so take far less than each on its own: a shard is
+    /// asked once for all of its, and adds them together.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::change_graph`]: notably [`Error::Uncertain`] when no
+    /// shard told in time whether they were made, all of them, or not.
+    pub async fn change_edges(
+        self,
+        namespace: NamespaceId,
+        changes: &EdgeIntents,
+    ) -> Result<Result<(), Refusal>, Error> {
+        let mut pauses = pauses();
+        loop {
+            let mut across = Coordinator::new(self.shards).begin(namespace);
+            let settled = match across.draw_in(namespace, changes).await {
+                Ok(()) => self.settle_graph(across).await,
+                Err(error) => Err(error),
+            };
+            let error = match settled {
+                Ok(Ok(made)) => return Ok(made),
+                Ok(Err(error)) => error,
+                Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);

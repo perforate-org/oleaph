@@ -5,14 +5,16 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value};
 use oleaph_client::{Common, Direct, Shards, Step};
 use oleaph_data::NodeId;
 use oleaph_graph::{
-    Answer, AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected,
-    Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf, PropertyType,
-    PropertyValue, Refusal, Removed, Vgp,
+    Answer, AnyProperty, Applied, Ask, Change, Degree, EdgeIntent, EdgeValue, EdgesBetween,
+    EdgesDirected, Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf,
+    PropertyType, PropertyValue, Refusal, Removed, Vgp,
 };
 use oleaph_shard::NamespaceId;
 use oleaph_storage::Deadline;
 
-use crate::error::Error;
+use crate::error::{Error, Unfinished};
+
+mod extending;
 
 /// The graph of a namespace: nodes and labeled, directed edges between
 /// them, on however many shards.
@@ -183,6 +185,51 @@ impl<'shards, S: Shards> Graph<'shards, S> {
             return Err(unexpected(applied));
         };
         Ok(())
+    }
+
+    /// Adds each `(a, b, label)` edge in order, alongside any there are
+    /// already: up to 16,384 of them in one transaction, so that a long list
+    /// takes far less than [`Graph::add_edge`] of each.
+    ///
+    /// Those of one transaction are added all at once, and others may be read
+    /// or changed between two. Each edge is added once, though a message is
+    /// lost.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfinished`] tells which edges failed, and why, as
+    /// [`Graph::add_edge`]: every edge before them was added, and none after
+    /// them, so the rest of the list can be added by another call. A node
+    /// that is not there is one: unlike `lara_graph`'s method of this name,
+    /// this adds none.
+    pub async fn extend_with_edges(
+        self,
+        edges: impl IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
+    ) -> Result<(), Unfinished> {
+        let link = |(a, b, label)| EdgeIntent::link(Ends::new(vertex(a), label, vertex(b)));
+        let edges: Vec<_> = edges.into_iter().map(link).collect();
+        self.extend(&edges).await
+    }
+
+    /// Adds each `(a, b, label, value)` edge in order, which carries
+    /// `value`, as [`Graph::extend_with_edges`] adds those that carry none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Graph::extend_with_edges`], and as
+    /// [`Graph::add_edge_with_value`].
+    pub async fn extend_with_valued_edges<V: Value>(
+        self,
+        edges: impl IntoIterator<Item = (NodeId, NodeId, EdgeLabel<V>, V)>,
+    ) -> Result<(), Unfinished> {
+        let link = |(a, b, label, value): (_, _, _, V)| {
+            let ends = Ends::new(vertex(a), plain(label), vertex(b));
+            Ok(EdgeIntent::link_with_value(ends, EdgeValue::of(&value)?))
+        };
+        // How wide a value is, is the same of each.
+        let edges: Result<Vec<_>, Error> = edges.into_iter().map(link).collect();
+        let edges = edges.map_err(|unkept| Unfinished::new(0..1, unkept))?;
+        self.extend(&edges).await
     }
 
     /// Removes one edge from `a` to `b`, returning whether there was one:
