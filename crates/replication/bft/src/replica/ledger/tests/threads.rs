@@ -59,7 +59,7 @@ impl Ask {
     /// The command it signs, as it encodes.
     fn bytes(&self) -> Vec<u8> {
         let primary = || Primary::new(NamespaceId::DEFAULT, [0]);
-        let (id, deadline) = (TxnId::new(1), Deadline::new(u64::MAX));
+        let (id, deadline) = (TxnId::new(1), Deadline::MAX);
         let command = match *self {
             Self::Again | Self::Garbled => return b"garbled".to_vec(),
             Self::Put(key, value) => Command::Kv(WriteBatch::new().put([key], [value])),

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::time::Duration;
 
 use oleaph_storage::{
     Abort, Command, Deadline, Decide, Decided, Decision, Draft, Hand, Handing, Medium, Outcome,
@@ -20,8 +21,8 @@ use crate::state::{Applied, ShardStateOn};
 const JOINING: &str = "oleaph 2026-12 a span joined to a shard";
 
 /// How long that handover may take, on the clock of the shards, which stands
-/// still meanwhile, in milliseconds.
-const WHILE: u64 = 60_000;
+/// still meanwhile.
+const WHILE: Duration = Duration::from_secs(60);
 
 /// Why a shard was not joined to another.
 #[derive(Debug, thiserror::Error)]
@@ -118,7 +119,7 @@ impl<M: Medium> ShardStateOn<M> {
     fn join_span(&mut self, other: &Self, span: &Span) -> Result<(), Unjoined<M::Error>> {
         let given = other.holding(span)?;
         let now = self.kv().now().max(other.kv().now());
-        let deadline = Deadline::new(now.millis().saturating_add(WHILE));
+        let deadline = now.after(WHILE);
         let primary = Primary::new(self.shard().namespace(), span.start().to_vec());
         let id = joining(&given);
         let open = Passage::new(id, primary.clone(), deadline, span.clone());

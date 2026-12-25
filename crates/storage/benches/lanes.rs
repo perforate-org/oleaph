@@ -69,7 +69,7 @@ impl Held {
     fn height(&mut self, count: u64, hands: NonZeroUsize) -> Duration {
         let commands = self.commands(count);
         let mut changed = Changed::default();
-        let moment = Deadline::new(self.version);
+        let moment = Deadline::from_millis(self.version);
         let start = Instant::now();
         let applied = self
             .state

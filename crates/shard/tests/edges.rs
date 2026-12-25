@@ -31,7 +31,7 @@ use thiserror as _;
 
 const SPACE: NamespaceId = NamespaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
-const EXPIRES: Deadline = Deadline::new(1_000_000);
+const EXPIRES: Deadline = Deadline::from_millis(1_000_000);
 
 /// A shard and the clock its commands are stamped with.
 struct Side {
@@ -45,7 +45,7 @@ impl Side {
     fn apply(&mut self, command: Command) -> Outcome {
         self.applied += 1;
         let version = Version::new(self.applied);
-        let moment = Deadline::from_micros(self.clock);
+        let moment = Deadline::from_nanos(self.clock);
         let applied = self.state.apply_noting(version, moment, command, |_| {});
         let Applied::Data(outcome) = applied.sure() else {
             panic!("the shard holds what it is told of");
@@ -77,7 +77,7 @@ impl Side {
         moment: u64,
     ) -> Option<Vec<GlobalVertexId>> {
         let read = GraphRead::Neighbors(Neighbors::new(vertex, FOLLOWS, way));
-        match Reading::from(&self.state).graph_as_of(Deadline::from_micros(moment), &read) {
+        match Reading::from(&self.state).graph_as_of(Deadline::from_nanos(moment), &read) {
             Ok(Ok(Found::Neighbors(mut found))) => {
                 found.sort_unstable();
                 Some(found)
@@ -242,7 +242,7 @@ impl Txn {
 
     /// Whether it committed by `moment`.
     const fn by(&self, moment: u64) -> bool {
-        matches!(self.fate, Fate::Decided(Decided::Committed(at)) if at.moment().micros() <= moment)
+        matches!(self.fate, Fate::Decided(Decided::Committed(at)) if at.moment().nanos() <= moment)
     }
 
     fn primary(&self) -> Primary {
@@ -320,7 +320,7 @@ fn edges(txns: &[Txn], from: usize, to: usize, moment: u64) -> usize {
 fn check(two: &Two, txns: &[Txn], moment: u64) {
     for (vertex, &at) in two.vertices.iter().enumerate() {
         let side = &two.sides[side_of(vertex)];
-        if side.state.kv().closed().micros() < moment {
+        if side.state.kv().closed().nanos() < moment {
             continue;
         }
         let expected = |edge: &dyn Fn(usize) -> (usize, usize)| {
@@ -472,7 +472,7 @@ proptest! {
                 Step::Tell(at) => tell(&mut two, &txns, at),
             }
             for side in 0..2 {
-                check(&two, &txns, two.sides[side].state.kv().closed().micros());
+                check(&two, &txns, two.sides[side].state.kv().closed().nanos());
             }
         }
         // Once all is told, both ends agree to the end, and on every
@@ -661,7 +661,7 @@ fn leaving(two: &Two, txn: usize, edge: EdgeIntent) -> Command {
 
 /// Commits transaction `txn` on `side`.
 fn commit(side: &mut Side, txn: usize) {
-    let moment = Deadline::from_micros(side.clock).next();
+    let moment = Deadline::from_nanos(side.clock).next();
     let primary = Primary::new(SPACE, Vec::new());
     let decide = Decide::new(id(txn), primary, EXPIRES, Decision::Commit(moment));
     let decided = side.apply(Command::Decide(decide));
@@ -835,9 +835,9 @@ fn a_vertex_removed_tells_of_every_partition_it_leaves() {
             let _new = touched.insert(vgp);
         }
     };
-    let applied = left
-        .state
-        .apply_noting(Version::new(50), Deadline::new(2), command, note);
+    let applied =
+        left.state
+            .apply_noting(Version::new(50), Deadline::from_millis(2), command, note);
     assert!(
         matches!(applied.sure(), Applied::Data(Outcome::Graphed { .. })),
         "it applied"

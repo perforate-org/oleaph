@@ -48,7 +48,7 @@ impl Shards for Found {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::new(0)
+        Deadline::ZERO
     }
 
     fn next_txn(&self) -> TxnId {

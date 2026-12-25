@@ -3,10 +3,12 @@
  * `Value::to_binary_bytes` lays them, a tag for the type and then the value.
  */
 
-import { DecodeError } from "../decode-error.ts";
 import { type Reader, Writer } from "../frame.ts";
-import { TemporalValue } from "./temporal.ts";
 import { Decimal } from "./decimal.ts";
+import { Float } from "./float.ts";
+import { isTemporal, type TemporalValue } from "./named.ts";
+import { Tag } from "./tag.ts";
+import { putDate, putTemporal, readTemporal } from "./temporal.ts";
 
 /**
  * A value in the result of a query, by its type in GQL: an integer of up to
@@ -28,8 +30,9 @@ export type QueryValue =
 
 /**
  * A value to give a query as a parameter. A number is an integer if it is
- * integral and a float otherwise, a bigint an integer of up to 256 bits, a
- * `Date` a datetime, and an object a record of its fields.
+ * integral and a float otherwise, a {@link Float} a float whichever it holds,
+ * a bigint an integer of up to 256 bits, a `Date` a datetime, and an object a
+ * record of its fields.
  */
 export type QueryParameter =
   | null
@@ -40,46 +43,10 @@ export type QueryParameter =
   | Uint8Array
   | Date
   | Decimal
+  | Float
   | TemporalValue
   | readonly QueryParameter[]
   | { readonly [field: string]: QueryParameter };
-
-/** The tag each type lies as. */
-const Tag = {
-  null: 0,
-  bool: 1,
-  int8: 2,
-  int16: 3,
-  int32: 4,
-  int64: 5,
-  int128: 6,
-  int256: 7,
-  uint8: 8,
-  uint16: 9,
-  uint32: 10,
-  uint64: 11,
-  uint128: 12,
-  uint256: 13,
-  float16: 14,
-  float32: 15,
-  float64: 16,
-  decimal: 17,
-  text: 18,
-  bytes: 19,
-  date: 20,
-  time: 21,
-  localTime: 22,
-  farDatetime: 23,
-  farLocalDatetime: 24,
-  farZonedDatetime: 25,
-  zonedTime: 26,
-  duration: 27,
-  list: 28,
-  record: 30,
-  datetime: 35,
-  localDatetime: 36,
-  zonedDatetime: 37,
-} as const;
 
 /** The integers a bigint may lie as, the narrower first. */
 const WIDE = [
@@ -116,9 +83,12 @@ function putObject(out: Writer, value: Extract<QueryParameter, object>): Writer 
     return out.byte(Tag.bytes).bytes(value);
   }
   if (value instanceof Date) {
-    return putTemporal(out, TemporalValue.from(value));
+    return putDate(out, value);
   }
-  if (value instanceof TemporalValue) {
+  if (value instanceof Float) {
+    return out.byte(Tag.float64).float(value.value);
+  }
+  if (isTemporal(value)) {
     return putTemporal(out, value);
   }
   if (value instanceof Decimal) {
@@ -127,7 +97,7 @@ function putObject(out: Writer, value: Extract<QueryParameter, object>): Writer 
   if (isList(value)) {
     return value.reduce<Writer>(putParameter, out.byte(Tag.list).unsigned(value.length));
   }
-  return putRecord(out, value);
+  return putRecord(out, value as { readonly [field: string]: QueryParameter });
 }
 
 /** Tells a list by its type as well: `Array.isArray` knows no readonly one. */
@@ -172,60 +142,6 @@ function readDecimal(read: Reader): Decimal {
   const magnitude = BigInt(read.unsigned()) | (read.long() << 32n);
   const scale = Math.floor((flags % NEGATIVE) / SCALE);
   return new Decimal(flags >= NEGATIVE ? -magnitude : magnitude, scale);
-}
-
-/** How many nanoseconds a second has. */
-const NANOS = 1_000_000_000n;
-
-/** The seconds since 1970 began, and the nanoseconds past them. */
-type Moment = { readonly seconds: bigint; readonly nanos: number };
-
-/**
- * Lays out a moment: nanoseconds in 8 bytes after the tag `near`, or, where
- * they do not reach, seconds and nanoseconds in 12 after the tag `far`. A
- * shard takes no moment in 12 bytes that 8 hold.
- */
-function putMoment(out: Writer, { seconds, nanos }: Moment, near: number, far: number): Writer {
-  if (!(nanos >= 0 && BigInt(nanos) < NANOS)) {
-    throw new RangeError(`a datetime's nanoseconds are less than a second, not ${nanos}`);
-  }
-  const whole = seconds * NANOS + BigInt(nanos);
-  return BigInt.asIntN(64, whole) === whole
-    ? out.byte(near).signed(whole)
-    : out.byte(far).signed(seconds).unsigned(nanos);
-}
-
-/** The moment after a tag that says it has 8 bytes. */
-function nearMoment(read: Reader): Moment {
-  const whole = read.signed();
-  const nanos = ((whole % NANOS) + NANOS) % NANOS;
-  return { seconds: (whole - nanos) / NANOS, nanos: Number(nanos) };
-}
-
-/** The moment after a tag that says it has 12. */
-function farMoment(read: Reader): Moment {
-  return { seconds: read.signed(), nanos: read.unsigned() };
-}
-
-function putTemporal(out: Writer, { parts }: TemporalValue): Writer {
-  switch (parts.kind) {
-    case "date":
-      return out.byte(Tag.date).unsigned(parts.days);
-    case "time":
-      return out.byte(Tag.time).signed(parts.nanos);
-    case "local-time":
-      return out.byte(Tag.localTime).signed(parts.nanos);
-    case "datetime":
-      return putMoment(out, parts, Tag.datetime, Tag.farDatetime);
-    case "local-datetime":
-      return putMoment(out, parts, Tag.localDatetime, Tag.farLocalDatetime);
-    case "zoned-datetime":
-      return putMoment(out, parts, Tag.zonedDatetime, Tag.farZonedDatetime).unsigned(parts.offset);
-    case "zoned-time":
-      return out.byte(Tag.zonedTime).signed(parts.nanos).unsigned(parts.offset);
-    case "duration":
-      return out.byte(Tag.duration).unsigned(parts.months).signed(parts.nanos);
-  }
 }
 
 /** The value `read` is at. */
@@ -279,35 +195,6 @@ export function readValue(read: Reader): QueryValue {
         Array.from({ length: read.unsigned() }, () => [read.text(), readValue(read)]),
       );
     default:
-      return new TemporalValue(temporalParts(read, tag));
-  }
-}
-
-function temporalParts(read: Reader, tag: number): TemporalValue["parts"] {
-  switch (tag) {
-    case Tag.date:
-      return { kind: "date", days: read.small(4) };
-    case Tag.time:
-      return { kind: "time", nanos: read.long() };
-    case Tag.localTime:
-      return { kind: "local-time", nanos: read.long() };
-    case Tag.datetime:
-      return { kind: "datetime", ...nearMoment(read) };
-    case Tag.farDatetime:
-      return { kind: "datetime", ...farMoment(read) };
-    case Tag.localDatetime:
-      return { kind: "local-datetime", ...nearMoment(read) };
-    case Tag.farLocalDatetime:
-      return { kind: "local-datetime", ...farMoment(read) };
-    case Tag.zonedDatetime:
-      return { kind: "zoned-datetime", ...nearMoment(read), offset: read.small(4) };
-    case Tag.farZonedDatetime:
-      return { kind: "zoned-datetime", ...farMoment(read), offset: read.small(4) };
-    case Tag.zonedTime:
-      return { kind: "zoned-time", nanos: read.long(), offset: read.small(4) };
-    case Tag.duration:
-      return { kind: "duration", months: read.small(4), nanos: read.signed() };
-    default:
-      throw new DecodeError(`a value of a type unknown here, ${tag}`);
+      return readTemporal(read, tag);
   }
 }

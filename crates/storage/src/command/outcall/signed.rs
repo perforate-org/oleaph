@@ -57,7 +57,7 @@ impl RequestHead {
     /// Of a request of `method` to `host` (its `Host` header, with the
     /// port if it names one) and `target` (its path and query), whose
     /// signature covers `headers` too, their names in lowercase, and which
-    /// expires at `expiry`.
+    /// expires at `expiry`, in whole milliseconds, as the caller signs it.
     #[must_use]
     pub fn new(
         (method, host, target): (&str, &str, &str),
@@ -69,18 +69,20 @@ impl RequestHead {
             host: host.to_ascii_lowercase().into(),
             target: target.into(),
             headers,
-            expiry,
+            // No more than the signature covers: what is finer could be
+            // changed on the way.
+            expiry: Deadline::from_millis(expiry.millis()),
         }
     }
 
     /// Appends `method | host | target | headers | expiry u64`, each name
-    /// length prefixed.
+    /// length prefixed, the expiry in milliseconds.
     fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         for part in [&self.method, &self.host, &self.target] {
             put_bytes(out, part.as_bytes()).map_err(Error::too_large)?;
         }
         put_headers(out, &self.headers)?;
-        self.expiry.encode(out);
+        out.extend_from_slice(&self.expiry.millis().to_le_bytes());
         Ok(())
     }
 
@@ -91,15 +93,14 @@ impl RequestHead {
             host: text(reader.bytes()?)?,
             target: text(reader.bytes()?)?,
             headers: read_headers(reader)?,
-            expiry: Deadline::decode(reader)?,
+            expiry: Deadline::from_millis(reader.read()?),
         })
     }
 
     /// Whether the request may still be taken at `now`, and expires `ahead`
     /// of it at most.
     fn is_timely(&self, now: Deadline, ahead: Duration) -> bool {
-        let ahead = u64::try_from(ahead.as_millis()).unwrap_or(u64::MAX);
-        let latest = Deadline::new(now.millis().saturating_add(ahead));
+        let latest = now.after(ahead);
         !self.expiry.has_passed(now) && !latest.has_passed(self.expiry)
     }
 
@@ -229,8 +230,7 @@ impl SignedRequest {
         if !self.head.is_timely(now, ahead) {
             return Err(Forged::Expiry);
         }
-        let nanos = now.micros().saturating_mul(1_000);
-        let session = self.chain.session(nanos, trust);
+        let session = self.chain.session(now.nanos(), trust);
         session.map(|_| ()).map_err(Forged::Broken)
     }
 

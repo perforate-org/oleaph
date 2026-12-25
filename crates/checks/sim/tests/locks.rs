@@ -255,7 +255,7 @@ async fn propose(cluster: &Cluster, shard: ShardId, command: Command) -> Applied
 async fn prepares(cluster: &Cluster) -> Vec<(ShardId, Prepare)> {
     let shards = [ShardId::FIRST, second(cluster)];
     let id = cluster.next_txn();
-    let deadline = Deadline::new(cluster.now().millis().saturating_add(5000));
+    let deadline = Deadline::from_millis(cluster.now().millis().saturating_add(5000));
     let mut parts = Vec::new();
     for (shard, key) in shards.into_iter().zip([b"a", b"z"]) {
         let Some(Reply::Begun { at, .. }) = cluster.call(shard, Call::Begin).await else {
@@ -299,7 +299,7 @@ async fn commit_on_the_primary_only(cluster: &Cluster) {
         .first()
         .map(|(_, prepare)| (prepare.id(), prepare.deadline()))
         .expect("some parts");
-    let mut past = Deadline::new(0);
+    let mut past = Deadline::ZERO;
     for (shard, prepare) in parts {
         past = past.max(prepare_on(cluster, shard, prepare).await.next());
     }

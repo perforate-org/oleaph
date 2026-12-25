@@ -67,7 +67,7 @@ impl<S: Shards + Send + 'static> Board for OleaphBoard<S> {
             key: self.names.offer(known.digest()),
             value: postcard::to_stdvec(offer).map_err(|error| failed(&error))?,
             when: When::Absent,
-            lives: Lives::Ending(Ends::At(Deadline::new(known.until_ms()))),
+            lives: Lives::Ending(Ends::At(Deadline::from_millis(known.until_ms()))),
         })
     }
 

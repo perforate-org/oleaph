@@ -533,7 +533,7 @@ fn prepare(at: oleaph_storage::Version, key: &str) -> Command {
     let mut draft = Draft::new(at);
     draft.put(key, "locked");
     let primary = Primary::new(NamespaceId::DEFAULT, key);
-    let deadline = Deadline::new(1 << 62);
+    let deadline = Deadline::from_millis(1 << 62);
     let part = draft.into_part(NamespaceId::DEFAULT);
     Command::Prepare(Prepare::alone(TxnId::new(1), primary, deadline, part).unwrap())
 }
@@ -854,7 +854,7 @@ fn a_witness_declines_a_write_that_clashes_or_expires() {
         let expiring = WriteBatch::new().put_for(
             "b",
             "1",
-            oleaph_storage::Lifetime::Until(Deadline::new(1 << 62)),
+            oleaph_storage::Lifetime::Until(Deadline::from_millis(1 << 62)),
         );
         let expires = FastPath::witness(&*witness, FastId::new(9, 1), expiring).await;
         assert!(
