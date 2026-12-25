@@ -52,3 +52,30 @@ impl Lost {
         self.0.get(key).map_or(&[], Vec::as_slice)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::{Command, KvState, Version, WriteBatch};
+
+    use super::Olders;
+
+    #[test]
+    fn what_is_let_go_is_held_no_more() {
+        let mut kv = KvState::default();
+        for at in 1..=3 {
+            let batch = WriteBatch::new().put("a", [at]).put("b", [at]);
+            let command = Command::Kv(batch);
+            let _applied = kv.apply(Version::new(u64::from(at)), command);
+        }
+        let mut olders = Olders::default();
+        for key in [b"a", b"b"] {
+            let _leaf = olders.follow(key, &kv.versions(key).unwrap().unwrap());
+        }
+        let held = |olders: &Olders| [b"a", b"b"].map(|key| olders.get(key).is_some());
+        assert_eq!(held(&olders), [true, true]);
+        olders.drop(b"a");
+        assert_eq!(held(&olders), [false, true]);
+        olders.clear();
+        assert_eq!(held(&olders), [false, false]);
+    }
+}
