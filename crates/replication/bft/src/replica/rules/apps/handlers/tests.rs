@@ -6,7 +6,7 @@ use oleaph_storage::{
     OutcallId, Outcalled, Outcome, Primary, Scout, Stamp, TxnId, Version,
 };
 
-use super::{Due, Handler, Handlers, TRIES};
+use super::{Due, Handler, Handlers};
 use crate::fixture::{Tick, caller, committee, ingress, vouchers};
 use crate::order::{Order, SignedIngress};
 use crate::replica::certified::{Certified, Claim as Shown};
@@ -243,7 +243,7 @@ fn a_handler_no_member_could_run_for_an_hour_is_dropped() {
     };
     let sent: Vec<_> = here.kv().outbox().map(|(sent, _)| sent).collect();
     assert_eq!(sent, [id]);
-    let given_up = here.kv().now().after(TRIES);
+    let given_up = here.kv().now().after(Duration::from_secs(3_600));
     assert_eq!(here.errand(&committee()), Some(given_up.next()));
     empty(&mut here, given_up);
     assert_eq!(handlers(&here).len(), 1, "until just then");

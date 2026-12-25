@@ -46,7 +46,7 @@ use crate::wire::{put_count, read_count};
 
 /// How long members try to run a handler of an answer across shards: an
 /// hour, as long as another shard may be away.
-const TRIES: Duration = Duration::from_secs(60 * 60);
+const TRIES: Duration = Duration::from_secs(3_600);
 
 /// What a handler takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

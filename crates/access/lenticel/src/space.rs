@@ -35,7 +35,7 @@ const MOST_WRITTEN: usize = 65_536;
 
 /// How long a value must last not to be kept for a turn that runs again: more
 /// than the time until a turn that failed has run for the last time.
-const SOON: Duration = Duration::from_secs(60 * 60);
+const SOON: Duration = Duration::from_secs(3_600);
 
 /// One database of a program that owns its data alone.
 ///

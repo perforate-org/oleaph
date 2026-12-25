@@ -554,7 +554,7 @@ mod tests {
         }
 
         fn now(&self) -> Deadline {
-            Deadline::new(1)
+            Deadline::from_millis(1)
         }
 
         fn next_txn(&self) -> TxnId {
@@ -577,9 +577,13 @@ mod tests {
                 .now_or_never()
                 .unwrap()
         };
-        let stamp = Stamp::new(Version::new(5), Deadline::new(8));
+        let stamp = Stamp::new(Version::new(5), Deadline::from_millis(8));
         let prepared = frozen(Some(Reply::Applied(Outcome::Prepared(stamp)))).unwrap();
-        assert_eq!(prepared.at(), Deadline::new(8), "when it was prepared");
+        assert_eq!(
+            prepared.at(),
+            Deadline::from_millis(8),
+            "when it was prepared"
+        );
         let abort = Abort::RolledBack(TxnId::new(2));
         for refused in [
             Reply::Applied(Outcome::Aborted(abort.clone())),
@@ -591,7 +595,7 @@ mod tests {
         assert_eq!(frozen(None).err(), Some(Uncarried::Unanswered), "no answer");
 
         let decided = |reply: Option<Reply>| {
-            let commit = Decision::Commit(Deadline::new(8));
+            let commit = Decision::Commit(Deadline::from_millis(8));
             let answered = Answering(reply);
             prepared.decide(&answered, commit).now_or_never().unwrap()
         };

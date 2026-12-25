@@ -48,7 +48,7 @@ use crate::wire::{put_count, read_count};
 
 /// How long after a message may be delivered no longer the shard keeps what
 /// it came to: an hour.
-const KEEPS: Duration = Duration::from_secs(60 * 60);
+const KEEPS: Duration = Duration::from_secs(3_600);
 
 /// How many messages, or replies, one proof brings at most.
 pub(crate) const MOST: usize = 64;

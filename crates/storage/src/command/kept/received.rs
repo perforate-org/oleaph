@@ -41,7 +41,7 @@ struct Taken {
 /// How long after a message's moment its receiving shard remembers taking
 /// it: a delivery that comes later is answered as forgotten, since the
 /// shard cannot tell whether it took the message.
-const MEMORY: Duration = Duration::from_secs(60 * 60);
+const MEMORY: Duration = Duration::from_secs(3_600);
 
 /// The moment after which a shard no longer remembers whether it took a
 /// message that may be taken until `until`.
