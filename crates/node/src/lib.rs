@@ -92,15 +92,15 @@ pub enum NodeError {
     Unpeered,
     /// A program's state would be in a namespace whose nodes do not trust
     /// one another, while one of them alone runs it.
-    #[error("{0} is a byzantine fault tolerant namespace: a worker needs a CFT one")]
+    #[error("{0} is a byzantine fault tolerant namespace: a daemon needs a CFT one")]
     Untrusting(oleaph_meta::NamespaceName),
-    /// The worker cannot go on without its operator.
+    /// The daemon cannot go on without its operator.
     #[cfg(unix)]
-    #[error("the worker stopped: {0}")]
-    Worker(#[from] lenticel_runner::Stopped),
+    #[error("the daemon stopped: {0}")]
+    Daemon(#[from] lenticel_runner::Stopped),
     /// This system cannot end a program with all it started.
     #[cfg(not(unix))]
-    #[error("a worker runs on Linux and macOS only")]
+    #[error("a daemon runs on Linux and macOS only")]
     Unresident,
     /// The cluster could not be founded from what another left.
     #[error(transparent)]

@@ -229,7 +229,7 @@ ael.Component("query") {
 
 ael.Component("lenticel") {
     title = "Store of resident programs"
-    statement = "Keeps a Lenticel worker's Plot in one slot, each change one script that checks its owner's generation as the shard applies it."
+    statement = "Keeps a daemon's Plot in one slot, each change one script that checks its owner's generation as the shard applies it."
 }
 
 ael.Component("objects") {
