@@ -58,7 +58,7 @@ if runs mutants; then
     "resolve ignores the primary|s/val verdict = decides\(shownOf\(atPrimary\.shard, p, t\)/val verdict = Abort; val unused = decides(shownOf(atPrimary.shard, p, t)/"
     "commits before every prepare|s/c\.prepared == shardsOf\(t\)/c.prepared.size() > 0/"
     "the primary commits on no grounds|s/else if \(s == p\) d == Abort or o\.forall/else if (s == p) true or o.forall/"
-    "another shard decides on no grounds|s/else proved\.exists\(h => h\.shard == p and h\.txn == t and decides\(h, o\) == d\)/else true/"
+    "another shard decides on no grounds|s/else believed\.exists\(h => h\.shard == p and h\.txn == t and decides\(h, o\) == d\)/else true/"
     "prepares a part its outline leaves out|s/else if \(not\(o\.contains\(s\)\) or conflict/else if (conflict/"
     "prepares what it never hears the end of|s/else if \(not\(hears\(s, t\)\)\)/else if (false)/"
     "follows a commit of another outline|s/if \(h\.decided == Commit and h\.outline == o\) Commit/if (h.decided == Commit) Commit/"
