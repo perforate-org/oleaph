@@ -439,8 +439,8 @@ fn a_key_written_over_and_over_stays_due_a_bounded_number_of_times() {
         panic!("the list is known once the horizon passed a key");
     };
     let entries = due
-        .values()
-        .flatten()
+        .iter()
+        .flat_map(|(_, keys)| keys)
         .filter(|key| key.as_slice() == b"hot")
         .count();
     assert!(entries <= 8, "{entries} entries for one key");

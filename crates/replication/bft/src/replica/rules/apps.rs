@@ -56,7 +56,7 @@ pub(crate) struct Apps {
 
 impl Apps {
     /// None.
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             bodies: Bodies::new(),
             answers: Answers::new(),

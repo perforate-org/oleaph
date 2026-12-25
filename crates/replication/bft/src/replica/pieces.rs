@@ -80,27 +80,50 @@ impl Eq for Handed {}
 /// bytes, and never changes after. A checkpoint hands over the chunks
 /// filled since the last and the one being filled, however many there
 /// are before.
+///
+/// A copy shares all but the last few entries.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Roll {
     /// The full chunks: the bytes of those no checkpoint handed over yet.
     full: Vec<Arc<Piece>>,
-    /// The entries after them.
+    /// The entries after them but the last, in runs of [`Roll::RUN`] bytes
+    /// at the least.
+    runs: Vec<Arc<[u8]>>,
+    /// The last entries.
     open: Vec<u8>,
+    /// How many bytes the entries after the full chunks are.
+    filled: usize,
 }
 
 impl Roll {
     /// How many bytes fill a chunk.
     pub(crate) const FULL: usize = 1_048_576;
 
+    /// How many bytes make a run.
+    const RUN: usize = 4096;
+
     /// Adds the entry made of `parts`, one after another.
     pub(crate) fn push(&mut self, parts: &[&[u8]]) {
         for part in parts {
             self.open.extend_from_slice(part);
+            self.filled = self.filled.saturating_add(part.len());
         }
-        if self.open.len() >= Self::FULL {
-            let filled = Piece::fresh(std::mem::take(&mut self.open));
-            self.full.push(Arc::new(filled));
+        if self.filled >= Self::FULL {
+            self.full.push(Arc::new(Piece::fresh(self.unfilled())));
+            self.runs.clear();
+            self.open.clear();
+            self.filled = 0;
+        } else if self.open.len() >= Self::RUN {
+            self.runs.push(Arc::from(self.open.as_slice()));
+            self.open.clear();
         }
+    }
+
+    /// The entries after the full chunks.
+    fn unfilled(&self) -> Vec<u8> {
+        let runs = self.runs.iter().map(AsRef::as_ref);
+        let entries: Vec<&[u8]> = runs.chain([self.open.as_slice()]).collect();
+        entries.concat()
     }
 
     /// Its chunks, in order, for a checkpoint: from now on the store has
@@ -113,8 +136,8 @@ impl Roll {
                 Arc::unwrap_or_clone(std::mem::replace(piece, kept))
             })
             .collect();
-        if !self.open.is_empty() {
-            pieces.push(Piece::fresh(self.open.clone()));
+        if self.filled > 0 {
+            pieces.push(Piece::fresh(self.unfilled()));
         }
         pieces
     }

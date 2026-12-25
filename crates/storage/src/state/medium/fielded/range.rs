@@ -7,10 +7,10 @@ use std::ops::Bound;
 use std::option::IntoIter;
 
 use oleaph_codec::Order;
+use oleaph_cow::Range;
 use oleaph_field::Leaves;
 
 use super::label::key_of;
-use crate::state::medium::cow::Range;
 use crate::state::medium::paged::decode;
 use crate::state::medium::{History, PagedError, Record};
 use crate::state::{Version, Versions};

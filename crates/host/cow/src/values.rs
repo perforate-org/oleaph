@@ -8,14 +8,14 @@ use super::packed::Packed;
 use super::{Weigh, Weight};
 
 /// How many bytes the head of a packed value takes.
-pub(in crate::state::medium) const HEAD: usize = 8;
+pub const HEAD: usize = 8;
 
 /// The bytes a value packs to: its head and the rest.
-pub(in crate::state::medium) type Parts<'v> = ([u8; HEAD], &'v [u8]);
+pub type Parts<'v> = ([u8; HEAD], &'v [u8]);
 
 /// A value that packs into a few bytes while it is small, as most are: a
 /// value apart costs an allocation or more, and its place in the leaf.
-pub(in crate::state::medium) trait Pack: Weigh + Clone {
+pub trait Pack: Weigh + Clone {
     /// What it packs to, unless it is to be kept apart.
     fn pack(&self) -> Option<Parts<'_>>;
 
@@ -50,8 +50,14 @@ pub(super) struct Values<V> {
 }
 
 /// A value lent as it is kept.
-pub(in crate::state::medium) enum Lent<'v, V> {
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a value is kept in one of the two ways"
+)]
+pub enum Lent<'v, V> {
+    /// Beside others, as what it packs to.
     Packed(Parts<'v>),
+    /// On its own.
     Apart(&'v V),
 }
 
@@ -65,7 +71,8 @@ impl<V> Clone for Lent<'_, V> {
 
 impl<'v, V: Pack> Lent<'v, V> {
     /// The value itself.
-    pub(in crate::state::medium) fn whole(self) -> Cow<'v, V> {
+    #[must_use]
+    pub fn whole(self) -> Cow<'v, V> {
         match self {
             Self::Packed(parts) => Cow::Owned(V::unpack(parts)),
             Self::Apart(value) => Cow::Borrowed(value),
@@ -73,7 +80,7 @@ impl<'v, V: Pack> Lent<'v, V> {
     }
 
     /// What it weighs under `key`.
-    pub(super) fn weight(self, key: &[u8]) -> Weight {
+    pub(crate) fn weight(self, key: &[u8]) -> Weight {
         match self {
             Self::Packed(parts) => V::weight_of(parts, key),
             Self::Apart(value) => value.weight(key),

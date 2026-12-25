@@ -149,7 +149,7 @@ impl Transit {
             }
             Way::Take => {
                 if let Some(arrival) = self.arrival.take_if(|kept| kept.passage.id() == id) {
-                    locks.take(arrival.decisions, version, note);
+                    locks.take(&arrival.decisions, version, note);
                 }
                 self.floor = version;
             }
@@ -589,7 +589,7 @@ impl<'a, M: Keys> Mover<'a, M> {
         self.transit.litter = self.transit.litter.without(&span);
         self.transit.arrival = Some(Arrival {
             passage,
-            decisions: Decisions::NONE,
+            decisions: Decisions::none(),
         });
         Ok(())
     }
@@ -697,7 +697,7 @@ mod tests {
         let mut left = Transit {
             arrival: Some(Arrival {
                 passage,
-                decisions: Decisions::NONE,
+                decisions: Decisions::none(),
             }),
             litter: Spans::from(span("a", "f")),
             floor: Version::new(4),
@@ -785,7 +785,7 @@ mod tests {
         let call = Call::app(shop, b"p".to_vec(), Vec::new(), Vec::new());
         let home = call.home();
         let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::new(9));
-        let mut procedures = Procedures::EMPTY;
+        let mut procedures = Procedures::default();
         let took = procedures.ran(
             (Version::new(1), Deadline::new(1)),
             &call.delivering(delivery),

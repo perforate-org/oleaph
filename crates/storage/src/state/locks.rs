@@ -85,12 +85,14 @@ pub(super) fn withdrawal(passage: &Passage) -> Decide {
 
 impl Locks {
     /// No transaction at all.
-    pub(super) const EMPTY: Self = Self {
-        fence: Deadline::new(0),
-        prepared: BTreeMap::new(),
-        decisions: Decisions::NONE,
-        still: None,
-    };
+    pub(super) fn none() -> Self {
+        Self {
+            fence: Deadline::new(0),
+            prepared: BTreeMap::new(),
+            decisions: Decisions::none(),
+            still: None,
+        }
+    }
 
     /// What a lane of the state goes by of them: the parts prepared, and the
     /// span held still, which commands on keys run into.
@@ -98,7 +100,7 @@ impl Locks {
         Self {
             prepared: self.prepared.clone(),
             still: self.still.clone(),
-            ..Self::EMPTY
+            ..Self::none()
         }
     }
 
@@ -246,7 +248,7 @@ impl Locks {
     /// say aborted is dropped.
     pub(super) fn take(
         &mut self,
-        decisions: Decisions,
+        decisions: &Decisions,
         version: Version,
         mut came: impl FnMut(TxnId),
     ) {
@@ -525,7 +527,7 @@ impl Locks {
 
     /// Reads locks written by [`Locks::encode`] off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
-        let mut locks = Self::EMPTY;
+        let mut locks = Self::none();
         locks.fence = Deadline::from_micros(reader.read()?);
         for _ in 0..reader.read::<u32>()? {
             let prepared = Prepare::decode(reader)?;

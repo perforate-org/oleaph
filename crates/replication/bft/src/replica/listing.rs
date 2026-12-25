@@ -402,7 +402,7 @@ impl Parted {
     /// The new shard holding `state`, on `terms`, as a split hands it on,
     /// with no app installed.
     #[must_use]
-    pub const fn new(state: FieldedShard, terms: Terms) -> Self {
+    pub fn new(state: FieldedShard, terms: Terms) -> Self {
         Self {
             state,
             apps: Apps::new(),
