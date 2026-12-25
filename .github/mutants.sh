@@ -17,14 +17,18 @@ all=target/mutants/all
 rm -rf "$own" "$all"
 mkdir -p "$own" "$all/mutants.out"
 
-# The first test a mutant fails may be among the last to run, and the whole
-# workspace's take some 260 seconds at two jobs a runner: a timeout near
-# that length called such mutants hung.
-common=(--workspace --timeout 600 -j 2)
+common=(--workspace -j 2)
+
+# The first test a mutant fails may be among the last to run, so a timeout
+# near the length of the tests calls such mutants hung. The whole
+# workspace's take some 530 seconds with the runner to themselves
+# (December 2026), and more beside another mutant's.
+own_timeout=(--timeout 600)
+all_timeout=(--timeout 1800)
 
 echo "== the tests of each mutant's own crate"
 status=0
-cargo mutants "${common[@]}" --test-workspace=false --output "$own" "$@" || status=$?
+cargo mutants "${common[@]}" "${own_timeout[@]}" --test-workspace=false --output "$own" "$@" || status=$?
 case "$status" in
   0) exit 0 ;;
   2 | 3) ;; # Some were missed, or timed out.
@@ -53,4 +57,4 @@ fi
 echo "== the whole workspace's tests, for the $count left"
 # The first pass ran these crates' tests unmutated, all a baseline would do;
 # ci.yml runs the whole workspace's.
-cargo mutants "${common[@]}" --baseline skip --iterate --output "$all"
+cargo mutants "${common[@]}" "${all_timeout[@]}" --baseline skip --iterate --output "$all"
